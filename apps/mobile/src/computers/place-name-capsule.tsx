@@ -102,6 +102,6 @@ const styles = StyleSheet.create({
     paddingEnd: space[8],
     paddingStart: space[14],
   },
-  name: { flex: 1, minWidth: 0 },
+  name: { flex: 1, minWidth: 0, paddingEnd: space[6] },
   title: { flexShrink: 1 },
 });

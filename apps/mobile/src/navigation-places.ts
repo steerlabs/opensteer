@@ -89,3 +89,14 @@ export function oneBrowser<State extends StackView>(state: State): State {
   const params = { selectedFromTabs, ...front.params, arrival: undefined, threadId };
   return { ...state, index, routes: [...state.routes.slice(0, index), { ...under, params }] };
 }
+
+/** Screens a tab is reached through, and reached again by Back: browsing began beneath them. */
+const browsing: ReadonlySet<string> = new Set(["Apps", "ThreadTabs", "WorkspaceBrowser"]);
+
+/** The screen browsing began from, for the tab's screen `key`, and how far beneath it that is. */
+export function browserOrigin(state: StackView, key: string) {
+  const tab = state.routes.findIndex((route) => route.key === key);
+  let index = tab - 1;
+  while (browsing.has(state.routes[index]?.name ?? "")) index--;
+  return { depth: tab - index, route: state.routes[index] };
+}

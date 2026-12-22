@@ -41,6 +41,7 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -48,10 +49,11 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   AccessibilityInfo,
   Alert,
+  BackHandler,
   I18nManager,
   Linking,
   Platform,
@@ -129,17 +131,18 @@ import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage, type TabRoute } from "./surface-route.js";
-import { usePlaceStanding } from "./place-agents.js";
-import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
+import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
+import { ToolbarDock, useNativeBarAway, usePlaceAction } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
-import { headBarGap } from "./toolbar-model.js";
+import { headBarGap, pageBarRoom } from "./toolbar-model.js";
 import { PageRail } from "./page-rail.js";
+import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
-import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.js";
+import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarGroup, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
 import { failureWords, refusal } from "../ui/client-feedback.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
@@ -171,6 +174,8 @@ const fitBand = 0.15;
 const fitWordsWidth = 160;
 /** How far a page can be pinched in: enough to read a desktop page's small print. */
 const maxZoom = 4;
+/** What holding Back or Forward does, for a screen reader. */
+const holdHint = "Hold for this tab’s history";
 
 /** Where a page runs, when that is another device than the one in the person's hand. */
 export interface PageDevice {
@@ -183,13 +188,15 @@ export interface PageDevice {
 
 /**
  * One browser page, used as Safari is used on a phone: the page as large as
- * its place allows, with one bar and nothing else around it: the way out, the
- * page's address with the agent leading the tab under it, Ask, the tabs and
- * ⋯. It sits under the page, with the page's history in ⋯, and first there
- * the device the page runs on where that is not this phone; where the page has
- * a regular width it sits over it instead, with Back and Forward beside the
- * address, as Safari on iPad has it. While an agent in the tab waits on the
- * person, a banner at the page's foot says so, with Answer.
+ * its place allows, with one bar and nothing else around it: Back, and Forward
+ * while there is somewhere to go, through the page's own history and never out
+ * of the browser; the page's address, with Ask and ⋯ in its capsule; then the
+ * way out to the conversation side of the app, and Tabs. The same bar stands
+ * while a page loads, fails or comes back, on this phone or streamed. It sits
+ * under the page, and over it where the page has a regular width; beside
+ * iPhone Duo's vertical bar only the address does, and the rest stand in that
+ * column. While an agent in the tab waits on the person, a banner at the
+ * page's foot says so, with Answer.
  *
  * Unless a Thread is beside it, the bar floats over the page, shrinks to a
  * small pill as the person reads down and returns as they head back, whether
@@ -325,9 +332,6 @@ export function BrowserPage(props: {
             documentId: viewer?.documentId ?? null,
             loading: viewer?.loading ?? false,
             navigationFailed: viewer?.navigationFailed ?? false,
-            // Until the page is shown, both directions stay offered.
-            canGoBack: viewer?.canGoBack ?? true,
-            canGoForward: viewer?.canGoForward ?? true,
           }
         : undefined,
     [listed, viewer],
@@ -959,18 +963,10 @@ export function BrowserPage(props: {
       (opening
         ? props.pendingStatus == null
         : (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false));
-  // A browser that reports where its history goes says so; one that does not
-  // leaves both ways open, as it did before it could say. This phone's own browser always says.
-  const canGoBack = hostedTab
-    ? hostedTab.canGoBack
-    : localPresentation
-      ? localPresentation.canGoBack
-      : viewer?.canGoBack !== false;
-  const canGoForward = hostedTab
-    ? hostedTab.canGoForward
-    : localPresentation
-      ? localPresentation.canGoForward
-      : viewer?.canGoForward !== false;
+  // Whichever browser draws the page says where its history goes; until it does, nowhere is offered.
+  const directions = hostedTab ?? localPresentation ?? viewer;
+  const canGoBack = ready && directions?.canGoBack === true;
+  const canGoForward = ready && directions?.canGoForward === true;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -1107,6 +1103,26 @@ export function BrowserPage(props: {
     if (streamedDocument !== null) expandBar();
   }, [expandBar, streamedDocument]);
   const focused = useIsFocused();
+  // The page's leading edge is its own history's, at its first page too, as Safari's is: the
+  // screen's swipe never takes the person out of the browser.
+  const stack = useNavigation();
+  useLayoutEffect(() => {
+    if (Platform.OS !== "ios") return;
+    stack.setOptions({ gestureEnabled: false });
+    return () => stack.setOptions({ gestureEnabled: true });
+  }, [stack]);
+  // Android's Back goes through the page's history first, and then out as any screen's does.
+  // The sidebar's drawer over the page is what the person sees, and closes first.
+  const covered = useSidebarVisible();
+  const takesBack = Platform.OS === "android" && canGoBack && interactive && !covered;
+  useEffect(() => {
+    if (!takesBack) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      navigateBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [navigateBack, takesBack]);
   const paneInView = usePaneInView();
   const paneGeometry = usePaneGeometry();
   const liveBand = useTopBand();
@@ -1147,7 +1163,9 @@ export function BrowserPage(props: {
     useNativeLayoutMetrics(),
   );
   const rail = useRailDock();
-  const standing = usePlaceStanding(hostClient, tabId);
+  const here = useRankedPlaceAgents(hostClient, tabId);
+  const agents = here.agents.length > 0 || here.unnamedActing;
+  const standing = leadPlaceStanding(here);
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
@@ -1256,11 +1274,14 @@ export function BrowserPage(props: {
       top,
     ],
   );
-  // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
   const barWidth =
     width > 0
       ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))
       : null;
+  // Beside the rail the bar holds the address alone.
+  const { forward: forwardShown, pill } = rail
+    ? { forward: canGoForward, pill: "words" as const }
+    : pageBarRoom({ agents, fontScale, forward: canGoForward, width: barWidth });
   const swipe = useTabSwipe(
     interactive && position > 0 ? tabIds[position - 1] : undefined,
     interactive && position >= 0 ? tabIds[position + 1] : undefined,
@@ -1268,7 +1289,7 @@ export function BrowserPage(props: {
     onSwitchTab,
   );
   const voice = useVoiceAction();
-  const tabsInMore = useTabsInMore(barWidth, rail ? "rail" : "bar");
+  const placeAction = usePlaceAction();
   const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
     [
@@ -1289,36 +1310,17 @@ export function BrowserPage(props: {
         label: "Reload",
         onPress: retryPage,
       },
-      ...(regular
-        ? []
-        : [
+      ...(canGoForward && !forwardShown
+        ? [
             {
-              disabled: !ready || !canGoBack,
-              icon: "chevron.backward",
-              id: "back",
-              label: "Back",
-              onPress: () => void send({ type: "navigation.back" }),
-            } satisfies NativeMenuOption,
-            {
-              disabled: !ready || !canGoForward,
               icon: "chevron.forward",
               id: "forward",
               label: "Forward",
-              onPress: () => void send({ type: "navigation.forward" }),
-            } satisfies NativeMenuOption,
-          ]),
-      ...(props.hosted?.menu ?? []),
-      ...(hasHistory
-        ? [
-            {
-              disabled: !ready,
-              icon: "clock",
-              id: "history",
-              label: "Tab history",
-              onPress: () => setShowHistory("all"),
+              onPress: navigateForward,
             } satisfies NativeMenuOption,
           ]
         : []),
+      ...(props.hosted?.menu ?? []),
       {
         disabled: !local && !channelReady,
         icon: "plus.square.on.square",
@@ -1382,7 +1384,18 @@ export function BrowserPage(props: {
             onPress: () => setSigningIn(true),
           },
         ],
-    tabsInMore === null ? [] : [tabsInMore],
+    pill !== "none" || pair !== null || placeAction === null
+      ? []
+      : [
+          agents
+            ? {
+                icon: "bubble.left",
+                id: "agents",
+                label: "In this tab",
+                onPress: placeAction.onShowAgents,
+              }
+            : { icon: "bubble.left", id: "ask", label: "Ask", onPress: placeAction.onAsk },
+        ],
     voice ? [{ id: "voice", ...voice }] : [],
     ...(pair?.menu ?? []),
     ...(pooledComputer === null
@@ -1416,71 +1429,54 @@ export function BrowserPage(props: {
   const hasBackHistory = hasHistory && history.entries.some((entry) => entry.index < history.index);
   const hasForwardHistory =
     hasHistory && history.entries.some((entry) => entry.index > history.index);
-  const backButton = useMemo(
-    () =>
-      regular
-        ? {
-            enabled: ready && canGoBack,
-            onPress: navigateBack,
-            onLongPress: hasBackHistory ? showBackHistory : undefined,
-          }
-        : null,
-    [canGoBack, hasBackHistory, navigateBack, ready, regular, showBackHistory],
-  );
-  const forwardButton = useMemo(
-    () =>
-      regular
-        ? {
-            enabled: ready && canGoForward,
-            onLongPress: hasForwardHistory ? showForwardHistory : undefined,
-            onPress: navigateForward,
-          }
-        : null,
-    [canGoForward, hasForwardHistory, navigateForward, ready, regular, showForwardHistory],
+  const pageHistory = (
+    <ToolbarGroup accessibilityLabel="Page history" axis={rail ? "vertical" : "horizontal"}>
+      <ToolbarButton
+        disabled={!canGoBack}
+        label="Back"
+        onPress={navigateBack}
+        symbol={rtl ? "chevron.right" : "chevron.left"}
+        {...(hasBackHistory ? { accessibilityHint: holdHint, onLongPress: showBackHistory } : {})}
+      />
+      {forwardShown ? (
+        <ToolbarButton
+          label="Forward"
+          onPress={navigateForward}
+          symbol={rtl ? "chevron.left" : "chevron.right"}
+          {...(hasForwardHistory
+            ? { accessibilityHint: holdHint, onLongPress: showForwardHistory }
+            : {})}
+        />
+      ) : null}
+    </ToolbarGroup>
   );
   const addressCapsule = (
     <AddressCapsule
       place={place}
       acting={acting}
       arriving={arrival !== 0}
-      back={backButton}
-      favicon={failed || navigation?.pendingUrl ? null : (liveTab?.favicon ?? null)}
-      forward={forwardButton}
-      hideAgentPill={pair !== null}
+      pill={pair === null ? pill : "none"}
       loading={loading}
       localManager={localManager}
+      menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}
       progress={viewer?.progress ?? null}
       onEdit={editAddress}
       swipe={swipe}
-      secure={
-        !navigationFailed &&
-        !navigation?.pendingUrl &&
-        (navigation?.security ? navigation.security === "https" : addressUrl.startsWith("https://"))
-      }
       site={site}
       wide={regular}
     />
   );
-  const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
-  const bar = (
+  const toolbar = (
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
-      <ToolbarLeave />
+      {rail ? null : pageHistory}
       {addressCapsule}
-      {rail ? null : <ToolbarTabs width={barWidth} />}
-      {rail ? null : more}
+      {rail ? null : <ToolbarDock axis="horizontal" />}
     </Toolbar>
   );
   const keyboardOpen = typing && ready && editable && tab !== undefined;
   const railShown = rail !== null && !keyboardUp && !keyboardOpen;
   const railNode =
-    rail === null ? null : (
-      <PageRail
-        more={more}
-        rail={rail}
-        shown={railShown}
-        tabs={<ToolbarTabs placement="rail" width={null} />}
-      />
-    );
+    rail === null ? null : <PageRail history={pageHistory} rail={rail} shown={railShown} />;
 
   // Where a streamed page stands. It cannot scroll beneath the status bar, nor the band a floating
   // head stands in, so it starts below them (`streamTop`). Under a floating head it rests below
@@ -1504,6 +1500,8 @@ export function BrowserPage(props: {
     slide.value = withTiming(slideTo, { duration: duration.enter });
   }, [slide, slideTo]);
   const zoom = usePageZoom(picture, pictureTop, keyboardOpen);
+  const edgeBack = useEdgeBack(Platform.OS === "ios" && canGoBack, rtl, navigateBack);
+  const stageGesture = useSimultaneousGestures(zoom.gesture, edgeBack);
   const offer =
     ready && tab !== undefined && !autoFit && !lifted && !zoom.zoomed
       ? fitOffer(clear, picture)
@@ -1562,7 +1560,7 @@ export function BrowserPage(props: {
       crashed={crashed}
       top={chrome?.barInsets?.top ?? pageHead}
       bottom={chrome?.barInsets?.bottom ?? (floats ? pageFoot : 0)}
-      onBack={canGoBack ? leaveFailedPage : null}
+      onBack={directions?.canGoBack === false ? null : leaveFailedPage}
       onRetry={retryPage}
       onSearch={searchErrorHost}
     />
@@ -1579,7 +1577,7 @@ export function BrowserPage(props: {
     floats && top ? (
       <PageEdge
         band={band}
-        bar={bar}
+        bar={toolbar}
         edge="top"
         floating={floating}
         label={expandLabel}
@@ -1590,7 +1588,7 @@ export function BrowserPage(props: {
     ) : null;
   const footEdge = (lead: ReactNode) => (
     <PageEdge
-      bar={top ? null : bar}
+      bar={top ? null : toolbar}
       edge="bottom"
       edgeRef={footView}
       floating={floats && !top ? floating : null}
@@ -1614,7 +1612,7 @@ export function BrowserPage(props: {
             onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
             testID="page-head"
           >
-            {bar}
+            {toolbar}
           </TopBandRow>
         ) : null}
         <View style={styles.native} testID="local-page">
@@ -1700,7 +1698,7 @@ export function BrowserPage(props: {
           onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
           testID="page-head"
         >
-          {bar}
+          {toolbar}
         </TopBandRow>
       ) : streamTop > 0 ? (
         <View style={{ height: streamTop }} />
@@ -1714,7 +1712,7 @@ export function BrowserPage(props: {
         ]}
         testID="page-column"
       >
-        <GestureDetector gesture={zoom.gesture}>
+        <GestureDetector gesture={stageGesture}>
           <View
             ref={stage}
             collapsable={false}
@@ -2096,6 +2094,28 @@ function usePageZoom(
 }
 
 const settle = { damping: 24, stiffness: 240 } as const;
+
+/**
+ * A swipe in from the leading edge of a page streamed from elsewhere goes back through its history,
+ * as this phone's own browser does over a page it draws.
+ */
+function useEdgeBack(enabled: boolean, rtl: boolean, onBack: () => void) {
+  return usePanGesture({
+    activeOffsetX: rtl ? -edgeWidth : edgeWidth,
+    enabled,
+    failOffsetY: [-edgeWidth, edgeWidth],
+    hitSlop: rtl ? { right: 0, width: edgeWidth } : { left: 0, width: edgeWidth },
+    maxPointers: 1,
+    onDeactivate: (event) => {
+      "worklet";
+      const travel = rtl ? -event.translationX : event.translationX;
+      if (!event.canceled && travel > 3 * edgeWidth) scheduleOnRN(onBack);
+    },
+  });
+}
+
+/** How near the edge the system's own back swipe starts. */
+const edgeWidth = 20;
 
 // Worklets capture their helpers at definition time, before later declarations are initialized.
 /** Keeps a zoomed picture covering its own place: no gap opens at either edge. */

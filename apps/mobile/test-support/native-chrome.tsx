@@ -32,6 +32,7 @@ export const toolbar = {
     readonly count?: number;
     readonly disabled?: boolean;
     readonly label: string;
+    readonly onLongPress?: () => void;
     readonly onPress: () => void;
   }) => (
     <button
@@ -40,6 +41,7 @@ export const toolbar = {
       }
       disabled={props.disabled}
       onClick={props.onPress}
+      onContextMenu={props.onLongPress}
     >
       {props.count === undefined ? null : countFace(props.count).drawn}
     </button>

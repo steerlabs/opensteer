@@ -4,11 +4,9 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 import { useAddressSwipe, type TabSwipe } from "./tab-swipe.js";
-import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
+import { headerFontScaleLimit, space } from "../theme.js";
 import { HostLine } from "../ui/address-text.js";
-import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
 import { useTabProgress } from "./local-tabs.js";
 import { PlaceAgentPill } from "./place-agent-pill.js";
@@ -35,42 +33,30 @@ const LoadingProgressLine = memo(function LoadingProgressLine(props: {
 });
 
 /**
- * The page itself, in the bar: where the page is wide, the way back through its
- * history, then its address on one clean line (site + favicon), and on the
- * trailing edge the inline Ask / Agent pill (`PlaceAgentPill`). Tapping the
- * site edits the address; tapping the pill opens "In this tab" or starts a new
- * task; dragging the capsule sideways moves to the next or previous tab, as
- * Safari's does. A line along its bottom edge says what is happening in the
- * page: the page loading, or an agent acting in it. The device a page runs on,
- * where that is not this phone, is in the page's More.
+ * The page itself, in the bar: its address on one clean line, and on the
+ * trailing edge the inline Ask / Agent pill (`PlaceAgentPill`) and the page's
+ * More, inside the capsule as Safari's menu is. Tapping the site edits the
+ * address; tapping the pill opens "In this tab" or starts a new task; dragging
+ * the capsule sideways moves to the next or previous tab, as Safari's does. A
+ * line along its bottom edge says what is happening in the page: the page
+ * loading, or an agent acting in it. The device a page runs on, where that is
+ * not this phone, is in the page's More.
  */
 export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly acting: boolean;
-  /** Given where the page's history has room beside the address; otherwise it is in the page's menu. */
-  readonly back: {
-    readonly enabled: boolean;
-    readonly onPress: () => void;
-    readonly onLongPress?: (() => void) | undefined;
-  } | null;
   /** Arrived here from another tab, so the address fades in as the page does. */
   readonly arriving?: boolean;
-  readonly favicon: string | null;
-  /** Given where Forward has room beside Back; otherwise it is in the page's menu. */
-  readonly forward: {
-    readonly enabled: boolean;
-    readonly onPress: () => void;
-    readonly onLongPress?: (() => void) | undefined;
-  } | null;
-  /** Hides the trailing Ask / Agent pill when a conversation is already open beside this page. */
-  readonly hideAgentPill?: boolean;
+  /** How much of the Ask / Agent pill the bar has room for (`pageBarRoom`). */
+  readonly pill: "mark" | "none" | "words";
   readonly loading: boolean;
   readonly localManager?: PhoneBrowserManager | null;
+  /** The page's More. */
+  readonly menu: ReactNode;
   readonly progress?: number | null;
   readonly onEdit: () => void;
   readonly swipe: TabSwipe;
   /** The tab, whose Ask / Agent pill sits at the capsule's trailing edge. */
   readonly place: { readonly hostClient: HostClient; readonly tabId: string };
-  readonly secure: boolean;
   readonly site: string | null;
   /** Wide bars show the lead task's title inside the agent pill; compact phones stay concise. */
   readonly wide?: boolean;
@@ -82,12 +68,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   const standing = leadPlaceStanding(ranked);
   const placeholder = "Search or enter address";
   const address = props.site === null ? "Address" : `Address, ${props.site}`;
-  const glyph =
-    props.favicon !== null ? (
-      <FaviconImage favicon={props.favicon} style={styles.favicon} />
-    ) : props.secure ? (
-      <Symbol name="lock" size={12} tint={color.muted} weight="semibold" />
-    ) : null;
   const miniLabelNode =
     props.site === null ? (
       <AppText
@@ -121,28 +101,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
     <GestureDetector gesture={swipe}>
       <View style={styles.slot}>
         <ToolbarCapsule>
-          {props.back === null ? null : (
-            <ShrinkFade>
-              <PageHistoryButton
-                enabled={props.back.enabled}
-                label="Previous page"
-                onPress={props.back.onPress}
-                onLongPress={props.back.onLongPress}
-                symbol="arrow.left"
-              />
-            </ShrinkFade>
-          )}
-          {props.forward === null ? null : (
-            <ShrinkFade>
-              <PageHistoryButton
-                enabled={props.forward.enabled}
-                label="Next page"
-                onPress={props.forward.onPress}
-                onLongPress={props.forward.onLongPress}
-                symbol="arrow.right"
-              />
-            </ShrinkFade>
-          )}
           <Pressable
             accessibilityActions={
               canSwitch
@@ -171,17 +129,12 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             accessibilityLabel={address}
             accessibilityRole="button"
             onPress={props.onEdit}
-            style={({ pressed }) => [
-              styles.address,
-              props.back === null && styles.addressLeading,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.address, pressed && styles.pressed]}
           >
             <Animated.View
               {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
               style={[styles.site, moved]}
             >
-              {glyph === null ? null : <ShrinkFade>{glyph}</ShrinkFade>}
               <ShrinkLabel
                 style={styles.addressLabel}
                 visibleWidth={props.site === null ? null : visibleHostWidth}
@@ -214,13 +167,15 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
           </Pressable>
           <ShrinkFade style={props.wide === true ? styles.agentFadeWide : undefined}>
             <PlaceAgentPill
-              hidden={props.hideAgentPill}
+              hidden={props.pill === "none"}
+              mark={props.pill === "mark"}
               hostClient={props.place.hostClient}
               ranked={ranked}
               tabId={props.place.tabId}
               wide={props.wide}
             />
           </ShrinkFade>
+          <ShrinkFade>{props.menu}</ShrinkFade>
           {props.loading ? (
             <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>
               <LoadingProgressLine
@@ -244,35 +199,6 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
 
 const arrive = FadeIn.duration(180);
 
-function PageHistoryButton(props: {
-  readonly enabled: boolean;
-  readonly label: string;
-  readonly onPress: () => void;
-  readonly onLongPress?: (() => void) | undefined;
-  readonly symbol: "arrow.left" | "arrow.right";
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityLabel={props.label}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: !props.enabled }}
-      disabled={!props.enabled}
-      hitSlop={{ left: space[8] }}
-      onLongPress={props.onLongPress}
-      accessibilityHint={props.onLongPress ? "Hold to show tab history" : undefined}
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.history, pressed && styles.pressed]}
-    >
-      <Symbol
-        name={props.symbol}
-        size={16}
-        tint={props.enabled ? color.text : color.mutedDim}
-        weight="semibold"
-      />
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   address: {
     alignItems: "flex-start",
@@ -281,21 +207,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     minWidth: 0,
     overflow: "hidden",
-    paddingEnd: space[6],
-    paddingStart: space[4],
+    paddingEnd: space[2],
+    paddingStart: space[12],
   },
-  addressLeading: { paddingStart: space[12] },
   agentFadeWide: { flexShrink: 1, minWidth: 0 },
-  favicon: { borderRadius: 3, height: 15, width: 15 },
-  history: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget - space[12],
-  },
   pressed: { opacity: 0.6 },
-  site: { alignItems: "center", flexDirection: "row", gap: space[6], width: "100%" },
+  site: { alignItems: "center", flexDirection: "row", width: "100%" },
   addressLabel: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   siteText: { flexShrink: 1 },
-  slot: { flex: 1, minWidth: 0 },
+  // As tall as the bar, which does not centre what a gesture wraps: the capsule is centred here.
+  slot: { alignSelf: "stretch", flex: 1, justifyContent: "center", minWidth: 0 },
 });

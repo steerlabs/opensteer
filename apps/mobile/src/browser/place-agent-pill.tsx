@@ -31,6 +31,8 @@ const pillHitSlop = { bottom: space[6], left: space[4], right: space[6], top: sp
  */
 export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   readonly hidden?: boolean | undefined;
+  /** Short of room, the agents are their dot alone; a screen reader still hears who is here. */
+  readonly mark?: boolean | undefined;
   readonly hostClient: HostClient;
   /** Optional pre-read ranking so a parent capsule and this pill share one subscription. */
   readonly ranked?: RankedPlaceAgents | undefined;
@@ -121,15 +123,17 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
       testID="place-agent-pill"
     >
       <StatusDot size={6} tone={dotTone[standing]} />
-      <AppText
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        style={styles.agentText}
-        tone={standing === "holding" ? "soft" : "default"}
-      >
-        {label}
-      </AppText>
+      {props.mark === true ? null : (
+        <AppText
+          maxFontSizeMultiplier={headerFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={styles.agentText}
+          tone={standing === "holding" ? "soft" : "default"}
+        >
+          {label}
+        </AppText>
+      )}
       {extra === null ? null : (
         <AppText
           maxFontSizeMultiplier={headerFontScaleLimit}
@@ -166,7 +170,7 @@ const styles = StyleSheet.create({
     gap: space[4],
     height: pillHeight,
     justifyContent: "center",
-    marginEnd: space[6],
+    minWidth: pillHeight,
     paddingHorizontal: space[8],
   },
   pressed: { opacity: 0.65 },
