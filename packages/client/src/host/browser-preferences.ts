@@ -34,7 +34,8 @@ function sameBrowserChoice(
 /** Device-local preference scoped to the signed-in person and deployment. */
 export class BrowserPreferences {
   #scope: ViewerIdentity | null = null;
-  #enabled = true;
+  /** Null until a stored answer is read, since a phone may not be able to read it yet. */
+  #suggesting: boolean | null = null;
   #choice: BrowserIdentityChoice | null = null;
   #choiceLoaded = false;
   #pinned: readonly string[] | null = null;
@@ -64,16 +65,10 @@ export class BrowserPreferences {
     this.#scope = scope;
     this.#choice = null;
     this.#choiceLoaded = false;
-    this.#enabled = true;
+    this.#suggesting = null;
     this.#pinned = null;
     this.#place = null;
     this.#notify();
-    try {
-      const key = this.#key();
-      if (key) this.#enabled = this.storage?.getItem(key) !== "false";
-    } catch {
-      /* Storage can be disabled by the person. */
-    }
   }
   #key(): string | null {
     return this.#scope
@@ -324,10 +319,18 @@ export class BrowserPreferences {
       : null;
   }
   get showSearchSuggestions(): boolean {
-    return this.#enabled;
+    if (this.#suggesting === null)
+      try {
+        const key = this.#key();
+        const stored = key ? this.storage?.getItem(key) : null;
+        if (stored != null) this.#suggesting = stored !== "false";
+      } catch {
+        /* Storage can be disabled by the person. */
+      }
+    return this.#suggesting ?? true;
   }
   set showSearchSuggestions(enabled: boolean) {
-    this.#enabled = enabled;
+    this.#suggesting = enabled;
     try {
       const key = this.#key();
       if (key) this.storage?.setItem(key, String(enabled));

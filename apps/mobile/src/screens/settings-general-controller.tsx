@@ -9,7 +9,7 @@ import type { MobileClientState } from "../client/mobile-client.js";
 import { useMobileSelector } from "../ui/mobile-client-context.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { GeneralSettingsForm } from "./settings-general-form.js";
-import type { QuietTasksSetting } from "./settings-form.types.js";
+import type { QuietTasksSetting, SearchSuggestionsSetting } from "./settings-form.types.js";
 import {
   deploymentSettingsModel,
   notificationSettingsModel,
@@ -65,6 +65,18 @@ export function GeneralSettingsController(): ReactNode {
           },
         };
 
+  const preferences = hostClient?.browserPreferences ?? null;
+  const [suggesting, setSuggesting] = useState(preferences?.showSearchSuggestions ?? true);
+  const searchSuggestions: SearchSuggestionsSetting | null =
+    preferences === null || snapshot?.searchSuggestionsAvailable !== true
+      ? null
+      : {
+          enabled: suggesting,
+          onChange: (enabled) => {
+            preferences.showSearchSuggestions = enabled;
+            setSuggesting(enabled);
+          },
+        };
   const interfaceSetting = useInterfaceSetting(hostClient);
   const deploymentModel = deploymentSettingsModel(selectedRow);
   const notificationModel = notificationSettingsModel(registrationState, notificationWorking);
@@ -117,6 +129,7 @@ export function GeneralSettingsController(): ReactNode {
           onNotificationAction={onNotificationAction}
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}
+          searchSuggestions={searchSuggestions}
           interface={interfaceSetting}
           storageError={storageFailure?.message ?? null}
           version={
