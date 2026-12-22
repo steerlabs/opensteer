@@ -14,7 +14,7 @@
     <main class="page">
       <div class="wrap">
         <header class="doc__head">
-          <p class="page__eyebrow">Effective December 3, 2026</p>
+          <p class="page__eyebrow">Effective December 22, 2026</p>
           <h1>Privacy Policy</h1>
           <p class="page__lede">
             TrendUp AI, Inc. operates Opensteer. This policy explains how Opensteer handles
@@ -53,9 +53,9 @@
               Your Opensteer Home keeps your work, including conversations, tasks, project data,
               browser profiles and connected-service configuration. It runs on your own Mac, on a
               server you run, or on an Opensteer Cloud Computer. A Home on your own Mac or server
-              keeps that work there, and our services don't receive it. The iPhone and iPad app
-              connects to your Home so you can give agents instructions, follow their replies and
-              respond to requests.
+              keeps that work there, and our services don't receive it. The iPhone, iPad and Android
+              apps connect to your Home so you can give agents instructions, follow their replies
+              and respond to requests.
             </p>
             <p>
               Our Account and connection services help you sign in, find your Homes and devices,
@@ -237,11 +237,18 @@
               stops new access; it does not retrieve information agents have already read. You can
               also change system permissions in iPhone Settings.
             </p>
+            <p>
+              These integrations are only available on iPhone. The Android app does not ask for
+              access to your calendar, contacts, location or photo library. It asks for microphone
+              access when you use live voice and, on Android 13 or later, for permission to show
+              notifications. You can change both in Android Settings.
+            </p>
             <h2 id="microphone-and-speech">Microphone and speech</h2>
             <p>
               If you choose supported on-device dictation, Apple's on-device speech recognizer
               converts audio into draft text. Dictation audio stays in native memory; the app sends
-              the words to your computer when you send the message.
+              the words to your computer when you send the message. The Android app does not offer
+              this dictation.
             </p>
             <p>
               Live voice uses OpenAI through Codex and your signed-in ChatGPT account on your
@@ -254,18 +261,18 @@
             <p>
               Notifications are optional and depend on your device settings and Account connection.
               Our Account service stores a push token associated with your app installation,
-              platform, preferences and Account so it can ask Apple Push Notification service to
-              deliver an alert. We also keep routing identifiers and delivery records, such as
-              task/thread identifiers, event type, timestamps, delivery status and retry
-              information.
+              platform, preferences and Account so it can ask Apple Push Notification service, or
+              Google's Firebase Cloud Messaging on Android, to deliver an alert. We also keep
+              routing identifiers and delivery records, such as task/thread identifiers, event type,
+              timestamps, delivery status and retry information.
             </p>
             <p>
               Your computer can encrypt a notification's title and message for your device before
-              sending it through the Account service and Apple. The Account service receives the
-              encrypted preview without its decryption key. Your device decrypts it; otherwise a
-              generic alert can appear. Your lock-screen notification settings determine what
-              someone near your phone may see. Turning notifications off does not retract an alert
-              already delivered.
+              sending it through the Account service and Apple or Google. The Account service
+              receives the encrypted preview without its decryption key. Your device decrypts it;
+              otherwise a generic alert can appear. Your lock-screen notification settings determine
+              what someone near your phone may see. Turning notifications off does not retract an
+              alert already delivered.
             </p>
             <h2 id="purposes-and-sharing">Purposes and sharing</h2>
             <p>
@@ -278,13 +285,14 @@
               process information needed for those functions. The Account deployment configuration
               uses Google Cloud infrastructure and Cloud SQL in the us-west1 region. Cloudflare
               provides Remote access tunnels and routing, and the addresses of Cloud Computers.
-              Apple and Google provide sign-in; Apple delivers iOS push notifications. Stripe
-              processes Cloud Computer payments. Google Cloud hosts Cloud Computers, S3-compatible
-              object storage keeps their encrypted backups, Google Cloud Secret Manager keeps the
-              backup keys, and a proxy provider carries their browsers' traffic. The website is
-              hosted on Vercel. Separately, when configured on our Account service,
-              already-validated anonymous Mac app telemetry batches may be forwarded to PostHog with
-              IP capture and GeoIP disabled.
+              Apple and Google provide sign-in; Apple delivers iOS push notifications and Google
+              delivers Android push notifications through Firebase Cloud Messaging. Stripe processes
+              Cloud Computer payments. Google Cloud hosts Cloud Computers, S3-compatible object
+              storage keeps their encrypted backups, Google Cloud Secret Manager keeps the backup
+              keys, and a proxy provider carries their browsers' traffic. The website is hosted on
+              Vercel. Separately, when configured on our Account service, already-validated
+              anonymous Mac app telemetry batches may be forwarded to PostHog with IP capture and
+              GeoIP disabled.
             </p>
             <p>
               Your chosen AI and connected-service providers also process information you instruct
