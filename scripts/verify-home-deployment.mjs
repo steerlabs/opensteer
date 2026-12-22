@@ -1095,7 +1095,7 @@ async function browserJourney(
     if (!expectedFailure) {
       await receiveBrowserPicture(`${baseUrl}/v1/media`, socketOptions, sessionId, surfaceId, url);
     }
-    const listing = docker(["top", container("browser-runtime", managed), "-eo", "pid,args"]);
+    const listing = docker(["top", container("browser-runtime"), "-eo", "pid,args"]);
     assert.match(listing, /\/ms-playwright\/.*(chrome|chromium)/u);
     assert.doesNotMatch(listing, /(?:^|\s)--no-sandbox(?:\s|$)/u);
   } finally {
