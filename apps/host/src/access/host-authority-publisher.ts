@@ -1,8 +1,8 @@
 import { safeMessage } from "@opensteer/shared/safeMessage";
+import { accountRetryDelay, reportsAccountFailure } from "./account-retry.js";
 
 export interface HostAuthorityPublisherOptions {
-  readonly baseDelayMs?: number;
-  readonly maximumDelayMs?: number;
+  readonly retryDelay?: typeof accountRetryDelay;
   readonly onError: (error: unknown) => void;
   readonly publish: () => Promise<void>;
 }
@@ -16,8 +16,7 @@ export interface HostAuthorityPublisherOptions {
  * traffic while the identity publication is still catching up.
  */
 export class HostAuthorityPublisher {
-  readonly #baseDelayMs: number;
-  readonly #maximumDelayMs: number;
+  readonly #retryDelay: typeof accountRetryDelay;
   readonly #onError: (error: unknown) => void;
   readonly #publish: () => Promise<void>;
   #active: Promise<void> | undefined;
@@ -29,16 +28,7 @@ export class HostAuthorityPublisher {
   #timer: NodeJS.Timeout | undefined;
 
   constructor(options: HostAuthorityPublisherOptions) {
-    const baseDelayMs = options.baseDelayMs ?? 5_000;
-    const maximumDelayMs = options.maximumDelayMs ?? 60 * 60_000;
-    if (!Number.isSafeInteger(baseDelayMs) || baseDelayMs < 1) {
-      throw new TypeError("Host authority publication base delay must be at least 1ms");
-    }
-    if (!Number.isSafeInteger(maximumDelayMs) || maximumDelayMs < baseDelayMs) {
-      throw new TypeError("Host authority publication delay cap must not be below its base delay");
-    }
-    this.#baseDelayMs = baseDelayMs;
-    this.#maximumDelayMs = maximumDelayMs;
+    this.#retryDelay = options.retryDelay ?? accountRetryDelay;
     this.#onError = options.onError;
     this.#publish = options.publish;
     this.#ready = new Promise<void>((resolve) => {
@@ -90,8 +80,8 @@ export class HostAuthorityPublisher {
       this.#resolveReady();
     } catch (error) {
       this.#failures += 1;
-      this.#report(error);
-      this.#schedule(Math.min(this.#maximumDelayMs, this.#baseDelayMs * 2 ** (this.#failures - 1)));
+      if (reportsAccountFailure(error, this.#failures)) this.#report(error);
+      this.#schedule(this.#retryDelay(error, this.#failures));
     }
   }
 

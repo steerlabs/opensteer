@@ -15,10 +15,8 @@ import type {
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { MainComputerRow } from "@opensteer/database";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
-import {
-  MainComputerAccountError,
-  MainComputerAccountUnreachable,
-} from "./main-computer-account-client.js";
+import { AccountUnreachable } from "../access/account-directory-client.js";
+import { MainComputerAccountError } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
 /** The `main_computer` row and its writes, in memory, with the database's rules. */
@@ -153,7 +151,7 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   readonly calls: string[] = [];
   #reach(call: string) {
     this.calls.push(call);
-    if (!this.reachable) throw new MainComputerAccountUnreachable(new Error("offline"));
+    if (!this.reachable) throw new AccountUnreachable(new Error("offline"));
   }
 
   /** The Account's current lease generation, and whether it was released at Sign out. */

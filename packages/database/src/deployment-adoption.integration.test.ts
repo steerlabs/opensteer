@@ -306,6 +306,17 @@ describeStore("adopting a Deployment", (test) => {
     expect(deployment.epoch).toBe(3);
   });
 
+  test("no app resumes on the new computer from a place it reached on the old one", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-feed-epoch");
+    const feed = () =>
+      f.database.selectFrom("clientSyncState").select("epoch").executeTakeFirstOrThrow();
+    const before = await feed();
+    await adopt(f);
+    expect((await feed()).epoch).not.toBe(before.epoch);
+  });
+
   test("adopting clears the backup marks an earlier release left on the source", async ({
     storeFixture: f,
   }) => {

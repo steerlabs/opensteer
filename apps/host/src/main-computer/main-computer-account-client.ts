@@ -28,7 +28,7 @@ import {
   type MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { ControlPlaneErrorResponseSchema } from "@opensteer/control-plane-protocol";
-import { AccountRequestError } from "../access/account-directory-client.js";
+import { AccountRequestError, AccountUnreachable } from "../access/account-directory-client.js";
 
 /** Where this Home's Account is and the credential it signs in with; null when not linked. */
 export interface MainComputerAccountLink {
@@ -53,19 +53,6 @@ export interface MainComputerAccount {
     transferId: string,
     request: HostTransferCompleteRequest,
   ): Promise<HostTransferCompleteResponse>;
-}
-
-/** The Account could not be reached, or did not answer in time: nothing is known of the effect. */
-export class MainComputerAccountUnreachable extends OpensteerError {
-  constructor(cause?: unknown) {
-    super({
-      cause,
-      code: "timeout",
-      message: "Couldn't reach your Opensteer account. Check this computer's internet connection.",
-      retryable: true,
-    });
-    this.name = "MainComputerAccountUnreachable";
-  }
 }
 
 const maximumResponseBytes = 32 * 1024;
@@ -214,7 +201,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new MainComputerAccountUnreachable(error);
+      throw new AccountUnreachable(error);
     }
     if (!response.ok) {
       const refusal = await mainComputerRefusalReason(response);
@@ -282,7 +269,7 @@ async function mainComputerRefusalReason(
 /** Whether an Account failure is one where nothing is known (retry later), not a refusal. */
 export function accountUnavailable(error: unknown): boolean {
   return (
-    error instanceof MainComputerAccountUnreachable ||
+    error instanceof AccountUnreachable ||
     (error instanceof AccountRequestError && (error.status >= 500 || error.status === 429))
   );
 }

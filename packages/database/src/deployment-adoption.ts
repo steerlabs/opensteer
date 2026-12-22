@@ -251,6 +251,12 @@ export async function completeDeploymentAdoption(
     // The Personal mutation fence first, as in every Personal write, then main_computer, then
     // rebind/identity, then personal_remote_account_link (strictly following databaseLockOrder).
     await repairPersonalStateInMigration(transaction, async () => {
+      // The old computer went on counting its feed after the archive was written (its own move's
+      // last steps, at least), so no app may resume here from a place it reached there.
+      await transaction
+        .updateTable("clientSyncState")
+        .set({ epoch: sql<string>`gen_random_uuid()` })
+        .execute();
       await resetAdoptedMainComputer(transaction, input.completion, now);
       await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
         transaction,

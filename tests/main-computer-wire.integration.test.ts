@@ -430,7 +430,7 @@ integration("main computer wire agreement: real Host client against real Account
       resolveTarget: input.resolveTarget,
       renewLease: () => keeper.renewNow(),
       now: () => clock.wall(),
-      retryBaseMs: 50,
+      retryDelay: () => 50,
     });
     return {
       state,
@@ -550,7 +550,7 @@ integration("main computer wire agreement: real Host client against real Account
       }),
       completionIssuer: async () => listener.origin,
       bootTimeoutMs: 5_000,
-      retryBaseMs: 50,
+      retryDelay: () => 50,
     });
     return { keys, hostInstanceId, state, client, keeper };
   }

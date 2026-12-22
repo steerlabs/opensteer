@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   OpensteerError,
   createId,
@@ -8,7 +9,7 @@ import {
 } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
-import { withDatabaseTransaction } from "./connection.js";
+import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
 import type { DatabaseSchema, MainComputerTable } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
@@ -23,34 +24,46 @@ export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "mov
 
 export type MainComputerRow = Selectable<MainComputerTable>;
 
-/** The one reading of the row; the SQL twin is `homeWorkHeld` in `resource-access.ts`. */
-export function mainComputerStanding(
-  row:
-    | (Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
-        readonly pendingCompletionTransferId?: string | null;
-      })
-    | undefined,
-  now: Date,
-): MainComputerStanding {
+type StandingFacts =
+  | (Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
+      readonly pendingCompletionTransferId?: string | null;
+    })
+  | undefined;
+
+/** The row as recorded, whatever the time is: a lease it holds counts until it is cleared. */
+function recordedStanding(row: StandingFacts): MainComputerStanding {
   if (!row) return "ok";
   if (row.supersededEpoch !== null) return "moved";
   if (row.pendingCompletionTransferId != null) return "waiting-to-confirm";
   if (row.sealedAt !== null) return "moving";
-  if (!row.leaseUntil || row.leaseUntil.getTime() <= now.getTime()) return "waiting-to-confirm";
-  return "ok";
+  return row.leaseUntil ? "ok" : "waiting-to-confirm";
+}
+
+/**
+ * Whether work may start at `now`: a lease that ran out holds it at once, before the lease keeper
+ * clears it. The SQL twin is `homeWorkHeld` in `resource-access.ts`.
+ */
+export function mainComputerStanding(row: StandingFacts, now: Date): MainComputerStanding {
+  const recorded = recordedStanding(row);
+  return recorded === "ok" && row?.leaseUntil && row.leaseUntil.getTime() <= now.getTime()
+    ? "waiting-to-confirm"
+    : recorded;
 }
 
 /** The steps of a move this Home started, as recorded so a restart resumes it. */
 export type MainComputerChangeStep =
   "beginning" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
 
-/** What the apps read about the main computer; undefined on a Home the Account does not manage. */
+/**
+ * What the apps read about the main computer; undefined on a Home the Account does not manage. It
+ * reads the row and never the clock, so it changes only when a write changes the row, and
+ * `writeMainComputer` publishes every one of those.
+ */
 export function mainComputerStatus(
   row: MainComputerRow | undefined,
-  now: Date,
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
-  const state = mainComputerStanding(row, now);
+  const state = recordedStanding(row);
   const change = row.change as {
     step?: MainComputerChangeStep;
     fraction?: number;
@@ -152,13 +165,41 @@ export async function readMainComputer(
     .executeTakeFirst();
 }
 
+/**
+ * How every write of the row is made: in one commit with the row of the apps' feed that says what
+ * the write changed of `mainComputerStatus`, if it changed anything they read.
+ */
+async function writeMainComputer<Result>(
+  database: Kysely<DatabaseSchema>,
+  write: (transaction: PersonalMutationTransaction) => Promise<Result>,
+): Promise<Result> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const before = mainComputerStatus(await readMainComputer(transaction));
+    const result = await write(transaction);
+    const after = mainComputerStatus(await readMainComputer(transaction));
+    if (after && !isDeepStrictEqual(before, after))
+      mutation.change(
+        {
+          scopeKey: "shell",
+          entityKind: "main-computer",
+          entityId: "primary",
+          operation: "upsert",
+        },
+        () => after,
+      );
+    return result;
+  });
+}
+
 /** The Home becomes account-managed: from now on it starts work only under a lease. */
 export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): Promise<void> {
-  await database
-    .insertInto("mainComputer")
-    .values({ singletonKey: "primary", change: null })
-    .onConflict((conflict) => conflict.column("singletonKey").doNothing())
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", change: null })
+      .onConflict((conflict) => conflict.column("singletonKey").doNothing())
+      .execute(),
+  );
 }
 
 /** A lease the Account granted this Host process, counted from when it was asked for. Never after superseded. */
@@ -166,12 +207,14 @@ export async function recordLeaseRenewed(
   database: Kysely<DatabaseSchema>,
   input: { readonly leaseUntil: Date; readonly renewedAt: Date },
 ): Promise<boolean> {
-  const result = await database
-    .updateTable("mainComputer")
-    .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
-    .where("singletonKey", "=", "primary")
-    .where("supersededEpoch", "is", null)
-    .executeTakeFirst();
+  const result = await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
+      .where("singletonKey", "=", "primary")
+      .where("supersededEpoch", "is", null)
+      .executeTakeFirst(),
+  );
   return result.numUpdatedRows > 0n;
 }
 
@@ -181,12 +224,14 @@ export async function recordLeaseRenewed(
  * can make it current again; only a renewal this Host process sends holds one.
  */
 export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ leaseUntil: null, updatedAt: new Date() })
-    .where("singletonKey", "=", "primary")
-    .where("leaseUntil", "is not", null)
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ leaseUntil: null, updatedAt: new Date() })
+      .where("singletonKey", "=", "primary")
+      .where("leaseUntil", "is not", null)
+      .execute(),
+  );
 }
 
 /** The Account refused this computer's proof for its time (`at`), or accepted it (null). */
@@ -194,11 +239,13 @@ export async function recordClockWrong(
   database: Kysely<DatabaseSchema>,
   at: Date | null,
 ): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ clockWrongAt: at })
-    .where("singletonKey", "=", "primary")
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ clockWrongAt: at })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
 }
 
 /**
@@ -209,11 +256,13 @@ export async function recordLeaseTaken(
   database: Kysely<DatabaseSchema>,
   at: Date | null,
 ): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ leaseTakenAt: at })
-    .where("singletonKey", "=", "primary")
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ leaseTakenAt: at })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
 }
 
 /**
@@ -225,19 +274,21 @@ export async function recordSuperseded(
   database: Kysely<DatabaseSchema>,
   input: { readonly epoch: number; readonly at: Date },
 ): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({
-      supersededEpoch: sql<number>`coalesce(superseded_epoch, ${input.epoch})`,
-      supersededAt: sql<Date>`coalesce(superseded_at, ${input.at})`,
-      change: sql<Record<string, unknown> | null>`change - 'dataKey' - 'downloadToken'`,
-      leaseUntil: null,
-      pendingCompletionTransferId: null,
-      pendingCompletionToken: null,
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({
+        supersededEpoch: sql<number>`coalesce(superseded_epoch, ${input.epoch})`,
+        supersededAt: sql<Date>`coalesce(superseded_at, ${input.at})`,
+        change: sql<Record<string, unknown> | null>`change - 'dataKey' - 'downloadToken'`,
+        leaseUntil: null,
+        pendingCompletionTransferId: null,
+        pendingCompletionToken: null,
+        updatedAt: new Date(),
+      })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
 }
 
 /**
@@ -255,7 +306,7 @@ export async function recordTransferCompleted(
   },
 ): Promise<boolean> {
   const now = new Date();
-  return withDatabaseTransaction(database, async (transaction) => {
+  return writeMainComputer(database, async (transaction) => {
     const updated = await transaction
       .updateTable("mainComputer")
       .set({
@@ -316,15 +367,17 @@ export async function sealMainComputer(
   database: Kysely<DatabaseSchema>,
   input: { readonly transferId: string; readonly at: Date },
 ): Promise<void> {
-  const sealed = await database
-    .updateTable("mainComputer")
-    .set({ sealedTransferId: input.transferId, sealedAt: input.at, updatedAt: new Date() })
-    .where("singletonKey", "=", "primary")
-    .where("supersededEpoch", "is", null)
-    .where((eb) =>
-      eb.or([eb("sealedTransferId", "is", null), eb("sealedTransferId", "=", input.transferId)]),
-    )
-    .executeTakeFirst();
+  const sealed = await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ sealedTransferId: input.transferId, sealedAt: input.at, updatedAt: new Date() })
+      .where("singletonKey", "=", "primary")
+      .where("supersededEpoch", "is", null)
+      .where((eb) =>
+        eb.or([eb("sealedTransferId", "is", null), eb("sealedTransferId", "=", input.transferId)]),
+      )
+      .executeTakeFirst(),
+  );
   if (sealed.numUpdatedRows === 0n)
     throw new OpensteerError({
       code: "conflict",
@@ -337,13 +390,15 @@ export async function unsealMainComputer(
   database: Kysely<DatabaseSchema>,
   transferId: string,
 ): Promise<boolean> {
-  const result = await database
-    .updateTable("mainComputer")
-    .set({ sealedTransferId: null, sealedAt: null, updatedAt: new Date() })
-    .where("singletonKey", "=", "primary")
-    .where("sealedTransferId", "=", transferId)
-    .where("supersededEpoch", "is", null)
-    .executeTakeFirst();
+  const result = await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ sealedTransferId: null, sealedAt: null, updatedAt: new Date() })
+      .where("singletonKey", "=", "primary")
+      .where("sealedTransferId", "=", transferId)
+      .where("supersededEpoch", "is", null)
+      .executeTakeFirst(),
+  );
   return result.numUpdatedRows > 0n;
 }
 
@@ -352,14 +407,16 @@ export async function writeMainComputerChange(
   database: Kysely<DatabaseSchema>,
   change: Readonly<Record<string, unknown>> | null,
 ): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({
-      change: change === null ? null : jsonValue(change),
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({
+        change: change === null ? null : jsonValue(change),
+        updatedAt: new Date(),
+      })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
 }
 
 /**
@@ -371,19 +428,21 @@ export async function recordDeclinedCloudComputer(
   computerId: string,
 ): Promise<void> {
   const entry = JSON.stringify([computerId]);
-  await database
-    .updateTable("mainComputer")
-    .set({
-      declinedCloudComputerIds: sql<readonly string[]>`
-        case
-          when declined_cloud_computer_ids @> ${entry}::jsonb then declined_cloud_computer_ids
-          else declined_cloud_computer_ids || ${entry}::jsonb
-        end
-      `,
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({
+        declinedCloudComputerIds: sql<readonly string[]>`
+          case
+            when declined_cloud_computer_ids @> ${entry}::jsonb then declined_cloud_computer_ids
+            else declined_cloud_computer_ids || ${entry}::jsonb
+          end
+        `,
+        updatedAt: new Date(),
+      })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
 }
 
 /** Records in the Home's audit log that Opensteer started moving to a newly bought Cloud Computer. */

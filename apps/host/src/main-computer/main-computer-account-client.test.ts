@@ -1,11 +1,11 @@
 import { generateKeyPairSync } from "node:crypto";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
+import { AccountUnreachable } from "../access/account-directory-client.js";
 import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import {
   MainComputerAccountClient,
   MainComputerAccountError,
-  MainComputerAccountUnreachable,
   accountUnavailable,
 } from "./main-computer-account-client.js";
 
@@ -145,7 +145,7 @@ describe("MainComputerAccountClient", () => {
       }) as typeof globalThis.fetch,
     });
     const error = await offline.cancelTransfer("dtr_1").catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(MainComputerAccountUnreachable);
+    expect(error).toBeInstanceOf(AccountUnreachable);
     expect(accountUnavailable(error)).toBe(true);
     const busy = client(() => json({}, 503));
     expect(

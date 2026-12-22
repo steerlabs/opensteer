@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountUnreachable } from "./account-directory-client.js";
 import { HostAuthorityPublisher } from "./host-authority-publisher.js";
 
 describe("HostAuthorityPublisher", () => {
@@ -15,7 +16,11 @@ describe("HostAuthorityPublisher", () => {
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("control plane unreachable"))
       .mockResolvedValue(undefined);
-    const publisher = new HostAuthorityPublisher({ baseDelayMs: 1_000, onError: vi.fn(), publish });
+    const publisher = new HostAuthorityPublisher({
+      onError: vi.fn(),
+      publish,
+      retryDelay: () => 1_000,
+    });
     let ready = false;
     void publisher.ready().then(() => {
       ready = true;
@@ -33,57 +38,25 @@ describe("HostAuthorityPublisher", () => {
     await publisher.close();
   });
 
-  it("retries with exponential backoff until the Account accepts the identity", async () => {
+  it("asks again soon while the Account is out of reach, reporting it once, and stops once accepted", async () => {
     const onError = vi.fn();
-    const publish = vi
-      .fn<() => Promise<void>>()
-      .mockRejectedValueOnce(new Error("control plane unreachable"))
-      .mockRejectedValueOnce(new Error("control plane unreachable"))
-      .mockResolvedValue(undefined);
-    const publisher = new HostAuthorityPublisher({ baseDelayMs: 5_000, onError, publish });
+    let reachable = false;
+    const publish = vi.fn(async () => {
+      if (!reachable) throw new AccountUnreachable(new Error("offline"));
+    });
+    const publisher = new HostAuthorityPublisher({ onError, publish });
 
     publisher.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(publish).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(8 * 60 * 60_000);
     expect(onError).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(publish).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(publish).toHaveBeenCalledTimes(2);
-
-    await vi.advanceTimersByTimeAsync(9_999);
-    expect(publish).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(publish).toHaveBeenCalledTimes(3);
-
+    // The network came back: accepted within seconds, however long it was away.
+    reachable = true;
+    const attempts = publish.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(publish).toHaveBeenCalledTimes(attempts + 1);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(publish).toHaveBeenCalledTimes(3);
-    expect(onError).toHaveBeenCalledTimes(2);
-
-    await publisher.close();
-  });
-
-  it("caps the retry delay", async () => {
-    const publish = vi.fn(async () => {
-      throw new Error("control plane unreachable");
-    });
-    const publisher = new HostAuthorityPublisher({
-      baseDelayMs: 1_000,
-      maximumDelayMs: 4_000,
-      onError: vi.fn(),
-      publish,
-    });
-
-    publisher.start();
-    await vi.advanceTimersByTimeAsync(0);
-    // 1s, 2s, 4s, then the cap holds every later delay at 4s.
-    await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
-    expect(publish).toHaveBeenCalledTimes(4);
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(publish).toHaveBeenCalledTimes(5);
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(publish).toHaveBeenCalledTimes(6);
+    expect(publish).toHaveBeenCalledTimes(attempts + 1);
 
     await publisher.close();
   });
@@ -92,7 +65,7 @@ describe("HostAuthorityPublisher", () => {
     const publish = vi.fn(async () => {
       throw new Error("control plane unreachable");
     });
-    const publisher = new HostAuthorityPublisher({ baseDelayMs: 5_000, onError: vi.fn(), publish });
+    const publisher = new HostAuthorityPublisher({ onError: vi.fn(), publish });
 
     publisher.start();
     await vi.advanceTimersByTimeAsync(0);
@@ -106,7 +79,6 @@ describe("HostAuthorityPublisher", () => {
   it("redacts the Host credential out of reported failures", async () => {
     const onError = vi.fn();
     const publisher = new HostAuthorityPublisher({
-      baseDelayMs: 5_000,
       onError,
       publish: async () => {
         throw new Error(`rejected Bearer osc_${"a".repeat(43)} for osc_${"b".repeat(43)}`);

@@ -14,11 +14,11 @@ import {
   mainComputerStanding,
   mainComputerStatus,
   type MainComputerChangeStep,
-  type MainComputerRow,
 } from "@opensteer/database";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import { accountRetryDelay, reportsAccountFailure } from "../access/account-retry.js";
 import {
   accountUnavailable,
   MainComputerAccountError,
@@ -75,9 +75,8 @@ export interface MainComputerChangePorts {
     readonly computerId: string;
     readonly name: string;
   }) => Promise<void>;
-  readonly onChanged?: () => void;
   readonly onError?: (error: unknown) => void;
-  readonly retryBaseMs?: number;
+  readonly retryDelay?: typeof accountRetryDelay;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
 }
@@ -114,7 +113,6 @@ interface StoredChange {
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
 }
 
-const retryMaximumMs = 5 * 60 * 1_000;
 const progressEveryMs = 1_000;
 /**
  * How often writing the archive may fail for a reason that may pass before the move ends: never
@@ -215,10 +213,6 @@ export class MainComputerChange {
     this.#now = ports.now ?? Date.now;
   }
 
-  status(row: MainComputerRow | undefined): MainComputerStatus | undefined {
-    return mainComputerStatus(row, new Date(this.#now()));
-  }
-
   /** At boot: carries on a move a restart interrupted. */
   async resume(): Promise<void> {
     if (await this.#read()) this.#kick();
@@ -244,7 +238,7 @@ export class MainComputerChange {
           true,
         );
       await this.#beginMove(target);
-      return this.status(await this.#ports.state.read())!;
+      return mainComputerStatus(await this.#ports.state.read())!;
     });
   }
 
@@ -299,7 +293,6 @@ export class MainComputerChange {
     if (automaticCloudComputer) {
       await this.#ports.recordAutomaticMoveAudit?.(automaticCloudComputer);
     }
-    this.#ports.onChanged?.();
     this.#kick();
   }
 
@@ -319,10 +312,9 @@ export class MainComputerChange {
         // The person's own Stop: nothing starts it again by itself.
         const { again: _again, ...stopped } = change;
         await this.#ports.state.writeChange({ ...stopped, step: "cancelling" });
-        this.#ports.onChanged?.();
       }
       this.#interrupt();
-      return this.status(await this.#ports.state.read())!;
+      return mainComputerStatus(await this.#ports.state.read())!;
     });
   }
 
@@ -348,7 +340,6 @@ export class MainComputerChange {
         ...(current.automatic ? { again: true as const } : {}),
       };
       await this.#ports.state.writeChange({ ...cancelling });
-      this.#ports.onChanged?.();
       this.#interrupt();
       return cancelling;
     });
@@ -392,7 +383,6 @@ export class MainComputerChange {
         : sentAt.getTime() > Date.parse(change.transferRecordedAt);
       if (!ended) return;
       await this.#ports.state.writeChange({ ...change, step: "cancelling", ended: true });
-      this.#ports.onChanged?.();
       this.#interrupt();
     }).catch((error: unknown) => this.#ports.onError?.(error));
   }
@@ -475,13 +465,8 @@ export class MainComputerChange {
         if (controller.signal.aborted) continue;
         failures += 1;
         this.#failedAttempts += 1;
-        this.#ports.onError?.(error);
-        await this.#pause(
-          Math.min(
-            (this.#ports.retryBaseMs ?? 5_000) * 2 ** Math.min(failures - 1, 10),
-            retryMaximumMs,
-          ),
-        );
+        if (reportsAccountFailure(error, failures)) this.#ports.onError?.(error);
+        await this.#pause((this.#ports.retryDelay ?? accountRetryDelay)(error, failures));
       } finally {
         this.#step = undefined;
       }
@@ -505,7 +490,6 @@ export class MainComputerChange {
       const current = await this.#read();
       if (!current || current.step !== from.step || current.transferId !== from.transferId) return;
       await this.#ports.state.writeChange({ ...current, ...next });
-      this.#ports.onChanged?.();
     });
   }
 
@@ -532,7 +516,6 @@ export class MainComputerChange {
                 await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
               }
               await this.#ports.state.writeChange(null);
-              this.#ports.onChanged?.();
             }
           });
           throw error;
@@ -664,7 +647,6 @@ export class MainComputerChange {
       if (!current || current.step !== from.step || current.transferId !== from.transferId) return;
       const { again: _again, ...stopped } = current;
       await this.#ports.state.writeChange({ ...stopped, step: "cancelling", failure });
-      this.#ports.onChanged?.();
     });
   }
 
@@ -711,7 +693,6 @@ export class MainComputerChange {
       await this.#ports.state.writeChange(null);
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
-      this.#ports.onChanged?.();
       return current.again === true;
     });
     // The lease's answer names the Cloud Computer still waiting, and the move starts again.

@@ -308,12 +308,7 @@ export class AccountDirectoryClient {
           : AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new OpensteerError({
-        cause: error,
-        code: "timeout",
-        message: accountUnreachableMessage,
-        retryable: true,
-      });
+      throw new AccountUnreachable(error);
     }
     if (!response.ok) {
       let accountError;
@@ -337,7 +332,18 @@ export class AccountDirectoryClient {
   }
 }
 
-const accountUnreachableMessage = "Couldn't reach Opensteer. Check this Mac's internet connection.";
+/** The Account could not be reached, or did not answer in time: nothing is known of the effect. */
+export class AccountUnreachable extends OpensteerError {
+  constructor(cause?: unknown) {
+    super({
+      cause,
+      code: "timeout",
+      message: "Couldn't reach your Opensteer account. Check this computer's internet connection.",
+      retryable: true,
+    });
+    this.name = "AccountUnreachable";
+  }
+}
 
 /**
  * The Account's answer, as an OpensteerError so the Host passes a sentence a

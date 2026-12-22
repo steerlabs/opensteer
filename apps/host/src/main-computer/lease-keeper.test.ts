@@ -45,12 +45,14 @@ function keeper(
     readonly clock?: ManualLeaseClock;
     readonly kind?: "mac" | "cloud-computer";
     readonly fallbackName?: string;
+    readonly retryDelay?: () => number;
   } = {},
 ) {
   const state = input.state ?? new MemoryMainComputerState();
   const account = input.account ?? new FakeMainComputerAccount();
   const clock = input.clock ?? new ManualLeaseClock();
   const events: string[] = [];
+  const errors: unknown[] = [];
   const waiting: { readonly computerId: string; readonly name: string }[] = [];
   const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
@@ -78,12 +80,46 @@ function keeper(
     onSuperseded: (epoch) =>
       events.push(`superseded:${epoch}:${state.row?.supersededEpoch ?? "not-recorded"}`),
     onWaitingCloudComputer: (computer) => waiting.push(computer),
+    onError: (error) => errors.push(error),
     bootTimeoutMs: 1_000,
-    retryBaseMs: 1_000,
+    ...(input.retryDelay ? { retryDelay: input.retryDelay } : {}),
   });
+  /** Whether work may start now, as `homeWorkHeld` reads it. */
   const standing = async () => mainComputerStanding(await state.read(), new Date(clock.wall()));
-  return { state, account, clock, events, waiting, keeper: instance, standing, proof };
+  /** What the apps show. */
+  const shown = () => mainComputerStatus(state.row)?.state;
+  return {
+    state,
+    account,
+    clock,
+    events,
+    errors,
+    waiting,
+    keeper: instance,
+    standing,
+    shown,
+    proof,
+  };
 }
+
+/** Time passes with the computer awake: both clocks run, and the timers with them. */
+async function pass(clock: ManualLeaseClock, ms: number) {
+  for (let left = ms; left > 0; left -= 1_000) {
+    const step = Math.min(left, 1_000);
+    clock.advance(step);
+    await vi.advanceTimersByTimeAsync(step);
+  }
+}
+
+/** The computer sleeps: only the wall clock runs, and no timer does. */
+function sleep(clock: ManualLeaseClock, ms: number) {
+  clock.wallMs += ms;
+}
+
+/** The longest `accountRetryDelay` waits while the Account is out of reach. */
+const unreachableRetryMs = 10_000;
+/** The longest a wait takes to notice the clocks moved. */
+const clockCheckMs = 5_000;
 
 describe("MainComputerLeaseKeeper", () => {
   beforeEach(() => {
@@ -126,7 +162,7 @@ describe("MainComputerLeaseKeeper", () => {
     expect(state.row?.leaseUntil?.getTime()).toBe(
       sent + 3_600_000 - hostLeaseClockMarginMilliseconds,
     );
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
     // Renewed under the generation the Account issued for this start.
     expect(account.leases.map((request) => request.leaseGeneration)).toEqual([undefined, 1]);
     expect(account.leases[1]?.leaseStart).toBeUndefined();
@@ -142,7 +178,7 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
-  it("never trusts a saved, unexpired lease at start: it waits while the Account is out of reach, retrying with backoff", async () => {
+  it("never trusts a saved, unexpired lease at start: it waits while the Account is out of reach, and keeps asking", async () => {
     const clock = new ManualLeaseClock();
     const state = new MemoryMainComputerState();
     await state.ensure();
@@ -154,12 +190,11 @@ describe("MainComputerLeaseKeeper", () => {
     await lease.start();
     expect(await standing()).toBe("waiting-to-confirm");
     expect(state.row!.leaseUntil).toBeNull();
-    clock.advance(10 * 60_000);
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await pass(clock, 10 * 60_000);
     expect(account.calls.length).toBeGreaterThan(2);
     expect(await standing()).toBe("waiting-to-confirm");
     account.reachable = true;
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, unreachableRetryMs);
     expect(await standing()).toBe("ok");
     expect(events).toEqual(["work-may-start"]);
     lease.close();
@@ -223,8 +258,7 @@ describe("MainComputerLeaseKeeper", () => {
     account.reachable = false;
     // The wall clock goes back an hour while the lease runs on.
     clock.wallMs -= 3_600_000;
-    clock.monotonicMs += 3_600_000;
-    await vi.advanceTimersByTimeAsync(3_600_000);
+    await pass(clock, 3_600_000);
     expect(await standing()).toBe("waiting-to-confirm");
     expect(state.row?.leaseUntil).toBeNull();
     lease.close();
@@ -236,8 +270,7 @@ describe("MainComputerLeaseKeeper", () => {
     await lease.start();
     expect(state.row?.leaseUntil).not.toBeNull();
     account.reachable = false;
-    // Asleep: the monotonic clock stood still while the wall clock passed the lease's end.
-    clock.wallMs += 2 * 3_600_000;
+    sleep(clock, 2 * 3_600_000);
     await lease.renewNow();
     expect(state.row?.leaseUntil).toBeNull();
     lease.close();
@@ -261,8 +294,7 @@ describe("MainComputerLeaseKeeper", () => {
       // Not left to run out: ended durably, though its clock had most of an hour left.
       expect(state.row!.leaseUntil).toBeNull();
       expect(await standing()).toBe("waiting-to-confirm");
-      // Nor revived by the expiry timer it had armed.
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await pass(clock, 10 * 60_000);
       expect(await standing()).toBe("waiting-to-confirm");
       lease.close();
     }
@@ -295,16 +327,14 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await copy.standing()).toBe("ok");
     expect(account.generation).toBe(2);
     // The original's next renewal is refused; it never asks for a fresh generation again.
-    clock.advance(hostLeaseRenewIntervalMilliseconds);
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
     expect(await original.standing()).toBe("waiting-to-confirm");
-    expect(mainComputerStatus(original.state.row, new Date(clock.wall()))).toMatchObject({
+    expect(mainComputerStatus(original.state.row)).toMatchObject({
       state: "waiting-to-confirm",
       startedElsewhere: true,
     });
     const asked = account.leases.length;
-    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
-    clock.advance(10 * hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
     // Only the copy renews meanwhile, always under its own generation; it never stops working.
     expect(account.leases.slice(asked).every((request) => request.leaseGeneration === 2)).toBe(
       true,
@@ -317,12 +347,10 @@ describe("MainComputerLeaseKeeper", () => {
     const restarted = keeper({ state: original.state, account, clock });
     await restarted.keeper.start();
     expect(await restarted.standing()).toBe("ok");
-    expect(mainComputerStatus(restarted.state.row, new Date(clock.wall()))).not.toHaveProperty(
-      "startedElsewhere",
-    );
+    expect(mainComputerStatus(restarted.state.row)).not.toHaveProperty("startedElsewhere");
     await copy.keeper.renewNow();
     expect(await copy.standing()).toBe("waiting-to-confirm");
-    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
     expect(account.generation).toBe(3);
     expect(await copy.standing()).toBe("waiting-to-confirm");
     copy.keeper.close();
@@ -330,17 +358,17 @@ describe("MainComputerLeaseKeeper", () => {
   });
 
   it("retries a first renewal whose answer was lost without a generation, and works under the one granted", async () => {
-    const { account, keeper: lease, standing } = keeper();
+    const { account, clock, keeper: lease, standing } = keeper();
     vi.spyOn(account, "lease").mockImplementationOnce(async (request) => {
       await FakeMainComputerAccount.prototype.lease.call(account, request);
       throw new MainComputerAccountError({ request: "Lease", status: 503, refusal: null });
     });
     await lease.start();
     expect(await standing()).toBe("waiting-to-confirm");
-    await vi.advanceTimersByTimeAsync(1_000);
+    await pass(clock, 2_000);
     expect(await standing()).toBe("ok");
     expect(account.generation).toBe(2);
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
     expect(account.leases.map((request) => request.leaseGeneration)).toEqual([
       undefined,
       undefined,
@@ -354,11 +382,10 @@ describe("MainComputerLeaseKeeper", () => {
     const { account, clock, keeper: lease, standing } = keeper();
     await lease.start();
     account.reachable = false;
-    clock.advance(5 * 3_600_000);
-    await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+    await pass(clock, 5 * 3_600_000);
     expect(await standing()).toBe("waiting-to-confirm");
     account.reachable = true;
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, unreachableRetryMs);
     expect(await standing()).toBe("ok");
     expect(account.leases.at(-1)?.leaseGeneration).toBe(1);
     expect(account.generation).toBe(1);
@@ -366,7 +393,7 @@ describe("MainComputerLeaseKeeper", () => {
   });
 
   it("records supersession durably before anything else and never renews again", async () => {
-    const { state, account, keeper: lease, standing, events } = keeper();
+    const { state, account, clock, keeper: lease, standing, events } = keeper();
     await lease.start();
     account.supersededAt = 2;
     await lease.renewNow();
@@ -374,7 +401,7 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await standing()).toBe("moved");
     expect(lease.superseded).toBe(true);
     const calls = account.calls.length;
-    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
     expect(account.calls).toHaveLength(calls);
     lease.close();
     // Restarted: it stays moved and does not ask again.
@@ -459,14 +486,14 @@ describe("MainComputerLeaseKeeper", () => {
     const account = new FakeMainComputerAccount();
     account.epoch = 2;
     account.reachable = false;
-    const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
+    const { clock, keeper: lease, standing, events } = keeper({ state, account, linked: false });
     await lease.start();
     expect(await standing()).toBe("waiting-to-confirm");
     expect(state.row!.pendingCompletionTransferId).toBe("trf_retry");
     expect(events).toEqual([]);
 
     account.reachable = true;
-    await vi.advanceTimersByTimeAsync(2_000);
+    await pass(clock, 2_000);
     expect(await standing()).toBe("ok");
     expect(state.credential).toBe("cred_trf_retry");
     expect(state.row!.pendingCompletionTransferId).toBeNull();
@@ -488,7 +515,7 @@ describe("MainComputerLeaseKeeper", () => {
         status: 409,
         refusal: reason,
       });
-      const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
+      const { clock, keeper: lease, standing, events } = keeper({ state, account, linked: false });
       await lease.start();
       expect(await standing()).toBe("moved");
       expect(lease.superseded).toBe(true);
@@ -497,7 +524,7 @@ describe("MainComputerLeaseKeeper", () => {
       expect(state.credential).toBeNull();
       expect(events).toEqual(["superseded:3:3"]);
       const calls = account.calls.length;
-      await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+      await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
       expect(account.calls).toHaveLength(calls);
       lease.close();
     },
@@ -516,16 +543,16 @@ describe("MainComputerLeaseKeeper", () => {
       status: 409,
       refusal: "main-computer-clock-wrong",
     });
-    const { keeper: lease, standing } = keeper({ state, account, linked: false });
+    const { clock, keeper: lease, standing } = keeper({ state, account, linked: false });
     await lease.start();
     expect(lease.superseded).toBe(false);
     expect(await standing()).toBe("waiting-to-confirm");
-    expect(mainComputerStatus(state.row, new Date())).toMatchObject({
+    expect(mainComputerStatus(state.row)).toMatchObject({
       state: "waiting-to-confirm",
       clockWrong: true,
     });
     account.completeError = null;
-    await vi.advanceTimersByTimeAsync(2_000);
+    await pass(clock, 2_000);
     expect(await standing()).toBe("ok");
     expect(state.row!.clockWrongAt).toBeNull();
     lease.close();
@@ -551,14 +578,14 @@ describe("MainComputerLeaseKeeper", () => {
         status,
         refusal: reason,
       });
-      const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
+      const { clock, keeper: lease, standing, events } = keeper({ state, account, linked: false });
       await lease.start();
       expect(lease.superseded).toBe(false);
       expect(await standing()).toBe("waiting-to-confirm");
       expect(state.row!.pendingCompletionTransferId).toBe("trf_wait");
 
       account.completeError = null;
-      await vi.advanceTimersByTimeAsync(2_000);
+      await pass(clock, 2_000);
       expect(await standing()).toBe("ok");
       expect(events).toEqual(["transfer-completed", "work-may-start"]);
       lease.close();
@@ -602,7 +629,7 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await standing()).toBe("waiting-to-confirm");
     // Released: this process asks no more.
     const calls = account.calls.length;
-    await vi.advanceTimersByTimeAsync(2 * hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, 2 * hostLeaseRenewIntervalMilliseconds);
     expect(account.calls).toHaveLength(calls);
     lease.close();
 
@@ -698,13 +725,12 @@ describe("MainComputerLeaseKeeper", () => {
     expect(state.row?.supersededEpoch).toBeNull();
     expect(events.some((event) => event.startsWith("superseded"))).toBe(false);
     // Its lease runs out and it waits; it keeps asking.
-    clock.advance(hostLeaseLifetimeMilliseconds);
-    await vi.advanceTimersByTimeAsync(hostLeaseLifetimeMilliseconds);
+    await pass(clock, hostLeaseLifetimeMilliseconds);
     expect(await standing()).toBe("waiting-to-confirm");
     expect(spy.mock.calls.length).toBeGreaterThan(2);
 
     spy.mockRestore();
-    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
     expect(await standing()).toBe("ok");
     lease.close();
   });
@@ -722,51 +748,110 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
-  it("never clears a freshly renewed lease when an older expiry timer overlaps with renewal", async () => {
-    const { state, account, keeper: lease, clock, standing } = keeper();
+  it("keeps a renewal that lands as the last lease runs out, and lets go what found it held", async () => {
+    const { state, account, keeper: lease, clock, standing, events } = keeper();
     await lease.start();
-    expect(await standing()).toBe("ok");
-
-    // Advance to just before the first lease expires, then start a renewal whose DB write
-    // overlaps with the first lease's expiry timer firing.
-    const almostExpired = hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds - 50;
-    clock.advance(almostExpired);
-
-    let finishRenewal!: () => void;
-    const originalLease = account.lease.bind(account);
-    vi.spyOn(account, "lease").mockImplementationOnce(
-      (request) =>
-        new Promise((resolve) => {
-          finishRenewal = () => resolve(originalLease(request));
-        }),
-    );
-
-    const renewing = lease.renewNow();
-    await vi.advanceTimersByTimeAsync(0);
-
-    const originalRecord = state.recordLeaseRenewed.bind(state);
-    let releaseRecord!: () => void;
-    const recordStarted = Promise.withResolvers<void>();
+    clock.advance(hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds - 50);
+    const record = state.recordLeaseRenewed.bind(state);
     vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async (input) => {
-      recordStarted.resolve();
-      await new Promise<void>((resolve) => {
-        releaseRecord = resolve;
-      });
-      return originalRecord(input);
+      clock.advance(200);
+      expect(await standing()).toBe("waiting-to-confirm");
+      return record(input);
     });
-
-    finishRenewal();
-    await recordStarted.promise;
-
-    // Cross the first lease's expiry deadline while the second renewal holds `#exclusive`.
-    clock.advance(200);
-    await vi.advanceTimersByTimeAsync(almostExpired + 200);
-    releaseRecord();
-    await renewing;
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(state.row?.leaseUntil).not.toBeNull();
+    await lease.renewNow();
     expect(await standing()).toBe("ok");
+    expect(events).toEqual(["work-may-start", "work-may-start"]);
+    expect(account.leases).toHaveLength(2);
+    lease.close();
+  });
+
+  it("carries on by itself after hours asleep, and never says it is paused when the Account answers", async () => {
+    const { clock, keeper: lease, standing, shown, events } = keeper();
+    await lease.start();
+    await pass(clock, 60_000);
+    sleep(clock, 8 * 3_600_000);
+    // Held from the first moment awake, and work that looks now waits to be woken.
+    expect(await standing()).toBe("waiting-to-confirm");
+    const seen = new Set<unknown>();
+    for (let waited = 0; waited < clockCheckMs; waited += 1_000) {
+      await pass(clock, 1_000);
+      seen.add(shown());
+    }
+    expect(await standing()).toBe("ok");
+    expect(events).toEqual(["work-may-start", "work-may-start"]);
+    expect([...seen]).toEqual(["ok"]);
+    lease.close();
+  });
+
+  it("wakes before its network does: paused while it is out of reach, working seconds after it returns", async () => {
+    const { account, clock, keeper: lease, standing, shown, events, errors } = keeper();
+    await lease.start();
+    // Asleep and offline, waking for a few seconds every quarter of an hour as a Mac does.
+    account.reachable = false;
+    for (let woken = 0; woken < 32; woken += 1) {
+      sleep(clock, 15 * 60_000);
+      await pass(clock, 8_000);
+    }
+    expect(shown()).toBe("waiting-to-confirm");
+    // The person opens it; the network takes a minute and a half.
+    sleep(clock, 60 * 60_000);
+    await pass(clock, 90_000);
+    expect(await standing()).toBe("waiting-to-confirm");
+    expect(events).toEqual(["work-may-start"]);
+    account.reachable = true;
+    await pass(clock, unreachableRetryMs);
+    expect(await standing()).toBe("ok");
+    expect(shown()).toBe("ok");
+    expect(events).toEqual(["work-may-start", "work-may-start"]);
+    // One outage, reported once.
+    expect(errors).toHaveLength(1);
+    lease.close();
+  });
+
+  it("says it is paused only once the lease ran out and asking failed", async () => {
+    const { state, account, clock, keeper: lease, standing, shown } = keeper();
+    await lease.start();
+    account.reachable = false;
+    const lifetime = hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds;
+    await pass(clock, lifetime - 1_000);
+    expect(await standing()).toBe("ok");
+    expect(shown()).toBe("ok");
+    await pass(clock, 2_000);
+    expect(shown()).toBe("waiting-to-confirm");
+    expect(state.row?.leaseUntil).toBeNull();
+    lease.close();
+  });
+
+  it("never records a lease that ran out while its answer was on the way, and asks again", async () => {
+    const { state, account, clock, keeper: lease, standing } = keeper();
+    await lease.start();
+    const answer = account.lease.bind(account);
+    vi.spyOn(account, "lease").mockImplementationOnce(async (request) => {
+      const granted = await answer(request);
+      sleep(clock, 2 * 3_600_000);
+      return granted;
+    });
+    await lease.renewNow();
+    expect(await standing()).toBe("waiting-to-confirm");
+    expect(state.row?.leaseUntil).toBeNull();
+    await pass(clock, 2_000);
+    expect(await standing()).toBe("ok");
+    lease.close();
+  });
+
+  it("leaves an Account that answers with failures alone for longer each time", async () => {
+    const { account, clock, keeper: lease } = keeper();
+    await lease.start();
+    const spy = vi
+      .spyOn(account, "lease")
+      .mockRejectedValue(
+        new MainComputerAccountError({ request: "Lease", status: 503, refusal: null }),
+      );
+    await lease.renewNow();
+    await pass(clock, 3_600_000);
+    // A couple of dozen in that hour, not hundreds.
+    expect(spy.mock.calls.length).toBeGreaterThan(10);
+    expect(spy.mock.calls.length).toBeLessThan(40);
     lease.close();
   });
 });
