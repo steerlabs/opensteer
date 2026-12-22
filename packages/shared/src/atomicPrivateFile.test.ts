@@ -8,6 +8,7 @@ import {
   replacePrivateFileAtomically,
   serializePrivateFileCommit,
 } from "./atomicPrivateFile.js";
+import { tightenPrivateDirectory } from "./privateFiles.js";
 import { withTimeout } from "./withTimeout.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -325,6 +326,103 @@ it("flushes and links on Windows without POSIX chmod or directory sync", async (
     platform.mockRestore();
     opening.mockRestore();
     chmodSpy.mockRestore();
+    await actual.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("still syncs the directory when losing a creation race (EEXIST)", async () => {
+  if (process.platform === "win32") return;
+  const root = await files.mkdtemp(path.join(tmpdir(), "private-create-loser-sync-"));
+  const target = path.join(root, "credential-v1.key");
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  await actual.writeFile(target, "winner\n", { mode: 0o600 });
+  let syncedDir = false;
+  const opening = vi.spyOn(files, "open").mockImplementation(async (name, flags, mode) => {
+    const handle = await actual.open(name, flags, mode);
+    if (name === root) {
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, "sync").mockImplementation(async () => {
+        syncedDir = true;
+        return origSync();
+      });
+    }
+    return handle;
+  });
+  try {
+    await expect(createPrivateFileAtomically(target, "loser\n")).resolves.toBe(false);
+    expect(syncedDir).toBe(true);
+    expect(await actual.readFile(target, "utf8")).toBe("winner\n");
+  } finally {
+    opening.mockRestore();
+    await actual.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("flushes newly created parent directories from the first created folder down", async () => {
+  if (process.platform === "win32") return;
+  const root = await files.mkdtemp(path.join(tmpdir(), "private-create-parents-"));
+  const firstCreated = path.join(root, "a");
+  const leafDir = path.join(firstCreated, "b");
+  const target = path.join(leafDir, "credential-v1.key");
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const syncedDirs: string[] = [];
+  const opening = vi.spyOn(files, "open").mockImplementation(async (name, flags, mode) => {
+    const handle = await actual.open(name, flags, mode);
+    if (typeof name === "string" && (name === root || name === firstCreated || name === leafDir)) {
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, "sync").mockImplementation(async () => {
+        syncedDirs.push(name);
+        return origSync();
+      });
+    }
+    return handle;
+  });
+  try {
+    await expect(createPrivateFileAtomically(target, "secret\n")).resolves.toBe(true);
+    expect(syncedDirs).toContain(root);
+    expect(syncedDirs).toContain(firstCreated);
+    expect(syncedDirs).toContain(leafDir);
+    expect((await actual.lstat(firstCreated)).mode & 0o777).toBe(0o700);
+    expect((await actual.lstat(leafDir)).mode & 0o777).toBe(0o700);
+  } finally {
+    opening.mockRestore();
+    await actual.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("tightens loose private directories while leaving 0700/0500 untouched and allowing non-writable EROFS", async () => {
+  if (process.platform === "win32") return;
+  const root = await files.mkdtemp(path.join(tmpdir(), "private-tighten-dir-"));
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const chmodSpy = vi.spyOn(files, "chmod");
+  try {
+    await actual.chmod(root, 0o700);
+    chmodSpy.mockClear();
+    await tightenPrivateDirectory(root);
+    expect(chmodSpy).not.toHaveBeenCalled();
+
+    await actual.chmod(root, 0o500);
+    chmodSpy.mockClear();
+    await tightenPrivateDirectory(root);
+    expect(chmodSpy).not.toHaveBeenCalled();
+    expect((await actual.stat(root)).mode & 0o777).toBe(0o500);
+
+    await actual.chmod(root, 0o755);
+    chmodSpy.mockClear();
+    await tightenPrivateDirectory(root);
+    expect(chmodSpy).toHaveBeenCalledWith(root, 0o700);
+    expect((await actual.stat(root)).mode & 0o777).toBe(0o700);
+
+    await actual.chmod(root, 0o755);
+    chmodSpy.mockRejectedValueOnce(Object.assign(new Error("read-only"), { code: "EROFS" }));
+    await expect(tightenPrivateDirectory(root)).resolves.toBeUndefined();
+
+    await actual.chmod(root, 0o775);
+    chmodSpy.mockRejectedValueOnce(Object.assign(new Error("read-only"), { code: "EROFS" }));
+    await expect(tightenPrivateDirectory(root)).rejects.toMatchObject({ code: "EROFS" });
+  } finally {
+    chmodSpy.mockRestore();
+    await actual.chmod(root, 0o700).catch(() => undefined);
     await actual.rm(root, { recursive: true, force: true });
   }
 });

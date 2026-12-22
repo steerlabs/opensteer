@@ -1,6 +1,9 @@
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
-import { isNodeError } from "@opensteer/shared/nodeError";
+import {
+  openPrivateFileForRead,
+  setPrivateHandleMode,
+  tightenPrivateDirectory,
+} from "@opensteer/shared/privateFiles";
 import {
   createHash,
   createPrivateKey,
@@ -11,8 +14,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { lstat, open, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   DeploymentIdSchema,
@@ -200,6 +202,7 @@ export async function loadOrCreateHostKeys(options: {
   }
   const publicKey = createPublicKey(publicPem);
   assertMatchingKeys(privateKey, publicKey);
+  if (generated) await tightenPrivateDirectory(generatedDirectory);
   return { privateKey, privateKeyPath, publicKey, publicKeyPath, publicKeyPem: publicPem };
 }
 
@@ -321,27 +324,19 @@ async function readOptional(
   path: string,
   options: { readonly private: boolean; readonly followLinks: boolean },
 ): Promise<string | undefined> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let handle: Awaited<ReturnType<typeof openPrivateFileForRead>>;
   try {
-    handle = await open(
-      path,
-      fsConstants.O_RDONLY | (options.followLinks ? 0 : noFollowFlag()) | fsConstants.O_NONBLOCK,
-    );
+    handle = await openPrivateFileForRead(path, {
+      allowMissing: true,
+      followLinks: options.followLinks,
+    });
+    if (!handle) return undefined;
     const metadata = await handle.stat();
     if (!metadata.isFile()) throw new Error(`Host key path is not a regular file: ${path}`);
     if (options.private && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
       await setPrivateHandleMode(handle, 0o600);
     }
     return await handle.readFile("utf8");
-  } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") {
-      if (process.platform === "win32") {
-        const entry = await lstat(path).catch(() => undefined);
-        if (entry) throw error;
-      }
-      return undefined;
-    }
-    throw error;
   } finally {
     await handle?.close();
   }

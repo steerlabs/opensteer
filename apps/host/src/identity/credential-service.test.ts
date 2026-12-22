@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -107,6 +108,14 @@ describe("Personal Host startup key", () => {
         existing,
       );
       expect(readdirSync(keysDir)).toEqual(["credential-v1.key"]);
+      if (process.platform !== "win32") {
+        expect(statSync(keysDir).mode & 0o777).toBe(0o500);
+        chmodSync(keysDir, 0o755);
+        await expect(loadOrCreateCredentialKey({ dataDirectory: readOnlyDir })).resolves.toEqual(
+          existing,
+        );
+        expect(statSync(keysDir).mode & 0o777).toBe(0o700);
+      }
 
       const linkKeysDir = path.join(symlinkDir, "keys");
       mkdirSync(linkKeysDir, { recursive: true, mode: 0o700 });

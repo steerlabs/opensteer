@@ -15,17 +15,18 @@ import {
 import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { isNodeError } from "@opensteer/shared/nodeError";
 import {
   personalCredentialKeySecret,
   personalCredentialKeySource,
   readProcessSecrets,
 } from "@opensteer/shared/processSecrets";
-import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
+import {
+  openPrivateFileForRead,
+  setPrivateHandleMode,
+  tightenPrivateDirectory,
+} from "@opensteer/shared/privateFiles";
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 /** The Home's existing credential key; never makes one. */
 export function loadCredentialKey(options: {
@@ -73,7 +74,10 @@ async function loadOrCreateHostEncryptionKey(options: {
     allowMissing: generated,
     tightenMode: generated,
   });
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    if (generated) await tightenPrivateDirectory(dirname(path));
+    return existing;
+  }
   await createPrivateFileAtomically(path, `${randomBytes(32).toString("base64url")}\n`);
   return (await readHostEncryptionKey(path, options.label, {
     allowMissing: false,
@@ -87,9 +91,10 @@ async function readHostEncryptionKey(
   options: { readonly allowMissing: boolean; readonly tightenMode: boolean },
 ): Promise<Buffer | undefined> {
   let encoded: string;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let handle: Awaited<ReturnType<typeof openPrivateFileForRead>>;
   try {
-    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+    handle = await openPrivateFileForRead(path, { allowMissing: options.allowMissing });
+    if (!handle) return undefined;
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.size < 1 || metadata.size > 4_096) {
       throw new Error(`${label} encryption key file is invalid`);
@@ -99,18 +104,6 @@ async function readHostEncryptionKey(
     }
     encoded = (await handle.readFile("utf8")).trim();
   } catch (error) {
-    if (options.allowMissing && isNodeError(error) && error.code === "ENOENT") {
-      // On POSIX O_NOFOLLOW turns a dangling symlink into ELOOP; on Windows check lstat explicitly.
-      if (process.platform === "win32") {
-        const entry = await lstat(path).catch(() => undefined);
-        if (entry) {
-          throw new Error(`Unable to read ${label.toLowerCase()} encryption key at ${path}`, {
-            cause: error,
-          });
-        }
-      }
-      return undefined;
-    }
     throw new Error(`Unable to read ${label.toLowerCase()} encryption key at ${path}`, {
       cause: error,
     });

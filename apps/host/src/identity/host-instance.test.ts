@@ -97,6 +97,12 @@ describe("Host instance identity", () => {
       if (process.platform !== "win32") await chmod(readOnlyDir, 0o500);
       await expect(loadOrCreateHostInstance(readOnlyDir)).resolves.toEqual(created);
       expect(await readdir(readOnlyDir)).toEqual(["host-instance.json"]);
+      if (process.platform !== "win32") {
+        expect((await lstat(readOnlyDir)).mode & 0o777).toBe(0o500);
+        await chmod(readOnlyDir, 0o755);
+        await expect(loadOrCreateHostInstance(readOnlyDir)).resolves.toEqual(created);
+        expect((await lstat(readOnlyDir)).mode & 0o777).toBe(0o700);
+      }
     } finally {
       if (process.platform !== "win32") await chmod(readOnlyDir, 0o700);
     }

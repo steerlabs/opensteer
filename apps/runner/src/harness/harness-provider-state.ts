@@ -1,11 +1,11 @@
 import {
   createPrivateFileAtomically,
   replacePrivateFileAtomically,
+  securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type {
@@ -58,16 +58,13 @@ export async function prepareHarnessProviderState(
   const providerHomeDirectory =
     definition.stateKind === "isolated" ? join(directory, "provider-home") : undefined;
 
-  await mkdir(directory, { mode: 0o700, recursive: true });
-  await setPrivateDirectoryMode(directory);
+  await securePrivateDirectory(directory);
   if (providerHomeDirectory) {
-    await mkdir(providerHomeDirectory, { mode: 0o700, recursive: true });
-    await setPrivateDirectoryMode(providerHomeDirectory);
+    await securePrivateDirectory(providerHomeDirectory);
   }
 
   const layout = storeLayout(definition, root, providerHomeDirectory, options);
-  await mkdir(layout.metadataDirectory, { mode: 0o700, recursive: true });
-  await setPrivateDirectoryMode(layout.metadataDirectory);
+  await securePrivateDirectory(layout.metadataDirectory);
   const legacyKey = await readLegacyContinuationKey(definition, directory);
   const metadata = await withStoreMetadataLock(layout.metadataDirectory, async () => {
     const current = await readOrCreateStoreMetadata(layout.metadataDirectory);
@@ -93,8 +90,7 @@ export async function prepareHarnessProviderState(
   // uses outside Opensteer is the driver's to populate, and a profile's own home
   // already exists above.
   if (layout.runnerOwned && layout.directory !== providerHomeDirectory) {
-    await mkdir(layout.directory, { mode: 0o700, recursive: true });
-    await setPrivateDirectoryMode(layout.directory);
+    await securePrivateDirectory(layout.directory);
   }
 
   return Object.freeze({

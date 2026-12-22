@@ -75,6 +75,14 @@ describe("Host signing keys", () => {
       const reloaded = await loadOrCreateHostKeys({ dataDirectory: readOnlyDir });
       expect(reloaded.publicKeyPem).toBe(created.publicKeyPem);
       expect((await readdir(keysDir)).sort()).toEqual(["host-private.pem", "host-public.pem"]);
+      if (process.platform !== "win32") {
+        expect((await lstat(keysDir)).mode & 0o777).toBe(0o500);
+        await chmod(keysDir, 0o755);
+        expect((await loadOrCreateHostKeys({ dataDirectory: readOnlyDir })).publicKeyPem).toBe(
+          created.publicKeyPem,
+        );
+        expect((await lstat(keysDir)).mode & 0o777).toBe(0o700);
+      }
     } finally {
       if (process.platform !== "win32") await chmod(keysDir, 0o700);
     }

@@ -1,9 +1,10 @@
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { isNodeError } from "@opensteer/shared/nodeError";
-import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
-import { constants as fsConstants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
-import { resolve } from "node:path";
+import {
+  openPrivateFileForRead,
+  setPrivateHandleMode,
+  tightenPrivateDirectory,
+} from "@opensteer/shared/privateFiles";
+import { dirname, resolve } from "node:path";
 import { HostInstanceIdSchema, createId, type HostInstanceId } from "@opensteer/core";
 import { z } from "zod";
 
@@ -30,7 +31,10 @@ export async function loadOrCreateHostInstance(
 ): Promise<HostInstanceIdentity> {
   const path = resolve(dataDirectory, "host-instance.json");
   const existing = await loadHostInstance(path, expectedHostInstanceId, true);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    await tightenPrivateDirectory(dirname(path));
+    return existing;
+  }
   const candidate = HostInstanceFileSchema.parse({
     hostInstanceId: expectedHostInstanceId ?? createId("hostInstance"),
     schemaVersion: 1,
@@ -45,9 +49,10 @@ async function loadHostInstance(
   expectedHostInstanceId: HostInstanceId | undefined,
   allowMissing: boolean,
 ): Promise<HostInstanceIdentity | undefined> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let handle: Awaited<ReturnType<typeof openPrivateFileForRead>>;
   try {
-    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+    handle = await openPrivateFileForRead(path, { allowMissing });
+    if (!handle) return undefined;
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.size < 1 || metadata.size > maximumHostInstanceFileBytes) {
       throw new Error("Host instance identity file is invalid");
@@ -65,15 +70,6 @@ async function loadHostInstance(
     }
     return { hostInstanceId: identity.hostInstanceId, path };
   } catch (error) {
-    if (allowMissing && isNodeError(error) && error.code === "ENOENT") {
-      if (process.platform === "win32") {
-        const entry = await lstat(path).catch(() => undefined);
-        if (entry) {
-          throw new Error(`Unable to load Host instance identity at ${path}`, { cause: error });
-        }
-      }
-      return undefined;
-    }
     throw new Error(`Unable to load Host instance identity at ${path}`, { cause: error });
   } finally {
     await handle?.close();

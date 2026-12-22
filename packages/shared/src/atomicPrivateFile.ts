@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isNodeError } from "./nodeError.js";
 import {
   readBoundedRegularFile,
@@ -29,10 +29,41 @@ export interface PrivateFileErrors {
  * Deliberately weaker than `ensurePrivateDirectory`: a runtime data directory
  * is routinely a symlink into a mounted volume, so the real-directory
  * assertion that guards read paths would refuse legitimate deployments here.
+ * Any newly created parent chain is tightened and flushed from its existing
+ * parent down so a crash cannot orphan files placed inside it.
  */
 export async function securePrivateDirectory(path: string): Promise<void> {
-  await mkdir(path, { mode: 0o700, recursive: true });
-  await setPrivateDirectoryMode(path);
+  const firstCreated = await mkdir(path, { mode: 0o700, recursive: true });
+  if (firstCreated) {
+    await syncCreatedDirectories(firstCreated, path, true);
+  } else {
+    await setPrivateDirectoryMode(path);
+  }
+}
+
+async function syncCreatedDirectories(
+  firstCreated: string | undefined,
+  leaf: string,
+  secure: boolean,
+): Promise<void> {
+  if (!firstCreated) return;
+  const created: string[] = [];
+  let current = resolve(leaf);
+  const stop = resolve(firstCreated);
+  for (;;) {
+    created.push(current);
+    if (current === stop) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  created.reverse();
+  if (secure) {
+    for (const directory of created) await setPrivateDirectoryMode(directory);
+  }
+  const preExistingParent = dirname(stop);
+  if (preExistingParent !== stop) await syncDirectory(preExistingParent);
+  for (const directory of created) await syncDirectory(directory);
 }
 
 /**
@@ -40,7 +71,8 @@ export async function securePrivateDirectory(path: string): Promise<void> {
  * file is written and flushed under a temporary name in the same folder before
  * `link` publishes the real name, so a crash never leaves a zero-byte or half-
  * written file at `path`, and a second process racing creation keeps the first
- * writer's file untouched. Returns true when this call created `path`.
+ * writer's file untouched. Both winner and loser flush the directory so neither
+ * returns before the winning entry is durable. Returns true when this call created `path`.
  */
 export async function createPrivateFileAtomically(
   path: string,
@@ -57,7 +89,7 @@ export async function createPrivateFileAtomically(
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
-  if (created) await syncDirectory(dirname(path));
+  await syncDirectory(dirname(path));
   return created;
 }
 
@@ -147,10 +179,12 @@ async function writePrivateTemporaryFile(
   options?: CreatePrivateFileOptions,
 ): Promise<string> {
   const mode = options?.mode ?? 0o600;
+  const directory = dirname(path);
   if (options?.secureDirectory === false) {
-    await mkdir(dirname(path), { mode: 0o700, recursive: true });
+    const firstCreated = await mkdir(directory, { mode: 0o700, recursive: true });
+    await syncCreatedDirectories(firstCreated, directory, false);
   } else {
-    await securePrivateDirectory(dirname(path));
+    await securePrivateDirectory(directory);
   }
   const temporary = `${path}.tmp-${randomUUID()}`;
   const handle = await open(temporary, "wx", mode);
