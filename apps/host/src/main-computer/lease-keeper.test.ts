@@ -931,6 +931,23 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
+  it("asks for no lease once it is stopped, so the next start keeps its own", async () => {
+    const { state, account, clock, keeper: stopped } = keeper();
+    const named = Promise.withResolvers<string>();
+    vi.spyOn(state, "computerName").mockReturnValueOnce(named.promise);
+    const starting = stopped.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await starting;
+    stopped.close();
+    const next = keeper({ state, account, clock });
+    await next.keeper.start();
+    named.resolve("Mac");
+    await pass(clock, hostLeaseRenewIntervalMilliseconds);
+    expect(account.generation).toBe(1);
+    expect(await next.standing()).toBe("ok");
+    next.keeper.close();
+  });
+
   it("asks for no lease when Sign out comes while a move completes", async () => {
     const state = new MemoryMainComputerState();
     state.deploymentEpoch = 2;

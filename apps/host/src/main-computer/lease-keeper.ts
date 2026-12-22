@@ -270,8 +270,8 @@ export class MainComputerLeaseKeeper {
       const name = ((await this.#options.state.computerName()) ?? this.#options.fallbackName())
         .trim()
         .slice(0, 120);
-      // Signed out meanwhile, as while a move completed: there is nothing to ask for.
-      if (this.#released) return;
+      // Signed out or stopped meanwhile: a lease asked for now would be taken from the next start.
+      if (this.#released || this.#closed) return;
       const generation = this.#generation;
       const sent = this.#now();
       const answer = await this.#options.account.lease({
