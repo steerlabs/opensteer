@@ -6476,15 +6476,24 @@ describe("mobile offline attachment", () => {
   it.each(["connection", "sidebar", "open"] as const)(
     "rebuilds after access lost on %s retry",
     async (retry) => {
-      const { client, selection, verifyEpoch, openWebSocket, threadId, deploymentId } =
-        await fixture();
+      const {
+        client,
+        selection,
+        verifyEpoch,
+        openWebSocket,
+        threadId,
+        deploymentId,
+        clearPhoneBrowser,
+      } = await fixture();
       verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
       const connection = selection().session!.connection;
       connection.retry();
       await vi.waitFor(() => expect(connection.getSnapshot().phase).toBe("ready"));
       const old = selection().hostClient!;
+      expect(clearPhoneBrowser).not.toHaveBeenCalled();
       openWebSocket.mock.results.at(-1)!.value.emit("close", { code: 4403 });
       await vi.waitFor(() => expect(connection.getSnapshot().issue?.code).toBe("access-lost"));
+      expect(clearPhoneBrowser).toHaveBeenCalledWith(deploymentId);
       expect(selection().hostClient).toBeNull();
       expect(connection.getSnapshot().scope).toBeNull();
       if (retry === "connection") connection.retry();
@@ -6993,7 +7002,8 @@ describe("mobile offline attachment", () => {
   it.each(["host-too-old", "client-too-old", "identity-mismatch"] as const)(
     "retains the saved shell on disk only for an update after %s",
     async (verdict) => {
-      const { selection, verifyEpoch, cache, deploymentId, authorization } = await fixture();
+      const { selection, verifyEpoch, cache, deploymentId, authorization, clearPhoneBrowser } =
+        await fixture();
       await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
       const old = selection().hostClient!;
       const atClear: (HostClient | null)[] = [];
@@ -7011,6 +7021,9 @@ describe("mobile offline attachment", () => {
       const shell = await cache.latestShell(deploymentId);
       expect(shell === null).toBe(verdict === "identity-mismatch");
       expect(atClear).toEqual(verdict === "identity-mismatch" ? [null] : []);
+      expect(clearPhoneBrowser.mock.calls).toEqual(
+        verdict === "identity-mismatch" ? [[deploymentId]] : [],
+      );
     },
   );
 

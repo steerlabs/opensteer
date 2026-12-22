@@ -942,6 +942,7 @@ describe("a device's own copy of the tabs", () => {
     store.openHere(page("b"), guest.tabId);
     store.openHere(page("c"), page("b").tabId);
     const saved = store.saved()!;
+    expect(saved.outbox[0]).not.toHaveProperty("afterTabId");
     expect(JSON.stringify(saved)).not.toContain("secret");
     expect(saved.outbox[1]?.afterTabId).toBe("b");
     const { url: _url, profile: _profile, ...nonPage } = page("bad");

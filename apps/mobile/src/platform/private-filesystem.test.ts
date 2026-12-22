@@ -30,9 +30,14 @@ class MemoryDocumentFilesystem implements DocumentFilesystem {
   refused: (uri: string) => boolean = () => false;
   delayAsyncWrites = false;
 
-  readonly directory = (uri: string): DocumentDirectory => ({
+  readonly directory = (uri: string): DocumentDirectory & { list(): unknown[] } => ({
     uri,
     exists: this.directories.has(uri),
+    // Android Directory.list() can give an empty list even on a refused read.
+    list: () =>
+      this.refused(uri)
+        ? []
+        : [...this.files.keys()].filter((path) => path.startsWith(uri + "/")).map(this.file),
     create: () => {
       this.directories.add(uri);
     },

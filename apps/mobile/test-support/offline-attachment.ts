@@ -132,7 +132,9 @@ export async function offlineAttachment(
     keyPrefix: "test",
     secureStore: new MemorySecureStore(),
   });
+  const clearPhoneBrowser = vi.fn();
   const client = new MobileClient({
+    clearPhoneBrowser,
     accountOrigin: null,
     catalogFilePath: "/private/deployments.json",
     quietSeenFilePath: "/private/quiet-seen.json",
@@ -206,6 +208,7 @@ export async function offlineAttachment(
     fetch,
     openWebSocket,
     verifyEpoch,
+    clearPhoneBrowser,
     selection,
     computer,
     threadId,
