@@ -5601,6 +5601,18 @@ describe("a page this phone draws itself", () => {
     expect(manager.reload).toHaveBeenCalledOnce();
   });
 
+  it("goes back from a failed page without a network, once the page is shown", async () => {
+    const { container, manager, render, update } = await openLocal();
+    state.snapshot = { ...state.snapshot!, network: "offline" };
+    await render();
+    const navigationError = { kind: "tls", code: "-1202", failedUrl: "https://expired.example/" };
+    update({ navigationError, canGoBack: true, live: true, mount: false });
+    press(container, "Go back");
+    expect(manager.goBack).not.toHaveBeenCalled();
+    update({ mount: true });
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
+  });
+
   it("holds what one failure was asked while an agent has the page, and never sends it to the next", async () => {
     const { container, manager, update } = await openLocal();
     const failure = (host: string) => ({

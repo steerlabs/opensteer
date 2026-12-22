@@ -2285,13 +2285,11 @@ export class PhoneBrowserManager {
     const submit = async () => {
       submitted = true;
       try {
-        await this.#native.respondDialog({
-          ...reference,
-          ...(channelId === undefined ? {} : { channelId }),
-          dialogId,
-          accept,
-          ...(promptText === undefined ? {} : { promptText }),
-        });
+        const answer = { dialogId, accept, ...(promptText === undefined ? {} : { promptText }) };
+        if (channelId !== undefined)
+          await this.#native.respondDialog({ ...reference, channelId, ...answer });
+        else
+          await this.#asPerson(() => this.#native.respondDialog({ ...this.#ref(tab), ...answer }));
       } catch (error) {
         if (!(error instanceof PhoneBrowserError && error.code === "outcome-unknown"))
           currentAnswers.delete(dialogId);

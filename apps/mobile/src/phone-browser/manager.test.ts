@@ -739,6 +739,29 @@ describe("phone browser manager", () => {
     expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
   });
 
+  test("a person's dialog answer survives the connection changing under it", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    const dialog = BrowserDialogSchema.parse({
+      id: uuid(),
+      surfaceId: fixture.surfaceId,
+      type: "confirm",
+      message: "Leave this page?",
+    });
+    await fixture.native.emit({ ...fixture.reference(), type: "dialog", dialog });
+    const respond = fixture.native.respondDialog.bind(fixture.native);
+    const asked = vi
+      .spyOn(fixture.native, "respondDialog")
+      .mockImplementationOnce(async (request) => {
+        await fixture.disconnect();
+        await respond(request);
+      });
+    await fixture.manager.respondDialog(fixture.surfaceId, { dialogId: dialog.id, accept: true });
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(fixture.native.dialogsAnswered).toEqual([dialog.id]);
+    expect(fixture.presentation().dialog).toBeNull();
+  });
+
   test("local navigation and answer-once dialogs submit immediately while offline", async () => {
     const fixture = await setup();
     await fixture.present();

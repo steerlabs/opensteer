@@ -650,7 +650,7 @@ import WebKit
     guard input.presentationGeneration >= tab.presentationGeneration else { throw BrowserRefusal.notActionable }
     tab.presentationGeneration = input.presentationGeneration
     // One page is shown at a time. The person is showing this one, so the last one gives way.
-    if input.interactive, let shown = state.visible.flatMap({ tabs[$0] }), shown !== tab { try retain(shown) }
+    if input.interactive, let shown = state.visible.flatMap({ tabs[$0] }), shown !== tab { try retain(shown, for: tab.id) }
     if state.tabs[tab.id] != .live {
       let reference = BrowserTabInput()
       reference.epoch = input.epoch; reference.tabId = input.tabId
@@ -710,7 +710,7 @@ import WebKit
   }
 
   /// Puts a live page away, still loaded.
-  private func retain(_ tab: PhoneBrowserTab) throws {
+  private func retain(_ tab: PhoneBrowserTab, for next: String? = nil) throws {
     cancelDialog(tab)
     cancelChooser(tab)
     if !tab.processGone {
@@ -721,7 +721,7 @@ import WebKit
     tab.mountedHostId = nil
     if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
     tab.webView?.removeFromSuperview()
-    let released = try state.suspend(tab.id)
+    let released = try state.suspend(tab.id, for: next)
     for id in released { releaseView(id) }
     changed(tab)
   }

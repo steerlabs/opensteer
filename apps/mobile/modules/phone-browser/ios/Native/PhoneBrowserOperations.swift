@@ -264,6 +264,16 @@ import WebKit
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { decisionHandler(.cancel); return }
     let scheme = url.scheme?.lowercased() ?? ""
+    if action.navigationType == .formResubmitted, action.targetFrame?.isMainFrame == true,
+      let tab = tabs.values.first(where: { $0.webView === webView }), tab.documentId.isEmpty {
+      // This page came from a form, and bringing it back by itself would send the form again. That
+      // can repeat a purchase, so its address is visited afresh instead.
+      decisionHandler(.cancel)
+      startLoad(tab, view: webView, url: tab.pendingURL.flatMap(URL.init(string:)) ?? url,
+        id: tab.recoveryNavigationId ?? UUID().uuidString)
+      changed(tab)
+      return
+    }
     if BrowserNavigation.allowsInPageURL(url) {
       decisionHandler(["http", "https"].contains(scheme) && action.shouldPerformDownload ? .download : .allow)
     } else {

@@ -48,7 +48,8 @@ public struct TabPoolState: Sendable {
     tabs[tab] = .live
   }
 
-  public mutating func suspend(_ tab: String) throws -> [String] {
+  /// Lets the oldest pages go to make room, but never `next`, which is about to leave this list.
+  public mutating func suspend(_ tab: String, for next: String? = nil) throws -> [String] {
     guard let state = tabs[tab] else { throw BrowserRefusal.targetClosed }
     guard state != .retained else { return [] }
     if visible == tab { visible = nil }
@@ -56,8 +57,8 @@ public struct TabPoolState: Sendable {
     tabs[tab] = .retained
     retained.append(tab)
     var evicted: [String] = []
-    while retained.count > retainedLimit {
-      let oldest = retained.removeFirst()
+    while retained.filter({ $0 != next }).count > retainedLimit, let index = retained.firstIndex(where: { $0 != next }) {
+      let oldest = retained.remove(at: index)
       tabs[oldest] = .discarded
       evicted.append(oldest)
     }

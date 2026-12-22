@@ -91,6 +91,10 @@ internal data class PoolFencePlan(
 internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLimit: Int = 4) {
   private val states = linkedMapOf<String, TabState>()
   private val retained = linkedSetOf<String>()
+  /** The page the person was last shown, for as long as it stays live, whether or not its screen does. */
+  var shown: String? = null
+    private set
+  fun show(tabId: String?) { shown = tabId }
   fun state(tabId: String) = states[tabId] ?: throw BrowserFailure("target-closed")
   // Reserve without borrowing either live slot. Commit to the LRU only after construction.
   fun reserve(tabId: String) {
@@ -109,22 +113,24 @@ internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLi
     states[tabId] = TabState.LIVE
     return previous
   }
-  fun retain(tabId: String): List<String> {
+  /** Lets the oldest pages go to make room, but never `next`, which is about to leave this list. */
+  fun retain(tabId: String, next: String? = null): List<String> {
     state(tabId)
+    if (shown == tabId) shown = null
     retained.remove(tabId)
     retained.add(tabId)
     states[tabId] = TabState.RETAINED
     val discarded = mutableListOf<String>()
-    while (retained.size > retainedLimit) {
-      val oldest = retained.first()
+    while (retained.count { it != next } > retainedLimit) {
+      val oldest = retained.first { it != next }
       retained.remove(oldest)
       states[oldest] = TabState.DISCARDED
       discarded.add(oldest)
     }
     return discarded
   }
-  fun discard(tabId: String) { state(tabId); retained.remove(tabId); states[tabId] = TabState.DISCARDED }
-  fun destroy(tabId: String) { states.remove(tabId); retained.remove(tabId) }
+  fun discard(tabId: String) { state(tabId); if (shown == tabId) shown = null; retained.remove(tabId); states[tabId] = TabState.DISCARDED }
+  fun destroy(tabId: String) { if (shown == tabId) shown = null; states.remove(tabId); retained.remove(tabId) }
   fun retainedIds() = retained.toList()
   fun applyFence(exemptTabId: String? = null): PoolFencePlan {
     val liveIds = states.entries.filter { it.value == TabState.LIVE }.map { it.key }

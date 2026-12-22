@@ -877,7 +877,7 @@ export function BrowserPage(props: {
         (previous.network !== "online" && network === "online"))
     )
       asked.current ??= { type: "navigation.go", url: navigationError.failedUrl };
-    if (asked.current && interactive && ready && network !== "offline") askPage(asked.current);
+    if (asked.current && interactive && ready) askPage(asked.current);
   }, [
     askPage,
     crashed,

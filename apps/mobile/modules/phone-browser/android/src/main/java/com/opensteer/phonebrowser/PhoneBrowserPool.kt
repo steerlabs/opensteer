@@ -213,8 +213,8 @@ internal class PhoneBrowserPool(
     }
   }
 
-  private fun retainAllocated(tab: NativeTab) {
-    for (id in ledger.retain(tab.id)) {
+  private fun retainAllocated(tab: NativeTab, next: String? = null) {
+    for (id in ledger.retain(tab.id, next)) {
       val discarded = tabs.getValue(id)
       destroyView(discarded)
       changed(discarded)
@@ -584,47 +584,48 @@ internal class PhoneBrowserPool(
 
   fun mount(epoch: Int, tabId: String, hostId: String, generation: Int) {
     await(ui(epoch) { hostRegistry.awaitReady(hostId) })
-    val tab = ui(epoch) {
+    ui(epoch) {
       val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
+      val host = hostRegistry.get(hostId)?.takeIf { it.isAttachedToWindow } ?: throw BrowserFailure("host-not-ready")
+      if (!foreground) throw BrowserFailure("foreground-required")
       // One page is shown at a time. The person is showing this one, so the last one gives way.
-      tabs.values.filter { it !== tab && it.hostId != null && it.interactive && ledger.state(it.id) == TabState.LIVE }.forEach(::putAway)
-      tab
+      ledger.shown?.takeIf { it != tabId }?.let { putAway(tabs.getValue(it), next = tabId) }
+      revive(tab) { present(tab, host, hostId) }
+      tab.presentationGeneration = generation
+      ledger.show(tabId)
+      schedulePictures()
     }
-    revive(epoch, tabId) {
-      if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
-      val host = hostRegistry.get(hostId) ?: throw BrowserFailure("host-not-ready")
-      if (!host.isAttachedToWindow) throw BrowserFailure("host-not-ready")
-      val browser = tab.view!!
-      val needsReattach = MountAttachmentPolicy.needsReattach(
-        cachedTabId = host.currentTabId(),
-        requestedTabId = tab.id,
-        cachedHostId = tab.hostId,
-        requestedHostId = hostId,
-        actualParentMatchesHost = host.isPresenting(tab, browser),
-      )
-      val owner = liveActivity(host.context)
-      if (needsReattach) {
-        host.currentTabId()?.takeIf { it != tab.id }?.let { previousId ->
-          tabs[previousId]?.let { previous ->
-            if (host.holds(previous.view)) {
-              previous.view?.let(::detachView)
-              previous.hostId = null
-            }
+  }
+
+  private fun present(tab: NativeTab, host: PhoneBrowserPoolHost, hostId: String) {
+    val browser = tab.view!!
+    val needsReattach = MountAttachmentPolicy.needsReattach(
+      cachedTabId = host.currentTabId(),
+      requestedTabId = tab.id,
+      cachedHostId = tab.hostId,
+      requestedHostId = hostId,
+      actualParentMatchesHost = host.isPresenting(tab, browser),
+    )
+    val owner = liveActivity(host.context)
+    if (needsReattach) {
+      host.currentTabId()?.takeIf { it != tab.id }?.let { previousId ->
+        tabs[previousId]?.let { previous ->
+          if (host.holds(previous.view)) {
+            previous.view?.let(::detachView)
+            previous.hostId = null
           }
         }
-        detachView(browser)
-        if (owner != null) bindContext(browser, owner) else unbindContext(browser)
-        host.present(tab, browser)
-      } else {
-        if (owner != null) bindContext(browser, owner) else unbindContext(browser)
-        host.ensurePresented(tab, browser)
       }
-      size(browser, host.pageSize.first, host.pageSize.second)
-      tab.hostId = hostId
-      tab.presentationGeneration = generation
+      detachView(browser)
+      if (owner != null) bindContext(browser, owner) else unbindContext(browser)
+      host.present(tab, browser)
+    } else {
+      if (owner != null) bindContext(browser, owner) else unbindContext(browser)
+      host.ensurePresented(tab, browser)
     }
-    ui(epoch) { schedulePictures() }
+    size(browser, host.pageSize.first, host.pageSize.second)
+    tab.hostId = hostId
   }
 
   fun retain(epoch: Int, tabId: String) {
@@ -632,40 +633,43 @@ internal class PhoneBrowserPool(
     ui(epoch) { putAway(tab) }
   }
 
-  /** Puts a live page away, still loaded. */
-  private fun putAway(tab: NativeTab) {
+  /** Puts a live page away, still loaded, perhaps to make room for `next`. */
+  private fun putAway(tab: NativeTab, next: String? = null) {
     onSuspended?.invoke(tab)
     tab.view?.let { browser ->
       tab.anchor = scrolled(browser)
       detachView(browser)
     }
     tab.hostId = null; tab.live = false
-    retainAllocated(tab)
+    retainAllocated(tab, next)
     changed(tab)
   }
 
-  fun resume(epoch: Int, tabId: String) {
-    revive(epoch, tabId, ::moveCovered)
-    ui(epoch) { schedulePictures() }
+  fun resume(epoch: Int, tabId: String) = ui(epoch) {
+    val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
+    if (!foreground) throw BrowserFailure("foreground-required")
+    revive(tab, ::moveCovered)
+    if (ledger.shown == tabId) ledger.show(null)
+    schedulePictures()
   }
 
-  private fun revive(epoch: Int, tabId: String, place: (NativeTab) -> Unit) {
-    val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
-    ui(epoch) {
-      if (!foreground) throw BrowserFailure("foreground-required")
-      val previous = ledger.resume(tabId)
-      try {
-        tab.live = true
-        if (previous == TabState.DISCARDED) {
-          construct(tab, coveredPlace = false)
-          comeBack(tab)
-        }
-        place(tab)
-      } catch (error: Throwable) {
-        destroyView(tab)
-        ledger.discard(tab.id)
-        throw error
+  /** Makes a page live in its place. One that cannot go there goes back to how it was. */
+  private fun revive(tab: NativeTab, place: (NativeTab) -> Unit) {
+    val previous = ledger.resume(tab.id)
+    try {
+      tab.live = true
+      if (previous == TabState.DISCARDED) {
+        construct(tab, coveredPlace = false)
+        comeBack(tab)
       }
+      place(tab)
+    } catch (error: Throwable) {
+      when (previous) {
+        TabState.LIVE -> Unit
+        TabState.RETAINED -> putAway(tab)
+        TabState.DISCARDED -> discard(tab.id)
+      }
+      throw error
     }
   }
 
