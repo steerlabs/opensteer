@@ -28,10 +28,9 @@ const fields = z
     usedBy: z.array(z.never()).max(0),
     profile: TabSchema.shape.profile.unwrap().unwrap().optional(),
     url: PageOpenUrlSchema.optional(),
-  });
-export const SavedTabSchema: z.ZodType<Tab> = fields
-  .strict()
+  })
   .refine((tab) => TabSchema.safeParse(tab).success);
+export const SavedTabSchema: z.ZodType<Tab> = fields.strict();
 export function savedTab(tab: Tab) {
   return fields.safeParse({
     ...tab,
@@ -42,18 +41,14 @@ export function savedTab(tab: Tab) {
   }).data;
 }
 
-const page = fields
-  .strict()
-  .extend({
+export const OutboxEntrySchema = z.strictObject({
+  kind: z.enum(["opened", "moved", "closed"]),
+  tab: fields.strict().safeExtend({
     kind: z.literal("page"),
     profile: fields.shape.profile.unwrap(),
     url: PageOpenUrlSchema,
     generation: z.number().int().positive(),
-  })
-  .refine((tab) => TabSchema.safeParse(tab).success);
-export const OutboxEntrySchema = z.strictObject({
-  kind: z.enum(["opened", "moved", "closed"]),
-  tab: page,
+  }),
   afterTabId: TabIdSchema.optional(),
 });
 
@@ -62,4 +57,6 @@ export interface OutboxEntry {
   readonly kind: "opened" | "moved" | "closed";
   readonly tab: Tab & { generation: number; profile: NonNullable<Tab["profile"]> | null };
   readonly afterTabId?: TabId | undefined;
+  /** Only in memory. Until the whole list covers this reply, a restart must replay the entry. */
+  readonly acceptedAt?: number | undefined;
 }

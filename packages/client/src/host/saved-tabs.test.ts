@@ -245,6 +245,56 @@ test("a Home that answers before the disk keeps its list, and nothing done here 
   ]);
 });
 
+test.each(["rows", "layout"] as const)(
+  "keeps twelve tabs across a delayed disk read, flush and offline restart (%s first)",
+  async (first) => {
+    const f = phone();
+    await f.used();
+    const old = f.launch(false);
+    await old.client.initialSavedState;
+    const rows = Array.from({ length: 12 }, (_, i) => page("tab" + i));
+    const ordered = rows.map(({ tabId }) => tabId);
+    const revision = old.tabs.layout.revision + 1;
+    old.tabs.replaceCurrent({
+      tabs: rows,
+      layout: { revision, items: ordered.map((tabId) => ({ kind: "tab", tabId })) },
+      complete: true,
+    });
+    old.client.flushSavedState();
+    await vi.waitFor(() => expect(f.record()?.tabs.map((tab) => tab.tabId)).toEqual(ordered));
+    old.client.dispose();
+
+    const disk = Promise.withResolvers<void>();
+    const cache = createPersonalStreamCache(f.storage);
+    const { client, tabs } = f.launch(
+      false,
+      {},
+      {
+        ...cache,
+        load: async (scope) => {
+          if (scope.scopeKey === "tabs") await disk.promise;
+          return cache.load(scope);
+        },
+      },
+    );
+    const half = {
+      rows: () => tabs.replaceRows([], true),
+      layout: () => tabs.replaceLayout({ revision: revision + 1, items: [] }),
+    };
+    half[first]();
+    disk.resolve();
+    await client.initialSavedState;
+    expect(tabs.strip.ordered).toEqual(ordered);
+    client.flushSavedState();
+    await settle();
+    expect(f.record()?.tabs.map((tab) => tab.tabId)).toEqual(ordered);
+    client.dispose();
+    const next = f.launch(false);
+    await next.client.initialSavedState;
+    expect(next.tabs.strip.ordered).toEqual(ordered);
+  },
+);
+
 test("a kill between a change and its save leaves the last saved list whole", async () => {
   const f = phone();
   const ordered = await f.used();

@@ -252,7 +252,6 @@ describe("TabStore", () => {
     expect(store.strip.ordered).toEqual(["a", "b"]);
     expect(changed).not.toHaveBeenCalled();
     store.replaceRows([a], true);
-    store.replaceLayout(layout(2, "a"));
     expect(store.get(b.tabId)).toBeUndefined();
     expect(changed).toHaveBeenCalledOnce();
   });
@@ -939,7 +938,7 @@ describe("a device's own copy of the tabs", () => {
   it("keeps an opener only if saved and refuses non-page outbox rows", () => {
     const store = new TabStore();
     const guest = tab("secret");
-    store.seed(list(1, guest, page("a")));
+    store.seed(list(1, guest, { ...page("secret2"), profile: undefined }, page("a")));
     store.openHere(page("b"), guest.tabId);
     store.openHere(page("c"), page("b").tabId);
     const saved = store.saved()!;

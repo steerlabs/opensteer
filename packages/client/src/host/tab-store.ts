@@ -22,7 +22,7 @@ import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
 type Listener = () => void;
-type Meta = { layout: TabLayout };
+type Meta = { layout?: TabLayout };
 const emptyLayout: TabLayout = { revision: 0, items: [] };
 
 /**
@@ -117,6 +117,11 @@ function sameTabFields(a: Tab, b: Tab): boolean {
   return true;
 }
 
+function matchesLayout(rows: ReadonlyMap<TabId, Tab>, layout: TabLayout) {
+  const ids = tabLayoutIds(layout);
+  return ids.length === rows.size && ids.every((id) => rows.has(id));
+}
+
 function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
   if (a === b) return true;
   if (a.revision !== b.revision || a.items.length !== b.items.length) return false;
@@ -202,7 +207,7 @@ export class TabStore implements TabsReadModel {
     return !!this.#whole;
   }
   #whole?: { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout } | undefined;
-  #hasLayout = false;
+  #restored = false;
   deviceId: SavedDeviceTabs["deviceId"] = null;
   get outbox(): ReadonlyMap<TabId, OutboxEntry> {
     return this.#outbox;
@@ -436,7 +441,7 @@ export class TabStore implements TabsReadModel {
     if (!ended && row.url === url && row.title === title) return;
     if (!PageOpenUrlSchema.safeParse(url).success) return;
     this.#outbox.set(tabId, {
-      ...entry,
+      afterTabId: entry?.afterTabId,
       kind: entry?.kind ?? "moved",
       tab: { ...row, url, title, generation, profile: row.profile ?? null },
     });
@@ -504,7 +509,10 @@ export class TabStore implements TabsReadModel {
     }
     for (const entry of sent) {
       const id = entry.tab.tabId;
-      if (this.#outbox.get(id) === entry) this.#outbox.delete(id);
+      if (this.#outbox.get(id) !== entry) continue;
+      if (effect.closeTabIds.includes(id) || (entry.kind === "closed" && members.has(id)))
+        this.#outbox.delete(id);
+      else this.#outbox.set(id, { ...entry, acceptedAt: effect.layout.revision });
     }
     this.#publish();
     if (acknowledged.length || sent.length) this.#outboxChanged();
@@ -549,6 +557,7 @@ export class TabStore implements TabsReadModel {
   }
 
   restore({ tabs, layout, outbox }: SavedTabs): void {
+    this.#restored = true;
     this.#whole ??= { rows: new Map(tabs.map((tab) => [tab.tabId, tab])), layout };
     for (const entry of outbox) {
       const { tabId } = entry.tab;
@@ -567,7 +576,6 @@ export class TabStore implements TabsReadModel {
     this.#ahead = null;
     this.#syncedRows.clear();
     this.#receiver.seed(bootstrap.tabs as Tab[], { layout: bootstrap.layout as TabLayout });
-    this.#hasLayout = true;
     this.#complete = bootstrap.complete;
     this.#syncing = !bootstrap.complete;
     this.#publish();
@@ -578,7 +586,6 @@ export class TabStore implements TabsReadModel {
     if (snapshot.layout.revision < this.#layout.revision) return false;
     this.#syncedRows.clear();
     this.#receiver.seed(snapshot.tabs as Tab[], { layout: snapshot.layout as TabLayout });
-    this.#hasLayout = true;
     this.#complete = snapshot.complete;
     this.#syncing = !snapshot.complete;
     this.#publish();
@@ -592,7 +599,7 @@ export class TabStore implements TabsReadModel {
    */
   replaceRows(tabs: readonly Tab[], complete: boolean): void {
     this.#syncedRows.clear();
-    this.#receiver.seed(tabs as Tab[], { layout: this.#receiver.meta?.layout ?? emptyLayout });
+    this.#receiver.seed(tabs as Tab[], this.#receiver.meta ?? {});
     this.#complete = complete;
     this.#syncing = !complete;
     this.#publish();
@@ -605,7 +612,6 @@ export class TabStore implements TabsReadModel {
   replaceLayout(layout: TabLayout): boolean {
     const held = this.#receiver.meta?.layout ?? emptyLayout;
     if (layout.revision < held.revision) return false;
-    this.#hasLayout = true;
     this.#receiver.seed([...this.#receiver.rows.values()], { layout });
     this.#publish();
     return true;
@@ -622,7 +628,6 @@ export class TabStore implements TabsReadModel {
     const result = this.#receiver.apply(message as KeyedStreamMessage<Tab, Meta, "tabId">);
     if (result === "applied") {
       if (message.op === "end") this.#syncedRows.clear();
-      this.#hasLayout = true;
       this.#complete = true;
       this.#syncing = false;
     } else if (result === "resync") this.#syncing = true;
@@ -659,31 +664,26 @@ export class TabStore implements TabsReadModel {
     this.#localClosed.clear();
     this.#outbox.clear();
     this.#whole = undefined;
-    this.#hasLayout = false;
+    this.#restored = false;
     this.deviceId = null;
     this.#syncedRows.clear();
     this.#authoritativeRows = new Map();
-    this.#receiver.seed([], { layout: emptyLayout });
+    this.#receiver.seed([], {});
     this.#complete = false;
     this.#syncing = true;
     this.#publish();
   }
 
   #publish(): void {
-    let base = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
-    let streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
-    // Rows and layout are read independently. Until they agree, keep the last whole cut.
-    const ids = tabLayoutIds(streamLayout);
-    const whole =
-      this.#complete &&
-      this.#hasLayout &&
-      ids.length === base.size &&
-      ids.every((id) => base.has(id));
-    if (!whole && this.#whole) {
-      base = this.#whole.rows;
-      streamLayout = this.#whole.layout;
-    }
-    if (this.#ahead && this.#ahead.layout.revision <= streamLayout.revision) this.#ahead = null;
+    // Independent row and layout reads only replace a saved list once they agree.
+    const layoutRead = this.#receiver.meta?.layout;
+    const rowsRead = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
+    const whole = this.#complete && layoutRead && matchesLayout(rowsRead, layoutRead);
+    const saved = !whole && (this.#restored || this.#outbox.size) ? this.#whole : undefined;
+    const base = saved?.rows ?? rowsRead;
+    const streamLayout = saved?.layout ?? layoutRead ?? emptyLayout;
+    if (!saved && this.#ahead && this.#ahead.layout.revision <= streamLayout.revision)
+      this.#ahead = null;
     const authoritativeLayout = this.#ahead?.layout ?? streamLayout;
     const authoritativeRows = new Map(base);
     if (this.#ahead) {
@@ -693,23 +693,28 @@ export class TabStore implements TabsReadModel {
       for (const [id, tab] of this.#ahead.rows)
         if (
           members.has(id) &&
-          (!base.has(id) || (base.get(id)?.generation ?? 1) < (tab.generation ?? 1) || !whole)
+          (!base.has(id) || (base.get(id)?.generation ?? 1) < (tab.generation ?? 1) || saved)
         )
           authoritativeRows.set(id, tab);
     }
     if (this.#syncedRows.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const [id, synced] of this.#syncedRows) {
-        if (base.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
+        if (rowsRead.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
         else authoritativeRows.set(id, synced.tab);
       }
     }
+    // A prefix cannot take a running page away while its layout still lists it.
+    if (!this.#complete) {
+      for (const id of tabLayoutIds(authoritativeLayout)) {
+        const previous = this.#authoritativeRows.get(id);
+        if (previous && !authoritativeRows.has(id)) authoritativeRows.set(id, previous);
+      }
+    }
     const previousWhole = this.#whole;
-    const members = tabLayoutIds(authoritativeLayout);
     if (
-      (whole || this.#ahead) &&
-      members.length === authoritativeRows.size &&
-      members.every((id) => authoritativeRows.has(id))
+      (whole || this.#ahead || (saved && this.#syncedRows.size)) &&
+      matchesLayout(authoritativeRows, authoritativeLayout)
     )
       this.#whole = { rows: authoritativeRows, layout: authoritativeLayout };
     this.#authoritativeRows = authoritativeRows;
@@ -737,8 +742,19 @@ export class TabStore implements TabsReadModel {
     for (const [tabId, entry] of this.#outbox) {
       const row = authoritativeRows.get(tabId);
       if (
+        entry.acceptedAt !== undefined &&
+        this.#whole &&
+        this.#whole.layout.revision >= entry.acceptedAt
+      ) {
+        this.#outbox.delete(tabId);
+        continue;
+      }
+      if (
         (row && (row.generation ?? 1) > entry.tab.generation) ||
-        (!row && whole && (entry.kind === "moved" || previousWhole?.rows.has(tabId)))
+        (!row &&
+          whole &&
+          !this.#ahead &&
+          (entry.kind === "moved" || previousWhole?.rows.has(tabId)))
       ) {
         this.#outbox.delete(tabId);
         this.#localPatches.delete(tabId);

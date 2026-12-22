@@ -172,7 +172,7 @@ test("web and desktop can checkpoint again when a new socket confirms the same v
   const f = fixture({ ...cache, fence });
   f.syncShell();
   f.stream.flushCheckpoints();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect(fence.mock.results[0]!.value).rejects.toThrow("read refused");
   expect(fence).toHaveBeenCalledOnce();
   expect(storage.values.size).toBe(0);
   f.stream.attach((frame) => {

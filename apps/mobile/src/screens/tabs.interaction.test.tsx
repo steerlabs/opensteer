@@ -975,8 +975,12 @@ describe("closing", () => {
       identity: { kind: "profile", profileId: f.binding.profileId },
       url: "https://saved.example/",
     });
-    const receipt = Promise.withResolvers<Awaited<ReturnType<typeof host.syncLocalTabs>>>();
-    const sync = vi.spyOn(host, "syncLocalTabs").mockReturnValue(receipt.promise);
+    const receipt = Promise.withResolvers<void>();
+    const send = host.syncLocalTabs.bind(host);
+    const sync = vi.spyOn(host, "syncLocalTabs").mockImplementation(async (input) => {
+      await receipt.promise;
+      return send(input);
+    });
     const reopen = vi
       .spyOn(host, "reopenTab")
       .mockResolvedValue(host.getSnapshot().tabs.get(tabId)!);
@@ -993,9 +997,10 @@ describe("closing", () => {
         () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
         "saved close sent",
       );
-      await act(async () =>
-        receipt.resolve({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] }),
-      );
+      await act(async () => {
+        receipt.resolve();
+        await sync.mock.results[0]!.value;
+      });
       await press(button(container, "Undo closing Le Petit Jardin"));
       expect(reopen).toHaveBeenCalledExactlyOnceWith(tabId);
     } finally {

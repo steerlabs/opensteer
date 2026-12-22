@@ -503,11 +503,15 @@ export function bindLocalTabs(
         tab.url = openableUrl(entry.tab.url);
         tab.title = entry.tab.title.slice(0, 1024);
       }
-      if (tabs.length < tabsMaxPerMutation && (entry || reported.get(tabId) !== pageKey(tab)))
+      if (
+        tabs.length < tabsMaxPerMutation &&
+        ((entry && entry.acceptedAt === undefined) || reported.get(tabId) !== pageKey(tab))
+      )
         tabs.push(tab);
     }
     for (const id of reported.keys()) if (!running.has(id)) reported.delete(id);
-    for (const [tabId, { kind, tab, afterTabId }] of store.outbox) {
+    for (const [tabId, { kind, tab, afterTabId, acceptedAt }] of store.outbox) {
+      if (acceptedAt !== undefined) continue;
       if (kind === "closed") {
         if (closedTabs.length < tabsMaxPerMutation)
           closedTabs.push({ tabId, generation: tab.generation });
@@ -546,7 +550,8 @@ export function bindLocalTabs(
         retryMs = 0;
         for (const tab of tabs) reported.set(tab.tabId, pageKey(tab));
         for (const { tabId } of closedTabs) {
-          if (store.outbox.has(tabId) || store.get(tabId)) continue;
+          const entry = store.outbox.get(tabId);
+          if ((entry && entry.acceptedAt === undefined) || store.get(tabId)) continue;
           const receipt = closeReceipts.get(tabId);
           closeReceipts.delete(tabId);
           receipt?.();

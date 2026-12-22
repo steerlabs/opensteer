@@ -55,7 +55,7 @@ class Home {
       ...tab,
       updatedAt: at,
     } as Row);
-    this.#revision++;
+    if (!held || !!held.closed !== !!this.rows.get(tab.tabId)?.closed) this.#revision++;
   }
   close(tabId: TabId) {
     const { generation = 1, ...tab } = this.rows.get(tabId)!;
@@ -398,7 +398,6 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       expect(phone.tabs.outbox.size).toBe(0);
       phone.end();
     },
-    20000,
   );
 
   it.each([false, true])(
@@ -431,6 +430,47 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     expect(phone.tabs.outbox.size).toBe(0);
     expect(phone.tabs.strip.ordered).toEqual([]);
     phone.end();
+  });
+
+  it("saves an answered move before the first list arrives, even at the same layout revision", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    await phone.go(tabId, b);
+    const next = await killed(phone, home);
+    next.connect(true);
+    await next.settle();
+    expect(home.rows.get(tabId)?.url).toBe(b);
+    expect(next.tabs.outbox.size).toBe(0);
+    const last = await killed(next, home);
+    expect(last.tabs.get(tabId)?.url).toBe(b);
+    last.end();
+  });
+
+  it("keeps answered changes through a kill while another computer's row is still missing", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    const moved = await phone.open(a);
+    await answered(phone);
+    phone.connect(false);
+    await closeOnPhone(phone.host, tabId);
+    await phone.go(moved, b);
+    const added = await phone.open(c);
+    const elsewhere = createLocalTabId();
+    home.put({ tabId: elsewhere, url: c, computer: phone.phone, profile: null });
+    const next = await killed(phone, home);
+    next.connect(true);
+    await next.settle();
+    expect(home.open().map((tab) => tab.tabId)).toEqual([moved, elsewhere, added]);
+    expect(next.told()).toHaveLength(1);
+    const save = next.saved();
+    await act(() => next.host.refresh());
+    expect(next.tabs.outbox.size).toBe(0);
+    const last = await killed(next, home, save);
+    expect(last.tabs.strip.ordered).toEqual([moved, added]);
+    expect(last.tabs.get(moved)?.url).toBe(b);
+    await answered(last);
+    expect(last.tabs.outbox.size).toBe(0);
+    last.end();
   });
 
   it("tells where a tab went with no Home, though the app was killed since", async () => {
