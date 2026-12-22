@@ -54,7 +54,7 @@ export class HostedAccount {
     }
     // Placement runs before the Home can listen. It has a saved-profile
     // fallback, unlike calls that may need to start a browser.
-    const timeout = AbortSignal.timeout(action === "placement" ? 2_000 : 12_000);
+    const timeout = AbortSignal.timeout(action === "placement" && !signal ? 2_000 : 12_000);
     const response = await this.#fetch(
       new URL("/v1/cloud-computers/browser/" + action, this.#origin),
       {
@@ -68,30 +68,35 @@ export class HostedAccount {
         body: JSON.stringify(body),
       },
     );
-    if (action === "placement" && response.status === 404) return null;
-    if (action === "placement" && (response.status === 401 || response.status === 403))
-      return undefined;
     if (!response.ok) throw unavailable();
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  async placement(runnerId: RunnerId) {
-    const answer = await this.call("placement", {}).catch(async () => {
-      const saved = await this.#store.database
-        .selectFrom("browserProfiles")
-        .select("hostedBrowserId")
-        .where("homeRunnerId", "=", runnerId)
-        .where("hostedBrowserId", "is not", null)
-        .where("archivedAt", "is", null)
-        .executeTakeFirst();
-      return saved?.hostedBrowserId ? { hosted: { browserId: saved.hostedBrowserId } } : null;
-    });
-    if (answer === undefined || answer === null) return answer;
-    this.deviceExit =
-      z.object({ deviceExit: z.boolean().optional() }).parse(answer).deviceExit === true;
-    return z
-      .object({ hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable() })
-      .parse(answer).hosted;
+  async placement(runnerId: RunnerId, signal?: AbortSignal) {
+    const answer = await this.call("placement", {}, signal).catch(() => undefined);
+    const parsed = z
+      .object({
+        hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
+        deviceExit: z.boolean().optional(),
+      })
+      .safeParse(answer);
+    if (parsed.success && parsed.data.hosted) {
+      this.deviceExit = parsed.data.deviceExit === true;
+      return { browserId: parsed.data.hosted.browserId, confirmed: true };
+    }
+    if (signal?.aborted) return;
+    // A saved catalog is usable while Account is unavailable. Opening it still
+    // goes through Account, and only a fresh assignment ends the retry loop.
+    const saved = await this.#store.database
+      .selectFrom("browserProfiles")
+      .select("hostedBrowserId")
+      .where("homeRunnerId", "=", runnerId)
+      .where("hostedBrowserId", "is not", null)
+      .where("archivedAt", "is", null)
+      .executeTakeFirst();
+    return saved?.hostedBrowserId
+      ? { browserId: saved.hostedBrowserId, confirmed: false }
+      : undefined;
   }
 }
 export class HostedHome {

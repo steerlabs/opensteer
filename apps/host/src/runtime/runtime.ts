@@ -718,6 +718,8 @@ export async function createHostRuntime(
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let hostedHome: HostedHome | undefined;
+  const placementStop = new AbortController();
+  let placementTimer: NodeJS.Timeout | undefined;
   let placementWork = Promise.resolve();
   let requestPlacement: (() => void) | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
@@ -1688,18 +1690,20 @@ export async function createHostRuntime(
     };
     let logMissingBrowserActor: (sessionId: string, bindingId: string) => void = () => undefined;
     await store.recoverConnectionCdpAttempts();
-    const readManagedMainRunner = async (): Promise<RunnerId | undefined> =>
-      (
+    const readManagedMainRunner = async () => {
+      const settings = await findPersonalSettings(database);
+      if (!settings) return;
+      return (
         await database
           .selectFrom("runners")
           .select("id")
           .where("kind", "=", "main")
+          .where("id", "=", settings.agentHome.computerId)
           .where("ownerKind", "=", "deployment")
           .where("revokedAt", "is", null)
-          .orderBy("createdAt", "desc")
-          .orderBy("id", "desc")
           .executeTakeFirst()
       )?.id;
+    };
     const hostedAccount = config.managedHome
       ? new HostedAccount(store, config.managedHome.accountOrigin, options.accountControlFetch)
       : undefined;
@@ -2955,7 +2959,7 @@ export async function createHostRuntime(
     await browser.initialize(initialPlacement?.browserId);
     let runnersRegistry: RunnerRegistry | undefined;
     const enableBrowserExits = () => {
-      if (hostedAccount?.deviceExit && hostedHome && runnersRegistry)
+      if (hostedAccount?.deviceExit && hostedHome && !hostedHome.exits && runnersRegistry)
         hostedHome.exits = new BrowserExits(
           hostedAccount,
           hostedHome.catalog,
@@ -2965,12 +2969,16 @@ export async function createHostRuntime(
     };
     const bindBrowser = async (
       runnerId: RunnerId | undefined,
-      placement: { browserId: string } | null | undefined,
+      placement: { browserId: string } | undefined,
     ) => {
-      if (!hostedAccount || hostClosing || hostedHome || !placement) return;
+      if (!hostedAccount || hostClosing || !placement) return;
       if (!runnerId) return;
       const settings = await findPersonalSettings(database);
       if (!settings || settings.agentHome.computerId !== runnerId) return;
+      if (hostedHome?.catalog.browserId === placement.browserId) {
+        enableBrowserExits();
+        return;
+      }
       const { ownerId } = settings;
       const catalog = await HostedCatalog.create(
         store,
@@ -2983,27 +2991,69 @@ export async function createHostRuntime(
           tabs?.changed(ownerId, ids);
         },
       );
+      // A rebuild can replace the saved browser. Never point its old grants
+      // or tabs at the new profile, even while a retry is in progress.
+      const previous = await database
+        .selectFrom("browserProfiles")
+        .select(["id", "hostedBrowserId"])
+        .where("ownerId", "=", ownerId)
+        .where("homeRunnerId", "=", runnerId)
+        .where("hostedBrowserId", "!=", placement.browserId)
+        .where("archivedAt", "is", null)
+        .execute();
+      for (const old of previous) {
+        await store.failActiveBrowserSessions("hosted:" + old.hostedBrowserId);
+        await commitPersonalMutation(database, async (tx, mutation) => {
+          await tx
+            .updateTable("browserProfiles")
+            .set({ archivedAt: new Date() })
+            .where("id", "=", old.id)
+            .execute();
+          mutation.bumpResource("browser-profile");
+        });
+      }
+      hostedHome?.close();
       hostedHome = new HostedHome(catalog, hostedAccount);
       browser.hosted = hostedHome;
       enableBrowserExits();
       if (runnersRegistry) announceResources("browser-placement", "browser-availability", "tab");
     };
     await bindBrowser(initialMain, initialPlacement);
-    // Claim, adoption and first registration can arrive in either order. Serialize
-    // them without making the Runner handshake wait for an Account round trip.
-    if (hostedAccount)
+    if (hostedAccount && !initialPlacement?.confirmed) {
+      let failures = 0;
+      const retry = () => {
+        if (hostClosing || !requestPlacement) return;
+        clearTimeout(placementTimer);
+        const delay = failures === 0 ? 5_000 : failures === 1 ? 30_000 : 300_000;
+        failures++;
+        placementTimer = setTimeout(requestPlacement, delay);
+        placementTimer.unref();
+      };
+      // A change need not wait for the next retry. Serialize claim, adoption
+      // and Runner reports, checking the current Agent home on both sides.
       requestPlacement = () => {
+        if (hostClosing) return;
+        clearTimeout(placementTimer);
         placementWork = placementWork
           .then(async () => {
-            if (hostClosing || hostedHome) return;
+            if (hostClosing || !requestPlacement) return;
             const runnerId = await readManagedMainRunner();
             if (!runnerId) return;
-            const placement = await hostedAccount.placement(runnerId);
-            const current = await readManagedMainRunner();
-            if (current === runnerId) await bindBrowser(current, placement);
+            const placement = await hostedAccount.placement(runnerId, placementStop.signal);
+            if (hostClosing || (await readManagedMainRunner()) !== runnerId) return;
+            await bindBrowser(runnerId, placement);
+            if (placement?.confirmed && hostedHome?.catalog.browserId === placement.browserId) {
+              requestPlacement = undefined;
+              clearTimeout(placementTimer);
+            } else retry();
           })
-          .catch((error: unknown) => console.warn("Cloud browser placement failed", error));
+          .catch((error: unknown) => {
+            if (!hostClosing) console.warn("Cloud browser placement failed", error);
+            retry();
+          });
       };
+      if (initialMain) retry();
+    }
     await passwordSignIns.sweepAfterRestart();
     await toolActivity.finalize();
     // A stage a dead Host left behind is cleared before anything publishes or starts.
@@ -5751,7 +5801,6 @@ export async function createHostRuntime(
     });
     // Work that waited for the lease or a seal goes on by itself.
     const wakeMainComputerWork = () => {
-      requestPlacement?.();
       coordinator.wake();
       followSharedApps();
       wakeDefaults();
@@ -6092,6 +6141,8 @@ export async function createHostRuntime(
         if (closed) return;
         closed = true;
         hostClosing = true;
+        clearTimeout(placementTimer);
+        placementStop.abort();
         await placementWork;
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
@@ -6197,6 +6248,8 @@ export async function createHostRuntime(
     };
   } catch (error) {
     hostClosing = true;
+    clearTimeout(placementTimer);
+    placementStop.abort();
     await placementWork;
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;

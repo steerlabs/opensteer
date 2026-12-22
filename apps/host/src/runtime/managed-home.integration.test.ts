@@ -389,11 +389,14 @@ it.each([true, false])(
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     const permit = { requestId: crypto.randomUUID(), proof: randomBytes(32).toString("base64url") };
     let personalReceipt = !primary;
+    let asks = 0;
     const wakes: RequestInit[] = [];
     const sockets: PrimaryConnection["socket"][] = [];
     const account: typeof globalThis.fetch = async (url, init) => {
-      if (!primary && String(url) === accountOrigin + "/v1/cloud-computers/browser/placement")
+      if (!primary && String(url) === accountOrigin + "/v1/cloud-computers/browser/placement") {
+        asks++;
         return Response.json({ hosted: { browserId: "without-pool" } });
+      }
       if (String(url) === accountOrigin + hostLeasePath && init?.method === "POST") {
         const lease = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
         return Response.json({
@@ -449,6 +452,7 @@ it.each([true, false])(
         )
         .toBe(true);
       if (!primary) {
+        expect(asks).toBe(0);
         const main = await connectPrimary(
           port,
           RunnerDescriptorSchema.parse({
@@ -468,6 +472,7 @@ it.each([true, false])(
         // Claim preceded the first main. No pool flag or restart is needed.
         await expect.poll(() => host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
         expect(host.browser.hosted?.catalog.browserId).toBe("without-pool");
+        expect(asks).toBe(1);
       }
       // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
       const join = () =>
@@ -747,6 +752,35 @@ it.each([true, false])(
           await prior.close();
         }
 
+        // Account can begin serving browsers after the Home is already up.
+        for (const unavailable of [
+          new Response(null, { status: 503 }),
+          Response.json({ hosted: null }),
+        ]) {
+          let calls = 0;
+          const waiting = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              if (!String(url).endsWith("/browser/placement")) return account(url, init);
+              return ++calls === 1
+                ? unavailable
+                : Response.json({ hosted: { browserId: "one" }, deviceExit: true });
+            },
+          });
+          try {
+            if (waiting.kind !== "personal") throw Error("Expected a personal Home");
+            expect(calls).toBe(1);
+            await expect
+              .poll(() => waiting.browser.hosted?.exits, { timeout: 12_000 })
+              .toBeDefined();
+            expect(waiting.browser.hosted?.catalog.browserId).toBe("one");
+            expect(calls).toBe(2);
+          } finally {
+            await waiting.close();
+          }
+        }
+
         // Account places this computer’s browser. Restart the Home
         // while Linux is asleep: the browser needs neither a Runner nor a pool slot.
         const issued = Promise.withResolvers<void>(),
@@ -861,26 +895,30 @@ it.each([true, false])(
           deadlines.mockRestore();
         }
 
-        // An explicit refusal must not revive the saved ID or register pool keys.
-        const refused: string[] = [];
-        const denied = await createHostRuntime(config, {
-          personalAccountGrantFetch: accountFetch,
-          accountDirectoryFetch: account,
-          accountControlFetch: async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === "/v1/cloud-computers/browser/placement")
-              return new Response(null, { status: 403 });
-            if (path.startsWith("/v1/cloud-computers/browser-pool/")) refused.push(path);
-            return account(url, init);
-          },
-        });
-        try {
-          if (denied.kind !== "personal") throw new Error("Expected a personal Home");
-          expect(denied.browser.hosted).toBeUndefined();
-        } finally {
-          await denied.close();
+        // A saved catalog survives an unreadable reply or denial. Opening still needs Account.
+        for (const answer of [
+          Response.json({ hosted: { browserId: 42 } }),
+          new Response(null, { status: 403 }),
+        ]) {
+          const refused: string[] = [];
+          const denied = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              const path = new URL(String(url)).pathname;
+              if (path === "/v1/cloud-computers/browser/placement") return answer;
+              if (path.startsWith("/v1/cloud-computers/browser-pool/")) refused.push(path);
+              return account(url, init);
+            },
+          });
+          try {
+            if (denied.kind !== "personal") throw new Error("Expected a personal Home");
+            expect(denied.browser.hosted?.catalog.browserId).toBe("one");
+          } finally {
+            await denied.close();
+          }
+          expect(refused).toEqual([]);
         }
-        expect(refused).toEqual([]);
         return;
       }
       const runnerId = linux.fence.runnerId;

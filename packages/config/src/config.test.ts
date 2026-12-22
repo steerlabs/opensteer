@@ -1124,16 +1124,14 @@ describe("networked Personal Home", () => {
         clientSecret: `ocs_${"s".repeat(43)}`,
       },
     });
-    // Pooled only from its boot answer's flag; a Cloud Computer without it is an ordinary Home.
-    expect(config.managedHome?.browserPool).toBeUndefined();
+
     const primary = {
       ...managed,
       OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
-      OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
     };
     expect(parseHostConfig(primary).managedHome?.personalLinux).toBe(true);
     expect(
-      parseHostConfig({ ...primary, OPENSTEER_MANAGED_HOME_BROWSER_POOL: undefined }).managedHome
+      parseHostConfig({ ...primary, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" }).managedHome
         ?.personalLinux,
     ).toBe(true);
     expect(() =>
@@ -1146,16 +1144,7 @@ describe("networked Personal Home", () => {
       parseHostConfig({ ...home, OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true" }),
     ).toThrow();
     expect(config.mainComputer).toBe("cloud-computer");
-    expect(
-      parseHostConfig({ ...managed, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" }).managedHome
-        ?.browserPool,
-    ).toBe(true);
-    expect(() =>
-      parseHostConfig({ ...managed, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "yes" }),
-    ).toThrow();
-    expect(() => parseHostConfig({ ...home, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" })).toThrow(
-      /only for a Cloud Computer's Home/u,
-    );
+
     // It links to the Account that booted it, for push and the hosted OAuth broker.
     expect(config.personalAccountIssuer).toEqual(new URL("https://accounts.example.com"));
     const directory = mkdtempSync(join(tmpdir(), "opensteer-config-managed-"));
