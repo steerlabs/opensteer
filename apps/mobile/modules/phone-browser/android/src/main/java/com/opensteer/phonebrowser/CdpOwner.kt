@@ -66,28 +66,29 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
     }
   }
 
-  fun mapBlank(tab: NativeTab) {
+  /** Finds the debugger's name for a page, by a mark left in it until it is read. Asks only pages at its address. */
+  fun mapTarget(tab: NativeTab): String {
     val epoch = pool.gate.epoch
-    if (tab.url != "about:blank") throw BrowserFailure("forbidden")
-    probe(epoch) {
-      val candidates = JSONArray(awaitNativeDiscovery(name))
-      val observations = linkedMapOf<String, String?>()
-      for (index in 0 until candidates.length()) {
-        val target = candidates.getJSONObject(index)
-        if (target.optString("type") != "page") continue
-        val path = URI(target.getString("webSocketDebuggerUrl")).rawPath
-        NativeCdpSocket(name, path).use { socket ->
-          val reply = socket.call("Runtime.evaluate", JSONObject().put("expression", "window.__opensteerNativeTarget").put("returnByValue", true))
-          observations[path] = reply.optJSONObject("result")?.optJSONObject("result")?.optString("value")
-        }
-      }
-      val path = TargetMarkers.match(tab.marker, observations)
-      pool.ui(epoch) {
-        if (tab.url != "about:blank" || pool.tabs[tab.id] !== tab) throw BrowserFailure("stale-document")
-        if (pool.tabs.values.any { it !== tab && it.targetPath == path }) throw BrowserFailure("ambiguous-target")
-        tab.targetPath = path
+    val marker = UUID.randomUUID().toString()
+    val address = pool.ui(epoch) { tab.view?.url }
+    pool.evaluate(tab, epoch, "window.__opensteerNativeTarget=${JSONObject.quote(marker)}")
+    val candidates = JSONArray(awaitNativeDiscovery(name))
+    val observations = linkedMapOf<String, String?>()
+    for (index in 0 until candidates.length()) {
+      val target = candidates.getJSONObject(index)
+      if (target.optString("type") != "page" || target.optString("url") != address) continue
+      val path = URI(target.getString("webSocketDebuggerUrl")).rawPath
+      NativeCdpSocket(name, path).use { socket ->
+        val reply = socket.call("Runtime.evaluate", JSONObject().put("expression", "(()=>{const mark=window.__opensteerNativeTarget;delete window.__opensteerNativeTarget;return mark})()").put("returnByValue", true))
+        observations[path] = reply.optJSONObject("result")?.optJSONObject("result")?.optString("value")
       }
     }
+    val path = TargetMarkers.match(marker, observations)
+    pool.ui(epoch) {
+      if (pool.tabs.values.any { it !== tab && it.targetPath == path }) throw BrowserFailure("ambiguous-target")
+      tab.targetPath = path
+    }
+    return path
   }
 
   fun authorize(input: AuthorizeRecord, files: SessionFiles): Map<String, String> {
@@ -106,16 +107,18 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
     catch (error: Throwable) { RequestDeadline.cleanup { release(pool.gate.epoch, result.getValue("attachmentId")) }; throw error }
   }
 
+  /** Attaches an agent to a page, once that page is there. */
   fun open(input: OpenPipeRecord): String {
+    pool.await(pool.ui(input.epoch) { pool.check(input).document })
     val tab = pool.ui(input.epoch) {
-      val tab = pool.check(input, true)
+      val tab = pool.check(input)
       if (pipes.size >= 16) throw BrowserFailure("too-large")
       permits.require(input.attachmentId, input.epoch)
       PhoneBrowserNative.authority?.requireAttachment(input.epoch, input.attachmentId, input.sessionId, input.tabId) ?: throw BrowserFailure("forbidden")
       tab
     }
     val handle = UUID.randomUUID().toString()
-    val path = tab.targetPath ?: if (tab.popup) throw BrowserFailure("unsupported-operation", "A page opened this tab and this phone cannot hand it to an agent; open its address in a new tab instead.") else throw BrowserFailure("target-not-ready")
+    val path = tab.targetPath ?: mapTarget(tab)
     val socket = NativeCdpSocket(name, path) { event ->
       val pipe = pipes[handle] ?: return@NativeCdpSocket
       val method = event.optString("method")
@@ -147,7 +150,7 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
     }
     try {
       pool.ui(input.epoch) {
-        pool.check(input, true)
+        pool.check(input)
         permits.require(input.attachmentId, input.epoch)
         if (pipes.size >= 16) throw BrowserFailure("too-large")
         pipes[handle] = Pipe(socket, input.attachmentId, tab, input.epoch, tab.generation)

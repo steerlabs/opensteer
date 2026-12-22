@@ -136,28 +136,6 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
-    pool.blankCommitted = { tab, attempt ->
-      val epoch = gate.epoch
-      // Only the mapping needs this connection. The tab goes on to its address either way.
-      popupWorker.execute {
-        // Mapping is only allowed on our own bootstrap page. An unavailable debugger
-        // must never close the person's tab or turn a navigation into an allocation error.
-        runCatching {
-          pool.ui(epoch) {
-            if (!foreground || pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt ||
-              tab.initialDestination == null) throw BrowserFailure("stale-document")
-          }
-          cdp.mapBlank(tab)
-        }
-        pool.main.post {
-          if (pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt) return@post
-          val target = tab.initialDestination ?: return@post
-          tab.initialDestination = null
-          if (target != "about:blank") pool.load(tab, target, tab.initialId)
-          else pool.changed(tab)
-        }
-      }
-    }
   }
 
   private fun publish(event: Map<String, Any?>) {
@@ -334,8 +312,7 @@ internal class PhoneBrowserRuntime(
         val density = context.resources.displayMetrics.density
         val tab = pool.create(input.epoch, input.tabId, activeProfile.name, (input.viewport.width * density).toInt(),
           (input.viewport.height * density).toInt(), input.url, input.sessionId, activeProfile.handle,
-          retained = input.state == "retained", navigationId = input.navigationId, mapBlank = !local && cdp.qualified,
-          profileValidated = true)
+          retained = input.state == "retained", navigationId = input.navigationId, profileValidated = true)
         tab.generation = (generations[tab.id] ?: 0) + 1
         generations[tab.id] = tab.generation
         tab.creating = false
@@ -408,7 +385,6 @@ internal class PhoneBrowserRuntime(
         } else if (tab.interactionOrigin.activeRemoteActions == 0) {
           tab.interactionOrigin.recordPersonTouch(nowMs)
         }
-        tab.initialDestination = null
         tab.restoreAnchor = null
         when (input.kind) {
           "go" -> pool.load(tab, BrowserUrlPolicy.validateNavigationTarget(input.url ?: throw BrowserFailure("invalid-url")), input.navigationId)

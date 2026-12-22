@@ -125,8 +125,7 @@ internal class QualificationProbe(private val context: Context, private val pool
       } }
       tab = pool.create(epoch, "probe-$nonce", entry.name, 720, 960)
       pool.await(tab.document)
-      cdp.mapBlank(tab)
-      val target = tab.targetPath ?: throw BrowserFailure("target-not-ready")
+      val target = cdp.mapTarget(tab)
       val current = tab
       cdp.probe(epoch) {
         val name = "webview_devtools_remote_${android.os.Process.myPid()}"
