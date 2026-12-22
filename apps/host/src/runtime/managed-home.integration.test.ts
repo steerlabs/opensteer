@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { exportJWK, SignJWT } from "jose";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
 import {
   CloudComputerClaimReceiptRequestSchema,
@@ -1056,6 +1057,108 @@ it("asks for its browser once it is claimed, when its own Runner was there first
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("takes another Linux machine in the place of its main computer, and hears the first no more", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-replaced-"));
+  const port = await freePort();
+  const config = managedConfig(database.url, directory, port, undefined, true);
+  const id = CloudComputerIdSchema.parse(cloudComputerId);
+  const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
+  const newPermit = () => ({
+    requestId: crypto.randomUUID(),
+    proof: randomBytes(32).toString("base64url"),
+  });
+  let permit = newPermit();
+  const claiming = claimingAccount();
+  const sockets: PrimaryConnection["socket"][] = [];
+  try {
+    const account = claiming.fetch(async (url, init) => {
+      if (String(url) !== accountOrigin + managedWorkspaceCheckPath(id))
+        return new Response(null, { status: 404 });
+      const check = WorkspacePermitCheckSchema.parse(JSON.parse(String(init?.body)));
+      return check.permit.proof === permit.proof
+        ? Response.json({ subject, requestId: permit.requestId, personalLinux: true })
+        : new Response(null, { status: 403 });
+    });
+    const { host } = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await createHostRuntime(config, {
+        personalAccountGrantFetch: accountFetch,
+        accountControlFetch: account,
+        accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+      });
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      return { host: runtime, close: () => runtime.close() };
+    });
+    await host.listen();
+    const { identity } = await discoverHome(host);
+    expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
+    claiming.done();
+    const join = async () => {
+      const answer = await host.app.inject({
+        method: "POST",
+        url: managedWorkspaceEnrollmentPath,
+        headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+        payload: permit,
+      });
+      expect(answer.statusCode, answer.body).toBe(200);
+      return answer.json<{ token: string; mainEnvironment: string; runnerId?: string }>();
+    };
+    const descriptor = (runnerId: string) =>
+      RunnerDescriptorSchema.parse({
+        bootId: `rbt_${crypto.randomUUID()}`,
+        capabilities: [runEventsCapability],
+        modules: {
+          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+        },
+        name: "Cloud Computer",
+        runnerId,
+        runnerKind: "main",
+        runtimeVersion: "integration",
+      });
+    const first = await join();
+    // Nothing to replace yet: the machine chooses its own id.
+    expect(first).not.toHaveProperty("runnerId");
+    const runnerId = createId("runner");
+    const one = await connectPrimary(port, descriptor(runnerId), { token: first.token });
+    sockets.push(one.socket);
+
+    permit = newPermit();
+    const second = await join();
+    expect(second).toMatchObject({ runnerId, mainEnvironment: config.personal!.environmentId });
+    // The first works on until the other machine has come.
+    expect(one.socket.readyState).toBe(1);
+    const gone = closed(one.socket);
+    const two = await connectPrimary(port, descriptor(runnerId), { token: second.token });
+    sockets.push(two.socket);
+    await gone;
+    expect(two.fence.runnerId).toBe(runnerId);
+    // The first machine's key speaks for nobody any more, whoever holds it.
+    const refused = new WebSocket(`ws://127.0.0.1:${port}/internal/v1/runners`);
+    const ended = closed(refused);
+    void connectPrimary(port, descriptor(runnerId), { privateKey: one.privateKey }, refused).catch(
+      () => undefined,
+    );
+    await ended;
+    expect(two.socket.readyState).toBe(1);
+    // The Home wakes the machine of the newest permit, and no other.
+    expect(
+      await host.store.database
+        .selectFrom("runnerEnrollments")
+        .innerJoin("runners", "runners.enrollmentTokenHash", "runnerEnrollments.tokenHash")
+        .select("runnerEnrollments.idempotencyKey")
+        .where("runners.id", "=", runnerId as never)
+        .execute(),
+    ).toEqual([{ idempotencyKey: `managed-workspace-${permit.requestId}` }]);
+  } finally {
+    for (const socket of sockets) {
+      socket.close();
+      await closed(socket);
+    }
     await database.drop();
     await rm(directory, { recursive: true, force: true });
   }

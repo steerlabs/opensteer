@@ -36,7 +36,7 @@ interface JoinOptions {
   readonly authority: ManagedHomeClaimAuthority;
   readonly owner: (subject: string) => Promise<UserId | null>;
   readonly runners: Pick<RunnerAuthenticator, "createEnrollment"> &
-    Partial<Pick<RunnerAuthenticator, "createInitialMainEnrollment">>;
+    Partial<Pick<RunnerAuthenticator, "createConfirmedMainEnrollment">>;
   /** Set only by the deployment, never from an enrollment request. */
   readonly mainEnvironment?: EnvironmentId;
   readonly fetch?: typeof globalThis.fetch;
@@ -471,10 +471,11 @@ export function managedWorkspaceEnrollment(options: JoinOptions) {
       if (!owner || Boolean(receipt.data.personalLinux) !== Boolean(options.mainEnvironment))
         denied();
       if (options.mainEnvironment) {
-        if (!options.runners.createInitialMainEnrollment) denied();
+        if (!options.runners.createConfirmedMainEnrollment) denied();
         // This token is one-use like local bootstrap. Account and Host must
         // independently authorize the role. The guest cannot request main.
-        const grant = await options.runners.createInitialMainEnrollment(
+        // A machine in the place of an earlier one is told the id to enroll under (`runnerId`).
+        const grant = await options.runners.createConfirmedMainEnrollment(
           mainEnrollment(owner, enrollmentPrefix + permit.requestId),
         );
         return { ...grant, mainEnvironment: options.mainEnvironment };

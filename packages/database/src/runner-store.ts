@@ -141,6 +141,8 @@ export interface RunnerEnrollmentIssuanceRecord {
   readonly allowedModules: readonly RunnerModuleName[];
   readonly expiresAt: Date;
   readonly id: string;
+  /** The main computer whose place it takes: it must enroll under this id, with a key of its own. */
+  readonly replacesRunnerId?: RunnerId;
   readonly runnerKind: "main" | "local" | "managed";
   readonly tokenHash: string;
 }
@@ -172,6 +174,20 @@ function assertModulesWithinGrant(
       message: `Runner enrollment does not allow the ${refused.sort().join(", ")} module`,
     });
   }
+}
+/**
+ * The Deployment's main computer, signed in or waiting to sign in again. Read under
+ * `lockMainRunnerEnrollment`, without a lock on its row.
+ */
+async function presentMainRunner(transaction: Transaction<DatabaseSchema>) {
+  return transaction
+    .selectFrom("runners")
+    .select("id")
+    .where("ownerKind", "=", "deployment")
+    .where("ownerUserId", "is", null)
+    .where("kind", "=", "main")
+    .where("revokedAt", "is", null)
+    .executeTakeFirst(databaseOperationOptions());
 }
 async function lockMainRunnerEnrollment(transaction: Transaction<DatabaseSchema>): Promise<void> {
   const lockKey = "deployment-main-runner-enrollment";
@@ -1856,6 +1872,10 @@ export async function createRunnerEnrollment(
     readonly expiresAt: Date;
     readonly id: string;
     readonly idempotencyKey: string;
+    /**
+     * `initial` is for the first main computer only. `replacement` is for one its owner's Account
+     * confirmed: the first, or another machine in the place of the present one.
+     */
     readonly mainEnrollmentPurpose?: "initial" | "replacement";
     readonly configuredInitial?: true;
     readonly name: string;
@@ -1944,6 +1964,11 @@ export async function createRunnerEnrollment(
     if (input.mainEnrollmentPurpose) {
       await lockMainRunnerEnrollment(transaction);
     }
+    const replaced =
+      input.mainEnrollmentPurpose === "replacement"
+        ? (await presentMainRunner(transaction))?.id
+        : undefined;
+    const replaces = replaced ? { replacesRunnerId: replaced } : {};
     // Before the idempotency lookup, so a replay of a request this Deployment
     // would no longer honour is refused rather than answered from the row it
     // once wrote.
@@ -2030,6 +2055,7 @@ export async function createRunnerEnrollment(
         });
       }
       return {
+        ...replaces,
         deviceProfile: existing.deviceProfile,
         screenSetup: existing.screenSetup,
         allowedModules: existing.allowedModules,
@@ -2039,7 +2065,28 @@ export async function createRunnerEnrollment(
         tokenHash: existing.tokenHash,
       };
     }
-    if (input.mainEnrollmentPurpose) {
+    if (input.mainEnrollmentPurpose === "replacement") {
+      // The newest one the Account confirmed is the one that counts.
+      const older = await transaction
+        .selectFrom("runnerEnrollments")
+        .select("id")
+        .where("runnerKind", "=", "main")
+        .where("ownerKind", "=", "deployment")
+        .where("consumedAt", "is", null)
+        .orderBy("id", "asc")
+        .forNoKeyUpdate()
+        .execute(databaseOperationOptions());
+      if (older.length > 0)
+        await transaction
+          .updateTable("runnerEnrollments")
+          .set({ expiresAt: sql<Date>`least(expires_at, now())` })
+          .where(
+            "id",
+            "in",
+            older.map(({ id }) => id),
+          )
+          .execute(databaseOperationOptions());
+    } else if (input.mainEnrollmentPurpose) {
       const activeMain = await transaction
         .selectFrom("runners")
         .select("id")
@@ -2064,38 +2111,17 @@ export async function createRunnerEnrollment(
         .where("consumedAt", "is", null)
         .where("expiresAt", ">", new Date())
         .executeTakeFirst(databaseOperationOptions());
-      if (input.mainEnrollmentPurpose === "initial") {
-        if (activeMain || revokedMain) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Initial Main enrollment is unavailable after a Main has enrolled",
-          });
-        }
-        if (pendingMain) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "A Main Runner enrollment is already pending",
-          });
-        }
-      } else {
-        if (activeMain) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "The active Main Runner must be revoked before replacement",
-          });
-        }
-        if (!revokedMain) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "There is no revoked Main Runner to replace",
-          });
-        }
-        if (pendingMain) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "A Main Runner enrollment is already pending",
-          });
-        }
+      if (activeMain || revokedMain) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Initial Main enrollment is unavailable after a Main has enrolled",
+        });
+      }
+      if (pendingMain) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "A Main Runner enrollment is already pending",
+        });
       }
     }
     await transaction
@@ -2124,6 +2150,7 @@ export async function createRunnerEnrollment(
       .executeTakeFirstOrThrow(databaseOperationOptions());
     if (input.runnerKind === "local") mutation.bumpResource("machine");
     return {
+      ...replaces,
       deviceProfile: input.deviceProfile ?? null,
       screenSetup: input.screenSetup ?? null,
       allowedModules,
@@ -2365,36 +2392,51 @@ export async function enrollRunnerConnection(
         .where("id", "=", input.descriptor.runnerId)
         .forNoKeyUpdate()
         .executeTakeFirst(databaseOperationOptions());
-      if (claimed) {
+      // Another machine in the main computer's place. It stays the same computer here, with its
+      // folder, tasks, automations and browser; only the key that speaks for it is another, and
+      // the machine before it has none any more.
+      const main =
+        enrollment.runnerKind === "main" ? await presentMainRunner(transaction) : undefined;
+      if (main ? main.id !== claimed?.id || enrollment.createdBy === null : claimed) {
         throw new OpensteerError({
           code: "forbidden",
           message: "Runner enrollment token is already bound to another identity",
         });
       }
-      await transaction
-        .insertInto("runners")
-        .values({
-          allowedModules: jsonValue(enrollment.allowedModules),
-          capabilities: jsonValue(input.descriptor.capabilities),
-          connectionGeneration: 0,
-          deviceProfile,
-          device: input.descriptor.device ? jsonValue(input.descriptor.device) : null,
-          enrolledAt: new Date(),
-          enrollmentTokenHash: input.enrollmentTokenHash,
-          // A temporary computer stays temporary for its whole life.
-          ephemeral: enrollment.ephemeral,
-          id: input.descriptor.runnerId,
-          kind: input.descriptor.runnerKind,
-          lastSeenAt: null,
-          moduleDescriptors: jsonValue(input.descriptor.modules),
-          name: enrollment.name,
-          ownerKind: enrollment.ownerKind,
-          ownerUserId: enrollment.ownerUserId,
-          publicKeyFingerprint: input.publicKeyFingerprint,
-          publicKeyPem: input.publicKeyPem,
-          revokedAt: null,
-        })
-        .executeTakeFirstOrThrow(databaseOperationOptions());
+      const machine = {
+        allowedModules: jsonValue(enrollment.allowedModules),
+        capabilities: jsonValue(input.descriptor.capabilities),
+        deviceProfile,
+        device: input.descriptor.device ? jsonValue(input.descriptor.device) : null,
+        enrolledAt: new Date(),
+        enrollmentTokenHash: input.enrollmentTokenHash,
+        moduleDescriptors: jsonValue(input.descriptor.modules),
+        publicKeyFingerprint: input.publicKeyFingerprint,
+        publicKeyPem: input.publicKeyPem,
+      };
+      if (main)
+        await transaction
+          .updateTable("runners")
+          .set({ ...machine, signInRequiredAt: null, updatedAt: machine.enrolledAt })
+          .where("id", "=", main.id)
+          .executeTakeFirstOrThrow(databaseOperationOptions());
+      else
+        await transaction
+          .insertInto("runners")
+          .values({
+            ...machine,
+            connectionGeneration: 0,
+            // A temporary computer stays temporary for its whole life.
+            ephemeral: enrollment.ephemeral,
+            id: input.descriptor.runnerId,
+            kind: input.descriptor.runnerKind,
+            lastSeenAt: null,
+            name: enrollment.name,
+            ownerKind: enrollment.ownerKind,
+            ownerUserId: enrollment.ownerUserId,
+            revokedAt: null,
+          })
+          .executeTakeFirstOrThrow(databaseOperationOptions());
       await transaction
         .updateTable("runnerEnrollments")
         .set({
