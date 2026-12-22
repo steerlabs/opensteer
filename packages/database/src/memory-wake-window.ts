@@ -57,8 +57,8 @@ export async function quietLightSchedule(
     .selectFrom("triggerOccurrences")
     .select("startedAt")
     .where("triggerId", "=", triggerId)
-    .orderBy("createdAt", "desc")
-    .orderBy("id", "desc")
+    .where("startedAt", "is not", null)
+    .orderBy("startedAt", "desc")
     .limit(1)
     .executeTakeFirst();
   return (

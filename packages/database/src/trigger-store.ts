@@ -602,13 +602,14 @@ export const skippedMemoryAfterMove = {
 
 export class TriggerStore {
   readonly #database: Kysely<DatabaseSchema>;
-  readonly #skipQuietLightSchedules: boolean;
+  readonly #computerSleeps: boolean;
   constructor(
     database: Kysely<DatabaseSchema>,
-    options?: { readonly skipQuietLightSchedules?: boolean },
+    /** The Home's computer sleeps while it is idle, and scheduled memory passes wait for it. */
+    options?: { readonly computerSleeps?: boolean },
   ) {
     this.#database = database;
-    this.#skipQuietLightSchedules = options?.skipQuietLightSchedules === true;
+    this.#computerSleeps = options?.computerSleeps === true;
   }
   async create(input: CreateTriggerInput) {
     return commitPersonalMutation(this.#database, (transaction) =>
@@ -2277,6 +2278,10 @@ export class TriggerStore {
           triggerId: input.triggerId,
         })
       ).input;
+      // Occurrences are locked before their trigger.
+      const waitingPass = this.#computerSleeps
+        ? await waitingMemoryPass(transaction, input.triggerId)
+        : undefined;
       const trigger = await lockTriggerForMutation(transaction, input);
       if (trigger.status === "archived") throw conflict("Archived automation cannot run");
       if (trigger.kind === "watch") {
@@ -2309,8 +2314,14 @@ export class TriggerStore {
         .select("id")
         .where("triggerId", "=", trigger.id)
         .where("status", "in", ["pending", "running"])
+        // One that runs comes before one that waits behind it.
+        .orderBy("status", "desc")
         .executeTakeFirst();
       if (activeOccurrence) {
+        const taken =
+          activeOccurrence.id === waitingPass?.id &&
+          (await takeWaitingMemoryPass(transaction, waitingPass, sourceKey));
+        if (taken) return taken;
         throw conflict("This automation already has a firing in progress.");
       }
       const enqueued = await enqueueOccurrence(transaction, trigger, sourceKey, {
@@ -2691,7 +2702,7 @@ export class TriggerStore {
         if (
           !(await pendingScheduleOccurrenceExists(transaction, trigger.id)) &&
           !(
-            this.#skipQuietLightSchedules &&
+            this.#computerSleeps &&
             trigger.systemRole === "memory-light" &&
             !runningOccurrence &&
             (await quietLightSchedule(transaction, trigger.id, now))
@@ -4006,6 +4017,56 @@ async function pendingScheduleOccurrenceExists(
     .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
     .executeTakeFirst();
   return row !== undefined;
+}
+/** The scheduled memory pass that waits for a sleeping computer, locked. */
+async function waitingMemoryPass(transaction: Transaction<DatabaseSchema>, triggerId: TriggerId) {
+  return transaction
+    .selectFrom("triggerOccurrences")
+    .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
+    .select(["triggerOccurrences.id", "triggerOccurrences.commandId", "triggerOccurrences.event"])
+    .where("triggers.id", "=", triggerId)
+    .where("triggers.systemRole", "is not", null)
+    .where("triggerOccurrences.status", "=", "pending")
+    .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
+    .orderBy("triggerOccurrences.id", "asc")
+    .limit(1)
+    .forNoKeyUpdate("triggerOccurrences")
+    .executeTakeFirst();
+}
+/** The waiting pass becomes the person's own, which starts the computer. Not once it was sent. */
+async function takeWaitingMemoryPass(
+  transaction: Transaction<DatabaseSchema>,
+  waiting: NonNullable<Awaited<ReturnType<typeof waitingMemoryPass>>>,
+  sourceKey: string,
+): Promise<TriggerOccurrence | undefined> {
+  const unsent = await transaction
+    .selectFrom("commands")
+    .select("frameSentAt")
+    .where("id", "=", waiting.commandId)
+    .where("status", "=", "pending")
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!unsent) return undefined;
+  const now = new Date();
+  const row = await transaction
+    .updateTable("triggerOccurrences")
+    .set({
+      createdAt: now,
+      event: jsonValue({
+        ...TriggerScriptEventSchema.parse(waiting.event),
+        payload: null,
+        receivedAt: now.toISOString(),
+        source: { kind: "manual" },
+      }),
+      ranLate: false,
+      sourceKey,
+      updatedAt: now,
+    })
+    .where("id", "=", waiting.id)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  await wakeExecutionCommands(transaction);
+  return occurrenceFromRow({ ...row, ...unsent });
 }
 async function countPendingOccurrences(
   transaction: Transaction<DatabaseSchema>,
