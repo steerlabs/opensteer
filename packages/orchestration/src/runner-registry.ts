@@ -708,6 +708,8 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
+  /** What it said of its tasks and engines when it was last connected. */
+  readonly agents: RunnerDescriptor["modules"]["agents"];
 }
 /** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
 function homeWakes(platform: string | null): boolean {
@@ -1088,6 +1090,21 @@ export class RunnerRegistry {
   isAvailable(environmentId: EnvironmentId): boolean {
     return this.#byEnvironment.has(environmentId);
   }
+  /** Work for the environment is taken now: its computer is connected, or asleep and woken for it. */
+  takesWork(environmentId: EnvironmentId): boolean {
+    return this.isAvailable(environmentId) || this.#sleepingAgents(environmentId) !== undefined;
+  }
+  #sleepingAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
+    for (const [runnerId, { agents }] of this.#asleep)
+      if (agents?.environmentIds.includes(environmentId) && this.wakesForWork(runnerId))
+        return agents;
+    return undefined;
+  }
+  /** What the environment's computer offers for tasks: now, or as it said before the Home let it sleep. */
+  #offeredAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
+    const connection = this.#byEnvironment.get(environmentId);
+    return connection ? connection.identity.modules.agents : this.#sleepingAgents(environmentId);
+  }
 
   /**
    * Whether durable commands may be sent to the environment's Runner: it is
@@ -1153,6 +1170,18 @@ export class RunnerRegistry {
   }
 
   /**
+   * The person shut down the computer the Home wakes: it is off, not asleep, until it connects.
+   * Returns whose recorded sleep that ends.
+   */
+  wakeRefused(): readonly { readonly runnerId: RunnerId; readonly generation: number }[] {
+    const off = [...this.#asleep].flatMap(([runnerId, { generation, wakeable }]) =>
+      wakeable ? [{ runnerId, generation }] : [],
+    );
+    for (const { runnerId } of off) this.#asleep.delete(runnerId);
+    return off;
+  }
+
+  /**
    * Restores persisted sleep state after a Host restart so disconnected sleeping
    * devices keep reporting `asleep` and raising wake asks until they reconnect or
    * exceed `runnerMaxAsleepDurationMs`.
@@ -1163,6 +1192,7 @@ export class RunnerRegistry {
       readonly generation: number;
       readonly asleepSince: Date;
       readonly platform: string | null;
+      readonly agents: RunnerSleep["agents"];
     }[],
   ): void {
     const now = this.#now();
@@ -1172,6 +1202,7 @@ export class RunnerRegistry {
         generation: entry.generation,
         since: entry.asleepSince.getTime(),
         wakeable: homeWakes(entry.platform),
+        agents: entry.agents,
       };
       if (!Number.isFinite(sleep.since) || sleepExpired(sleep, now)) continue;
       this.#asleep.set(entry.runnerId, sleep);
@@ -1521,10 +1552,8 @@ export class RunnerRegistry {
   }
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
-    if (!connection || connection.readiness.get("agents")?.readiness === "unavailable") {
-      return false;
-    }
-    const advertised = connection.identity.modules.agents?.harnessDrivers.find(
+    if (connection?.readiness.get("agents")?.readiness === "unavailable") return false;
+    const advertised = this.#offeredAgents(environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === driverKind,
     );
     return advertised !== undefined && advertised.readiness !== "unavailable";
@@ -1642,9 +1671,9 @@ export class RunnerRegistry {
     environmentId: EnvironmentId,
     driverKind: HarnessId,
   ): readonly ThreadAccessMode[] | undefined {
-    const advertised = this.#byEnvironment
-      .get(environmentId)
-      ?.identity.modules.agents?.harnessDrivers.find((driver) => driver.driverKind === driverKind);
+    const advertised = this.#offeredAgents(environmentId)?.harnessDrivers.find(
+      (driver) => driver.driverKind === driverKind,
+    );
     if (!advertised || advertised.readiness === "unavailable") return undefined;
     return advertised.accessModes;
   }
@@ -4141,6 +4170,7 @@ export class RunnerRegistry {
           generation: connection.identity.connectionGeneration,
           since: connection.sleepAnnouncedAtMs,
           wakeable: homeWakes(connection.identity.device?.platform ?? null),
+          agents: connection.identity.modules.agents,
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);

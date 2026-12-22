@@ -4149,6 +4149,7 @@ export async function createHostRuntime(
           "runners.connectionGeneration as generation",
           "devices.asleepSince as asleepSince",
           "devices.platform as platform",
+          "runners.moduleDescriptors as modules",
         ])
         .where("devices.removedAt", "is", null)
         .where("devices.asleepSince", "is not", null)
@@ -4166,6 +4167,7 @@ export async function createHostRuntime(
                     generation: Number(row.generation),
                     asleepSince: row.asleepSince,
                     platform: row.platform,
+                    agents: row.modules.agents,
                   },
                 ]
               : [],
@@ -4477,6 +4479,12 @@ export async function createHostRuntime(
             database,
             runners,
             reread: () => wakeExecutionCoordinator(),
+            refused: () => {
+              for (const { runnerId, generation } of runners.wakeRefused())
+                void store
+                  .setDeviceAsleep(runnerId, null, generation)
+                  .then(() => runnerChanged(), reportMutationFailure);
+            },
           })
         : undefined;
     watchService = new WatchService({
@@ -4805,9 +4813,6 @@ export async function createHostRuntime(
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
-      ...(managedWorkspace?.taskMain
-        ? { managedTaskComputer: { main: managedWorkspace.taskMain, runners } }
-        : {}),
       requestResponseVault: integrationVault,
       questionNotices: (taskQuestions = new TaskQuestionNotices({
         database,
@@ -4853,6 +4858,7 @@ export async function createHostRuntime(
         assertAccessModeEnforceable(runners, environmentId, driverKind, accessMode),
       commands,
       isEnvironmentConnected: (environmentId) => runners.isAvailable(environmentId),
+      takesWork: (environmentId) => runners.takesWork(environmentId),
 
       store,
     });
@@ -5249,7 +5255,6 @@ export async function createHostRuntime(
         ),
     });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
-      wakesManagedMain: !!managedWorkspace?.taskMain,
       savedLogins,
       pluginExecutions,
       requestHold,

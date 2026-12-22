@@ -10,7 +10,7 @@ import {
   WorkspacePermitSchema,
   type ManagedHomeClaimAuthority,
 } from "@opensteer/control-plane-protocol";
-import { OpensteerError, type CommandId, type UserId, type EnvironmentId } from "@opensteer/core";
+import { OpensteerError, type CommandId, type EnvironmentId, type UserId } from "@opensteer/core";
 import {
   environmentAgentsOff,
   environmentsToWake,
@@ -106,6 +106,32 @@ function wakeTransport(options: WakeOptions) {
   };
 }
 
+/** Account will not start the computer: the person shut it down or removed it. */
+function refusesWake(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+type WakeAnswer = "accepted" | "unconfirmed" | "refused";
+
+/**
+ * When Account is asked again while the computer still is not there: every 30 seconds until it
+ * accepted, every 5 minutes after that. An answer that was lost may have been a yes, and waking a
+ * computer twice does nothing. Never once it refused: the computer connects by itself when the
+ * person starts it.
+ */
+const askAgainAfter = { accepted: 5 * 60_000, unconfirmed: 30_000, refused: undefined };
+
+async function askToWake(
+  send: ReturnType<typeof wakeTransport>,
+  key: string,
+  signal: AbortSignal,
+): Promise<WakeAnswer | undefined> {
+  const status = await send(key, signal).catch(() => "lost" as const);
+  if (signal.aborted || status === undefined) return undefined;
+  if (status === 204) return "accepted";
+  return status !== "lost" && refusesWake(status) ? "refused" : "unconfirmed";
+}
+
 // An automatic wake always starts with a fresh read of the durable queue.
 // Batch the disconnected destinations so a backlog for other computers
 // cannot starve this Home's workspace or fan out Account requests.
@@ -149,10 +175,11 @@ export function managedWorkspaceWake(
       }
       return;
     }
-    const status = await send(key, signal);
-    if (status === 429) next = Date.now() + 60_000;
-    if (status === 429 || status === 408 || (status !== undefined && status >= 500))
-      throw new Error("Wake temporarily unavailable");
+    const answer = await askToWake(send, key, signal);
+    const again = answer && askAgainAfter[answer];
+    if (again === undefined) return;
+    next = Date.now() + again;
+    rereadAfterCooldown(signal);
   }
   return (
     commands: readonly Pick<PendingCommandRow, "id" | "type" | "environmentId">[],
@@ -168,6 +195,7 @@ export function managedWorkspaceWake(
       )
       .map(({ id }) => id);
     if (!waiting.length) {
+      next = 0;
       flight?.abort();
       signal.removeEventListener("abort", clearRetry);
       clearRetry();
@@ -231,9 +259,16 @@ export function managedWorkspaceComputer(
       "isAttached" | "areAgentsStopped" | "isRunnerConnected" | "agentsStoppedSince"
     >;
     readonly reread: () => void;
+    /** The computer is off, not asleep, until it connects again. */
+    readonly refused: () => void;
   },
 ) {
-  const send = wakeTransport(options);
+  const transport = wakeTransport(options);
+  const send: typeof transport = async (key, signal) => {
+    const status = await transport(key, signal);
+    if (status !== undefined && refusesWake(status)) options.refused();
+    return status;
+  };
   const { runners } = options;
 
   // Read the latest consumed enrollment before checking its access. Removing it
@@ -296,52 +331,14 @@ export function managedWorkspaceComputer(
     };
   }
 
-  type Target = NonNullable<Awaited<ReturnType<typeof target>>>;
-  function sameMain(row: Target | undefined, expected: Target) {
-    return (
-      row?.enabled === true &&
-      row.environmentId === options.mainEnvironment &&
-      row.runnerId === expected.runnerId &&
-      row.idempotencyKey === expected.idempotencyKey
-    );
-  }
-
-  // Only the Account POST is shared. Each task must still pass its own admission,
-  // wait for its own model, and stop waiting if its caller goes away.
-  let lastTaskWake:
-    { target: Target; until: number; result: Promise<number | undefined> } | undefined;
-  function taskWake(row: Target, signal: AbortSignal) {
-    signal.throwIfAborted();
-    if (lastTaskWake && Date.now() < lastTaskWake.until && sameMain(row, lastTaskWake.target))
-      return lastTaskWake.result;
-    // Once sent, one caller leaving must not cancel a second caller's request.
-    const result = send(row.idempotencyKey, AbortSignal.timeout(10_000)).catch(() => undefined);
-    const wake = { target: row, until: Date.now() + 30_000, result };
-    lastTaskWake = wake;
-    void result.then((status) => {
-      if (status === 429) wake.until = Date.now() + 60_000;
-    });
-    return result;
-  }
-
-  async function request(
-    ownerId: UserId,
-    environmentId: EnvironmentId,
-    signal: AbortSignal,
-    task?: Target,
-  ) {
-    const row = await target(options.database, ownerId, task ? "identify" : "wake");
-    if (!row || row.environmentId !== environmentId || (task && !sameMain(row, task)))
+  async function request(ownerId: UserId, environmentId: EnvironmentId, signal: AbortSignal) {
+    const row = await target(options.database, ownerId, "wake");
+    if (!row || row.environmentId !== environmentId)
       throw new OpensteerError({
         code: "conflict",
         message: "Check this computer’s connection and access before trying again.",
       });
-    // The same main may already have reconnected since the task's first read.
-    if (task && !row.canWake) return;
-    // One request, with no scheduled retries and no queued task.
-    const status = task
-      ? await taskWake(row, signal)
-      : await send(row.idempotencyKey, signal).catch(() => undefined);
+    const status = await send(row.idempotencyKey, signal).catch(() => undefined);
     if (status === 204) return;
     if (status === 409)
       throw new OpensteerError({
@@ -352,28 +349,23 @@ export function managedWorkspaceComputer(
     throw new OpensteerError({
       code: "runner_offline",
       message: "Couldn’t confirm a wake request. Check Linux in Cloud Computer settings.",
-      ...(task && (status === undefined || status === 408 || status === 429 || status >= 500)
-        ? { retryable: true, next: "Retry later with the same operationKey. No task was created." }
-        : {}),
     });
   }
 
   let watchCooldown = 0;
   return {
-    // Watches have no dispatch queue. The watch service repeats this
-    // read on changes, reconnection or a transient failure. A successful
-    // request leaves cold-start retries with Account, just like a run.
+    // Watches have no dispatch queue. The watch service repeats this read
+    // on changes, on reconnection and after the time it returns.
     async wakeWatch(
       environmentId: EnvironmentId,
       signal: AbortSignal,
       readOwner: (id: EnvironmentId) => Promise<UserId | undefined>,
     ): Promise<number | undefined> {
-      if (
-        signal.aborted ||
-        runners.isAttached(environmentId) ||
-        runners.areAgentsStopped(environmentId)
-      )
+      if (runners.isAttached(environmentId)) {
+        watchCooldown = 0;
         return;
+      }
+      if (signal.aborted || runners.areAgentsStopped(environmentId)) return;
       const ownerId = await readOwner(environmentId);
       if (!ownerId || signal.aborted) return;
       const row = await target(options.database, ownerId, "wake");
@@ -381,14 +373,10 @@ export function managedWorkspaceComputer(
       const remaining = watchCooldown - Date.now();
       if (remaining > 0) return remaining;
       watchCooldown = Date.now() + 30_000;
-      const status = await send(row.idempotencyKey, signal).catch(() => undefined);
-      if (signal.aborted) return;
-      if (status === 429) watchCooldown = Date.now() + 60_000;
-      // Account refuses an owner stop or a removed workspace. Neither
-      // permits a retry. A later explicit start will reconcile the watch.
-      if (status === undefined || status === 429 || status === 408 || status >= 500)
-        return Math.max(1, watchCooldown - Date.now());
-      return undefined;
+      const answer = await askToWake(send, row.idempotencyKey, signal);
+      const again = answer && askAgainAfter[answer];
+      if (again !== undefined) watchCooldown = Date.now() + again;
+      return again;
     },
     onPending: managedWorkspaceWake(
       {
@@ -412,23 +400,7 @@ export function managedWorkspaceComputer(
       const row = await target(database, ownerId, "identify");
       return row && { environmentId: row.environmentId, canWake: row.canWake };
     },
-    request: (ownerId: UserId, environmentId: EnvironmentId, signal: AbortSignal) =>
-      request(ownerId, environmentId, signal),
-    // Only the deployment's personal Linux main can be started by a connected agent.
-    // Keep the enrollment key inside this service, including across a cold start.
-    taskMain: options.mainEnvironment && {
-      environmentId: options.mainEnvironment,
-      async identify(ownerId: UserId) {
-        const row = await target(options.database, ownerId, "identify");
-        if (!row?.enabled) return;
-        return {
-          runnerId: row.runnerId,
-          canWake: row.canWake,
-          request: (signal: AbortSignal) => request(ownerId, row.environmentId, signal, row),
-          current: async () => sameMain(await target(options.database, ownerId, "identify"), row),
-        };
-      },
-    },
+    request,
   };
 }
 

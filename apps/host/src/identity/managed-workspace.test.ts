@@ -46,7 +46,7 @@ function scenario() {
 
 afterEach(() => vi.useRealTimers());
 
-function linkedComputer(main = false) {
+function linkedComputer() {
   const owner = createId("user");
   const idempotencyKey = "managed-workspace-" + requestId;
   const fingerprint = (lifetimeSeconds: number) =>
@@ -55,9 +55,9 @@ function linkedComputer(main = false) {
       createdBy: owner,
       idempotencyKey,
       lifetimeSeconds,
-      ...(main
-        ? { name: "Main computer", purpose: "initial-main" as const, runnerKind: "main" as const }
-        : { name: "Linux workspace", purpose: "standard" as const, runnerKind: "local" as const }),
+      name: "Linux workspace",
+      purpose: "standard",
+      runnerKind: "local",
     }).requestFingerprint;
   // A local enrollment can choose the same key and name. The Host, not the
   // client, fixes its lifetime and signs a different issuance transcript.
@@ -84,25 +84,27 @@ function linkedComputer(main = false) {
     ],
   });
   const { fetch, reread, signal } = scenario();
+  const attached = vi.fn(() => false);
+  const refused = vi.fn();
   const computer = managedWorkspaceComputer({
     ...options,
-    ...(main ? { mainEnvironment: environmentId } : {}),
     database,
     fetch,
     reread,
+    refused,
     runners: {
-      isAttached: () => false,
+      isAttached: attached,
       areAgentsStopped: () => false,
       agentsStoppedSince: () => null,
       isRunnerConnected: () => false,
     },
   });
-  return { computer, database, fetch, reread, signal, owner, row, fingerprint };
+  return { attached, computer, database, fetch, refused, reread, signal, owner, row, fingerprint };
 }
 
 it("only offers the approved enrollment and sends a single wake on the owner's request", async () => {
-  const { computer, database, fetch, reread, signal, owner, row, fingerprint } = linkedComputer();
-  expect(computer.taskMain).toBeUndefined();
+  const { computer, database, fetch, refused, reread, signal, owner, row, fingerprint } =
+    linkedComputer();
   const request = () => computer.request(owner, environmentId, signal.signal);
   expect(await computer.identify(database, owner)).toBeUndefined();
   await expect(request()).rejects.toMatchObject({ code: "conflict" });
@@ -123,6 +125,7 @@ it("only offers the approved enrollment and sends a single wake on the owner's r
     reason: "workspace-stopped",
     retryable: false,
   });
+  expect(refused).toHaveBeenCalledOnce();
   fetch.mockRejectedValueOnce(new Error("private transport failure"));
   await expect(request()).rejects.toMatchObject({
     code: "runner_offline",
@@ -134,65 +137,12 @@ it("only offers the approved enrollment and sends a single wake on the owner's r
   await expect(request()).rejects.toMatchObject({ code: "runner_offline" });
   await vi.advanceTimersByTimeAsync(90_000);
   expect(fetch).toHaveBeenCalledTimes(3);
+  expect(refused).toHaveBeenCalledOnce();
   expect(reread).not.toHaveBeenCalled();
-});
-
-it("coalesces only task wakes of the same main and respects Account's cooldown", async () => {
-  const { computer, fetch, reread, signal, owner, row, fingerprint } = linkedComputer(true);
-  const identify = () => computer.taskMain!.identify(owner);
-  expect(await identify()).toBeUndefined();
-  row.requestFingerprint = fingerprint(300);
-  const target = (await identify())!;
-  expect(target.canWake).toBe(true);
-  const answer = Promise.withResolvers<Response>();
-  fetch.mockReturnValueOnce(answer.promise);
-  const wake = () => target.request(signal.signal);
-  const calls = Promise.all([wake(), wake(), wake()]);
-  await setImmediate();
-  expect(fetch).toHaveBeenCalledOnce();
-  answer.resolve(new Response(null, { status: 204 }));
-  await calls;
-  await wake();
-  expect(fetch).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(30_000);
-  fetch.mockResolvedValueOnce(new Response(null, { status: 429 }));
-  await expect(wake()).rejects.toMatchObject({ retryable: true });
-  await vi.advanceTimersByTimeAsync(59_999);
-  await expect(wake()).rejects.toMatchObject({ retryable: true });
-  expect(fetch).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(1);
-  fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
-  await expect(wake()).rejects.toMatchObject({ reason: "workspace-stopped", retryable: false });
-  await expect(wake()).rejects.toMatchObject({ reason: "workspace-stopped", retryable: false });
-  expect(fetch).toHaveBeenCalledTimes(3);
-  // A manual owner request has its own semantics.
-  await computer.request(owner, environmentId, signal.signal);
-  expect(fetch).toHaveBeenCalledTimes(4);
-  expect(reread).not.toHaveBeenCalled();
-});
-
-it("checks the main again before posting and after wake, including Agents and cancellation", async () => {
-  const { computer, fetch, signal, owner, row, fingerprint } = linkedComputer(true);
-  row.requestFingerprint = fingerprint(300);
-  const target = (await computer.taskMain!.identify(owner))!;
-  expect(await target.current()).toBe(true);
-  row.agentsOff = true;
-  expect(await target.current()).toBe(false);
-  await expect(target.request(signal.signal)).rejects.toMatchObject({ code: "conflict" });
-  row.agentsOff = false;
-  const runnerId = row.runnerId;
-  row.runnerId = createId("runner");
-  expect(await target.current()).toBe(false);
-  await expect(target.request(signal.signal)).rejects.toMatchObject({ code: "conflict" });
-  row.runnerId = runnerId;
-  const pending = target.request(signal.signal);
-  signal.abort();
-  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("only wakes a matching approved watch and respects a manual stop or canceled retry", async () => {
-  const { computer, fetch, signal, owner, row, fingerprint } = linkedComputer();
+  const { attached, computer, fetch, refused, signal, owner, row, fingerprint } = linkedComputer();
   const readOwner = vi.fn(async () => owner);
   const wake = () => computer.wakeWatch(environmentId, signal.signal, readOwner);
   expect(await wake()).toBeUndefined();
@@ -206,13 +156,14 @@ it("only wakes a matching approved watch and respects a manual stop or canceled 
   fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
   expect(await wake()).toBeUndefined();
   expect(fetch).toHaveBeenCalledOnce();
+  expect(refused).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(60_000);
   fetch.mockResolvedValueOnce(new Response(null, { status: 429 }));
-  expect(await wake()).toBe(60_000);
+  expect(await wake()).toBe(30_000);
   await vi.advanceTimersByTimeAsync(1_000);
-  expect(await wake()).toBe(59_000);
+  expect(await wake()).toBe(29_000);
   expect(fetch).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(59_000);
+  await vi.advanceTimersByTimeAsync(29_000);
   fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
   expect(await wake()).toBe(30_000);
   await vi.advanceTimersByTimeAsync(30_000);
@@ -220,17 +171,27 @@ it("only wakes a matching approved watch and respects a manual stop or canceled 
   expect(await wake()).toBeUndefined();
   expect(fetch).toHaveBeenCalledTimes(3);
   row.admitted = true;
-  expect(await wake()).toBeUndefined();
+  // Accepted, and asked again only while the computer is still not there.
+  expect(await wake()).toBe(5 * 60_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(await wake()).toBe(4.5 * 60_000);
   expect(fetch).toHaveBeenCalledTimes(4);
   expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
     authority,
     generation: options.generation,
     requestId,
   });
-  signal.abort();
-  await vi.advanceTimersByTimeAsync(30_000);
+  attached.mockReturnValueOnce(true);
   expect(await wake()).toBeUndefined();
-  expect(fetch).toHaveBeenCalledTimes(4);
+  // It was there in between: its next sleep is asked about at once.
+  expect(await wake()).toBe(5 * 60_000);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  signal.abort();
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(await wake()).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(5);
+  // Only the shut-down computer was reported off; "later" and a yes were not.
+  expect(refused).toHaveBeenCalledOnce();
 });
 
 it("checks all disconnected destinations in one read and only signals the managed enrollment", async () => {
@@ -338,7 +299,7 @@ it.each(["lookup", "transport", 408, 503, 429] as const)(
     else fetch.mockResolvedValueOnce(new Response(null, { status: failure }));
     wake([script], signal.signal);
     await setImmediate();
-    await vi.advanceTimersByTimeAsync((failure === 429 ? 60_000 : 30_000) - 1);
+    await vi.advanceTimersByTimeAsync(30_000 - 1);
     expect(reread).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(reread).toHaveBeenCalledTimes(1);
@@ -350,6 +311,47 @@ it.each(["lookup", "transport", 408, 503, 429] as const)(
     expect(reread).toHaveBeenCalledTimes(1);
   },
 );
+
+it("asks every 30 seconds until Account accepts, then every 5 minutes until the computer is there", async () => {
+  const { wake, signal, fetch, reread, disconnected } = scenario();
+  const queue = [run];
+  reread.mockImplementation(() => wake(queue, signal.signal));
+  fetch.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  wake(queue, signal.signal);
+  const asked = async (after: number, times: number) => {
+    await vi.advanceTimersByTimeAsync(after - 1);
+    // A task queued meanwhile does not ask any sooner.
+    wake(queue, signal.signal);
+    await setImmediate();
+    expect(fetch).toHaveBeenCalledTimes(times - 1);
+    await vi.advanceTimersByTimeAsync(1);
+    await setImmediate();
+    expect(fetch).toHaveBeenCalledTimes(times);
+  };
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledOnce();
+  await asked(30_000, 2);
+  await asked(30_000, 3);
+  await asked(5 * 60_000, 4);
+  await asked(5 * 60_000, 5);
+
+  // It came, did its work and slept again: the next task wakes it at once.
+  disconnected.mockReturnValueOnce(false);
+  wake(queue, signal.signal);
+  wake(queue, signal.signal);
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledTimes(6);
+
+  // The person shut it down: no more asking until something changes.
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  await vi.advanceTimersByTimeAsync(1);
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledTimes(7);
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(fetch).toHaveBeenCalledTimes(7);
+});
 
 it("cancels an in-flight lookup if the queue clears, including its scheduled retry", async () => {
   const { wake, signal, fetch, reread, enrollment } = scenario();

@@ -487,7 +487,6 @@
     "apps/host/src/mcp/handlers/triggers.ts",
     "apps/host/src/mcp/handlers/workspace.ts",
     "apps/host/src/mcp/lent-now.ts",
-    "apps/host/src/mcp/managed-task.ts",
     "apps/host/src/mcp/opensteer-mcp-service.ts",
     "apps/host/src/mcp/operations.ts",
     "apps/host/src/mcp/request-hold.ts",

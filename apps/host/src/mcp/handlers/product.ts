@@ -134,7 +134,6 @@ import { taskRequestOrigin, type DeviceNeedAsk } from "../../devices/device-need
 import { delegationPlacement } from "../../agents/delegation-placement.js";
 import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
-import { prepareManagedTask, type ManagedTaskComputer } from "../managed-task.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { MemoryPassService } from "../../agents/memory-pass-service.js";
@@ -337,8 +336,8 @@ export class ProductToolHandlers {
   readonly #requestResponseVault: RequestResponseVault | undefined;
   readonly #questionNotices: Pick<TaskQuestionNotices, "wait"> | undefined;
   readonly #execution: AgentExecution;
-  readonly #managedTaskComputer: ManagedTaskComputer | undefined;
   readonly #isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
+  readonly #takesWork: (environmentId: EnvironmentId) => boolean;
   /** Every task it reads, it reads as its caller (`readTask`), never as the person. */
   readonly #store: AgentToolStore;
   readonly #onBrowserUsage: ((credits: readonly BrowserUsageCredit[]) => void) | undefined;
@@ -376,8 +375,9 @@ export class ProductToolHandlers {
     readonly requestResponseVault?: RequestResponseVault;
     readonly questionNotices?: Pick<TaskQuestionNotices, "wait">;
     readonly execution: AgentExecution;
-    readonly managedTaskComputer?: ManagedTaskComputer;
     readonly isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
+    /** Connected, or asleep and woken by the Home for the work it is given. */
+    readonly takesWork: (environmentId: EnvironmentId) => boolean;
     readonly memoryPasses?: Pick<MemoryPassService, "admissionSelection">;
     readonly store: OpensteerStore;
     readonly onBrowserUsage?: (credits: readonly BrowserUsageCredit[]) => void;
@@ -401,8 +401,8 @@ export class ProductToolHandlers {
     this.#requestResponseVault = options.requestResponseVault;
     this.#questionNotices = options.questionNotices;
     this.#execution = options.execution;
-    this.#managedTaskComputer = options.managedTaskComputer;
     this.#isEnvironmentConnected = options.isEnvironmentConnected;
+    this.#takesWork = options.takesWork;
     this.#store = options.store;
     this.#placeContext = options.placeContext;
     this.#onBrowserUsage = options.onBrowserUsage;
@@ -607,7 +607,7 @@ export class ProductToolHandlers {
       userId: caller.userId,
       ...(currentThread ? { parent: currentThread } : {}),
       input,
-      connected: this.#isEnvironmentConnected,
+      connected: this.#takesWork,
       canRun: this.#canRunHarness,
       ...(environmentId ? { environmentId } : {}),
     });
@@ -1769,22 +1769,10 @@ export class ProductToolHandlers {
       ...(typeof expectedHarnessRevision === "number" ? { expectedHarnessRevision } : {}),
     };
   }
-  #managedMain(caller: AgentCaller, input: DelegationCall["input"], environmentId: EnvironmentId) {
-    if (
-      caller.kind === "connection" &&
-      input.create &&
-      !caller.chat &&
-      (caller.agentConnection?.principalKind ?? "mcp") === "mcp" &&
-      this.#managedTaskComputer?.main.environmentId === environmentId
-    )
-      return this.#managedTaskComputer;
-    return undefined;
-  }
   async #createConnectionTask(
     caller: Extract<AgentCaller, { kind: "connection" }>,
     input: DelegationCall["input"],
     requestId: string,
-    call: Pick<DelegationCall, "operationKey" | "signal">,
   ): Promise<StandaloneTask> {
     const { existing, environmentId, harnessInstanceId, modelSelection } =
       await this.#prepareConnectionDelegation(caller, input);
@@ -1816,27 +1804,10 @@ export class ProductToolHandlers {
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
     };
-    return this.#through(caller, create, async (door) => {
-      let revision: number | undefined;
-      const computer = this.#managedMain(caller, input, environmentId);
-      if (computer) {
-        // Another call may have finished while this command was being admitted.
-        const prior = await this.#priorStandaloneTask(caller, input, call.operationKey);
-        if (prior) return prior;
-        revision = await prepareManagedTask(
-          computer,
-          this.#store,
-          caller,
-          create,
-          () => this.#prepareConnectionDelegation(caller, input),
-          call.signal,
-        );
-        call.signal?.throwIfAborted();
-      }
-      const expected = revision === undefined ? {} : { expectedHarnessRevision: revision };
-      const { thread } = await this.#threads.create(caller, create, expected, door);
-      return { thread, ...expected };
-    });
+    const { thread } = await this.#through(caller, create, (door) =>
+      this.#threads.create(caller, create, {}, door),
+    );
+    return { thread };
   }
   /** A Run or program's standalone task, placed as its own delegation would be. */
   async #createRunStandaloneTask(call: DelegationCall, requestId: string): Promise<StandaloneTask> {
@@ -1925,7 +1896,7 @@ export class ProductToolHandlers {
       const { thread: created, expectedHarnessRevision } =
         prior ??
         (caller.kind === "connection"
-          ? await this.#createConnectionTask(caller, input, requestId, call)
+          ? await this.#createConnectionTask(caller, input, requestId)
           : await this.#createRunStandaloneTask(call, requestId));
       const seedKey = idempotencyKey(caller, requestId, "message");
       const send = () =>
@@ -1957,14 +1928,10 @@ export class ProductToolHandlers {
               door,
             ),
         );
-      // A shared wake can release several retries at once. Admit the opening
-      // message once, then let followers validate the committed receipt.
       let delivered: Awaited<ReturnType<typeof send>> | undefined;
       let decision;
       try {
-        delivered = this.#managedMain(caller, input, created.environmentId)
-          ? await this.#commands.withInputAdmission(caller.userId, seedKey, send)
-          : await send();
+        delivered = await send();
       } catch (error) {
         if (
           // A chat bridge marks the incoming message delivered on success. Keep its retry path.
@@ -2107,17 +2074,13 @@ export class ProductToolHandlers {
           });
         }
         // `prepareDelegation` admitted the computer before reading anything about it.
-        if (!this.#isEnvironmentConnected(environment.id))
+        if (!this.#takesWork(environment.id))
           throw conflict("Selected computer is not connected", true);
         const harness = await this.#store.getHarnessInstance(delegateInput.harnessInstanceId);
         if (!harness?.enabled)
           throw badRequest("Selected AI account is disabled or unavailable", chooseExecutionNext);
-        if (
-          this.#isEnvironmentConnected(environment.id) &&
-          !this.#canRunHarness(environment.id, harness.driverKind)
-        ) {
+        if (!this.#canRunHarness(environment.id, harness.driverKind))
           throw badRequest(`Selected computer cannot run ${harness.driverKind} AI accounts`);
-        }
         // A mode the delegator chose is a promise the task's own engine has to keep.
         if (input.accessMode)
           this.#assertAccessMode(environment.id, harness.driverKind, delegateInput.accessMode);
@@ -2694,7 +2657,7 @@ export class ProductToolHandlers {
               ...snapshot,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
-              connected: this.#isEnvironmentConnected(thread.environmentId),
+              connected: this.#takesWork(thread.environmentId),
               messages: assignment ? [] : await this.#readableMessages(caller, snapshot.messages),
             };
           }),
@@ -2776,7 +2739,11 @@ export class ProductToolHandlers {
               next: "A Request is pending in Opensteer. Read it with opensteer_request_read using pendingRequest.id.",
             }
           : result.status === "timed_out"
-            ? { next: "The wait timed out. It did not stop the work." }
+            ? {
+                next: this.#isEnvironmentConnected(target.environmentId)
+                  ? "The wait timed out. It did not stop the work."
+                  : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+              }
             : assignment && task
               ? { next: "The delegated reply, when collected here, is in task.result." }
               : {}),

@@ -638,6 +638,7 @@ integration.sequential("Thread title lifecycle", () => {
           canRunHarness: () => true,
           commands,
           isEnvironmentConnected: () => true,
+          takesWork: () => true,
           store,
           tokens: {
             authenticate: async () => claims,
@@ -672,6 +673,7 @@ integration.sequential("Thread title lifecycle", () => {
           canRunHarness: () => true,
           commands,
           isEnvironmentConnected: () => true,
+          takesWork: () => true,
           store,
           execution: personalTestExecution(store, f),
           tokens: {

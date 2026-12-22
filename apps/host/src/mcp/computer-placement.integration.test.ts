@@ -1266,6 +1266,7 @@ describeStore("computerId placement and live facts", (it) => {
       deviceAccess: {} as never,
       execution: { homeEnvironmentFor: async () => f.environmentId } as never,
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       needAsk: {} as never,
       realtime: {} as never,
       savedLogins: {} as never,
