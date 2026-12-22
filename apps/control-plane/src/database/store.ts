@@ -1,6 +1,7 @@
 import {
   lockBrowserLogout,
   purgeEndedBrowserGrants,
+  signOutOfBrowsers,
 } from "../cloud-computers/cloud-browser-grant.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -1306,7 +1307,7 @@ export class ControlPlaneStore {
         .execute();
       // Revoke even offline tokens and tokens without a session binding.
       await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
-      await lockBrowserLogout(transaction, accountId);
+      await signOutOfBrowsers(transaction, accountId);
       await lockRefreshTokens(transaction, accountId);
       await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
       await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();

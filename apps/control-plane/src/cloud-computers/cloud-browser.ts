@@ -86,6 +86,8 @@ export type BrowserControllerPort = (
 const person = z.strictObject({
   deviceSessionId: z.string().min(1).max(255),
   grantId: z.string().min(1).max(255).nullable(),
+  /** When the app signed in at its Home, which says so for one without a grant. */
+  signedInAt: z.iso.datetime(),
   expiresAt: z.iso.datetime(),
 });
 export const browserOpenInput = z.union([
@@ -324,7 +326,8 @@ export class CloudBrowsers {
         .where("s.expiresAt", ">", this.options.now())
         .where(
           grantId === null
-            ? sql<boolean>`s.grant_id is null`
+            ? sql<boolean>`s.grant_id is null and not exists (select from account_sign_outs o
+                where o.account_id=c.account_id and o.at>=${input?.signedInAt ?? null}::timestamptz)`
             : sql<boolean>`s.grant_id=${grantId} and ${activeGrant}`,
         )
         .selectAll("b")
@@ -514,13 +517,54 @@ export class CloudBrowsers {
   async poll(report: () => void) {
     const queue: BrowserJob[] = [];
     const now = this.options.now();
-    await sql`update cloud_browser_sign_ins s set revoked_at=${now},end_due_at=${now}
-   from cloud_computer_browsers b join cloud_computers c on c.id=b.computer_id
-   where b.browser=s.browser and b.state in ('first','open') and s.revoked_at is null and
-   (s.expires_at<=${now} or (s.grant_id is not null and not ${activeGrant}))`.execute(this.db);
+    await this.#endSignIns(now);
     await this.#jobs(queue, now);
     await this.devices?.jobs(queue);
     this.#operations.schedule(queue, report);
+  }
+  /** Ends the sign-ins that ran out or lost their grant. One browser at a time: its sign-ins in key
+   * order, then the browser, whose stop number they take. What a sign-out holds, it ends itself. */
+  async #endSignIns(now: Date) {
+    const over = (db: Db) =>
+      db
+        .selectFrom("cloudBrowserSignIns as s")
+        .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+        .innerJoin("cloudComputers as c", "c.id", "b.computerId")
+        .where("b.state", "in", ["first", "open"])
+        .where("s.revokedAt", "is", null)
+        .where((eb) =>
+          eb.or([
+            eb("s.expiresAt", "<=", now),
+            sql<boolean>`(s.grant_id is not null and not ${activeGrant})`,
+          ]),
+        );
+    const browsers = await over(this.db)
+      .select("b.browser")
+      .distinct()
+      .orderBy("b.browser")
+      .execute();
+    for (const { browser } of browsers)
+      await this.db.transaction().execute(async (tx) => {
+        const ending = await over(tx)
+          .where("s.browser", "=", browser)
+          .select("s.who")
+          .orderBy("s.browser")
+          .orderBy("s.who")
+          .forNoKeyUpdate("s")
+          .skipLocked()
+          .execute();
+        if (!ending.length) return;
+        await tx
+          .updateTable("cloudBrowserSignIns")
+          .where("browser", "=", browser)
+          .where(
+            "who",
+            "in",
+            ending.map(({ who }) => who),
+          )
+          .set({ revokedAt: now, endDueAt: now })
+          .execute();
+      });
   }
   async #jobs(queue: BrowserJob[], now: Date) {
     const retry = () => new Date(+this.options.now() + 1000);

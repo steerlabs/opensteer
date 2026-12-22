@@ -417,20 +417,9 @@ function deletionNotes(deletion?: CloudComputerDeletion): string {
 }
 
 function details(computer: CloudComputerView): string {
-  return `${
-    computer.region
-      ? row({ icon: "clock", title: cloudWords("cloud.region"), detail: computer.region.label })
-      : ""
-  }${
-    computer.egressAddress
-      ? row({
-          icon: "shield",
-          title: cloudWords("cloud.ip.address"),
-          detail: computer.egressAddress,
-          mono: true,
-        })
-      : ""
-  }`;
+  return computer.region
+    ? row({ icon: "clock", title: cloudWords("cloud.region"), detail: computer.region.label })
+    : "";
 }
 
 type Setting = Extract<

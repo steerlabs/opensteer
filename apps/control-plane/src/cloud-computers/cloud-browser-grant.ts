@@ -1,6 +1,6 @@
 import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type RawBuilder, type Transaction } from "kysely";
 import type { AccountPrincipal } from "../auth/auth.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -39,10 +39,15 @@ export async function recordBrowserGrant(
     native?.authorizationCodeId ?? (source.kind === "bearer" ? source.authorizationCodeId : null);
   await sql`insert into cloud_browser_grants(grant_id,deployment_id,session_id,native_client_id,authorization_code_id)
     select ${grantId},${deploymentId},${native ? null : source.sessionId},${native?.clientId ?? null},${code ?? null}
-    where exists (select from cloud_computers where deployment_id=${deploymentId} and account_id=${ownerAccountId})`.execute(
+    where exists (select from ${browserOf(deploymentId)} where c.account_id=${ownerAccountId})`.execute(
     database,
   );
 }
+
+/** The browser this Opensteer has, or left behind and may come back to, and its computer. */
+const browserOf = (deploymentId: DeploymentId | RawBuilder<string>) =>
+  sql`cloud_computer_browsers b join cloud_computers c
+    on c.id=b.computer_id and b.state in ('first','open') and b.deployment_id=${deploymentId}`;
 
 /**
  * Bulk sign-out and Account deletion lock refresh tokens before sessions go. Take
@@ -84,6 +89,25 @@ export async function lockBrowserLogout(
     .execute();
 }
 
+/**
+ * Signs a person out of every browser, in the transaction that ends their sign-ins. An app whose
+ * Home alone vouches for it has no grant that could end, so the moment is kept as well: from then
+ * on only a sign-in begun later opens a browser.
+ */
+export async function signOutOfBrowsers(
+  tx: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+) {
+  await lockBrowserLogout(tx, accountId);
+  await sql`insert into account_sign_outs(account_id,at) values (${accountId},clock_timestamp())
+    on conflict (account_id) do update set at=excluded.at`.execute(tx);
+  await sql`update cloud_browser_sign_ins s
+    set revoked_at=now(), end_due_at=now(), resume_after_end=false
+    from cloud_computer_browsers b join cloud_computers c on c.id=b.computer_id
+    where b.browser=s.browser and b.state in ('first','open') and c.account_id=${accountId}
+      and s.who<>'agent' and (s.revoked_at is null or s.resume_after_end)`.execute(tx);
+}
+
 // Rotation can replace every refresh-token row. The OAuth family name is stable.
 const liveNativeFamily = sql<boolean>`exists (
       select from oauth_refresh_token r join oauth_clients app on app.client_id=r.client_id
@@ -93,12 +117,15 @@ const liveNativeFamily = sql<boolean>`exists (
           (r.authorization_code_id is null and 'legacy:'||r.client_id||':'||r.session_id=g.authorization_code_id))
     )`;
 
-/** Run beside renewal receipt cleanup. The active family test is the one used at admission. */
+/**
+ * Run beside renewal receipt cleanup. The active family test is the one used at admission. A grant
+ * stays as long as its browser does, so an app is still signed in when Opensteer comes back.
+ */
 export async function purgeEndedBrowserGrants(database: Kysely<ControlPlaneDatabaseSchema>) {
   await sql`with ended as (
     select g.grant_id from cloud_browser_grants g
     where g.native_client_id is not null and not exists (
-      select from cloud_computers c where c.deployment_id=g.deployment_id and ${liveNativeFamily}
+      select from ${browserOf(sql<string>`g.deployment_id`)} where ${liveNativeFamily}
     )
     -- FOR UPDATE: this statement deletes each selected grant.
     order by g.grant_id limit 250 for update of g skip locked

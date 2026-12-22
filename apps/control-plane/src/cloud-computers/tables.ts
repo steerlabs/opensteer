@@ -208,10 +208,15 @@ export interface CloudBrowserTable {
   closedAt: Generated<Date | null>;
   closeMs: Generated<number | null>;
 }
+export interface AccountSignOutTable {
+  accountId: ControlPlaneAccountId;
+  /** When the person last signed out everywhere. */
+  at: Date;
+}
 export interface CloudBrowserSignInTable {
   browser: string;
   who: string;
-  /** Null for an app that signed in before its Opensteer moved here: its Home alone ends it. */
+  /** Null for an app that signed in before its Opensteer moved here: its Home vouches for it. */
   grantId: string | null;
   expiresAt: Date;
   revokedAt: Generated<Date | null>;

@@ -148,12 +148,20 @@ export class HostedHome {
     const session = await db.transaction().execute(async (tx) => {
       const current = await tx
         .selectFrom("authSessions")
-        .select(["expiresAt", "absoluteExpiresAt", "grantId"])
-        .where("id", "=", sessionId)
-        .where("userId", "=", ownerId)
-        .where("expiresAt", ">", new Date())
-        .where("absoluteExpiresAt", ">", new Date())
-        .forShare()
+        // A website's sign-in has its Account grant here too, also from before this Home moved.
+        .leftJoin("personalRemoteSessions as remote", "remote.authSessionId", "authSessions.id")
+        .select([
+          "authSessions.createdAt",
+          "authSessions.expiresAt",
+          "authSessions.absoluteExpiresAt",
+          "authSessions.grantId",
+          "remote.accountGrantId",
+        ])
+        .where("authSessions.id", "=", sessionId)
+        .where("authSessions.userId", "=", ownerId)
+        .where("authSessions.expiresAt", ">", new Date())
+        .where("authSessions.absoluteExpiresAt", ">", new Date())
+        .forShare("authSessions")
         .executeTakeFirst();
       if (!current) return;
       const expiresAt = new Date(Math.min(+current.expiresAt, +current.absoluteExpiresAt));
@@ -171,8 +179,9 @@ export class HostedHome {
       if (!saved) return;
       return {
         deviceSessionId: sessionId,
+        signedInAt: current.createdAt.toISOString(),
         expiresAt: expiresAt.toISOString(),
-        grantId: current.grantId,
+        grantId: current.grantId ?? current.accountGrantId,
       };
     });
     if (!session) return { signedOut: true } as const;

@@ -11,9 +11,14 @@ import {
   type CloudComputerDesired,
   type CloudComputerId,
 } from "@opensteer/control-plane-protocol";
-import type { DeploymentId } from "@opensteer/core";
+import {
+  opensteerAccountNativeOAuthClients,
+  opensteerDesktopOAuthClientId,
+  type DeploymentId,
+} from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
+import { ControlPlaneStore } from "../database/store.js";
 import {
   bearer,
   completionRequest,
@@ -23,6 +28,7 @@ import {
   testHost,
   type TestHost,
 } from "../main-computer/main-computer.test-support.js";
+import { recordBrowserGrant } from "./cloud-browser-grant.js";
 import type { ControllerRequest } from "./cloud-browser.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 
@@ -161,6 +167,7 @@ for (const snapshotCapacity of [3, undefined])
       cloud.browsers.open(deploymentId, {
         deviceSessionId,
         grantId: null,
+        signedInAt: f.now.toISOString(),
         expiresAt: new Date(+f.now + 60 * day).toISOString(),
       });
     /** A person whose Opensteer moved from their Mac to a Cloud Computer, and used it there. */
@@ -334,6 +341,82 @@ for (const snapshotCapacity of [3, undefined])
       expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
       await cloud.reconcileBilling(vi.fn());
       expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
+    it("keeps the sign-ins of its owner's apps for when Opensteer comes back", async () => {
+      const { person, id, home, deploymentId } = await settle();
+      const store = new ControlPlaneStore(database, f.publicOrigin, {
+        portalOrigin: f.portalOrigin,
+      });
+      await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
+      /** An app of the person that signed in here: its own grant, and the family that renews it. */
+      const app = async () => {
+        const nativeGrant = {
+          clientId: opensteerDesktopOAuthClientId,
+          authorizationCodeId: randomUUID(),
+        };
+        await database
+          .insertInto("oauthRefreshToken")
+          .values({
+            ...nativeGrant,
+            id: randomUUID(),
+            token: randomUUID(),
+            userId: person.id,
+            sessionId: null,
+            referenceId: null,
+            scopes: JSON.stringify(["deployments:read"]),
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + 600_000),
+            authTime: new Date(),
+          })
+          .execute();
+        const grantId = "ahs_" + randomUUID();
+        await recordBrowserGrant(database, person.id, deploymentId, grantId, {
+          kind: "bearer",
+          sessionId: null,
+          nativeGrant,
+        });
+        const deviceSessionId = randomUUID();
+        const signedInAt = f.now.toISOString();
+        const expiresAt = new Date(+f.now + 60 * day).toISOString();
+        const input = { deviceSessionId, grantId, signedInAt, expiresAt };
+        return {
+          ...nativeGrant,
+          open: () => cloud.browsers.open(deploymentId, input),
+        };
+      };
+      const [phone, lost] = [await app(), await app()];
+      expect(await phone.open()).toHaveProperty("url");
+      expect(await lost.open()).toHaveProperty("url");
+      const mac = await moveToMac(person, home);
+      // Signed out while Opensteer is away.
+      await database
+        .updateTable("oauthRefreshToken")
+        .set({ revoked: new Date() })
+        .where("authorizationCodeId", "=", lost.authorizationCodeId)
+        .execute();
+      await store.purgeExpiredRenewals();
+      f.now = new Date(+f.now + day);
+      await cloud.reconcileBilling(vi.fn());
+      await pay(person);
+      await moveOnto(id, mac);
+      f.now = new Date(+f.now + 60_000);
+      await cloud.browsers.drain();
+      expect(await phone.open()).toHaveProperty("url");
+      expect(await lost.open()).toEqual({ signedOut: true });
+    });
+
+    it("is not held up by a stranger's computer that only says it has this Opensteer", async () => {
+      const { person, id, home, deploymentId } = await settle();
+      const { id: stranger } = await f.buy();
+      await database
+        .updateTable("cloudComputers")
+        .set({ deploymentId, bootCompletedAt: f.now, oidcClientId: "occ_" + randomUUID() })
+        .where("id", "=", stranger)
+        .execute();
+      await moveToMac(person, home);
+      expect(await row(id)).toMatchObject({ deploymentId: null, leftAt: expect.any(Date) });
+      expect(await row(stranger)).toMatchObject({ deploymentId, leftAt: null });
     });
 
     it("can be deleted at once by its owner, and then never comes back", async () => {

@@ -56,6 +56,7 @@ export const cloudBrowserMigration: Migration = {
       create unique index cloud_browser_current on cloud_computer_browsers(computer_id)
         where state in ('first','open');
       create index cloud_browser_computer on cloud_computer_browsers(computer_id);
+      create index cloud_browser_deployment on cloud_computer_browsers(deployment_id);
       create index cloud_browser_pending on cloud_computer_browsers(close_due_at)
         where close_due_at is not null;
       create index cloud_browser_exit_changes on cloud_computer_browsers(browser)
@@ -101,8 +102,15 @@ export const cloudBrowserMigration: Migration = {
         select grant_id, deployment_id, session_id, native_client_id, authorization_code_id
           from cloud_browser_grants;
 
+      -- When a person last signed out everywhere. An app whose Home alone vouches for it has no
+      -- grant that could end, so it is measured by this.
+      create table account_sign_outs (
+        account_id text primary key references users(id) on delete cascade,
+        at timestamptz not null
+      );
+
       -- No grant: an app that signed in before its Opensteer moved onto this computer. The Home
-      -- alone vouches for it, and ends it.
+      -- alone vouches for it. It ends there, or when the person signs out everywhere.
       create table cloud_browser_sign_ins (
         browser text references cloud_computer_browsers(browser),
         who text not null,
@@ -144,9 +152,12 @@ export const cloudBrowserMigration: Migration = {
       declare gone boolean := new.deletion_requested_at is not null or new.state = 'deleted'
         or old.account_id is distinct from new.account_id;
       begin
-        -- The sign-ins before the browser, as every writer of both takes them.
+        -- The sign-ins before the browser, in key order, as every writer of both takes them.
         if not gone and (new.billing_status <> 'active' or new.state = 'suspended'
             or new.deployment_id is null) then
+          perform 1 from cloud_browser_sign_ins s join cloud_computer_browsers b using (browser)
+            where b.computer_id = new.id and b.state in ('first','open') and s.revoked_at is null
+            order by s.browser, s.who for no key update of s;
           update cloud_browser_sign_ins s
             set revoked_at = now(), end_due_at = now(), resume_after_end = true
             from cloud_computer_browsers b
@@ -166,26 +177,29 @@ export const cloudBrowserMigration: Migration = {
         after update of deletion_requested_at, state, billing_status, account_id, deployment_id
         on cloud_computers for each row execute function cloud_browser_retire();
 
-      -- Signing out of the Account queues the stop before the deletion cascades to its grant. A
-      -- sign-in without a grant cannot be told apart, so it is ended and asked about again.
+      -- Signing out of the Account queues the stop before the deletion cascades to its grant. All
+      -- its sign-ins first, then each browser in turn, whose stop number the update takes.
       create function cloud_browser_logout() returns trigger language plpgsql as $$
+      declare
+        browsers text[];
+        ending text;
       begin
-        with ending as (
-          select s.browser, s.who
+        with held as (
+          select s.browser
           from cloud_browser_sign_ins s join cloud_computer_browsers b using (browser)
           join cloud_computers c on c.id = b.computer_id
-          where c.account_id = old.user_id and s.who <> 'agent' and s.revoked_at is null
-            and (exists (select from cloud_browser_grant_sources g
-                where g.grant_id = s.grant_id and g.session_id = old.id)
-              or (s.grant_id is null and not exists (
-                select from cloud_browser_grant_sources g
-                  join cloud_browser_sign_ins m on m.grant_id = g.grant_id
-                where m.browser = b.browser and g.session_id = old.id)))
+          where c.account_id = old.user_id and s.revoked_at is null
+            and exists (select from cloud_browser_grant_sources g
+              where g.grant_id = s.grant_id and g.session_id = old.id)
           order by s.browser, s.who for no key update of s
         )
-        update cloud_browser_sign_ins s
-          set revoked_at = now(), end_due_at = now(), resume_after_end = s.grant_id is null
-          from ending e where s.browser = e.browser and s.who = e.who;
+        select array_agg(distinct browser order by browser) into browsers from held;
+        foreach ending in array coalesce(browsers, '{}') loop
+          update cloud_browser_sign_ins s set revoked_at = now(), end_due_at = now()
+            where s.browser = ending and s.revoked_at is null
+              and exists (select from cloud_browser_grant_sources g
+                where g.grant_id = s.grant_id and g.session_id = old.id);
+        end loop;
         return old;
       end $$;
       -- BEFORE triggers run in name order: the sign-ins and their stop numbers come before 0072

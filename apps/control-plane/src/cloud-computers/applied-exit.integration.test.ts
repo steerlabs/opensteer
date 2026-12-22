@@ -105,6 +105,7 @@ integration("Applied browser exits", () => {
     if (device) await change(0, selected);
     const input = {
       deviceSessionId: randomUUID(),
+      signedInAt: f.now.toISOString(),
       grantId: null,
       expiresAt: new Date(+f.now + 1200000).toISOString(),
     };

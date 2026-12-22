@@ -86,9 +86,8 @@ export interface CloudComputerDetail {
   readonly deploymentId: string | null;
   /** Existing Home where the owner must approve the move. */
   readonly transferFrom?: string;
-  /** Where it runs, the browser's public address and when it renews: each only when known. */
+  /** Where it runs and when it renews: each only when known. */
   readonly region: string | null;
-  readonly browserAddress: string | null;
   readonly renews: string | null;
   /** When its billing lapsed: the day it is deleted, with all on it, unless billing recovers. */
   readonly lapse: string | null;
@@ -200,7 +199,6 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     deploymentId: view.deploymentId ?? null,
     ...(view.status === "waiting-for-opensteer" ? { transferFrom: view.adoptsDeploymentId } : {}),
     region: view.region?.label ?? null,
-    browserAddress: view.egressAddress ?? null,
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
     lapse: cloudComputerLapseSentence(view, (iso) => day(iso, locale)),
     ...(view.left ? { left: true } : {}),
