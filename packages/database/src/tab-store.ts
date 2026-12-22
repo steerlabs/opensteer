@@ -131,12 +131,12 @@ export type PageWrite = Omit<TabWrite, "freshPage"> & {
   readonly kind: "page";
   readonly pageBinding: PageBinding;
 };
-export type TabAuthorization = (
+export type TabAuthorization<Result = void> = (
   tx: TabTransaction,
   rows: readonly TabRecord[],
   layout: TabLayout,
   replayedTabIds?: readonly TabId[],
-) => Promise<void>;
+) => Promise<Result>;
 export interface TabMutation {
   tabIds: TabId[];
   /** The tab list as it stands: after this change, or now when a retry is answered. */
@@ -163,6 +163,7 @@ export interface LocalTabSyncInput {
   readonly computerId: DeviceId;
   readonly tabs: readonly LocalTabSyncEntry[];
   readonly closedTabIds?: readonly TabId[];
+  readonly closedTabs?: TabSyncLocalInput["closedTabs"];
   readonly tombstonedTabIds?: ReadonlySet<TabId>;
 }
 export interface LocalTabSyncMutation {
@@ -1565,18 +1566,18 @@ export class TabStore {
       readonly type: "tab.registerLocal" | "tab.syncLocal";
       readonly asked: TabRegisterLocalInput | TabSyncLocalInput;
     },
-    authorize?: TabAuthorization,
+    authorize?: TabAuthorization<ReadonlyMap<BrowserProfileId, string>>,
   ): Promise<LocalTabSyncMutation> {
     z.string().min(1).max(255).parse(request.key);
     for (const tab of input.tabs) TabIdSchema.parse(tab.tabId);
-    for (const id of input.closedTabIds ?? []) TabIdSchema.parse(id);
+    const closes = new Map(input.closedTabs?.map(({ tabId, generation }) => [tabId, generation]));
+    for (const id of input.closedTabIds ?? []) if (!closes.has(id)) closes.set(id, Infinity);
+    for (const id of closes.keys()) TabIdSchema.parse(id);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      const lockIds = [
-        ...new Set([...input.tabs.map((tab) => tab.tabId), ...(input.closedTabIds ?? [])]),
-      ];
+      const lockIds = [...new Set([...input.tabs.map((tab) => tab.tabId), ...closes.keys()])];
       const state = await this.#lock(tx, input.ownerId, lockIds);
       const earlier = await this.#replay(tx, input.ownerId, request, localSyncResultSchema);
-      await authorize?.(tx, state.rows, state.layout, earlier?.result?.tabIds);
+      const profiles = await authorize?.(tx, state.rows, state.layout, earlier?.result?.tabIds);
       if (earlier) {
         if (!earlier.result) keyAlreadyUsed();
         const answer: LocalTabSyncMutation = { ...earlier.result, layout: state.layout };
@@ -1587,20 +1588,19 @@ export class TabStore {
       const beforeLayout = JSON.stringify(state.layout.items);
       const rowsById = new Map<TabId, TabRecord>(state.rows.map((row) => [row.id, row]));
       const layoutIds = new Set<TabId>(tabLayoutIds(state.layout));
-      const closedInputSet = new Set(input.closedTabIds ?? []);
       const changedTabIds = new Set<TabId>();
       const closedTabIds: TabId[] = [];
       const closedGuestTabIds: TabId[] = [];
       const closeTabIds: TabId[] = [];
       const syncedTabIds: TabId[] = [];
 
-      if (closedInputSet.size) {
+      if (closes.size) {
         const toClose = state.rows.filter(
           (row) =>
             !row.closedAt &&
             row.kind === "page" &&
             row.computerId === input.computerId &&
-            closedInputSet.has(row.id),
+            row.generation <= (closes.get(row.id) ?? 0),
         );
         if (toClose.length) {
           await this.#closeRows(tx, toClose, state.layout);
@@ -1627,7 +1627,7 @@ export class TabStore {
       const missingGuests = input.tabs.flatMap(({ tabId, profileId }) =>
         profileId === null &&
         !rowsById.has(tabId) &&
-        !closedInputSet.has(tabId) &&
+        !closes.has(tabId) &&
         !input.tombstonedTabIds?.has(tabId)
           ? [tabId]
           : [],
@@ -1659,10 +1659,16 @@ export class TabStore {
       }[] = [];
       const now = new Date();
       for (const entry of input.tabs) {
-        if (closedInputSet.has(entry.tabId) || seenInBatch.has(entry.tabId)) continue;
+        if (closes.has(entry.tabId) || seenInBatch.has(entry.tabId)) continue;
         seenInBatch.add(entry.tabId);
 
-        if (input.tombstonedTabIds?.has(entry.tabId) || closedGuests.has(entry.tabId)) {
+        const profileName =
+          profiles && entry.profileId ? profiles.get(entry.profileId) : entry.profileName;
+        if (
+          profileName === undefined ||
+          input.tombstonedTabIds?.has(entry.tabId) ||
+          closedGuests.has(entry.tabId)
+        ) {
           closeTabIds.push(entry.tabId);
           continue;
         }
@@ -1693,11 +1699,11 @@ export class TabStore {
           if (
             existing.title !== title ||
             existing.url !== url ||
-            existing.profileName !== entry.profileName ||
+            existing.profileName !== profileName ||
             clearPreview
           ) {
             updateValues.push(
-              sql`(${entry.tabId}, ${title}, ${url}, ${entry.profileName}::text, ${clearPreview}::boolean)`,
+              sql`(${entry.tabId}, ${title}, ${url}, ${profileName}::text, ${clearPreview}::boolean)`,
             );
             changedTabIds.add(entry.tabId);
           }
@@ -1716,7 +1722,7 @@ export class TabStore {
           openedBy: sql<TabOpenedBy>`${JSON.stringify("person")}::jsonb`,
           url,
           profileId: entry.profileId,
-          profileName: entry.profileName,
+          profileName,
           pluginId: null,
           windowId: null,
           windowApp: null,
@@ -1745,7 +1751,7 @@ export class TabStore {
           title,
           url,
           profileId: entry.profileId,
-          profileName: entry.profileName,
+          profileName,
           pluginId: null,
           windowId: null,
           windowApp: null,

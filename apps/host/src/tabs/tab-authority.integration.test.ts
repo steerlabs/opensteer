@@ -270,13 +270,14 @@ integration("production tab authority", () => {
           code: "not_found",
         });
       }
-      await expect(
-        t.service.syncLocal(
-          ownerId,
-          { runnerId, tabs: [{ tabId: createId("tab"), profileId, title: name, url: target.url }] },
-          randomUUID(),
-        ),
-      ).rejects.toMatchObject({ code: "not_found" });
+      const denied = createId("tab");
+      const synced = await t.service.syncLocal(
+        ownerId,
+        { runnerId, tabs: [{ tabId: denied, profileId, title: name, url: target.url }] },
+        randomUUID(),
+      );
+      expect(synced.closeTabIds).toEqual([denied]);
+      expect(await t.store.get(ownerId, denied, true)).toBeNull();
       const id = await t.page(runnerId, "sign-in");
       await t.f.database
         .updateTable("personalTabs")
@@ -292,6 +293,70 @@ integration("production tab authority", () => {
       expect(await canReadTab(person, row, t.f.database)).toBe(true);
       await authorizeTabTarget(person, row, t.f.database);
       expect((await t.service.close(person, [id], "close-sign-in")).closed).toEqual([id]);
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("judges each profile under the write lock and still moves and closes other tabs", async () => {
+    const t = await fixture();
+    try {
+      const { userId: ownerId, runnerId } = t.run;
+      const profileId = createId("browserProfile");
+      const foreign = createId("browserProfile");
+      const removed = createId("browserProfile");
+      const other = await secondDevice(t);
+      await t.f.database
+        .insertInto("browserProfiles")
+        .values(
+          [profileId, foreign, removed].map((id) => ({
+            id,
+            name: "Work",
+            ownerId,
+            homeRunnerId: id === foreign ? other : runnerId,
+            purpose: "person" as const,
+          })),
+        )
+        .execute();
+      const page = () => ({
+        tabId: createId("tab"),
+        profileId,
+        title: "Page",
+        url: "https://first.test/",
+      });
+      const move = page(),
+        close = page(),
+        stale = page();
+      await t.service.syncLocal(ownerId, { runnerId, tabs: [move, close, stale] }, "first");
+      await t.store.close(ownerId, [stale.tabId], "closed");
+      await t.store.reopen(ownerId, stale.tabId, "reopened");
+      const bad = [foreign, removed, createId("browserProfile")].map((profileId) => ({
+        ...page(),
+        profileId,
+      }));
+      const sync = t.store.syncLocal.bind(t.store);
+      vi.spyOn(t.store, "syncLocal").mockImplementationOnce(async (...args) => {
+        await t.f.database
+          .updateTable("browserProfiles")
+          .set({ archivedAt: new Date() })
+          .where("id", "=", removed)
+          .execute();
+        return sync(...args);
+      });
+      const result = await t.service.syncLocal(
+        ownerId,
+        {
+          runnerId,
+          tabs: [...bad, { ...move, url: "https://moved.test/" }],
+          closedTabs: [close, stale].map(({ tabId }) => ({ tabId, generation: 1 })),
+        },
+        "mixed",
+      );
+      expect(result.closeTabIds).toEqual(bad.map((tab) => tab.tabId));
+      for (const tab of bad) expect(await t.store.get(ownerId, tab.tabId, true)).toBeNull();
+      expect(await t.store.get(ownerId, move.tabId)).toMatchObject({ url: "https://moved.test/" });
+      expect(await t.store.get(ownerId, close.tabId)).toBeNull();
+      expect(await t.store.get(ownerId, stale.tabId)).toMatchObject({ generation: 3 });
     } finally {
       t.service.dispose();
       await t.f.close();
