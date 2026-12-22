@@ -754,8 +754,8 @@ import WebKit
   /// asked from is still loaded behind the error.
   func pageBehindError(_ tab: PhoneBrowserTab) -> Bool {
     guard tab.navigationError != nil, !tab.processGone, !tab.documentId.isEmpty,
-      let scheme = tab.webView?.backForwardList.currentItem?.url.scheme?.lowercased() else { return false }
-    return ["http", "https"].contains(scheme)
+      let url = tab.webView?.backForwardList.currentItem?.url, url.absoluteString != tab.failedURL else { return false }
+    return ["http", "https"].contains(url.scheme?.lowercased())
   }
 
   func canGoBack(_ tab: PhoneBrowserTab) -> Bool {
