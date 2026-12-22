@@ -60,7 +60,7 @@ import {
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import { z } from "zod";
-import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
+import { DeploymentIdSchema, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import {
   sql,
@@ -1371,12 +1371,10 @@ export class CloudComputerStore {
     await db.transaction().execute(async (tx) => {
       const candidate = await tx
         .selectFrom("cloudComputers")
-        .select("deploymentId")
+        .select(["deploymentId", "bootstrapReceiptAt"])
         .where("id", "=", id)
         .executeTakeFirst();
-      const deploymentId = candidate?.deploymentId
-        ? DeploymentIdSchema.parse(candidate.deploymentId)
-        : undefined;
+      const deploymentId = provenDeployment(candidate);
       if (deploymentId) {
         await tx
           .selectFrom("deployments")
@@ -1399,7 +1397,7 @@ export class CloudComputerStore {
         row.billingStatus === "active" ||
         !row.billingLapsedAt ||
         row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds > now.getTime() ||
-        row.deploymentId !== (deploymentId ?? null)
+        provenDeployment(row) !== deploymentId
       )
         return;
       if (deploymentId) {
@@ -1717,7 +1715,6 @@ export class CloudComputerStore {
           hostKeyFingerprint: input.identity.hostKeyFingerprint,
         })
         .executeTakeFirst();
-      await issueCloudBrowser(tx, id, input.identity.deploymentId);
     });
   }
 
@@ -3004,6 +3001,8 @@ export class CloudComputerStore {
         })
         .where("id", "=", row.id)
         .executeTakeFirstOrThrow();
+      // Not at boot: until this receipt, the Opensteer is only the booted Home's own word.
+      await issueCloudBrowser(tx, job.id, deploymentId);
       return pinned.personalLinux && !pinned.workspaceAllocated;
     });
     if (setup) await this.#ensurePrimaryComputer(job.id);
@@ -4047,6 +4046,18 @@ function sameHomeReferences(
 }
 
 /** The Account's listing and OIDC client for a Home that no longer exists. */
+/**
+ * The Opensteer that took its owner on this computer. A booted Home names one before its signed
+ * claim, and that name alone never touches another row.
+ */
+function provenDeployment(
+  row: Pick<Computer, "deploymentId" | "bootstrapReceiptAt"> | undefined,
+): DeploymentId | undefined {
+  return row?.deploymentId && row.bootstrapReceiptAt
+    ? DeploymentIdSchema.parse(row.deploymentId)
+    : undefined;
+}
+
 async function forgetHome(tx: TransactionDb, row: Computer, client: boolean) {
   const owner = row.accountId;
   if (row.deploymentId && owner)

@@ -214,7 +214,7 @@ export class CloudBrowsers {
       .whereRef("c.deploymentId", "=", "b.deploymentId")
       .where("c.accountId", "is not", null)
       .where("c.state", "=", "active")
-      .where("c.bootCompletedAt", "is not", null)
+      .where("c.bootstrapReceiptAt", "is not", null)
       .where("c.deletionRequestedAt", "is", null)
       .where("c.billingStatus", "=", "active")
       .where("b.state", "in", ["first", "open"]);
@@ -231,6 +231,7 @@ export class CloudBrowsers {
       .select("b.browser as browserId")
       .where("b.deploymentId", "=", deploymentId)
       .whereRef("c.deploymentId", "=", "b.deploymentId")
+      .where("c.bootstrapReceiptAt", "is not", null)
       .where("b.state", "in", ["first", "open"])
       .executeTakeFirst();
   }

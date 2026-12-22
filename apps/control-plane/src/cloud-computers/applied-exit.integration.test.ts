@@ -86,7 +86,7 @@ integration("Applied browser exits", () => {
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", id)
-        .set({ deploymentId, bootCompletedAt: f.now })
+        .set({ deploymentId, bootCompletedAt: f.now, bootstrapReceiptAt: f.now })
         .execute();
       await issueCloudBrowser(tx, id, deploymentId);
     });

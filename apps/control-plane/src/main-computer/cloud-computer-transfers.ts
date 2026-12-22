@@ -136,7 +136,12 @@ export function cloudComputerTransfers(
         ])
         .where((eb) =>
           eb.or([
-            eb.and([eb("deploymentId", "=", deploymentId), eb("tombstonedAt", "is", null)]),
+            eb.and([
+              eb("deploymentId", "=", deploymentId),
+              // One that only booted has named an Opensteer, not taken it.
+              eb("bootstrapReceiptAt", "is not", null),
+              eb("tombstonedAt", "is", null),
+            ]),
             ...(onto ? [eb("id", "=", onto as never)] : []),
           ]),
         )
