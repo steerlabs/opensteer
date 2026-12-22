@@ -2265,7 +2265,6 @@
     "packages/orchestration/src/personal-sync.integration.test.ts": 4736,
     "tests/agent-person.integration.test.ts": 89397,
     "tests/browser-native-profiles.integration.test.ts": 36529,
-    "tests/browser-page-permissions.integration.test.ts": 20445,
     "tests/browser-profiles.integration.test.ts": 85472,
     "tests/browser-sessions-context.integration.test.ts": 95020,
     "tests/browser-sessions-identities.integration.test.ts": 48187,
