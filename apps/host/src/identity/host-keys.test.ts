@@ -1,4 +1,14 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -51,5 +61,28 @@ describe("Host signing keys", () => {
     await writeFile(created.publicKeyPath, "", { mode: 0o644 });
     await expect(loadOrCreateHostKeys({ dataDirectory: emptyPublicDir })).rejects.toThrow();
     expect(await readFile(created.publicKeyPath, "utf8")).toBe("");
+  });
+
+  it("reads existing keys from a read-only folder and refuses a dangling symlink without temporary files", async () => {
+    const readOnlyDir = await mkdtemp(join(tmpdir(), "opensteer-host-keys-ro-"));
+    const symlinkDir = await mkdtemp(join(tmpdir(), "opensteer-host-keys-link-"));
+    directories.push(readOnlyDir, symlinkDir);
+
+    const created = await loadOrCreateHostKeys({ dataDirectory: readOnlyDir });
+    const keysDir = join(readOnlyDir, "keys");
+    try {
+      if (process.platform !== "win32") await chmod(keysDir, 0o500);
+      const reloaded = await loadOrCreateHostKeys({ dataDirectory: readOnlyDir });
+      expect(reloaded.publicKeyPem).toBe(created.publicKeyPem);
+      expect((await readdir(keysDir)).sort()).toEqual(["host-private.pem", "host-public.pem"]);
+    } finally {
+      if (process.platform !== "win32") await chmod(keysDir, 0o700);
+    }
+
+    const linkKeysDir = join(symlinkDir, "keys");
+    await mkdir(linkKeysDir, { recursive: true, mode: 0o700 });
+    await symlink(join(symlinkDir, "missing.pem"), join(linkKeysDir, "host-private.pem"));
+    await expect(loadOrCreateHostKeys({ dataDirectory: symlinkDir })).rejects.toThrow();
+    expect(await readdir(linkKeysDir)).toEqual(["host-private.pem"]);
   });
 });

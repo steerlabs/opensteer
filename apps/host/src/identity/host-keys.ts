@@ -1,5 +1,5 @@
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
+import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import {
   createHash,
@@ -11,7 +11,8 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, open, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   DeploymentIdSchema,
@@ -170,8 +171,8 @@ export async function loadOrCreateHostKeys(options: {
   );
   const generated = !options.privateKeyPath;
 
-  let privatePem = await readOptional(privateKeyPath);
-  let publicPem = await readOptional(publicKeyPath);
+  let privatePem = await readOptional(privateKeyPath, true);
+  let publicPem = await readOptional(publicKeyPath, false);
   if (privatePem === undefined && publicPem !== undefined) {
     throw new Error("Host public key exists without its private key");
   }
@@ -188,7 +189,7 @@ export async function loadOrCreateHostKeys(options: {
   const privateKey = createPrivateKey(privatePem);
   const derivedPublic = createPublicKey(privateKey);
   const derivedPublicPem = derivedPublic.export({ format: "pem", type: "spki" }).toString();
-  publicPem = await readOptional(publicKeyPath);
+  publicPem = await readOptional(publicKeyPath, false);
   if (publicPem === undefined) {
     await createPrivateFileAtomically(publicKeyPath, derivedPublicPem, {
       mode: 0o644,
@@ -198,7 +199,6 @@ export async function loadOrCreateHostKeys(options: {
   }
   const publicKey = createPublicKey(publicPem);
   assertMatchingKeys(privateKey, publicKey);
-  await setPrivateFileMode(privateKeyPath);
   return { privateKey, privateKeyPath, publicKey, publicKeyPath, publicKeyPem: publicPem };
 }
 
@@ -316,12 +316,30 @@ export class SignedTokenService {
   }
 }
 
-async function readOptional(path: string): Promise<string | undefined> {
+async function readOptional(
+  path: string,
+  tightenPrivateMode: boolean,
+): Promise<string | undefined> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    return await readFile(path, "utf8");
+    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+    const metadata = await handle.stat();
+    if (!metadata.isFile()) throw new Error(`Host key path is not a regular file: ${path}`);
+    if (tightenPrivateMode && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
+      await setPrivateHandleMode(handle, 0o600);
+    }
+    return await handle.readFile("utf8");
   } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") return undefined;
+    if (isNodeError(error) && error.code === "ENOENT") {
+      if (process.platform === "win32") {
+        const entry = await lstat(path).catch(() => undefined);
+        if (entry) throw error;
+      }
+      return undefined;
+    }
     throw error;
+  } finally {
+    await handle?.close();
   }
 }
 

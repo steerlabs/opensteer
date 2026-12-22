@@ -1,4 +1,14 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,5 +87,18 @@ describe("Host instance identity", () => {
     ]);
     expect(second.hostInstanceId).toBe(first.hostInstanceId);
     expect(await readdir(raceDir)).toEqual(["host-instance.json"]);
+  });
+
+  it("reads an existing identity from a read-only folder without writing temporary files", async () => {
+    const readOnlyDir = await mkdtemp(join(tmpdir(), "opensteer-host-instance-ro-"));
+    directories.push(readOnlyDir);
+    const created = await loadOrCreateHostInstance(readOnlyDir);
+    try {
+      if (process.platform !== "win32") await chmod(readOnlyDir, 0o500);
+      await expect(loadOrCreateHostInstance(readOnlyDir)).resolves.toEqual(created);
+      expect(await readdir(readOnlyDir)).toEqual(["host-instance.json"]);
+    } finally {
+      if (process.platform !== "win32") await chmod(readOnlyDir, 0o700);
+    }
   });
 });

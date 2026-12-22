@@ -15,6 +15,7 @@ import {
 import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
 import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { isNodeError } from "@opensteer/shared/nodeError";
 import {
   personalCredentialKeySecret,
   personalCredentialKeySource,
@@ -23,7 +24,7 @@ import {
 import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 /** The Home's existing credential key; never makes one. */
@@ -68,21 +69,49 @@ async function loadOrCreateHostEncryptionKey(options: {
 }): Promise<Buffer> {
   const generated = options.create && options.keyPath === undefined;
   const path = resolve(options.keyPath ?? join(options.dataDirectory, "keys", options.fileName));
-  if (generated) {
-    await createPrivateFileAtomically(path, `${randomBytes(32).toString("base64url")}\n`);
-  }
+  const existing = await readHostEncryptionKey(path, options.label, {
+    allowMissing: generated,
+    tightenMode: generated,
+  });
+  if (existing !== undefined) return existing;
+  await createPrivateFileAtomically(path, `${randomBytes(32).toString("base64url")}\n`);
+  return (await readHostEncryptionKey(path, options.label, {
+    allowMissing: false,
+    tightenMode: true,
+  }))!;
+}
+
+async function readHostEncryptionKey(
+  path: string,
+  label: string,
+  options: { readonly allowMissing: boolean; readonly tightenMode: boolean },
+): Promise<Buffer | undefined> {
   let encoded: string;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.size < 1 || metadata.size > 4_096) {
-      throw new Error(`${options.label} encryption key file is invalid`);
+      throw new Error(`${label} encryption key file is invalid`);
     }
-    if (generated) await setPrivateHandleMode(handle, 0o600);
+    if (options.tightenMode && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
+      await setPrivateHandleMode(handle, 0o600);
+    }
     encoded = (await handle.readFile("utf8")).trim();
   } catch (error) {
-    throw new Error(`Unable to read ${options.label.toLowerCase()} encryption key at ${path}`, {
+    if (options.allowMissing && isNodeError(error) && error.code === "ENOENT") {
+      // On POSIX O_NOFOLLOW turns a dangling symlink into ELOOP; on Windows check lstat explicitly.
+      if (process.platform === "win32") {
+        const entry = await lstat(path).catch(() => undefined);
+        if (entry) {
+          throw new Error(`Unable to read ${label.toLowerCase()} encryption key at ${path}`, {
+            cause: error,
+          });
+        }
+      }
+      return undefined;
+    }
+    throw new Error(`Unable to read ${label.toLowerCase()} encryption key at ${path}`, {
       cause: error,
     });
   } finally {
@@ -90,7 +119,7 @@ async function loadOrCreateHostEncryptionKey(options: {
   }
   const key = Buffer.from(encoded, "base64url");
   if (key.byteLength !== 32)
-    throw new Error(`${options.label} encryption key must be 32 bytes in base64url form`);
+    throw new Error(`${label} encryption key must be 32 bytes in base64url form`);
   return key;
 }
 

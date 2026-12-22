@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,6 +93,35 @@ describe("Personal Host startup key", () => {
     } finally {
       rmSync(emptyDir, { force: true, recursive: true });
       rmSync(raceDir, { force: true, recursive: true });
+    }
+  });
+
+  it("reads an existing key from a read-only folder and refuses a dangling symlink without writing temporary files", async () => {
+    const readOnlyDir = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-ro-"));
+    const symlinkDir = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-link-"));
+    const keysDir = path.join(readOnlyDir, "keys");
+    try {
+      const existing = await loadOrCreateCredentialKey({ dataDirectory: readOnlyDir });
+      if (process.platform !== "win32") chmodSync(keysDir, 0o500);
+      await expect(loadOrCreateCredentialKey({ dataDirectory: readOnlyDir })).resolves.toEqual(
+        existing,
+      );
+      expect(readdirSync(keysDir)).toEqual(["credential-v1.key"]);
+
+      const linkKeysDir = path.join(symlinkDir, "keys");
+      mkdirSync(linkKeysDir, { recursive: true, mode: 0o700 });
+      symlinkSync(
+        path.join(symlinkDir, "missing.key"),
+        path.join(linkKeysDir, "credential-v1.key"),
+      );
+      await expect(loadOrCreateCredentialKey({ dataDirectory: symlinkDir })).rejects.toThrow(
+        /Unable to read credential encryption key/u,
+      );
+      expect(readdirSync(linkKeysDir)).toEqual(["credential-v1.key"]);
+    } finally {
+      if (process.platform !== "win32") chmodSync(keysDir, 0o700);
+      rmSync(readOnlyDir, { force: true, recursive: true });
+      rmSync(symlinkDir, { force: true, recursive: true });
     }
   });
 });
