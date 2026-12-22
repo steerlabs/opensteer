@@ -46,10 +46,10 @@ test("keeps one stored key per scope and removes a viewer's, a thread's and an o
   // The old format's blob is gone; each scope has exactly one key.
   expect(storage.values.size).toBe(3);
   expect(
-    (await cache.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor.afterSequence,
+    (await cache.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor?.afterSequence,
   ).toBe("4");
   expect(
-    (await cache.load({ ...identity, scopeKey: `node:${nodeId}` }))?.cursor.afterSequence,
+    (await cache.load({ ...identity, scopeKey: `node:${nodeId}` }))?.cursor?.afterSequence,
   ).toBe("2");
   await cache.removeThread(identity, threadId);
   expect(await cache.load({ ...identity, scopeKey: `node:${nodeId}` })).toBeNull();
@@ -70,7 +70,7 @@ test("a write that fails midway leaves the previous checkpoint readable", async 
     cache.commit(checkpoint(`thread:${threadId}`, "2"), () => true, 0),
   ).rejects.toThrow();
   expect(
-    (await cache.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor.afterSequence,
+    (await cache.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor?.afterSequence,
   ).toBe("1");
   // Later work is not stuck behind the failure.
   await cache.removeViewer({ deploymentId, viewerId });
@@ -118,6 +118,33 @@ test("keeps each Deployment's newest shell alongside the newest 64 details", asy
   expect(await cache.load(threads[5]!.scope)).toBeNull();
   expect(await cache.load(threads[6]!.scope)).toEqual(threads[6]);
   expect(await cache.load(threads[69]!.scope)).toEqual(threads[69]);
+});
+
+test("keeps each Deployment's newest tabs apart from the details and from any one task", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const tabs = (id = deploymentId, version = epoch) =>
+    ({
+      scope: { ...identity, deploymentId: id, epoch: version, scopeKey: "tabs" },
+      kind: "tabs",
+      state: { closed: [] },
+    }) as unknown as PersonalStreamCheckpoint;
+  const old = tabs(deploymentId, crypto.randomUUID());
+  const other = tabs(createId("deployment"));
+  for (const item of [old, other, tabs(), shell()]) await cache.commit(item, () => true, 0);
+  const details = Array.from({ length: 20 }, () => createId("thread"));
+  for (const id of details) await cache.commit(checkpoint(`thread:${id}`, "1"), () => true, 0);
+  await cache.removeThread(identity, details.at(-1)!);
+  expect(await cache.load(tabs().scope)).toEqual(tabs());
+  expect(await cache.load(other.scope)).toEqual(other);
+  expect(await cache.load(old.scope)).toBeNull();
+  expect(await cache.latestShell(deploymentId)).toEqual(shell());
+  // Sixteen details less the one removed, two lists of tabs and one shell.
+  expect(storage.values.size).toBe(18);
+  await cache.removeViewer({ deploymentId, viewerId });
+  expect([...storage.values.keys()].map((key) => (JSON.parse(key) as string[])[1])).toEqual([
+    other.scope.deploymentId,
+  ]);
 });
 
 test("a replacement shell wins even if both writes share a timestamp", async () => {
@@ -184,7 +211,7 @@ test("a clear in one process refuses another's later write and a fresh load of a
     await second.fence(viewer),
   );
   expect(
-    (await fresh.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor.afterSequence,
+    (await fresh.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor?.afterSequence,
   ).toBe("4");
 });
 
@@ -212,7 +239,7 @@ test("reads a saved detail and shell without waiting for a slow commit", async (
     release.resolve();
   }
   await committing;
-  expect((await cache.load(detail.scope))?.cursor.afterSequence).toBe("2");
+  expect((await cache.load(detail.scope))?.cursor?.afterSequence).toBe("2");
 });
 
 test.each(["viewer", "deployment", "all"] as const)(

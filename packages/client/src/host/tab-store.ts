@@ -1,4 +1,9 @@
 import {
+  BrowserProfileIdSchema,
+  RunnerIdSchema,
+  TabIdSchema,
+  TabLayoutSchema,
+  TabSchema,
   tabGroupOf,
   tabLayoutIds,
   withTab,
@@ -11,12 +16,66 @@ import {
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
+import { z } from "zod";
+import { hostedIdentity } from "./hosted-browser-home.js";
+import { isGuestTab } from "./tab-pins.js";
 import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
 type Listener = () => void;
 type Meta = { layout: TabLayout };
 const emptyLayout: TabLayout = { revision: 0, items: [] };
+
+/**
+ * This device's own copy of the tabs, for a start without the Host: the list it last sent, and
+ * what was done here that it has not confirmed. Never a Guest tab.
+ */
+export const SavedTabsSchema = z.strictObject({
+  tabs: z.array(TabSchema),
+  layout: TabLayoutSchema,
+  /** Tabs opened here, or gone to another address here, since the Host last heard of them. */
+  unsent: z.array(z.strictObject({ tab: TabSchema, afterTabId: TabIdSchema.optional() })),
+  /** Tabs of the list closed here. */
+  closed: z.array(TabIdSchema),
+});
+export type SavedTabs = z.infer<typeof SavedTabsSchema>;
+/** With the saved profiles kept on this device, which only the Host names. */
+export const SavedDeviceTabsSchema = SavedTabsSchema.extend({
+  profiles: z.array(
+    z.strictObject({
+      id: BrowserProfileIdSchema,
+      name: z.string(),
+      homeRunnerId: RunnerIdSchema,
+    }),
+  ),
+});
+export type SavedDeviceTabs = z.infer<typeof SavedDeviceTabsSchema>;
+
+const savedTabFields = [
+  "tabId",
+  "kind",
+  "title",
+  "url",
+  "computer",
+  "profile",
+  "groupId",
+  "openedBy",
+  "appName",
+  "bundleId",
+  "pluginId",
+  "generation",
+  "createdAt",
+  "updatedAt",
+] as const satisfies readonly (keyof Tab)[];
+
+/** What a tab is, without its picture, who is in it, or what its page and computer were doing. */
+function savedTab(tab: Tab): Tab {
+  const saved = savedTabFields.flatMap((field) =>
+    tab[field] === undefined ? [] : [[field, tab[field]] as const],
+  );
+  const title = tab.title.slice(0, 1024);
+  return { ...Object.fromEntries(saved), title, state: "open", usedBy: [] } as unknown as Tab;
+}
 
 /** A mutation's answer: the layout it committed and the tabs it returned. */
 export interface TabCommandEffect {
@@ -133,8 +192,11 @@ export class TabStore implements TabsReadModel {
   #authoritativeRows: ReadonlyMap<TabId, Tab> = new Map();
   readonly #localTabs = new Map<TabId, LocalTabEntry>();
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
-  /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
-  readonly #localClosed = new Map<TabId, number>();
+  /**
+   * A missing row only confirms a local close after the layout advances past `revision` or the RPC
+   * acknowledges it. The Host itself `asked` for some, and is not told of those.
+   */
+  readonly #localClosed = new Map<TabId, { readonly revision: number; readonly asked?: true }>();
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
@@ -357,7 +419,7 @@ export class TabStore implements TabsReadModel {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
     if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return false;
-    this.#localClosed.set(tabId, this.#layout.revision);
+    this.#localClosed.set(tabId, { revision: this.#layout.revision });
     return true;
   }
 
@@ -392,11 +454,11 @@ export class TabStore implements TabsReadModel {
       this.#localPatches.delete(id);
       this.#syncedRows.delete(id);
       if (this.#authoritativeRows.has(id) && members.has(id))
-        this.#localClosed.set(id, effect.layout.revision);
+        this.#localClosed.set(id, { revision: effect.layout.revision, asked: true });
       else this.#localClosed.delete(id);
     }
     for (const id of acknowledged) {
-      const barrier = this.#localClosed.get(id);
+      const barrier = this.#localClosed.get(id)?.revision;
       if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
@@ -406,6 +468,70 @@ export class TabStore implements TabsReadModel {
   /** Clears a pending local-close mask (for example when a non-Guest tab is reopened). */
   clearLocalClosed(tabId: TabId): void {
     if (this.#localClosed.delete(tabId)) this.#publish();
+  }
+
+  /**
+   * What was done here that the Host has not confirmed: tabs opened here or gone to another
+   * address, and rows of its list closed here. A Guest tab ends with this run, and a hosted
+   * browser tells the Host itself.
+   */
+  get unsent(): { readonly tabs: SavedTabs["unsent"]; readonly closed: readonly Tab[] } {
+    const keeps = (tab: Tab | undefined): tab is Tab =>
+      tab !== undefined && !isGuestTab(tab) && !hostedIdentity(tab.tabId);
+    const tabs: SavedTabs["unsent"] = [];
+    const add = (row: Tab | undefined, opener?: Tab) => {
+      // The Host has checked its own rows. A page names itself here, at any length.
+      const tab = keeps(row) && TabSchema.safeParse(savedTab(row)).data;
+      if (tab) tabs.push({ tab, ...(keeps(opener) ? { afterTabId: opener.tabId } : {}) });
+    };
+    for (const [tabId, { afterTabId }] of this.#localTabs)
+      if (!this.#authoritativeRows.has(tabId))
+        add(this.#rows.get(tabId), afterTabId && this.#rows.get(afterTabId));
+    for (const [tabId, { url }] of this.#localPatches)
+      if (url !== undefined && this.#authoritativeRows.has(tabId)) add(this.#rows.get(tabId));
+    return {
+      tabs,
+      closed: [...this.#localClosed]
+        .map(([tabId, { asked }]) => (asked ? undefined : this.#authoritativeRows.get(tabId)))
+        .filter(keeps),
+    };
+  }
+
+  saved(): SavedTabs {
+    const tabs = [...this.#authoritativeRows.values()].filter((tab) => !isGuestTab(tab));
+    const listed = new Set(tabs.map(({ tabId }) => tabId));
+    const { revision, items } = this.#ahead?.layout ?? this.#receiver.meta?.layout ?? emptyLayout;
+    const left = new Set(tabLayoutIds({ items }).filter((tabId) => !listed.has(tabId)));
+    const { tabs: unsent, closed } = this.unsent;
+    return {
+      tabs: tabs.map(savedTab),
+      layout: {
+        revision,
+        items: withoutTabs(items, left).filter(
+          (item) => item.kind === "tab" || item.group.tabIds.length > 0,
+        ),
+      },
+      unsent,
+      closed: closed.map(({ tabId }) => tabId),
+    };
+  }
+
+  /** Shows the saved list until the Host's own arrives, which wins even where it came first. */
+  restore({ tabs, layout, unsent, closed }: SavedTabs): void {
+    const rows = new Map(tabs.map((tab) => [tab.tabId, tab]));
+    for (const tabId of closed) this.#localClosed.set(tabId, { revision: layout.revision });
+    for (const { tab, afterTabId } of unsent) {
+      if (rows.has(tab.tabId))
+        this.#localPatches.set(tab.tabId, {
+          title: tab.title,
+          ...(tab.url === undefined ? {} : { url: tab.url }),
+        });
+      else this.#localTabs.set(tab.tabId, { tab, ...(afterTabId ? { afterTabId } : {}) });
+    }
+    if (!this.#complete && !this.#receiver.rows.size && !this.#receiver.meta?.layout.revision)
+      this.#receiver.seed(tabs, { layout });
+    this.#authoritativeRows = new Map([...this.#authoritativeRows, ...rows]);
+    this.#publish();
   }
 
   /**
@@ -539,21 +665,34 @@ export class TabStore implements TabsReadModel {
         if (previous && !authoritativeRows.has(id)) authoritativeRows.set(id, previous);
       }
     }
+    // Closed here, then closed and opened again elsewhere, which counts twice: that newer tab was
+    // never closed here.
+    for (const tabId of this.#localClosed.keys()) {
+      const { generation } = this.#authoritativeRows.get(tabId) ?? {};
+      if (generation && (authoritativeRows.get(tabId)?.generation ?? 0) > generation + 1)
+        this.#localClosed.delete(tabId);
+    }
     this.#authoritativeRows = authoritativeRows;
 
-    // Reconcile local provisional overlay against authoritative Host state.
+    // Reconcile local provisional overlay against authoritative Host state. Rows and layout are
+    // read apart: a tab keeps its place here until the Host has given it one.
+    const placed = this.#localTabs.size ? new Set(tabLayoutIds(authoritativeLayout)) : null;
     for (const [tabId, entry] of this.#localTabs) {
       if (
         entry.restoreRevision !== undefined
           ? entry.restoreRevision !== authoritativeLayout.revision
-          : authoritativeRows.has(tabId)
+          : authoritativeRows.has(tabId) && placed!.has(tabId)
       )
         this.#localTabs.delete(tabId);
     }
     if (this.#complete && this.#localClosed.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
-      for (const [tabId, barrier] of this.#localClosed) {
-        if (streamLayout.revision > barrier && !members.has(tabId) && !authoritativeRows.has(tabId))
+      for (const [tabId, { revision }] of this.#localClosed) {
+        if (
+          streamLayout.revision > revision &&
+          !members.has(tabId) &&
+          !authoritativeRows.has(tabId)
+        )
           this.#localClosed.delete(tabId);
       }
     }

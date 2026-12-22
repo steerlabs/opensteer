@@ -64,7 +64,7 @@ import {
   deviceAccessCommand,
   type MachineAccessUpdateInput,
 } from "./device-commands.js";
-import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
+import { BrowserProfileIdSchema, DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
@@ -88,7 +88,7 @@ import { BrowserEditingStore } from "./browser-editing.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 import type { HostCapability as AuthorityHostCapability } from "@opensteer/deployment-authority";
 import type { NativeViewerSource } from "./surfaces.js";
-import { TabStore } from "./tab-store.js";
+import { TabStore, type SavedDeviceTabs } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
 import { BrowserSurfaceIdSchema, type Tab, type TabId } from "@opensteer/core";
@@ -96,6 +96,7 @@ import { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPreferencesStorage } from "./browser-preferences.js";
 import { computerViewMethods } from "./computer-views.js";
 import { OwnerViewRecords } from "./owner-view-records.js";
+import { machineSelfRunnerId } from "./device-projection.js";
 import { ViewerScope, viewerScopeOf } from "./viewer-scope.js";
 import {
   ModelSelectionSchema,
@@ -267,6 +268,11 @@ export interface HttpHostClientOptions {
   readonly streamCache?: PersonalStreamCache;
   /** Only use "immediate" with storage bound to the locally held login. Defaults to "after-confirmation". */
   readonly savedStart?: SavedStartPolicy;
+  /**
+   * Keeps the open tabs with the saved state, to list and use with no Host, and what is done to
+   * them then. Only with an "immediate" start. The Runner this device is names its own profiles.
+   */
+  readonly savedTabs?: { readonly localRunnerId: () => string | null };
   readonly cacheDeploymentId?: string;
   readonly passkeys?: BrowserPasskeyPort;
   /** How this device proves the person present when the Home asks (`presence.ts`). */
@@ -1023,6 +1029,14 @@ export class HttpHostClient {
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
+      options.savedTabs && {
+        saved: () => this.#savedTabs(options.savedTabs!.localRunnerId()),
+        restore: ({ profiles, ...tabs }) => {
+          this.#tabs.restore(tabs);
+          if (!this.#snapshot.loadedResources.includes("browser-profile"))
+            this.#update({ ...this.#snapshot, browserProfiles: profiles });
+        },
+      },
     );
     if (options.savedStart === "immediate") this.initialSavedState = this.#stream.restore();
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
@@ -1059,6 +1073,7 @@ export class HttpHostClient {
       },
     });
     this.#tabs.subscribe(() => {
+      this.#stream.tabsChanged();
       this.#update(this.#snapshot);
     });
     this.#baseUrl = new URL(options.baseUrl);
@@ -1245,6 +1260,43 @@ export class HttpHostClient {
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
+  }
+
+  /**
+   * The tabs as this device finds them with no Host. Only the Host knows which device a Runner is,
+   * so this one's own tabs are kept under its Runner, beside the profiles that Runner holds. Until
+   * the Host lists its profiles, those held are the ones last kept.
+   */
+  #savedTabs(runnerId: string | null): SavedDeviceTabs {
+    const { tabs, unsent, ...rest } = this.#tabs.saved();
+    const { browserProfiles, loadedResources, machines } = this.#snapshot;
+    const listed = loadedResources.includes("browser-profile");
+    const computerId = RunnerIdSchema.safeParse(runnerId).data;
+    const here =
+      computerId && machines.find((machine) => machineSelfRunnerId(machine) === computerId)?.id;
+    const own = (tab: Tab): Tab =>
+      computerId && tab.computer.computerId === here
+        ? {
+            ...tab,
+            computer: { ...tab.computer, computerId: DeviceIdSchema.parse(computerId) },
+          }
+        : tab;
+    return {
+      ...rest,
+      tabs: tabs.map(own),
+      unsent: unsent.map((entry) => ({ ...entry, tab: own(entry.tab) })),
+      profiles: browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
+        homeRunnerId !== null && (!listed || homeRunnerId === computerId)
+          ? [
+              {
+                id: BrowserProfileIdSchema.parse(id),
+                name,
+                homeRunnerId: RunnerIdSchema.parse(homeRunnerId),
+              },
+            ]
+          : [],
+      ),
+    };
   }
 
   readonly #views = new WeakMap<HostSnapshot, HostSnapshot>();
@@ -6469,6 +6521,7 @@ export class HttpHostClient {
       const current = new Set(snapshot.browserProfiles.map((profile) => profile.id));
       for (const profile of this.#snapshot.browserProfiles)
         if (!current.has(profile.id)) this.browserHistory.drop(profile.id);
+      this.#stream.tabsChanged();
     }
     this.browserPreferences.setScope(scope);
     let reconcileBrowserTargets: (() => void) | undefined;

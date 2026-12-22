@@ -813,7 +813,7 @@ test("a burst of durable frames writes one checkpoint, for the changed scope onl
     scopeKey: `thread:${threadId}`,
     format: personalCacheFormat,
   });
-  expect(saved?.cursor.afterSequence).toBe("21");
+  expect(saved?.cursor?.afterSequence).toBe("21");
   // Going to the background writes what changed at once.
   f.stream.receive({
     ...f.address,

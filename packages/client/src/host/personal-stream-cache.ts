@@ -2,6 +2,7 @@ import type {
   PersonalResumeCursor,
   PersonalShellSnapshotSchema,
 } from "@opensteer/protocol/personal-sync";
+import type { SavedDeviceTabs } from "./tab-store.js";
 import type { TranscriptState } from "./thread-transcript-store.js";
 
 /**
@@ -17,20 +18,26 @@ export interface PersonalCacheScope {
   readonly deploymentId: string;
   readonly viewerId: string;
   readonly epoch: string;
-  readonly scopeKey: PersonalResumeCursor["scopeKey"];
+  readonly scopeKey: PersonalResumeCursor["scopeKey"] | "tabs";
   readonly format: typeof personalCacheFormat;
 }
 
 export type PersonalStreamCheckpoint = {
   readonly scope: PersonalCacheScope;
-  readonly cursor: PersonalResumeCursor;
 } & (
   | {
       readonly kind: "shell";
+      readonly cursor: PersonalResumeCursor;
       /** Keeps its `session`: a cold start resumes the socket with it before any read. */
       readonly state: import("zod").infer<typeof PersonalShellSnapshotSchema>;
     }
-  | { readonly kind: "detail"; readonly state: NonNullable<TranscriptState["snapshot"]> }
+  | {
+      readonly kind: "detail";
+      readonly cursor: PersonalResumeCursor;
+      readonly state: NonNullable<TranscriptState["snapshot"]>;
+    }
+  /** Nothing resumes from it: the Host's own list replaces it whole. */
+  | { readonly kind: "tabs"; readonly cursor?: never; readonly state: SavedDeviceTabs }
 );
 export type PersonalShellCheckpoint = Extract<PersonalStreamCheckpoint, { kind: "shell" }>;
 
@@ -160,8 +167,8 @@ export interface CheckpointStorage {
 export const personalCheckpointMaxBytes = 1024 * 1024;
 /**
  * How many task details, and how many bytes of them, stay saved across every Deployment. A
- * Deployment's newest shell is kept apart from this budget. A browser profile keeps few; a phone
- * that shows them with no connection asks for more.
+ * Deployment's newest shell and tabs are kept apart from this budget. A browser profile keeps few;
+ * a phone that shows them with no connection asks for more.
  */
 export interface PersonalDetailBudget {
   readonly entries: number;
@@ -353,14 +360,16 @@ export function createPersonalStreamCache(
       (a, b) =>
         b.savedAt - a.savedAt || Number(b.key === writtenKey) - Number(a.key === writtenKey),
     );
-    // Keep one task list per Deployment, independent of the shared detail budget.
-    const shells = new Set<string>();
+    // Keep one task list, and one list of tabs, per Deployment, independent of the shared detail
+    // budget.
+    const lists = new Set<string>();
     let details = 0;
     let bytes = 0;
     const doomed = held.filter((entry) => {
-      if (entry.scopeKey === "shell") {
-        if (shells.has(entry.deploymentId)) return true;
-        shells.add(entry.deploymentId);
+      if (entry.threadId === null) {
+        const list = `${entry.scopeKey}:${entry.deploymentId}`;
+        if (lists.has(list)) return true;
+        lists.add(list);
         return false;
       }
       details++;
@@ -409,7 +418,7 @@ export function createPersonalStreamCache(
           ? scope.scopeKey.slice("thread:".length)
           : undefined;
         const key =
-          threadId !== undefined || scope.scopeKey === "shell"
+          threadId !== undefined || scope.scopeKey === "shell" || scope.scopeKey === "tabs"
             ? storageKey(scope, threadId ?? null)
             : (await keys()).find(
                 (key) =>
