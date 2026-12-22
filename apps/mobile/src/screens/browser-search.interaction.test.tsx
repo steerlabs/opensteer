@@ -1503,6 +1503,31 @@ it("gives this phone a profile of its own in one tap, asking for the same one wh
   });
 });
 
+it("keeps what the person picks while this phone's profile is still being made", async () => {
+  const w = await setup({ choice: null });
+  w.snapshot.browserProfiles = w.snapshot.browserProfiles.filter(({ name }) => name !== "Shopping");
+  await withLocalBrowser(w, async (runnerId) => {
+    const created = {
+      homeRunnerId: RunnerIdSchema.parse(runnerId),
+      id: createId("browserProfile"),
+      name: "Alex's iPhone",
+    };
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(w.host, "dispatch").mockImplementationOnce(async () => {
+      await gate.promise;
+      w.snapshot.browserProfiles = [...w.snapshot.browserProfiles, created];
+      return { type: "browser.profile.create", profile: created } as never;
+    });
+    await w.render();
+    await press("Create a profile on this phone");
+    await press("Guest");
+    await act(async () => gate.resolve());
+    await type("example");
+    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+    expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
+  });
+});
+
 /** Sets what the Home's history holds: each address, in the profile named. */
 function visited(
   w: Awaited<ReturnType<typeof setup>>,
@@ -1672,7 +1697,6 @@ it.each(["unmount", "blur"])(
     await w.render();
     await waitFor(appsLoaded, "the apps loaded");
     await act(async () => tile("Notes", await shown("Mac mini")).click());
-    const close = vi.spyOn(w.host, "closeTabs");
     if (leave === "unmount") {
       await act(async () => root!.unmount());
       root = null;
@@ -1681,8 +1705,6 @@ it.each(["unmount", "blur"])(
     await openedTab(w.open);
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.dispatch).not.toHaveBeenCalled();
-    // The window may have had its tab before this asked.
-    expect(close).not.toHaveBeenCalled();
   },
 );
 
@@ -1693,7 +1715,7 @@ async function letGo(how: string) {
   root = null;
 }
 
-it.each(["edit", "close"])("leaves no page behind on another computer after a %s", async (how) => {
+it.each(["edit", "close"])("leaves a page the Home opened in Tabs after a %s", async (how) => {
   const w = await setup();
   const gate = Promise.withResolvers<void>();
   w.open.mockImplementationOnce(async (target, options) => {
@@ -1705,9 +1727,12 @@ it.each(["edit", "close"])("leaves no page behind on another computer after a %s
   await type("example.com");
   await submit();
   await letGo(how);
+  const close = vi.spyOn(w.host, "closeTabs");
   await act(async () => gate.resolve());
   const { tabId } = await openedTab(w.open);
-  await vi.waitFor(() => expect(w.snapshot.tabs.get(tabId)).toBeUndefined());
+  await act(async () => {});
+  expect(close).not.toHaveBeenCalled();
+  expect(w.snapshot.tabs.get(tabId)).toBeDefined();
   expect(state.dispatch).not.toHaveBeenCalled();
 });
 
@@ -2182,20 +2207,20 @@ describe("Google's suggestions", () => {
     });
   });
 
-  it("are never asked for an address only the person's history knows", async () => {
-    const w = await setup({ choice: null });
-    visited(w, [["Personal", "http://intranet/payroll"]]);
+  it("are never asked for one word with a slash, a whole address or part of one", async () => {
+    const w = await setup();
     const asked = suggest(w.host, () => bank);
     await w.render();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await type("intranet/payroll");
-      await act(async () => vi.advanceTimersByTimeAsync(500));
+      for (const text of ["intranet/pay", "intranet/payroll", "intranet/payroll ", "payroll"]) {
+        await type(text);
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+      }
     } finally {
       vi.useRealTimers();
     }
-    expect(asked).not.toHaveBeenCalled();
-    expect(found()["Website"]).toEqual(["intranet/payroll"]);
+    expect(asked.mock.calls).toEqual([[{ query: "payroll" }]]);
   });
 
   it("come after open tabs in a search from Tabs", async () => {

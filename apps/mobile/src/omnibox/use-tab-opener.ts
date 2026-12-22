@@ -47,7 +47,7 @@ interface Config {
 /**
  * Opens one new tab at a time and shows it once it exists; until then whoever asked stays in
  * front, and a refusal is said there. Editing what was asked for, or leaving, lets the request go:
- * its answer moves nothing, and the page it made closes.
+ * its answer moves nothing.
  */
 export function useTabOpener(config: Config): TabOpener {
   const [opening, setOpening] = useState<OpenRequest | null>(null);
@@ -119,6 +119,8 @@ async function openTab(
   // This phone's own browser opens it with or without a connection.
   const local = openOnPhone(hostClient, target);
   if (local !== null) {
+    // Let go, it closes at once. One opened through the Home stays in Tabs: it was asked for, and
+    // may have been chosen there by the time the answer comes.
     signal.addEventListener("abort", () => {
       void closeOnPhone(hostClient, local.tabId)?.catch(() => undefined);
     });
@@ -126,18 +128,11 @@ async function openTab(
     return { tabId: local.tabId };
   }
   preconnectRemotePageMedia(hostClient, target, { localMachineId: config.hereId });
-  const browsers = workspaceBrowsers(hostClient);
   const outcome = await actOnce(hostClient, words, () => {
-    const browser = browsers.forTarget(target);
+    const browser = workspaceBrowsers(hostClient).forTarget(target);
     return request.typed ? browser.openTab(target, { typed: true }) : browser.openTab(target);
   });
-  if (outcome.kind === "confirmed") {
-    const { tabId } = outcome.value;
-    // A page always gets a tab of its own; an app, a window or a phone may have had one already.
-    if (signal.aborted && target.kind === "page")
-      void browsers.closeTabs([tabId]).catch(() => undefined);
-    return { tabId };
-  }
+  if (outcome.kind === "confirmed") return { tabId: outcome.value.tabId };
   const line = outcomeLine(outcome);
   const reason = outcome.kind === "rejected" ? outcome.issue?.reason : undefined;
   if (line === null || reason === undefined) return { line };

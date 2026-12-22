@@ -61,6 +61,8 @@ export function browserIdentity(
     available: !!profile,
   };
 }
+export type StartPageInput = NavigationInput;
+export const detectStartPageInput = parseNavigationInput;
 export function profileBadgesVisible(places: readonly Pick<PlaceItem, "identity">[]): boolean {
   return (
     new Set(
@@ -402,22 +404,16 @@ export function inlineAutocomplete(
 /** A page as typing finds it: how its site and title begin, then every word in it. Folded once. */
 const searchedPages = new WeakMap<
   BrowserHistoryPage,
-  {
-    readonly display: string;
-    readonly starts: readonly string[];
-    readonly fields: readonly SearchField[];
-  }
+  { readonly starts: readonly string[]; readonly fields: readonly SearchField[] }
 >();
 
 function searchedPage(entry: BrowserHistoryPage) {
   const held = searchedPages.get(entry);
   if (held) return held;
   const { host } = new URL(entry.url);
-  const display = displayAddress(entry.url);
-  const address = searchText(display);
+  const address = searchText(displayAddress(entry.url));
   const title = searchText(entry.title);
   const searched = {
-    display,
     // "mail.google.com" begins as mail and as google, never as com.
     starts: [address.phrase, title.phrase, ...host.toLocaleLowerCase().split(".").slice(1, -1)],
     fields: [
@@ -449,37 +445,6 @@ function matchingPages(
       item,
     );
   return /^[a-z0-9]{1,2}$/u.test(phrase) ? named : [...named, ...deeper];
-}
-
-/**
- * What typed text is: an address, a search, or neither. An address typed before stays one, such as
- * `intranet/payroll`, which only the history of a listed profile (`history`) can tell. Read with a
- * `completion` it is the page that completes it.
- */
-export function startPageInput(
-  index: Pick<StartPageIndex, "profiles">,
-  input: {
-    readonly query: string;
-    readonly history?: readonly BrowserHistoryPage[] | undefined;
-    readonly completion?: string | null | undefined;
-  },
-): NavigationInput {
-  const text = input.completion || input.query;
-  const read = parseNavigationInput(text);
-  if (read.kind === "empty") return read;
-  // The host is matched in any case and the rest exactly, and neither an explicit scheme nor a
-  // `www.` is overridden.
-  const known = input.history?.find(
-    (entry) =>
-      entry.typedCount > 0 &&
-      (input.completion
-        ? searchedPage(entry).display.toLocaleLowerCase() === text.toLocaleLowerCase()
-        : sameDisplayAddress(searchedPage(entry).display, text)) &&
-      index.profiles.some(({ identity }) =>
-        sameIdentity(identity, { kind: "profile", profileId: entry.profileId }),
-      ),
-  );
-  return known ? { kind: "url", url: known.url } : read;
 }
 
 /** What was typed is first, and what Return does. A navigate and a switch to the same URL are distinct actions. */
@@ -514,8 +479,24 @@ export function startPageResults(
   const history = includeWeb
     ? (input.history ?? []).filter((entry) => visitedIn.has(entry.profileId))
     : [];
-  const text = input.completion || input.query;
-  const detected = startPageInput(index, { ...input, history });
+  const hasCompletion =
+    input.completion !== undefined && input.completion !== null && input.completion !== "";
+  const text = hasCompletion ? input.completion : input.query;
+  // Accept a historical URL for active autocomplete completions or when the typed text matches the
+  // historical display address (host case-insensitively, path/query/hash case-sensitively, without
+  // overriding an explicit scheme or `www.` host prefix).
+  const completedEntry = includeWeb
+    ? history.find(
+        (entry) =>
+          entry.typedCount > 0 &&
+          (hasCompletion
+            ? displayAddress(entry.url).toLocaleLowerCase() === text.toLocaleLowerCase()
+            : sameDisplayAddress(displayAddress(entry.url), text)),
+      )
+    : undefined;
+  const detected = completedEntry
+    ? { kind: "url" as const, url: completedEntry.url }
+    : detectStartPageInput(text);
   if (detected.kind === "invalid" || detected.kind === "empty") return [];
   // What is typed opens with the chosen profile, so only that profile's page is the same page.
   const chosenProfileId = input.choice.kind === "profile" ? input.choice.profileId : null;

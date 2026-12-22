@@ -7,13 +7,12 @@ import {
 } from "../integrations/computer-reasons.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import type { TranscriptFixtureSnapshot } from "./client.js";
-import { parseNavigationInput } from "./navigation-input.js";
 import { placeList, samePlaceListSource } from "./places.js";
 import {
   startPageIndex,
-  startPageInput,
   startPageModel,
   startPageResults,
+  detectStartPageInput,
   profileTint,
   profileBadgesVisible,
   profileAwayWords,
@@ -501,43 +500,18 @@ describe("start page projection", () => {
     }
   });
   it("distinguishes addresses from search without opening unsafe schemes", () => {
-    expect(parseNavigationInput("example.com/path?q=x")).toEqual({
+    expect(detectStartPageInput("example.com/path?q=x")).toEqual({
       kind: "url",
       url: "https://example.com/path?q=x",
     });
-    expect(parseNavigationInput("localhost:3000/test")).toEqual({
+    expect(detectStartPageInput("localhost:3000/test")).toEqual({
       kind: "url",
       url: "http://localhost:3000/test",
     });
-    expect(parseNavigationInput("two words")).toEqual({ kind: "search", query: "two words" });
-    expect(parseNavigationInput("javascript:alert(1)").kind).toBe("invalid");
-    expect(parseNavigationInput("https://me:secret@example.com").kind).toBe("invalid");
-    expect(parseNavigationInput(" ")).toEqual({ kind: "empty" });
-  });
-
-  it("reads an address typed before as one, as the row that opens it does", () => {
-    const client = new MockHostClient({ latencyMs: 0, now });
-    try {
-      const index = startPageIndex({ snapshot: client.getSnapshot() });
-      const unlisted = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000f");
-      const history = [
-        page(work, "http://intranet/payroll", 1),
-        page(work, "http://intranet/seen"),
-        page(unlisted, "http://intranet/gone", 1),
-      ];
-      for (const [query, kind] of [
-        ["intranet/payroll", "url"],
-        ["Intranet/payroll", "url"],
-        ["intranet/seen", "search"],
-        ["intranet/gone", "search"],
-      ] as const) {
-        expect(startPageInput(index, { query, history }).kind, query).toBe(kind);
-        const [typed] = startPageResults(index, { query, choice: { kind: "guest" }, history });
-        expect(typed!.kind, query).toBe(kind === "url" ? "address" : "search");
-      }
-    } finally {
-      client.dispose();
-    }
+    expect(detectStartPageInput("two words")).toEqual({ kind: "search", query: "two words" });
+    expect(detectStartPageInput("javascript:alert(1)").kind).toBe("invalid");
+    expect(detectStartPageInput("https://me:secret@example.com").kind).toBe("invalid");
+    expect(detectStartPageInput(" ")).toEqual({ kind: "empty" });
   });
 
   it("opens each page from history in the profile it was visited in, apart from what is typed", async () => {

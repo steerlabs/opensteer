@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
-import type { NavigationInput } from "../host/navigation-input.js";
+import { parseNavigationInput } from "../host/navigation-input.js";
 import { unwrapRpcResult } from "../host/rpc-result.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 /** Longer text is not a search anyone finishes from a suggestion. */
 const longestQuery = 200;
+/** One word with a slash in it reads as an address, or as one being typed. */
+const addressLike = /^\S*\/\S*$/u;
 /** The least time between two requests to one Home, however fast the person types. */
 const requestSpacingMs = 100;
 const lastRequest = new WeakMap<HostClient, number>();
@@ -20,14 +22,14 @@ export function useSuggestsSearches(client: HostClient): boolean {
 }
 
 /**
- * Google's suggestions for what is typed, asked of the Home while `active`: none for an address
- * (`startPageInput` says which it is, as the results do), without a connection, or once the person
- * turns them off. An answer to words since changed is dropped, and the last one stays while the
- * search is still being typed, so the list never empties before the next.
+ * Google's suggestions for `typed`, asked of the Home while `active`: none for an address, without
+ * a connection, or once the person turns them off. An answer to words since changed is dropped, and
+ * the last one stays while the search is still being typed, so the list never empties before the
+ * next.
  */
 export function useSearchSuggestions(
   client: HostClient,
-  input: NavigationInput,
+  typed: string,
   active: boolean,
 ): readonly string[] {
   const [answer, setAnswer] = useState<{
@@ -35,8 +37,13 @@ export function useSearchSuggestions(
     readonly rows: readonly string[];
   } | null>(null);
   const suggests = useSuggestsSearches(client);
+  const input = parseNavigationInput(typed);
   const query =
-    active && suggests && input.kind === "search" && input.query.length <= longestQuery
+    active &&
+    suggests &&
+    input.kind === "search" &&
+    input.query.length <= longestQuery &&
+    !addressLike.test(input.query)
       ? input.query
       : null;
   // An answer goes with its search, and never to another Home.

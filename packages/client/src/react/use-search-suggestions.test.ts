@@ -1,9 +1,7 @@
 // @vitest-environment happy-dom
-import { BrowserProfileIdSchema } from "@opensteer/core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { startPageIndex, startPageInput } from "../host/start-page-model.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { useSearchSuggestions } from "./use-search-suggestions.js";
 
@@ -43,22 +41,8 @@ function listen(host: MockHostClient) {
       ),
   });
 }
-/** Pages the person typed the address of before, in their first profile. */
-let history: readonly string[] = [];
 function Probe(props: { readonly typed: string; readonly active: boolean }): null {
-  const snapshot = client.getSnapshot();
-  const input = startPageInput(startPageIndex({ snapshot }), {
-    query: props.typed,
-    history: history.map((url) => ({
-      lastVisitAt: new Date(0).toISOString(),
-      profileId: BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id),
-      title: "",
-      typedCount: 1,
-      url,
-      visitCount: 1,
-    })),
-  });
-  shown = useSearchSuggestions(client, input, props.active);
+  shown = useSearchSuggestions(client, props.typed, props.active);
   return null;
 }
 const type = (typed: string, active = true) =>
@@ -124,11 +108,14 @@ it("lets an answer go with its search, a failure, or another Home", async () => 
 });
 
 it("never asks for an address, for more than 200 letters, while inactive, once turned off or offline", async () => {
-  history = ["http://intranet/payroll"];
   for (const typed of [
     "example.org",
     "https://example.org/a",
+    // One word with a slash, whole, partial or with a space after it: no history has to know it.
     "intranet/payroll",
+    "intranet/pay",
+    "intranet/",
+    "intranet/payroll ",
     "a".repeat(201),
     "  ",
   ]) {
@@ -136,6 +123,11 @@ it("never asks for an address, for more than 200 letters, while inactive, once t
     await pass(200);
   }
   expect(asked).toEqual([]);
+  // More words are a search, whatever is in them.
+  await type("tcp/ip basics");
+  await pass(200);
+  expect(asked.map(({ query }) => query)).toEqual(["tcp/ip basics"]);
+  asked = [];
   await type("coffee", false);
   await pass(200);
   client.browserPreferences.showSearchSuggestions = false;

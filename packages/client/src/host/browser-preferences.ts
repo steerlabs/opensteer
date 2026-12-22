@@ -141,14 +141,17 @@ export class BrowserPreferences {
     }
     return this.#choice;
   }
-  /** Records an explicit browser identity pick on this device and notifies subscribers. */
+  /**
+   * Records an explicit browser identity pick on this device and notifies subscribers. Each pick is
+   * its own object, so one made again is still told from the one before (`createLocalProfile`).
+   */
   pickBrowser(choice: BrowserIdentityChoice): void {
     const normalized: BrowserIdentityChoice =
       choice.kind === "guest"
         ? { kind: "guest" }
         : { kind: "profile", profileId: choice.profileId };
     const changed = !this.#choiceLoaded || !sameBrowserChoice(this.#choice, normalized);
-    if (!sameBrowserChoice(this.#choice, normalized)) this.#choice = normalized;
+    this.#choice = normalized;
     this.#choiceLoaded = true;
     try {
       const key = this.#choiceKey();
