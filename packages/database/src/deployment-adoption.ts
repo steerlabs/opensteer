@@ -9,7 +9,8 @@ import {
   type RunnerId,
   type TriggerId,
 } from "@opensteer/core";
-import { compileDeviceAccess } from "./device-access-compiler.js";
+import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import type { StoredDevicePolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { settleOrphanedAgentOperations } from "./agent-work-store.js";
@@ -1124,6 +1125,16 @@ async function skipMissedSchedules(
 }
 
 /**
+ * What the former main computer keeps as a device: tasks and Opensteer's browser were always on
+ * there, whatever its saved rules said beneath that, so they stay on. Its other rules are the
+ * person's and stay as they are. Tasks run on a device only where agents may use all its files.
+ */
+function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolicy {
+  const rules = deviceRules(policy);
+  return { ...policy, rules: { ...rules, kept: { ...rules.kept, browser: true, runTasks: true } } };
+}
+
+/**
  * Exactly one main computer afterwards. The old one keeps its id, key, device, browser profiles
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
@@ -1286,10 +1297,13 @@ async function rebindMainComputer(
           .where("runnerId", "=", runner.id)
           .where("role", "=", "self"),
       )
-      .returning("id")
+      .returning(["id", "accessPolicy"])
       .execute();
-    for (const { id } of devices)
-      await compileDeviceAccess(transaction, id, { forceRevision: true });
+    for (const { id, accessPolicy } of devices)
+      await compileDeviceAccess(transaction, id, {
+        forceRevision: true,
+        ...(to.kind === "local" ? { policy: formerMainComputerPolicy(accessPolicy) } : {}),
+      });
   }
   if (changedRunnerIds.length > 0)
     await transaction
