@@ -5669,6 +5669,17 @@ describe("a page this phone draws itself", () => {
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
   });
 
+  it("offers Stop in Reload's place while its page loads", async () => {
+    const { manager, update } = await openLocal();
+    update({ loading: true });
+    expect(menu().textContent).not.toContain("Reload");
+    await pressAsync(menu(), "Stop");
+    expect(manager.stop).toHaveBeenCalledExactlyOnceWith("page-1");
+    update({ loading: false });
+    expect(menu().textContent).not.toContain("Stop");
+    expect(menu().textContent).toContain("Reload");
+  });
+
   it("answers Android's Back while its page has somewhere to go back to, then leaves it to the screen", async () => {
     state.os = "android";
     const { manager, render, update } = await openLocal();
