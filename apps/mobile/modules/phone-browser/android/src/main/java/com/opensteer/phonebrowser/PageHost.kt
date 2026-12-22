@@ -216,7 +216,7 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
    */
   private fun held(menu: ContextMenu, tab: NativeTab, browser: WebView) {
     val pool = PhoneBrowserPool.current ?: return
-    val link = browser.touchedLink()
+    val link = browser.touchedLink()?.takeIf(::isWeb)
     val url = link ?: browser.hitTestResult.takeIf { it.type == WebView.HitTestResult.IMAGE_TYPE }?.extra?.takeIf(::isWeb) ?: return
     menu.setHeaderTitle(url.take(200))
     if (link != null) menu.add("Open").setOnMenuItemClickListener { pool.asPerson(tab) { pool.load(tab, url) } }
@@ -245,13 +245,13 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   private val density get() = resources.displayMetrics.density
 }
 
-private fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")
+internal fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")
 
 /** Where the link under the last touch goes. For an image in a link, the hit itself names the image. */
 internal fun WebView.touchedLink(): String? {
   val message = Handler(Looper.getMainLooper()).obtainMessage()
   requestFocusNodeHref(message)
-  return message.data.getString("url")?.takeIf(::isWeb)
+  return message.data.getString("url")
 }
 
 /**

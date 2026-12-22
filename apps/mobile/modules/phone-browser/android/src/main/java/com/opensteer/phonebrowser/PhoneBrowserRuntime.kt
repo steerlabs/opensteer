@@ -136,6 +136,7 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
+    pool.onLeave = { tab, link -> chrome.leave(tab, link) }
     pool.onOpenTab = { opener, url -> openTab(opener, person = true, url) { pool.load(it, url) } }
   }
 
@@ -412,7 +413,9 @@ internal class PhoneBrowserRuntime(
       mountedInteractive = opener.hostId != null && opener.interactive, nowMs = SystemClock.uptimeMillis())
     // WebViewTransport has no request URL. For tapped links, expose the hit-tested
     // destination until the first main-frame callback supplies the actual URL.
-    val link = if (person) opener.view?.touchedLink() else null
+    val touched = if (person) opener.view?.touchedLink() else null
+    if (touched != null && chrome.leave(opener, touched)) return false
+    val link = touched?.takeIf(::isWeb)
     return openTab(opener, person, link ?: "about:blank") { child ->
       val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
       transport.webView = child.view

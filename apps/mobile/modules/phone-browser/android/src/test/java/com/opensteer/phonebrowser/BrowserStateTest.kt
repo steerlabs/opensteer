@@ -32,6 +32,15 @@ class BrowserStateTest {
     }
   }
 
+  @Test fun onlyMailPhoneAndMessageLinksMayOpenAnotherApp() {
+    for (allowed in listOf("mailto:hello@example.com", "TEL:+15551234567", "sms:+15551234567")) {
+      assertTrue(allowed, BrowserUrlPolicy.opensOtherApp(allowed))
+    }
+    for (blocked in listOf("https://example.com/mailto:a", "intent://scan/#Intent;scheme=tel;end", "file:///sdcard/x", "market://details?id=com.example", "tel", "")) {
+      assertFalse(blocked, BrowserUrlPolicy.opensOtherApp(blocked))
+    }
+  }
+
   @Test fun preCommitCancellationNeverErasesAnAlreadyStartedCommit() {
     val navigation = BrowserNavigation()
     val url = "https://example.org/204"

@@ -50,11 +50,11 @@ internal object RetainedTabAdoption {
 
 internal object BrowserUrlPolicy {
   private val inPageSchemes = setOf("http", "https", "about", "blob", "data")
+  private val otherAppSchemes = setOf("mailto", "tel", "sms")
 
-  fun opensInPage(url: String): Boolean {
-    val colon = url.indexOf(':')
-    return colon > 0 && url.substring(0, colon).lowercase() in inPageSchemes
-  }
+  fun opensInPage(url: String): Boolean = scheme(url) in inPageSchemes
+  fun opensOtherApp(url: String): Boolean = scheme(url) in otherAppSchemes
+  private fun scheme(url: String) = url.substringBefore(':', "").lowercase()
 
   fun validateHttpUrl(url: String): String {
     if (url.length > 8192) throw BrowserFailure("too-large")

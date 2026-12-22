@@ -5667,7 +5667,16 @@ describe("a page this phone draws itself", () => {
     expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
     update({ canGoBack: false });
     expect(back()).toBe(false);
-    update({ canGoBack: true });
+    // The page's own dialog is dismissed before the page is left.
+    update({
+      dialog: { id: "dialog-1", surfaceId: "page-1", type: "confirm", message: "Leave this page?" },
+    });
+    expect(back()).toBe(true);
+    expect(manager.respondDialog).toHaveBeenCalledExactlyOnceWith("page-1", {
+      accept: false,
+      dialogId: "dialog-1",
+    });
+    update({ canGoBack: true, dialog: null });
     expect(back()).toBe(true);
     // What stands over the page answers first.
     state.focused = false;

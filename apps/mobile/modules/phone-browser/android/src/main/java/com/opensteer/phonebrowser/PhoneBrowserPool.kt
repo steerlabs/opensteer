@@ -136,6 +136,7 @@ internal class PhoneBrowserPool(
   var onTabRemoved: ((NativeTab) -> CompletableFuture<*>?)? = null
   var onViewDestroyed: ((NativeTab) -> Unit)? = null
   var onOpenTab: ((NativeTab, String) -> Unit)? = null
+  var onLeave: ((NativeTab, String) -> Unit)? = null
   var fixture: ((String) -> String?)? = null
 
   fun register(host: PhoneBrowserPoolHost) {
@@ -355,6 +356,7 @@ internal class PhoneBrowserPool(
     browser.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         if (BrowserUrlPolicy.opensInPage(request.url.toString())) return false
+        if (request.hasGesture()) onLeave?.invoke(tab, request.url.toString())
         // Only settle a pre-commit redirect (before onPageStarted); once started, the page has
         // already committed and is only awaiting first paint.
         if (request.isForMainFrame && request.isRedirect &&
