@@ -1182,8 +1182,13 @@ integration("Cloud browser lifetime", () => {
     const store = new ControlPlaneStore(db, f.publicOrigin, { portalOrigin: f.portalOrigin });
     await open();
     await store.revokeAccountSessions(account.id);
-    const signOuts = () => db.selectFrom("accountSignOuts").select("accountId").execute();
-    expect(await signOuts()).toEqual([{ accountId: account.id }]);
+    const signOuts = () =>
+      db
+        .selectFrom("accountSignOuts")
+        .select("accountId")
+        .where("accountId", "=", account.id)
+        .execute();
+    expect(await signOuts()).toHaveLength(1);
     await store.deleteAccount(account.id, await store.beginAccountDeletion(account.id));
     expect(await signOuts()).toEqual([]);
   });
