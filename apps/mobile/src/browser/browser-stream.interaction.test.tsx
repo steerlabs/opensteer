@@ -458,8 +458,13 @@ describe("a browser tab drawn by the media link", () => {
     render("live");
     report();
     const made = native.surfaces;
-    // The Host's picture deadline passed: it said so for every viewer of the tab.
+    // The Host is still asking for a picture: the last one stays, and nothing has failed.
     report({ phase: "failed", reason: "no-picture", stale: true });
+    expect(container.textContent).toBe("Last picture");
+    report({ phase: "connecting", stale: true });
+    expect(container.textContent).toBe("Last picture");
+    // The Host ended the stream for good.
+    report({ phase: "failed", reason: "producer-closed", stale: true });
     expect(container.textContent).toContain("Couldn't open this page's picture");
     expect(usable()).toBe(false);
     const retry = container.querySelector("button");
@@ -471,6 +476,31 @@ describe("a browser tab drawn by the media link", () => {
     expect(container.textContent).not.toContain("Couldn't open");
     report();
     expect(usable()).toBe(true);
+  });
+
+  it("leaves a failed credential by itself once one arrives", async () => {
+    vi.useFakeTimers();
+    const { container, hostClient, render } = setup();
+    let reachable = false;
+    registerMobileMediaHost(hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => null,
+        current: async () => {
+          if (!reachable) throw new Error("offline");
+          return "Bearer tok-media";
+        },
+      } as never,
+    });
+    render("live");
+    // Every bounded retry is spent.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+    expect(container.textContent).toContain("Couldn't open this page's picture");
+    reachable = true;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(4 * 60_000)));
+    expect(native.surface).not.toBeNull();
+    expect(container.textContent).not.toContain("Couldn't open");
+    expect(container.querySelector("button")).toBeNull();
   });
 
   it("only says a first picture is slow, keeps its viewer, and shows the frame when it comes", () => {

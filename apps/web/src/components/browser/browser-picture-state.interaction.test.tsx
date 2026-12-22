@@ -91,7 +91,14 @@ describe("a page's picture", () => {
   it("says the picture failed, and Retry subscribes again", async () => {
     const { pictures, stage } = await openPage();
     const subscriptions = pictures.attaches();
+    // The Host is still asking for a picture: the last one stays, and nothing has failed.
     await act(async () => pictures.fail("no-picture"));
+    await settle();
+    expect(stage.getAttribute("data-connection")).toBe("connecting");
+    expect(element(".browser-stale").textContent).toBe("Last picture");
+    expect(document.querySelector(".place-state")).toBeNull();
+    // The Host ended the stream for good.
+    await act(async () => pictures.fail("producer-closed"));
     await settle();
     expect(stage.getAttribute("data-connection")).toBe("failed");
     const state = element(".place-state");
