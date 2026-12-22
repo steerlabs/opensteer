@@ -473,6 +473,31 @@ describe("a browser tab drawn by the media link", () => {
     expect(usable()).toBe(true);
   });
 
+  it("only says a first picture is slow, keeps its viewer, and shows the frame when it comes", () => {
+    vi.useFakeTimers();
+    const { container, hostClient, render, report, viewerRelease } = setup();
+    render("live");
+    const made = native.surfaces;
+    act(() => void vi.advanceTimersByTime(24_999));
+    expect(container.textContent).toBe("Loading the page…");
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(container.textContent).toBe("Taking longer than usual…");
+    expect(container.querySelector("button")).toBeNull();
+    // The stream and its control are as they were: nothing let go, nothing asked again.
+    expect(native.surface?.active).toBe(true);
+    expect(native.surfaces).toBe(made);
+    expect(viewerRelease).not.toHaveBeenCalled();
+    expect(hostClient.retainBrowserViewer).toHaveBeenCalledOnce();
+    report();
+    expect(container.textContent).toBe("");
+    expect(usable()).toBe(true);
+    // Waiting again over that picture is said on its chip.
+    report({ phase: "connecting", stale: true });
+    expect(container.textContent).toBe("Last picture");
+    act(() => void vi.advanceTimersByTime(25_000));
+    expect(container.textContent).toBe("Last picture · Taking longer than usual…");
+  });
+
   it("says a selected sleeping tab is waking over its last picture, offering no Try again", () => {
     const { container, render, report } = setup();
     render("live");

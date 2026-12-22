@@ -1637,8 +1637,6 @@ export interface HostClient extends TabsClient {
   runPlace(runId: string): import("./run-place.js").RunPlace | null;
   subscribeRunPlace(runId: string, listener: () => void): () => void;
   readBrowserContextCandidate(sessionId: string, tabId: string): Promise<BrowserContextCandidate>;
-  browserPresentationDeadline?(sessionId: string, tabId: string): number | null;
-  markBrowserPagePresented?(sessionId: string, tabId: string): void;
   browserWatchState(sessionId: string, surfaceId: string): BrowserWatchState;
   /**
    * The interactive view of one exact tab, as `retainBrowserViewer(sessionId, surfaceId)`
