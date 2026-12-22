@@ -253,6 +253,15 @@ export function resolveThreadPlacement(
   return selected;
 }
 
+/** Asleep, and woken by the next task sent there: its Home takes tasks for it meanwhile. */
+export function environmentWakesForTask(
+  environment: Pick<EnvironmentSummary, "can" | "connected">,
+): boolean {
+  return (
+    !environment.connected && environment.can.executeTasks && environment.can.wakeWorkspace === true
+  );
+}
+
 function placementOption(
   environment: EnvironmentSummary,
   harness: HarnessSummary,
@@ -317,7 +326,9 @@ function placementOption(
     options: {},
     providerId: "unavailable",
   });
-  if (!environment.connected) {
+  // It takes tasks while it sleeps, and says what it offered when it was here.
+  const asleep = environmentWakesForTask(environment);
+  if (!environment.connected && !asleep) {
     return {
       ...base,
       availability: "disconnected",
@@ -438,13 +449,15 @@ function placementOption(
     available: true,
     continuationIdentity: catalog.continuationIdentity,
     detail:
+      (asleep ? "Asleep. A task wakes this computer" : undefined) ??
       (catalog.retained ? catalog.detail : undefined) ??
       advertised?.note ??
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,
     modelSelection: defaultSelection ?? unavailableSelection,
     observedConnections: catalog.connections,
-    setupAvailable: catalog.setupMethods.length > 0,
+    // A sign-in needs the computer itself.
+    setupAvailable: !asleep && catalog.setupMethods.length > 0,
     setupMethods: catalog.setupMethods,
   };
 }

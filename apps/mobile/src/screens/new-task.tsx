@@ -325,15 +325,6 @@ function NewTask(
           target,
           home: computers.options.find((item) => item.home),
           select: selectComputer,
-          task:
-            !hold && !away && snapshot.canCreate
-              ? {
-                  key: JSON.stringify([draftKey, groupId]),
-                  folder: activeFolder ?? null,
-                  mode: snapshot.executionPreferences.accessMode,
-                  execution,
-                }
-              : undefined,
         }
       : undefined,
   );
@@ -343,10 +334,8 @@ function NewTask(
     ? { choose: false, reason: away.title }
     : scopeKey === null && phase !== "ready"
       ? null
-      : wake
-        ? wake.send && attachmentsReady
-          ? null
-          : { choose: false, reason: null }
+      : wake && !wake.sends
+        ? { choose: false, reason: null }
         : firstMessageBlocker({
             attachmentsReady,
             accountsKnown: snapshot.accountsKnown,
@@ -374,7 +363,7 @@ function NewTask(
       requestedSelection: ExecutionSelection | null = null,
       committedText?: string,
     ): Promise<void> => {
-      if (inFlight.current || (existing === null && wake && !wake.send)) return;
+      if (inFlight.current || (existing === null && wake && !wake.sends)) return;
       // Offline a new task isn't started: nothing is written down or sent,
       // and the draft stays where it is.
       const unsent = existing === null ? notSentIssue(hostClient, "started") : null;
@@ -425,13 +414,6 @@ function NewTask(
       let created = false;
       try {
         if (claimed === null) {
-          if (wake?.send) {
-            if (!(await wake.send.beforeSend()) || !mounted.current || !isCurrent())
-              throw new NotStarted(
-                "Nothing sent. Check your computer and AI choice before sending.",
-              );
-            requestedSelection = wake.send.selection;
-          }
           const live = hostClient.getSnapshot();
           const liveExecution = draftExecution(live, latestPick.current, chosenEnvironmentId);
           const chosen =
@@ -832,7 +814,6 @@ function NewTask(
         }
       }}
       onRemoveQuote={noop}
-      {...(wake?.send ? { sendLabel: "Wake and send" } : {})}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
       reconnecting={phase === "connecting" || phase === "recovering"}
       resourcesLoaded={snapshot.executionResourcesLoaded}

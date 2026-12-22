@@ -216,12 +216,8 @@ it("restores the last used computer directly from pre-populated executionPrefere
   );
 });
 
-async function wakeableDraft() {
-  let restoreCatalog!: () => void;
-  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>().mockResolvedValue({
-    ok: true,
-    data: {},
-  });
+it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
+  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>();
   await mount("/", {
     hostClient(source) {
       const { environments, harnesses } = source.getSnapshot();
@@ -237,17 +233,8 @@ async function wakeableDraft() {
           modelSelection: { modelId: model.modelId, providerId: model.providerId, options: {} },
         }),
       });
-      // A bootstrap while Linux sleeps has no live drivers or catalog.
-      const { harnessCatalogs, harnessDrivers } = main;
-      restoreCatalog = () => {
-        const live = source.getSnapshot().environments.find((e) => e.id === main.id)!;
-        live.harnessDrivers = harnessDrivers;
-        live.harnessCatalogs = harnessCatalogs;
-      };
-      main.harnessCatalogs = [];
-      main.harnessDrivers = [];
       main.managedWorkspace = true;
-      main.can = { executeTasks: false, wakeWorkspace: true };
+      main.can = { executeTasks: true, wakeWorkspace: true };
       source.setEnvironmentConnected(main.id, false);
       Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
         configurable: true,
@@ -257,35 +244,16 @@ async function wakeableDraft() {
     },
   });
   const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
-  const create = vi.spyOn(client, "createThread");
-  const field = await until("no composer", () => composerField(document.body));
-  await write(field, "Compile the app");
-  expect(wake).not.toHaveBeenCalled();
-  const send = element<HTMLButtonElement>('button[aria-label="Wake and send"]');
-  expect(send.disabled).toBe(false);
-  const connect = (ready = true) =>
-    act(async () => {
-      if (ready) restoreCatalog();
-      client.getSnapshot().environments.find((e) => e.id === main.id)!.can = { executeTasks: true };
-      client.setEnvironmentConnected(main.id, true);
-    });
-  return { wake, main, create, field, send, connect };
-}
-
-it("wakes and sends one new task from the same draft only when its original AI is live", async () => {
-  const { wake, main, create, send, connect } = await wakeableDraft();
   const chosen = client.getSnapshot().executionPreferences.history[0]!;
-  expect(document.body.textContent).toContain(chosen.modelSelection.modelId);
-  await click(send);
-  await until("missing wake", () =>
-    expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: main.id }),
+  const create = vi.spyOn(client, "createThread");
+  await write(await until("no composer", () => composerField(document.body)), "Compile the app");
+  expect(document.body.textContent).toContain(
+    "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
   );
-  expect(create).not.toHaveBeenCalled();
-  await connect(false);
-  expect(create).not.toHaveBeenCalled();
-  expect(document.body.textContent).toContain("Cancel send");
-  await connect();
-  await until("missing task after wake", () => expect(create).toHaveBeenCalledTimes(1));
+  const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
+  expect(send.disabled).toBe(false);
+  await click(send);
+  await until("missing task", () => expect(create).toHaveBeenCalledTimes(1));
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({
       environmentId: main.id,
@@ -293,54 +261,8 @@ it("wakes and sends one new task from the same draft only when its original AI i
     }),
     expect.anything(),
   );
-  expect(wake).toHaveBeenCalledTimes(1);
+  expect(wake).not.toHaveBeenCalled();
 });
-
-it.each(["edited", "cancelled", "account changed", "group changed", "manual stop", "unmounted"])(
-  "keeps a waking draft unsent when %s",
-  async (reason) => {
-    const { wake, create, send, field, connect } = await wakeableDraft();
-    if (reason === "manual stop")
-      wake.mockResolvedValueOnce({
-        ok: false,
-        error: {
-          code: "conflict",
-          reason: "workspace-stopped",
-          message: "Stopped",
-          retryable: false,
-        },
-      });
-    await click(send);
-    await until("no wake", () => expect(wake).toHaveBeenCalledTimes(1));
-    if (reason === "edited") await write(field, "New text after pressing Send");
-    if (reason === "cancelled")
-      await click(
-        [...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel send")!,
-      );
-    if (reason === "group changed") {
-      await act(async () => void (await client.createTaskGroup("Sales")));
-      await click(element('[aria-label="Add to group"]'));
-      await click(element('[role="menuitemradio"][aria-checked="false"]'));
-    }
-    if (reason === "account changed") {
-      const snapshot = client.getSnapshot();
-      const id = snapshot.executionPreferences.history[0]!.harnessInstanceId;
-      snapshot.harnesses.find((h) => h.id === id)!.runtimeRevision++;
-    }
-    if (reason === "manual stop") expect(document.body.textContent).toContain("shut down");
-    if (reason === "unmounted") closeWindow();
-    await connect();
-    if (reason === "unmounted") await mount("/", { sameHost: true });
-    await until("draft not restored", () =>
-      expect(composerField(document.body).textContent).toContain(
-        reason === "edited" ? "New text after pressing Send" : "Compile the app",
-      ),
-    );
-    await settle();
-    expect(create).not.toHaveBeenCalled();
-    expect(wake).toHaveBeenCalledTimes(1);
-  },
-);
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
   const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>().mockResolvedValue({

@@ -20,6 +20,7 @@ import { composerExecutionSelection, placementForSelection } from "./model-catal
 export { selectionForExecutionComputer } from "@opensteer/core";
 import {
   automaticallyRunnable,
+  environmentWakesForTask,
   threadPlacementOptions,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
@@ -48,7 +49,7 @@ export function sameWorkspaceTarget(
 export interface ExecutionComputer {
   readonly agentsStopped: boolean;
   readonly canExecuteTasks: boolean;
-  /** The owner can request wake. This alone never permits a task. */
+  /** The owner can request wake. This alone never permits a task (`canExecuteTasks`). */
   readonly canWakeWorkspace?: true;
   readonly managedWorkspace?: true;
   readonly detail: string;
@@ -248,7 +249,9 @@ export function resolveComposerEnvironmentId(input: {
     present(input.chosenEnvironmentId) ??
     present(input.chosen?.environmentId) ??
     input.environments.find(
-      (environment) => environment.id === input.remembered?.environmentId && environment.connected,
+      (environment) =>
+        environment.id === input.remembered?.environmentId &&
+        (environment.connected || environmentWakesForTask(environment)),
     )?.id ??
     input.environments.find((environment) => environment.kind === "main")?.id ??
     input.environments.find((environment) => environment.can.executeTasks)?.id ??
@@ -262,9 +265,20 @@ export interface ComposerComputers {
   readonly selected: ExecutionComputer | null;
 }
 
-/** An unavailable destination stays visible so the person can switch away from it. */
+/**
+ * An unavailable destination stays visible so the person can switch away from it. One that is away
+ * takes a task only if the task wakes it.
+ */
 export function canStartTaskOnComputer(computer: ExecutionComputer): boolean {
-  return computer.online && computer.canExecuteTasks && !computer.agentsStopped;
+  return (
+    (computer.online || computer.canWakeWorkspace === true) &&
+    computer.canExecuteTasks &&
+    !computer.agentsStopped
+  );
+}
+/** Asleep, and woken by the next task sent there. */
+export function wakesForTask(computer: ExecutionComputer): boolean {
+  return !computer.online && canStartTaskOnComputer(computer);
 }
 
 export interface ComposerExecutionState {

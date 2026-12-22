@@ -67,7 +67,8 @@ export function aiComputers(input: {
       input.hereId !== null &&
       (environment.runnerId === input.hereId || machine?.id === input.hereId);
     const noun = machine ? deviceNoun(machine) : "computer";
-    const ready = canStartTaskOnComputer(computer);
+    // Signing in and changing an engine need the computer itself, so one asleep is not ready here.
+    const ready = computer.online && canStartTaskOnComputer(computer);
     const role = main ? "Main" : here ? `This ${noun}` : null;
     const title = role ? `${computer.name} (${role})` : computer.name;
     const trouble = ready ? null : menuStatus(computer, machine);

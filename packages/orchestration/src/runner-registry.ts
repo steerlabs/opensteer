@@ -1101,7 +1101,7 @@ export class RunnerRegistry {
     return undefined;
   }
   /** What the environment's computer offers for tasks: now, or as it said before the Home let it sleep. */
-  #offeredAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
+  offeredAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
     const connection = this.#byEnvironment.get(environmentId);
     return connection ? connection.identity.modules.agents : this.#sleepingAgents(environmentId);
   }
@@ -1553,7 +1553,7 @@ export class RunnerRegistry {
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
     if (connection?.readiness.get("agents")?.readiness === "unavailable") return false;
-    const advertised = this.#offeredAgents(environmentId)?.harnessDrivers.find(
+    const advertised = this.offeredAgents(environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === driverKind,
     );
     return advertised !== undefined && advertised.readiness !== "unavailable";
@@ -1671,7 +1671,7 @@ export class RunnerRegistry {
     environmentId: EnvironmentId,
     driverKind: HarnessId,
   ): readonly ThreadAccessMode[] | undefined {
-    const advertised = this.#offeredAgents(environmentId)?.harnessDrivers.find(
+    const advertised = this.offeredAgents(environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === driverKind,
     );
     if (!advertised || advertised.readiness === "unavailable") return undefined;

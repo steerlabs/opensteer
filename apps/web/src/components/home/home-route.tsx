@@ -236,20 +236,10 @@ function NewTaskComposer({
           target,
           home: execution.computers.options.find((item) => item.home),
           select: selectComputer,
-          task:
-            draftKey && canCreate && !previousLogin
-              ? {
-                  // Sent to another group meanwhile, it is another start: the wake sends nothing.
-                  key: JSON.stringify([draftKey, group?.id ?? null]),
-                  folder,
-                  mode: accessMode,
-                  execution,
-                }
-              : undefined,
         }
       : undefined,
   );
-  const startingSelection = wake ? (wake.send?.selection ?? null) : selection;
+  const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = resume || (canCreate && startingSelection !== null);
   const inputRef = useRef<HTMLElement | null>(null);
   const accessConflict = selectedPlacement
@@ -318,10 +308,6 @@ function NewTaskComposer({
         (target.scope !== clientScopeKey(submittingScope) ||
           target.environmentId !== startingSelection?.environmentId))
     )
-      throw new ActionNotDone({ kind: "not-sent", issue: null });
-    // Keep the submission and its original edit revision in this call. The
-    // same outbox claim below rejects edits made during wake.
-    if (!resume && wake?.send && !(await wake.send.beforeSend()))
       throw new ActionNotDone({ kind: "not-sent", issue: null });
     const message = {
       attachments,
@@ -427,7 +413,7 @@ function NewTaskComposer({
               }
               references={(query) => personalReferenceCandidates(hostClient, query)}
               sendBlocked={sendBlocked}
-              sendLabel={resume ? "Resume task" : wake?.send ? "Wake and send" : "Start task"}
+              sendLabel={resume ? "Resume task" : "Start task"}
             />
           </TaskPlace>
         </>

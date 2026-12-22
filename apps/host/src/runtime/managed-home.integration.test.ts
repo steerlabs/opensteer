@@ -498,6 +498,24 @@ it.each([true, false])(
         primary ? config.personal!.environmentId : undefined,
       );
       const environmentId = primary ? config.personal!.environmentId : createId("environment");
+      const engines = [
+        {
+          driverKind: "native",
+          accessModes: ["approval-required"],
+          // Offered, but no account is made of it by itself: the test makes its own.
+          readiness: "runtime-check",
+          sources: [
+            {
+              fields: [],
+              kind: "first-party",
+              label: "Fixture",
+              quota: "windows",
+              sourceId: "openai",
+              stateKinds: ["isolated"],
+            },
+          ],
+        },
+      ];
       const linux = await connectPrimary(
         port,
         RunnerDescriptorSchema.parse({
@@ -510,29 +528,7 @@ it.each([true, false])(
             ]),
           ],
           device: { form: "server", platform: "linux" },
-          modules: {
-            agents: {
-              environmentIds: [environmentId],
-              harnessDrivers: [
-                {
-                  driverKind: "native",
-                  accessModes: ["approval-required"],
-                  // Offered, but no account is made of it by itself: the test makes its own.
-                  readiness: "runtime-check",
-                  sources: [
-                    {
-                      fields: [],
-                      kind: "first-party",
-                      label: "Fixture",
-                      quota: "windows",
-                      sourceId: "openai",
-                      stateKinds: ["isolated"],
-                    },
-                  ],
-                },
-              ],
-            },
-          },
+          modules: { agents: { environmentIds: [environmentId], harnessDrivers: engines } },
           name: "Linux workspace",
           runnerId: createId("runner"),
           runnerKind: primary ? "main" : "local",
@@ -565,6 +561,7 @@ it.each([true, false])(
       const db = host.store.database;
       const connected = vi.fn(() => false);
       const stopped = vi.fn((): Date | null => null);
+      const asleep = vi.fn(() => false);
       const computerFetch = vi.fn<typeof globalThis.fetch>(account);
       const computer = managedWorkspaceComputer({
         ...config.managedHome!,
@@ -599,6 +596,8 @@ it.each([true, false])(
             agentsStoppedSince: stopped,
             identityForEnvironment: () => undefined,
             isRunnerConnected: connected,
+            offeredAgents: () => (asleep() ? { harnessDrivers: engines } : undefined),
+            takesWork: asleep,
           },
         } as never,
         async () => [],
@@ -624,6 +623,16 @@ it.each([true, false])(
       };
       expect(await detail()).toMatchObject([offline]);
       expect(await detail(environmentId)).toMatchObject([offline]);
+      // Known to be asleep, it takes a task too, with the engines it last offered.
+      asleep.mockReturnValue(true);
+      expect(await detail(environmentId)).toMatchObject([
+        {
+          connected: false,
+          can: { executeTasks: true, wakeWorkspace: true },
+          harnessDrivers: [{ driverKind: "native", accessModes: ["approval-required"] }],
+        },
+      ]);
+      asleep.mockReturnValue(false);
       if (!primary) expect(await detail(config.personal!.environmentId)).toEqual([]);
       expect(await computer.identify(db, createId("user"))).toBeUndefined();
       await expect(
