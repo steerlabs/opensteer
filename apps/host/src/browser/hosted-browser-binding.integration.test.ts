@@ -320,6 +320,19 @@ it("keeps a connected script on its seed, filters isolated contexts, and passes 
     expect(sessionId).not.toBe("physical");
     await expect(
       cdp.request({
+        method: "Input.dispatchKeyEvent",
+        parameters: { type: "rawKeyDown", key: "v", modifiers: 4, commands: ["paste"] },
+        sessionId,
+      }),
+    ).rejects.toThrow("clipboard is not available");
+    await expect(
+      cdp.request({
+        method: "Browser.grantPermissions",
+        parameters: { permissions: ["geolocation"] },
+      }),
+    ).rejects.toThrow("Browser permissions cannot be changed");
+    await expect(
+      cdp.request({
         method: "DOM.setFileInputFiles",
         parameters: { nodeId: 1, files: ["/stage/item"] },
         sessionId,
@@ -707,6 +720,13 @@ describeStore("Hosted Home", (it) => {
         () => {},
       );
       for (const relay of [runRelay, script]) {
+        // A permission granted by one Run would outlive its attachment.
+        await expect(
+          relay.request({
+            method: "Browser.grantPermissions",
+            parameters: { permissions: ["clipboardReadWrite"] },
+          }),
+        ).rejects.toThrow("Clipboard permissions cannot be granted");
         expect(
           await relay.request({
             method: "Opensteer.resumeTab",
