@@ -10,6 +10,7 @@ import type {
   ArchiveManifestSummary,
   TransferTarget,
 } from "@opensteer/control-plane-protocol/main-computer";
+import { mainComputerStatus } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import { MainComputerAccountError } from "./main-computer-account-client.js";
@@ -107,7 +108,6 @@ async function harness(
     recordAutomaticMoveAudit: async (target) => {
       audits.push(target);
     },
-    retryBaseMs: 1,
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
     now: () => now,
   };
@@ -166,7 +166,7 @@ describe("MainComputerChange", () => {
     expect(steps).toEqual(["seal:trf_1", "write"]);
     expect(removed).toEqual([]);
     expect(state.row!.sealedTransferId).toBe("trf_1");
-    expect(change.status(await state.read())?.change).toEqual({
+    expect(mainComputerStatus(await state.read())?.change).toEqual({
       step: "waiting-for-other-computer",
     });
     expect(state.writes.filter((write) => write.startsWith("change:"))).toEqual([

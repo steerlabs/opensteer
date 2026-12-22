@@ -22,6 +22,7 @@ import {
   recordUpdateInstallFailed,
 } from "./update-install-record.js";
 import { updateFeedFetch } from "./electron-update-network.js";
+import { installUpdateTransfer } from "./electron-update-transfer.js";
 import { resolvePlatformInsiderVersion, type ResolvedInsiderRelease } from "./insider-release.js";
 import { z } from "zod";
 
@@ -731,6 +732,7 @@ export class DesktopUpdater {
     // The provider and cache name come from the staged app-update.yml.
     // Suppress library logs: they include URLs, local paths and staging identifiers.
     autoUpdater.logger = null;
+    installUpdateTransfer(autoUpdater, { log: options.log });
     this.#applyFeed();
     autoUpdater.autoDownload = false;
     // Keep Squirrel.Mac unarmed until clean shutdown succeeds inside quitAndInstall(),

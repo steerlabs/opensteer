@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
-  hostLeaseLifetimeMilliseconds,
   hostLeaseRenewIntervalMilliseconds,
   type HostLeaseResponse,
   type MainComputerKind,
@@ -13,7 +12,8 @@ import type {
   MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
-import { mainComputerStanding, type MainComputerStanding } from "@opensteer/database";
+import { mainComputerStanding } from "@opensteer/database";
+import { AccountRetry } from "../access/account-retry.js";
 import {
   MainComputerAccountError,
   type MainComputerAccount,
@@ -37,6 +37,18 @@ export const systemLeaseClock: LeaseKeeperClock = {
   wall: () => Date.now(),
   monotonic: () => performance.now(),
 };
+
+/** A moment on both clocks: it has come as soon as either says so. */
+interface Moment {
+  readonly wall: number;
+  readonly monotonic: number;
+}
+
+/**
+ * How often the clocks are looked at again. A timer stands still while the computer sleeps, so a
+ * long one would fire hours late; this is the most that waking up takes to be noticed.
+ */
+const clockCheckMs = 5_000;
 
 export interface LeaseKeeperOptions {
   readonly state: MainComputerState;
@@ -63,7 +75,7 @@ export interface LeaseKeeperOptions {
   /** Fired once an adopted target completes its transfer and installs its Account credential. */
   readonly onTransferCompleted?: () => void;
   readonly clock?: LeaseKeeperClock;
-  /** The Home went from not starting work to starting it (renewed, or a seal undone elsewhere). */
+  /** A lease was granted to a Home that held none, or whose own had run out: what waited goes on. */
   readonly onWorkMayStart?: () => void;
   /** The Account moved Opensteer to another computer; already recorded durably. */
   readonly onSuperseded?: (epoch: number) => void;
@@ -81,15 +93,27 @@ export interface LeaseKeeperOptions {
   readonly onError?: (error: unknown) => void;
   /** How long boot waits for the first renewal before it decides from what it has. */
   readonly bootTimeoutMs?: number;
-  readonly retryBaseMs?: number;
+  readonly retry?: AccountRetry;
 }
+
+/** Authenticated refusals of a renewal that mean this Host may not work now. */
+const leaseEndingRefusals: ReadonlySet<MainComputerRefusalReason> = new Set([
+  "main-computer-signed-out",
+  "main-computer-epoch-moved",
+  "main-computer-lease-ended",
+]);
 
 /**
  * Keeps this main computer's lease on its Opensteer. A Host never trusts a lease it finds on disk:
  * at every start it holds none until one renewal sent by this process is granted, and it counts
  * that lease on the monotonic clock from the moment the renewal was sent, less the clock margin;
- * the wall clock only ever ends it sooner (sleep stops the monotonic clock), never extends it. A
- * lease that ran out is cleared from the database, so no later clock can revive it.
+ * the wall clock only ever ends it sooner (sleep stops the monotonic clock), never extends it.
+ *
+ * It watches two moments: when its lease runs out, and when to ask again. A lease that runs out
+ * holds work at once and for good, whatever else is under way, and is a reason to ask at once; it
+ * is not yet a pause, for the computer may only have slept. "Opensteer is paused" is recorded only
+ * when the Account refuses, or when two attempts in a row leave this Home with no lease: the first
+ * after waking often comes before the network.
  *
  * The Account issues the lease generation: a start's first renewal asks for a new one, and this
  * process sends it with every renewal and with the release. An authenticated refusal that says
@@ -104,28 +128,22 @@ export interface LeaseKeeperOptions {
  * renews again; every other failure (unreachable, a refused credential, a server error) only makes
  * it wait, the lease running down, and ask again.
  */
-/** Authenticated refusals of a renewal that mean this Host may not work now. */
-const leaseEndingRefusals: ReadonlySet<MainComputerRefusalReason> = new Set([
-  "main-computer-signed-out",
-  "main-computer-epoch-moved",
-  "main-computer-lease-ended",
-]);
-
 export class MainComputerLeaseKeeper {
   readonly #options: LeaseKeeperOptions;
   readonly #clock: LeaseKeeperClock;
-  readonly #retryBaseMs: number;
+  readonly #retry: AccountRetry;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #expiryTimer: ReturnType<typeof setTimeout> | undefined;
-  /** When the lease ends on the monotonic clock; null when this process holds none. */
-  #monotonicEnd: number | null = null;
-  /** Bumped on every lease arm/clear under `#exclusive` so older expiry timers discard themselves. */
-  #leaseSeq = 0;
-  #failures = 0;
+  /** When the lease this process was granted runs out; null with none, or once it is over. */
+  #leaseEnd: Moment | null = null;
+  /** The write that ends the lease in the database too: here until it is made, or a new grant is. */
+  #ending: (() => Promise<void>) | null = null;
+  /** When to ask the Account again; null while it is being asked, and once it never will be. */
+  #due: Moment | null = null;
   #closed = false;
   #superseded = false;
-  #standing: MainComputerStanding | undefined;
   #renewing: Promise<void> | undefined;
+  /** Attempts in a row that failed and left this Home with no lease. */
+  #inVain = 0;
   /** The generation the Account issued this process; null until its first renewal is granted. */
   #generation: number | null = null;
   /**
@@ -144,7 +162,7 @@ export class MainComputerLeaseKeeper {
   constructor(options: LeaseKeeperOptions) {
     this.#options = options;
     this.#clock = options.clock ?? systemLeaseClock;
-    this.#retryBaseMs = options.retryBaseMs ?? 5_000;
+    this.#retry = options.retry ?? new AccountRetry();
   }
 
   get superseded(): boolean {
@@ -152,26 +170,19 @@ export class MainComputerLeaseKeeper {
   }
 
   /**
-   * Before anything can start work: clears whatever lease the database holds (a restart, a clock
-   * set back, or a database restored from an older copy never brings one back), then renews once.
-   * If the Account cannot be reached, this Home waits to confirm and keeps trying with backoff.
+   * Before anything can start work: a signed-in Home is held from here on, by the row and with
+   * whatever lease it holds cleared (a restart, a clock set back, or a database restored from an
+   * older copy never brings one back). Then it renews once; if the Account cannot be reached, it
+   * goes on held and keeps trying.
    */
   async start(): Promise<void> {
-    const superseded = await this.#exclusive(async () => {
+    await this.#exclusive(async () => {
+      if (await this.#options.linked()) await this.#options.state.ensure();
       const row = await this.#options.state.read();
-      if (row?.supersededEpoch != null) {
-        this.#superseded = true;
-        this.#standing = "moved";
-        return true;
-      }
-      if (row) {
-        this.#clearExpiryLocked();
-        await this.#options.state.endLease();
-        await this.#options.state.recordLeaseTaken(null);
-      }
-      return false;
+      if (row?.supersededEpoch != null) this.#superseded = true;
+      else if (row) await this.#options.state.endLease();
     });
-    if (superseded) return;
+    if (this.#superseded) return;
     const timeout = this.#options.bootTimeoutMs ?? 20_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -181,12 +192,9 @@ export class MainComputerLeaseKeeper {
       }),
     ]);
     clearTimeout(timer);
-    await this.#exclusive(async () => {
-      this.#standing ??= await this.#readStanding();
-    });
   }
 
-  /** Renews now (a boot, a wake, a change that needs the Account's latest answer). */
+  /** Renews now (a boot, a change that needs the Account's latest answer). */
   renewNow(): Promise<void> {
     if (this.#closed || this.#superseded || this.#released) return Promise.resolve();
     this.#renewing ??= this.#renew().finally(() => {
@@ -204,11 +212,10 @@ export class MainComputerLeaseKeeper {
    * after Sign in, only a fresh grant to a newly started Host lets work start.
    */
   async release(options: { readonly timeoutMs?: number } = {}): Promise<void> {
-    if (this.#closed || this.#superseded || !this.#options.account.releaseLease) return;
-    if (!(await this.#options.linked())) return;
+    if (this.#closed || this.#superseded) return;
     this.#released = true;
-    clearTimeout(this.#timer);
-    await this.#endLocally();
+    this.#due = null;
+    await this.#pause(false);
     const timeoutMs = options.timeoutMs ?? 4_000;
     if (this.#generation === null && this.#renewing) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -221,7 +228,7 @@ export class MainComputerLeaseKeeper {
       clearTimeout(timer);
     }
     const generation = this.#generation;
-    if (generation === null) return;
+    if (generation === null || !this.#options.account.releaseLease) return;
     const epoch = await this.#options.state.epoch();
     // `released: false` (not the current generation) ends nothing more: this lease is over here.
     await this.#options.account.releaseLease(
@@ -237,14 +244,11 @@ export class MainComputerLeaseKeeper {
 
   close(): void {
     this.#closed = true;
-    this.#leaseSeq += 1;
     clearTimeout(this.#timer);
-    clearTimeout(this.#expiryTimer);
-    this.#expiryTimer = undefined;
   }
 
   async #renew(): Promise<void> {
-    clearTimeout(this.#timer);
+    this.#due = null;
     let next = hostLeaseRenewIntervalMilliseconds;
     try {
       const existing = await this.#options.state.read();
@@ -256,15 +260,20 @@ export class MainComputerLeaseKeeper {
         );
         if (!completed || this.#closed) return;
       }
-      const managed = await this.#managed();
-      if (!managed) return;
+      // A Home that ever was managed stays managed.
+      const linked = await this.#options.linked();
+      if (!linked && existing)
+        throw new Error("This computer isn’t signed in to its Opensteer account");
+      if (!linked) return;
+      if (!existing) await this.#options.state.ensure();
       const epoch = await this.#options.state.epoch();
       const name = ((await this.#options.state.computerName()) ?? this.#options.fallbackName())
         .trim()
         .slice(0, 120);
+      // Signed out or stopped meanwhile: a lease asked for now would be taken from the next start.
+      if (this.#released || this.#closed) return;
       const generation = this.#generation;
-      const sentWall = this.#clock.wall();
-      const sentMonotonic = this.#clock.monotonic();
+      const sent = this.#now();
       const answer = await this.#options.account.lease({
         deploymentId: this.#options.deploymentId,
         hostInstanceId: this.#options.hostInstanceId,
@@ -276,42 +285,77 @@ export class MainComputerLeaseKeeper {
         },
       });
       if (this.#closed) return;
-      await this.#apply(answer, epoch, generation, sentWall, sentMonotonic);
-      this.#failures = 0;
+      await this.#apply(answer, epoch, generation, sent);
+      this.#retry.succeeded();
+      this.#inVain = 0;
     } catch (error) {
-      this.#failures += 1;
-      next = Math.min(
-        this.#retryBaseMs * 2 ** Math.min(this.#failures - 1, 10),
-        hostLeaseRenewIntervalMilliseconds,
-      );
-      this.#options.onError?.(error);
-      // The Account said, to this Host's own credential, that it may not work: the lease ends now.
-      // Anything else (unreachable, 401/403, 5xx) leaves the lease running down while it retries.
-      const refusal = error instanceof MainComputerAccountError ? error.refusal : undefined;
-      if (refusal && leaseEndingRefusals.has(refusal)) {
-        // Released by Sign out: only a Host started again after Sign in renews. Taken by a newer
-        // start of this same Opensteer: asking for a new generation would take it back, and the two
-        // would take it from each other forever; only starting this one again does.
-        if (refusal === "main-computer-signed-out" || refusal === "main-computer-lease-ended")
-          this.#released = true;
-        if (refusal === "main-computer-lease-ended") {
-          this.#generation = null;
-          await this.#exclusive(async () => {
-            this.#clearExpiryLocked();
-            await this.#options.state.recordLeaseTaken(new Date(this.#clock.wall()));
-            await this.#options.state.endLease();
-            await this.#refreshStandingLocked();
-          }).catch((cause: unknown) => this.#options.onError?.(cause));
-        } else {
-          await this.#endLocally().catch((cause: unknown) => this.#options.onError?.(cause));
-        }
-      } else {
-        await this.#checkExpiry().catch((cause: unknown) => this.#options.onError?.(cause));
-      }
+      if (this.#closed) return;
+      const { waitMs, report } = this.#retry.failed(error);
+      next = waitMs;
+      if (report) this.#options.onError?.(error);
+      if (!this.#superseded)
+        await this.#holdAfter(error).catch((cause: unknown) => this.#options.onError?.(cause));
     } finally {
-      if (!this.#closed && !this.#superseded && !this.#released)
-        this.#timer = setTimeout(() => void this.renewNow(), next);
+      if (!this.#superseded && !this.#released) this.#askIn(next);
     }
+  }
+
+  /** Asks after `delay`, or as the lease runs out if that is sooner. */
+  #askIn(delay: number): void {
+    const now = this.#now();
+    const left = this.#leaseEnd ? this.#until(this.#leaseEnd) : 0;
+    const wait = left > 0 ? Math.min(delay, left) : delay;
+    this.#due = { wall: now.wall + wait, monotonic: now.monotonic + wait };
+    this.#watch();
+  }
+
+  /** Meets each moment that has come, then waits for the next, however the clocks move. */
+  #watch(): void {
+    clearTimeout(this.#timer);
+    if (this.#closed) return;
+    // Over from here on, also while the Account is being asked and however often the write fails:
+    // the database counts by a clock that may be set back.
+    if (this.#leaseEnd && this.#until(this.#leaseEnd) <= 0) {
+      this.#leaseEnd = null;
+      this.#ending = () => this.#options.state.endLease();
+    }
+    if (this.#ending) this.#recordEnd().catch((error: unknown) => this.#options.onError?.(error));
+    if (this.#due && this.#until(this.#due) <= 0) void this.renewNow();
+    const left = [this.#leaseEnd, this.#due].flatMap((at) => (at ? [this.#until(at)] : []));
+    if (left.length === 0 && !this.#ending) return;
+    this.#timer = setTimeout(
+      () => this.#watch(),
+      Math.min(clockCheckMs, ...left.filter((ms) => ms > 0)),
+    );
+  }
+
+  /** Makes the write that ends the lease, unless a grant has undone it. */
+  #recordEnd(): Promise<void> {
+    return this.#exclusive(async () => {
+      const write = this.#ending;
+      await write?.();
+      if (this.#ending === write) this.#ending = null;
+    });
+  }
+
+  /**
+   * What a failed renewal means for work here. The Account said, to this Host's own credential,
+   * that it may not work: Opensteer is paused now. After anything else (unreachable, 401/403, 5xx)
+   * the lease goes on running down, and Opensteer is paused once a second attempt in a row leaves
+   * it with none.
+   */
+  async #holdAfter(error: unknown): Promise<void> {
+    const refusal = error instanceof MainComputerAccountError ? error.refusal : null;
+    const leased = this.#leaseEnd !== null && this.#until(this.#leaseEnd) > 0;
+    this.#inVain = leased ? 0 : this.#inVain + 1;
+    if (!(refusal && leaseEndingRefusals.has(refusal)) && this.#inVain !== 2) return;
+    // Released by Sign out: only a Host started again after Sign in renews. Taken by a newer
+    // start of this same Opensteer: asking for a new generation would take it back, and the two
+    // would take it from each other forever; only starting this one again does.
+    if (refusal === "main-computer-signed-out" || refusal === "main-computer-lease-ended")
+      this.#released = true;
+    if (refusal === "main-computer-lease-ended") this.#generation = null;
+    await this.#pause(refusal === "main-computer-lease-ended");
   }
 
   /**
@@ -375,32 +419,18 @@ export class MainComputerLeaseKeeper {
 
   /** Durable before anything else: from this write on, nothing starts here, ever. */
   async #finish(epoch: number): Promise<void> {
-    await this.#exclusive(async () => {
+    this.#superseded = true;
+    await this.#end(async () => {
       await this.#options.state.recordSuperseded({ epoch, at: new Date(this.#clock.wall()) });
-      this.#superseded = true;
-      this.#clearExpiryLocked();
-      this.#standing = "moved";
+      this.#options.onSuperseded?.(epoch);
     });
-    this.#options.onSuperseded?.(epoch);
-  }
-
-  /** Signed in now, or held a lease before: a Home that ever was managed stays managed. */
-  async #managed(): Promise<boolean> {
-    if (await this.#options.linked()) {
-      await this.#options.state.ensure();
-      return true;
-    }
-    if (await this.#options.state.read())
-      throw new Error("This computer isn’t signed in to its Opensteer account");
-    return false;
   }
 
   async #apply(
     answer: HostLeaseResponse,
     epoch: number,
     sentGeneration: number | null,
-    sentWall: number,
-    sentMonotonic: number,
+    sent: Moment,
   ): Promise<void> {
     if (answer.status === "superseded") {
       await this.#finish(answer.epoch);
@@ -417,33 +447,52 @@ export class MainComputerLeaseKeeper {
     // Kept even after Sign out released the lease meanwhile, so the release can name it.
     this.#generation = answer.leaseGeneration;
     const lifetime = answer.leaseSeconds * 1_000 - hostLeaseClockMarginMilliseconds;
-    const leaseUntil = sentWall + lifetime;
-    const applied = await this.#exclusive(async () => {
+    const end = { wall: sent.wall + lifetime, monotonic: sent.monotonic + lifetime };
+    // The computer slept between asking and using the answer: ask again.
+    const inTime = () => {
+      if (this.#until(end) <= 0) throw new Error("The lease ran out before it could be used");
+    };
+    inTime();
+    const workWaited = await this.#exclusive(async () => {
       // Not recorded once Sign out released the lease, or the keeper closed/superseded, while this renewal was in flight.
       if (this.#released || this.#closed || this.#superseded) return null;
-      const recorded = await this.#options.state.recordLeaseRenewed({
-        leaseUntil: new Date(leaseUntil),
-        renewedAt: new Date(sentWall),
+      const row = await this.#options.state.recordLeaseRenewed({
+        leaseUntil: new Date(end.wall),
+        renewedAt: new Date(sent.wall),
       });
-      if (!recorded) return null;
-      this.#armExpiryLocked(sentMonotonic + lifetime, leaseUntil);
-      const becameOk = await this.#refreshStandingLocked();
-      return { becameOk };
+      // Released while it was recorded: the write that ends it comes next.
+      if (!row || this.#released || this.#closed) return null;
+      const previous = this.#leaseEnd;
+      this.#leaseEnd = end;
+      this.#ending = null;
+      // Read only now: whatever looked for work after the last lease ran out saw it held.
+      if (previous !== null && this.#until(previous) > 0) return false;
+      // A sealed Home is still held; unsealing it lets go what waited.
+      return mainComputerStanding(row, new Date(this.#clock.wall())) === "ok";
     });
-    if (!applied) return;
-    if (applied.becameOk && !this.#closed) this.#options.onWorkMayStart?.();
-    this.#options.onTransfer?.(answer.transfer, new Date(sentWall));
+    if (workWaited === null) return;
+    inTime();
+    if (workWaited) this.#options.onWorkMayStart?.();
+    this.#options.onTransfer?.(answer.transfer, new Date(sent.wall));
     if (answer.waitingCloudComputer)
       this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer);
   }
 
-  /** The lease ends here, durably, before anything else this keeper does. */
-  async #endLocally(): Promise<void> {
-    await this.#exclusive(async () => {
-      this.#clearExpiryLocked();
-      await this.#options.state.endLease();
-      await this.#refreshStandingLocked();
-    });
+  /** The lease ends here, durably, and the apps say Opensteer is paused. */
+  #pause(leaseTaken: boolean): Promise<void> {
+    const at = new Date(this.#clock.wall());
+    return this.#end(() => this.#options.state.recordPaused({ at, leaseTaken }));
+  }
+
+  /** Ends the lease now; a write that fails is made again until it is. */
+  async #end(write: () => Promise<void>): Promise<void> {
+    this.#leaseEnd = null;
+    this.#ending = write;
+    try {
+      await this.#recordEnd();
+    } finally {
+      this.#watch();
+    }
   }
 
   #exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -452,63 +501,13 @@ export class MainComputerLeaseKeeper {
     return run;
   }
 
-  #clearExpiryLocked(): void {
-    this.#leaseSeq += 1;
-    this.#monotonicEnd = null;
-    clearTimeout(this.#expiryTimer);
-    this.#expiryTimer = undefined;
+  #now(): Moment {
+    return { wall: this.#clock.wall(), monotonic: this.#clock.monotonic() };
   }
 
-  /** Arms the expiry check for whichever clock ends the lease first. Must run under `#exclusive`. */
-  #armExpiryLocked(monotonicEnd: number, wallEnd: number): void {
-    if (this.#closed || this.#superseded || this.#released) return;
-    const seq = ++this.#leaseSeq;
-    this.#monotonicEnd = monotonicEnd;
-    clearTimeout(this.#expiryTimer);
-    const remaining = Math.max(
-      0,
-      Math.min(monotonicEnd - this.#clock.monotonic(), wallEnd - this.#clock.wall()),
-    );
-    this.#expiryTimer = setTimeout(
-      () => void this.#checkExpiry(seq).catch((error: unknown) => this.#options.onError?.(error)),
-      Math.min(remaining, hostLeaseLifetimeMilliseconds) + 1,
-    );
-  }
-
-  /**
-   * Whichever clock says the lease is over first ends it, and ending it clears it from the
-   * database: a lease that once ran out never becomes current again, however a clock moves later.
-   * Serialized with renewals under `#exclusive` so an expiry check for an older lease never clears
-   * a freshly renewed one.
-   */
-  async #checkExpiry(expectedSeq?: number): Promise<void> {
-    const becameOk = await this.#exclusive(async () => {
-      if (this.#closed || this.#superseded) return false;
-      if (expectedSeq !== undefined && expectedSeq !== this.#leaseSeq) return false;
-      if (this.#monotonicEnd !== null) {
-        const row = await this.#options.state.read();
-        const wallEnd = row?.leaseUntil?.getTime() ?? 0;
-        if (this.#clock.monotonic() < this.#monotonicEnd && wallEnd > this.#clock.wall()) {
-          // Woken early (a wall clock moved): wait on for whichever clock still runs.
-          this.#armExpiryLocked(this.#monotonicEnd, wallEnd);
-        } else {
-          this.#clearExpiryLocked();
-          await this.#options.state.endLease();
-        }
-      }
-      return this.#refreshStandingLocked();
-    });
-    if (becameOk && !this.#closed) this.#options.onWorkMayStart?.();
-  }
-
-  async #readStanding(): Promise<MainComputerStanding> {
-    return mainComputerStanding(await this.#options.state.read(), new Date(this.#clock.wall()));
-  }
-
-  async #refreshStandingLocked(): Promise<boolean> {
-    const before = this.#standing;
-    const now = await this.#readStanding();
-    this.#standing = now;
-    return now === "ok" && before !== "ok";
+  /** Milliseconds until `moment`, by whichever clock says it comes first; 0 or less once it came. */
+  #until(moment: Moment): number {
+    const now = this.#now();
+    return Math.min(moment.wall - now.wall, moment.monotonic - now.monotonic);
   }
 }

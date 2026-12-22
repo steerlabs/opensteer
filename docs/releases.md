@@ -20,7 +20,9 @@ Keep both API numbers unchanged for routine changes.
   adding a mode with three settings.
 - Gate new commands and RPCs with [Host capabilities](../packages/protocol/src/host-api.ts).
   Hide the feature on older Homes. Send new event types only to clients that
-  opted in. Group related features that ship together. API 80 descriptors
+  opted in. A new kind of `host.changes` row needs no opt-in: apps leave out
+  rows they cannot read. Raise `personalCacheFormat` with it, so an app that left
+  some out reads its state again once it updates. Group related features that ship together. API 80 descriptors
   accept at most 64 names. Older apps store at most 32 names they recognize.
 - Record compatible wire changes in the same pull request. The test checks the
   previous contract before writing. CI also checks the base branch so refreshing
