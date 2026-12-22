@@ -2364,7 +2364,7 @@ export class CloudComputerStore {
         .where("id", "=", id)
         .executeTakeFirst();
       const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
-      const targetDeploymentId = verified.row.adoptDeploymentId ?? verified.row.deploymentId;
+      const targetDeploymentId = verified.row.adoptDeploymentId ?? provenDeployment(verified.row);
       return {
         accountId: verified.accountId,
         deploymentId: targetDeploymentId ? DeploymentIdSchema.parse(targetDeploymentId) : null,
@@ -3483,6 +3483,7 @@ export class CloudComputerStore {
         | {
             readonly adoptDeploymentId: string | null;
             readonly deploymentId: string | null;
+            readonly bootstrapReceiptAt: Date | null;
             readonly oidcClientId: string | null;
           }
         | undefined;
@@ -4050,20 +4051,25 @@ async function lockHomeReferences(tx: TransactionDb, id: CloudComputerId) {
   return row;
 }
 
-function sameHomeReferences(
-  before: Pick<Computer, "deploymentId" | "oidcClientId">,
-  after: Pick<Computer, "deploymentId" | "oidcClientId">,
-) {
-  return before.deploymentId === after.deploymentId && before.oidcClientId === after.oidcClientId;
+type HomeReferences = Pick<Computer, "deploymentId" | "bootstrapReceiptAt" | "oidcClientId">;
+
+/** Whether what was locked before the computer's row is still what `forgetHome` deletes. */
+function sameHomeReferences(before: HomeReferences, after: HomeReferences) {
+  return (
+    before.deploymentId === after.deploymentId &&
+    provenDeployment(before) === provenDeployment(after) &&
+    before.oidcClientId === after.oidcClientId
+  );
 }
 
 /** The Account's listing and OIDC client for a Home that no longer exists. */
 async function forgetHome(tx: TransactionDb, row: Computer, client: boolean) {
   const owner = row.accountId;
-  if (row.deploymentId && owner)
+  const listed = provenDeployment(row);
+  if (listed && owner)
     await tx
       .deleteFrom("deployments")
-      .where("id", "=", DeploymentIdSchema.parse(row.deploymentId))
+      .where("id", "=", listed)
       .where("ownerAccountId", "=", owner)
       .where("oidcClientId", "=", row.oidcClientId)
       .executeTakeFirst();
