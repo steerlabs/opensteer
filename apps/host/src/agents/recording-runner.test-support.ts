@@ -1,5 +1,5 @@
 import { createHostTransport } from "@opensteer/runner-client";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseRunnerConfig } from "@opensteer/config";
@@ -46,8 +46,15 @@ export interface StartedRunner {
   readonly commands: RunnerCommand[];
   /** What its engine was started with, one per Run. */
   readonly contexts: HarnessSessionContext[];
+  /** Its engine's conversations, one per Run: a new one, or one it had carried on. */
+  readonly conversations: EngineConversation[];
   disconnect(): void;
   stop(): Promise<void>;
+}
+
+export interface EngineConversation {
+  readonly reference: string;
+  readonly resumed: boolean;
 }
 
 export async function startRunner(
@@ -66,12 +73,19 @@ export async function startRunner(
 ): Promise<StartedRunner> {
   await mkdir(input.dataDirectory, { recursive: true });
   const contexts: HarnessSessionContext[] = [];
+  const conversations: EngineConversation[] = [];
   const commands: RunnerCommand[] = [];
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
   const harnesses = new HarnessRegistry();
-  harnesses.registerDriver(recordingDriver(contexts, input.onExecute));
+  harnesses.registerDriver(recordingDriver(contexts, input.onExecute, conversations));
   const containment = new ExecutionContainment({ bootId, dataDirectory: input.dataDirectory });
   const earlierBoots = await containment.reapEarlierBoots();
+  const identityStore = new FileRunnerIdentityStore({
+    dataDirectory: input.dataDirectory,
+    environmentId: input.environmentId,
+    runnerId: input.runnerId,
+  });
+  const identity = await identityStore.loadOrCreate();
   const runtime = new RunnerRuntime({
     agentHome: new AgentHomeManager(input.runnerId, input.dataDirectory),
     agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
@@ -95,9 +109,7 @@ export async function startRunner(
     nativeFsHelperBinary,
     nodeExecutable: process.execPath,
     privateStateDirectory: join(input.dataDirectory, "private", "harness-state"),
-    projectContinuationIdentity: providerContinuationIdentityProjector(
-      generateKeyPairSync("ed25519").privateKey,
-    ),
+    projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
   });
   const handleCommand = runtime.handleCommand.bind(runtime);
   vi.spyOn(runtime, "handleCommand").mockImplementation(async (command, sink) => {
@@ -122,12 +134,6 @@ export async function startRunner(
     OPENSTEER_RUNNER_MODULES: input.shell ? "agents,shell" : "agents",
     OPENSTEER_RUNNER_NAME: input.name,
   });
-  const identityStore = new FileRunnerIdentityStore({
-    dataDirectory: input.dataDirectory,
-    environmentId: input.environmentId,
-    runnerId: input.runnerId,
-  });
-  const identity = await identityStore.loadOrCreate();
   const stop = new AbortController();
   const connection = new ReconnectingHostConnection({
     agents: {
@@ -147,6 +153,7 @@ export async function startRunner(
   return {
     commands,
     contexts,
+    conversations,
     runtime,
     disconnect: () => connection.close(),
     stop: async () => {
@@ -163,6 +170,7 @@ export async function startRunner(
 export function recordingDriver(
   contexts: HarnessSessionContext[],
   onExecute?: (context: HarnessSessionContext) => Promise<void>,
+  conversations: EngineConversation[] = [],
 ): HarnessDriver {
   const kind = HarnessIdSchema.parse("native");
   const capabilities = {
@@ -175,11 +183,10 @@ export function recordingDriver(
     toolCalls: false,
     userInput: false,
   };
-  const session = (
-    context: HarnessSessionContext,
-    providerSessionReference = `ref_${randomUUID()}`,
-  ): HarnessSession => {
+  const session = (context: HarnessSessionContext, resumed?: string): HarnessSession => {
     contexts.push(context);
+    const providerSessionReference = resumed ?? `ref_${randomUUID()}`;
+    conversations.push({ reference: providerSessionReference, resumed: resumed !== undefined });
     const executed = Promise.withResolvers<string>();
     const finished = Promise.withResolvers<void>();
     const events: AsyncIterable<HarnessEvent> = (async function* () {
