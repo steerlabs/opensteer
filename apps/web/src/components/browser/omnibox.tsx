@@ -11,15 +11,13 @@ import {
 import {
   everyProfile,
   inlineAutocomplete,
-  parseNavigationInput,
   startPageResults,
-  unwrapRpcResult,
   type BrowserIdentityChoice,
   type HostClient,
   type StartPageIndex,
   type StartPageResult,
 } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { useHostSelector, useSearchSuggestions } from "@opensteer/client/react";
 import { computerNotReadyStatus } from "@opensteer/client/integrations";
 import { NativeBrowserOverlay } from "../native-browser-overlays.js";
 import { WindowLayer } from "../window-layer.js";
@@ -31,7 +29,6 @@ import { PlaceMark } from "../workspace/place-mark.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { OwnAppMark } from "../apps/app-cover.js";
 
-const requestClocks = new WeakMap<HostClient, { at: number }>();
 const noResults: readonly StartPageResult[] = [];
 const noHistoryIcons = new Map<string, string | null>();
 
@@ -67,11 +64,6 @@ export function useOmnibox(options: {
   const { hostClient, inputRef, index, choice } = options;
   const toast = useToast();
   const listId = useId();
-  const scope = useHostSelector(
-    hostClient,
-    (snapshot) =>
-      `${snapshot.deploymentId}:${snapshot.user?.id}:${snapshot.searchSuggestionsAvailable === true}:${snapshot.connection}`,
-  );
   const viewer = useHostSelector(hostClient, (snapshot) =>
     JSON.stringify([snapshot.deploymentId, snapshot.user?.id, snapshot.session]),
   );
@@ -85,11 +77,8 @@ export function useOmnibox(options: {
   const [focused, setFocused] = useState(false);
   const [dirty, setDirty] = useState(!!options.initialValue);
   useSyncExternalStore(hostClient.browserHistory.subscribe, hostClient.browserHistory.getRevision);
-  const [provider, setProvider] = useState<{ query: string; rows: readonly string[] }>({
-    query: "",
-    rows: [],
-  });
   const composing = useRef(false);
+  const suggestions = useSearchSuggestions(hostClient, raw, focused && open && !composing.current);
   const suppress = useRef(false);
   const pointer = useRef<{ x: number; y: number; select: boolean; dragged: boolean } | null>(null);
   const selection = useRef<{ start: number; end: number } | null>(null);
@@ -140,7 +129,7 @@ export function useOmnibox(options: {
         query: raw,
         choice,
         history,
-        suggestions: provider.query === raw ? provider.rows : [],
+        suggestions,
         completion: completion ?? acceptedCompletion,
         includeApps: options.includeApps ?? false,
       });
@@ -188,47 +177,6 @@ export function useOmnibox(options: {
     setFrozen(null);
     setOpen(false);
   }, [pageValue, options.loading, options.failure]);
-
-  useEffect(() => {
-    const parsed = parseNavigationInput(raw);
-    const snapshot = hostClient.getSnapshot();
-    if (
-      !focused ||
-      !open ||
-      composing.current ||
-      !snapshot.searchSuggestionsAvailable ||
-      !hostClient.browserPreferences.showSearchSuggestions ||
-      parsed.kind !== "search" ||
-      parsed.query.length > 200
-    )
-      return;
-    let current = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const clock = requestClocks.get(hostClient) ?? { at: -Infinity };
-    requestClocks.set(hostClient, clock);
-    const request = () => {
-      const remaining = 100 - (performance.now() - clock.at);
-      if (remaining > 0) {
-        timer = setTimeout(request, Math.ceil(remaining));
-        return;
-      }
-      if (!current || composing.current || !hostClient.browserPreferences.showSearchSuggestions)
-        return;
-      clock.at = performance.now();
-      void hostClient.rpc["browser.searchSuggestions.get"]({ query: parsed.query })
-        .then((result) => {
-          if (current) setProvider({ query: raw, rows: unwrapRpcResult(result) });
-        })
-        .catch(() => {
-          if (current) setProvider({ query: raw, rows: [] });
-        });
-    };
-    timer = setTimeout(request, Math.max(0, Math.ceil(100 - (performance.now() - clock.at))));
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [hostClient, raw, focused, open, scope]);
 
   function setText(text: string) {
     options.onEdit?.();
