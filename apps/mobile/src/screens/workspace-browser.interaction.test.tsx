@@ -5617,24 +5617,6 @@ describe("a page this phone draws itself", () => {
     expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
-  it("goes back from an address that failed to the tab's first page, which its history still names", async () => {
-    const first = "https://local.example/read";
-    const { container, manager, update } = await openLocal();
-    const fail = (failedUrl: string) =>
-      update({
-        canGoBack: false,
-        history: { index: 0, entries: [{ index: 0, url: first, title: "Local page" }] },
-        navigationError: { kind: "dns", code: "-1003", failedUrl },
-      });
-    // The first page itself did not load again: nothing is behind it.
-    fail(first);
-    expect(element(container, "Back")).toHaveProperty("disabled", true);
-    fail("https://mistyped.example/");
-    await pressAsync(container, "Back");
-    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", first);
-    expect(manager.goBack).not.toHaveBeenCalled();
-  });
-
   it("holds what one failure was asked while an agent has the page, and never sends it to the next", async () => {
     const { container, manager, update } = await openLocal();
     const failure = (host: string) => ({

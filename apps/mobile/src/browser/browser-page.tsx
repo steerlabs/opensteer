@@ -972,24 +972,14 @@ export function BrowserPage(props: {
   const here = useRankedPlaceAgents(hostClient, tabId);
   const agents = here.agents.length > 0 || here.unnamedActing;
   const standing = leadPlaceStanding(here);
-  // An address that failed may never have joined the history, which then still stands at the page
-  // it was asked from.
-  const current = history?.entries.find((entry) => entry.index === history.index)?.url ?? "";
-  const failedFrom =
-    retryFailedUrl !== null && current !== retryFailedUrl && pageSite(current) !== null
-      ? current
-      : null;
   // Closing a popup returns to its opener; one an agent is in stays open, and is only left.
   const leavePopup = props.onOpener ? (agents ? props.onOpener : closeTab) : null;
-  // At the first page of its history, Back leaves a failed address for the page before it, and a
-  // popup for the page that opened it.
+  // At the first page of its history, Back leaves a popup for the page that opened it.
   const back = canGoBack
     ? navigateBack
-    : !ready || directions?.canGoBack !== false
-      ? null
-      : failedFrom !== null
-        ? () => void send({ type: "navigation.go", url: failedFrom })
-        : leavePopup;
+    : ready && directions?.canGoBack === false
+      ? leavePopup
+      : null;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
