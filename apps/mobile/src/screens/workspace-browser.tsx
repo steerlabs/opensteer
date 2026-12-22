@@ -579,7 +579,7 @@ function ViewedTab(
   const starting = localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
-  const { state, retry, reconnect } = useTabViewer(
+  const { state, retry, rebind, reconnect } = useTabViewer(
     props.hostClient,
     props.tab.tabId,
     !local && props.presence.shown,
@@ -637,6 +637,7 @@ function ViewedTab(
     <Focused
       {...rest}
       onReactivate={retry}
+      onSessionLost={rebind}
       reconnect={reconnect}
       viewer={viewer}
       pendingStatus={status}
@@ -655,6 +656,7 @@ type Companion = { readonly kind: "thread"; readonly threadId: string } | { read
 function Focused(
   props: TabSurfaceProps & {
     readonly onReactivate: () => void;
+    readonly onSessionLost: () => void;
     readonly reconnect: ReturnType<typeof useTabViewer>["reconnect"];
     readonly tab: Tab;
     readonly viewer: WorkspaceViewer;
@@ -1142,6 +1144,7 @@ function Focused(
         onOpenTab={onOpenTab}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
+        onSessionLost={props.onSessionLost}
         onSwitchTab={onSwitchTab}
         onTyping={setTyping}
         onViewing={setPage}
@@ -1408,6 +1411,8 @@ function BrowserTab(props: {
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
   readonly onReactivate: () => void;
+  /** The session this page was shown in is gone: ask where the tab is now, as no Open. */
+  readonly onSessionLost: () => void;
   readonly onSwitchTab: (tabId: string) => void;
   readonly onTyping: (typing: boolean) => void;
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
@@ -1526,7 +1531,7 @@ function BrowserTab(props: {
   if (live && session && !local) previous.current = { tabId, session };
   const lastSession =
     vanished && previous.current?.tabId === tabId ? previous.current.session : null;
-  const { onReactivate } = props;
+  const { onReactivate, onSessionLost } = props;
   useEffect(() => {
     if (!vanished) {
       asked.current = null;
@@ -1539,14 +1544,14 @@ function BrowserTab(props: {
     queueMicrotask(() => {
       if (!current || hostClient.getSnapshot().tabs.syncing) return;
       asked.current = tabId + sessionId;
-      onReactivate();
+      onSessionLost();
     });
     return () => {
       current = false;
     };
   }, [
     hostClient,
-    onReactivate,
+    onSessionLost,
     props.connected,
     props.presence.shown,
     sessionId,
