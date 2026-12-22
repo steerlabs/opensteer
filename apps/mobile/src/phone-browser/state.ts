@@ -49,6 +49,12 @@ export interface PhoneTab {
   presentationGeneration: number;
   editingContextId: string | null;
 }
+/** The same saved profile in the same storage. Native and the Home list its fields in any order. */
+export function sameBinding(left: LocalProfileBinding, right: LocalProfileBinding): boolean {
+  return (Object.keys(left) as (keyof LocalProfileBinding)[]).every(
+    (key) => left[key] === right[key],
+  );
+}
 export interface PhoneSession {
   readonly id: string;
   readonly identity: { kind: "fresh" } | { kind: "profile-local"; binding: LocalProfileBinding };
