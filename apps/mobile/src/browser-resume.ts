@@ -118,7 +118,7 @@ function browserTarget(
     route?.name !== "WorkspaceBrowser" ||
     !isRecord(params) ||
     params["deploymentId"] !== deploymentId ||
-    params["popup"] === true
+    params["popupOf"] !== undefined
   )
     return "grid";
   if (params["resume"] !== undefined) return "ignore";

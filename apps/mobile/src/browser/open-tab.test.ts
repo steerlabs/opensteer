@@ -383,7 +383,8 @@ it("pops the opening route and reports a synchronous preconnect failure", async 
         dispatch,
         getState: () => ({
           key: "stack",
-          routes: [{ key: "opening", ...dispatch.mock.calls[0]![0].payload }],
+          index: 0,
+          routes: [{ key: "opening", ...dispatch.mock.calls[0]?.[0].payload }],
         }),
       } as never,
       target: {
@@ -394,6 +395,48 @@ it("pops the opening route and reports a synchronous preconnect failure", async 
     });
     expect(dispatch).toHaveBeenLastCalledWith({ type: "POP", source: "opening", target: "stack" });
     expect(failed).toHaveBeenCalledWith(failure);
+  } finally {
+    host.dispose();
+  }
+});
+
+it("keeps a page in front until the new tab exists, and shows it only while the page still is", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  try {
+    const dispatch = vi.fn();
+    const failed = vi.fn();
+    const open = (focused: boolean) =>
+      openMobileTab({
+        address: "https://example.com/",
+        deploymentId: "dep_1",
+        failed,
+        hostClient: host,
+        navigation: {
+          dispatch,
+          getState: () => ({ index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] }),
+          isFocused: () => focused,
+        } as never,
+        target: {
+          kind: "page",
+          profileId: BrowserProfileIdSchema.parse(host.getSnapshot().browserProfiles[0]!.id),
+          url: "https://example.com/",
+        },
+      });
+    await open(true);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "PUSH",
+      payload: {
+        name: "WorkspaceBrowser",
+        params: { deploymentId: "dep_1", tabId: expect.any(String) },
+      },
+    });
+    // The person left the page for something else while the Host was asked.
+    await open(false);
+    expect(dispatch).toHaveBeenCalledOnce();
+    vi.spyOn(host, "openTab").mockRejectedValue(new Error("Refused"));
+    await open(true);
+    expect(failed).toHaveBeenCalledOnce();
   } finally {
     host.dispose();
   }

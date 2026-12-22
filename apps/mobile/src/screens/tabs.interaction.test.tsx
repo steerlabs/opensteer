@@ -1400,7 +1400,7 @@ describe("the tab sheet over a tab", () => {
       {
         payload: {
           params: {
-            popup: false,
+            popupOf: undefined,
             selectedFromTabs: true,
             tabId: idOf(host, "Pixel 7"),
           },

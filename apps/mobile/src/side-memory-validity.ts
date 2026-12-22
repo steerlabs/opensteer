@@ -24,5 +24,7 @@ export function personalRouteInvalid(
   const tabId = paramsTabId(params);
   const tabs = snapshot.tabs;
   if (tabId === null || tabs.syncing || !tabs.complete) return false;
-  return tabs.get(tabId) === undefined;
+  // A popup that ended returns to the page that opened it (`TabSurface`).
+  const openers = Array.isArray(params["popupOf"]) ? params["popupOf"] : [];
+  return [tabId, ...openers].every((id) => tabs.get(id) === undefined);
 }

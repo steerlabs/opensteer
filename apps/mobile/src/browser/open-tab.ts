@@ -20,7 +20,8 @@ export type OpeningTabRoute = { deploymentId: string; address: string; openingId
 /**
  * The opening screen stands in for the tab until the Host answers, and the
  * answer settles that screen wherever it now sits in the stack: a screen the
- * person covered is still theirs to come back to, one they left is not.
+ * person covered is still theirs to come back to, one they left is not. A page
+ * in front stays instead, until the new tab exists and takes its place.
  */
 export async function openMobileTab(input: {
   navigation: Omit<NavigationProp<ParamListBase>, "getState"> & {
@@ -39,26 +40,36 @@ export async function openMobileTab(input: {
   const { navigation } = input;
   const destination = (tabId: TabId) => tabRoute(input.deploymentId, tabId, input.threadId);
   const browser = workspaceBrowsers(input.hostClient).forTarget(input.target);
-  if (browser.hosted) {
-    // Keep an existing person frame on screen until the creation is confirmed.
-    // Without one, HostedLaunch supplies the temporary visible WebView.
-    try {
-      const tab = await browser.openTab(input.target);
-      navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(tab.tabId)));
-    } catch (error) {
-      input.failed(error);
-    }
-    return;
-  }
-  const target = withOpeningViewport(input.target, input.viewport);
-  const local = openOnPhone(
-    input.hostClient,
-    target,
-    input.openerTabId ? { openerTabId: input.openerTabId } : undefined,
-  );
+  const target = browser.hosted ? input.target : withOpeningViewport(input.target, input.viewport);
+  const local = browser.hosted
+    ? null
+    : openOnPhone(
+        input.hostClient,
+        target,
+        input.openerTabId ? { openerTabId: input.openerTabId } : undefined,
+      );
   if (local) {
     navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(local.tabId)));
     await local.opened.catch(input.failed);
+    return;
+  }
+  const preconnect = () =>
+    preconnectRemotePageMedia(
+      input.hostClient,
+      target,
+      input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
+    );
+  const front = navigation.getState();
+  // Without a page in front, HostedLaunch supplies a hosted browser's temporary visible WebView.
+  if (browser.hosted || front?.routes[front.index]?.name === "WorkspaceBrowser") {
+    try {
+      if (!browser.hosted) preconnect();
+      const tab = await browser.openTab(target);
+      if (navigation.isFocused())
+        navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(tab.tabId)));
+    } catch (error) {
+      input.failed(error);
+    }
     return;
   }
   const openingId = ++openings;
@@ -81,11 +92,7 @@ export async function openMobileTab(input: {
   };
   let tab: Awaited<ReturnType<HostClient["openTab"]>>;
   try {
-    preconnectRemotePageMedia(
-      input.hostClient,
-      target,
-      input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
-    );
+    preconnect();
     tab = await browser.openTab(target);
   } catch (error) {
     const pending = opening();
