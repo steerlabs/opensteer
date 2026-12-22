@@ -9,7 +9,12 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import fixture from "../../../../packages/control-plane-protocol/fixtures/cloud-browser/controller.json" with { type: "json" };
-import { controllerBodies, issueCloudBrowser, type ControllerRequest } from "./cloud-browser.js";
+import {
+  allocationKey,
+  controllerBodies,
+  issueCloudBrowser,
+  type ControllerRequest,
+} from "./cloud-browser.js";
 import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 
 function bodyOf<P extends ControllerRequest["path"]>(
@@ -357,6 +362,105 @@ integration("Cloud browser lifetime", () => {
       { browser: browserId, state: "closed" },
       { browser: next!.browserId, state: "first" },
     ]);
+  });
+  it("takes over a browser that comes with its disk, and never makes an empty one of its name", async () => {
+    const { id, input, browserId, open } = await prepare();
+    const taken = randomUUID();
+    const takeOver = (...args: string[]) =>
+      runCloudComputerOperator(cloud, ["browser-take-over", id, ...args]);
+    const rows = () =>
+      db
+        .selectFrom("cloudComputerBrowsers")
+        .select(["browser", "state"])
+        .where("computerId", "=", id)
+        .execute();
+    // Who signed out before stays signed out.
+    await service.end(deploymentId, input.deviceSessionId);
+    // Until the disk is there the Account keeps the id to itself: the browser service must not be
+    // asked for it, and no Home is told of it.
+    const { allocation, key } = (await takeOver(taken.toUpperCase())) as Record<string, string>;
+    expect(key).toBe(allocationKey(allocation!));
+    expect(await rows()).toEqual([{ browser: browserId, state: "first" }]);
+    expect(await service.placement(deploymentId)).toEqual({ browserId });
+
+    const answer = { browser: taken, allocation, key, taken: true };
+    expect(await takeOver(taken, allocation!)).toEqual(answer);
+    expect(await takeOver(taken, allocation!)).toEqual(answer);
+    expect(await rows()).toEqual([{ browser: taken, state: "open" }]);
+    expect(await service.placement(deploymentId)).toEqual({ browserId: taken });
+    expect(writes()).toEqual([]);
+
+    expect(await open()).toEqual({ signedOut: true });
+    const again = { ...input, grantId: null, deviceSessionId: randomUUID() };
+    expect(await service.open(deploymentId, again)).toHaveProperty("url");
+    expect(await service.open(deploymentId, null)).toHaveProperty("url");
+    const paths = writes().map((call) => call.path);
+    expect(paths).toContain("/open");
+    expect(paths).not.toContain("/first");
+    expect(JSON.stringify(writes())).not.toContain(browserId);
+  });
+  it("tells the browser service's own digest of an allocation", () => {
+    // From `digestOf` there: of the JSON string, its quotes included.
+    expect(allocationKey("11111111-2222-4333-8444-555555555555")).toBe(
+      "08f32d1b36fc0d72d81748e1f346dd8d",
+    );
+  });
+  it("takes no browser over a used one, nor one this Account knows", async () => {
+    // Neither step of it: not when it asks for a key, nor when the disk is there.
+    const refused = async (computer: string, browser: string, why: string) => {
+      for (const step of [[], [randomUUID()]])
+        await expect(
+          runCloudComputerOperator(cloud, ["browser-take-over", computer, browser, ...step]),
+        ).rejects.toThrow(why);
+    };
+    const rows = () =>
+      db.selectFrom("cloudComputerBrowsers").selectAll().orderBy("browser").execute();
+    const inUse = "This computer's own browser is in use";
+    const known = "This Account already knows that browser";
+
+    const used = await prepare();
+    // Asked for once, although nobody heard whether it was made.
+    controller.mockRejectedValueOnce(new Error("lost"));
+    await used.open();
+    const attempted = await rows();
+    expect(attempted.find((row) => row.browser === used.browserId)).toMatchObject({
+      state: "first",
+      startAttempted: true,
+    });
+    await refused(used.id, randomUUID(), inUse);
+    expect(await used.open()).toHaveProperty("url");
+    await refused(used.id, randomUUID(), inUse);
+
+    const { id } = await f.buy();
+    await refused(id, randomUUID(), "no browser yet");
+    await place(id, "dep_second" as typeof deploymentId);
+    const { browserId } = (await service.placement("dep_second"))!;
+    const before = await rows();
+    // Another computer's, its own, and one that belonged to a computer before.
+    await refused(id, used.browserId, known);
+    await refused(id, browserId, known);
+    await place(used.id, "dep_third" as typeof deploymentId);
+    await refused(id, used.browserId, known);
+    expect((await rows()).find((row) => row.browser === browserId)).toEqual(
+      before.find((row) => row.browser === browserId),
+    );
+
+    // A computer of the person's that it goes out through is an answer the person gave.
+    await service.exit("dep_second", {
+      type: "device",
+      browserId,
+      deviceId: "dev_" + randomUUID(),
+      publicKey: Buffer.alloc(32, 1).toString("base64"),
+      expectedRevision: 0,
+    });
+    await refused(id, randomUUID(), inUse);
+
+    await db
+      .updateTable("cloudComputers")
+      .set({ deletionRequestedAt: f.now })
+      .where("id", "=", id)
+      .execute();
+    await refused(id, randomUUID(), "not found");
   });
   it("needs no browser service to delete a computer whose browser was never started", async () => {
     const without = new CloudComputerStore(db, withoutBrowsers);
