@@ -199,6 +199,7 @@ async function main() {
     await close();
   }
 }
+// Ships standalone without @opensteer/* imports; mirrors startedDirectly() in @opensteer/shared/processControl.
 function isDirectEntry(entry) {
   if (!entry) return false;
   try {

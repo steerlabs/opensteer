@@ -1,19 +1,14 @@
 import { randomUUID } from "node:crypto";
-import {
-  createReadStream,
-  createWriteStream,
-  constants as fsConstants,
-  realpathSync,
-} from "node:fs";
+import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
 import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
+import { startedDirectly } from "@opensteer/shared/processControl";
 import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
@@ -239,16 +234,7 @@ export async function deploymentTransferMain(
   }
 }
 
-function isDirectEntry(entry: string | undefined): boolean {
-  if (!entry) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectEntry(process.argv[1])) {
+if (startedDirectly(import.meta.url)) {
   deploymentTransferMain(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
