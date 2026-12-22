@@ -3,7 +3,8 @@
 Open **Settings → Account → Cloud Computer**. If your plan includes a personal
 Ubuntu computer, review and approve setup at checkout. Opensteer starts and
 connects it automatically. You can close the app while that happens. Wait for
-**Running** before setting up AI. You don’t need an SSH key.
+**Running** before setting up AI. The computer has no public address and takes no
+SSH key. You reach it through Opensteer.
 
 Open **AI settings** on that computer or choose AI in a new task. Sign in
 once for the AI account you want to use. You can use that account for tasks
@@ -28,7 +29,8 @@ Sign in to the Opensteer website with the account that owns your Cloud
 Computer. Open **Opensteer Cloud Computer** and find **Power and access**
 or **Linux workspace**. Use **Check status** to see the latest state. If
 the connection request expired, review **Retry setup** in the desktop or
-mobile app. SSH setup is available in the desktop app.
+mobile app. For an optional Linux workspace, SSH setup is available in the
+desktop app.
 
 - Choose **Wake computer** after idle sleep or **Start computer** after a
   manual shutdown. Running time can incur charges.
@@ -92,6 +94,8 @@ To turn it off now, save your work and choose **Shut down** (or **Stop Linux**
 for an optional workspace) in **Settings → Account → Cloud Computer**.
 
 ## Connect from a terminal or T3 Code
+
+This is for an optional Linux workspace. A personal computer takes no SSH key.
 
 1. On the desktop, add an Ed25519 SSH **public** key. The contents of
    `~/.ssh/id_ed25519.pub` are suitable. Keep the private key on your device.

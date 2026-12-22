@@ -413,7 +413,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).toContain("Cloud Computer is ready");
     expect(page.textContent).not.toContain("Linux workspace");
     expect(page.textContent).not.toContain("Connect your agents again");
-    expect(page.textContent).toContain("Add SSH key");
+    expect(page.textContent).not.toContain("Add SSH key");
     expect(acted).not.toHaveBeenCalled();
     expect(bridge.select).not.toHaveBeenCalled();
     await act(async () => button(page, "Open AI settings").click());

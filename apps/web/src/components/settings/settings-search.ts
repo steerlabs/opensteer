@@ -184,7 +184,7 @@ const destinations: readonly SearchTarget[] = [
     section: "account",
     label: "Power and access",
     suffix: "/cloud-computer#linux-workspace",
-    keywords: "Linux Ubuntu workspace SSH keys keep running always on sleep stopped automatic wake",
+    keywords: "Linux Ubuntu workspace keep running always on sleep stopped automatic wake",
     requires: "personalLinux",
   },
   {

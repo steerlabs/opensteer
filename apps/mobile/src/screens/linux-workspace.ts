@@ -151,7 +151,8 @@ export function linuxWorkspaceSection(
         "Linux is running. SSH connection details will appear in Cloud Computer settings on your computer.",
     });
   }
-  if ((setup || (running && !workspace.keys.length)) && (!device || personalLinux)) {
+  // Nothing reaches a personal Linux computer from outside, so no key can open it.
+  if (!personalLinux && (setup || (running && !workspace.keys.length)) && !device) {
     rows.push({
       key: "ssh",
       kind: "text",
