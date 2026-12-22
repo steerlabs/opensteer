@@ -406,7 +406,7 @@ it("keeps a page in front until the new tab exists, and shows it only while that
   try {
     const dispatch = vi.fn();
     const failed = vi.fn();
-    let front = "tab_asked";
+    let params = { tabId: "tab_asked" };
     const open = (focused: boolean) =>
       openMobileTab({
         address: "https://example.com/",
@@ -417,7 +417,7 @@ it("keeps a page in front until the new tab exists, and shows it only while that
           dispatch,
           getState: () => ({
             index: 0,
-            routes: [{ key: "page", name: "WorkspaceBrowser", params: { tabId: front } }],
+            routes: [{ key: "page", name: "WorkspaceBrowser", params }],
           }),
           isFocused: () => focused,
         } as never,
@@ -438,9 +438,9 @@ it("keeps a page in front until the new tab exists, and shows it only while that
     // The person left the page for something else while the Host was asked.
     await open(false);
     expect(dispatch).toHaveBeenCalledOnce();
-    // Or swiped to another tab, in this same screen.
+    // Or swiped to another tab in this same screen, and back again.
     const answered = open(true);
-    front = "tab_swiped_to";
+    params = { ...params };
     await answered;
     expect(dispatch).toHaveBeenCalledOnce();
     vi.spyOn(host, "openTab").mockRejectedValue(new Error("Refused"));

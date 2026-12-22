@@ -10,7 +10,7 @@ import {
 import { withOpeningViewport } from "./browser-viewport.js";
 import { openOnPhone } from "./local-tabs.js";
 import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
-import { paramsTabId, tabRoute } from "./surface-route.js";
+import { tabRoute } from "./surface-route.js";
 
 export { preconnectRemotePageMedia };
 
@@ -70,7 +70,7 @@ export async function openMobileTab(input: {
     try {
       if (!browser.hosted) preconnect();
       const tab = await browser.openTab(target);
-      if (navigation.isFocused() && paramsTabId(inFront()?.params) === paramsTabId(front?.params))
+      if (navigation.isFocused() && inFront()?.params === front?.params)
         navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(tab.tabId)));
     } catch (error) {
       input.failed(error);
