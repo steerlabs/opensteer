@@ -120,7 +120,7 @@ struct BrowserWireInput: Record, BrowserReference {
       progress: progress,
       historyVersion: tab.historyVersion,
       residency: residency,
-      canGoBack: tab.webView?.canGoBack ?? false,
+      canGoBack: canGoBack(tab),
       canGoForward: tab.webView?.canGoForward ?? false,
       width: Double(tab.webView?.bounds.width ?? 0),
       height: Double(tab.webView?.bounds.height ?? 0)
@@ -139,7 +139,7 @@ struct BrowserWireInput: Record, BrowserReference {
       "navigationFailed": tab.navigationError != nil, "navigationError": tab.navigationError as Any? ?? NSNull(),
       "pendingUrl": tab.pendingURL as Any? ?? NSNull(), "progress": progress as Any? ?? NSNull(),
       "residency": residency,
-      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": tab.webView?.canGoBack ?? false,
+      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": canGoBack(tab),
       "canGoForward": tab.webView?.canGoForward ?? false,
       "width": tab.webView?.bounds.width ?? 0, "height": tab.webView?.bounds.height ?? 0]
     if includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion {
