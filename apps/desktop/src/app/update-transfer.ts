@@ -121,18 +121,15 @@ export class UpdateChecksumError extends Error {
 
 /** Next to nothing arrived over many tries. What did is kept, so a later attempt continues. */
 export class UpdateConnectionLostError extends Error {
-  /** Whether this attempt moved more than a network that lets nothing through would. */
+  /** Whether this attempt got somewhere before that, so the next one can be expected to. */
   readonly progressed: boolean;
-  /** Whether it and earlier attempts left that much to continue from. */
-  readonly resumable: boolean;
-  constructor(cause: unknown, { progressed = false, resumable = false } = {}) {
+  constructor(cause: unknown, { progressed = false } = {}) {
     // The cause names the network failure the log records, such as `net::ERR_NETWORK_CHANGED`.
     super(cause instanceof Error ? cause.message : "The update server could not be reached.", {
       cause,
     });
     this.name = "UpdateConnectionLostError";
     this.progressed = progressed;
-    this.resumable = resumable;
   }
 }
 
@@ -518,6 +515,7 @@ async function fetchMapOnce(
       range,
       signal: AbortSignal.any([signal, request.signal]),
     });
+    silence.refresh();
     const refused = refusal(reply, range);
     if (refused) throw refused;
     const chunks: Uint8Array[] = [];
@@ -655,10 +653,9 @@ class RangeFetcher {
         if (failures >= maxFailures) {
           // And whatever is tried instead of this transfer.
           await this.#rest(0);
-          const enough = maxFailures * progressBytes;
+          const wanted = this.#total - this.resumed;
           const lost = new UpdateConnectionLostError(error, {
-            progressed: this.#received >= enough,
-            resumable: this.#transferred >= enough,
+            progressed: this.#received >= Math.min(maxFailures * progressBytes, wanted / 2),
           });
           this.#options.stop.abort(lost);
           throw lost;

@@ -294,7 +294,7 @@ describe("transferUpdate", () => {
         connections: [server],
         tuning: { ...options.tuning, maxFailures: 2 },
       }),
-    ).rejects.toMatchObject({ progressed: false, resumable: false });
+    ).rejects.toMatchObject({ name: "UpdateConnectionLostError", progressed: false });
     expect(asked).toHaveLength(2);
     expect(Date.now() - asked[1]!).toBeGreaterThanOrEqual(190);
   });
@@ -313,6 +313,21 @@ describe("transferUpdate", () => {
       }),
     ).rejects.toMatchObject({ name: "UpdateConnectionLostError", progressed: false });
     expect(server.requests.length).toBeLessThan(18 * 14);
+  });
+
+  it("counts most of a small update as progress", async () => {
+    const archive = randomBytes(60 * kib);
+    const { options } = await setup({ archive });
+    let first = true;
+    const server = connection((request) => {
+      if (!first) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      first = false;
+      return served(archive, request, chunks(archive.subarray(0, archive.length - 1)));
+    });
+    await expect(transferUpdate({ ...options, connections: [server] })).rejects.toMatchObject({
+      name: "UpdateConnectionLostError",
+      progressed: true,
+    });
   });
 
   it("asks the release again once its signed asset address expires", async () => {
@@ -668,6 +683,23 @@ describe("fetchUpdateMap", () => {
       }),
     ).toEqual(map);
     expect(silent.reset).toHaveBeenCalledOnce();
+  });
+
+  it("gives the headers and the first bytes of a slow reply the same patience each", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const slow = connection(async () => {
+      await later(4_000);
+      const body = async function* () {
+        await later(4_000);
+        yield map;
+      };
+      return { ...refused(200), body: body() };
+    });
+    const fetched = fetchUpdateMap({ url: release, connections: [slow], signal });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await fetched).toEqual(map);
+    expect(slow.reset).not.toHaveBeenCalled();
   });
 
   it("stops waiting to ask again when cancelled", async () => {

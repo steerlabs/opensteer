@@ -343,9 +343,11 @@ it("never answers a lost network with the whole archive, and continues the small
   host.fault = dying(release.archive);
   const first = await launch(host);
   await expect(first.update()).rejects.toThrow(offline.message);
-  // One attempt that gets nothing, after one that did, does not make ranges look blocked.
-  await expect(first.update()).rejects.toThrow(offline.message);
   expect(host.count("library", ".exe")).toBe(0);
+  // An attempt that finds no network at all costs nothing of what the one before it kept.
+  host.fault = ({ file }) => (file.endsWith(".yml") ? undefined : offline);
+  await expect(first.update()).rejects.toThrow(offline.message);
+  expect(await partials()).toHaveLength(2);
 
   host.fault = () => undefined;
   host.asked.length = 0;
@@ -359,7 +361,7 @@ it("never answers a lost network with the whole archive, and continues the small
   );
 });
 
-it("insists on the map of what changed, and never answers its loss with the whole archive", async () => {
+it("insists on the map of what changed", async () => {
   const release = releases();
   await keepOld(release.old);
   const host = published("exe", release.archive, release);
@@ -368,29 +370,40 @@ it("insists on the map of what changed, and never answers its loss with the whol
     file.endsWith(".blockmap") && losses-- > 0 ? failure("net::ERR_CONNECTION_RESET") : undefined;
   const app = await launch(host);
   expect(await app.update()).toEqual(release.archive);
-  expect(app.log).toHaveBeenLastCalledWith(
+  expect(app.log).toHaveBeenCalledExactlyOnceWith(
     "desktop.update.transferred",
     expect.objectContaining({ kind: "changes" }),
   );
-
-  await rm(path.join(cache, "pending"), { recursive: true });
-  await keepOld(release.old);
-  host.asked.length = 0;
-  host.fault = ({ file }) => (file.endsWith(".blockmap") ? 503 : undefined);
-  await expect((await launch(host)).update()).rejects.toThrow("HTTP 503");
-  expect(host.count("transfer", ".blockmap")).toBe(6);
-  expect(host.count("transfer", ".exe") + host.count("library", ".exe")).toBe(0);
 });
 
-it("goes the plain way when a proxy lets next to nothing of a range through", async () => {
+// None of these may leave a copy without its update, however often it is restarted.
+it.each<[string, ReleaseHost["fault"]]>([
+  ["answers for the map with 503", ({ file }) => (file.endsWith(".blockmap") ? 503 : undefined)],
+  [
+    "drops every request for the map",
+    ({ file }) => (file.endsWith(".blockmap") ? failure("net::ERR_CONNECTION_RESET") : undefined),
+  ],
+  [
+    "drops every range request",
+    ({ range }) => (range ? failure("net::ERR_CONNECTION_RESET") : undefined),
+  ],
+  [
+    "lets next to nothing of a range through",
+    ({ range }) => (range ? Buffer.from("x") : undefined),
+  ],
+])("still updates, on the first attempt, behind a proxy that %s", async (_name, fault) => {
   const release = releases();
   await keepOld(release.old);
   const host = published("exe", release.archive, release);
-  host.fault = ({ range }) => range && release.archive.subarray(range[0], range[0] + 1);
+  host.fault = fault;
   const app = await launch(host);
-  await expect(app.update()).rejects.toThrow("ended a range early");
   expect(await app.update()).toEqual(release.archive);
   expect(host.count("library", ".exe")).toBe(1);
+  expect(app.log).toHaveBeenCalledExactlyOnceWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ kind: "plain" }),
+  );
+  expect(await partials()).toEqual([]);
 });
 
 it("answers each lost attempt once, even when its token is used again", async () => {
@@ -401,26 +414,6 @@ it("answers each lost attempt once, even when its token is used again", async ()
   await expect(app.update()).rejects.toThrow(offline.message);
   host.fault = () => undefined;
   expect(await app.update({ sameToken: true })).toEqual(release.archive);
-});
-
-it("goes the plain way when a network keeps refusing what a small update needs", async () => {
-  const release = releases();
-  await keepOld(release.old);
-  const host = published("exe", release.archive, release);
-  host.fault = ({ range }) => range && failure("net::ERR_CONNECTION_RESET");
-  const app = await launch(host);
-  await expect(app.update()).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  expect(host.count("library", ".exe")).toBe(0);
-  expect(await partials()).toHaveLength(2);
-
-  // The next attempt gets nothing either: only then is the whole archive worth its bytes.
-  expect(await app.update()).toEqual(release.archive);
-  expect(host.count("library", ".exe")).toBe(1);
-  expect(app.log).toHaveBeenLastCalledWith(
-    "desktop.update.transferred",
-    expect.objectContaining({ kind: "plain" }),
-  );
-  expect(await partials()).toEqual([]);
 });
 
 it("gives the plain download the space an unfinished one takes", async () => {
