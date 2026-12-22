@@ -1718,6 +1718,87 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
+  describe("Back on a popup's first page", () => {
+    const popupId = TabIdSchema.parse("popup");
+    const toOpener = { goTo: undefined, popupOf: undefined, tabId: "page-1" };
+    async function openPopup(popupOf: readonly string[] | undefined, popup: Partial<PageInput>) {
+      const closeTabs = vi.fn(async (closed: readonly string[]) => ({ closed, failed: [] }));
+      const send = vi.fn(() => true);
+      state.hostClient = { closeTabs, sendBrowserCommand: send };
+      const pages = (navigation: Partial<BrowserViewerSurface>) =>
+        withAgents([
+          session("chosen", "ready", [
+            firstPage,
+            {
+              id: popupId,
+              title: "Sign in",
+              url: "https://popup.example.com",
+              ...popup,
+              navigation,
+            } as PageInput,
+          ]),
+        ]);
+      const opened = await setup(
+        {
+          ...(popupOf ? { popupOf: popupOf.map((id) => TabIdSchema.parse(id)) } : {}),
+          sessionId: "chosen",
+          tabId: popupId,
+        },
+        { snapshot: pages({ canGoBack: false }) },
+      );
+      return { ...opened, closeTabs, pages, send };
+    }
+
+    it("closes it and returns to the page that opened it, once its own history is behind it", async () => {
+      const { closeTabs, container, pages, render, send } = await openPopup(["page-1"], {});
+      state.snapshot = pages({ canGoBack: true });
+      await render();
+      press(container, "Back");
+      expect(send).toHaveBeenLastCalledWith("chosen", {
+        surfaceId: popupId,
+        type: "navigation.back",
+      });
+      expect(closeTabs).not.toHaveBeenCalled();
+
+      state.snapshot = pages({ canGoBack: false });
+      await render();
+      send.mockClear();
+      // The leading edge stays the page's own history's.
+      expect(state.edgeSwipe?.enabled).toBe(false);
+      await pressAsync(container, "Back");
+      expect(closeTabs).toHaveBeenCalledExactlyOnceWith([popupId]);
+      expect(send).not.toHaveBeenCalled();
+      state.snapshot = twoPages();
+      await render();
+      expect(state.setParams).toHaveBeenCalledExactlyOnceWith(toOpener);
+    });
+
+    it("answers Android's Back too", async () => {
+      state.os = "android";
+      const { closeTabs } = await openPopup(["page-1"], {});
+      await act(async () => {
+        expect([...state.backHandlers].some((handle) => handle())).toBe(true);
+      });
+      expect(closeTabs).toHaveBeenCalledExactlyOnceWith([popupId]);
+    });
+
+    it("only returns while an agent is in it", async () => {
+      const occupant = { acting: true, lastActiveAt: agentAt, threadId: "thread-agent" };
+      const { closeTabs, container } = await openPopup(["page-1"], { occupants: [occupant] });
+      await pressAsync(container, "Back");
+      expect(state.setParams).toHaveBeenCalledExactlyOnceWith(toOpener);
+      expect(closeTabs).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the person opened the page themselves", undefined],
+      ["the page that opened it has closed", ["closed"]],
+    ])("leads nowhere when %s", async (_, popupOf) => {
+      const { container } = await openPopup(popupOf, {});
+      expect(element(container, "Back")).toHaveProperty("disabled", true);
+    });
+  });
+
   it("views a linked inactive page without activating it and targets its navigation", async () => {
     const sendBrowserCommand = vi.fn();
     state.hostClient = {
@@ -5542,6 +5623,24 @@ describe("a page this phone draws itself", () => {
     expect(manager.goBack).not.toHaveBeenCalled();
     update({ mount: true });
     expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
+  });
+
+  it("goes back from an address that failed to the tab's first page, which its history still names", async () => {
+    const first = "https://local.example/read";
+    const { container, manager, update } = await openLocal();
+    const fail = (failedUrl: string) =>
+      update({
+        canGoBack: false,
+        history: { index: 0, entries: [{ index: 0, url: first, title: "Local page" }] },
+        navigationError: { kind: "dns", code: "-1003", failedUrl },
+      });
+    // The first page itself did not load again: nothing is behind it.
+    fail(first);
+    expect(element(container, "Back")).toHaveProperty("disabled", true);
+    fail("https://mistyped.example/");
+    await pressAsync(container, "Back");
+    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", first);
+    expect(manager.goBack).not.toHaveBeenCalled();
   });
 
   it("holds what one failure was asked while an agent has the page, and never sends it to the next", async () => {
