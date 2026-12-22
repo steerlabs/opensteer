@@ -703,6 +703,19 @@ const maximumHarnessCatalogRetryMs = 30 * 60_000;
  * without leaving a powered-off or abandoned computer marked asleep forever.
  */
 export const runnerMaxAsleepDurationMs = 7 * 24 * 60 * 60 * 1_000;
+interface RunnerSleep {
+  readonly since: number;
+  readonly generation: number;
+  /** The Home can wake it: it is asleep for as long as nothing does. */
+  readonly wakeable: boolean;
+}
+/** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
+function homeWakes(platform: string | null): boolean {
+  return platform === "linux";
+}
+function sleepExpired(sleep: RunnerSleep, now: number): boolean {
+  return !sleep.wakeable && now - sleep.since >= runnerMaxAsleepDurationMs;
+}
 /**
  * A fresh heartbeat arriving more than this long after `runner.power.sleeping`
  * proves the computer stayed awake (e.g. sleep cancelled or Dark Wake), so a
@@ -766,8 +779,8 @@ export class RunnerRegistry {
    * newer one came and went is still refused.
    */
   readonly #highestGeneration = new Map<RunnerId, number>();
-  /** Timestamp (`asleepSince`) for disconnected Runners that reported sleep. */
-  readonly #asleep = new Map<RunnerId, { readonly since: number; readonly generation: number }>();
+  /** Disconnected Runners that reported sleep. */
+  readonly #asleep = new Map<RunnerId, RunnerSleep>();
   /**
    * Runners whose computer had agents stopped by the person when their last
    * connection ended. In memory only: a Home restart forgets it, and the
@@ -1111,12 +1124,13 @@ export class RunnerRegistry {
   /**
    * When this disconnected Runner reported it was going to sleep, or null when
    * it is online, never reported sleep, was removed, or exceeded the sleep bound.
+   * A computer the Home can wake has no bound.
    */
   asleepSince(runnerId: RunnerId, generation?: number): Date | null {
     if (this.#closing || this.#byRunner.has(runnerId)) return null;
     const sleep = this.#asleep.get(runnerId);
     if (!sleep) return null;
-    if (this.#now() - sleep.since >= runnerMaxAsleepDurationMs) {
+    if (sleepExpired(sleep, this.#now())) {
       this.#asleep.delete(runnerId);
       return null;
     }
@@ -1133,6 +1147,10 @@ export class RunnerRegistry {
   isRunnerAsleep(runnerId: RunnerId): boolean {
     return this.asleepSince(runnerId) !== null;
   }
+  /** The computer sleeps and its Home can wake it: work for it is taken now, and starts it. */
+  wakesForWork(runnerId: RunnerId): boolean {
+    return this.isRunnerAsleep(runnerId) && this.#asleep.get(runnerId)?.wakeable === true;
+  }
 
   /**
    * Restores persisted sleep state after a Host restart so disconnected sleeping
@@ -1144,17 +1162,19 @@ export class RunnerRegistry {
       readonly runnerId: RunnerId;
       readonly generation: number;
       readonly asleepSince: Date;
+      readonly platform: string | null;
     }[],
   ): void {
     const now = this.#now();
     for (const entry of entries) {
       if (this.#byRunner.has(entry.runnerId)) continue;
-      const since = entry.asleepSince.getTime();
-      if (!Number.isFinite(since) || now - since >= runnerMaxAsleepDurationMs) continue;
-      this.#asleep.set(entry.runnerId, {
+      const sleep = {
         generation: entry.generation,
-        since,
-      });
+        since: entry.asleepSince.getTime(),
+        wakeable: homeWakes(entry.platform),
+      };
+      if (!Number.isFinite(sleep.since) || sleepExpired(sleep, now)) continue;
+      this.#asleep.set(entry.runnerId, sleep);
     }
   }
 
@@ -4116,10 +4136,11 @@ export class RunnerRegistry {
         now - connection.sleepAnnouncedAtMs <= graceMs
       ) {
         for (const [id, sleep] of this.#asleep)
-          if (now - sleep.since >= runnerMaxAsleepDurationMs) this.#asleep.delete(id);
+          if (sleepExpired(sleep, now)) this.#asleep.delete(id);
         this.#asleep.set(connection.identity.runnerId, {
           generation: connection.identity.connectionGeneration,
           since: connection.sleepAnnouncedAtMs,
+          wakeable: homeWakes(connection.identity.device?.platform ?? null),
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);

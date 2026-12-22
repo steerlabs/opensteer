@@ -1518,7 +1518,8 @@ const fencedMessageBase = { ...RunnerConnectionFenceSchema.shape } as const;
 
 /**
  * Capability advertised by Runners that notify the Home when their computer is
- * about to sleep (macOS/Windows desktop Runners; never Linux or Android).
+ * about to sleep: macOS/Windows desktop Runners, and of the Linux ones only a Cloud
+ * Computer, which its Home can wake. Never Android.
  */
 export const runnerPowerStateCapability = "runner-power-state-v1" as const;
 

@@ -374,6 +374,7 @@ export async function runRunnerDaemon(
       containment,
       hostTransport,
       updateHeld: () => desktopControl?.held() ?? false,
+      sleepsWhenIdle: isLinuxWorkspace(config, applicationConfig),
       ...(device ? { device } : {}),
       identity,
       identityStore,

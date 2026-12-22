@@ -36,7 +36,11 @@ class MemoryPeer implements RunnerPeer {
 function makeIdentity(
   runnerId: RunnerId,
   generation: number,
-  options: { readonly powerCapable?: boolean; readonly plannedStopCapable?: boolean } = {},
+  options: {
+    readonly powerCapable?: boolean;
+    readonly plannedStopCapable?: boolean;
+    readonly cloud?: boolean;
+  } = {},
 ): RunnerIdentity {
   const connectionId = `rcn_${randomUUID()}` as RunnerConnectionFence["connectionId"];
   const connectionLeaseId = `rls_${randomUUID()}` as RunnerConnectionFence["connectionLeaseId"];
@@ -58,7 +62,9 @@ function makeIdentity(
     connectionGeneration: generation,
     connectionId,
     connectionLeaseId,
-    device: { app: "opensteer", form: "laptop", platform: "macos" },
+    device: options.cloud
+      ? { form: "server", platform: "linux" }
+      : { app: "opensteer", form: "laptop", platform: "macos" },
     environmentIds: [],
     fence,
     modules: {},
@@ -132,6 +138,66 @@ describe("RunnerRegistry asleep state machine", () => {
       expect(registry.asleepSince(runnerId)).toBeNull();
     } finally {
       await registry.close();
+    }
+  });
+
+  it("takes work for a sleeping Cloud Computer for as long as it sleeps, and for no sleeping Mac", async () => {
+    let clock = Date.parse("2026-04-12T10:00:00.000Z");
+    const newRegistry = () =>
+      new RunnerRegistry({
+        hooks: {
+          authorize: async () => undefined,
+          onEvent: async (_identity, event) => event.ordinal,
+        },
+        now: () => clock,
+      });
+    const registry = newRegistry();
+    const restarted = newRegistry();
+    const cloud = createId("runner");
+    const mac = createId("runner");
+    const sleep = async (id: RunnerId, options: { cloud: boolean }) => {
+      const identity = makeIdentity(id, 1, options);
+      const peer = new MemoryPeer(id);
+      await registry.register(identity, peer);
+      expect(registry.wakesForWork(id)).toBe(false);
+      await registry.handle(peer, { ...identity.fence, type: "runner.power.sleeping" });
+      expect(registry.wakesForWork(id)).toBe(false);
+      registry.disconnect(peer);
+    };
+    try {
+      const asleepSince = new Date(clock);
+      await sleep(cloud, { cloud: true });
+      await sleep(mac, { cloud: false });
+      restarted.seedPersistedSleep([
+        { runnerId: cloud, generation: 1, asleepSince, platform: "linux" },
+        { runnerId: mac, generation: 1, asleepSince, platform: "macos" },
+      ]);
+      for (const home of [registry, restarted]) {
+        expect(home.wakesForWork(cloud)).toBe(true);
+        expect(home.isRunnerAsleep(mac)).toBe(true);
+        expect(home.wakesForWork(mac)).toBe(false);
+      }
+
+      clock += 5 * runnerMaxAsleepDurationMs;
+      // A Home that restarts after a month still knows the one it can wake.
+      const later = newRegistry();
+      later.seedPersistedSleep([
+        { runnerId: cloud, generation: 1, asleepSince, platform: "linux" },
+        { runnerId: mac, generation: 1, asleepSince, platform: "macos" },
+      ]);
+      for (const home of [registry, restarted, later]) {
+        expect(home.wakesForWork(cloud)).toBe(true);
+        expect(home.isRunnerAsleep(mac)).toBe(false);
+      }
+      await later.close();
+
+      // Account may still refuse the sleep: the Runner is back at once, awake.
+      await registry.register(makeIdentity(cloud, 2, { cloud: true }), new MemoryPeer("back"));
+      expect(registry.isRunnerAsleep(cloud)).toBe(false);
+      expect(registry.wakesForWork(cloud)).toBe(false);
+    } finally {
+      await registry.close();
+      await restarted.close();
     }
   });
 

@@ -4148,6 +4148,7 @@ export async function createHostRuntime(
           "runners.id as runnerId",
           "runners.connectionGeneration as generation",
           "devices.asleepSince as asleepSince",
+          "devices.platform as platform",
         ])
         .where("devices.removedAt", "is", null)
         .where("devices.asleepSince", "is not", null)
@@ -4164,6 +4165,7 @@ export async function createHostRuntime(
                     runnerId: row.runnerId,
                     generation: Number(row.generation),
                     asleepSince: row.asleepSince,
+                    platform: row.platform,
                   },
                 ]
               : [],
