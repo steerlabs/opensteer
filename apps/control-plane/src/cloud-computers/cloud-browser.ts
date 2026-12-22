@@ -272,6 +272,18 @@ export class CloudBrowsers {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
+      // The sign-ins before the browser, in key order, as a sign-out takes them.
+      await tx
+        .selectFrom("cloudBrowserSignIns as s")
+        .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+        .select("s.who")
+        .where("b.computerId", "=", computerId)
+        .where("b.state", "in", ["first", "open"])
+        .orderBy("s.browser")
+        .orderBy("s.who")
+        // FOR UPDATE: they get the other browser's id, which is part of their key.
+        .forUpdate("s")
+        .execute();
       const rows = await tx
         .selectFrom("cloudComputerBrowsers")
         .selectAll()

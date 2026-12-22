@@ -1178,11 +1178,11 @@ integration("Cloud browser lifetime", () => {
     });
     return settled;
   }
-  it.each(["expired sign-ins", "a suspended computer"])(
+  it.each(["expired sign-ins", "a suspended computer", "a browser taken over"] as const)(
     "never locks a sign-out and %s against each other",
     async (kind) => {
       const { account, browserId, id, session, input } = await prepare();
-      await service.open(deploymentId, input);
+      if (kind !== "a browser taken over") await service.open(deploymentId, input);
       const store = new ControlPlaneStore(f.other, f.publicOrigin, {
         portalOrigin: f.portalOrigin,
       });
@@ -1198,17 +1198,20 @@ integration("Cloud browser lifetime", () => {
             expiresAt: kind === "expired sign-ins" ? new Date(0) : new Date(+f.now + 60_000),
           })
           .execute();
+      const other = {
+        "expired sign-ins": () => service.poll(vi.fn()),
+        "a suspended computer": () =>
+          db
+            .updateTable("cloudComputers")
+            .set({ state: "suspended" })
+            .where("id", "=", id)
+            .execute(),
+        "a browser taken over": () => service.takeOver(id, randomUUID(), randomUUID()),
+      };
       const settled = await crossing(
         "a",
         () => store.revokeAccountSession(account.id, session.id),
-        () =>
-          kind === "expired sign-ins"
-            ? service.poll(vi.fn())
-            : db
-                .updateTable("cloudComputers")
-                .set({ state: "suspended" })
-                .where("id", "=", id)
-                .execute(),
+        other[kind],
       );
       expect(settled.map((run) => (run.status === "rejected" ? String(run.reason) : "ok"))).toEqual(
         ["ok", "ok"],
