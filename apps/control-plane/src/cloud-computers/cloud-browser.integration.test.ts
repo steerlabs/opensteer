@@ -3,13 +3,14 @@ import { opensteerAccountNativeOAuthClients, opensteerDesktopOAuthClientId } fro
 import { ControlPlaneStore } from "../database/store.js";
 import { recordBrowserGrant } from "./cloud-browser-grant.js";
 import { sql } from "kysely";
+import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import fixture from "../../../../packages/control-plane-protocol/fixtures/cloud-browser/controller.json" with { type: "json" };
 import { controllerBodies, issueCloudBrowser, type ControllerRequest } from "./cloud-browser.js";
-import { CloudComputerStore } from "./store.js";
+import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 
 function bodyOf<P extends ControllerRequest["path"]>(
   path: P,
@@ -81,11 +82,50 @@ integration("Cloud browser lifetime", () => {
     db.transaction().execute(async (tx) => {
       await tx
         .updateTable("cloudComputers")
-        .set({ deploymentId: home, bootCompletedAt: f.now })
+        .set({ deploymentId: home, bootCompletedAt: f.now, bootstrapReceiptAt: f.now })
         .where("id", "=", id)
         .execute();
       await issueCloudBrowser(tx, id, home);
     });
+  it("takes no booting Home’s word for whose Opensteer it is", async () => {
+    // Somebody's Opensteer, with its credential and its browser.
+    const owner = await f.buy();
+    const { host, credential } = await insertMacDeployment(db, owner.account.id);
+    await place(owner.id, host.deploymentId);
+    const own = await service.placement(host.deploymentId);
+    expect(own).not.toBeNull();
+    // Another person's computer boots, says it is that Opensteer, and never proves it.
+    const { id } = await f.buy();
+    await db
+      .updateTable("cloudComputers")
+      .set({ deploymentId: host.deploymentId, bootCompletedAt: f.now })
+      .where("id", "=", id)
+      .execute();
+    expect(await service.placement(host.deploymentId)).toEqual(own);
+    // Kept its 30 days unpaid, it is deleted, and the other's Home keeps its credential.
+    const lapsed = new Date(+f.now - billingLapseKeptMilliseconds - 60_000);
+    const { stripeSubscriptionId } = await db
+      .updateTable("cloudComputers")
+      .set({ billingStatus: "canceled", billingLapsedAt: lapsed, state: "suspended" })
+      .where("id", "=", id)
+      .returning("stripeSubscriptionId")
+      .executeTakeFirstOrThrow();
+    f.subscriptions.set(stripeSubscriptionId, {
+      ...f.subscriptions.get(stripeSubscriptionId)!,
+      status: "canceled",
+    });
+    await cloud.reconcileBilling(vi.fn());
+    const gone = await db
+      .selectFrom("cloudComputers")
+      .select("deletionRequestedAt")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(gone.deletionRequestedAt).not.toBeNull();
+    await expect(
+      f.directory.authenticateHostCredential("Bearer " + credential),
+    ).resolves.toMatchObject({ deploymentId: host.deploymentId });
+    expect(await service.placement(host.deploymentId)).toEqual(own);
+  });
   it("requires the Home deployment credential and returns no cacheable ticket or caller-selected identity", async () => {
     controller.mockClear();
     const { account, id } = await f.buy();
@@ -94,8 +134,18 @@ integration("Cloud browser lifetime", () => {
     const boot = await f.bootable(computer);
     expect((await f.complete(computer)).statusCode).toBe(200);
     expect((await f.report((await f.getDesired(id))!)).json()).toEqual({ recorded: true });
+    // Booted, it has only said which Opensteer it is. No browser until the claim proves it.
+    const browsers = () =>
+      db
+        .selectFrom("cloudComputerBrowsers")
+        .select("browser")
+        .where("computerId", "=", id)
+        .execute();
+    expect(await browsers()).toEqual([]);
+    expect(await service.placement(deploymentId)).toBeNull();
     const home = f.fakeHome({ hostname: computer.hostname, boot });
     expect(await home.claim()).toBe(true);
+    expect(await browsers()).toHaveLength(1);
     const post = (action: string, payload: unknown) =>
       f.http({
         method: "POST",

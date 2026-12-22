@@ -45,10 +45,11 @@ integration("Account capacity while the browser controller stalls", () => {
       select key,'Test',key || '@example.test',true from ids returning id
     ), computers as (
       insert into cloud_computers(id,account_id,generation,state,hostname,region,server_type,release,
-        readiness_started_at,phase,deployment_id,boot_completed_at,stripe_checkout_id,
+        readiness_started_at,phase,deployment_id,boot_completed_at,
+        bootstrap_receipt_at,stripe_checkout_id,
         stripe_customer_id,stripe_subscription_id,stripe_price_id,billing_currency,billing_status,created_at,updated_at)
       select u.id,u.id,1,'active',u.id,c.region,c.server_type,c.release,now(),'ready',u.id,now(),
-        u.id,u.id,u.id,c.stripe_price_id,c.billing_currency,'active',now(),now()
+        now(),u.id,u.id,u.id,c.stripe_price_id,c.billing_currency,'active',now(),now()
       from owners u cross join cloud_computers c where c.id=${id} returning id
     ), enrolled as (
       insert into cloud_computer_browsers(browser,allocation,computer_id,deployment_id,state,

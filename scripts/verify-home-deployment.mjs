@@ -603,11 +603,11 @@ async function verifyPublicCdp(api, cookie, ca) {
 const publicPage = { url: "https://example.com/", title: "Example Domain" };
 const loopbackOrigin = "http://127.0.0.1:4369";
 
-function startLoopbackServer(managed = false) {
+function startLoopbackServer() {
   docker([
     "exec",
     "-d",
-    container("runner", managed),
+    container("runner"),
     "node",
     "-e",
     `
@@ -1009,7 +1009,6 @@ async function browserJourney(
     title = publicPage.title,
     expectedFailure = false,
     profileId,
-    managed = false,
   } = {},
 ) {
   const { tab } = await dispatch(api, cookie, {
@@ -1019,12 +1018,12 @@ async function browserJourney(
   const { viewer } = await dispatch(api, cookie, { type: "tab.activate", tabId: tab.tabId });
   const { sessionId, surfaceId } = viewer;
   assert.ok(sessionId && surfaceId);
-  const baseUrl = `wss://${managed ? managedHostname : hostname}:${bind + (managed ? 3 : 1)}`;
+  const baseUrl = `wss://${hostname}:${bind + 1}`;
   const socketOptions = {
     ca,
     headers: {
       ...apiVersionHeaders(),
-      origin: managed ? `https://${managedHostname}` : origin,
+      origin,
       cookie,
     },
     lookup: lookupLoopback,
@@ -1683,6 +1682,20 @@ async function managedProof(directory, shipped, managed) {
         ]),
       );
     const enrolled = runnerIdentity();
+    // What a person's agents would leave on this computer. Its browser is hosted, not here.
+    const saved = "/var/lib/opensteer/persistence-proof";
+    const saveInRunner = (target) =>
+      docker([
+        "exec",
+        container("runner", target),
+        "sh",
+        "-ec",
+        'printf "%s" "$1" > "$2"',
+        "proof",
+        cloudComputerId,
+        saved,
+      ]);
+    const savedInRunner = (target) => docker(["exec", container("runner", target), "cat", saved]);
     const refusedBackup = vm("operator backup", { managed, allowFailure: true });
     assert.notEqual(refusedBackup.status, 0);
     assert.match(refusedBackup.stderr, /back up automatically through the Opensteer Account/u);
@@ -1716,17 +1729,7 @@ async function managedProof(directory, shipped, managed) {
         assert.equal(leaseStarts.size, startCount, "Home did not renew its own Account lease");
       }
       await waitForAccount(1, 0);
-      const path = "/var/lib/opensteer/persistence-proof";
-      docker([
-        "exec",
-        container("runner", managed),
-        "sh",
-        "-ec",
-        'printf "%s" "$1" > "$2"',
-        "proof",
-        cloudComputerId,
-        path,
-      ]);
+      saveInRunner(managed);
       const beforeRestart = placementReads;
       interruptRenewal = true;
       checked(await vmAsync(`systemctl restart ${unit}.service`, { managed }), "restart disk Home");
@@ -1735,7 +1738,7 @@ async function managedProof(directory, shipped, managed) {
       await waitForAccount(2, beforeRestart);
       assert.equal(interruptRenewal, false);
       assert.deepEqual(runnerIdentity(), enrolled);
-      assert.equal(docker(["exec", container("runner", managed), "cat", path]), cloudComputerId);
+      assert.equal(savedInRunner(managed), cloudComputerId);
       const resumed = expectStatus(
         await api("/v1/auth/session", { cookie: owner.cookie }),
         200,
@@ -1748,7 +1751,6 @@ async function managedProof(directory, shipped, managed) {
       assert.equal(completeRequests, 2);
       return;
     }
-    await browserJourney(api, owner.cookie, ca, { managed, expectedFailure: true });
     const feedCertificate = `${feedDirectory}/certificate.pem`;
     feedServerAttempted = true;
     vm(
@@ -1787,17 +1789,7 @@ async function managedProof(directory, shipped, managed) {
       ),
       `${release.images.host}\n${managedProject}_host-data`,
     );
-    const { profile } = await dispatch(api, owner.cookie, {
-      type: "browser.profile.create",
-      input: { name: "Managed recovery profile", homeRunnerId: enrolled.runnerId },
-    });
-    startLoopbackServer(true);
-    await browserJourney(api, owner.cookie, ca, {
-      managed: true,
-      url: `${loopbackOrigin}/seed`,
-      title: "Home profile seeded",
-      profileId: profile.id,
-    });
+    saveInRunner(managed);
     // Simulate a snapshot produced before managed Homes retired their restic timer.
     // Exercise the legacy producer with fixture-only credentials outside the installed
     // secrets. The public operator above must refuse to do this on a managed Home.
@@ -1864,9 +1856,10 @@ async function managedProof(directory, shipped, managed) {
       test ! -e "$OPENSTEER_HOME_DIR/boot/token" && test ! -e ${quote(replacementTokenPath)}`,
       { managed: "replacement" },
     );
-    for (const service of ["postgres", ...components])
+    for (const service of ["postgres", ...deployed])
       assert.equal(health(service, "replacement"), "running/healthy");
     assert.deepEqual(runnerIdentity("replacement"), enrolled);
+    assert.equal(savedInRunner("replacement"), cloudComputerId);
     const restoredCa = caddyRoot("replacement");
     const restoredApi = client(managedHostname, bind + 3, restoredCa);
     const restoredAuthority = expectStatus(await restoredApi("/.well-known/opensteer"), 200).json
@@ -1879,13 +1872,6 @@ async function managedProof(directory, shipped, managed) {
     await claimed(generations[1]);
     const restoredOwner = await accountSignIn(restoredApi);
     assert.equal(restoredOwner.data.session.user.id, owner.data.session.user.id);
-    startLoopbackServer("replacement");
-    await browserJourney(restoredApi, restoredOwner.cookie, restoredCa, {
-      managed: "replacement",
-      url: `${loopbackOrigin}/check`,
-      title: "Home profile restored",
-      profileId: profile.id,
-    });
   } finally {
     try {
       // A failed restart can leave systemd retrying against a later fixture.
