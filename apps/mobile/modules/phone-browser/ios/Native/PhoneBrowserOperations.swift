@@ -231,9 +231,8 @@ import WebKit
   func navigationFailed(_ view: WKWebView, navigation: WKNavigation?, error: Error) {
     guard let tab = tabs.values.first(where: { $0.webView === view }) else { return }
     guard let navigation else { return }
-    let key = ObjectIdentifier(navigation)
-    guard let id = tab.navigations.current(key) else { tab.navigations.finish(key); return }
-    tab.navigations.finish(key)
+    guard let id = tab.navigations.current(navigation) else { tab.navigations.finish(navigation); return }
+    tab.navigations.finish(navigation)
     resetProgress(tab)
     tab.readiness.failed()
     let failure = error as NSError

@@ -2,15 +2,32 @@ import XCTest
 @testable import PhoneBrowserCore
 
 final class NavigationLedgerTests: XCTestCase {
+  func testSupersededNavigationWithoutCallbackCanBeReleased() {
+    let ledger = NavigationLedger<NSObject>()
+    let fixture = NSObject()
+    weak var dropped: NSObject?
+    // Reading a weak key hands it to the pool, which would otherwise keep it past the assertion.
+    autoreleasepool {
+      let blank = NSObject()
+      dropped = blank
+      ledger.submit(blank, id: "blank")
+      ledger.submit(fixture, id: "fixture")
+    }
+    XCTAssertNil(dropped)
+    ledger.finish(fixture)
+    XCTAssertEqual(ledger.started(NSObject(), id: "link"), "link")
+  }
+
   func testStopAndLateFailureAreNotNavigationFailures() {
-    var ledger = NavigationLedger<Int>()
-    ledger.submit(1, id: "one")
+    let ledger = NavigationLedger<NSObject>()
+    let first = NSObject(), second = NSObject()
+    ledger.submit(first, id: "one")
     ledger.stop()
-    XCTAssertNil(ledger.started(1, id: "late"))
-    XCTAssertNil(ledger.current(1))
-    ledger.submit(2, id: "two")
-    ledger.finish(1)
-    XCTAssertEqual(ledger.current(2), "two")
+    XCTAssertNil(ledger.started(first, id: "late"))
+    XCTAssertNil(ledger.current(first))
+    ledger.submit(second, id: "two")
+    ledger.finish(first)
+    XCTAssertEqual(ledger.current(second), "two")
     XCTAssertNil(BrowserNavigation.failureKind(NSError(domain: NSURLErrorDomain, code: -999)))
   }
 
@@ -77,17 +94,18 @@ final class NavigationLedgerTests: XCTestCase {
   }
 
   func testSupersededNavigationCannotCommitOrFailTheNewRequest() {
-    var ledger = NavigationLedger<Int>()
-    ledger.submit(1, id: "first")
-    XCTAssertEqual(ledger.started(1, id: "generated"), "first")
-    ledger.submit(2, id: "second")
-    XCTAssertNil(ledger.current(1), "Late cancellation must not be attributed to the new navigation")
-    XCTAssertNil(ledger.started(1, id: "late-start"))
-    ledger.finish(1)
-    XCTAssertEqual(ledger.current(2), "second")
-    ledger.finish(2)
-    XCTAssertNil(ledger.current(2))
-    XCTAssertEqual(ledger.started(3, id: "person-link"), "person-link")
+    let ledger = NavigationLedger<NSObject>()
+    let first = NSMutableString(string: "same"), second = NSMutableString(string: "same")
+    ledger.submit(first, id: "first")
+    XCTAssertEqual(ledger.started(first, id: "generated"), "first")
+    ledger.submit(second, id: "second")
+    XCTAssertNil(ledger.current(first), "Late cancellation must not be attributed to the new navigation")
+    XCTAssertNil(ledger.started(first, id: "late-start"))
+    ledger.finish(first)
+    XCTAssertEqual(ledger.current(second), "second")
+    ledger.finish(second)
+    XCTAssertNil(ledger.current(second))
+    XCTAssertEqual(ledger.started(NSObject(), id: "person-link"), "person-link")
   }
 
   func testProgressCoalescerThrottlesIntermediatesAndEmitsBoundariesImmediately() {

@@ -66,25 +66,27 @@ public enum BrowserNavigation {
   }
 }
 
-public struct NavigationLedger<Key: Hashable> {
-  private var identifiers: [Key: String] = [:]
-  private var active: Key?
+// WebKit can drop a superseded navigation without a terminal callback. Track the
+// live object weakly so a new navigation at the same address is never mistaken for it.
+public final class NavigationLedger<Key: AnyObject> {
+  private let identifiers = NSMapTable<Key, NSString>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+  private weak var active: Key?
   public init() {}
-  public mutating func submit(_ key: Key, id: String) {
-    identifiers[key] = id
+  public func submit(_ key: Key, id: String) {
+    identifiers.setObject(id as NSString, forKey: key)
     active = key
   }
-  public mutating func started(_ key: Key, id: String) -> String? {
-    if identifiers[key] == nil { submit(key, id: id) }
+  public func started(_ key: Key, id: String) -> String? {
+    if identifiers.object(forKey: key) == nil { submit(key, id: id) }
     return current(key)
   }
   public func current(_ key: Key) -> String? {
-    active == key ? identifiers[key] : nil
+    active === key ? identifiers.object(forKey: key) as String? : nil
   }
-  public mutating func stop() { active = nil }
-  public mutating func finish(_ key: Key) {
-    identifiers.removeValue(forKey: key)
-    if active == key { active = nil }
+  public func stop() { active = nil }
+  public func finish(_ key: Key) {
+    identifiers.removeObject(forKey: key)
+    if active === key { active = nil }
   }
 }
 
