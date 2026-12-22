@@ -17,6 +17,7 @@ import {
 } from "./update-transfer.js";
 
 const renaming = vi.hoisted(() => ({ archive: vi.fn<() => Promise<void>>() }));
+const reading = vi.hoisted(() => ({ done: vi.fn<() => void>() }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -24,6 +25,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rename: async (from: string, to: string) => {
       if (!to.endsWith(".json")) await renaming.archive();
       return original.rename(from, to);
+    },
+    open: async (...parameters: Parameters<typeof original.open>) => {
+      const file = await original.open(...parameters);
+      const read = file.read.bind(file) as (...input: unknown[]) => Promise<never>;
+      return Object.assign(file, {
+        read: async (...input: unknown[]) => {
+          const result = await read(...input);
+          reading.done();
+          return result;
+        },
+      });
     },
   };
 });
@@ -46,6 +58,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   renaming.archive.mockReset();
+  reading.done.mockReset();
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -267,6 +280,41 @@ describe("transferUpdate", () => {
     expect(during.length).toBeLessThanOrEqual(1);
   });
 
+  it("rests as asked before it gives up, for whatever is tried instead", async () => {
+    const archive = randomBytes(64 * kib);
+    const { options } = await setup({ archive });
+    const asked: number[] = [];
+    const server = connection(() => {
+      asked.push(Date.now());
+      return refused(429, { "retry-after": "0.2" });
+    });
+    await expect(
+      transferUpdate({
+        ...options,
+        connections: [server],
+        tuning: { ...options.tuning, maxFailures: 2 },
+      }),
+    ).rejects.toMatchObject({ progressed: false, resumable: false });
+    expect(asked).toHaveLength(2);
+    expect(Date.now() - asked[1]!).toBeGreaterThanOrEqual(190);
+  });
+
+  it("gives up on replies that each bring next to nothing", async () => {
+    const archive = randomBytes(256 * kib);
+    const { options } = await setup({ archive });
+    const server = connection((request) =>
+      served(archive, request, chunks(archive.subarray(request.start, request.start + 1))),
+    );
+    await expect(
+      transferUpdate({
+        ...options,
+        connections: [server],
+        tuning: { ...options.tuning, maxRequestBytes: 32 * kib },
+      }),
+    ).rejects.toMatchObject({ name: "UpdateConnectionLostError", progressed: false });
+    expect(server.requests.length).toBeLessThan(18 * 14);
+  });
+
   it("asks the release again once its signed asset address expires", async () => {
     const archive = randomBytes(96 * kib);
     const { options, newFile } = await setup({ archive });
@@ -287,43 +335,62 @@ describe("transferUpdate", () => {
     expect(server.requests.map(({ url }) => url)).toEqual([release, asset, release, asset]);
   });
 
-  it("replaces a connection that goes silent", async () => {
+  /** Runs a transfer on a clock of its own, half a second at a time, whatever the machine is doing. */
+  async function onFastClock<T>(start: () => Promise<T>, tick = () => undefined as void) {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let running = true;
+    const result = start().finally(() => {
+      running = false;
+    });
+    result.catch(() => undefined);
+    while (running) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      await vi.advanceTimersByTimeAsync(500);
+      tick();
+    }
+    return result;
+  }
+
+  it("replaces a connection that goes silent", async () => {
     const archive = randomBytes(64 * kib);
     const { options, newFile } = await setup({ archive });
     const silent = connection(
       ({ signal }) =>
         new Promise<Reply>((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
-          void vi.advanceTimersByTimeAsync(6_000);
         }),
     );
     const steady = connection((request) => served(archive, request));
-    await transferUpdate({ ...options, connections: [silent, steady] });
+    await onFastClock(() => transferUpdate({ ...options, connections: [silent, steady] }));
     expect(await readFile(newFile)).toEqual(archive);
     expect(silent.reset).toHaveBeenCalledOnce();
     expect(steady.reset).not.toHaveBeenCalled();
   });
 
-  it("waits longer each time for a link that is only slow", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  it("waits longer each time for a link that is only slow, whichever connection it is on", async () => {
     const archive = randomBytes(64 * kib);
     const { options, newFile } = await setup({ archive });
     const waits: number[] = [];
     // Its first byte takes 25 seconds, every time.
+    let answer = () => undefined as void;
     const slow = connection(
       (request) =>
         new Promise<Reply>((resolve, reject) => {
           const openedAt = Date.now();
-          const { signal } = request;
-          signal.addEventListener("abort", () => {
+          request.signal.addEventListener("abort", () => {
             waits.push(Math.round((Date.now() - openedAt) / 5_000) * 5);
-            reject(signal.reason as Error);
+            reject(request.signal.reason as Error);
           });
-          void vi.advanceTimersByTimeAsync(25_000).then(() => resolve(served(archive, request)));
+          answer = () => {
+            if (Date.now() - openedAt >= 25_000) resolve(served(archive, request));
+          };
         }),
     );
-    await transferUpdate({ ...options, connections: [slow] });
+    const connections = Array.from({ length: 6 }, () => slow);
+    await onFastClock(
+      () => transferUpdate({ ...options, connections }),
+      () => answer(),
+    );
     expect(await readFile(newFile)).toEqual(archive);
     expect(slow.reset).toHaveBeenCalledTimes(3);
     expect(waits.slice(0, 3)).toEqual([5, 10, 20]);
@@ -478,6 +545,20 @@ describe("transferUpdate", () => {
     expect(await readFile(newFile)).toEqual(archive);
   });
 
+  it("publishes nothing once cancelled, even with the checksum already read", async () => {
+    const archive = randomBytes(64 * kib);
+    const { options, newFile, partialFile } = await setup({ archive });
+    const server = connection((request) => served(archive, request));
+    const stop = new AbortController();
+    reading.done.mockImplementation(() => stop.abort(new Error("cancelled")));
+    await expect(
+      transferUpdate({ ...options, connections: [server], signal: stop.signal }),
+    ).rejects.toThrow("cancelled");
+    expect(renaming.archive).not.toHaveBeenCalled();
+    expect(await exists(newFile)).toBe(false);
+    expect(await exists(partialFile)).toBe(true);
+  });
+
   it("can be cancelled while antivirus holds the finished archive", async () => {
     const archive = randomBytes(64 * kib);
     const { options, newFile, partialFile } = await setup({ archive });
@@ -533,6 +614,29 @@ describe("fetchUpdateMap", () => {
       fetchUpdateMap({ url: release, connections: [server], signal, tuning }),
     ).rejects.toBeInstanceOf(UpdateServerRefusedError);
     expect(server.requests).toHaveLength(1);
+  });
+
+  it("keeps a reply that is no map out of memory", async () => {
+    let sent = 0;
+    const endless = async function* () {
+      for (;;) {
+        sent += 1024 * kib;
+        yield new Uint8Array(1024 * kib);
+      }
+    };
+    const whole = connection(() => ({ ...refused(200), body: endless() }));
+    await expect(
+      fetchUpdateMap({ url: release, connections: [whole], signal, tuning }),
+    ).rejects.toBeInstanceOf(UpdateServerRefusedError);
+    expect(sent).toBe(65 * 1024 * kib);
+
+    sent = 0;
+    const range = { start: 0, end: 10 };
+    const ranged = connection((request) => served(map, request, endless()));
+    await expect(
+      fetchUpdateMap({ url: release, range, connections: [ranged], signal, tuning }),
+    ).rejects.toBeInstanceOf(UpdateServerRefusedError);
+    expect(sent).toBe(1024 * kib);
   });
 
   it("gives up as a lost connection, which an attempt later may find again", async () => {

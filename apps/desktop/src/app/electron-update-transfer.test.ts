@@ -236,15 +236,20 @@ async function launch(
       reset: () => undefined,
     },
   ]);
-  installUpdateTransfer(updater, { log, connections, tuning: { retryBaseMs: 0 } });
-  const token = new CancellationToken();
+  installUpdateTransfer(updater, {
+    log,
+    connections,
+    tuning: { retryBaseMs: 0, progressBytes: 500 },
+  });
+  let token = new CancellationToken();
   return {
     log,
-    token,
+    cancel: () => token.cancel(),
     progress,
     connections,
     /** Checks, downloads as the app does, and reads what would be installed. */
-    async update(): Promise<Buffer> {
+    async update({ sameToken = false } = {}): Promise<Buffer> {
+      if (!sameToken) token = new CancellationToken();
       await updater.checkForUpdates();
       const [file] = await updater.downloadUpdate(token as never);
       return readFile(file!);
@@ -377,6 +382,27 @@ it("insists on the map of what changed, and never answers its loss with the whol
   expect(host.count("transfer", ".exe") + host.count("library", ".exe")).toBe(0);
 });
 
+it("goes the plain way when a proxy lets next to nothing of a range through", async () => {
+  const release = releases();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  host.fault = ({ range }) => range && release.archive.subarray(range[0], range[0] + 1);
+  const app = await launch(host);
+  await expect(app.update()).rejects.toThrow("ended a range early");
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(1);
+});
+
+it("answers each lost attempt once, even when its token is used again", async () => {
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, newMap: undefined });
+  host.fault = dying(release.archive);
+  const app = await launch(host);
+  await expect(app.update()).rejects.toThrow(offline.message);
+  host.fault = () => undefined;
+  expect(await app.update({ sameToken: true })).toEqual(release.archive);
+});
+
 it("goes the plain way when a network keeps refusing what a small update needs", async () => {
   const release = releases();
   await keepOld(release.old);
@@ -486,7 +512,7 @@ it.each([
   );
   const app = await launch(host);
   host.fault = ({ range }) => {
-    if (range) app.token.cancel();
+    if (range) app.cancel();
     return undefined;
   };
   await expect(app.update()).rejects.toMatchObject({ message: "cancelled" });

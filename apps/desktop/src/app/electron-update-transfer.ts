@@ -105,7 +105,7 @@ export function installUpdateTransfer(
   const partialFileFor = partialFiles(app.getPath("userData"));
   /** Attempts that lost the network while fetching what changed. */
   const lost = new WeakMap<CancellationToken, UpdateConnectionLostError>();
-  /** Attempts in a row that lost it before a byte arrived. */
+  /** Attempts in a row that lost it with next to nothing moved. */
   let fruitless = 0;
 
   /** Stops `work` with its attempt, and remembers whether the attempt lost the network. */
@@ -199,10 +199,10 @@ export function installUpdateTransfer(
       return true;
     if (!(error instanceof UpdateConnectionLostError)) return false;
     // Some networks refuse range requests, or a map, in ways that look like no network at all. A
-    // second attempt in a row that gets nothing goes the plain way, so no copy is stuck for good;
-    // so does the first of a whole archive, which has nothing smaller to continue.
-    fruitless = error.receivedBytes > 0 ? 0 : fruitless + 1;
-    return fruitless > 1 || (!changes && error.heldBytes === 0);
+    // second attempt in a row that gets nowhere goes the plain way, so no copy is stuck for good;
+    // so does the first of a whole archive, unless there is a good part of it to continue.
+    fruitless = error.progressed ? 0 : fruitless + 1;
+    return fruitless > 1 || (!changes && !error.resumable);
   };
 
   const downloadWhole = executor.download.bind(executor);
@@ -230,9 +230,9 @@ export function installUpdateTransfer(
         return destination;
       }
     } catch (error) {
+      lost.delete(token);
       if (!plainMayWork(error, lostChanges !== undefined)) throw error;
     }
-    lost.delete(token);
     const startedAt = performance.now();
     const partialFile = partialFileFor(destination);
     const plain = () => downloadWhole(url, destination, request);
