@@ -293,24 +293,11 @@ it.each(["keyboard", "pointer", "completion"])(
   },
 );
 
-it("never asks Google about an address only the profile's history knows", async () => {
+it("never asks Google about one word with a slash, a whole address or part of one", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
   client = host;
   await host.load();
   const choice = { kind: "profile", profileId: host.getSnapshot().browserProfiles[0]!.id } as const;
-  vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
-    entries: [
-      {
-        url: "http://intranet/payroll",
-        title: "",
-        typedCount: 1,
-        visitCount: 1,
-        lastVisitAt: new Date().toISOString(),
-      },
-    ],
-    icons: [],
-  });
-  await host.browserHistory.load(choice.profileId);
   const asked = vi.fn(async () => ({ data: [], ok: true as const }));
   Object.defineProperty(host.rpc, "browser.searchSuggestions.get", { value: asked });
   const index = startPageIndex({ snapshot: host.getSnapshot(), places: [] });
@@ -332,7 +319,7 @@ it("never asks Google about an address only the profile's history knows", async 
   root = createRoot(container);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    for (const typed of ["intranet/payroll", "payroll dates"]) {
+    for (const typed of ["intranet/pay", "intranet/payroll", "intranet/payroll ", "payroll"]) {
       await act(async () => root?.render(<Harness key={typed} typed={typed} />));
       await act(async () => container.querySelector("input")!.focus());
       await act(async () => vi.advanceTimersByTimeAsync(500));
@@ -340,7 +327,7 @@ it("never asks Google about an address only the profile's history knows", async 
   } finally {
     vi.useRealTimers();
   }
-  expect(asked.mock.calls).toEqual([[{ query: "payroll dates" }]]);
+  expect(asked.mock.calls).toEqual([[{ query: "payroll" }]]);
 });
 
 it("submits via the Go button even after the address input blurs", async () => {

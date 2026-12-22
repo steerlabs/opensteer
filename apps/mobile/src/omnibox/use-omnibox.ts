@@ -6,7 +6,6 @@ import {
   profileAwayWords,
   sameIdentity,
   startPageIndex,
-  startPageInput,
   startPageProfile,
   startPageResults,
   webSearchUrl,
@@ -161,11 +160,7 @@ export function useOmnibox(config: {
   });
 
   const suggests = useSuggestsSearches(hostClient) && browsing;
-  const suggestions = useSearchSuggestions(
-    hostClient,
-    startPageInput(index, { query, history: sources.history }),
-    browsing,
-  );
+  const suggestions = useSearchSuggestions(hostClient, query, browsing);
   const results = useMemo(
     () =>
       startPageResults(index, {

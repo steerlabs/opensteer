@@ -665,6 +665,29 @@ describe("BrowserPreferences v2", () => {
     expect(raw.has(v1Key)).toBe(true);
   });
 
+  it.each([
+    ["another choice", { kind: "profile", profileId: personalId }],
+    ["the same choice again", { kind: "guest" }],
+  ] as const)("keeps %s picked while the profile was being created", async (_what, newer) => {
+    const prefs = new BrowserPreferences(memoryStorage());
+    prefs.setScope({ deploymentId: "dep_1", userId: "usr_1" });
+    prefs.pickBrowser({ kind: "guest" });
+    const dispatch = vi.fn(async () => {
+      prefs.pickBrowser(newer);
+      return {
+        type: "browser.profile.create" as const,
+        profile: { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+      };
+    });
+    const choice = await createLocalProfile(
+      { dispatch: dispatch as never, browserPreferences: prefs },
+      { runnerId: secondRunner, name: "MacBook Air" },
+      "idem-newer-pick",
+    );
+    expect(choice).toBeNull();
+    expect(prefs.browserChoice).toEqual(newer);
+  });
+
   it("does not overwrite a new viewer's preference when createLocalProfile resolves after a viewer change", async () => {
     const storage = memoryStorage();
     const prefs = new BrowserPreferences(storage);

@@ -46,7 +46,7 @@ export function useLocalProfile(
       const asked = request.current;
       const choice = await createLocalProfile(hostClient, asked.offer, asked.key);
       request.current = null;
-      onCreated(choice);
+      if (choice !== null) onCreated(choice);
     },
   });
   const { dismiss, line, run, running } = action;
