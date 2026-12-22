@@ -192,7 +192,6 @@ export class PhoneBrowserManager {
   #visibleHostId: string | null = null;
   /** The view the person's page belongs in, until another page or none is shown. */
   #wantedHostId: string | null = null;
-  #lru = 0;
   #presentationTurn: Promise<unknown> = Promise.resolve();
 
   constructor(input: {
@@ -475,7 +474,6 @@ export class PhoneBrowserManager {
         undefined,
         true,
       );
-      await this.#trimRetained();
       const presentation = this.getTabPresentation(tab.id);
       if (!presentation)
         throw new PhoneBrowserError("target-closed", "The tab closed while opening.");
@@ -652,11 +650,7 @@ export class PhoneBrowserManager {
     if (state.seq <= this.#lifecycleSeq) return;
     const previous = this.#lifecyclePhase;
     this.#publishLifecycle(state);
-    if (previous === state.phase) return;
-    if (state.phase === "active") {
-      if (this.#qualification) await this.#trimRetained();
-      return;
-    }
+    if (previous === state.phase || state.phase === "active") return;
     this.#retireConnection();
     // Native already applied the phase. Advance the shared epoch without setting native foreground.
     await this.#invalidate(
@@ -723,7 +717,6 @@ export class PhoneBrowserManager {
           }),
         );
         await this.#publish(session);
-        if (previous && previous !== tab) await this.#trimRetained();
       } catch (error) {
         if (epoch === this.#epoch && !isLive(tab)) {
           this.#visible = null;
@@ -944,10 +937,7 @@ export class PhoneBrowserManager {
     // lifecycle epoch fence does not strand `loading: true` on return from an app switch.
     if (event.epoch < this.#epoch && !isTabMetadataEvent) return;
     if (event.type === "memoryPressure") {
-      const retained = [...this.#tabs.values()]
-        .filter((tab) => tab.state === "retained")
-        .sort((left, right) => left.lastUsed - right.lastUsed);
-      for (const tab of retained) await this.#discard(tab);
+      for (const tab of this.#tabs.values()) if (tab.state === "retained") await this.#discard(tab);
       if (event.level === "critical" && this.#covered) {
         const covered = this.#tabs.get(this.#covered.tabId);
         if (covered) await this.#discard(covered);
@@ -1009,7 +999,6 @@ export class PhoneBrowserManager {
       }
       if (event.metadata.residency !== "retained")
         await this.#native.suspendTab({ ...this.#ref(tab), state: "retained" });
-      await this.#trimRetained();
       await this.#publish(session);
       if (event.consumerToken && session.remote?.popupFollowVersion === 1)
         await this.#broadcast(session, {
@@ -2462,7 +2451,6 @@ export class PhoneBrowserManager {
       this.#sessions.delete(previous.id);
       await this.#native.finishSessionFiles({ epoch, sessionId: previous.id });
     }
-    await this.#trimRetained();
     return tab;
   }
 
@@ -2485,7 +2473,6 @@ export class PhoneBrowserManager {
       lastDocumentId,
       state,
       dialog: null,
-      lastUsed: ++this.#lru,
       presentationGeneration: 0,
       editingContextId: null,
     };
@@ -2647,7 +2634,6 @@ export class PhoneBrowserManager {
       throw new PhoneBrowserError("target-closed", "The tab closed while resuming.");
     this.#acceptMetadata(tab, metadata);
     tab.state = state;
-    tab.lastUsed = ++this.#lru;
     this.#publishTab(tab);
   }
 
@@ -2671,13 +2657,10 @@ export class PhoneBrowserManager {
       if (this.#covered?.tabId === tab.id) this.#covered = null;
       tab.state = "retained";
       tab.dialog = null;
-      tab.lastUsed = ++this.#lru;
       this.#publishTab(tab);
       if (interrupted) {
         // A native fence parks the now-unmounted view even while foreground-only APIs are paused.
         await this.#invalidate("local-presentation-parked");
-      } else if (!replaced) {
-        await this.#trimRetained();
       }
     } catch (error) {
       if (!replaced && !this.#movedOn(reference.epoch))
@@ -2718,13 +2701,6 @@ export class PhoneBrowserManager {
       this.#tabWork.delete(tab.id);
     }
     this.#publishTab(tab);
-  }
-
-  async #trimRetained(): Promise<void> {
-    const retained = [...this.#tabs.values()]
-      .filter((tab) => tab.state === "retained")
-      .sort((left, right) => left.lastUsed - right.lastUsed);
-    for (const tab of retained.slice(0, Math.max(0, retained.length - 4))) await this.#discard(tab);
   }
 
   async #closeTab(
@@ -3238,7 +3214,6 @@ export class PhoneBrowserManager {
       if (!keepVisible || tab !== visible) {
         if (isLive(tab)) {
           tab.state = "retained";
-          tab.lastUsed = ++this.#lru;
         }
         tab.dialog = null;
       }
@@ -3256,7 +3231,6 @@ export class PhoneBrowserManager {
     }
     if (this.#disposed) return;
     this.#assertEpoch(epoch);
-    if (this.#lifecyclePhase === "active" && !nativeParked) await this.#trimRetained();
   }
 }
 

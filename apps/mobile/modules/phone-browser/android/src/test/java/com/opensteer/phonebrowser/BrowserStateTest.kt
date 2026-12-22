@@ -100,7 +100,7 @@ class BrowserStateTest {
 
   @Test fun popupsAreRetainedEvenWhenBothLiveSlotsAreOccupied() {
     val pool = PoolLedger(retainedLimit = 2)
-    pool.create("person")
+    pool.create("person"); pool.show("person")
     pool.create("agent")
     pool.reserve("failed")
     pool.destroy("failed")
@@ -126,7 +126,7 @@ class BrowserStateTest {
   }
 
   @Test fun twoLiveAndFourRetainedAreGlobalBounds() {
-    val pool = PoolLedger()
+    val pool = PoolLedger(retainedLimit = 3)
     pool.create("person"); pool.create("actor")
     assertEquals("target-suspended", assertThrows(BrowserFailure::class.java) { pool.create("third") }.reason)
     pool.retain("person")
@@ -173,6 +173,11 @@ class BrowserStateTest {
     for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
       assertEquals(emptyList<String>(), pool.retain(from, next = to))
       assertEquals(TabState.RETAINED, pool.resume(to))
+    }
+    // The tab grid stands over the page, so it is put away before the next one is chosen.
+    for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
+      assertEquals(emptyList<String>(), pool.retain(from))
+      pool.resume(to); pool.show(to)
     }
     pool.reserve("f")
     assertEquals(listOf("a"), pool.retain("e", next = "f"))

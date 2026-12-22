@@ -3,7 +3,7 @@ import XCTest
 
 final class TabPoolTests: XCTestCase {
   func testNewDocumentCanRestRetainedWithoutALiveSlot() throws {
-    var pool = TabPoolState()
+    var pool = TabPoolState(retainedLimit: 4)
     try pool.create("person")
     try pool.activate("person", covered: false)
     try pool.create("agent")
@@ -26,7 +26,7 @@ final class TabPoolTests: XCTestCase {
   }
 
   func testLiveSlotsRetainedLRUAndPressure() throws {
-    var pool = TabPoolState()
+    var pool = TabPoolState(retainedLimit: 4)
     for index in 0..<7 { try pool.create("tab-\(index)") }
     try pool.activate("tab-0", covered: false)
     try pool.activate("tab-1", covered: true)
@@ -47,7 +47,7 @@ final class TabPoolTests: XCTestCase {
   }
 
   func testMakingRoomForAPageNeverLetsThatPageGo() throws {
-    var pool = TabPoolState()
+    var pool = TabPoolState(retainedLimit: 4)
     for id in ["a", "b", "c", "d"] {
       try pool.create(id)
       XCTAssertEqual(try pool.suspend(id), [])
@@ -58,6 +58,11 @@ final class TabPoolTests: XCTestCase {
     for (from, to) in [("e", "a"), ("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")] {
       XCTAssertEqual(try pool.suspend(from, for: to), [])
       XCTAssertEqual(pool.tabs[to], .retained)
+      try pool.activate(to, covered: false)
+    }
+    // The tab grid stands over the page, so it is put away before the next one is chosen.
+    for (from, to) in [("e", "a"), ("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")] {
+      XCTAssertEqual(try pool.suspend(from), [])
       try pool.activate(to, covered: false)
     }
     try pool.create("f")

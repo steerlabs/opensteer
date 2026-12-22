@@ -7,7 +7,34 @@ private final class QualificationResponderView: UIView {
 
 @available(iOS 17, *)
 @MainActor extension PhoneBrowserPool {
-  func qualify(epoch: Int) async -> [String: Any] {
+  /// What this build can do on this iOS is the same at every launch, so a pass is remembered. The
+  /// person's own pages wait for this.
+  func qualification(epoch: Int) async -> [String: Any] {
+    let built = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+    let proof = [Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+      String(built?.timeIntervalSince1970 ?? 0), ProcessInfo.processInfo.operatingSystemVersionString].joined(separator: " ")
+    let key = "opensteer.phone-browser.qualified"
+    if built != nil, UserDefaults.standard.string(forKey: key) == proof {
+      return receipt(browser: true, agentActions: true, fileStaging: canStageFiles, details: ["stage": "remembered"])
+    }
+    let result = await qualify(epoch: epoch)
+    if result["agentActions"] as? Bool == true, result["fileStaging"] as? Bool == canStageFiles {
+      UserDefaults.standard.set(proof, forKey: key)
+    }
+    return result
+  }
+
+  private var canStageFiles: Bool {
+    if #available(iOS 18.4, *) { true } else { false }
+  }
+
+  private func receipt(browser: Bool, agentActions: Bool, fileStaging: Bool, details: [String: Any]) -> [String: Any] {
+    ["platform": "ios", "runtimeId": runtimeId, "storageInstanceId": stores.storageInstanceId, "epoch": gate.current,
+      "browser": browser, "sharedControl": browser, "agentActions": agentActions, "cdpBoundary": false,
+      "fileStaging": fileStaging].merging(details) { known, _ in known }
+  }
+
+  private func qualify(epoch: Int) async -> [String: Any] {
     var checks: [String] = []
     var fileStaging = false
     var failure: String?
@@ -193,10 +220,8 @@ private final class QualificationResponderView: UIView {
       try gate.check(epoch)
       stage = "complete"
     } catch { failure = (error as? BrowserRefusal)?.rawValue ?? (error as? BrowserHelperRefusal)?.code ?? "conformance-failed" }
-    return ["platform": "ios", "runtimeId": runtimeId, "storageInstanceId": stores.storageInstanceId,
-      "epoch": gate.current,
-      "browser": failure == nil, "sharedControl": failure == nil, "agentActions": failure == nil && agentFailure == nil,
-      "cdpBoundary": false, "fileStaging": failure == nil && fileStaging,
-      "checks": checks, "failure": failure as Any? ?? NSNull(), "agentFailure": agentFailure as Any? ?? NSNull(), "stage": stage]
+    return receipt(browser: failure == nil, agentActions: failure == nil && agentFailure == nil,
+      fileStaging: failure == nil && fileStaging,
+      details: ["checks": checks, "failure": failure as Any? ?? NSNull(), "agentFailure": agentFailure as Any? ?? NSNull(), "stage": stage])
   }
 }
