@@ -3045,11 +3045,7 @@ export class CloudComputerStore {
     if (rows.length === 0) return [];
     const assigned = await this.fleetEgress.assigned(rows.map(({ id }) => id));
     const now = this.#now();
-    const claimed = rows.flatMap((row) =>
-      row.deploymentId && row.bootstrapReceiptAt
-        ? [DeploymentIdSchema.parse(row.deploymentId)]
-        : [],
-    );
+    const claimed = rows.flatMap((row) => provenDeployment(row) ?? []);
     const heard = new Map<string, HomeHeard | null>(
       claimed.length === 0
         ? []
@@ -3065,15 +3061,10 @@ export class CloudComputerStore {
               .execute()
           ).map((home) => [home.deploymentId, homeHeard(home)] as const),
     );
-    const views = rows.map((row) =>
-      view(
-        row,
-        assigned.has(row.id),
-        this.#options,
-        now,
-        (row.deploymentId && heard.get(row.deploymentId)) || null,
-      ),
-    );
+    const views = rows.map((row) => {
+      const home = provenDeployment(row);
+      return view(row, assigned.has(row.id), this.#options, now, (home && heard.get(home)) || null);
+    });
     const provider = this.#options.workspaces;
     if (!provider || purpose === "directory") return views;
     const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
