@@ -48,7 +48,11 @@ const state = vi.hoisted(() => ({
   alert: vi.fn(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
-  routes: [] as readonly { readonly key: string; readonly name: string }[],
+  routes: [] as readonly {
+    readonly key: string;
+    readonly name: string;
+    readonly params?: object;
+  }[],
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
@@ -144,7 +148,13 @@ vi.mock(
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
-type MenuOption = { readonly id: string; readonly label: string; readonly onPress: () => void };
+type MenuOption = {
+  readonly detail?: string;
+  readonly disabled?: boolean;
+  readonly id: string;
+  readonly label: string;
+  readonly onPress: () => void;
+};
 vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
     accessibilityLabel: string;
@@ -154,7 +164,12 @@ vi.mock("../thread/composer-menu.js", () => ({
     <div aria-label={props.accessibilityLabel} data-native-menu>
       {props.children}
       {(props.options.flat() as MenuOption[]).map((option) => (
-        <button key={option.id} onClick={option.onPress}>
+        <button
+          disabled={option.disabled}
+          key={option.id}
+          onClick={option.onPress}
+          title={option.detail}
+        >
           {option.label}
         </button>
       ))}
@@ -1165,10 +1180,6 @@ it("over the Tabs sheet, puts what is chosen in the page under it and closes bot
 
 describe("a page's own address", () => {
   async function onAddress(profile: "Work" | null, options: Parameters<typeof setup>[0] = {}) {
-    state.routes = [
-      { key: "page", name: "WorkspaceBrowser" },
-      { key: "search", name: "BrowserSearch" },
-    ];
     const w = await setup(options);
     const url = "https://example.org/start";
     const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!.id;
@@ -1178,6 +1189,10 @@ describe("a page's own address", () => {
         : { kind: "page", profileId: BrowserProfileIdSchema.parse(work), url },
     );
     w.open.mockClear();
+    state.routes = [
+      { key: "page", name: "WorkspaceBrowser", params: { tabId: tab.tabId } },
+      { key: "search", name: "BrowserSearch" },
+    ];
     await w.render({ address: { tabId: tab.tabId, url } });
     return { ...w, tab, url, work };
   }
@@ -1204,6 +1219,17 @@ describe("a page's own address", () => {
     );
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("only closes once the page under it shows another tab", async () => {
+    const { snapshot } = await onAddress("Work");
+    const other = [...snapshot.tabs.rows.values()].find(({ title }) => title === "Friday dinner")!;
+    const [page, search] = state.routes;
+    state.routes = [{ ...page!, params: { tabId: other.tabId } }, search!];
+    await act(async () => typeInto(container, "Address", "example.net"));
+    await enter();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.goBack).toHaveBeenCalledOnce();
   });
 
   it("goes there again on Return with the address left as it was, and offers no apps to launch", async () => {
@@ -1393,19 +1419,24 @@ it("keeps a profile picked after holding +, since the person picked it", async (
 /** This phone with a browser of its own, as it is once enrolled, until the case ends. */
 async function withLocalBrowser(
   w: Awaited<ReturnType<typeof setup>>,
-  run: (runnerId: string) => Promise<void>,
+  run: (
+    runnerId: string,
+    manager: PhoneBrowserManager,
+    native: FakePhoneBrowserNative,
+  ) => Promise<void>,
 ) {
   const runnerId = mockIphoneRunnerId;
+  const native = new FakePhoneBrowserNative();
   const manager = new PhoneBrowserManager({
     deploymentId: "deployment",
     runnerId,
     uuid: () => crypto.randomUUID(),
-    native: new FakePhoneBrowserNative(),
+    native,
   });
   await manager.initialize();
   const detach = bindLocalTabs(w.host, "deployment", manager);
   try {
-    await run(runnerId);
+    await run(runnerId, manager, native);
   } finally {
     await act(async () => detach());
     await manager.dispose();
@@ -1472,9 +1503,49 @@ it("gives this phone a profile of its own in one tap, asking for the same one wh
   });
 });
 
-it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
-  // Browsing with Guest, which keeps no history, still shows where the person has been.
+/** Sets what the Home's history holds: each address, in the profile named. */
+function visited(
+  w: Awaited<ReturnType<typeof setup>>,
+  pages: readonly (readonly [string, string])[],
+) {
+  vi.spyOn(w.host.browserHistory, "entries").mockReturnValue(
+    pages.map(([profile, url]) => ({
+      lastVisitAt: new Date().toISOString(),
+      profileId: BrowserProfileIdSchema.parse(
+        w.snapshot.browserProfiles.find(({ name }) => name === profile)!.id,
+      ),
+      title: "",
+      typedCount: 1,
+      url,
+      visitCount: 1,
+    })),
+  );
+}
+
+it("signs no site in once the person chose Guest", async () => {
   const w = await setup();
+  const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!;
+  visited(w, [
+    ["Work", "https://mail.example/inbox"],
+    ["Work", "https://news.example/"],
+  ]);
+  w.host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", work.id)];
+  await w.render();
+  expect(tiles().filter((label) => label.includes("example"))).toEqual(["news.example"]);
+  await act(async () => tile("news.example").click());
+  expect(w.open.mock.calls.at(-1)![0]).toMatchObject({
+    guest: true,
+    url: "https://news.example/",
+  });
+  await type("mail");
+  expect(found()["History"]).toBeUndefined();
+  // A profile chosen again brings its pages back.
+  await press("Work · Mac mini");
+  expect(found()["History"]).toEqual(["mail.example/inbox"]);
+});
+
+it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
+  const w = await setup({ choice: null });
   const personal = w.snapshot.browserProfiles.find((profile) => profile.name === "Personal")!;
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   // What the Host's history holds across the person's profiles: one site visited twice in
@@ -1491,7 +1562,6 @@ it("shows the sites of every profile among Recent, each naming and opening in it
       : [],
   );
   await w.render();
-  expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
   expect(tiles().filter((label) => label.includes("example."))).toEqual([
     "example.org, Personal",
     "example.org, Work",
@@ -1519,6 +1589,8 @@ it("shows the sites of every profile among Recent, each naming and opening in it
 
 it("looks up each history match's favicon in the profile that visited it", async () => {
   const w = await setup();
+  const shopping = w.snapshot.browserProfiles.find(({ name }) => name === "Shopping")!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: shopping.id });
   const profileId = (name: string) =>
     BrowserProfileIdSchema.parse(
       w.snapshot.browserProfiles.find((profile) => profile.name === name)?.id,
@@ -1561,6 +1633,32 @@ it("retries the approved list", async () => {
   expect(places().some((place) => place.startsWith("Phones, "))).toBe(false);
 });
 
+it.each(["waiting", "failed"])(
+  "shows Favorites, Recent and the profile to browse with while the apps are %s",
+  async (approved) => {
+    const w = await setup({ choice: null });
+    visited(w, [
+      ["Work", "https://mail.example/"],
+      ["Work", "https://news.example/"],
+    ]);
+    const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!;
+    w.host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", work.id)];
+    if (approved === "failed") w.list.mockRejectedValue(new Error("Unavailable"));
+    else w.list.mockReturnValue(new Promise(() => undefined));
+    await w.render();
+    expect(sections()).toEqual(["Favorites", "Recent", "Apps and devices"]);
+    expect(tiles()).toEqual(expect.arrayContaining(["news.example, Work", "mail.example, Work"]));
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    // Only the apps wait, or say why they didn't come.
+    expect(container.querySelector('[aria-label="Not loaded yet"]') !== null).toBe(
+      approved === "waiting",
+    );
+    expect(container.querySelector('[aria-label="Try again"]') !== null).toBe(
+      approved === "failed",
+    );
+  },
+);
+
 it.each(["unmount", "blur"])(
   "navigates nobody when the tab opens after the person left (%s)",
   async (leave) => {
@@ -1574,6 +1672,7 @@ it.each(["unmount", "blur"])(
     await w.render();
     await waitFor(appsLoaded, "the apps loaded");
     await act(async () => tile("Notes", await shown("Mac mini")).click());
+    const close = vi.spyOn(w.host, "closeTabs");
     if (leave === "unmount") {
       await act(async () => root!.unmount());
       root = null;
@@ -1582,8 +1681,59 @@ it.each(["unmount", "blur"])(
     await openedTab(w.open);
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.dispatch).not.toHaveBeenCalled();
+    // The window may have had its tab before this asked.
+    expect(close).not.toHaveBeenCalled();
   },
 );
+
+/** Lets a page being opened go, by changing the words or by closing search. */
+async function letGo(how: string) {
+  if (how === "edit") return type("example.org");
+  await act(async () => root!.unmount());
+  root = null;
+}
+
+it.each(["edit", "close"])("leaves no page behind on another computer after a %s", async (how) => {
+  const w = await setup();
+  const gate = Promise.withResolvers<void>();
+  w.open.mockImplementationOnce(async (target, options) => {
+    await gate.promise;
+    return w.openTab(target, options);
+  });
+  await w.render();
+  await press("Work · Mac mini");
+  await type("example.com");
+  await submit();
+  await letGo(how);
+  await act(async () => gate.resolve());
+  const { tabId } = await openedTab(w.open);
+  await vi.waitFor(() => expect(w.snapshot.tabs.get(tabId)).toBeUndefined());
+  expect(state.dispatch).not.toHaveBeenCalled();
+});
+
+it.each(["edit", "close"])("leaves no page behind on this phone after a %s", async (how) => {
+  const w = await setup();
+  await withLocalBrowser(w, async (_runnerId, manager, native) => {
+    const gate = Promise.withResolvers<void>();
+    const create = native.createLocalTab.bind(native);
+    const creating = vi.spyOn(native, "createLocalTab").mockImplementation(async (input) => {
+      await gate.promise;
+      return create(input);
+    });
+    await w.render();
+    await type("example.com");
+    await submit();
+    const { tabId } = creating.mock.calls[0]![0];
+    expect(w.snapshot.tabs.get(tabId)).toBeDefined();
+    await letGo(how);
+    // Gone from the list at once, before the phone's browser answers.
+    expect(w.snapshot.tabs.get(tabId)).toBeUndefined();
+    await act(async () => gate.resolve());
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    expect(w.snapshot.tabs.get(tabId)).toBeUndefined();
+    expect(state.dispatch).not.toHaveBeenCalled();
+  });
+});
 
 it("populates multi-window menus for favorite and Recent Mac apps while Your apps is selected", async () => {
   const w = await setup();
@@ -1802,6 +1952,26 @@ it("clears what was typed without dropping the keyboard or the chosen profile", 
   expect(w.open).not.toHaveBeenCalled();
 });
 
+it("switches to an open tab whose computer is offline, which says so on its own screen", async () => {
+  const w = await setup();
+  const coffee = [...w.snapshot.tabs.rows.values()].find(
+    ({ title }) => title === "Coffee shortlist",
+  )!;
+  w.host.patchLocalTab(coffee.tabId, { state: "unavailable" });
+  await w.render();
+  await type("coffee");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="search-row:tab"]')!.click(),
+  );
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: { arrival: "card", deploymentId: "deployment", tabId: coffee.tabId },
+    },
+  });
+});
+
 it("names an untitled page by its address, then its site", async () => {
   const w = await setup();
   const url = "https://example.org/";
@@ -1827,8 +1997,8 @@ it("opens the address typed on Return, with a tab already there offered under it
   expect(w.open).toHaveBeenCalledOnce();
 });
 
-it("keeps the profile a person began typing with, and says why when its computer went offline", async () => {
-  const w = await setup({ choice: null });
+/** Lets a case take the Mac mini, where Work lives, offline once search is drawn. */
+function macMini(w: Awaited<ReturnType<typeof setup>>) {
   const listeners = new Set<() => void>();
   const subscribe = w.host.subscribe.bind(w.host);
   vi.spyOn(w.host, "subscribe").mockImplementation((listener) => {
@@ -1839,28 +2009,43 @@ it("keeps the profile a person began typing with, and says why when its computer
       off();
     };
   });
-  await w.render();
-  await type("example.com");
-  const offline = {
-    ...w.snapshot,
-    browserPlacements: w.snapshot.browserPlacements.map((placement) =>
-      placement.label === "Mac mini" ? { ...placement, available: false } : placement,
-    ),
-    machines: w.snapshot.machines.map((machine) =>
-      machine.name === "Mac mini" ? { ...machine, status: "offline" as const } : machine,
-    ),
+  return {
+    goesOffline: () => {
+      const offline = {
+        ...w.snapshot,
+        browserPlacements: w.snapshot.browserPlacements.map((placement) =>
+          placement.label === "Mac mini" ? { ...placement, available: false } : placement,
+        ),
+        machines: w.snapshot.machines.map((machine) =>
+          machine.name === "Mac mini" ? { ...machine, status: "offline" as const } : machine,
+        ),
+      };
+      vi.spyOn(w.host, "getSnapshot").mockImplementation(() => offline);
+      return act(async () => {
+        for (const listener of listeners) listener();
+      });
+    },
   };
-  vi.spyOn(w.host, "getSnapshot").mockImplementation(() => offline);
-  await act(async () => {
-    for (const listener of listeners) listener();
-  });
-  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
-  await submit();
-  expect(w.open).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
-    "Work is on Mac mini, which is offline.",
-  );
-});
+}
+
+it.each(["began typing with", "picked"])(
+  "keeps the profile a person %s, and says why when its computer went offline",
+  async (how) => {
+    const w = await setup(how === "picked" ? {} : { choice: null });
+    const mac = macMini(w);
+    await w.render();
+    if (how === "picked") await press("Work · Mac mini");
+    else await type("example.com");
+    await mac.goesOffline();
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    if (how === "picked") await type("example.com");
+    await submit();
+    expect(w.open).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+      "Work is on Mac mini, which is offline.",
+    );
+  },
+);
 
 it("browses with what is online when the chosen profile's computer is offline, keeping the choice", async () => {
   const w = await setup();
@@ -1868,6 +2053,12 @@ it("browses with what is online when the chosen profile's computer is offline, k
   w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: travel.id });
   await w.render();
   expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  // Its item says where it lives and why it can't be chosen.
+  const item = [...container.querySelectorAll<HTMLButtonElement>("[data-native-menu] button")].find(
+    ({ textContent }) => textContent!.startsWith("Travel"),
+  )!;
+  expect(item.disabled).toBe(true);
+  expect(item.title).toMatch(/^Travel is on .+, which is offline\.$/u);
   await type("example.com");
   await submit();
   expect(w.open).toHaveBeenCalledOnce();
@@ -1965,17 +2156,13 @@ describe("Google's suggestions", () => {
   const bank = ["hotels", "home depot", "homewood suites", "how to boil an egg", "hulu"];
 
   it("stand under what was typed, then a few pages from history, then open tabs", async () => {
-    const w = await setup();
-    const personal = w.snapshot.browserProfiles.find(({ name }) => name === "Personal")!.id;
-    vi.spyOn(w.host.browserHistory, "entries").mockReturnValue(
-      ["hotels.example", "house.example", "horse.example", "hood.example"].map((site) => ({
-        lastVisitAt: new Date().toISOString(),
-        profileId: BrowserProfileIdSchema.parse(personal),
-        title: site,
-        typedCount: 1,
-        url: `https://${site}/`,
-        visitCount: 1,
-      })),
+    const w = await setup({ choice: null });
+    visited(
+      w,
+      ["hotels.example", "house.example", "horse.example", "hood.example"].map((site) => [
+        "Personal",
+        `https://${site}/`,
+      ]),
     );
     suggest(w.host, (query) => bank.filter((row) => row.startsWith(query)));
     await w.render();
@@ -1993,6 +2180,22 @@ describe("Google's suggestions", () => {
     expect(w.open.mock.calls.at(-1)![0]).toMatchObject({
       url: "https://www.google.com/search?q=home%20depot",
     });
+  });
+
+  it("are never asked for an address only the person's history knows", async () => {
+    const w = await setup({ choice: null });
+    visited(w, [["Personal", "http://intranet/payroll"]]);
+    const asked = suggest(w.host, () => bank);
+    await w.render();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await type("intranet/payroll");
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(asked).not.toHaveBeenCalled();
+    expect(found()["Website"]).toEqual(["intranet/payroll"]);
   });
 
   it("come after open tabs in a search from Tabs", async () => {

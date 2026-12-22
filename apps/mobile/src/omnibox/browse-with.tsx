@@ -1,4 +1,5 @@
 import {
+  profileAwayWords,
   sameIdentity,
   type BrowserIdentityChoice,
   type StartPageProfileChoice,
@@ -29,6 +30,7 @@ export function BrowseWith(props: {
   const { presentation } = props.selected;
   const { create, creating } = props.localProfile;
   const profiles: readonly NativeMenuOption[] = props.profiles.map((profile) => ({
+    ...(profile.away === null ? {} : { detail: profileAwayWords(profile)! }),
     disabled: !profile.available,
     id: profile.identity.kind === "guest" ? "guest" : profile.identity.profileId,
     label:

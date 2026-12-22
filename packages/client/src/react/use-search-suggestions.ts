@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
-import { parseNavigationInput } from "../host/navigation-input.js";
+import type { NavigationInput } from "../host/navigation-input.js";
 import { unwrapRpcResult } from "../host/rpc-result.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
@@ -20,23 +20,27 @@ export function useSuggestsSearches(client: HostClient): boolean {
 }
 
 /**
- * Google's suggestions for `typed`, asked of the Home while `active`: none for an address, without
- * a connection, or once the person turns them off. An answer to words since changed is dropped.
- * Until the new one arrives, the rows that still start with what is typed stay in place, so the
- * list never empties between two letters.
+ * Google's suggestions for what is typed, asked of the Home while `active`: none for an address
+ * (`startPageInput` says which it is, as the results do), without a connection, or once the person
+ * turns them off. An answer to words since changed is dropped, and the last one stays while the
+ * search is still being typed, so the list never empties before the next.
  */
 export function useSearchSuggestions(
   client: HostClient,
-  typed: string,
+  input: NavigationInput,
   active: boolean,
 ): readonly string[] {
-  const [answer, setAnswer] = useState({ query: "", rows: none });
+  const [answer, setAnswer] = useState<{
+    readonly client: HostClient;
+    readonly rows: readonly string[];
+  } | null>(null);
   const suggests = useSuggestsSearches(client);
-  const input = parseNavigationInput(typed);
   const query =
     active && suggests && input.kind === "search" && input.query.length <= longestQuery
       ? input.query
       : null;
+  // An answer goes with its search, and never to another Home.
+  if (answer !== null && (query === null || answer.client !== client)) setAnswer(null);
   useEffect(() => {
     if (query === null) return;
     let current = true;
@@ -48,7 +52,7 @@ export function useSearchSuggestions(
           .then(unwrapRpcResult)
           .catch(() => none)
           .then((rows) => {
-            if (current) setAnswer({ query, rows });
+            if (current) setAnswer({ client, rows });
           });
       },
       Math.max(0, Math.ceil(requestSpacingMs - waited)),
@@ -58,10 +62,5 @@ export function useSearchSuggestions(
       clearTimeout(timer);
     };
   }, [client, query]);
-  return useMemo(() => {
-    if (query === null) return none;
-    if (answer.query === query) return answer.rows;
-    const start = query.toLocaleLowerCase();
-    return answer.rows.filter((row) => row.toLocaleLowerCase().startsWith(start));
-  }, [answer, query]);
+  return answer?.rows ?? none;
 }

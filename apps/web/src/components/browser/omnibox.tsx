@@ -11,6 +11,7 @@ import {
 import {
   everyProfile,
   inlineAutocomplete,
+  startPageInput,
   startPageResults,
   type BrowserIdentityChoice,
   type HostClient,
@@ -78,7 +79,6 @@ export function useOmnibox(options: {
   const [dirty, setDirty] = useState(!!options.initialValue);
   useSyncExternalStore(hostClient.browserHistory.subscribe, hostClient.browserHistory.getRevision);
   const composing = useRef(false);
-  const suggestions = useSearchSuggestions(hostClient, raw, focused && open && !composing.current);
   const suppress = useRef(false);
   const pointer = useRef<{ x: number; y: number; select: boolean; dragged: boolean } | null>(null);
   const selection = useRef<{ start: number; end: number } | null>(null);
@@ -104,6 +104,11 @@ export function useOmnibox(options: {
   const computeRows =
     (focused || open || dirty || options.historyActive === true) && index.profiles.length > 0;
   const history = computeRows ? hostClient.browserHistory.entries(historyScope) : [];
+  const suggestions = useSearchSuggestions(
+    hostClient,
+    startPageInput(index, { query: raw, history }),
+    focused && open && !composing.current,
+  );
   let rows: readonly StartPageResult[] = noResults;
   if (computeRows) {
     const historyPages = new Set(history.map((entry) => historyPage(entry.profileId, entry.url)));

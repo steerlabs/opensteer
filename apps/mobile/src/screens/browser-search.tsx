@@ -18,7 +18,13 @@ import {
 } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
-import { selectedTabParams, shownTabParams, tabRoute } from "../browser/surface-route.js";
+import {
+  paramsTabId,
+  selectedTabParams,
+  shownTabParams,
+  tabRoute,
+  type TabRoute,
+} from "../browser/surface-route.js";
 import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import { GuestComputers, SearchResults } from "../omnibox/search-results.js";
@@ -92,17 +98,20 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
     const { index, routes } = navigation.getState()!;
     const sheet = routes[index - 1]?.name === "BrowserTabs";
     const closing = sheet ? 2 : 1;
-    return { closing, key: routes[index - closing]!.key, sheet };
-  }, [navigation]);
+    const { key, params } = routes[index - closing]!;
+    const change = (next: Partial<TabRoute>) => {
+      // A page whose address was edited may show another tab by now, which stays as it is.
+      if (address === null || paramsTabId(params) === address.tabId)
+        navigation.dispatch({ ...CommonActions.setParams(next), source: key });
+    };
+    return { change, closing, sheet };
+  }, [address, navigation]);
   const show = useCallback(
     (tabId: TabId, created: boolean) => {
       const below = under();
       if (below === null) return;
       if (below.sheet || (address !== null && !created)) {
-        navigation.dispatch({
-          ...CommonActions.setParams((below.sheet ? selectedTabParams : shownTabParams)(tabId)),
-          source: below.key,
-        });
+        below.change((below.sheet ? selectedTabParams : shownTabParams)(tabId));
         navigation.dispatch(StackActions.pop(below.closing));
       } else
         navigation.dispatch(
@@ -124,10 +133,7 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
             go: (url: string, typed: boolean) => {
               const below = under();
               if (below === null) return;
-              navigation.dispatch({
-                ...CommonActions.setParams({ goTo: { typed, url } }),
-                source: below.key,
-              });
+              below.change({ goTo: { typed, url } });
               navigation.goBack();
             },
           },
