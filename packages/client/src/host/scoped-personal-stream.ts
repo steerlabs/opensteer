@@ -162,7 +162,7 @@ export class ScopedPersonalStream {
   readonly #whenQuiet: CheckpointQuietGate | undefined;
   #candidate: ShellCandidate | undefined;
   /** Arrived too late to supply this socket's cursor. Never settle it against that attach. */
-  #lateShell: ShellCandidate | undefined;
+  #lateShell: (ShellCandidate & { fence: number }) | undefined;
   /** Only login-bound storage can be read and shown before a socket attempt. */
   #startup: Promise<void> | "read" | undefined;
   #identity: ScopedPersonalIdentity | undefined;
@@ -198,6 +198,7 @@ export class ScopedPersonalStream {
    * newer than a sign-out.
    */
   #fence: Promise<number> | undefined;
+  #failedFenceOn = -1;
   readonly #tabs: PersonalTabsPort | undefined;
   /** Set once this viewer's saved tabs were taken in, and none are written before: the last save. */
   #savedTabs: { value: string | undefined } | undefined;
@@ -317,10 +318,11 @@ export class ScopedPersonalStream {
     if (!candidate) return;
     if (this.#startup) {
       candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
+      if (this.#tabs && (await this.cache.fence(candidate.identity)) !== shell.fence) return;
       if (this.#authority !== authority || this.#identity) return;
       this.#fence = Promise.resolve(shell.fence);
       if (this.#send) {
-        this.#lateShell = candidate;
+        this.#lateShell = { ...candidate, fence: shell.fence };
         return;
       }
       this.#candidate = candidate;
@@ -427,14 +429,17 @@ export class ScopedPersonalStream {
     }
     this.shell.begin(++this.#generation, true);
     // A refusal also disconnects, then clears the viewer in the same turn.
-    if (this.#lateShell)
-      queueMicrotask(() => {
-        if (!this.#lateShell || this.#send) return;
-        this.#candidate = this.#lateShell;
-        this.#lateShell = undefined;
-        this.#installShell(this.#candidate);
-        this.#reconcile();
-      });
+    const late = this.#lateShell;
+    if (late)
+      void this.cache!.fence(late.identity)
+        .then((fence) => {
+          if (late !== this.#lateShell || this.#send || fence !== late.fence) return;
+          this.#candidate = late;
+          this.#lateShell = undefined;
+          this.#installShell(late);
+          this.#reconcile();
+        })
+        .catch(() => undefined);
   }
 
   revokeDetails(affected: readonly PersonalSubscriptionId[]) {
@@ -553,7 +558,12 @@ export class ScopedPersonalStream {
     // Nothing is written over a record that could not be read: it is read again first.
     if (!this.#savedTabs) {
       const read = await this.#readTabs(identity);
-      if (current() && read) this.#showTabs(read);
+      if (!current()) return;
+      if (!read) {
+        this.#dirty.set("tabs", undefined);
+        return;
+      }
+      this.#showTabs(read);
     }
     const state = this.#tabs.saved();
     const value = JSON.stringify(state);
@@ -568,7 +578,7 @@ export class ScopedPersonalStream {
             state,
           },
           current,
-          (await this.#takeFence(identity)) ?? -1,
+          (await this.#fence) ?? -1,
           this.#sessionId,
         )
         .catch(() => false));
@@ -580,7 +590,16 @@ export class ScopedPersonalStream {
 
   #takeFence(identity: ScopedPersonalIdentity): Promise<number> | undefined {
     if (!this.cache) return;
-    return (this.#fence ??= this.cache.fence(identity).catch(() => -1));
+    // Only a confirmed connection can retry. A later flush could already be past sign-out.
+    if (this.#failedFenceOn !== -1 && this.#failedFenceOn !== this.#attachment) {
+      this.#fence = undefined;
+      this.#failedFenceOn = -1;
+    }
+    const attachment = this.#attachment;
+    return (this.#fence ??= this.cache.fence(identity).catch(() => {
+      this.#failedFenceOn = attachment;
+      return -1;
+    }));
   }
 
   setBackground(background: boolean) {
@@ -749,7 +768,10 @@ export class ScopedPersonalStream {
       frame.type === "host.synchronized" &&
       !this.#shellReady &&
       frame.throughSequence === previous.through;
-    if (firstCut) this.#shellReady = true;
+    if (firstCut) {
+      this.#shellReady = true;
+      if (this.#identity) void this.#takeFence(this.#identity);
+    }
     // A frame that does not follow this cut breaks the Host's ordering; start the scope over.
     if (!this.shell.apply(frame)) {
       this.repairShell();
@@ -1370,7 +1392,7 @@ export class ScopedPersonalStream {
     this.#dirty.clear();
     const identity = this.#identity;
     if (!identity) return;
-    const written = this.#takeFence(identity);
+    const written = this.#fence;
     if (!written) return;
     for (const [key, entry] of dirty) {
       const checkpoint = this.#checkpointOf(entry);

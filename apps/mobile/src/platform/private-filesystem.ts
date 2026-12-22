@@ -192,7 +192,7 @@ export function createDocumentPrivateFilesystem(
 
     async directoryEmpty(path): Promise<boolean> {
       const directory = filesystem.directory(within(path));
-      return !directory.exists || directory.list().length === 0;
+      return !directory.exists || (await filesystem.listDirectory(path)).length === 0;
     },
 
     async ensureDirectory(path): Promise<void> {

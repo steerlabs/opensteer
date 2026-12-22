@@ -49,6 +49,7 @@ export async function phoneWithNoHome(...titles: readonly string[]) {
     }),
   );
   const saved: SavedDeviceTabs = {
+    deviceId: null,
     tabs: rows,
     layout: { revision: rows.length, items: rows.map(({ tabId }) => ({ kind: "tab", tabId })) },
     outbox: [],

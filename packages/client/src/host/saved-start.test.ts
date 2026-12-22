@@ -165,6 +165,26 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
 
 afterEach(() => vi.useRealTimers());
 
+test("web and desktop can checkpoint again when a new socket confirms the same viewer after a failed fence read", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const fence = vi.fn(cache.fence).mockRejectedValueOnce(new Error("read refused"));
+  const f = fixture({ ...cache, fence });
+  f.syncShell();
+  f.stream.flushCheckpoints();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fence).toHaveBeenCalledOnce();
+  expect(storage.values.size).toBe(0);
+  f.stream.attach((frame) => {
+    if (frame.type === "client.attach") f.shell.generation = frame.generation;
+  });
+  f.syncShell();
+  f.stream.flushCheckpoints();
+  await vi.waitFor(() => expect(storage.values.size).toBe(1));
+  expect(fence).toHaveBeenCalledTimes(2);
+  f.stream.clear(false);
+});
+
 test("fences a pending write at generation replacement and checkpoints installed removals with the cursor", async () => {
   const commits: PersonalStreamCheckpoint[] = [];
   const entered = Promise.withResolvers<void>();

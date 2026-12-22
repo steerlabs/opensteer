@@ -33,9 +33,9 @@ export async function localTabsFixture(
     browserProfiles: [{ id: f.binding.profileId, name: "Saved", homeRunnerId: f.fence.runnerId }],
     tabs,
   } as unknown as HostSnapshot;
-  const sync = vi.fn<HostClient["syncLocalTabs"]>(async () => ({
-    tabs: [],
-    layout,
+  const sync = vi.fn<HostClient["syncLocalTabs"]>(async (input) => ({
+    tabs: input.tabs.flatMap(({ tabId }) => tabs.get(tabId) ?? []),
+    layout: { ...tabs.layout, revision: tabs.layout.revision + 1 },
     closeTabIds: [],
   }));
   /** Reads the Home's list afresh. Here it says again what is held, unless a test answers. */

@@ -102,7 +102,11 @@ it("coalesces commits and titles, keeps progress local, and reconciles a Host cl
     expect(f.sync.mock.calls.at(-1)![0].tabs[0]?.title).toBe("Latest");
     f.connect(false);
     const apply = vi.spyOn(f.manager, "applyHostClosedTabs");
-    f.sync.mockResolvedValueOnce({ tabs: [], layout: f.layout, closeTabIds: [tabId] });
+    f.sync.mockResolvedValueOnce({
+      tabs: [],
+      layout: { revision: f.tabs.layout.revision + 1, items: [] },
+      closeTabIds: [tabId],
+    });
     f.connect(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(apply).toHaveBeenCalledExactlyOnceWith([tabId]);
@@ -263,6 +267,27 @@ it.each([
       }));
       const closes = Array.from({ length: count }, () => createLocalTabId());
       vi.spyOn(f.manager, "describeLocalTabs").mockReturnValue(tabs);
+      const now = new Date().toISOString();
+      f.tabs.seed({
+        tabs: closes.map((tabId) =>
+          TabSchema.parse({
+            tabId,
+            kind: "page",
+            computer: { computerId: f.guest.computerId, name: "Phone" },
+            title: "Test",
+            url: f.guest.url,
+            profile: null,
+            groupId: null,
+            openedBy: "person",
+            state: "open",
+            usedBy: [],
+            createdAt: now,
+            updatedAt: now,
+          }),
+        ),
+        layout: { revision: 1, items: closes.map((tabId) => ({ kind: "tab", tabId })) },
+        complete: true,
+      });
       for (const tabId of closes) f.tabs.closeHere(tabId);
       const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
       f.sync.mockReturnValueOnce(first.promise);
@@ -334,7 +359,15 @@ it.each([
     // Nothing of a page goes with a kept tab, so the Home has it asleep.
     expect(f.sync.mock.calls.flatMap(([input]) => input.tabs)).toEqual(
       pinned
-        ? [{ tabId, profileId: f.binding.profileId, title: expect.any(String), url: f.guest.url }]
+        ? [
+            {
+              tabId,
+              generation: 1,
+              profileId: f.binding.profileId,
+              title: expect.any(String),
+              url: f.guest.url,
+            },
+          ]
         : [],
     );
   } finally {

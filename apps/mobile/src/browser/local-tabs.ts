@@ -1,9 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
   workspaceBrowsers,
-  keepPinnedTab,
   machineSelfRunnerId,
-  outboxUrl,
+  openableUrl,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -32,7 +31,7 @@ const bindings = new WeakMap<
      * Pages opened again here from a tab's row, by the generation it had: the Home's count of that
      * tab's closings. A tab opened here is in its first.
      */
-    readonly reopened: Map<TabId, number | undefined>;
+    readonly reopened: Map<TabId, number>;
     /** Tabs of this phone the Home opens: ones the phone refused, or whose page closed itself. */
     readonly leftToHome: Set<TabId>;
     readonly watched: Map<TabId, () => void>;
@@ -141,23 +140,8 @@ export function useTabProgress(hostClient: HostClient, tabId: string | null): nu
   return useSyncExternalStore(subscribe, get, get);
 }
 
-function canonicalSyncTabsKey(tabs: readonly LocalTabDescriptor[]): string {
-  // Ignore fractional progress changes in the dedupe key so a burst of progress ticks cannot force
-  // an identical Host sync even if something else poked the scheduler.
-  return JSON.stringify(
-    tabs.map((tab) => ({
-      tabId: tab.tabId,
-      profileId: tab.profileId,
-      guestContextId: tab.guestContextId,
-      openerTabId: tab.openerTabId,
-      generation: tab.generation,
-      url: tab.url,
-      title: tab.title,
-      pendingUrl: tab.pendingUrl,
-      navigationError: tab.navigationError,
-      residency: tab.residency,
-    })),
-  );
+function pageKey({ progress: _progress, ...page }: LocalTabDescriptor) {
+  return JSON.stringify(page);
 }
 
 function computer(client: HostClient, manager: PhoneBrowserManager): Tab["computer"] {
@@ -165,7 +149,9 @@ function computer(client: HostClient, manager: PhoneBrowserManager): Tab["comput
     .getSnapshot()
     .machines.find((device) => machineSelfRunnerId(device) === manager.runnerId);
   return {
-    computerId: DeviceIdSchema.parse(machine?.id ?? manager.runnerId),
+    computerId: DeviceIdSchema.parse(
+      machine?.id ?? client.getSnapshot().tabs.deviceId ?? manager.runnerId,
+    ),
     name: machine?.name ?? "This phone",
   };
 }
@@ -234,18 +220,19 @@ export function publishLocalTab(
     const changed = (Object.keys(patch) as (keyof typeof patch)[]).some(
       (key) => existing[key] !== patch[key],
     );
-    if (changed) client.patchLocalTab(tabId, patch);
+    if (changed) {
+      tabs.moveHere(tabId, url, tab.title, pageGeneration(client, tabId));
+      client.patchLocalTab(tabId, patch);
+    }
   } else
     tabs.openHere(
       { ...pageRow(client, manager, tabId, tab.profileId ?? null, url), ...patch },
       afterTabId,
     );
-  tabs.moveHere(tabId, url, tab.title, pageGeneration(client, tabId));
 }
 
-function pageGeneration(client: HostClient, tabId: TabId): number | undefined {
-  const reopened = bindings.get(client)?.reopened;
-  return reopened?.has(tabId) ? reopened.get(tabId) : 1;
+function pageGeneration(client: HostClient, tabId: TabId): number {
+  return bindings.get(client)?.reopened.get(tabId) ?? 1;
 }
 
 /** The page here is of a tab that is gone: closed here, or closed and opened again elsewhere. */
@@ -253,10 +240,7 @@ function outlived(client: HostClient, tabId: TabId): boolean {
   const { tabs } = client.getSnapshot();
   const generation = pageGeneration(client, tabId);
   const now = tabs.get(tabId)?.generation;
-  return (
-    tabs.outbox.get(tabId)?.kind === "closed" ||
-    (generation !== undefined && now !== undefined && now !== generation)
-  );
+  return tabs.outbox.get(tabId)?.kind === "closed" || (now !== undefined && now > generation);
 }
 
 /** Device-owned pages work without an agent channel even on a connected phone. */
@@ -303,7 +287,7 @@ function reopenOnPhone(client: HostClient, tab: Tab): void {
   const url = tab.url ?? "about:blank";
   const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
   starting.add(tabId);
-  reopened.set(tabId, tab.generation);
+  reopened.set(tabId, tab.generation ?? 1);
   void manager
     .openLocalTab({
       tabId,
@@ -451,11 +435,7 @@ export function onLocalCloseSynced(client: HostClient, tabId: TabId, listener: (
   };
 }
 
-/**
- * One serial sync per enrolled phone and authenticated Host. It sends what the tab store's outbox
- * holds, with what each page running here shows now, and only once the Home's own list has been
- * read on this connection: what was done here is judged by that list first.
- */
+/** One sender per phone. Each batch is built after the previous answer has been applied. */
 export function bindLocalTabs(
   client: HostClient,
   deploymentId: string,
@@ -465,7 +445,7 @@ export function bindLocalTabs(
   const closeReceipts = new Map<TabId, () => void>();
   const leftToHome = new Set<TabId>();
   const starting = new Set<TabId>();
-  const reopened = new Map<TabId, number | undefined>();
+  const reopened = new Map<TabId, number>();
   const binding = {
     deploymentId,
     manager,
@@ -480,20 +460,19 @@ export function bindLocalTabs(
   const current = () => bindings.get(client) === binding;
   const store = client.getSnapshot().tabs;
   let connected = false;
-  let listed = false;
   let dirty = false;
   let sending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryMs = 0;
-  let lastAckedTabsKey: string | null = null;
-  let partial: { key: string; tabsSent: number } | undefined;
+  const reported = new Map<TabId, string>();
   let connectionGeneration = 0;
   const acknowledged = new Set<TabId>();
   const closing = new Map<TabId, Promise<void>>();
   function closeFromHost(tabId: TabId) {
     const pending = closing.get(tabId);
     if (pending) return pending;
-    if (!manager.getTabPresentation(tabId)) return;
+    if (!starting.delete(tabId) && !manager.getTabPresentation(tabId)) return;
+    reported.delete(tabId);
     watched.get(tabId)?.();
     watched.delete(tabId);
     reopened.delete(tabId);
@@ -510,117 +489,79 @@ export function bindLocalTabs(
       void sync();
     }, retryMs || 80);
   }
-  /** Leaves out, once listed, whatever the Home would refuse, and the rest of a request with it. */
-  function pending() {
-    const { browserProfiles } = client.getSnapshot();
-    const refused = ({ profileId }: { readonly profileId: string | null }) =>
-      listed &&
-      profileId !== null &&
-      !browserProfiles.some(
-        ({ homeRunnerId, id }) =>
-          id === profileId && (homeRunnerId ?? manager.runnerId) === manager.runnerId,
-      );
-    const tabs = manager.describeLocalTabs().flatMap((page): LocalTabDescriptor[] => {
-      if (refused(page)) return [];
-      const { generation: _native, ...descriptor } = page;
-      const generation = pageGeneration(client, page.tabId);
-      return [generation === undefined ? descriptor : { ...descriptor, generation }];
-    });
-    const running = new Set(tabs.map(({ tabId }) => tabId));
-    const closedTabIds: TabId[] = [];
-    for (const [tabId, entry] of store.outbox) {
-      if (entry.kind === "closed") {
-        closedTabIds.push(tabId);
-        continue;
+  function batch() {
+    const tabs: LocalTabDescriptor[] = [];
+    const closedTabs: { tabId: TabId; generation: number }[] = [];
+    const running = new Set<TabId>();
+    for (const page of manager.describeLocalTabs()) {
+      const { tabId } = page;
+      running.add(tabId);
+      if (outlived(client, tabId) || closing.has(tabId)) continue;
+      const entry = store.outbox.get(tabId);
+      const tab = { ...page, generation: pageGeneration(client, tabId) };
+      if (entry) {
+        tab.url = openableUrl(entry.tab.url);
+        tab.title = entry.tab.title.slice(0, 1024);
       }
-      const tab = store.get(tabId);
-      if (!tab || running.has(tabId) || starting.has(tabId) || manager.getTabPresentation(tabId))
-        continue;
-      const profileId = tab.profile?.profileId ?? null;
-      // A tab the Home does not have can open nowhere without its profile.
-      if (refused({ profileId })) store.discardUnregisteredTab(tabId);
-      else
+      if (tabs.length < tabsMaxPerMutation && (entry || reported.get(tabId) !== pageKey(tab)))
+        tabs.push(tab);
+    }
+    for (const id of reported.keys()) if (!running.has(id)) reported.delete(id);
+    for (const [tabId, { kind, tab, afterTabId }] of store.outbox) {
+      if (kind === "closed") {
+        if (closedTabs.length < tabsMaxPerMutation)
+          closedTabs.push({ tabId, generation: tab.generation });
+      } else if (tabs.length < tabsMaxPerMutation && !running.has(tabId) && !starting.has(tabId)) {
         tabs.push({
           tabId,
-          profileId,
-          url: outboxUrl(entry),
+          profileId: tab.profile?.profileId ?? null,
+          url: openableUrl(tab.url),
           title: tab.title.slice(0, 1024),
-          generation: (entry.kind === "moved" && entry.generation) || 1,
-          ...(entry.kind === "opened" && entry.afterTabId ? { openerTabId: entry.afterTabId } : {}),
+          generation: tab.generation,
+          ...(afterTabId ? { openerTabId: afterTabId } : {}),
         });
+      }
     }
-    return { closedTabIds, tabs };
+    return { tabs, closedTabs, receipts: [...acknowledged].slice(0, tabsMaxPerMutation) };
   }
+
   async function sync() {
     if (!current() || !connected) return;
-    let snapshot = pending();
-    dirty = false;
-    const nothing = () =>
-      !snapshot.tabs.length && !snapshot.closedTabIds.length && !acknowledged.size;
-    if (nothing()) return;
     sending = true;
     const generation = connectionGeneration;
     try {
-      if (!listed) {
-        await client.refresh({ resources: ["tab", "browser-profile"] });
-        if (!current() || generation !== connectionGeneration) return;
-        listed = true;
-        snapshot = pending();
-        if (nothing()) return;
-      }
-      const ackedClosedTabIds = [...acknowledged];
-      const tabsKey = canonicalSyncTabsKey(snapshot.tabs);
-      if (
-        !snapshot.closedTabIds.length &&
-        !ackedClosedTabIds.length &&
-        lastAckedTabsKey !== null &&
-        tabsKey === lastAckedTabsKey
-      )
-        return;
-      const runnerId = RunnerIdSchema.parse(manager.runnerId);
-      // Closes disappear from the next snapshot as each request succeeds. Resume
-      // the open list only if its contents and order are still identical.
-      if (partial?.key !== tabsKey) partial = undefined;
-      const start = partial?.tabsSent ?? 0;
-      lastAckedTabsKey = null;
-      const count = Math.max(
-        snapshot.tabs.length - start,
-        snapshot.closedTabIds.length,
-        ackedClosedTabIds.length,
-      );
-      for (let offset = 0; offset < count; offset += tabsMaxPerMutation) {
-        const end = offset + tabsMaxPerMutation;
-        const closedTabIds = snapshot.closedTabIds.slice(offset, end);
-        const receipts = ackedClosedTabIds.slice(offset, end);
+      while (current() && generation === connectionGeneration) {
+        dirty = false;
+        const { tabs, closedTabs, receipts } = batch();
+        if (!tabs.length && !closedTabs.length && !receipts.length) break;
         const result = await client.syncLocalTabs({
-          runnerId,
-          tabs: snapshot.tabs.slice(start + offset, start + end),
-          closedTabIds,
+          runnerId: RunnerIdSchema.parse(manager.runnerId),
+          tabs,
+          ...(client.getSnapshot().tabCloseGenerationAvailable
+            ? { closedTabs }
+            : { closedTabIds: closedTabs.map((tab) => tab.tabId) }),
           ...(receipts.length ? { ackedClosedTabIds: receipts } : {}),
         });
         if (!current() || generation !== connectionGeneration) return;
-        for (const id of closedTabIds) {
-          const receipt = closeReceipts.get(id);
-          closeReceipts.delete(id);
+        retryMs = 0;
+        for (const tab of tabs) reported.set(tab.tabId, pageKey(tab));
+        for (const { tabId } of closedTabs) {
+          if (store.outbox.has(tabId) || store.get(tabId)) continue;
+          const receipt = closeReceipts.get(tabId);
+          closeReceipts.delete(tabId);
           receipt?.();
         }
         for (const id of receipts) acknowledged.delete(id);
-        if (result.closeTabIds.length) {
-          await Promise.all(result.closeTabIds.map(closeFromHost));
-          if (!current() || generation !== connectionGeneration) return;
-          for (const id of result.closeTabIds) acknowledged.add(id);
+        for (const id of result.closeTabIds) {
+          if (!store.get(id)) await closeFromHost(id);
+          acknowledged.add(id);
           dirty = true;
         }
-        partial = { key: tabsKey, tabsSent: Math.min(start + end, snapshot.tabs.length) };
+        if (Math.max(tabs.length, closedTabs.length, receipts.length) < tabsMaxPerMutation) break;
       }
-      partial = undefined;
-      retryMs = 0;
-      if (!acknowledged.size) lastAckedTabsKey = tabsKey;
     } catch {
       if (!current() || generation !== connectionGeneration) return;
       dirty = true;
-      // Whatever it was may have changed what can be sent.
-      listed = false;
       retryMs = Math.min(30_000, retryMs ? retryMs * 2 : 1_000);
     } finally {
       sending = false;
@@ -672,13 +613,11 @@ export function bindLocalTabs(
     const next = client.getSnapshot().connection === "connected";
     if (next === connected) return;
     connected = next;
-    listed = false;
     connectionGeneration++;
-    partial = undefined;
     clearTimeout(timer);
     timer = undefined;
     retryMs = 0;
-    lastAckedTabsKey = null;
+    reported.clear();
     if (connected) update();
   }
   const unsubscribe = manager.onLocalSyncNeeded(update);
@@ -687,8 +626,10 @@ export function bindLocalTabs(
     for (const listener of listeners) listener();
   });
   const stopEnded = manager.onLocalPageEnded((tabId) => {
-    if (!current() || !keepPinnedTab(client, RunnerIdSchema.parse(manager.runnerId), tabId))
-      return false;
+    const tab = store.get(tabId);
+    if (!current() || !tab || !store.strip.pinned.includes(tabId)) return false;
+    store.moveHere(tabId, openableUrl(tab.url), tab.title, pageGeneration(client, tabId), true);
+    store.releaseLocalTab(tabId);
     watched.get(tabId)?.();
     watched.delete(tabId);
     leftToHome.add(tabId);
@@ -706,7 +647,7 @@ export function bindLocalTabs(
     clearTimeout(timer);
     timer = undefined;
     dirty = false;
-    lastAckedTabsKey = null;
+    reported.clear();
     acknowledged.clear();
     starting.clear();
     unsubscribe();

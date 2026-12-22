@@ -77,15 +77,17 @@ class Home {
     };
   }
   sync(input: TabSyncLocalInput, computer: Tab["computer"], profiles: ReadonlySet<string>) {
-    const { closedTabIds = [], tabs } = TabSyncLocalInputSchema.parse(input);
-    if (tabs.some(({ profileId }) => profileId !== null && !profiles.has(profileId)))
-      throw new Error("This browser profile is unavailable.");
+    const { closedTabIds = [], closedTabs = [], tabs } = TabSyncLocalInputSchema.parse(input);
+    for (const { tabId, generation } of closedTabs) {
+      const row = this.rows.get(tabId);
+      if (row && !row.closed && row.generation! <= generation) this.close(tabId);
+    }
     for (const id of closedTabIds)
       if (this.rows.has(id) && !this.rows.get(id)!.closed) this.close(id);
     const closeTabIds: TabId[] = [];
     for (const { generation, profileId, tabId, title, url } of tabs) {
       const held = this.rows.get(tabId);
-      if (held?.closed) closeTabIds.push(tabId);
+      if (held?.closed || (profileId && !profiles.has(profileId))) closeTabIds.push(tabId);
       else if (!held || generation === undefined || held.generation! <= generation)
         this.put({
           tabId,
@@ -128,6 +130,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     );
     const { profileId } = f.binding;
     const phone = { computerId: DeviceIdSchema.parse(f.manager.runnerId), name: "Phone" };
+    f.host.getSnapshot().tabCloseGenerationAvailable = true;
     const profiles = new Set<string>([profileId]);
     f.refresh.mockImplementation(async () => {
       f.tabs.replaceRows(home.open(), true);
@@ -210,8 +213,193 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
   async function answered(phone: Phone) {
     phone.connect(true);
     await phone.settle();
+    await act(() => phone.host.refresh());
     await phone.settle();
   }
+
+  it("opens a saved first generation once and releases it when the Home reports generation three", async () => {
+    const home = new Home();
+    const first = await launch(home);
+    const tabId = await first.open(a);
+    const save = first.saved();
+    await answered(first);
+    home.reopen(tabId, c);
+    const next = await killed(first, home, save);
+    const create = vi.spyOn(next.native, "createLocalTab");
+    await next.show(tabId);
+    expect(next.runs(tabId)).toBe(true);
+    expect(next.tabs.get(tabId)?.generation).toBe(1);
+    next.connect(true);
+    await next.settle();
+    expect(next.told()[0]?.tabs[0]?.generation).toBe(1);
+    expect(home.rows.get(tabId)).toMatchObject({ generation: 3, url: c });
+    expect(next.tabs.get(tabId)).toMatchObject({ generation: 3, url: c });
+    expect(next.tabs.outbox.size).toBe(0);
+    // The old page ends. Keeping this tab selected shows the replacement once.
+    await next.settle();
+    expect(create.mock.calls.map(([entry]) => entry.url)).toEqual([a, c]);
+    expect(home.rows.get(tabId)).toMatchObject({ generation: 3, url: c });
+    next.end();
+  });
+
+  it.each(["closed", "moved"] as const)(
+    "a late reply cannot acknowledge a newer %s entry",
+    async (change) => {
+      const home = new Home();
+      const { phone, tabId } = await used(home);
+      const gate = Promise.withResolvers<void>();
+      phone.sync.mockImplementationOnce(async (input) => {
+        const result = home.sync(input, phone.phone, phone.profiles);
+        await gate.promise;
+        return result;
+      });
+      if (change === "closed") await closeOnPhone(phone.host, tabId);
+      else await phone.go(tabId, b);
+      phone.connect(true);
+      await phone.settle();
+      phone.connect(false);
+      home.put({ tabId, closed: false, generation: 3, url: c });
+      phone.connect(true);
+      await act(() => phone.host.refresh());
+      await phone.settle();
+      if (change === "closed") await closeOnPhone(phone.host, tabId);
+      else {
+        await phone.show(tabId);
+        await phone.go(tabId, a);
+      }
+      const pending = phone.tabs.outbox.get(tabId);
+      expect(pending?.tab.generation).toBe(3);
+      gate.resolve();
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(phone.tabs.outbox.get(tabId)).toBe(pending);
+      const saved = phone.saved();
+      await phone.settle();
+      expect(home.rows.get(tabId)).toMatchObject(
+        change === "closed" ? { closed: true } : { url: a, generation: 3 },
+      );
+      expect(phone.tabs.outbox.size).toBe(0);
+      const next = await killed(phone, home, saved);
+      expect(next.tabs.get(tabId)?.url).toBe(change === "closed" ? undefined : a);
+      await answered(next);
+      expect(next.tabs.get(tabId)?.url).toBe(change === "closed" ? undefined : a);
+      next.end();
+    },
+  );
+
+  it("saves no Guest identity, title, or address when the page moves during registration", async () => {
+    const home = new Home();
+    const phone = await launch(home);
+    const gate = Promise.withResolvers<void>();
+    phone.sync.mockImplementationOnce(async (input) => {
+      const result = home.sync(input, phone.phone, phone.profiles);
+      await gate.promise;
+      return result;
+    });
+    const { tabId, opened } = openOnPhone(phone.host, {
+      ...phone.guest,
+      url: "https://guest.example/start",
+    })!;
+    const check = () => {
+      const record = JSON.stringify(phone.saved().saved);
+      expect(record).not.toContain(tabId);
+      expect(record).not.toContain("guest.example");
+    };
+    check();
+    await opened;
+    check();
+    phone.connect(true);
+    await phone.settle();
+    check();
+    await phone.go(tabId, "https://guest.example/private?key=secret");
+    check();
+    gate.resolve();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    check();
+    await phone.settle();
+    check();
+    expect(phone.runs(tabId)).toBe(true);
+    phone.end();
+  });
+
+  it("queues a pin that ends during connection and drops it on a newer generation", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    const pinned: TabLayout = {
+      revision: home.layout().revision,
+      items: [{ kind: "tab", tabId, pinned: true }],
+    };
+    phone.tabs.replaceCurrent({ tabs: home.open(), layout: pinned, complete: true });
+    phone.sync.mockClear();
+    phone.connect(true);
+    const { metadata, sessionId } = phone.native.tabs.get(tabId)!;
+    phone.native.tabs.delete(tabId);
+    await phone.native.emit({
+      type: "closed",
+      epoch: phone.native.epoch,
+      sessionId,
+      tabId,
+      generation: metadata.generation,
+    });
+    expect(phone.tabs.outbox.get(tabId)?.kind).toBe("moved");
+    home.reopen(tabId, c);
+    await act(() => phone.host.refresh());
+    await phone.settle();
+    expect(phone.sync).not.toHaveBeenCalled();
+    expect(phone.tabs.outbox.size).toBe(0);
+    expect(phone.tabs.get(tabId)?.url).toBe(c);
+    phone.end();
+  });
+
+  it.each(["close", "open"] as const)(
+    "rebuilds the second batch of 501 actions after a concurrent %s",
+    async (action) => {
+      const home = new Home();
+      const { phone, tabId } = await used(home);
+      const row = phone.tabs.get(tabId)!;
+      const ids = Array.from({ length: 501 }, () => createLocalTabId());
+      const last = ids.at(-1)!;
+      if (action === "close") {
+        for (const id of ids) home.put({ ...row, tabId: id });
+        await act(() => phone.host.refresh());
+        for (const id of ids) phone.tabs.closeHere(id);
+      } else {
+        for (const id of ids) phone.tabs.openHere({ ...row, tabId: id });
+      }
+      phone.sync.mockClear();
+      const gate = Promise.withResolvers<void>();
+      phone.sync.mockImplementationOnce(async (input) => {
+        const answer = home.sync(input, phone.phone, phone.profiles);
+        await gate.promise;
+        return answer;
+      });
+      phone.connect(true);
+      await phone.settle();
+      const first = phone.told()[0]!;
+      expect(action === "close" ? first.closedTabs : first.tabs).toHaveLength(500);
+      if (action === "close") {
+        home.reopen(last, c);
+        await act(() => phone.host.refresh());
+      } else await closeOnPhone(phone.host, last);
+      gate.resolve();
+      await phone.settle();
+      expect(
+        phone
+          .told()
+          .slice(1)
+          .some((input) =>
+            (action === "close" ? (input.closedTabs ?? []) : input.tabs).some(
+              (tab) => tab.tabId === last,
+            ),
+          ),
+      ).toBe(false);
+      if (action === "close")
+        expect(home.rows.get(last)).toMatchObject({ generation: 3, url: c, closed: false });
+      else expect(home.rows.has(last)).toBe(false);
+      expect(phone.tabs.outbox.size).toBe(0);
+      phone.end();
+    },
+    20000,
+  );
 
   it.each([false, true])(
     "keeps a tab closed here, then closed and opened again on the Mac (killed: %s)",
@@ -225,7 +413,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       home.reopen(tabId, c);
       phone.sync.mockClear();
       await answered(phone);
-      expect(phone.sync).not.toHaveBeenCalled();
+      expect(phone.told()[0]?.closedTabs).toEqual([{ tabId, generation: 1 }]);
       expect(home.rows.get(tabId)).toMatchObject({ closed: false, url: c });
       expect(phone.tabs.strip.ordered).toEqual([tabId]);
       expect(phone.tabs.outbox.size).toBe(0);
@@ -332,7 +520,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
   });
 
   it.each(["moved", "opened"] as const)(
-    "never puts back an older address saved before the Home had a newer one (%s)",
+    "keeps the phone’s last saved address within a generation (%s)",
     async (first) => {
       const home = new Home();
       const phone = await launch(home);
@@ -349,8 +537,8 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       expect(home.rows.get(tabId)?.url).toBe(c);
       const next = await killed(phone, home, save);
       await answered(next);
-      expect(home.rows.get(tabId)?.url).toBe(c);
-      expect(next.tabs.get(tabId)?.url).toBe(c);
+      expect(home.rows.get(tabId)?.url).toBe(first === "moved" ? b : a);
+      expect(next.tabs.get(tabId)?.url).toBe(first === "moved" ? b : a);
       expect(next.tabs.outbox.size).toBe(0);
       next.end();
     },
@@ -369,48 +557,28 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await phone.go(tabId, b);
     await phone.settle();
     await phone.go(tabId, to);
-    // Killed here, what is saved still knows the Home may have either.
-    expect(phone.tabs.outbox.get(tabId)).toMatchObject({ url: to, from: [a, b] });
+    expect(phone.tabs.outbox.get(tabId)?.tab.url).toBe(to);
     sending.resolve();
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(phone.tabs.outbox.get(tabId)).toMatchObject({ url: to });
+    expect(phone.tabs.outbox.get(tabId)?.tab.url).toBe(to);
     await phone.settle();
     expect(home.rows.get(tabId)?.url).toBe(to);
     expect(phone.tabs.outbox.size).toBe(0);
     phone.end();
   });
 
-  it("sends nothing before the Home's list has been read on this connection", async () => {
+  it("sends the phone’s address without requesting a list first", async () => {
     const home = new Home();
     const { phone, tabId } = await used(home);
     await phone.go(tabId, b);
-    phone.sync.mockClear();
-    phone.refresh.mockClear();
-    const list = Promise.withResolvers<void>();
-    phone.refresh
-      .mockRejectedValueOnce(new Error("The Home is slow."))
-      .mockReturnValueOnce(list.promise);
     phone.connect(true);
     await phone.settle();
-    expect(phone.refresh).toHaveBeenCalledExactlyOnceWith({
-      resources: ["tab", "browser-profile"],
-    });
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(phone.refresh).toHaveBeenCalledTimes(2);
-    expect(phone.sync).not.toHaveBeenCalled();
-    list.resolve();
-    await phone.settle();
+    expect(phone.refresh).not.toHaveBeenCalled();
     expect(home.rows.get(tabId)?.url).toBe(b);
-    // A tab changing in the list is no reason to look for something to send.
-    const looked = vi.spyOn(phone.manager, "describeLocalTabs");
-    act(() => home.put({ tabId, title: "Named by the Home" }));
-    await act(() => phone.host.refresh());
-    await phone.settle();
-    expect(looked).not.toHaveBeenCalled();
     phone.end();
   });
 
-  it("leaves out a tab whose profile the Home no longer has here, and sends the rest", async () => {
+  it("sends all moves together even when the Home no longer has one profile", async () => {
     const home = new Home();
     const { phone, tabId } = await used(home);
     await phone.go(tabId, b);
@@ -426,7 +594,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     );
     expect(next.tabs.strip.ordered).toHaveLength(2);
     await answered(next);
-    expect(next.sync).toHaveBeenCalledOnce();
+    expect(next.told()[0]?.tabs).toHaveLength(2);
     expect(home.rows.get(tabId)?.url).toBe(b);
     // With no profile, no Home that knows it and no page, it can open nowhere.
     expect(next.tabs.strip.ordered).toEqual([tabId]);
@@ -502,6 +670,20 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await answered(last);
     expect(home.open().map((tab) => [tab.tabId, tab.url])).toEqual([[added, b]]);
     last.end();
+  });
+
+  it("opens a tab named by the device saved after the first list arrived", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    const id = DeviceIdSchema.parse(createId("device"));
+    home.put({ tabId, computer: { computerId: id, name: "Phone" } });
+    await act(() => phone.host.refresh());
+    const next = await killed(phone, home);
+    next.tabs.deviceId = id;
+    await next.show(tabId);
+    expect(next.runs(tabId)).toBe(true);
+    expect(next.tabs.get(tabId)?.computer.computerId).toBe(id);
+    next.end();
   });
 
   it("knows its own tabs by its Runner, whatever device the Home says that is", async () => {

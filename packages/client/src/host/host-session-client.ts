@@ -1031,7 +1031,8 @@ export class HttpHostClient {
       options.savedStart,
       options.savedTabs && {
         saved: () => this.#savedTabs(options.savedTabs!.localRunnerId()),
-        restore: ({ profiles, ...tabs }) => {
+        restore: ({ profiles, deviceId, ...tabs }) => {
+          this.#tabs.deviceId ??= deviceId;
           this.#tabs.restore(tabs);
           if (!this.#snapshot.loadedResources.includes("browser-profile"))
             this.#update({ ...this.#snapshot, browserProfiles: profiles });
@@ -1263,22 +1264,17 @@ export class HttpHostClient {
     this.listComputerAppWindows = views.listComputerAppWindows;
   }
 
-  /**
-   * The tabs as this device finds them with no Host. Only the Host knows which device a Runner is,
-   * so this one's own tabs are kept under its Runner, beside the profiles that Runner holds. Until
-   * the Host lists its profiles, those held are the ones last kept. Another computer's page opens
-   * only there, so all that is kept of its address is what names it.
-   */
+  /** Keep full addresses only for this phone. The Home names its device and profiles. */
   #savedTabs(runnerId: string | null): SavedDeviceTabs | null {
     const saved = this.#tabs.saved();
     if (!saved) return null;
     const { browserProfiles, loadedResources, machines } = this.#snapshot;
     const listed = loadedResources.includes("browser-profile");
-    const computerId = RunnerIdSchema.safeParse(runnerId).data;
-    const here =
-      computerId && machines.find((machine) => machineSelfRunnerId(machine) === computerId)?.id;
+    const here = runnerId && machines.find((machine) => machineSelfRunnerId(machine) === runnerId);
+    if (here) this.#tabs.deviceId = DeviceIdSchema.parse(here.id);
+    const deviceId = this.#tabs.deviceId;
     const profiles = browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
-      homeRunnerId !== null && (!listed || homeRunnerId === computerId)
+      homeRunnerId !== null && (!listed || homeRunnerId === runnerId)
         ? [
             {
               id: BrowserProfileIdSchema.parse(id),
@@ -1288,22 +1284,22 @@ export class HttpHostClient {
           ]
         : [],
     );
-    const kept = new Set<string>(profiles.map(({ id }) => id));
-    const placed = (tab: Tab): Tab => {
-      const { computer, profile, url } = tab;
-      if (computerId && [here, runnerId].includes(computer.computerId))
-        return { ...tab, computer: { ...computer, computerId: DeviceIdSchema.parse(computerId) } };
-      return url === undefined || (profile && kept.has(profile.profileId))
-        ? tab
-        : { ...tab, url: url.replace(/[?#].*$/su, "") };
-    };
+    const local = new Set<string>(profiles.map((profile) => profile.id));
     return {
       ...saved,
-      tabs: saved.tabs.map(placed),
-      outbox: saved.outbox.map((entry) =>
-        entry.kind === "opened" ? { ...entry, tab: placed(entry.tab) } : entry,
-      ),
+      deviceId,
       profiles,
+      tabs: saved.tabs.map((tab) => {
+        const id = tab.computer.computerId;
+        if (
+          !tab.url ||
+          id === runnerId ||
+          id === deviceId ||
+          (tab.profile && local.has(tab.profile.profileId))
+        )
+          return tab;
+        return { ...tab, url: tab.url.replace(/[?#].*$/su, "") };
+      }),
     };
   }
 
@@ -6531,6 +6527,7 @@ export class HttpHostClient {
         if (!current.has(profile.id)) this.browserHistory.drop(profile.id);
       this.#stream.tabsChanged();
     }
+    if (snapshot.machines !== this.#snapshot.machines) this.#stream.tabsChanged();
     this.browserPreferences.setScope(scope);
     let reconcileBrowserTargets: (() => void) | undefined;
     if (snapshot.session !== "authenticated") {
@@ -6686,6 +6683,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       transcriptMediaAvailable: available.has("transcript-media-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
+      tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
