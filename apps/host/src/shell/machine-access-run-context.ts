@@ -36,7 +36,7 @@ export async function computeMachineAccess(options: {
   readonly execution?: Pick<ExecutionAuthority, "actor" | "agentConnection">;
   readonly requestedBy: UserId;
   readonly runners: Pick<RunnerRegistry, "isRunnerConnected"> &
-    Partial<Pick<RunnerRegistry, "liveMachineFacts">>;
+    Partial<Pick<RunnerRegistry, "liveMachineFacts" | "wakesForWork">>;
   /** The rest of the command this list has to fit inside. */
   readonly serializedCommandBytes: (context: MachineAccessRunContext) => number;
   readonly store: Pick<OpensteerStore, "listReachableMachines">;
@@ -73,7 +73,11 @@ export async function computeMachineAccess(options: {
         platform: machine.platform,
         runnerId: machine.runnerId,
         shares: machine.shares,
-        status: options.runners.isRunnerConnected(machine.runnerId) ? "online" : "offline",
+        status: options.runners.isRunnerConnected(machine.runnerId)
+          ? "online"
+          : options.runners.wakesForWork?.(machine.runnerId)
+            ? "asleep"
+            : "offline",
       },
     ];
   });

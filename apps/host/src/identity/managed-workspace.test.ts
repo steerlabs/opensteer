@@ -194,6 +194,44 @@ it("only wakes a matching approved watch and respects a manual stop or canceled 
   expect(refused).toHaveBeenCalledOnce();
 });
 
+it("asks for a waiting caller until the computer is there, and says what is known", async () => {
+  const { computer, fetch, refused, owner, row, fingerprint } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const waiting = (runnerId = row.runnerId) => {
+    const until = new AbortController();
+    const answer = computer.wakeUntil(runnerId, owner, until.signal);
+    return { answer, until };
+  };
+  // Any other computer is not started. One that runs no tasks is: SSH reaches it too.
+  expect(await waiting(createId("runner")).answer).toBe("refused");
+  expect(fetch).not.toHaveBeenCalled();
+  row.agentsOff = true;
+
+  fetch.mockRejectedValueOnce(new Error("Account offline"));
+  const lost = waiting();
+  await setImmediate();
+  lost.until.abort();
+  expect(await lost.answer).toBe("unconfirmed");
+  row.agentsOff = false;
+
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const found = waiting();
+  await setImmediate();
+  await vi.advanceTimersByTimeAsync(0);
+  found.until.abort();
+  expect(await found.answer).toBe("unconfirmed");
+
+  const yes = waiting();
+  await setImmediate();
+  yes.until.abort();
+  expect(await yes.answer).toBe("accepted");
+  expect(refused).not.toHaveBeenCalled();
+
+  fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  expect(await waiting().answer).toBe("refused");
+  expect(refused).toHaveBeenCalledOnce();
+});
+
 it("checks all disconnected destinations in one read and only signals the managed enrollment", async () => {
   const { wake, signal, fetch, reread, enrollment, disconnected } = scenario();
   const other = { ...run, id: createId("command"), environmentId: createId("environment") };

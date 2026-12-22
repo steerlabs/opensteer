@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createPublicHttpsFetch } from "@opensteer/access/host";
 import {
   CloudComputerIdSchema,
@@ -10,7 +11,13 @@ import {
   WorkspacePermitSchema,
   type ManagedHomeClaimAuthority,
 } from "@opensteer/control-plane-protocol";
-import { OpensteerError, type CommandId, type EnvironmentId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type CommandId,
+  type EnvironmentId,
+  type RunnerId,
+  type UserId,
+} from "@opensteer/core";
 import {
   environmentAgentsOff,
   environmentsToWake,
@@ -111,7 +118,7 @@ function refusesWake(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
-type WakeAnswer = "accepted" | "unconfirmed" | "refused";
+export type WakeAnswer = "accepted" | "unconfirmed" | "refused";
 
 /**
  * When Account is asked again while the computer still is not there: every 30 seconds until it
@@ -377,6 +384,27 @@ export function managedWorkspaceComputer(
       const again = answer && askAgainAfter[answer];
       if (again !== undefined) watchCooldown = Date.now() + again;
       return again;
+    },
+    /**
+     * Keeps asking for the wake for a caller that waits, until `until` ends: the computer is
+     * there, or they waited long enough. Says what is known by then.
+     */
+    async wakeUntil(runnerId: RunnerId, ownerId: UserId, until: AbortSignal): Promise<WakeAnswer> {
+      let known: WakeAnswer = "unconfirmed";
+      while (!until.aborted) {
+        // Whether its caller may use it is the caller's to check: a computer that runs no tasks
+        // can still be reached over SSH.
+        const row = await target(options.database, ownerId, "identify");
+        if (row?.runnerId !== runnerId) return "refused";
+        // Connected already, it is on its way up.
+        known = runners.isRunnerConnected(runnerId)
+          ? "accepted"
+          : ((await askToWake(send, row.idempotencyKey, until)) ?? known);
+        const again = askAgainAfter[known];
+        if (again === undefined) return known;
+        await delay(again, undefined, { signal: until }).catch(() => undefined);
+      }
+      return known;
     },
     onPending: managedWorkspaceWake(
       {

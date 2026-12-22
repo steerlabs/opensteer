@@ -56,6 +56,7 @@ function computeFor(
     readonly callerMachineName?: string;
     readonly callerRunnerId?: RunnerId;
     readonly connected?: (runnerId: RunnerId) => boolean;
+    readonly wakes?: (runnerId: RunnerId) => boolean;
     readonly execution?: Pick<ExecutionAuthority, "actor" | "agentConnection">;
     readonly live?: (runnerId: RunnerId) => LiveMachineFacts | undefined;
     readonly overheadBytes?: number;
@@ -71,6 +72,7 @@ function computeFor(
       requestedBy: createId("user"),
       runners: {
         isRunnerConnected: options.connected ?? (() => true),
+        ...(options.wakes ? { wakesForWork: options.wakes } : {}),
         ...(options.live ? { liveMachineFacts: options.live } : {}),
       },
       serializedCommandBytes: (access) =>
@@ -84,10 +86,12 @@ function computeFor(
 describe("machineAccess run context", () => {
   it("names each computer, allocating aliases deterministically and marking who is online", async () => {
     const offline = machine({ name: "Build Box" });
+    const cloud = machine({ name: "Cloud Computer" });
     const { context } = computeFor(
-      [machine({ name: "Example Mac" }), offline, machine({ name: "Example Mac" })],
+      [machine({ name: "Example Mac" }), offline, cloud, machine({ name: "Example Mac" })],
       {
-        connected: (runnerId) => runnerId !== offline.runnerId,
+        connected: (runnerId) => runnerId !== offline.runnerId && runnerId !== cloud.runnerId,
+        wakes: (runnerId) => runnerId === cloud.runnerId,
       },
     );
 
@@ -98,11 +102,16 @@ describe("machineAccess run context", () => {
     expect(resolved?.machines.every((entry) => entry.fullDiskAccess === false)).toBe(true);
     expect(resolved?.machines.map((entry) => entry.alias).sort()).toEqual([
       "build-box",
+      "cloud-computer",
       "example-mac",
       "example-mac-2",
     ]);
     expect(resolved?.machines.find((entry) => entry.runnerId === offline.runnerId)?.status).toBe(
       "offline",
+    );
+    // A connection starts this one, so the agent is told it is not simply gone.
+    expect(resolved?.machines.find((entry) => entry.runnerId === cloud.runnerId)?.status).toBe(
+      "asleep",
     );
     expect(resolved?.machines.every((entry) => entry.status === "online")).toBe(false);
   });

@@ -274,6 +274,7 @@ import {
   managedWorkspaceComputer,
   managedWorkspaceEnrollment,
 } from "../identity/managed-workspace.js";
+import { ComputerWakes } from "../identity/computer-wakes.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
@@ -4360,6 +4361,13 @@ export async function createHostRuntime(
       tokens: runCapabilityTokens,
       ...runCapabilityLifetime,
     });
+    const computerWakes = new ComputerWakes({
+      runners,
+      ask: async (runnerId, ownerId, until) =>
+        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
+      name: async (runnerId) =>
+        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
+    });
     shellHub = new ShellHub({
       authenticator: runnerAuthenticator,
       callerTokens: runToolTokens,
@@ -4395,6 +4403,7 @@ export async function createHostRuntime(
       onAttemptEvidence: () => connectionMaintenance?.wake(),
       runners,
       store,
+      wakes: computerWakes,
     });
     const attachmentStore = new AttachmentStore(database);
     const attachments = new AttachmentService({

@@ -437,6 +437,7 @@
     "apps/host/src/identity/anonymous-client-address.ts",
     "apps/host/src/identity/anonymous-rate-limit.ts",
     "apps/host/src/identity/auth.ts",
+    "apps/host/src/identity/computer-wakes.ts",
     "apps/host/src/identity/credential-service.ts",
     "apps/host/src/identity/harness-authentication-coordinator.ts",
     "apps/host/src/identity/harness-sign-in-browser.ts",
