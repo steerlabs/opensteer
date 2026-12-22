@@ -6,6 +6,7 @@ import {
   profileAwayWords,
   sameIdentity,
   startPageIndex,
+  startPageInput,
   startPageProfile,
   startPageResults,
   webSearchUrl,
@@ -126,17 +127,29 @@ export function useOmnibox(config: {
   const hereId = useHereDeviceId(deploymentId);
   const browsing = useHostSelector(hostClient, selectBrowsing) || here.local;
   const oneOff = useMemo(() => (only === null ? null : { identity: only }), [only]);
-  const { hold, pick, profiles, target } = useBrowserChoice(hostClient, {
-    active: true,
-    here,
-    oneOff,
-  });
+  const {
+    hold,
+    pick: prefer,
+    profiles,
+    target,
+  } = useBrowserChoice(hostClient, { active: true, here, oneOff });
+  // What the person picks stays, and is refused by name if its computer goes offline.
+  const pick = useCallback(
+    (identity: BrowserIdentityChoice) => {
+      hold();
+      prefer(identity);
+    },
+    [hold, prefer],
+  );
   // What is typed opens with what it named when the person began.
   useLayoutEffect(() => {
     if (query !== "") hold();
   }, [hold, query]);
-  const choice = target?.identity ?? hostClient.browserPreferences.browserChoice ?? guest;
-  const keptTo = only !== null && sameIdentity(only, choice) ? only : null;
+  const { browserChoice } = hostClient.browserPreferences;
+  const choice = target?.identity ?? browserChoice ?? guest;
+  // Guest, once the person chose it, signs no site in, as a Guest tab they asked for doesn't.
+  const kept = only ?? (browserChoice?.kind === "guest" ? guest : null);
+  const keptTo = kept !== null && sameIdentity(kept, choice) ? kept : null;
   const sources = useSources(hostClient, deploymentId, hereId, here, keptTo, browsing);
   const { index, machines } = sources;
   const localProfile = useLocalProfile(hostClient, here, pick);
@@ -148,7 +161,11 @@ export function useOmnibox(config: {
   });
 
   const suggests = useSuggestsSearches(hostClient) && browsing;
-  const suggestions = useSearchSuggestions(hostClient, query, browsing);
+  const suggestions = useSearchSuggestions(
+    hostClient,
+    startPageInput(index, { query, history: sources.history }),
+    browsing,
+  );
   const results = useMemo(
     () =>
       startPageResults(index, {
@@ -217,7 +234,7 @@ export function useOmnibox(config: {
     if (asked !== null) return;
     const first = results[0];
     if (first !== undefined) {
-      if (first.available || first.kind === "address" || first.kind === "search") choose(first);
+      if (first.available || first.action.kind !== "open-tab") choose(first);
     } else if (browsing && query.trim() !== "") refuse("Enter a valid website address.");
   };
 

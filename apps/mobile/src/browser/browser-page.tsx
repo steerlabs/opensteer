@@ -856,7 +856,8 @@ export function BrowserPage(props: {
     setWidth(event.nativeEvent.layout.width);
   }, []);
   // A page that failed offline loads again once the connection returns, which may precede the
-  // page's own readiness. It never loops on a repeated offline error.
+  // page's own readiness. It never loops on a repeated offline error, and an address chosen in
+  // search goes instead of it.
   const failedUrl = navigationError?.failedUrl ?? null;
   const link = useRef({ connected: props.connected, failedUrl, network });
   useEffect(() => {
@@ -864,7 +865,7 @@ export function BrowserPage(props: {
     link.current = { connected: props.connected, failedUrl, network };
     // What was asked of one failure is never sent to the next.
     if (previous.failedUrl !== failedUrl) asked.current = null;
-    if (!failed) {
+    if (!failed || goTo !== undefined) {
       asked.current = null;
       return;
     }
@@ -881,6 +882,7 @@ export function BrowserPage(props: {
     crashed,
     failed,
     failedUrl,
+    goTo,
     interactive,
     navigationError,
     network,

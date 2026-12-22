@@ -218,14 +218,32 @@ export function SearchStartPage(props: {
       );
     });
 
-  if (approved.data === null)
-    return approved.status === "failed" ? (
-      <ActionLine line={readLine(approved, approved.refresh)!} />
-    ) : (
-      <PlaceholderRows />
-    );
   const { pinned } = library;
   const { trailing } = props;
+  const afterTiles = pinned.length === 0 && recent.length === 0 ? trailing : null;
+  // Only this part waits for the apps the person's computers lend, or says why they didn't come.
+  const apps = !props.launches ? null : approved.data === null ? (
+    <View>
+      <ShelfHeading trailing={afterTiles}>Apps and devices</ShelfHeading>
+      {approved.status === "failed" ? (
+        <ActionLine line={readLine(approved, approved.refresh)!} />
+      ) : (
+        <PlaceholderRows />
+      )}
+    </View>
+  ) : place === null ? null : (
+    <NewTabPlaces
+      chosen={place}
+      edge={props.edge}
+      metrics={metrics}
+      onAllApps={props.onAllApps}
+      onChoose={chosen.choose}
+      onComputer={onComputer}
+      places={library.places}
+      renderItem={tileFor}
+      trailing={afterTiles}
+    />
+  );
   return (
     <View style={styles.page} testID="search-start-page">
       {pinned.length === 0 ? null : (
@@ -240,20 +258,8 @@ export function SearchStartPage(props: {
           <TileGrid metrics={metrics}>{tiles(recent)}</TileGrid>
         </View>
       )}
-      {place === null ? null : (
-        <NewTabPlaces
-          chosen={place}
-          edge={props.edge}
-          metrics={metrics}
-          onAllApps={props.onAllApps}
-          onChoose={chosen.choose}
-          onComputer={onComputer}
-          places={library.places}
-          renderItem={tileFor}
-          trailing={pinned.length === 0 && recent.length === 0 ? trailing : null}
-        />
-      )}
-      {pinned.length === 0 && recent.length === 0 && place === null ? (
+      {apps}
+      {pinned.length === 0 && recent.length === 0 && apps === null ? (
         <AppText role="secondary" style={styles.empty} tone="muted">
           {omnibox.browsing
             ? "Type a website or a search below."

@@ -145,9 +145,8 @@ function ResultRow(
   const lines = useWindowDimensions().fontScale >= stackedFontScale ? 2 : 1;
   const { detail, title } = rowWords(props);
   const ready = result.available && result.notReady === undefined;
-  // A site or a search that can't open now says why when it is tried.
-  const site = result.action.kind === "open-url" || result.action.kind === "search-web";
-  const disabled = (!ready && !site) || openingKey !== null;
+  // A site or a search that can't open now says why when it is tried, and an open tab on its screen.
+  const disabled = (!ready && result.action.kind === "open-tab") || openingKey !== null;
   const busy = openingKey === result.key;
   const suggested = result.kind === "search" && !raised;
   return (

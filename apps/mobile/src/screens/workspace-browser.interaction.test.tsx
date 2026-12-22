@@ -5444,6 +5444,23 @@ describe("a page this phone draws itself", () => {
     expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
+  it("goes to an address chosen offline in place of the page that failed, as the connection returns", async () => {
+    const { manager, render, route, update } = await openLocal();
+    state.snapshot = offlineHost([]);
+    state.extraTabs = [pageTab({ ...listedPage, id: TabIdSchema.parse("page-1") })];
+    await render();
+    const failedUrl = "https://offline.example/";
+    update({ navigationError: { kind: "offline", code: "-1009", failedUrl }, mount: false });
+    // The connection returns while search is still over the page, which then keeps a retry.
+    state.snapshot = snapshot([]);
+    await render();
+    const url = "https://example.org/";
+    route.params = { ...route.params, goTo: { typed: true, url } };
+    await render();
+    update({ mount: true });
+    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", url);
+  });
+
   it("keeps a failed page's button working while the page is still coming back", async () => {
     const { container, manager, update } = await openLocal();
     update({ navigationError: null, residency: "crashed", live: false, mount: false });
