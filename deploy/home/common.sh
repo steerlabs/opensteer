@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.personal-linux.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -34,8 +34,10 @@ compose() {
   # A Cloud Computer runs no browser of its own, and its services' limits come from the machine it
   # is on.
   local limits=() sized line
-  if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml"); fi
-  if [[ -f "$home_dir/personal-linux" ]]; then args+=(-f "$release_dir/compose.personal-linux.yaml"); fi
+  if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml");
+  else args+=(-f "$release_dir/compose.local-browser.yaml"); fi
+  if [[ -f "$home_dir/personal-linux" ]]; then args+=(-f "$release_dir/compose.personal-linux.yaml");
+  else args+=(-f "$release_dir/compose.local-runner.yaml"); fi
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return

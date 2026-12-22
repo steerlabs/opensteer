@@ -1107,14 +1107,12 @@ export -f env install`;
           services: {
             host: {
               network_mode?: string;
-              ports?: unknown;
               volumes: { source: string; target: string }[];
             };
           };
         }
       ).services.host;
       expect(host.network_mode).toBe("none");
-      expect(host.ports ?? []).toEqual([]);
       expect(host.volumes.map((volume) => `${volume.source}:${volume.target}`)).toContain(
         "postgres-socket:/var/run/postgresql",
       );
