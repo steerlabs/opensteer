@@ -85,6 +85,8 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var presentationGeneration = -1
   @Volatile var geometryRevision = 0L
   var loading = false
+  /** A page opened this tab, and WebView has not yet said where it goes. */
+  var opening = false
   val navigation = BrowserNavigation()
   val failed get() = navigation.error != null
   var progress: Double? = null
@@ -244,6 +246,7 @@ internal class PhoneBrowserPool(
     resetProgress(tab)
     tab.navigation.begin(url)
     tab.navigationId = id
+    tab.opening = false
     tab.loading = true
     tab.progress = 0.0
     changed(tab)
@@ -254,6 +257,7 @@ internal class PhoneBrowserPool(
     tab.navigation.stop()
     tab.restoreAnchor = null
     tab.navigationId = null
+    tab.opening = false
     tab.loading = false
     tab.progress = null
     if (tab.documentId != null) tab.document.complete(Unit)

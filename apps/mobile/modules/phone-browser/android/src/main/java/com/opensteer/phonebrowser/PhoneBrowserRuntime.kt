@@ -419,6 +419,7 @@ internal class PhoneBrowserRuntime(
     return openTab(opener, person, "about:blank") { child ->
       val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
       transport.webView = child.view
+      child.opening = true
       message.sendToTarget()
     }
   }

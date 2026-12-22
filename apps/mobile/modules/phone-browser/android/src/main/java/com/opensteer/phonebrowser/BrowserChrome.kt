@@ -48,8 +48,8 @@ internal class BrowserChrome(
       }
       override fun onProgressChanged(view: WebView, progress: Int) {
         if (view !== tab.view || tab.failed) return
-        // A tab a page opened starts to load. WebView names the address only while that page has written nothing into it.
-        if (!tab.loading && tab.documentId == null) view.url?.takeIf(::isWeb)?.let { pool.beginNavigation(tab, it) }
+        // WebView names where a tab goes only while the page that opened it has written nothing into it.
+        if (tab.opening) view.url?.takeIf(::isWeb)?.let { pool.beginNavigation(tab, it) }
         if (!tab.loading) return
         tab.latestRawProgress = progress
         when (val decision = tab.progressCoalescer.evaluate(progress, SystemClock.uptimeMillis())) {
