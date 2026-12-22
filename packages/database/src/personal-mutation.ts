@@ -24,7 +24,6 @@ import {
 import {
   isConstraintViolation,
   isTransactionConflict,
-  runDatabaseTransactionOnce,
   withDatabaseTransaction,
 } from "./connection.js";
 import {
@@ -885,12 +884,7 @@ export async function commitPersonalMutation<Result>(
   database: TargetDb,
   action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
   retryDiscovery?: (error: unknown) => boolean,
-  /**
-   * `non-retrying`: one attempt, as the command store needs it. `once-bounded`: one attempt under
-   * the operation's transaction budget, every statement's timeout and its cancel on the signal
-   * included (the pooled browser's store, P17); no other caller uses it.
-   */
-  mode?: "non-retrying" | "once-bounded",
+  mode?: "non-retrying",
 ): Promise<Result> {
   if (database.isTransaction) {
     const tx = database as PersonalMutationTransaction;
@@ -930,12 +924,7 @@ export async function commitPersonalMutation<Result>(
             rollback(error);
             throw error;
           })
-      : mode === "once-bounded"
-        ? await runDatabaseTransactionOnce(database, actionUnderFence).catch((error: unknown) => {
-            rollback(error);
-            throw error;
-          })
-        : await withDatabaseTransaction(database, actionUnderFence, undefined, rollback);
+      : await withDatabaseTransaction(database, actionUnderFence, undefined, rollback);
   if (suspended) notify(listener, "authority", () => suspended?.committed());
   committed.mutation.publish(listener, committed.notice);
   return committed.result;

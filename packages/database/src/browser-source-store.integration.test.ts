@@ -416,7 +416,7 @@ integration.sequential("browser sign-in authority", () => {
       }),
     ).toEqual([]);
 
-    await store.closeUnpooledBrowserSession({ sessionId });
+    await store.closeBrowserSession({ sessionId });
     await expect(createSignInRequest(scope, run, sessionId)).rejects.toMatchObject({
       code: "conflict",
     });

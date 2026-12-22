@@ -699,7 +699,6 @@ export interface BrowserSessionRepository extends Pick<
 
   failActiveBrowserSessions(
     placementKey?: string,
-    pooledRunner?: RunnerId,
     hostedBrowserId?: string,
   ): Promise<{
     readonly failed: number;
@@ -772,7 +771,7 @@ export interface BrowserSessionRepository extends Pick<
     readonly profileArchived?: boolean;
   }>;
 
-  closeUnpooledBrowserSession(input: {
+  closeBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];
     readonly sessionId: BrowserSessionId;
   }): Promise<{
@@ -1513,7 +1512,7 @@ export class BrowserService {
   async initialize(hostedBrowserId?: string): Promise<void> {
     if (this.#personal) {
       if (hostedBrowserId)
-        await this.#repository.failActiveBrowserSessions(undefined, undefined, hostedBrowserId);
+        await this.#repository.failActiveBrowserSessions(undefined, hostedBrowserId);
       else await this.#repository.failActiveBrowserSessions();
     }
     await this.pruneHistory();
@@ -9539,7 +9538,7 @@ export class BrowserService {
 
     const transitioned =
       input.state === "closed"
-        ? await this.#repository.closeUnpooledBrowserSession({
+        ? await this.#repository.closeBrowserSession({
             ...(from ? { from } : {}),
             sessionId,
           })

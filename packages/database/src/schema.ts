@@ -44,7 +44,6 @@ import type {
   AuthSessionId,
   AuthVerificationId,
   BrowserProfileId,
-  BrowserSurfaceId,
   BrowserSourceId,
   CausalChainId,
   CommandId,
@@ -2690,102 +2689,6 @@ export interface DatabaseSchema {
   browserProfiles: BrowserProfileTable;
   browserProfileDeletions: BrowserProfileDeletionTable;
   /** W8: a replaced target the Home goes on asking for the end of the Stops it held. */
-  browserPoolRetiredTargets: {
-    slotId: string;
-    term: number;
-    runnerId: RunnerId;
-    runtimeId: string;
-    instanceId: string;
-    epoch: number;
-    target: JsonColumn<Readonly<Record<string, unknown>>>;
-    retiredAt: Generated<Timestamp>;
-  };
-  /** W1: the target (slot and term) each pooled session belongs to. */
-  browserPoolSessions: {
-    sessionId: BrowserSessionId;
-    runnerId: RunnerId;
-    slotId: string;
-    term: number;
-    dismissedAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
-  };
-  browserPoolSlots: {
-    runnerId: RunnerId;
-    runtimeId: string;
-    slotId: string;
-    term: number;
-    instanceId: string;
-    epoch: number;
-    intentSequence: number;
-    intentId: string | null;
-    attachmentGeneration: number;
-    /** `releasing`: the device was removed; the row goes once the guest is known stopped. */
-    phase: "running" | "preparing" | "parked" | "waking" | "releasing";
-    retained: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    savedState: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    outcome: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    phaseSince: ColumnType<Date, Date | undefined, Date>;
-    /** The last fresh start: why, when, and its id. */
-    lastStart: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    failedStarts: ColumnType<number, number | undefined, number>;
-    /** The owner's restart keys already handled, newest first, bounded: a retry does nothing. */
-    restartKeys: ColumnType<readonly string[], readonly string[] | undefined, readonly string[]>;
-    /** Restart keys accepted and not yet answered, written before the restart's first effect. */
-    restartWanted: ColumnType<readonly string[], readonly string[] | undefined, readonly string[]>;
-  };
-  browserPoolControllerCalls: {
-    id: string;
-    runnerId: RunnerId;
-    slotId: string;
-    term: number;
-    intentId: string | null;
-    kind: string;
-    request: JsonColumn<Readonly<Record<string, unknown>>>;
-    result: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    createdAt: Generated<Timestamp>;
-    settledAt: Timestamp | null;
-    /** A restart's Start: the keys it answers, written with the call before it is sent. */
-    restartKeys: JsonColumn<readonly string[] | null>;
-    /** A Start whose guest the slot holds: never installed again in place of a new one. */
-    installedAt: Timestamp | null;
-  };
-  browserPoolDocumentLosses: {
-    intentId: string;
-    runnerId: RunnerId;
-    ownerId: UserId;
-    sessionId: BrowserSessionId;
-    surfaceId: BrowserSurfaceId;
-    documentId: string | null;
-    reason: string;
-    /**
-     * The page held typed text that was not sent, as known when the loss was written; null: not
-     * known (a running page, a partial thaw).
-     */
-    typed: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
-    lostAt: Generated<Timestamp>;
-    noticedAt: Timestamp | null;
-  };
-  /** A pooled Cloud Computer's Home: its key registration's attempt and the target it read. */
-  browserPoolTargets: {
-    cloudComputerId: string;
-    /** The public halves of a registration sent and not yet answered; cleared when answered. */
-    attemptKeys: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    attemptIssuedAt: Timestamp | null;
-    /** The public halves the account answered a registration for. */
-    registeredKeys: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    status: "unregistered" | "preparing" | "ready" | "failed";
-    target: JsonColumn<Readonly<Record<string, unknown>> | null>;
-    updatedAt: Timestamp;
-  };
-  browserPoolRelays: {
-    id: string;
-    runnerId: RunnerId;
-    runtimeId: string;
-    slotId: string;
-    term: number;
-    instanceId: string;
-    epoch: number;
-    createdAt: Generated<Timestamp>;
-  };
   browserHistoryEntries: BrowserHistoryEntryTable;
   browserHistoryIcons: BrowserHistoryIconTable;
   browserSessions: BrowserSessionTable;

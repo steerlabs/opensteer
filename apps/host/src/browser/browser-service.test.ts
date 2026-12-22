@@ -6696,7 +6696,7 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     return this.#sessions.get(sessionId);
   }
 
-  async closeUnpooledBrowserSession(input: {
+  async closeBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];
     readonly sessionId: BrowserSessionId;
   }) {

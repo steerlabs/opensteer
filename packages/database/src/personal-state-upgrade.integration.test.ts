@@ -1471,8 +1471,33 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       .executeTakeFirstOrThrow();
     const expectedNextSequence = String(BigInt(syncBefore.sequence) + 1n);
 
-    // Run migrations up to latest (including 0125).
+    // An older Home can still contain a parked slot alongside ordinary profiles.
+    await sql`insert into browser_pool_slots
+      (runner_id, runtime_id, slot_id, term, instance_id, epoch, intent_sequence, attachment_generation, phase)
+      values (${owner.runnerId}, 'old-runtime', 'old-slot', 1, gen_random_uuid(), 1, 0, 1, 'parked')`.execute(
+      database,
+    );
+    await sql`insert into browser_pool_sessions (session_id, runner_id, slot_id, term)
+      values ('old-session', ${owner.runnerId}, 'old-slot', 1)`.execute(database);
     await migrateToLatest(database);
+    for (let restart = 0; restart < 2; restart++) {
+      const reopened = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+      try {
+        await migrateToLatest(reopened);
+        const dormant = await sql`select phase from browser_pool_slots join browser_pool_sessions
+          using (runner_id, slot_id, term) where session_id = 'old-session'`.execute(reopened);
+        expect(dormant.rows).toEqual([{ phase: "parked" }]);
+        expect(
+          await reopened
+            .selectFrom("browserProfiles")
+            .select("name")
+            .where("id", "=", activeProfile)
+            .executeTakeFirst(),
+        ).toEqual({ name: "Active" });
+      } finally {
+        await reopened.destroy();
+      }
+    }
 
     const remainingIds = (
       await database
