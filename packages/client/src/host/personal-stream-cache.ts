@@ -10,9 +10,10 @@ import type { TranscriptState } from "./thread-transcript-store.js";
  * before the Host sent only sidebar tasks may hold the task that was selected as it loaded, a
  * nested helper among them, and a resume replays only what changed after it. 72 puts the fence
  * in the mobile file header for bounded startup reads. 73 reloads shells that could have dropped
- * group IDs or whole task rows while keeping the cursor past their last change.
+ * group IDs or whole task rows while keeping the cursor past their last change. 74: likewise, a
+ * version that did not know the shell's `main-computer` row dropped it and kept an ended pause.
  */
-export const personalCacheFormat = 73;
+export const personalCacheFormat = 74;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;

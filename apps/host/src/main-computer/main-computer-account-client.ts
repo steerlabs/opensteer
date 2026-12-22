@@ -1,4 +1,3 @@
-import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { OpensteerError } from "@opensteer/core";
 import {
   HostLeaseReleaseRequestSchema,
@@ -28,7 +27,11 @@ import {
   type MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { ControlPlaneErrorResponseSchema } from "@opensteer/control-plane-protocol";
-import { AccountRequestError } from "../access/account-directory-client.js";
+import {
+  AccountRequestError,
+  AccountUnreachable,
+  readAccountJson,
+} from "../access/account-directory-client.js";
 
 /** Where this Home's Account is and the credential it signs in with; null when not linked. */
 export interface MainComputerAccountLink {
@@ -53,19 +56,6 @@ export interface MainComputerAccount {
     transferId: string,
     request: HostTransferCompleteRequest,
   ): Promise<HostTransferCompleteResponse>;
-}
-
-/** The Account could not be reached, or did not answer in time: nothing is known of the effect. */
-export class MainComputerAccountUnreachable extends OpensteerError {
-  constructor(cause?: unknown) {
-    super({
-      cause,
-      code: "timeout",
-      message: "Couldn't reach your Opensteer account. Check this computer's internet connection.",
-      retryable: true,
-    });
-    this.name = "MainComputerAccountUnreachable";
-  }
 }
 
 const maximumResponseBytes = 32 * 1024;
@@ -214,36 +204,22 @@ export class MainComputerAccountClient implements MainComputerAccount {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new MainComputerAccountUnreachable(error);
+      throw new AccountUnreachable(error);
     }
     if (!response.ok) {
       const refusal = await mainComputerRefusalReason(response);
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       throw new MainComputerAccountError({
         request: `${label} API returned HTTP ${response.status}`,
         status: response.status,
         refusal,
       });
     }
-    if (allowEmpty && (response.status === 204 || response.headers.get("content-length") === "0")) {
-      await response.body?.cancel();
+    if (allowEmpty && (!response.body || response.headers.get("content-length") === "0"))
       return null;
-    }
-    return readBoundedJson(response, {
-      emptyError: () =>
-        allowEmpty ? new EmptyResponse() : new Error(`${label} API returned an empty response`),
-      invalidJsonError: (cause: unknown) =>
-        new Error(`${label} API returned invalid JSON`, { cause }),
-      maximumBytes: maximumResponseBytes,
-      sizeError: () => new Error(`${label} API response exceeded its size limit`),
-    }).catch((error: unknown) => {
-      if (error instanceof EmptyResponse) return null;
-      throw error;
-    });
+    return readAccountJson(response, label, maximumResponseBytes);
   }
 }
-
-class EmptyResponse extends Error {}
 
 /** The Account's refusal of a main-computer step, with the reason it gave when it gave one. */
 export class MainComputerAccountError extends AccountRequestError {
@@ -265,12 +241,7 @@ async function mainComputerRefusalReason(
   if (response.status !== 409) return null;
   try {
     const body = ControlPlaneErrorResponseSchema.safeParse(
-      await readBoundedJson(response, {
-        emptyError: () => new EmptyResponse(),
-        invalidJsonError: () => new EmptyResponse(),
-        maximumBytes: maximumResponseBytes,
-        sizeError: () => new EmptyResponse(),
-      }),
+      await readAccountJson(response, "Refusal", maximumResponseBytes),
     );
     if (!body.success || body.data.error.code !== "conflict") return null;
     return MainComputerRefusalReasonSchema.safeParse(body.data.error.reason).data ?? null;
@@ -282,7 +253,7 @@ async function mainComputerRefusalReason(
 /** Whether an Account failure is one where nothing is known (retry later), not a refusal. */
 export function accountUnavailable(error: unknown): boolean {
   return (
-    error instanceof MainComputerAccountUnreachable ||
+    error instanceof AccountUnreachable ||
     (error instanceof AccountRequestError && (error.status >= 500 || error.status === 429))
   );
 }

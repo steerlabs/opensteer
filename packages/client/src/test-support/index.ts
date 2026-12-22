@@ -14,3 +14,4 @@ export * from "./host-connection.js";
 export * from "./client-connection.js";
 export { mockAccessResults } from "./access.js";
 export * from "./front-tab.js";
+export * from "./memory-checkpoint-storage.js";

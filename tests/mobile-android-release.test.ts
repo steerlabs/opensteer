@@ -208,11 +208,12 @@ describe("Android release planning", () => {
       sha: sha(12),
       forceBuild: true,
     });
-    expect(planRelease({ mode: "build-aab" }, history())).toEqual({
-      kind: "build-aab",
-      sha: sha(12),
-      version: "0.1.12",
-    });
+    for (const mode of ["build-aab", "build-stable-aab"])
+      expect(planRelease({ mode }, history())).toEqual({
+        kind: mode,
+        sha: sha(12),
+        version: "0.1.12",
+      });
   });
   it("promotes the exact tested beta and rebuilds only for a missing runtime or explicit request", () => {
     const input = { mode: "promote-stable" };
@@ -483,7 +484,7 @@ describe("release inputs", () => {
     expect(select).toBeGreaterThan(0);
     expect(select).toBeLessThan(steps.findIndex((step: { id?: string }) => step.id === "ship"));
     expect(steps[select].run).toMatch(
-      /if \[\[ "\$TRACK" != build-aab \]\]; then\s+node .*ci-released-api.mjs --candidate "android-\$TRACK" "\$SHA"\s+fi\s+git checkout/u,
+      /if \[\[ "\$TRACK" != build-aab && "\$TRACK" != build-stable-aab \]\]; then\s+node .*ci-released-api.mjs --candidate "android-\$TRACK" "\$SHA"\s+fi\s+git checkout/u,
     );
     expect(workflow.jobs.release.if).toContain("needs.approve_stable.result == 'success'");
     expect(
@@ -517,8 +518,11 @@ describe("release inputs", () => {
       workflow.jobs.release.steps.find((step: { id?: string }) => step.id === "ship").env
         .ANDROID_UPLOAD_CERT_SHA256,
     ).toBe("${{ secrets.ANDROID_UPLOAD_CERT_SHA256 }}");
-    expect(workflow.on.workflow_dispatch.inputs.action.options).toContain("build-aab");
-    expect(workflow.jobs.record.if).not.toContain("build-aab");
+    for (const action of ["build-aab", "build-stable-aab"]) {
+      expect(workflow.on.workflow_dispatch.inputs.action.options).toContain(action);
+      expect(workflow.jobs.release.if).toContain(`needs.plan.outputs.track == '${action}'`);
+      expect(workflow.jobs.record.if).not.toContain(action);
+    }
     expect(
       workflow.jobs.release.steps.some(
         (step: { uses?: string }) =>

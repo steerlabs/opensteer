@@ -130,6 +130,10 @@ export class PersonalShellStore {
         const taskChanges: TaskChange[] = [];
         let visits: Map<string, Visit> | undefined;
         let attention: Map<string, Attention> | undefined;
+        let snapshot =
+          old.snapshot && frame.shellProgress
+            ? { ...old.snapshot, ...frame.shellProgress }
+            : old.snapshot;
         for (const change of frame.changes) {
           const id = change.entityId;
           switch (change.entityKind) {
@@ -169,15 +173,19 @@ export class PersonalShellStore {
                 (attention ??= new Map(old.attention)).set(id, change.value);
               break;
             }
+            case "main-computer":
+              if (snapshot)
+                snapshot = {
+                  ...snapshot,
+                  mainComputer: change.operation === "remove" ? undefined : change.value,
+                };
+              break;
           }
         }
         this.#replace({
           ...old,
           through: frame.throughSequence,
-          snapshot:
-            old.snapshot && frame.shellProgress
-              ? { ...old.snapshot, ...frame.shellProgress }
-              : old.snapshot,
+          snapshot,
           tasks: tasks ?? old.tasks,
           taskChanges: taskChanges.length ? taskChanges : emptyShell.taskChanges,
           visits: visits ?? old.visits,
