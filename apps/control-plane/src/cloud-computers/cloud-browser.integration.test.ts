@@ -388,8 +388,17 @@ integration("Cloud browser lifetime", () => {
     expect(await rows()).toEqual([{ browser: browserId, state: "first" }]);
     expect(await service.placement(deploymentId)).toEqual({ browserId });
 
+    const orders = () =>
+      db
+        .selectFrom("cloudComputerBrowsers")
+        .select("operationNumber")
+        .where("computerId", "=", id)
+        .execute();
+    const counted = await orders();
+    expect(Number(counted[0]!.operationNumber)).toBeGreaterThan(0);
     const answer = { browser: taken, key, taken: true };
     expect(await takeOver(taken, key)).toEqual(answer);
+    expect(await orders()).toEqual(counted);
     expect(await takeOver(taken, key)).toEqual(answer);
     await expect(takeOver(taken, mistyped)).rejects.toThrow("already knows that browser");
     const { allocation } = await db

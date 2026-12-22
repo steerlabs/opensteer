@@ -333,6 +333,8 @@ export class CloudBrowsers {
         .values({
           browser,
           allocation: own.allocation,
+          // The stops that move over are numbered by it: every later open must come after them.
+          operationNumber: own.operationNumber,
           computerId,
           deploymentId: own.deploymentId,
           state: "open",
