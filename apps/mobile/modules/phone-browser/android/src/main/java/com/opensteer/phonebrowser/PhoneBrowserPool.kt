@@ -379,7 +379,8 @@ internal class PhoneBrowserPool(
         if (!tab.navigation.matches(target)) {
           // Redirects and links start a new main-frame attempt. A callback for a
           // superseded URL cannot take over a newer app-issued request.
-          if (tab.navigation.isPendingPreCommit && view.url != url) return
+          // It names no address once a page has written into the tab it opened: what shows there is blank.
+          if (tab.navigation.isPendingPreCommit && (view.url ?: "about:blank") != url) return
           beginNavigation(tab, target, tab.navigationId)
         }
         tab.navigation.markStarted()

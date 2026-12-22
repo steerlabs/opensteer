@@ -413,16 +413,13 @@ internal class PhoneBrowserRuntime(
     if (!foreground || pool.ledger.state(opener.id) != TabState.LIVE) return false
     val person = userGesture && opener.interactionOrigin.isPersonOwned(
       mountedInteractive = opener.hostId != null && opener.interactive, nowMs = SystemClock.uptimeMillis())
-    // WebViewTransport has no request URL. For tapped links, expose the hit-tested
-    // destination until the first main-frame callback supplies the actual URL.
     val touched = if (person) opener.view?.touchedLink() else null
     if (touched != null && chrome.leave(opener, touched)) return false
-    val link = touched?.takeIf(::isWeb)
-    return openTab(opener, person, link ?: "about:blank") { child ->
+    // The link under the touch need not be what the page opens. WebView says where it goes, a moment later.
+    return openTab(opener, person, "about:blank") { child ->
       val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
       transport.webView = child.view
       message.sendToTarget()
-      if (link != null) pool.beginNavigation(child, link)
     }
   }
   /** Tells the manager of a tab opened from a page. The person's own comes in front, and Back returns. */
