@@ -23,7 +23,7 @@ export const browser_profile_list = defineAgentTool({
   name: "browser_profile_list",
   title: "List browser profiles",
   description:
-    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop rather than substitute another profile. A profile's name never proves a login.",
+    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer. home.reachable reports whether that computer is available. A profile's name never proves a login.",
   input: z.strictObject({}),
   output: BrowserProfileListOutputSchema,
   access: "read",
