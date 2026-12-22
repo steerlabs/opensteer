@@ -217,8 +217,6 @@ import {
   acquireDeploymentAuthorityLease,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
-  assertHomeMayStartWork,
-  mainComputerStanding,
   readMainComputer,
   resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
@@ -969,15 +967,32 @@ export async function createHostRuntime(
         reportMutationFailure(error);
       },
     });
-    const seeded = await database
-      .selectFrom("clientSyncState")
-      .select("resourceRevisions")
-      .where("deploymentId", "=", deployment.id)
-      .executeTakeFirst();
+    // Only offline restore sets this marker. This Host owns the database
+    // until shutdown and only the owner's committed Resume clears it.
+    const { seed, restoreId: pendingRestore } = await database
+      .selectNoFrom((eb) => [
+        eb
+          .selectFrom("clientSyncState")
+          .select("resourceRevisions")
+          .where("deploymentId", "=", deployment.id)
+          .as("seed"),
+        eb
+          .selectFrom("mainComputer")
+          .select("restoreId")
+          .where("singletonKey", "=", "primary")
+          .as("restoreId"),
+      ])
+      .executeTakeFirstOrThrow();
     const isFreshDeploymentBoot =
-      !seeded || Object.values(seeded.resourceRevisions).every((revision) => revision === "0");
-    if (seeded) {
-      resourceRevisions.seed(seeded.resourceRevisions);
+      !seed || Object.values(seed).every((revision) => revision === "0");
+    if (seed) resourceRevisions.seed(seed);
+    let waitingForResume = pendingRestore != null;
+    const restorePending = () => waitingForResume;
+    const deferredStarts: Array<() => Promise<void>> = [];
+    function afterRestore(start: () => Promise<void>) {
+      if (!waitingForResume) return start();
+      deferredStarts.push(start);
+      return Promise.resolve();
     }
     // A fresh Home with zero committed mutations has no persisted asks or
     // provider refusals. Every subsequent boot seeds these indexes from storage.
@@ -2113,7 +2128,7 @@ export async function createHostRuntime(
     let lastEngineStatus: string | undefined;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
-      beforeLaunch: () => assertHomeMayStartWork(database),
+      restorePending,
       databaseUrl: config.databaseUrl,
       releaseVersion: config.webDistribution?.expectedHostVersion,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
@@ -4887,6 +4902,7 @@ export async function createHostRuntime(
       },
     });
     const hosting = new PluginHosting({
+      restorePending,
       dataDirectory,
       plugins: pluginStore,
       hosting: new PluginHostingStore(database),
@@ -5500,6 +5516,13 @@ export async function createHostRuntime(
           : {}),
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
+          waitingForResume = false;
+          // Resume has committed. Starting a worker must not delay lease renewal
+          // or turn that committed decision into a failed command.
+          for (const start of deferredStarts.splice(0))
+            void start().catch((error: unknown) =>
+              app.log.warn({ err: error }, "Could not start a service after Resume"),
+            );
           if (leaseKeeper) await leaseKeeper.renewNow();
           else wakeMainComputerWork();
         },
@@ -5691,6 +5714,7 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
+    void afterRestore(() => pluginService!.start().catch(() => undefined));
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5858,13 +5882,8 @@ export async function createHostRuntime(
         return issuer ? { issuer, hostCredential: row.hostCredential } : null;
       },
     });
-    // Only after startup has discarded any lease in the backup. A later
-    // Resume, lease grant or unseal starts the services that waited here.
-    let startBackgroundWork: (() => Promise<void>) | undefined;
+    // Work that waited for the lease or a seal goes on by itself.
     const wakeMainComputerWork = () => {
-      void startBackgroundWork?.().catch((error: unknown) =>
-        app.log.warn({ err: error }, "Could not resume background work"),
-      );
       coordinator.wake();
       followSharedApps();
       wakeDefaults();
@@ -6007,28 +6026,7 @@ export async function createHostRuntime(
     // Resuming can start a new publish for a shared app. Discard any lease
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
-    startBackgroundWork = async () => {
-      if (mainComputerStanding(await readMainComputer(database), new Date()) !== "ok") return;
-      void pluginService?.start().catch(() => undefined);
-      if (usageLimitRecoveryService) {
-        await usageLimitRecoveryService.reconcile();
-        return;
-      }
-      usageLimitRecoveryService = new UsageLimitRecoveryService({
-        list: () => listLimitRecoveryCandidates(store.database),
-        autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
-        autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
-        admit: async (input) => {
-          const resumed = await admitUsageLimitResume(store.database, input);
-          if (resumed) coordinator.wake();
-          return resumed;
-        },
-        onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
-      });
-      await hosting.resume().catch(() => undefined);
-      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
-    };
-    await startBackgroundWork();
+    await afterRestore(() => hosting.resume().catch(() => undefined));
     // Publishing a shipped plugin starts work. A restored Home must first
     // end the old lease and ask Account for its own. A later lease grant
     // or a new hosting Runner wakes a deferred publish.
@@ -6114,6 +6112,22 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
     if (!leaseKeeper?.superseded) await idleCompactionService.start();
+    await afterRestore(async () => {
+      usageLimitRecoveryService = new UsageLimitRecoveryService({
+        list: () => listLimitRecoveryCandidates(store.database),
+        autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
+        autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+        admit: async (input) => {
+          const resumed = await admitUsageLimitResume(store.database, input);
+          if (resumed) coordinator.wake();
+          return resumed;
+        },
+        onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+      });
+      if (!leaseKeeper?.superseded) {
+        await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
+      }
+    });
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),

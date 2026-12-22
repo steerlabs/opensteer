@@ -349,7 +349,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * startup reads once when the next such lease ends ("home startup": 287 -> 288). No other path changes.
  * A start looks for tasks still waiting on a device's permission, which macOS announces no change of
  * ("home startup": 288 -> 289).
- * Startup checks the Home hold once before starting the plugin engine, hosting and limit recovery.
+ * Startup reads the restore marker with the resource revisions in the same round trip.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
