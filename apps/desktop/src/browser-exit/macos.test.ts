@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fixtures from "./fixtures/v1.json" with { type: "json" };
 import { desktopBrowserExit } from "./macos.js";
-import type { HelperCall } from "./helper.js";
+import { HelperOwnerConflict, type HelperCall } from "./helper.js";
 
 const isMac = process.platform === "darwin";
 
@@ -400,6 +400,143 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
       expect.objectContaining({ op: "enrol", requestId: secondReq }),
     );
     expect(readdirSync(app.dataDirectory)).toEqual(["browser-exit.json"]);
+    await service!.close();
+  });
+
+  it("stays completely inert for a second Mac user when another user's helper socket exists (wrong_owner)", async () => {
+    const app = createPackagedApp("not-a-macho-binary");
+    tempDirs.push(app.root);
+    // Simulate User A's system-wide socket present while User B has no browser-exit.json.
+    writeFileSync(app.socketPath, "");
+
+    const helper = vi.fn(async () => {
+      throw new HelperOwnerConflict("wrong_owner");
+    }) as unknown as HelperCall & ReturnType<typeof vi.fn>;
+    const changed = vi.fn();
+    const confirm = vi.fn(async () => true);
+
+    // Bundled build: User B stays inert (service.node with invalid Mach-O is never loaded, Remove hidden).
+    const bundledUserB = await desktopBrowserExit({
+      changed,
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      helperBinaryPath: app.helperBinaryPath,
+      confirm,
+      hold: vi.fn(),
+      helper,
+      pollMs: 0,
+    });
+    expect(bundledUserB).toBeDefined();
+    expect(bundledUserB!.enabled).toBe(false);
+    expect(bundledUserB!.removable).toBe(false);
+    await bundledUserB!.reconcile();
+    expect(helper).toHaveBeenCalledExactlyOnceWith("status");
+    expect(changed).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(readdirSync(app.dataDirectory)).toEqual([]);
+    await bundledUserB!.close();
+
+    // Unbundled build: User B returns undefined (never gets a stuck Remove item).
+    rmSync(join(app.resources, "home-exit", "service.node"));
+    const unbundledUserB = await desktopBrowserExit({
+      changed,
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      confirm,
+      hold: vi.fn(),
+      helper,
+      pollMs: 0,
+    });
+    expect(unbundledUserB).toBeUndefined();
+
+    // Unbound helper (e.g. User A mid-enrolment before POST /v1/key) is not provably ours: leave alone.
+    const unboundHelper = fakeHelper();
+    expect(
+      await desktopBrowserExit({
+        changed,
+        packaged: true,
+        resources: app.resources,
+        dataDirectory: app.dataDirectory,
+        socketPath: app.socketPath,
+        confirm,
+        hold: vi.fn(),
+        helper: unboundHelper,
+        pollMs: 0,
+      }),
+    ).toBeUndefined();
+    expect(unboundHelper).toHaveBeenCalledExactlyOnceWith("status");
+  });
+
+  it("waits past launchd's 10s ThrottleInterval on update restart and never bounces SMAppService in the background", async () => {
+    const newBinary = Buffer.from("updated-helper-binary-v3");
+    const newSha = createHash("sha256").update(newBinary).digest("hex");
+    const app = createPackagedApp("not-a-macho-binary", newBinary);
+    tempDirs.push(app.root);
+    writeFileSync(
+      join(app.dataDirectory, "browser-exit.json"),
+      JSON.stringify({
+        desired: "chosen",
+        home: "home-1",
+        ownerId: crypto.randomUUID(),
+        revision: 1,
+      }),
+    );
+
+    // Simulate 45 polls (~11.25s at 250ms) offline while launchd ThrottleInterval elapses,
+    // then the respawned helper answers with the new SHA-256.
+    let statusPollsAfterRestart = 0;
+    let restarted = false;
+    const helper = vi.fn(async (op: string, body?: { restart?: boolean }) => {
+      if (op === "stop" && body?.restart === true) {
+        restarted = true;
+        return { v: 1, stopped: true, cleaned: true };
+      }
+      if (op === "status") {
+        if (!restarted) {
+          return {
+            ...(fixtures.examples.find((e) => e.name === "status_tunnel_up")!.answer as Record<
+              string,
+              unknown
+            >),
+            binarySha256: "0".repeat(64),
+          };
+        }
+        statusPollsAfterRestart++;
+        if (statusPollsAfterRestart < 45) throw new Error("helper_unavailable");
+        return {
+          ...(fixtures.examples.find((e) => e.name === "status_tunnel_up")!.answer as Record<
+            string,
+            unknown
+          >),
+          binarySha256: newSha,
+        };
+      }
+      throw new Error("unexpected op: " + op);
+    }) as unknown as HelperCall & ReturnType<typeof vi.fn>;
+
+    const sm = vi.fn(() => "approved" as const);
+    const service = await desktopBrowserExit({
+      changed: vi.fn(),
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      helperBinaryPath: app.helperBinaryPath,
+      confirm: vi.fn(async () => true),
+      hold: vi.fn(),
+      helper,
+      service: sm,
+      pollMs: 0,
+    });
+
+    await service!.reconcile();
+    expect(statusPollsAfterRestart).toBeGreaterThanOrEqual(45);
+    expect(helper.mock.calls.filter(([op]) => op === "stop")).toHaveLength(1);
+    expect(sm).not.toHaveBeenCalled();
     await service!.close();
   });
 });

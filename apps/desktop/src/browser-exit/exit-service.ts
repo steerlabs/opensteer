@@ -516,6 +516,27 @@ export class BrowserExitService {
           // (Remove stays visible) and do not unregister until cleanup succeeds.
           throw error;
         }
+        if (error instanceof HelperOwnerConflict) {
+          // Another OS user on this shared Mac owns the live helper: NEVER
+          // unregister or stop their daemon. Clear only our own local state.
+          if (off.notifyHome && off.home && off.revision && !off.corrupt) {
+            const done: Extract<ExitBinding, { desired: "off" }> = {
+              desired: "off",
+              home: off.home,
+              ...(off.ownerId ? { ownerId: off.ownerId } : {}),
+              revision: off.revision,
+              notifyHome: true,
+              removedLocally: true,
+            };
+            this.#binding = done;
+            await this.#ports.save(done);
+            this.#revoke(done);
+          } else {
+            this.#binding = null;
+            await this.#ports.save(null);
+          }
+          return;
+        }
         // Helper already stopped or disabled in Login Items: proceed to unregister.
       }
     } else {

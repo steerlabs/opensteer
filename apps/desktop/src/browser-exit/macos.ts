@@ -53,6 +53,10 @@ export async function desktopBrowserExit(options: {
   // the owner must still be able to remove.
   if (!bundled && !fileExists && !socketExists) return;
 
+  const helper = options.helper ?? callHelper;
+  const approvalPollMs = options.pollMs ?? 1000;
+  const readyPollMs = options.pollMs ?? 250;
+
   let binding: ExitBinding | null = null;
   if (fileExists) {
     try {
@@ -62,13 +66,21 @@ export async function desktopBrowserExit(options: {
       binding = { desired: "off", corrupt: true, removedLocally: false };
     }
   } else if (socketExists) {
-    // Live helper socket without a binding file: treat as unwanted residue to clean up.
-    binding = { desired: "off", corrupt: true, removedLocally: false };
+    // The socket path is system-wide on a shared Mac. Only treat a socket with
+    // no local binding as our residue when the daemon proves it is bound to
+    // THIS OS user (`200` with `ownerBound: true`). On `403 wrong_owner`,
+    // unbound (`ownerBound: false`), or an unreachable socket, leave it alone
+    // and stay completely inert without loading service.node.
+    const ownLiveHelper = await helper("status")
+      .then((st) => st.ownerBound === true)
+      .catch(() => false);
+    if (ownLiveHelper) {
+      binding = { desired: "off", corrupt: true, removedLocally: false };
+    } else if (!bundled) {
+      return;
+    }
   }
 
-  const helper = options.helper ?? callHelper;
-  const approvalPollMs = options.pollMs ?? 1000;
-  const readyPollMs = options.pollMs ?? 250;
   const helperBinaryPath =
     options.helperBinaryPath ??
     path.join(options.resources, "..", "Library", "HelperTools", "opensteer-home-exit");
@@ -127,34 +139,17 @@ export async function desktopBrowserExit(options: {
     if (!expected) return false;
     // Ask the running helper to exit non-zero (75) so launchd KeepAlive
     // respawns the updated bundled binary without a Login Items re-prompt.
+    // Poll >=15s (60 * 250ms) to outlast launchd's default 10s ThrottleInterval,
+    // and never run a background remove/enable bounce that could revoke approval
+    // or pop System Settings unprompted.
     const askedRestart = await helper("stop", { restart: true })
       .then(() => true)
       .catch(() => false);
-    if (askedRestart) {
-      for (let n = 0; n < 20; n++) {
-        await delay(readyPollMs);
-        const st = await helper("status").catch(() => null);
-        if (st && st.binarySha256 === expected) return true;
-      }
-    }
-    // Fallback for older helper binaries that exit 0 on /v1/stop or reject {restart:true}:
-    // stop and bounce SMAppService registration so launchd loads the new binary.
-    await helper("stop", {}).catch(() => undefined);
-    const fn = loadService();
-    if (!fn) return false;
-    try {
-      if (fn("status") !== "off") {
-        fn("remove");
-        for (let n = 0; n < 20 && fn("status") !== "off"; n++) await delay(readyPollMs);
-      }
-      fn("enable");
-      for (let n = 0; n < 20; n++) {
-        await delay(readyPollMs);
-        const st = await helper("status").catch(() => null);
-        if (st && (!st.binarySha256 || st.binarySha256 === expected)) return true;
-      }
-    } catch {
-      return false;
+    if (!askedRestart) return false;
+    for (let n = 0; n < 60; n++) {
+      await delay(readyPollMs);
+      const st = await helper("status").catch(() => null);
+      if (st && st.binarySha256 === expected) return true;
     }
     return false;
   };

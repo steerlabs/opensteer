@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import fixtures from "./fixtures/v1.json" with { type: "json" };
-import { HelperCleanupFailed, parseHelperReply, type Operation } from "./helper.js";
+import {
+  HelperCleanupFailed,
+  HelperOwnerConflict,
+  parseHelperReply,
+  type Operation,
+} from "./helper.js";
 import { BrowserExitService } from "./exit-service.js";
 
 describe("home-exit helper v1", () => {
@@ -289,4 +294,30 @@ it("refuses enable from a paired Home without prompting and names the owner's ow
   expect(f.approve).toHaveBeenCalledExactlyOnceWith("My Cloud Computer");
   expect(f.send).toHaveBeenCalledWith(expect.objectContaining({ op: "enrol" }));
   await f.service.close();
+});
+
+it("never unregisters or stops another local user's helper on wrong_owner during off-reconciliation", async () => {
+  const helper = vi.fn(async (op: string) => {
+    if (op === "key/remove") throw new HelperOwnerConflict("wrong_owner");
+    throw new Error("unexpected helper op: " + op);
+  });
+  const unregister = vi.fn(async () => {});
+  const save = vi.fn(async () => {});
+  const service = new BrowserExitService(
+    {
+      helper: helper as never,
+      hold: vi.fn(),
+      approve: vi.fn(async () => false),
+      unregister,
+      save,
+    },
+    { desired: "off", corrupt: true, removedLocally: false },
+  );
+
+  await service.reconcile();
+  expect(helper).toHaveBeenCalledExactlyOnceWith("key/remove", {});
+  expect(unregister).not.toHaveBeenCalled();
+  expect(save).toHaveBeenLastCalledWith(null);
+  expect(service.removable).toBe(false);
+  await service.close();
 });

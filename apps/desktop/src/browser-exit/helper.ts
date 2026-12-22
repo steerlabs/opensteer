@@ -17,6 +17,7 @@ const answers = {
   status: ok.extend({
     state: z.enum(["idle", "starting", "up", "degraded", "blocked", "stopping", "removing"]),
     binarySha256: z.string().optional(),
+    ownerBound: z.boolean().optional(),
     leaseSupported: z.boolean().optional(),
     keyRemovalSupported: z.boolean().optional(),
     keyRemovalPending: z.boolean(),
