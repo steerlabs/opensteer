@@ -169,6 +169,21 @@ export function cloudComputerFixture(
   const vault = testBackupVault();
   const eraseKey = vi.fn(vault.destroy);
   const purge = vi.fn<import("./backup-purge.js").BackupPurgeStep>(async () => true);
+  /** What the browser service says of an exit. Asked before a login, so no test counts it as a call. */
+  const readEndpoint = vi.fn(async (_endpointId: string): Promise<unknown> => ({
+    endpoint: { requiresCleartextAuth: false, allowCleartextAuth: false },
+  }));
+  const controller = options.workspaces?.browserController;
+  const workspaces: typeof options.workspaces =
+    options.workspaces && controller
+      ? {
+          ...options.workspaces,
+          browserController: async (request, signal) =>
+            request.path === "/endpoint/read"
+              ? readEndpoint(request.body.endpointId)
+              : controller(request, signal),
+        }
+      : options.workspaces;
   const cloudOptions: ConstructorParameters<typeof CloudComputerStore>[1] = {
     ...(options.snapshotCapacity === undefined
       ? { backupKeyVault: { ...vault, destroy: eraseKey } }
@@ -177,7 +192,7 @@ export function cloudComputerFixture(
     onBillingAttention: billingAttention,
     config,
     accountOrigin: publicOrigin,
-    ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+    ...(workspaces ? { workspaces } : {}),
     portalOrigin,
     cipher,
     stripe,
@@ -675,6 +690,7 @@ export function cloudComputerFixture(
   }
 
   return {
+    readEndpoint,
     publicOrigin,
     portalOrigin,
     checkoutUrl,

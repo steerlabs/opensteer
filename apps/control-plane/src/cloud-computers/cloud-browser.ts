@@ -61,6 +61,7 @@ export const controllerBodies = {
     ipv6: z.boolean().optional(),
     tz: z.string().optional(),
   }),
+  "/endpoint/read": z.strictObject({ endpointId: z.string() }),
   "/exit/read": z.strictObject({ browser }),
   "/exit": z
     .strictObject({
@@ -119,6 +120,29 @@ type OpenAnswer =
   | { asleep: true };
 const decode = (reply: unknown): z.infer<typeof response> =>
   response.safeParse(reply).data ?? { waiting: "opening" };
+
+const endpoint = z.object({
+  endpoint: z.object({ requiresCleartextAuth: z.boolean() }).nullable(),
+});
+/**
+ * The only way an exit's login leaves the Account. Just the browser service knows how each exit
+ * takes it, so it is asked every time. A login that would travel unencrypted, or for an exit the
+ * service does not know, stays here.
+ */
+function encryptedLogins(controller: BrowserControllerPort): BrowserControllerPort {
+  return async (request, signal) => {
+    if ("login" in request.body && request.body.login) {
+      const { proxy } = request.body.login;
+      const known = endpoint.safeParse(
+        await controller({ path: "/endpoint/read", body: { endpointId: proxy } }, signal),
+      ).data;
+      if (!known) return wait;
+      if (known.endpoint?.requiresCleartextAuth !== false)
+        return { waiting: "no exit: unencrypted login" };
+    }
+    return controller(request, signal);
+  };
+}
 
 /**
  * The browser of a computer that has just become `deploymentId`'s, made in the transaction that
@@ -187,7 +211,10 @@ export class CloudBrowsers {
     );
   }
   constructor(db: Db, options: Options) {
-    this.#operations = new BrowserOperations(db, options.controller);
+    this.#operations = new BrowserOperations(
+      db,
+      options.controller && encryptedLogins(options.controller),
+    );
     if (options.deviceExit && options.controller)
       this.devices = new DeviceExits(db, options.now, async (tx, row, take) => {
         if (

@@ -261,6 +261,36 @@ integration("Cloud browser lifetime", () => {
     await cloud.fleetEgress.assign(other, input.endpointId);
     await expect(cloud.fleetEgress.remove(chosen)).rejects.toThrow();
   });
+  it("lets a login leave only for an exit the browser service says takes it encrypted", async () => {
+    const { open } = await prepare();
+    const told = (id: string) =>
+      fixture.examples.find((e) => e.path === "/endpoint/read" && e.body.endpointId === id)!.answer;
+    const logins = () =>
+      controller.mock.calls.filter(([{ body }]) => "login" in body && body.login);
+    // The operator said "encrypted". The service says otherwise, or has never heard of the exit.
+    for (const answer of [told("px-plain"), told("px-absent")]) {
+      f.readEndpoint.mockResolvedValue(answer);
+      expect(await open()).toEqual({ waiting: "exit not configured" });
+      expect(await service.open(deploymentId, null)).toEqual({ waiting: "exit not configured" });
+    }
+    // Without an answer it waits, and asks again the next time.
+    f.readEndpoint.mockResolvedValue({ waiting: "opening" });
+    expect(await open()).toEqual({ waiting: "opening" });
+    f.readEndpoint.mockRejectedValue(new Error("lost"));
+    expect(await open()).toEqual({ waiting: "opening" });
+    expect(logins()).toEqual([]);
+
+    f.readEndpoint.mockResolvedValue(told("px-secure"));
+    expect(await open()).toHaveProperty("url");
+    const [exit] = await cloud.fleetEgress.list();
+    expect(f.readEndpoint).toHaveBeenLastCalledWith(exit!.id);
+    expect(logins()).toHaveLength(1);
+    // It is asked every time, so an exit that changes later gets no login either.
+    f.readEndpoint.mockResolvedValue(told("px-plain"));
+    expect(await open()).toEqual({ waiting: "exit not configured" });
+    expect(logins()).toHaveLength(1);
+    f.readEndpoint.mockResolvedValue(told("px-secure"));
+  });
   it("gives two first opens of one computer the same exit", async () => {
     const { id, open } = await prepare(false);
     const exits = [await addExit(), await addExit()];
