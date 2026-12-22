@@ -408,12 +408,8 @@ it("names a Home's release feed route and answers only an allowed feed address",
     ).toBe(false);
 });
 
-it("carries optional appHostSuffix on desired state, boot response, and release feed", () => {
+it("carries optional appHostSuffix on boot response and release feed", () => {
   const suffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
-  expect(CloudComputerDesiredSchema.parse({ ...desired, appHostSuffix: suffix })).toEqual({
-    ...desired,
-    appHostSuffix: suffix,
-  });
   expect(
     CloudComputerReleaseFeedResponseSchema.parse({
       releaseManifestUrl: "https://releases.example.test/managed/stable.json",
@@ -436,7 +432,6 @@ it("carries optional appHostSuffix on desired state, boot response, and release 
         ),
       ),
     },
-    ipv6Enabled: false,
     backup: {
       endpoint: "https://s3.example.com",
       bucket: "opensteer-backups",
@@ -463,21 +458,6 @@ it("carries optional appHostSuffix on desired state, boot response, and release 
     appHostSuffix: null,
   });
 
-  // Duplicate appHostSuffix across two Cloud Computers is rejected.
-  expect(
-    CloudComputerDesiredResponseSchema.safeParse({
-      computers: [
-        { ...desired, appHostSuffix: suffix },
-        {
-          ...desired,
-          id: "cc_00000000-0000-4000-8000-000000000002",
-          hostname: "home-2.example.com",
-          appHostSuffix: suffix,
-        },
-      ],
-    }).success,
-  ).toBe(false);
-
   for (const bad of [
     "",
     ".apps.example.net",
@@ -486,9 +466,6 @@ it("carries optional appHostSuffix on desired state, boot response, and release 
     "Apps.Example.Net",
     `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(45)}.com`,
   ]) {
-    expect(CloudComputerDesiredSchema.safeParse({ ...desired, appHostSuffix: bad }).success).toBe(
-      false,
-    );
     expect(
       CloudComputerReleaseFeedResponseSchema.safeParse({
         releaseManifestUrl: "https://releases.example.test/managed/stable.json",

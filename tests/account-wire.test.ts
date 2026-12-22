@@ -163,21 +163,14 @@ describe("what a served release cannot live with", () => {
     expect(accountWireBreaks(old, response(email.omit({ id: true })))).not.toEqual([]);
   });
 
-  it("treats only provisioner requests as service inputs", () => {
-    for (const name of [
-      "CloudComputerCheckSchema",
-      "CloudComputerLeaseSchema",
-      "CloudComputerDesiredPageSchema",
-    ]) {
-      expect(readers(name)).toBe("service");
-      const older = wire({ [name]: z.strictObject({ holder: z.uuid() }) });
-      const next = wire({
-        [name]: z.strictObject({ holder: z.uuid(), shared: z.literal(true).optional() }),
-      });
-      expect(accountWireBreaks(older, next)).toEqual([]);
-      expect(accountWireBreaks(next, older)).not.toEqual([]);
-    }
-    expect(readers("CloudComputerDesiredResponseSchema")).toBe("peers");
+  it("lets what only the provisioner and a first boot exchange change with the service", () => {
+    const strict = wire({ CloudComputerLeaseSchema: z.strictObject({ holder: z.uuid() }) });
+    expect(accountWireBreaks(strict, {})).toEqual([]);
+    // A running Home goes on asking for its release feed, whatever release it is.
+    const feed = wire({ CloudComputerReleaseFeedResponseSchema: z.object({ url: z.url() }) });
+    expect(accountWireBreaks(feed, {})).toEqual([
+      "CloudComputerReleaseFeedResponseSchema was removed",
+    ]);
   });
 
   it("refuses removing a schema a served release uses", () => {

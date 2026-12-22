@@ -124,7 +124,6 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
     accountOrigin,
     setupCodeDigest: "a".repeat(64),
     release: { version, images },
-    ipv6Enabled: true,
     restoreSnapshot: "f".repeat(64),
     managedHome: {
       cloudComputerId: id,

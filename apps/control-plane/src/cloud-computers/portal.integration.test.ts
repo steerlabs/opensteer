@@ -172,11 +172,7 @@ integration("Cloud Computer website pages", () => {
     setupPersonalLinux.mockClear();
     delete offer.personalLinux;
     delete offer.snapshotCapacity;
-    await cloud.lease("00000000-0000-4000-8000-000000000001", true, {
-      domain: config.domain,
-      appsDomain: config.appsDomain ?? null,
-      release: { version: config.release.version, images: config.release.images },
-    });
+    await cloud.lease("00000000-0000-4000-8000-000000000001", true);
     await cloud.checkOffer();
     await cloud.addBackupTarget({
       endpoint: "https://s3.example.test",

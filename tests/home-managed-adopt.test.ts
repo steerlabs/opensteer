@@ -1359,7 +1359,6 @@ printf '0:%s\\n' "$mode"
       accountOrigin: origin,
       setupCodeDigest: "d".repeat(64),
       release: { version: "0.1.219", images },
-      ipv6Enabled: false,
       managedHome: {
         cloudComputerId: computerId,
         generation: 1,

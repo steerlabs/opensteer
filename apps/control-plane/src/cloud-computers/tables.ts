@@ -17,7 +17,6 @@ export type BillingStatus =
 export interface CloudComputerTable {
   personalLinux: Generated<boolean>;
   timeZone: Generated<string | null>;
-  sharedVolumeId: Generated<string | null>;
   workspaceAllocated: Generated<boolean>;
   diskSnapshots: Generated<boolean>;
   id: CloudComputerId;
@@ -77,14 +76,12 @@ export interface CloudComputerTable {
   unstableSince: Generated<Date | null>;
   /** When it last left active (a Suspend, billing that stopped); null while active. */
   inactiveSince: Generated<Date | null>;
-  dnsQuarantined: Generated<boolean>;
   createAttempted: Generated<boolean>;
   bootCompletedAt: NullableTimestamp;
   completedBootDigest: string | null;
   previousProviderServerId: string | null;
   previousProviderServerRef: Generated<GoogleComputeServerRef | null>;
   restoreSnapshot: string | null;
-  ipv6Enabled: Generated<boolean>;
   deletionRequestedAt: NullableTimestamp;
   /** Set once the billing pass settled this computer's deletion with Stripe; see `reconcileBilling`. */
   billingSettledAt: Generated<Date | null>;

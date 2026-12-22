@@ -303,7 +303,6 @@ it("validates optional appHostSuffix in managed-boot.sh boot responses", () => {
   const validResponse = {
     hostname: homeHost,
     accountOrigin: "https://account.example.test",
-    ipv6Enabled: false,
     releaseManifestUrl: feedUrl,
     setupCodeDigest: "a".repeat(64),
     release: {

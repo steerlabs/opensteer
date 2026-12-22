@@ -28,17 +28,7 @@ const recordedPath = (tag: string) => `packages/control-plane-protocol/wire.serv
 const stableTag = /^desktop-v(\d+)\.(\d+)\.(\d+)$/u;
 
 /** Schemas a peer sends and only the hosted service reads, beyond the ones named `*Request`. */
-const serviceReads = new Set([
-  "HostNotificationPublicationSchema",
-  // Only the provisioner sends this status document, to Account. Account
-  // never returns reports to older provisioners or installed apps.
-  "CloudComputerReportSchema",
-  // These are also one-way provisioner inputs. The only readers are
-  // the Account lease, revision check and desired-state routes.
-  "CloudComputerCheckSchema",
-  "CloudComputerLeaseSchema",
-  "CloudComputerDesiredPageSchema",
-]);
+const serviceReads = new Set(["HostNotificationPublicationSchema"]);
 
 /**
  * Who reads a schema decides what may change. Only the service reads a
@@ -52,10 +42,20 @@ export function readers(name: string): "service" | "peers" | "both" {
   return "both";
 }
 
-// The browser pool, retired before any account had a Cloud Computer. No installed app reads or sends
-// these: only a Cloud Computer's own Home and installer, whose release this service names, the
-// provisioner deployed with it, and the pool's hosts.
-const retiredBrowserPool = [
+/**
+ * Exchanged only with the provisioner, which is deployed with this service, and with a Cloud
+ * Computer's own Home while it is first set up, whose release this service names. No installed app
+ * reads or sends them. What a running Home goes on asking, such as its release feed, is not here.
+ */
+const deployedWithService = new Set([
+  "CloudComputerBootResponseSchema",
+  "CloudComputerCheckSchema",
+  "CloudComputerDesiredPageSchema",
+  "CloudComputerDesiredResponseSchema",
+  "CloudComputerLeaseSchema",
+  "CloudComputerReportSchema",
+  "CloudComputerSnapshotBootSchema",
+  // The earlier claim, and the browser pool: gone before any account had a Cloud Computer.
   "BrowserPoolHostBootCompleteRequestSchema",
   "BrowserPoolHostBootCompleteResponseSchema",
   "BrowserPoolHostBootRequestSchema",
@@ -73,21 +73,13 @@ const retiredBrowserPool = [
   "BrowserPoolSlotDesiredPageSchema",
   "BrowserPoolSlotDesiredResponseSchema",
   "BrowserPoolSlotReportSchema",
-  "ManagedBrowserPoolRegistrationRequestSchema",
-  "ManagedBrowserPoolTargetResponseSchema",
   "CloudComputerEgressResponseSchema",
   "CloudComputerPoolNetworkResponseSchema",
-  "CloudComputerBootResponseSchema/properties/egress",
-  "CloudComputerBootResponseSchema/properties/browserPool",
-  "CloudComputerBootResponseSchema/properties/browserPoolNetwork",
-  "CloudComputerSnapshotBootSchema/properties/browserPool",
-  "CloudComputerSnapshotBootSchema/properties/browserPoolNetwork",
-  "CloudComputerLeaseSchema/properties/poolNetwork",
-  "CloudComputerLeaseSchema/properties/poolAdminPort",
-  // Now parts of the exchange a Cloud Computer's Home itself opens with its Account.
+  "ManagedBrowserPoolRegistrationRequestSchema",
+  "ManagedBrowserPoolTargetResponseSchema",
   "ManagedHomeClaimReceiptSchema",
   "ManagedHomeClaimRequestSchema",
-].map((name) => `${name} was removed`);
+]);
 
 /**
  * Changes one release's own readers are known to shrug off, found by reading
@@ -105,15 +97,10 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
     "RemoveAccountDeploymentResponseSchema was removed",
     // No account has a Cloud Computer, so no 0.1.808 app or Home ever reads or sends these.
     "CloudComputerBackupReportSchema was removed",
-    "CloudComputerBootResponseSchema/properties/adoptsDeploymentId was added where readers refuse unknown fields",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=needs_attention]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=suspended]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
-    ...retiredBrowserPool,
   ],
-  "desktop-v0.1.923": retiredBrowserPool,
-  "desktop-v0.1.977": retiredBrowserPool,
-  "desktop-v0.2.20": retiredBrowserPool,
 };
 
 export type AccountWire = Readonly<Record<string, JsonSchema>>;
@@ -155,6 +142,7 @@ export function accountWire(
 /** What `current` does that a release recorded as `released` cannot live with. */
 export function accountWireBreaks(released: AccountWire, current: AccountWire): string[] {
   return Object.entries(released).flatMap(([name, schema]) => {
+    if (deployedWithService.has(name)) return [];
     const next = current[name];
     if (!next) return [`${name} was removed`];
     const before = inlineReferences(schema);

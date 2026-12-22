@@ -1,0 +1,10 @@
+# A Cloud Computer whose agents run on the owner's own Linux computer, which sleeps while this Home
+# stays on. That computer enrolls as the main one through the Account, so no Runner starts here and
+# the Host holds no enrollment token for one.
+services:
+  host:
+    environment:
+      OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true"
+      OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE: !reset null
+  runner:
+    scale: 0

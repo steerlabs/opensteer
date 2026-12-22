@@ -1348,7 +1348,6 @@ async function managedProof(directory, shipped, managed) {
           setupCodeDigest: replacing ? "e".repeat(64) : setupCodeDigest,
           managedHome: { cloudComputerId, ...generations[replacing ? 1 : 0] },
           ...(replacing ? { restoreSnapshot: snapshotId } : {}),
-          ipv6Enabled: false,
           release,
           releaseManifestUrl: feedUrl,
           ...(disk ? { storage: "disk-snapshots" } : { backup: legacyBackup }),

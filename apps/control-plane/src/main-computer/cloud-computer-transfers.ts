@@ -193,7 +193,6 @@ export function cloudComputerTransfers(
             unstableSince: null,
             readinessStartedAt: now,
             lastError: null,
-            dnsQuarantined: false,
             bootCompletedAt: target.bootCompletedAt ?? now,
             bootstrapDigest: null,
             sealedBootstrapToken: null,

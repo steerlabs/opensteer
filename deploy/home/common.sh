@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -35,6 +35,7 @@ compose() {
   # is on.
   local limits=() sized line
   if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml"); fi
+  if [[ -f "$home_dir/personal-linux" ]]; then args+=(-f "$release_dir/compose.personal-linux.yaml"); fi
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
@@ -71,13 +72,15 @@ compose() {
 
 # The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
 # browser service, so neither the Browser Runtime nor its egress proxy runs here
-# (compose.managed.yaml scales both to zero); every Home still selects all six images.
+# (compose.managed.yaml scales both to zero). Nor does a Runner where the owner's own Linux computer
+# runs the agents (compose.personal-linux.yaml). Every Home still selects all six images.
 running_services() {
   local service
   for service in "${services[@]}"; do
     if [[ -f "$home_dir/managed" && ( $service == browser-runtime || $service == browser-egress ) ]]; then
       continue
     fi
+    if [[ -f "$home_dir/personal-linux" && $service == runner ]]; then continue; fi
     printf '%s\n' "$service"
   done
 }
@@ -968,7 +971,7 @@ compose_down_home() {
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.

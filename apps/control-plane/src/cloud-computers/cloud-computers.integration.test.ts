@@ -701,15 +701,14 @@ integration("Cloud Computer Account service", () => {
     expect((await read(`Bearer ${computer.bootstrapToken}`)).statusCode).toBe(401);
   });
 
-  it("omits appHostSuffix in desired and sends explicit null on boot/release-feed when no apps domain is configured, and emits <cc-label>.<appsDomain> when configured (M1, S5)", async () => {
+  it("sends an explicit null appHostSuffix on boot/release-feed when no apps domain is configured, and emits <cc-label>.<appsDomain> when configured (M1, S5)", async () => {
     const { id } = await buy();
     const desiredDefault = (await getDesired(id))!;
-    expect(desiredDefault.appHostSuffix).toBeUndefined();
     const bootedDefault = await bootable(desiredDefault);
     expect(bootedDefault.appHostSuffix).toBeNull();
 
     // With OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN configured, the same stored Home derives
-    // <cc-label>.<appsDomain> in desired, boot, and release-feed without any DB migration.
+    // <cc-label>.<appsDomain> in boot and release-feed without any DB migration.
     const separateConfig = { ...config, appsDomain: "home-apps.example.net" };
     const separateStore = new CloudComputerStore(database, {
       config: separateConfig,
@@ -722,8 +721,6 @@ integration("Cloud Computer Account service", () => {
       purgeBackupStep: purge,
     });
     const expectedSuffix = `${id.replace("_", "-")}.home-apps.example.net`;
-    const separateDesired = (await separateStore.desired()).computers.find((c) => c.id === id)!;
-    expect(separateDesired.appHostSuffix).toBe(expectedSuffix);
     const separateBoot = await separateStore.boot(id, {
       hostname: desiredDefault.hostname,
       bootstrapToken: desiredDefault.bootstrapToken!,

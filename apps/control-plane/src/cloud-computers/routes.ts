@@ -129,9 +129,9 @@ export function registerCloudComputerRoutes(
   app.post(cloudComputerLeasePath, async (request, reply) => {
     privateResponse(reply);
     await options.verifyProvisioner(request.headers.authorization);
-    const { holder, sharedReady } = CloudComputerLeaseSchema.parse(request.body);
+    const { holder } = CloudComputerLeaseSchema.parse(request.body);
 
-    if (!(await store.lease(holder, true, sharedReady))) {
+    if (!(await store.lease(holder, true))) {
       throw new ControlPlaneError("conflict", "Another Cloud Computer provisioner holds the lease");
     }
     return { acquired: true };

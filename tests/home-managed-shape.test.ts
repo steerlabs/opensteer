@@ -59,6 +59,11 @@ it("uses managed limits without running a browser and keeps self-hosted egress o
     "compose.yaml",
     "compose.managed.yaml",
   ]);
+  expect(composeFiles(["managed", "personal-linux"])).toEqual([
+    "compose.yaml",
+    "compose.managed.yaml",
+    "compose.personal-linux.yaml",
+  ]);
   expect(composeFiles([])).toEqual(["compose.yaml"]);
   expect(composeFiles(["secrets/egress_url"])).toEqual(["compose.yaml", "compose.egress.yaml"]);
 });
@@ -439,6 +444,18 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
       "channel-runtime",
     ]);
   }
+  // With a Linux computer of the owner's own, no Runner starts here and none can enroll as the main
+  // one with a token of this machine's.
+  const personal = mergedServices(["managed", "personal-linux"]);
+  expect(personal.runner?.scale).toBe(0);
+  const environment = personal.host?.environment as Record<string, unknown>;
+  expect(environment.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX).toBe("true");
+  expect(environment.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE).toBe(reset);
+  expect(runningServices(["managed", "personal-linux"])).toEqual([
+    "host",
+    "gateway",
+    "channel-runtime",
+  ]);
   // Maintenance and update count what runs, not the six images, or a managed Home would be torn
   // down and restarted on every maintenance pass and could never update.
   expect(read("opensteer-home")).toContain('pod_healthy "$snapshot"');
@@ -508,6 +525,16 @@ it("lets an operator stop and inspect a Home on any machine, even one too small 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it("keeps a Cloud Computer's gateway on its own machine, with a certificate of its own", () => {
+  const install = read("install.sh");
+  const managed = install.slice(install.indexOf("if [[ -n $managed ]]; then\n"));
+  expect(managed).toMatch(
+    /^if.*\n(?: {2}#.*\n)+ {2}local_tls=true\n {2}OPENSTEER_HOME_BIND_IP=127\.0\.0\.1\n/u,
+  );
+  // Both published ports follow that address.
+  expect(read("compose.yaml").match(/\$\{OPENSTEER_HOME_BIND_IP:-0\.0\.0\.0\}:/gu)).toHaveLength(2);
 });
 
 it("neither pulls nor checks the two browser images on a Cloud Computer, which never runs them", () => {

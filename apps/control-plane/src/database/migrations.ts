@@ -742,6 +742,17 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      "0077_personal_linux_home_machine": {
+        // 0069 kept a personal computer's Home in a shared cluster. It has a machine and a disk of
+        // its own again, whose snapshots are its backups.
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table cloud_computers drop constraint personal_linux_host,
+              add constraint personal_linux_host check (not personal_linux or disk_snapshots)
+          `.execute(db);
+        },
+      },
     };
   },
 };

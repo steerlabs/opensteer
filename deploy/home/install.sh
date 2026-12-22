@@ -46,9 +46,12 @@ if $resume_managed; then
   [[ $# == 0 && -s "$home_dir/boot/spec.json" ]] || usage
   managed="$home_dir/boot/spec.json"
   token_path="$home_dir/boot/token"
-  if [[ ${OPENSTEER_HOME_LOCAL_TLS:-false} == true ]]; then local_tls=true; fi
 fi
 if [[ -n $managed ]]; then
+  # Nothing reaches a Cloud Computer's Home from outside. Its owner, their devices and their Linux
+  # computer all come over its own Connect tunnel, so its gateway stays on this machine.
+  local_tls=true
+  OPENSTEER_HOME_BIND_IP=127.0.0.1
   [[ -z $hostname && -z $manifest && -n $token_path ]] && ! $local_images || usage
   [[ $token_path == /* ]] || token_path="$PWD/$token_path"
   if ! $resume_managed && ! $prepare; then
@@ -85,7 +88,6 @@ if [[ -n $managed ]]; then
     fi
     printf '%s\n' "$token_path" > "$boot/original-token-path"
     {
-      printf 'OPENSTEER_HOME_LOCAL_TLS=%s\n' "$local_tls"
       for key in COMPOSE_PROJECT_NAME CURL_CA_BUNDLE OPENSTEER_HOME_BIND_IP OPENSTEER_HOME_HTTP_PORT OPENSTEER_HOME_HTTPS_PORT OPENSTEER_HOME_BACKUP_NETWORK; do
         value=${!key:-}
         if [[ -n $value ]]; then
@@ -279,8 +281,10 @@ else
   printf 'env_%s\n' "$(cat /proc/sys/kernel/random/uuid)" | save_secret "$home_dir/secrets/environment_id"
 
   if [[ -n $managed ]]; then
-    if jq -e '.ipv6Enabled' "$result" >/dev/null; then touch "$home_dir/ipv6.enabled"; fi
     touch "$home_dir/managed"
+    if jq -e '.managedHome.personalLinux == true' "$result" >/dev/null; then
+      touch "$home_dir/personal-linux"
+    fi
     # Provider snapshots cover the whole computer. Only a legacy restore needs restic credentials.
     if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
       for item in repository password accessKeyId secretAccessKey; do

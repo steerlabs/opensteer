@@ -69,7 +69,7 @@ export type GoogleComputeServerRef = z.infer<typeof GoogleComputeServerRefSchema
 export const CloudComputerProviderWriteSchema = z
   .strictObject({
     token: z.uuid(),
-    kind: z.enum(["create", "dns-a", "dns-aaaa", "power-on"]),
+    kind: z.enum(["create", "power-on"]),
     generation: CloudComputerGenerationSchema,
     serverId: z.number().int().positive().optional(),
     serverRef: GoogleComputeServerRefSchema.optional(),
@@ -114,8 +114,9 @@ export const CloudComputerDesiredSchema = z
     generation: CloudComputerGenerationSchema,
     revision: CloudComputerDesiredRevisionSchema,
     state: z.enum(["active", "suspended", "deleted"]),
+    // The Home's name in its own signed identity. It is reached over its Connect tunnel, so nothing
+    // publishes or resolves this name.
     hostname: CloudComputerHostnameSchema,
-    appHostSuffix: CloudComputerAppHostSuffixSchema.optional(),
     // Null selects the provisioner's configured default.
     region: CloudComputerLocationSchema.nullable(),
     serverType: CloudComputerLocationSchema.nullable(),
@@ -124,15 +125,6 @@ export const CloudComputerDesiredSchema = z
     // must not invalidate the whole inventory for one newly named zone.
     // This top-level addition also stays readable by older controllers.
     timeZone: portableTimeZone.optional(),
-    // Shared Hosts have one immutable storage identity and no personal Host VM.
-    // Explicit negotiation prevents an older reconciler from treating one as a VM.
-    shared: z
-      .strictObject({
-        volumeId: z.uuid().nullable(),
-        release: CloudComputerBootReleaseSchema,
-        adoptsDeploymentId: DeploymentIdSchema.optional(),
-      })
-      .optional(),
     bootstrapToken: CloudComputerBootstrapTokenSchema.optional(),
     providerServerId: z.number().int().positive().optional(),
     previousProviderServerId: z.number().int().positive().optional(),
@@ -141,14 +133,12 @@ export const CloudComputerDesiredSchema = z
     // Null requests a verified boot disk before first readiness. Missing retains
     // the legacy contract. A pinned disk is the only one eligible for recovery.
     bootDiskRef: GoogleComputeDiskRefSchema.nullable().optional(),
-    ipv6Enabled: z.boolean().optional(),
     restoreSnapshot: CloudComputerSnapshotSchema.optional(),
     bootCompleted: z.boolean().optional(),
     // Booted far enough to wait for an Opensteer transfer; no readiness deadline while waiting.
     waitingToAdopt: z.boolean().optional(),
     bootstrapReceiptRecorded: z.boolean().optional(),
     replacementVerified: z.boolean().optional(),
-    dnsQuarantined: z.boolean().optional(),
     pendingProviderWrites: z.array(CloudComputerProviderWriteSchema).max(4).optional(),
     // Account sets this on activation and generation bumps to preserve the initial deadline.
     readinessStartedAt: z.iso.datetime({ offset: true }).optional(),
@@ -164,7 +154,7 @@ export type CloudComputerDesired = z.infer<typeof CloudComputerDesiredSchema>;
 export const CloudComputerDesiredPageSchema = z.object({
   after: CloudComputerIdSchema.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
-  provider: z.union([z.literal("google"), z.literal("shared-v1")]).optional(),
+  provider: z.literal("google").optional(),
 });
 export const CloudComputerDesiredResponseSchema = z.object({
   next: CloudComputerIdSchema.optional(),
@@ -172,17 +162,10 @@ export const CloudComputerDesiredResponseSchema = z.object({
     .array(CloudComputerDesiredSchema)
     .max(10_000)
     .refine(
-      (computers) => {
-        const suffixes = computers
-          .map(({ appHostSuffix }) => appHostSuffix)
-          .filter((value): value is string => value !== undefined);
-        return (
-          new Set(computers.map(({ id }) => id)).size === computers.length &&
-          new Set(computers.map(({ hostname }) => hostname)).size === computers.length &&
-          new Set(suffixes).size === suffixes.length
-        );
-      },
-      { message: "Cloud Computer IDs, hostnames and app host suffixes must be unique" },
+      (computers) =>
+        new Set(computers.map(({ id }) => id)).size === computers.length &&
+        new Set(computers.map(({ hostname }) => hostname)).size === computers.length,
+      { message: "Cloud Computer IDs and hostnames must be unique" },
     ),
 });
 export type CloudComputerDesiredResponse = z.infer<typeof CloudComputerDesiredResponseSchema>;
@@ -220,7 +203,6 @@ export const CloudComputerReportSchema = z
     providerServerId: z.number().int().positive().nullable(),
     providerServerRef: GoogleComputeServerRefSchema.optional(),
     bootDiskRef: GoogleComputeDiskRefSchema.optional(),
-    shared: z.strictObject({ volumeId: z.uuid().nullable() }).optional(),
     ipv4: z.ipv4().nullable(),
     ipv6: z.ipv6().nullable(),
     observedIdentity: CloudComputerIdentitySchema.nullable(),
@@ -239,24 +221,17 @@ export const CloudComputerReportSchema = z
     ) {
       context.addIssue({ code: "custom", message: "Only a ready Google Home can pin its disk" });
     }
-    const hasVm = report.providerServerId !== null || report.providerServerRef !== undefined;
-    if (report.shared && (hasVm || report.bootDiskRef !== undefined)) {
-      context.addIssue({ code: "custom", message: "A shared Home cannot name a VM or boot disk" });
-    }
-    const hasServer = hasVm || Boolean(report.shared?.volumeId);
+    const hasServer = report.providerServerId !== null || report.providerServerRef !== undefined;
     if (report.providerServerId !== null && report.providerServerRef !== undefined) {
       context.addIssue({
         code: "custom",
         message: "A report can have only one provider server ID",
       });
     }
-    if (
-      report.phase === "ready" &&
-      (!hasServer || (!report.ipv4 && !report.ipv6) || !report.observedIdentity)
-    ) {
+    if (report.phase === "ready" && (!hasServer || !report.observedIdentity)) {
       context.addIssue({
         code: "custom",
-        message: "A ready Cloud Computer requires a server, an IP address and a Home identity",
+        message: "A ready Cloud Computer requires a server and a Home identity",
       });
     }
     if (
@@ -291,27 +266,9 @@ export type CloudComputerReport = z.infer<typeof CloudComputerReportSchema>;
 export const CloudComputerReportResponseSchema = z.object({ recorded: z.boolean() });
 export type CloudComputerReportResponse = z.infer<typeof CloudComputerReportResponseSchema>;
 
-// Only a shared controller that completed a placement pass may advertise
-// readiness. Renewing the ordinary lease alone cannot admit new computers.
-export const CloudComputerSharedReadinessSchema = z.strictObject({
-  domain: CloudComputerHostnameSchema,
-  appsDomain: CloudComputerHostnameSchema.nullable(),
-  release: CloudComputerBootReleaseSchema,
-});
-export type CloudComputerSharedReadiness = z.infer<typeof CloudComputerSharedReadinessSchema>;
-
-export const CloudComputerLeaseSchema = z.strictObject({
-  sharedReady: CloudComputerSharedReadinessSchema.optional(),
-  holder: z.uuid(),
-});
+export const CloudComputerLeaseSchema = z.strictObject({ holder: z.uuid() });
 export const CloudComputerCheckSchema = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("orphan") }),
-  z.strictObject({
-    operation: z.literal("shared"),
-    revision: CloudComputerDesiredRevisionSchema,
-    generation: CloudComputerGenerationSchema,
-    volumeId: z.uuid().nullable(),
-  }),
   z.strictObject({
     operation: z.literal("begin-provider-write"),
     revision: CloudComputerDesiredRevisionSchema,
@@ -415,6 +372,8 @@ export const CloudComputerManagedHomeSchema = z.strictObject({
     clientId: z.string().regex(/^occ_[0-9a-f-]{36}$/u),
     clientSecret: z.string().regex(/^ocs_[A-Za-z0-9_-]{43}$/u),
   }),
+  /** Its agents run on the owner's own Linux computer, so this Home starts no Runner. */
+  personalLinux: z.literal(true).optional(),
 });
 export type CloudComputerManagedHome = z.infer<typeof CloudComputerManagedHomeSchema>;
 
@@ -427,7 +386,6 @@ export const CloudComputerBootResponseSchema = z.strictObject({
   release: CloudComputerBootReleaseSchema,
   releaseManifestUrl: CloudComputerReleaseManifestUrlSchema.optional(),
   managedHome: CloudComputerManagedHomeSchema.optional(),
-  ipv6Enabled: z.boolean(),
   restoreSnapshot: CloudComputerSnapshotSchema.optional(),
   /**
    * Set when this computer was bought to move the account's existing Opensteer onto it: it runs no

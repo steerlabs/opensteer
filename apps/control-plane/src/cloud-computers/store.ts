@@ -37,7 +37,6 @@ import {
   type CloudComputerTransferNotHoldingRequest,
   type ManagedHomeClaimReceipt,
   CloudComputerBootReleaseSchema,
-  type CloudComputerSharedReadiness,
   cloudComputerReadinessDeadline,
   CloudComputerBootResponseSchema,
   CloudComputerDesiredSchema,
@@ -243,20 +242,11 @@ export class CloudComputerStore {
     return new SecretManagerBackupKeyVault(project);
   }
 
-  async #servingSharedHome() {
-    const { domain, appsDomain, release } = this.#options.config;
-    const profile: CloudComputerSharedReadiness = {
-      domain,
-      appsDomain: appsDomain ?? null,
-      release: { version: release.version, images: release.images },
-    };
-    const now = this.#now();
-    const observed = await sql`select 1 from cloud_computer_provisioner_lease
-      where singleton and expires_at > ${now}
-        and shared_ready_until > ${now} and shared_profile = ${JSON.stringify(profile)}::jsonb`.execute(
-      this.#db,
-    );
-    return observed.rows.length === 1;
+  /** Whether a controller holds the lease now, and so would build what is sold. */
+  async #controllerServes() {
+    const { rows } = await sql`select 1 from cloud_computer_provisioner_lease
+      where singleton and expires_at > ${this.#now()}`.execute(this.#db);
+    return rows.length === 1;
   }
 
   async #canPlacePersonalComputer() {
@@ -269,7 +259,7 @@ export class CloudComputerStore {
       !provider.verifyPermit ||
       !provider.wake ||
       !(await provider.checkPersonalLinuxCapacity?.(snapshotCapacity)) ||
-      !(await this.#servingSharedHome())
+      !(await this.#controllerServes())
     ) {
       return false;
     }
@@ -939,7 +929,7 @@ export class CloudComputerStore {
         state: paid.billing === "active" ? "active" : "suspended",
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
-        serverType: paid.personalLinux ? "shared-host-v1" : config.serverType,
+        serverType: config.serverType,
         release: JSON.stringify(config.release),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
@@ -953,7 +943,6 @@ export class CloudComputerStore {
         previousProviderServerId: null,
         restoreSnapshot: null,
         deletionRequestedAt: null,
-        ipv6Enabled: config.ipv6Enabled,
         readinessStartedAt: now,
         phase: "provisioning",
         providerServerId: null,
@@ -1511,31 +1500,14 @@ export class CloudComputerStore {
     return result.rows.length === 1;
   }
 
-  async lease(
-    holder: string,
-    acquire: boolean,
-    sharedReady?: CloudComputerSharedReadiness,
-  ): Promise<boolean> {
+  async lease(holder: string, acquire: boolean): Promise<boolean> {
     const now = this.#now();
     const expires = new Date(now.getTime() + 10 * 60_000);
-    // A successful shared reconciliation is deliberately much shorter-lived
-    // than the controller lease. A failed rollout must not keep selling.
-    const readyUntil = sharedReady ? new Date(now.getTime() + 120_000) : null;
-    const profile = sharedReady ? JSON.stringify(sharedReady) : null;
     const result = acquire
       ? await sql`
-          insert into cloud_computer_provisioner_lease
-            (singleton, holder, expires_at, shared_ready_until, shared_profile)
-          values (true, ${holder}::uuid, ${expires}, ${readyUntil}::timestamptz, ${profile}::jsonb)
+          insert into cloud_computer_provisioner_lease (singleton, holder, expires_at)
+          values (true, ${holder}::uuid, ${expires})
           on conflict (singleton) do update set
-            shared_ready_until = case
-              when excluded.shared_ready_until is not null then excluded.shared_ready_until
-              when cloud_computer_provisioner_lease.holder = excluded.holder
-                and cloud_computer_provisioner_lease.expires_at > ${now}
-              then cloud_computer_provisioner_lease.shared_ready_until end,
-            shared_profile = case
-              when excluded.shared_profile is not null then excluded.shared_profile
-              when cloud_computer_provisioner_lease.holder = excluded.holder then cloud_computer_provisioner_lease.shared_profile end,
             holder = excluded.holder,
             expires_at = excluded.expires_at
           where cloud_computer_provisioner_lease.expires_at <= ${now}
@@ -1558,17 +1530,6 @@ export class CloudComputerStore {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (check.operation === "orphan") return !row || row.tombstonedAt !== null;
-      if (row?.personalLinux || check.operation === "shared") {
-        return Boolean(
-          check.operation === "shared" &&
-          row?.personalLinux &&
-          row.revision === check.revision &&
-          row.generation === check.generation &&
-          row.sharedVolumeId === check.volumeId &&
-          !row.tombstonedAt &&
-          !(row.deletionRequestedAt && row.state === "active"),
-        );
-      }
       if (check.operation === "finish-provider-write") {
         if (!row || row.tombstonedAt) return false;
         await tx
@@ -1648,8 +1609,7 @@ export class CloudComputerStore {
               ? write.serverRef !== row.providerServerRef ||
                 !row.bootDiskRef ||
                 !row.bootCompletedAt ||
-                !row.deploymentId ||
-                row.dnsQuarantined
+                !row.deploymentId
               : !needsVm(row) || !row.bootstrapDigest)) ||
           (write.kind === "power-on" &&
             (write.serverRef
@@ -1723,7 +1683,7 @@ export class CloudComputerStore {
     });
   }
 
-  async desired(after?: CloudComputerId, limit = 100, provider?: "google" | "shared-v1") {
+  async desired(after?: CloudComputerId, limit = 100, provider?: "google") {
     let query = this.#db
       .selectFrom("cloudComputers")
       .selectAll()
@@ -1733,13 +1693,6 @@ export class CloudComputerStore {
     if (after) query = query.where("id", ">", after);
     const rows = await query.execute();
     const page = rows.slice(0, limit);
-    // Older reconcilers strip unknown fields and would try to start a
-    // dedicated VM. Never return an ambiguous or incomplete inventory.
-    if (provider !== "shared-v1" && page.some((row) => row.personalLinux))
-      throw new ControlPlaneError(
-        "conflict",
-        "This deployment requires a shared Home provisioner.",
-      );
     const computers = await Promise.all(
       page.map(async (snapshot) => {
         let row = snapshot;
@@ -1778,28 +1731,17 @@ export class CloudComputerStore {
           previousProviderServerId: row.previousProviderServerId
             ? Number(row.previousProviderServerId)
             : undefined,
-          ...(row.personalLinux
+          ...(row.timeZone ? { timeZone: row.timeZone } : {}),
+          ...(provider
             ? {
-                ...(row.timeZone ? { timeZone: row.timeZone } : {}),
-                shared: {
-                  volumeId: row.sharedVolumeId,
-                  release: { version: row.release.version, images: row.release.images },
-                  ...(row.adoptDeploymentId ? { adoptsDeploymentId: row.adoptDeploymentId } : {}),
-                },
+                providerServerRef: row.providerServerRef ?? undefined,
+                previousProviderServerRef: row.previousProviderServerRef ?? undefined,
                 bootstrapReceiptRecorded: row.bootstrapReceiptAt !== null,
+                ...(row.diskSnapshots ? { bootDiskRef: row.bootDiskRef } : {}),
               }
-            : provider
-              ? {
-                  providerServerRef: row.providerServerRef ?? undefined,
-                  previousProviderServerRef: row.previousProviderServerRef ?? undefined,
-                  bootstrapReceiptRecorded: row.bootstrapReceiptAt !== null,
-                  ...(row.diskSnapshots ? { bootDiskRef: row.bootDiskRef } : {}),
-                }
-              : {}),
-          ipv6Enabled: row.ipv6Enabled,
+            : {}),
           bootCompleted: row.bootCompletedAt !== null,
           ...(waitingToAdopt(row) ? { waitingToAdopt: true } : {}),
-          ...(row.dnsQuarantined ? { dnsQuarantined: true } : {}),
           ...(row.pendingProviderWrites.length
             ? {
                 pendingProviderWrites: provider
@@ -1813,9 +1755,6 @@ export class CloudComputerStore {
             : {}),
           state: row.state,
           hostname: row.hostname,
-          ...(this.#appHostSuffix(row) !== null
-            ? { appHostSuffix: this.#appHostSuffix(row)! }
-            : {}),
           region: row.region,
           serverType: provider && row.serverType === "default" ? null : row.serverType,
           release: row.release,
@@ -1852,25 +1791,12 @@ export class CloudComputerStore {
         row.generation !== report.generation ||
         row.tombstonedAt !== null ||
         !phaseMatchesState(row.state, report.phase) ||
-        row.personalLinux !== Boolean(report.shared) ||
-        (row.personalLinux &&
-          (report.providerServerId !== null ||
-            report.providerServerRef ||
-            report.bootDiskRef ||
-            (report.phase !== "deleted" &&
-              report.shared?.volumeId !== row.sharedVolumeId &&
-              (row.sharedVolumeId ||
-                report.phase !== "booting" ||
-                !row.bootstrapDigest ||
-                row.deletionRequestedAt ||
-                row.bootCompletedAt)) ||
-            (report.phase === "ready" && (!row.sharedVolumeId || row.dnsQuarantined)))) ||
         ((report.phase === "deleted" || report.phase === "suspended") &&
           row.pendingProviderWrites.length !== 0) ||
         (report.phase === "ready" &&
           (!row.bootCompletedAt ||
             !report.observedIdentity ||
-            (row.diskSnapshots && !row.personalLinux && !report.bootDiskRef))) ||
+            (row.diskSnapshots && !report.bootDiskRef))) ||
         (report.bootDiskRef !== undefined &&
           (!row.diskSnapshots ||
             // Readiness may establish the first pin. Replacing it requires
@@ -1930,22 +1856,17 @@ export class CloudComputerStore {
             : (report.providerServerId?.toString() ?? row.providerServerId),
           providerServerRef: deleted ? null : (report.providerServerRef ?? row.providerServerRef),
           bootDiskRef: deleted ? null : (report.bootDiskRef ?? row.bootDiskRef),
-          sharedVolumeId: deleted ? null : (report.shared?.volumeId ?? row.sharedVolumeId),
           lastError,
           reportedAt: now,
           updatedAt: now,
-          ...(ready ? { everReady: true, generationReady: true, dnsQuarantined: false } : {}),
+          ...(ready ? { everReady: true, generationReady: true } : {}),
           ...(ready && (row.phase !== "ready" || row.readyAt === null) ? { readyAt: now } : {}),
           // When the current outage began: kept while it stays down, cleared once it is ready.
           downAt: ready ? null : (row.downAt ?? now),
-          ...(lastError ===
-          "The Cloud Computer reported a different Home identity for this generation."
-            ? { dnsQuarantined: true }
-            : {}),
           ...(deleted ? clearBootToken : {}),
           ...(row.bootstrapDigest &&
           !row.bootstrapExpiresAt &&
-          (report.providerServerId || report.providerServerRef || report.shared?.volumeId)
+          (report.providerServerId || report.providerServerRef)
             ? {
                 bootstrapExpiresAt: new Date(now.getTime() + bootstrapLifetimeMs),
                 readinessStartedAt: now,
@@ -2183,7 +2104,6 @@ export class CloudComputerStore {
         ...(row.adoptDeploymentId
           ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
           : {}),
-        ipv6Enabled: row.ipv6Enabled,
         hostname: row.hostname,
         appHostSuffix: this.#appHostSuffix(row),
         accountOrigin: this.#options.accountOrigin.origin,
@@ -2646,6 +2566,7 @@ export class CloudComputerStore {
         cloudComputerId: row.id,
         generation: row.generation,
         oidc: { clientId, clientSecret: secret },
+        ...(row.personalLinux ? { personalLinux: true as const } : {}),
       },
     };
   }
@@ -2888,7 +2809,6 @@ export class CloudComputerStore {
             ...clearBootToken,
             generation,
             generationReady: false,
-            dnsQuarantined: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
             hostKeyFingerprint: null,
@@ -2897,7 +2817,6 @@ export class CloudComputerStore {
             providerServerId: null,
             providerServerRef: null,
             bootDiskRef: null,
-            sharedVolumeId: null,
             ipv4: null,
             ipv6: null,
             bootCompletedAt: null,
@@ -2959,12 +2878,10 @@ export class CloudComputerStore {
           !row.accountId ||
           !row.bootCompletedAt ||
           !row.bootstrapReceiptAt ||
-          !row.sharedVolumeId ||
           row.state !== "active" ||
           row.phase !== "ready" ||
           row.tombstonedAt ||
           row.deletionRequestedAt ||
-          row.dnsQuarantined ||
           row.adoptDeploymentId
         )
           return;
@@ -3055,8 +2972,7 @@ export class CloudComputerStore {
       hostname: row.hostname,
       providerServerId: row.providerServerId,
       previousProviderServerId: row.previousProviderServerId,
-      ...(row.personalLinux ? { sharedVolumeId: row.sharedVolumeId } : {}),
-      ...(row.diskSnapshots && !row.personalLinux ? { bootDiskRef: row.bootDiskRef } : {}),
+      ...(row.diskSnapshots ? { bootDiskRef: row.bootDiskRef } : {}),
       ...(row.providerServerRef ? { providerServerRef: row.providerServerRef } : {}),
       ...(row.previousProviderServerRef
         ? { previousProviderServerRef: row.previousProviderServerRef }
@@ -3203,7 +3119,6 @@ export class CloudComputerStore {
       !row.accountId ||
       !row.bootstrapReceiptAt ||
       !row.workspaceAllocated ||
-      row.dnsQuarantined ||
       row.tombstonedAt ||
       row.generation !== input.generation ||
       row.deploymentId !== input.authority.deploymentId ||
@@ -3252,7 +3167,6 @@ export class CloudComputerStore {
           "generation",
           "deletionRequestedAt",
           "tombstonedAt",
-          "dnsQuarantined",
           "bootCompletedAt",
           "bootstrapReceiptAt",
         ])
@@ -3268,7 +3182,6 @@ export class CloudComputerStore {
         !row.bootstrapReceiptAt ||
         row.deletionRequestedAt ||
         row.tombstonedAt ||
-        row.dnsQuarantined ||
         !(await tx
           .selectFrom("cloudComputerHealth")
           .select("computerId")
@@ -3329,7 +3242,6 @@ export class CloudComputerStore {
         row.phase !== "ready" ||
         row.deletionRequestedAt ||
         row.tombstonedAt ||
-        row.dnsQuarantined ||
         !row.bootCompletedAt ||
         !row.bootstrapReceiptAt
       )
@@ -3473,7 +3385,6 @@ export class CloudComputerStore {
         action === "reissue" &&
         !row.providerServerId &&
         !row.providerServerRef &&
-        !row.sharedVolumeId &&
         !row.createAttempted &&
         !row.bootCompletedAt &&
         !row.sealedHostCredential
@@ -3581,7 +3492,6 @@ export class CloudComputerStore {
       ...clearBootToken,
       generation,
       generationReady: false,
-      dnsQuarantined: false,
       bootCompletedAt: null,
       completedBootDigest: null,
       createAttempted: false,
@@ -3598,7 +3508,6 @@ export class CloudComputerStore {
       providerServerId: null,
       providerServerRef: null,
       bootDiskRef: null,
-      sharedVolumeId: null,
       ipv4: null,
       ipv6: null,
       deploymentId: null,
@@ -4228,10 +4137,7 @@ function outageBegin(
 
 function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   const machineSeen =
-    row.sharedVolumeId != null ||
-    row.providerServerId !== null ||
-    row.providerServerRef !== null ||
-    row.phase === "ready";
+    row.providerServerId !== null || row.providerServerRef !== null || row.phase === "ready";
   const opensteerReady = row.phase === "ready";
   return [
     { id: "payment", state: "done" },

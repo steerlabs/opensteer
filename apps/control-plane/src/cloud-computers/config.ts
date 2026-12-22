@@ -143,10 +143,6 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
           .pipe(CloudComputerPlanSchema.shape.amountMinor),
       ),
     },
-    ipv6Enabled:
-      env[`${prefix}IPV6`] === undefined && env[`${prefix}IPV6_FILE`] === undefined
-        ? false
-        : read("IPV6", z.enum(["off", "on"])) === "on",
     /** Whom checkout sells to: the people an operator invited, or anybody. */
     sales: has("SALES") ? read("SALES", z.enum(["invited", "open"])) : ("invited" as const),
     /**
