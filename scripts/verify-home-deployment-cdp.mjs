@@ -37,12 +37,12 @@ globalThis.opensteerHomeProofCdp = (runtime) => {
   server.listen(socketPath).unref();
 };
 
-// The bundler may rename the local (`address2` in the Host image), so match the statement.
-const anchor = /^(\s*const [A-Za-z_$][\w$]* = await runtime\.listen\(\);)$/mu;
+// The bundler may rename both locals (`address2`, `runtime2` in the Host image), so match the statement.
+const anchor = /^(\s*const [A-Za-z_$][\w$]* = await (runtime\d*)\.listen\(\);)$/mu;
 
 export function injectCdpFixture(source) {
   if (!anchor.test(source)) throw new Error("Cannot find the Host CDP verifier fixture anchor");
-  return source.replace(anchor, "$1\nglobalThis.opensteerHomeProofCdp(runtime);");
+  return source.replace(anchor, "$1\nglobalThis.opensteerHomeProofCdp($2);");
 }
 
 registerHooks({
