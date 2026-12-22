@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 internal class QualificationProbe(private val context: Context, private val pool: PhoneBrowserPool, private val cdp: CdpOwner) {
   val receipts = linkedMapOf<String, Any?>()
   fun runNative(profiles: NativeProfiles, deployment: String, runner: String) {
+    receipts.keys.removeAll { it.startsWith("native ") }
     val epoch = pool.gate.epoch
     var tab: NativeTab? = null
     var entry: ProfileEntry? = null
@@ -69,7 +70,7 @@ internal class QualificationProbe(private val context: Context, private val pool
           val edited = JSONObject(pool.evaluate(current, epoch, "({value:document.querySelector('#text').value,trusted:trusted.length>0&&trusted.every(Boolean)})"))
           check(edited.getString("value") == "native fixture" && edited.getBoolean("trusted"))
         } finally {
-          pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous; focused?.requestFocus() }
+          RequestDeadline.cleanup { pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous; focused?.requestFocus() } }
         }
       }
       ability("native picture") {
@@ -92,10 +93,10 @@ internal class QualificationProbe(private val context: Context, private val pool
       receipts["native failure"] = if (error is BrowserFailure) error.reason else error.javaClass.simpleName
     } finally {
       files.close(); pool.fixture = null
-      pool.ui(pool.gate.epoch) {
+      RequestDeadline.cleanup { pool.ui(pool.gate.epoch) {
         tab?.let { pool.destroyNow(it.id) }
         entry?.let { profiles.endGuest(it.handle) { name -> pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach(pool::destroyNow) } }
-      }
+      } }
     }
   }
   private fun ability(name: String, action: () -> Unit) {
@@ -125,7 +126,7 @@ internal class QualificationProbe(private val context: Context, private val pool
       } }
       tab = pool.create(epoch, "probe-$nonce", entry.name, 720, 960)
       pool.await(tab.document)
-      val target = cdp.mapTarget(tab)
+      val target = cdp.mapTarget(epoch, tab)
       val current = tab
       cdp.probe(epoch) {
         val name = "webview_devtools_remote_${android.os.Process.myPid()}"
@@ -230,11 +231,10 @@ internal class QualificationProbe(private val context: Context, private val pool
     } finally {
       upload.delete()
       pool.fixture = null
-      val cleanupEpoch = pool.gate.epoch
-      pool.ui(cleanupEpoch) {
+      RequestDeadline.cleanup { pool.ui(pool.gate.epoch) {
         tab?.let { pool.destroyNow(it.id) }
         entry?.let { profiles.endGuest(it.handle) { name -> pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach(pool::destroyNow) } }
-      }
+      } }
     }
   }
   /** Runs a command that loads a page and waits for its document. The command answers before the page commits. */
@@ -245,7 +245,7 @@ internal class QualificationProbe(private val context: Context, private val pool
     pool.ui(epoch) {
       pool.onChanged = { changed -> previous?.invoke(changed); if (changed === tab && tab.documentId != before) landed.complete(Unit) }
     }
-    try { command(); pool.await(landed) } finally { pool.ui(pool.gate.epoch) { pool.onChanged = previous } }
+    try { command(); pool.await(landed) } finally { RequestDeadline.cleanup { pool.ui(pool.gate.epoch) { pool.onChanged = previous } } }
   }
   private fun command(socket: NativeCdpSocket, method: String, params: JSONObject = JSONObject(), session: String? = null): JSONObject {
     val response = socket.call(method, params, session)

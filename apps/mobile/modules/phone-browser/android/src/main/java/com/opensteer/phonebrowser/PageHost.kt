@@ -245,7 +245,11 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   private val density get() = resources.displayMetrics.density
 }
 
-internal fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")
+/** A web address a menu can offer: not one that puts another name before its site. */
+internal fun isWeb(url: String): Boolean {
+  if (url.length > 8192 || !(url.startsWith("https://") || url.startsWith("http://"))) return false
+  return Uri.parse(url).let { !it.host.isNullOrEmpty() && it.userInfo == null }
+}
 
 /** Where the link under the last touch goes. For an image in a link, the hit itself names the image. */
 internal fun WebView.touchedLink(): String? {

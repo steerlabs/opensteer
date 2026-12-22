@@ -118,6 +118,7 @@ internal class TabInteractionOrigin {
     private set
   private var lastRemoteInteractionMs: Long? = null
   private var lastPersonTouchMs: Long? = null
+  private var spentTouchMs: Long? = null
 
   @Synchronized fun beginRemoteAction(nowMs: Long) {
     activeRemoteActions += 1
@@ -140,10 +141,18 @@ internal class TabInteractionOrigin {
     }
   }
 
+  /** Uses up the person's last touch. False when there was none, or a page has already used it. */
+  @Synchronized fun spendTouch(): Boolean {
+    if (lastPersonTouchMs == spentTouchMs) return false
+    spentTouchMs = lastPersonTouchMs
+    return true
+  }
+
   @Synchronized fun reset() {
     activeRemoteActions = 0
     lastRemoteInteractionMs = null
     lastPersonTouchMs = null
+    spentTouchMs = null
   }
 
   @Synchronized fun isPersonOwned(mountedInteractive: Boolean, nowMs: Long = 0L): Boolean {

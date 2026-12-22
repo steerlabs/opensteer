@@ -70,6 +70,17 @@ class PageLifecycleTest {
     origin.recordPersonTouch(3_801_000L)
     assertTrue(origin.isPersonOwned(mountedInteractive = true, nowMs = 3_801_500L))
   }
+  @Test fun aTouchLetsAPageAskOnlyOnce() {
+    val origin = TabInteractionOrigin()
+    assertFalse("nobody has touched the page", origin.spendTouch())
+    origin.recordPersonTouch(1_000L)
+    assertTrue(origin.spendTouch())
+    assertFalse("a timer in the page asks again", origin.spendTouch())
+    origin.recordPersonTouch(2_000L)
+    assertTrue(origin.spendTouch())
+    origin.reset()
+    assertFalse("a new view has no touch", origin.spendTouch())
+  }
   @Test fun mountAttachmentPolicyAlwaysReattachesWhenWebViewWasParkedOnDetach() {
     // Even if cached tabId and hostId match, a parked WebView (actualParentMatchesHost == false) MUST reattach.
     assertTrue(MountAttachmentPolicy.needsReattach(

@@ -105,6 +105,8 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   val revival = PageRevival()
   var anchor = BrowserAnchor(null, 0.0, 0.0, 0.0)
   var ackBridge = ""
+  /** Takes what the page writes to its console, while an agent's debugger looks for this page. */
+  var hears: ((String) -> Boolean)? = null
   val bootstrap = "https://phone-browser.invalid/blank/" + UUID.randomUUID()
 }
 
@@ -967,7 +969,7 @@ internal class PhoneBrowserPool(
 
   /** The person's pull or menu on the page they are looking at: the same native steps the manager's controls take. */
   fun asPerson(tab: NativeTab, step: () -> Unit): Boolean {
-    if (tab.view == null) return false
+    if (tab.view == null || !foreground || tab.hostId == null || !tab.interactive) return false
     if (tabs[tab.id] !== tab || ledger.state(tab.id) != TabState.LIVE || tab.creating) return false
     if (tab.interactionOrigin.activeRemoteActions == 0) {
       tab.interactionOrigin.recordPersonTouch(SystemClock.uptimeMillis())
@@ -1183,7 +1185,7 @@ internal class PhoneBrowserPool(
       if (listener != null && browser.viewTreeObserver.isAlive) {
         browser.viewTreeObserver.removeOnGlobalLayoutListener(listener)
       }
-      Bundle().let { if (browser.saveState(it) != null) tab.savedState = it }
+      tab.savedState = if (tabs[tab.id] === tab) Bundle().takeIf { browser.saveState(it) != null } else null
       browser.stopLoading()
       browser.webChromeClient = null
       browser.webViewClient = WebViewClient()

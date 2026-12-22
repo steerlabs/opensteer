@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
 import android.os.SystemClock
+import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -70,6 +71,7 @@ internal class BrowserChrome(
           }
         }
       }
+      override fun onConsoleMessage(message: ConsoleMessage): Boolean = tab.view === browser && tab.hears?.invoke(message.message()) == true
       override fun onPermissionRequest(request: PermissionRequest) = request.deny()
       override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) = callback.invoke(origin, false, false)
       override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = dialog(tab, view, "alert", message, result)
@@ -134,14 +136,24 @@ internal class BrowserChrome(
     return true
   }
 
-  /** A tapped mail, phone or message link leaves for another app, so the person is asked first. */
+  /**
+   * A mail, phone or message link the person tapped leaves for another app, so they are asked first, and
+   * told what it opens. A page can ask once for each touch, and nobody else's touch counts.
+   */
   fun leave(tab: NativeTab, link: String): Boolean {
     if (!BrowserUrlPolicy.opensOtherApp(link)) return false
-    val owner = activity()?.takeIf { pool.isForeground && tab.hostId != null && tab.interactive } ?: return true
+    fun inFront() = pool.isForeground && tab.hostId != null && tab.interactive
+    val owner = activity()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return true
+    if (link.length > 8192 || !tab.interactionOrigin.isPersonOwned(inFront(), SystemClock.uptimeMillis()) || !tab.interactionOrigin.spendTouch()) return true
     cancelDialog(tab)
-    leaving = tab to AlertDialog.Builder(owner).setTitle("Open another app?").setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
-      try { owner.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } catch (_: ActivityNotFoundException) { }
-    }.show()
+    val document = tab.documentId
+    val question = AlertDialog.Builder(owner).setTitle("Open another app?").setMessage(link.take(200)).setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE)
+      if (inFront() && tab.documentId == document) try { owner.startActivity(intent) } catch (_: ActivityNotFoundException) { }
+    }.create()
+    leaving = tab to question
+    question.setOnDismissListener { if (leaving?.second === question) leaving = null }
+    question.show()
     return true
   }
   private fun complete(pending: Dialog, accept: Boolean, text: String?) {
@@ -213,7 +225,7 @@ internal class BrowserChrome(
     pending.callback.onReceiveValue(selected?.filter { it.scheme == "content" }?.toTypedArray())
   }
   private fun cancelDialog(tab: NativeTab) {
-    leaving?.takeIf { it.first === tab }?.let { it.second.dismiss(); leaving = null }
+    leaving?.takeIf { it.first === tab }?.second?.dismiss()
     val old = dialogs.remove(tab.id) ?: return
     old.completion(false, null)
     emit(pool.ref(tab) + mapOf("type" to "dialog", "documentId" to old.page.document, "geometryRevision" to tab.geometryRevision, "dialog" to null, "dialogId" to old.id))
@@ -222,8 +234,9 @@ internal class BrowserChrome(
   fun retire(tab: NativeTab) { cancelDialog(tab); cancelChooser(tab) }
   fun suspend(tab: NativeTab) { cancelDialog(tab); if (choosers[tab.id]?.page?.survivesFence() != true) cancelChooser(tab) }
   fun fence(fullSuspend: Boolean = false, cancelPersonChooser: Boolean = false) {
+    if (fullSuspend) leaving?.second?.dismiss()
     dialogs.values.filter { it.page.shouldCancelOnFence(fullSuspend) }.map { it.tab }.toList().forEach(::cancelDialog)
     choosers.values.filter { it.page.shouldCancelOnFence(fullSuspend, cancelPersonChooser) }.map { it.tab }.toList().forEach(::cancelChooser)
   }
-  fun stop() { dialogs.values.map { it.tab }.toList().forEach(::cancelDialog); choosers.values.map { it.tab }.toList().forEach(::cancelChooser) }
+  fun stop() { leaving?.second?.dismiss(); dialogs.values.map { it.tab }.toList().forEach(::cancelDialog); choosers.values.map { it.tab }.toList().forEach(::cancelChooser) }
 }

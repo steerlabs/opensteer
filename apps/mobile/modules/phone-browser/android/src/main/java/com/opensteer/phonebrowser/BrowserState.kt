@@ -160,14 +160,6 @@ internal object AnchorMath {
   }
 }
 
-internal object TargetMarkers {
-  fun match(marker: String, observed: Map<String, String?>): String {
-    val matches = observed.filterValues { it == marker }.keys
-    if (matches.size != 1) throw BrowserFailure("ambiguous-target")
-    return matches.single()
-  }
-}
-
 internal class InputSequences {
   private data class Lane(val generation: Long, val sequence: Long)
   private val lanes = mutableMapOf<Pair<String, String>, Lane>()

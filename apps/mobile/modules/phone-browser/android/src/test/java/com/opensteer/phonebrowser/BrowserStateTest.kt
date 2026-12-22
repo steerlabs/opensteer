@@ -199,12 +199,6 @@ class BrowserStateTest {
     assertEquals(0.0, AnchorMath.offset(30.0, null, 0.0, -5.0), 0.001)
   }
 
-  @Test fun markersNeverGuessFromOtherTargets() {
-    assertEquals("owned", TargetMarkers.match("fresh", mapOf("foreign" to null, "owned" to "fresh")))
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("foreign" to "old")) }
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("first" to "fresh", "second" to "fresh")) }
-  }
-
   @Test fun epochGateSerializesAdoptWithExecute() {
     val gate = EpochGate()
     val entered = java.util.concurrent.CountDownLatch(1)

@@ -164,6 +164,8 @@ internal class PhoneBrowserRuntime(
       if (deploymentId != null && (deploymentId != input.deploymentId || runnerId != input.runnerId)) {
         val oldEntries = BrowserStartup.profiles?.manifest?.all()?.filter { it.binding.deploymentId == deploymentId } ?: emptyList()
         if (input.epoch <= bindingEpoch || pool.tabs.isNotEmpty() || oldEntries.any { it.deletionId == null }) throw BrowserFailure("forbidden")
+        abilities = BrowserQualification(false, false, false, false)
+        cdp.qualified = false
       }
       bindingEpoch = input.epoch
       deploymentId = input.deploymentId; runnerId = input.runnerId
