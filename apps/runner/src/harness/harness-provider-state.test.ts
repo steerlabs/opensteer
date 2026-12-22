@@ -152,6 +152,35 @@ describe("harness provider state", () => {
     expect(sibling.supersededContinuationKeys).toEqual(["test:profile-state:abc:auth:2"]);
   });
 
+  it("remembers the names the Host heard a store under when a new enrollment changes them", async () => {
+    const root = await temporaryRoot();
+    const profile = definition("isolated");
+    const options = profileOptions(root);
+    const under = (key: string, on = profile) =>
+      prepareHarnessProviderState(on, {
+        ...options,
+        publishAs: (continuationKey) => `${key}:${continuationKey}`,
+      });
+    const first = await under("first");
+    const { continuationKey } = first.providerState;
+    expect(first.formerNames).toEqual([]);
+    expect((await under("first")).formerNames).toEqual([]);
+    // A Run asks for the store too, and publishes nothing.
+    expect((await prepareHarnessProviderState(profile, options)).formerNames).toEqual([]);
+
+    const second = await under("second");
+    expect(second.providerState.continuationKey).toBe(continuationKey);
+    expect(second.formerNames).toEqual([`first:${continuationKey}`]);
+    expect((await under("second")).formerNames).toEqual([`first:${continuationKey}`]);
+    // An older copy of the folder came back, with the key it had.
+    expect((await under("first")).formerNames).toEqual([`second:${continuationKey}`]);
+
+    for (let index = 0; index < 40; index += 1) await under(`later-${index}`);
+    const last = (await under("last")).formerNames;
+    expect(last).toHaveLength(31);
+    expect(last.at(-1)).toBe(`later-39:${continuationKey}`);
+  });
+
   it("keeps a legacy profile record until the store durably owns its key", async () => {
     const root = await temporaryRoot();
     const ambientHome = join(root, "ambient-home");
