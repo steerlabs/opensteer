@@ -15,7 +15,7 @@ import {
   recordClockWrong,
   recordDeclinedCloudComputer,
   recordLeaseRenewed,
-  recordLeaseTaken,
+  recordPaused,
   recordSuperseded,
   recordTransferCompleted,
   sealMainComputer,
@@ -84,6 +84,9 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         allowWhileHomeHeld: true,
       }),
     ).resolves.toMatchObject({ actor: "person" });
+    // Held, and a pause only once the Account was asked.
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
+    await recordPaused(database, { at: new Date(), leaseTaken: false });
     expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("waiting-to-confirm");
 
     // A renewed lease lets it go on by itself.
@@ -152,17 +155,17 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     ).toBe(true);
     await expect(assertHomeMayStartWork(database)).resolves.toBeUndefined();
 
-    // Ended (a Host start, its clock, a refusal or Sign out): gone, not shortened.
+    // Ended (a Host start, or its clock): gone, not shortened, and not yet a pause.
     await endLease(database);
     const ended = await readMainComputer(database);
     expect(ended?.leaseUntil).toBeNull();
-    expect(mainComputerStatus(ended)?.state).toBe("waiting-to-confirm");
+    expect(mainComputerStatus(ended)?.state).toBe("ok");
     await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
       reason: homeWaitingReason,
     });
 
     // Refused for its time: the apps say to check the date and time while it waits.
-    await endLease(database);
+    await recordPaused(database, { at: new Date(), leaseTaken: false });
     await recordClockWrong(database, new Date());
     expect(mainComputerStatus(await readMainComputer(database))).toMatchObject({
       state: "waiting-to-confirm",
@@ -247,30 +250,35 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     };
     const renew = (leaseUntil = new Date(Date.now() + hour)) =>
       recordLeaseRenewed(database, { leaseUntil, renewedAt: new Date() });
+    const pause = (leaseTaken = false) => recordPaused(database, { at: new Date(), leaseTaken });
     const move = (change: Readonly<Record<string, unknown>>) =>
       writeMainComputerChange(database, {
         target: { kind: "device", name: "Studio Mac" },
         ...change,
       });
 
-    expect(await told(ensureMainComputerRow(database))).toEqual(["waiting-to-confirm"]);
+    // Signed in, and held until its first lease: no pause.
+    expect(await told(ensureMainComputerRow(database))).toEqual(["ok"]);
     expect(await told(ensureMainComputerRow(database))).toEqual([]);
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
+    expect(await told(pause())).toEqual([]);
     expect(await told(renew())).toEqual(["ok"]);
     // Every five minutes, with nothing to say.
     expect(await told(renew())).toEqual([]);
-    // Run out, and not cleared: work waits at once, and the apps hear once the keeper gives up.
+    // Run out, then cleared: work waits at once, and the apps hear only of a pause.
     expect(await told(renew(new Date(Date.now() - hour)))).toEqual([]);
     await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
       reason: homeWaitingReason,
     });
-    expect(await told(endLease(database))).toEqual(["waiting-to-confirm"]);
     expect(await told(endLease(database))).toEqual([]);
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
     expect(await told(recordClockWrong(database, new Date()))).toEqual(["waiting-to-confirm"]);
     expect(held).toMatchObject({ clockWrong: true });
     expect(await told(recordClockWrong(database, null))).toEqual(["waiting-to-confirm"]);
-    expect(await told(recordLeaseTaken(database, new Date()))).toEqual(["waiting-to-confirm"]);
+    expect(await told(pause(true))).toEqual(["waiting-to-confirm"]);
     expect(held).toMatchObject({ startedElsewhere: true });
-    expect(await told(recordLeaseTaken(database, null))).toEqual(["waiting-to-confirm"]);
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
+    expect(held).not.toHaveProperty("startedElsewhere");
     expect(await told(renew())).toEqual(["ok"]);
 
     // A move, step by step.
@@ -853,7 +861,9 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(row?.pendingCompletionTransferId).toBeNull();
     expect(row?.pendingCompletionToken).toBeNull();
     // The credential is installed, but work starts only under a lease the Account renews.
-    expect(mainComputerStatus(row)?.state).toBe("waiting-to-confirm");
+    await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
+      reason: homeWaitingReason,
+    });
     await recordLeaseRenewed(database, {
       leaseUntil: new Date(now.getTime() + hour),
       renewedAt: now,

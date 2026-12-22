@@ -323,6 +323,8 @@ async function resetAdoptedMainComputer(
   const cleared = {
     leaseUntil: null,
     leaseRenewedAt: null,
+    pausedAt: null,
+    leaseTakenAt: null,
     sealedTransferId: null,
     sealedAt: null,
     supersededEpoch: null,

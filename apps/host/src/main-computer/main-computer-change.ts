@@ -18,7 +18,7 @@ import {
 import type { Command } from "@opensteer/protocol/command-table";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { AccountRequestError } from "../access/account-directory-client.js";
-import { accountRetryDelay, reportsAccountFailure } from "../access/account-retry.js";
+import { AccountRetry } from "../access/account-retry.js";
 import {
   accountUnavailable,
   MainComputerAccountError,
@@ -76,7 +76,7 @@ export interface MainComputerChangePorts {
     readonly name: string;
   }) => Promise<void>;
   readonly onError?: (error: unknown) => void;
-  readonly retryDelay?: typeof accountRetryDelay;
+  readonly retry?: AccountRetry;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
 }
@@ -198,6 +198,7 @@ export class MainComputerChange {
   readonly #ports: MainComputerChangePorts;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #now: () => number;
+  readonly #retry: AccountRetry;
   #driving: Promise<void> | undefined;
   #again = false;
   #closed = false;
@@ -211,6 +212,7 @@ export class MainComputerChange {
     this.#ports = ports;
     this.#sleep = ports.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#now = ports.now ?? Date.now;
+    this.#retry = ports.retry ?? new AccountRetry();
   }
 
   /** At boot: carries on a move a restart interrupted. */
@@ -448,7 +450,6 @@ export class MainComputerChange {
   }
 
   async #drive(): Promise<void> {
-    let failures = 0;
     for (;;) {
       if (this.#closed) return;
       this.#again = false;
@@ -459,14 +460,14 @@ export class MainComputerChange {
       try {
         if (change === undefined) throw new Error("The main computer's record could not be read");
         await this.#advance(change, controller.signal);
-        failures = 0;
+        this.#retry.succeeded();
       } catch (error) {
         if (this.#closed) return;
         if (controller.signal.aborted) continue;
-        failures += 1;
         this.#failedAttempts += 1;
-        if (reportsAccountFailure(error, failures)) this.#ports.onError?.(error);
-        await this.#pause((this.#ports.retryDelay ?? accountRetryDelay)(error, failures));
+        const { waitMs, report } = this.#retry.failed(error);
+        if (report) this.#ports.onError?.(error);
+        await this.#pause(waitMs);
       } finally {
         this.#step = undefined;
       }

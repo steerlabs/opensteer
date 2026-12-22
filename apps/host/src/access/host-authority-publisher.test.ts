@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountUnreachable } from "./account-directory-client.js";
+import { AccountRetry } from "./account-retry.js";
 import { HostAuthorityPublisher } from "./host-authority-publisher.js";
 
 describe("HostAuthorityPublisher", () => {
@@ -19,7 +20,7 @@ describe("HostAuthorityPublisher", () => {
     const publisher = new HostAuthorityPublisher({
       onError: vi.fn(),
       publish,
-      retryDelay: () => 1_000,
+      retry: new AccountRetry(() => 1_000),
     });
     let ready = false;
     void publisher.ready().then(() => {

@@ -24,30 +24,26 @@ export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "mov
 
 export type MainComputerRow = Selectable<MainComputerTable>;
 
-type StandingFacts =
-  | (Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
-      readonly pendingCompletionTransferId?: string | null;
-    })
-  | undefined;
+type StandingFacts = Pick<MainComputerRow, "sealedAt" | "supersededEpoch"> & {
+  readonly pendingCompletionTransferId?: string | null;
+};
 
-/** The row as recorded, whatever the time is: a lease it holds counts until it is cleared. */
-function recordedStanding(row: StandingFacts): MainComputerStanding {
-  if (!row) return "ok";
+/** What a move makes of the Home, whatever its lease is. */
+function moveStanding(row: StandingFacts): Exclude<MainComputerStanding, "ok"> | undefined {
   if (row.supersededEpoch !== null) return "moved";
   if (row.pendingCompletionTransferId != null) return "waiting-to-confirm";
   if (row.sealedAt !== null) return "moving";
-  return row.leaseUntil ? "ok" : "waiting-to-confirm";
+  return undefined;
 }
 
-/**
- * Whether work may start at `now`: a lease that ran out holds it at once, before the lease keeper
- * clears it. The SQL twin is `homeWorkHeld` in `resource-access.ts`.
- */
-export function mainComputerStanding(row: StandingFacts, now: Date): MainComputerStanding {
-  const recorded = recordedStanding(row);
-  return recorded === "ok" && row?.leaseUntil && row.leaseUntil.getTime() <= now.getTime()
-    ? "waiting-to-confirm"
-    : recorded;
+/** Whether work may start at `now`; the SQL twin is `homeWorkHeld` in `resource-access.ts`. */
+export function mainComputerStanding(
+  row: (StandingFacts & Pick<MainComputerRow, "leaseUntil">) | undefined,
+  now: Date,
+): MainComputerStanding {
+  if (!row) return "ok";
+  const leased = row.leaseUntil !== null && row.leaseUntil.getTime() > now.getTime();
+  return moveStanding(row) ?? (leased ? "ok" : "waiting-to-confirm");
 }
 
 /** The steps of a move this Home started, as recorded so a restart resumes it. */
@@ -56,14 +52,14 @@ export type MainComputerChangeStep =
 
 /**
  * What the apps read about the main computer; undefined on a Home the Account does not manage. It
- * reads the row and never the clock, so it changes only when a write changes the row, and
+ * reads what was recorded and never the clock, so it changes only with a write of the row, and
  * `writeMainComputer` publishes every one of those.
  */
 export function mainComputerStatus(
   row: MainComputerRow | undefined,
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
-  const state = recordedStanding(row);
+  const state = moveStanding(row) ?? (row.pausedAt === null ? "ok" : "waiting-to-confirm");
   const change = row.change as {
     step?: MainComputerChangeStep;
     fraction?: number;
@@ -202,7 +198,7 @@ export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): P
   );
 }
 
-/** A lease the Account granted this Host process, counted from when it was asked for. Never after superseded. */
+/** A lease the Account granted this Host process, counted from when it was asked for; it ends a pause. Never after superseded. */
 export async function recordLeaseRenewed(
   database: Kysely<DatabaseSchema>,
   input: { readonly leaseUntil: Date; readonly renewedAt: Date },
@@ -210,7 +206,12 @@ export async function recordLeaseRenewed(
   const result = await writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
-      .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
+      .set({
+        leaseUntil: input.leaseUntil,
+        leaseRenewedAt: input.renewedAt,
+        pausedAt: null,
+        updatedAt: new Date(),
+      })
       .where("singletonKey", "=", "primary")
       .where("supersededEpoch", "is", null)
       .executeTakeFirst(),
@@ -219,9 +220,9 @@ export async function recordLeaseRenewed(
 }
 
 /**
- * The lease is over: a Host start (it never trusts a lease it finds here), its clock ran out, the
- * Account refused it, or Sign out released it. Cleared, not shortened, so no clock set back later
- * can make it current again; only a renewal this Host process sends holds one.
+ * The lease is over: a Host start (it never trusts a lease it finds here), or its clock ran out.
+ * Cleared, not shortened, so no clock set back later can make it current again; only a renewal
+ * this Host process sends holds one. It is no pause yet: the Account is about to be asked.
  */
 export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> {
   await writeMainComputer(database, (transaction) =>
@@ -230,6 +231,29 @@ export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> 
       .set({ leaseUntil: null, updatedAt: new Date() })
       .where("singletonKey", "=", "primary")
       .where("leaseUntil", "is not", null)
+      .execute(),
+  );
+}
+
+/**
+ * The Account was asked and gives this Host process no lease, so Opensteer is paused, and why: a
+ * newer start of this same Opensteer holds it (`leaseTaken`), or not. In one write with the end of
+ * the lease, and over the reason of any pause before it.
+ */
+export async function recordPaused(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly at: Date; readonly leaseTaken: boolean },
+): Promise<void> {
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({
+        leaseUntil: null,
+        pausedAt: sql<Date>`coalesce(paused_at, ${input.at})`,
+        leaseTakenAt: input.leaseTaken ? input.at : null,
+        updatedAt: new Date(),
+      })
+      .where("singletonKey", "=", "primary")
       .execute(),
   );
 }
@@ -243,23 +267,6 @@ export async function recordClockWrong(
     transaction
       .updateTable("mainComputer")
       .set({ clockWrongAt: at })
-      .where("singletonKey", "=", "primary")
-      .execute(),
-  );
-}
-
-/**
- * The Account answered that a newer start of this same Opensteer holds the lease (`at`), or this
- * Host started again and asks for it anew (null).
- */
-export async function recordLeaseTaken(
-  database: Kysely<DatabaseSchema>,
-  at: Date | null,
-): Promise<void> {
-  await writeMainComputer(database, (transaction) =>
-    transaction
-      .updateTable("mainComputer")
-      .set({ leaseTakenAt: at })
       .where("singletonKey", "=", "primary")
       .execute(),
   );

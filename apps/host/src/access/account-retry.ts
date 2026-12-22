@@ -1,23 +1,44 @@
 import { AccountUnreachable } from "./account-directory-client.js";
 
 const firstRetryMs = 2_000;
-/** Nobody hears an attempt that reaches nobody: it stays frequent, so a network that returns is noticed. */
+/** Kept short, so a network that comes back is noticed in seconds, however long it was away. */
 const unreachableRetryMs = 10_000;
 const refusedRetryMs = 5 * 60_000;
 
 /**
- * How long this Host waits before it asks the Account again, after `failures` in a row of which
- * `error` is the last. With no answer at all (asleep, no network yet) it keeps asking within
- * seconds; an Account that answered with a failure is left alone for longer each time. A random
- * half of the wait keeps many Hosts from asking together.
+ * How one loop of this Host asks the Account again. Without an answer (asleep, no network yet) it
+ * keeps asking within seconds; an Account that answers with a failure is left alone for longer
+ * each time. The two are counted apart: an outage leaves no long wait for the failure after it. A
+ * random half of each wait keeps many Hosts from asking together.
  */
-export function accountRetryDelay(error: unknown, failures: number): number {
-  const longest = error instanceof AccountUnreachable ? unreachableRetryMs : refusedRetryMs;
-  const delay = Math.min(longest, firstRetryMs * 2 ** (failures - 1));
-  return Math.round((delay / 2) * (1 + Math.random()));
-}
+export class AccountRetry {
+  readonly #wait: ((error: unknown, failures: number) => number) | undefined;
+  #failures = 0;
+  #unreachable = false;
 
-/** Whether a failure is worth reporting: being out of reach is, once, until something else happens. */
-export function reportsAccountFailure(error: unknown, failures: number): boolean {
-  return failures === 1 || !(error instanceof AccountUnreachable);
+  constructor(wait?: (error: unknown, failures: number) => number) {
+    this.#wait = wait;
+  }
+
+  /** Whether the last attempt failed. */
+  get failing(): boolean {
+    return this.#failures > 0;
+  }
+
+  succeeded(): void {
+    this.#failures = 0;
+  }
+
+  /** An attempt failed: how long to wait, and whether to report it (an outage is reported once). */
+  failed(error: unknown): { readonly waitMs: number; readonly report: boolean } {
+    const unreachable = error instanceof AccountUnreachable;
+    this.#failures = unreachable === this.#unreachable ? this.#failures + 1 : 1;
+    this.#unreachable = unreachable;
+    const longest = unreachable ? unreachableRetryMs : refusedRetryMs;
+    const wait = Math.min(longest, firstRetryMs * 2 ** (this.#failures - 1));
+    return {
+      waitMs: this.#wait?.(error, this.#failures) ?? Math.round((wait / 2) * (1 + Math.random())),
+      report: !unreachable || this.#failures === 1,
+    };
+  }
 }

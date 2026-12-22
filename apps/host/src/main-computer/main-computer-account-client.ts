@@ -218,19 +218,23 @@ export class MainComputerAccountClient implements MainComputerAccount {
     }
     return readBoundedJson(response, {
       emptyError: () =>
-        allowEmpty ? new EmptyResponse() : new Error(`${label} API returned an empty response`),
+        allowEmpty
+          ? new EmptyResponse()
+          : new UnusableResponse(`${label} API returned an empty response`),
       invalidJsonError: (cause: unknown) =>
-        new Error(`${label} API returned invalid JSON`, { cause }),
+        new UnusableResponse(`${label} API returned invalid JSON`, { cause }),
       maximumBytes: maximumResponseBytes,
-      sizeError: () => new Error(`${label} API response exceeded its size limit`),
+      sizeError: () => new UnusableResponse(`${label} API response exceeded its size limit`),
     }).catch((error: unknown) => {
       if (error instanceof EmptyResponse) return null;
-      throw error;
+      // The connection was lost before the whole answer arrived.
+      throw error instanceof UnusableResponse ? error : new AccountUnreachable(error);
     });
   }
 }
 
 class EmptyResponse extends Error {}
+class UnusableResponse extends Error {}
 
 /** The Account's refusal of a main-computer step, with the reason it gave when it gave one. */
 export class MainComputerAccountError extends AccountRequestError {

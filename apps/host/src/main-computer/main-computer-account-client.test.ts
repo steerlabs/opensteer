@@ -155,6 +155,29 @@ describe("MainComputerAccountClient", () => {
     ).toBe(true);
   });
 
+  it("reads an answer cut short as an unreachable Account, and one it can’t use as an error", async () => {
+    const request = {
+      deploymentId,
+      hostInstanceId,
+      epoch: 1,
+      mainComputer: { kind: "mac", name: "Mac" },
+    } as const;
+    const cut = client(
+      () =>
+        new Response(
+          new ReadableStream({
+            start: (body) => {
+              body.enqueue(new TextEncoder().encode('{"status":'));
+              body.error(new TypeError("terminated"));
+            },
+          }),
+        ),
+    );
+    await expect(cut.account.lease(request)).rejects.toBeInstanceOf(AccountUnreachable);
+    const garbled = client(() => new Response('{"status":'));
+    await expect(garbled.account.lease(request)).rejects.toThrow(/invalid JSON/u);
+  });
+
   it("completes a transfer without a Host bearer credential using the account issuer", async () => {
     const requests: { url: string; method: string; auth: string | null; body: unknown }[] = [];
     const account = new MainComputerAccountClient({

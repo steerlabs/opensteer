@@ -13,6 +13,7 @@ import {
   startPrivateMachineHost,
   type PrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
+import { AccountRetry } from "../access/account-retry.js";
 import { MainComputerLeaseKeeper } from "./lease-keeper.js";
 import { databaseMainComputerState } from "./main-computer-state.js";
 import { FakeMainComputerAccount } from "./main-computer.test-support.js";
@@ -20,6 +21,7 @@ import { FakeMainComputerAccount } from "./main-computer.test-support.js";
 /** An app a person runs. One opened over the `streamCache` of another starts from what it kept. */
 function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
   let sockets = 0;
+  const attached: { readonly cursor?: unknown }[] = [];
   const client = new HttpHostClient({
     baseUrl: host.origin,
     ...(streamCache ? { streamCache } : {}),
@@ -30,7 +32,14 @@ function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
       }),
     webSocketFactory: (url) => {
       sockets += 1;
-      return new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient;
+      const socket = new WebSocket(url, { headers: host.ownerHeaders });
+      const send = socket.send.bind(socket) as (data: string) => void;
+      socket.send = (data: string) => {
+        const message = JSON.parse(data) as { type: string; cursor?: unknown };
+        if (message.type === "client.attach") attached.push(message);
+        send(data);
+      };
+      return socket as unknown as WebSocketClient;
     },
   });
   const shows = (state: "ok" | "waiting-to-confirm") =>
@@ -38,7 +47,7 @@ function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
       timeout: 10_000,
       interval: 20,
     });
-  return { client, shows, sockets: () => sockets };
+  return { client, shows, attached, sockets: () => sockets };
 }
 
 it("a pause the network ends is over by itself: in the app left open and in the one opened again", async () => {
@@ -57,7 +66,7 @@ it("a pause the network ends is over by itself: in the app left open and in the 
       kind: "mac",
       fallbackName: () => "host.local",
       linked: async () => true,
-      retryDelay: () => 50,
+      retry: new AccountRetry(() => 50),
     });
     keepers.push(keeper);
     await keeper.start();
@@ -81,21 +90,29 @@ it("a pause the network ends is over by itself: in the app left open and in the 
     expect(left.sockets()).toBe(1);
 
     // Paused again, seen by an app that is closed before the pause ends.
-    const storage = memoryCheckpointStorage();
+    const cache = createPersonalStreamCache(memoryCheckpointStorage());
     account.reachable = false;
     await start();
-    const closed = open(createPersonalStreamCache(storage));
+    const closed = open(cache);
     await closed.client.load();
     await closed.shows("waiting-to-confirm");
     await left.shows("waiting-to-confirm");
-    await vi.waitFor(() => expect(storage.values.size).toBeGreaterThan(0), { timeout: 10_000 });
+    const kept = () => cache.latestShell();
+    await vi.waitFor(
+      async () =>
+        expect((await kept())?.state.mainComputer).toMatchObject({ state: "waiting-to-confirm" }),
+      { timeout: 10_000 },
+    );
     closed.client.dispose();
     account.reachable = true;
     await left.shows("ok");
 
-    const reopened = open(createPersonalStreamCache(storage));
+    // It goes on from what it kept, and is told the pause is over.
+    const { cursor } = (await kept())!;
+    const reopened = open(cache);
     await reopened.client.load();
     await reopened.shows("ok");
+    expect(reopened.attached[0]).toMatchObject({ cursor });
   } finally {
     keepers.at(-1)?.close();
     for (const client of opened) client.dispose();

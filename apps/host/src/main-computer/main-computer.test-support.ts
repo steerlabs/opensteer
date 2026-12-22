@@ -50,6 +50,7 @@ export class MemoryMainComputerState implements MainComputerState {
       declinedCloudComputerIds: [],
       clockWrongAt: null,
       leaseTakenAt: null,
+      pausedAt: null,
       pendingBackups: {},
       updatedAt: new Date(),
     };
@@ -57,7 +58,11 @@ export class MemoryMainComputerState implements MainComputerState {
   async recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }) {
     this.writes.push("lease");
     if (!this.row || this.row.supersededEpoch !== null) return false;
-    Object.assign(this.row, { leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt });
+    Object.assign(this.row, {
+      leaseUntil: input.leaseUntil,
+      leaseRenewedAt: input.renewedAt,
+      pausedAt: null,
+    });
     return true;
   }
   async endLease() {
@@ -67,8 +72,12 @@ export class MemoryMainComputerState implements MainComputerState {
   async recordClockWrong(at: Date | null) {
     if (this.row) this.row.clockWrongAt = at;
   }
-  async recordLeaseTaken(at: Date | null) {
-    if (this.row) this.row.leaseTakenAt = at;
+  async recordPaused(input: { readonly at: Date; readonly leaseTaken: boolean }) {
+    this.writes.push("paused");
+    if (!this.row) return;
+    this.row.leaseUntil = null;
+    this.row.pausedAt ??= input.at;
+    this.row.leaseTakenAt = input.leaseTaken ? input.at : null;
   }
   async recordSuperseded(input: { readonly epoch: number; readonly at: Date }) {
     this.writes.push("superseded");
@@ -156,6 +165,8 @@ export class FakeMainComputerAccount implements MainComputerAccount {
 
   /** The Account's current lease generation, and whether it was released at Sign out. */
   generation = 0;
+  /** The start each generation was issued to, in order. */
+  readonly #starts: string[] = [];
   signedOut = false;
   /** Every renewal is refused with this reason (409), as the Account would for a valid credential. */
   refusal: MainComputerRefusalReason | null = null;
@@ -171,12 +182,15 @@ export class FakeMainComputerAccount implements MainComputerAccount {
         refusal,
       });
     };
-    if (request.leaseGeneration !== undefined) {
-      if (request.leaseGeneration !== this.generation) refuse("main-computer-lease-ended");
+    // One start is given one generation, however often it asks for its first.
+    const start = this.#starts.indexOf(request.leaseStart ?? "") + 1 || undefined;
+    const generation = request.leaseGeneration ?? start;
+    if (generation !== undefined) {
+      if (generation !== this.generation) refuse("main-computer-lease-ended");
       if (this.signedOut) refuse("main-computer-signed-out");
     }
     if (this.refusal) refuse(this.refusal);
-    if (request.leaseGeneration === undefined) this.generation += 1;
+    if (generation === undefined) this.generation = this.#starts.push(request.leaseStart ?? "");
     this.signedOut = false;
     return {
       status: "current",

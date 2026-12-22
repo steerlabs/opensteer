@@ -6,6 +6,7 @@ export const mainComputerStatusFeedMigrationName = "0233_main_computer_status_fe
  * What the apps show of the main computer ("Opensteer is paused") was only in the shell's
  * snapshot, so an app that resumed from a saved shell kept showing what was true when it was
  * saved. It is a row of the shell's feed now, and every app reads its shell once more.
+ * `paused_at` records the pause itself, which was read from the lease and the time of reading.
  */
 export async function applyMainComputerStatusFeed(database: Kysely<unknown>): Promise<void> {
   await sql`
@@ -30,6 +31,7 @@ export async function applyMainComputerStatusFeed(database: Kysely<unknown>): Pr
       or (scope_key <> 'shell' and entity_kind in
         ('thread','run-queue','queue-entry','assignment','request','item','node','scope')))
     );
+    alter table main_computer add column if not exists paused_at timestamptz;
     update client_sync_state set epoch = gen_random_uuid();
   `.execute(database);
 }

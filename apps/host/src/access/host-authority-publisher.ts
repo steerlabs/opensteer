@@ -1,8 +1,8 @@
 import { safeMessage } from "@opensteer/shared/safeMessage";
-import { accountRetryDelay, reportsAccountFailure } from "./account-retry.js";
+import { AccountRetry } from "./account-retry.js";
 
 export interface HostAuthorityPublisherOptions {
-  readonly retryDelay?: typeof accountRetryDelay;
+  readonly retry?: AccountRetry;
   readonly onError: (error: unknown) => void;
   readonly publish: () => Promise<void>;
 }
@@ -16,11 +16,10 @@ export interface HostAuthorityPublisherOptions {
  * traffic while the identity publication is still catching up.
  */
 export class HostAuthorityPublisher {
-  readonly #retryDelay: typeof accountRetryDelay;
+  readonly #retry: AccountRetry;
   readonly #onError: (error: unknown) => void;
   readonly #publish: () => Promise<void>;
   #active: Promise<void> | undefined;
-  #failures = 0;
   readonly #ready: Promise<void>;
   #resolveReady!: () => void;
   #started = false;
@@ -28,7 +27,7 @@ export class HostAuthorityPublisher {
   #timer: NodeJS.Timeout | undefined;
 
   constructor(options: HostAuthorityPublisherOptions) {
-    this.#retryDelay = options.retryDelay ?? accountRetryDelay;
+    this.#retry = options.retry ?? new AccountRetry();
     this.#onError = options.onError;
     this.#publish = options.publish;
     this.#ready = new Promise<void>((resolve) => {
@@ -76,12 +75,12 @@ export class HostAuthorityPublisher {
   async #attempt(): Promise<void> {
     try {
       await this.#publish();
-      this.#failures = 0;
+      this.#retry.succeeded();
       this.#resolveReady();
     } catch (error) {
-      this.#failures += 1;
-      if (reportsAccountFailure(error, this.#failures)) this.#report(error);
-      this.#schedule(this.#retryDelay(error, this.#failures));
+      const { waitMs, report } = this.#retry.failed(error);
+      if (report) this.#report(error);
+      this.#schedule(waitMs);
     }
   }
 
