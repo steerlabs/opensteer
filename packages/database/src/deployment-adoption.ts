@@ -1,5 +1,6 @@
 import { lockDeviceAccess } from "./device-access-lock.js";
 import {
+  ExecutionPreferencesSchema,
   OpensteerError,
   runTerminationUnprovenCode,
   type DeploymentId,
@@ -1135,6 +1136,32 @@ function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolic
 }
 
 /**
+ * The person's last choice of computer was the main one because it was the main one: new tasks
+ * start on the new main computer until they choose another. `personal_settings` is held already.
+ */
+async function forgetComputerChoices(
+  transaction: Transaction<DatabaseSchema>,
+  environmentIds: ReadonlySet<string>,
+): Promise<void> {
+  const row = await transaction
+    .selectFrom("personalSettings")
+    .select("executionPreferences")
+    .where("singletonKey", "=", "personal")
+    .executeTakeFirstOrThrow();
+  const preferences = ExecutionPreferencesSchema.parse(row.executionPreferences);
+  await transaction
+    .updateTable("personalSettings")
+    .set({
+      executionPreferences: jsonValue({
+        ...preferences,
+        history: preferences.history.filter((entry) => !environmentIds.has(entry.environmentId)),
+      }),
+    })
+    .where("singletonKey", "=", "personal")
+    .execute();
+}
+
+/**
  * Exactly one main computer afterwards. The old one keeps its id, key, device, browser profiles
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
@@ -1305,14 +1332,19 @@ async function rebindMainComputer(
         ...(to.kind === "local" ? { policy: formerMainComputerPolicy(accessPolicy) } : {}),
       });
   }
-  if (changedRunnerIds.length > 0)
-    await transaction
-      .selectFrom("executionEnvironments")
-      .select("id")
-      .where("runnerId", "in", changedRunnerIds)
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute();
+  const environments = changedRunnerIds.length
+    ? await transaction
+        .selectFrom("executionEnvironments")
+        .select(["id", "runnerId"])
+        .where("runnerId", "in", changedRunnerIds)
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute()
+    : [];
+  const formerMain = new Set<string>(
+    environments.filter(({ runnerId }) => runnerId !== promote?.id).map(({ id }) => id),
+  );
+  if (settings && formerMain.size > 0) await forgetComputerChoices(transaction, formerMain);
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")

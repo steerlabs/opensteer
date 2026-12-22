@@ -565,6 +565,41 @@ describeStore("adopting a Deployment", (test) => {
       ).toEqual({ off: !tasks });
     });
 
+  test("after a change, new tasks no longer start on the old main computer by the last choice", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-choices");
+    await f.enablePersonalRemoteAccess();
+    const main = await mainComputer(f);
+    const device = await ownersDevice(f, task.userId);
+    const choice = (environmentId: EnvironmentId) => ({
+      environmentId,
+      harnessInstanceId: createId("harnessInstance"),
+      modelSelection: { providerId: "native", modelId: "test-model", options: {} },
+    });
+    const onDevice = choice(device.environmentId);
+    const { executionPreferences: before } = await f.database
+      .selectFrom("personalSettings")
+      .select("executionPreferences")
+      .executeTakeFirstOrThrow();
+    await f.database
+      .updateTable("personalSettings")
+      .set({
+        executionPreferences: jsonValue({
+          ...before,
+          history: [choice(main.environmentId), onDevice],
+        } as never),
+      })
+      .execute();
+
+    await adopt(f);
+
+    expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
+      ...before,
+      history: [onDevice],
+    });
+  });
+
   test("a change onto a device leaves that Mac once, as the main computer", async ({
     storeFixture: f,
   }) => {
