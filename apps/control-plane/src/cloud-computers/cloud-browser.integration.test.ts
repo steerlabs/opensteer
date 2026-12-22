@@ -377,19 +377,32 @@ integration("Cloud browser lifetime", () => {
         .execute();
     // Who signed out before stays signed out.
     await service.end(deploymentId, input.deviceSessionId);
+    await expect(takeOver(taken)).rejects.toThrow("Suspend this Cloud Computer first");
+    await runCloudComputerOperator(cloud, ["suspend", id, "Its browser is on its way"]);
     // Until the disk is there the Account keeps the id to itself: the browser service must not be
     // asked for it, and no Home is told of it.
-    const { allocation, key } = (await takeOver(taken.toUpperCase())) as Record<string, string>;
-    expect(key).toBe(allocationKey(allocation!));
+    const { key } = (await takeOver(taken.toUpperCase())) as { key: string };
+    expect(await takeOver(taken)).toEqual({ browser: taken, key, taken: false });
+    const mistyped = (key[0] === "0" ? "1" : "0") + key.slice(1);
+    await expect(takeOver(taken, mistyped)).rejects.toThrow("not the key the first step answered");
     expect(await rows()).toEqual([{ browser: browserId, state: "first" }]);
     expect(await service.placement(deploymentId)).toEqual({ browserId });
 
-    const answer = { browser: taken, allocation, key, taken: true };
-    expect(await takeOver(taken, allocation!)).toEqual(answer);
-    expect(await takeOver(taken, allocation!)).toEqual(answer);
+    const answer = { browser: taken, key, taken: true };
+    expect(await takeOver(taken, key)).toEqual(answer);
+    expect(await takeOver(taken, key)).toEqual(answer);
+    await expect(takeOver(taken, mistyped)).rejects.toThrow("already knows that browser");
+    const { allocation } = await db
+      .selectFrom("cloudComputerBrowsers")
+      .select("allocation")
+      .where("browser", "=", taken)
+      .executeTakeFirstOrThrow();
+    expect(allocationKey(allocation)).toBe(key);
     expect(await rows()).toEqual([{ browser: taken, state: "open" }]);
     expect(await service.placement(deploymentId)).toEqual({ browserId: taken });
+    expect(await open()).toEqual({ closed: true });
     expect(writes()).toEqual([]);
+    await runCloudComputerOperator(cloud, ["unsuspend", id]);
 
     expect(await open()).toEqual({ signedOut: true });
     const again = { ...input, grantId: null, deviceSessionId: randomUUID() };
@@ -409,10 +422,11 @@ integration("Cloud browser lifetime", () => {
   it("takes no browser over a used one, nor one this Account knows", async () => {
     // Neither step of it: not when it asks for a key, nor when the disk is there.
     const refused = async (computer: string, browser: string, why: string) => {
-      for (const step of [[], [randomUUID()]])
-        await expect(
-          runCloudComputerOperator(cloud, ["browser-take-over", computer, browser, ...step]),
-        ).rejects.toThrow(why);
+      const run = (...args: string[]) => runCloudComputerOperator(cloud, args);
+      await run("suspend", computer, "Its browser is on its way");
+      for (const step of [[], ["0".repeat(32)]])
+        await expect(run("browser-take-over", computer, browser, ...step)).rejects.toThrow(why);
+      await run("unsuspend", computer);
     };
     const rows = () =>
       db.selectFrom("cloudComputerBrowsers").selectAll().orderBy("browser").execute();
@@ -429,25 +443,28 @@ integration("Cloud browser lifetime", () => {
       startAttempted: true,
     });
     await refused(used.id, randomUUID(), inUse);
-    expect(await used.open()).toHaveProperty("url");
+    // The suspension signed that app out; another one opens it now.
+    const next = { ...used.input, deviceSessionId: randomUUID() };
+    expect(await service.open(deploymentId, next)).toHaveProperty("url");
     await refused(used.id, randomUUID(), inUse);
 
     const { id } = await f.buy();
     await refused(id, randomUUID(), "no browser yet");
-    await place(id, "dep_second" as typeof deploymentId);
-    const { browserId } = (await service.placement("dep_second"))!;
+    const second = ("dep_" + randomUUID()) as typeof deploymentId;
+    await place(id, second);
+    const { browserId } = (await service.placement(second))!;
     const before = await rows();
     // Another computer's, its own, and one that belonged to a computer before.
     await refused(id, used.browserId, known);
     await refused(id, browserId, known);
-    await place(used.id, "dep_third" as typeof deploymentId);
+    await place(used.id, ("dep_" + randomUUID()) as typeof deploymentId);
     await refused(id, used.browserId, known);
     expect((await rows()).find((row) => row.browser === browserId)).toEqual(
       before.find((row) => row.browser === browserId),
     );
 
     // A computer of the person's that it goes out through is an answer the person gave.
-    await service.exit("dep_second", {
+    await service.exit(second, {
       type: "device",
       browserId,
       deviceId: "dev_" + randomUUID(),
@@ -461,7 +478,9 @@ integration("Cloud browser lifetime", () => {
       .set({ deletionRequestedAt: f.now })
       .where("id", "=", id)
       .execute();
-    await refused(id, randomUUID(), "not found");
+    await expect(
+      runCloudComputerOperator(cloud, ["browser-take-over", id, randomUUID()]),
+    ).rejects.toThrow("not found");
   });
   it("needs no browser service to delete a computer whose browser was never started", async () => {
     const without = new CloudComputerStore(db, withoutBrowsers);
@@ -1182,7 +1201,11 @@ integration("Cloud browser lifetime", () => {
     "never locks a sign-out and %s against each other",
     async (kind) => {
       const { account, browserId, id, session, input } = await prepare();
-      if (kind !== "a browser taken over") await service.open(deploymentId, input);
+      let key: string | undefined;
+      if (kind === "a browser taken over") {
+        await runCloudComputerOperator(cloud, ["suspend", id, "Its browser is on its way"]);
+        ({ key } = await service.takeOver(id, randomUUID()));
+      } else await service.open(deploymentId, input);
       const store = new ControlPlaneStore(f.other, f.publicOrigin, {
         portalOrigin: f.portalOrigin,
       });
@@ -1206,7 +1229,7 @@ integration("Cloud browser lifetime", () => {
             .set({ state: "suspended" })
             .where("id", "=", id)
             .execute(),
-        "a browser taken over": () => service.takeOver(id, randomUUID(), randomUUID()),
+        "a browser taken over": () => service.takeOver(id, randomUUID(), key),
       };
       const settled = await crossing(
         "a",
