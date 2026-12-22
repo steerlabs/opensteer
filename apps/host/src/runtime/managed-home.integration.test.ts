@@ -966,6 +966,58 @@ require("node:http")
 process.on("SIGTERM", () => process.exit(0));
 `;
 
+it("asks for its browser once it is claimed, when its own Runner was there first", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-first-"));
+  const port = await freePort();
+  const mainToken = randomBytes(32).toString("base64url");
+  const config = managedConfig(database.url, directory, port, mainToken);
+  let main: PrimaryConnection | undefined;
+  try {
+    const { host } = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await createHostRuntime(config, {
+        personalAccountGrantFetch: accountFetch,
+        accountControlFetch: async (url) =>
+          String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
+            ? Response.json({ hosted: { browserId: "first" } })
+            : new Response(null, { status: 404 }),
+        accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+      });
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      return { host: runtime, close: () => runtime.close() };
+    });
+    await host.listen();
+    main = await connectPrimary(
+      port,
+      RunnerDescriptorSchema.parse({
+        bootId: `rbt_${crypto.randomUUID()}`,
+        capabilities: [runEventsCapability],
+        modules: {
+          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+        },
+        name: "Hosting computer",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+      }),
+      { token: mainToken },
+    );
+    expect(host.browser.hosted).toBeUndefined();
+    const { identity } = await discoverHome(host);
+    expect((await claim(host, await assertion(identity))).statusCode).toBe(200);
+    // Nobody signs in and the Runner stays connected.
+    await expect
+      .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
+      .toBe("first");
+    expect(host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+  } finally {
+    main?.socket.close();
+    if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it("is reached at its Opensteer's stable address, and the route survives the Host that made it", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-connect-"));
