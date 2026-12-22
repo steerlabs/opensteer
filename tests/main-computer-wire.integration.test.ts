@@ -119,7 +119,6 @@ const cloudConfig = loadCloudComputerConfig({
       cloudServices.map((service) => [service, `wire.test/${service}@sha256:${digest}`]),
     ),
   }),
-  OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL: "https://releases.wire.test.invalid/manifest.json",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: "whsec_wiretest1234",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_wiretest1",

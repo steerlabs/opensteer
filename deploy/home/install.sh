@@ -220,11 +220,6 @@ if [[ -n $managed ]]; then
       fi
     fi
     adopting_deployment=$(jq -r '.adoptsDeploymentId // empty' "$result")
-    OPENSTEER_HOME_RELEASE_MANIFEST_URL=$(jq -r '.releaseManifestUrl // empty' "$result")
-    if [[ ! -f "$home_dir/config.env" && -n $OPENSTEER_HOME_RELEASE_MANIFEST_URL ]]; then
-      managed_feed_resolution "$OPENSTEER_HOME_RELEASE_MANIFEST_URL" >/dev/null ||
-        fail 'The Account update feed must resolve only to public HTTPS addresses.'
-    fi
   fi
 fi
 

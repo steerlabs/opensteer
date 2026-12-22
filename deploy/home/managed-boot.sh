@@ -52,8 +52,6 @@ fi
 jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --arg id "$id" '
   def secret: type == "string" and length > 0 and length <= 8192 and (test("[[:cntrl:]]") | not);
   (.hostname == $hostname and .accountOrigin == $origin) and
-  (.releaseManifestUrl == null or (.releaseManifestUrl |
-    type == "string" and length <= 2048 and test("^https://[a-zA-Z0-9.:/_=%+-]+$"))) and
   (.restoreSnapshot == null or (.restoreSnapshot | type == "string" and test("^[0-9a-f]{8,64}$"))) and
   (.adoptsDeploymentId == null or ((.adoptsDeploymentId |
     type == "string" and test("^dep_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and

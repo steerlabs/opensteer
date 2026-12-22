@@ -30,11 +30,6 @@ export const CloudComputerInstallerUrlSchema = z
     const url = new URL(value);
     return !url.username && !url.password && !/[?#]/u.test(value);
   });
-/** Public feed for in-place updates. Every candidate still has to pin its image digests. */
-export const CloudComputerReleaseManifestUrlSchema = z
-  .string()
-  .regex(/^https:\/\/[a-zA-Z0-9.:/_=%+-]+$/u)
-  .pipe(CloudComputerInstallerUrlSchema);
 export const CloudComputerInstallerSha256Schema = z.string().regex(/^[0-9a-f]{64}$/u);
 
 export const CloudComputerReleaseSchema = z.object({
@@ -317,24 +312,25 @@ export const CloudComputerPortalOriginSchema = httpsUrl.refine(
   (value) => new URL(value).origin === value,
 );
 
-/** The feed a booted Home updates from now: the account's, which may differ from its boot's. */
+/**
+ * The release a booted Home is to run now, whole. A managed Home runs exactly this and takes no
+ * other word for it.
+ */
 export const CloudComputerReleaseFeedResponseSchema = z.strictObject({
-  releaseManifestUrl: CloudComputerReleaseManifestUrlSchema,
+  /** Its version and image digests, as at boot. */
+  release: CloudComputerBootReleaseSchema,
   /** The account's portal, as at boot: a Home made before it was in its boot answer gets it here. */
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
   /** The Home's app host suffix (`<appkey>.<appHostSuffix>`), or null when app addresses are off. */
   appHostSuffix: CloudComputerAppHostSuffixSchema.nullable().optional(),
   /**
    * The Home's recipe (its scripts and Compose files) for the account's current release: the
-   * standalone installer and its SHA-256, pinned in the account's own release config. A managed
-   * Home takes its recipe from here only, never from a manifest.
+   * standalone installer and its SHA-256, pinned in the account's own release config.
    */
-  recipe: z
-    .strictObject({
-      url: CloudComputerInstallerUrlSchema,
-      sha256: CloudComputerInstallerSha256Schema,
-    })
-    .optional(),
+  recipe: z.strictObject({
+    url: CloudComputerInstallerUrlSchema,
+    sha256: CloudComputerInstallerSha256Schema,
+  }),
 });
 export type CloudComputerReleaseFeedResponse = z.infer<
   typeof CloudComputerReleaseFeedResponseSchema
@@ -384,7 +380,6 @@ export const CloudComputerBootResponseSchema = z.strictObject({
   portalOrigin: CloudComputerPortalOriginSchema.optional(),
   setupCodeDigest: CloudComputerInstallerSha256Schema,
   release: CloudComputerBootReleaseSchema,
-  releaseManifestUrl: CloudComputerReleaseManifestUrlSchema.optional(),
   managedHome: CloudComputerManagedHomeSchema.optional(),
   restoreSnapshot: CloudComputerSnapshotSchema.optional(),
   /**

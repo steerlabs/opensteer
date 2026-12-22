@@ -76,7 +76,6 @@ const webhookSecret = "whsec_abcdefghijklmno";
 const checkoutUrl = "https://checkout.stripe.example.test/pay";
 const portalUrl = "https://billing.stripe.example.test/session";
 const digest = "a".repeat(64);
-const releaseManifestUrl = "https://releases.example.test/managed/stable.json";
 const services = [
   "host",
   "runner",
@@ -98,7 +97,6 @@ const defaultConfig = loadCloudComputerConfig({
       services.map((service) => [service, `example.test/${service}@sha256:${digest}`]),
     ),
   }),
-  OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL: releaseManifestUrl,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
@@ -674,7 +672,6 @@ export function cloudComputerFixture(
     checkoutUrl,
     portalUrl,
     digest,
-    releaseManifestUrl,
     config,
     identity,
     database,

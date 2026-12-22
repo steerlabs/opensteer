@@ -2105,7 +2105,6 @@ export class CloudComputerStore {
           version: row.release.version,
           images: row.release.images,
         }),
-        releaseManifestUrl: this.#options.config.releaseManifestUrl,
         ...(row.diskSnapshots
           ? { storage: "disk-snapshots" as const }
           : { backup: await this.#repositoryCredentials(tx, row) }),
@@ -2428,9 +2427,9 @@ export class CloudComputerStore {
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      const { installerSha256, installerUrl } = this.#options.config.release;
+      const { images, installerSha256, installerUrl, version } = this.#options.config.release;
       return {
-        releaseManifestUrl: this.#options.config.releaseManifestUrl,
+        release: { version, images },
         ...this.#portal(),
         appHostSuffix: this.#appHostSuffix(row),
         recipe: { url: installerUrl, sha256: installerSha256 },

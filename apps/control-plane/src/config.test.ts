@@ -98,7 +98,6 @@ it("loads optional managed Home settings from the Account runtime directory", ()
           ),
         ),
       }),
-      OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL: "https://releases.example.com/managed.json",
       OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_123456789",
       OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: "whsec_123456789",
       OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_personal",
@@ -110,16 +109,6 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     for (const [name, value] of Object.entries(files)) {
       writeFileSync(join(directory, name), value + "\n", { mode: 0o600 });
     }
-    // A Cloud Computer updates only from the feed its boot answer gave it: none is born without one.
-    rmSync(join(directory, "OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL"));
-    expect(() => loadControlPlaneConfig(environment)).toThrow(
-      "Cloud Computers need a release feed to update from: set OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL",
-    );
-    writeFileSync(
-      join(directory, "OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL"),
-      files.OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL + "\n",
-      { mode: 0o600 },
-    );
     const config = loadControlPlaneConfig({
       ...environment,
       OPENSTEER_CLOUD_COMPUTER_REGION: "europe-west3-a",
@@ -127,7 +116,6 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(config.cloudComputers).toMatchObject({
       stripeKey: files.OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY,
       stripeWebhookSecret: files.OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET,
-      releaseManifestUrl: files.OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL,
       region: "europe-west3-a",
       // Selling to anybody is a choice somebody makes.
       sales: "invited",
@@ -264,13 +252,6 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       expect(() => loadControlPlaneConfig({ ...environment, [name]: value })).toThrow(
         `Missing or invalid ${name}`,
       );
-    expect(() =>
-      loadControlPlaneConfig({
-        ...environment,
-        OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL:
-          "https://user:password@releases.example.com/feed",
-      }),
-    ).toThrow("Missing or invalid OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL");
     // The synthetic purchase's sign-in opens only beside a test-mode Stripe secret key (U6, S4).
     const synthetic = {
       OPENSTEER_SYNTHETIC_SIGN_IN_EMAIL: "Synthetic@Example.com",

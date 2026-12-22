@@ -8,7 +8,6 @@ import {
   CloudComputerDeleteRequestSchema,
   CloudComputerDesiredResponseSchema,
   CloudComputerIdSchema,
-  CloudComputerReleaseManifestUrlSchema,
   CloudComputerViewSchema,
   cloudComputerDeleteConfirmation,
   CloudComputerDesiredSchema,
@@ -366,59 +365,42 @@ describe("Cloud Computer view facts", () => {
   });
 });
 
-it("accepts only a credential-free HTTPS update feed", () => {
-  expect(
-    CloudComputerReleaseManifestUrlSchema.parse("https://releases.example.com/managed.json"),
-  ).toBe("https://releases.example.com/managed.json");
-  for (const url of [
-    "http://releases.example.com/feed",
-    "https://secret@releases.example.com/feed",
-    "https://releases.example.com/feed?token=secret",
-    "https://releases.example.com/feed#secret",
-    "https://releases.example.com/feed\n",
-  ])
-    expect(CloudComputerReleaseManifestUrlSchema.safeParse(url).success).toBe(false);
-});
+/** The release an account names for a Home: its images by digest, and its installer. */
+const named = {
+  release: {
+    version: "1.2.3",
+    images: Object.fromEntries(
+      ["host", "runner", "browser-runtime", "browser-egress", "channel-runtime", "gateway"].map(
+        (service) => [service, `registry.example.com/${service}@sha256:${"b".repeat(64)}`],
+      ),
+    ),
+  },
+  recipe: { url: "https://releases.example.test/home.sh", sha256: "a".repeat(64) },
+};
 
-it("names a Home's release feed route and answers only an allowed feed address", () => {
+it("names a Home's whole release: version, every image by digest, and its installer", () => {
   const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-000000000001");
   expect(cloudComputerReleaseFeedPath(id)).toBe(`/v1/cloud-computers/${id}/release-feed`);
-  expect(
-    CloudComputerReleaseFeedResponseSchema.parse({
-      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
-    }),
-  ).toEqual({ releaseManifestUrl: "https://releases.example.test/managed/stable.json" });
-  for (const releaseManifestUrl of ["http://releases.example.test/x", "https://a.test/x?y=1"])
-    expect(CloudComputerReleaseFeedResponseSchema.safeParse({ releaseManifestUrl }).success).toBe(
-      false,
-    ); // The recipe for the account's release: its installer and SHA-256, from the account's config.
-  const releaseManifestUrl = "https://releases.example.test/managed/stable.json";
-  const recipe = { url: "https://releases.example.test/home.sh", sha256: "a".repeat(64) };
-  expect(CloudComputerReleaseFeedResponseSchema.parse({ releaseManifestUrl, recipe })).toEqual({
-    releaseManifestUrl,
-    recipe,
-  });
+  expect(CloudComputerReleaseFeedResponseSchema.parse(named)).toEqual(named);
+  const { release, recipe } = named;
+  const { gateway: _gateway, ...five } = release.images;
   for (const bad of [
-    { ...recipe, sha256: "A".repeat(64) },
-    { ...recipe, url: "http://releases.example.test/home.sh" },
-    { url: recipe.url },
+    { recipe },
+    { release },
+    { recipe, release: { ...release, images: five } },
+    { recipe, release: { ...release, images: { ...release.images, host: "example.com/host:1" } } },
+    { release, recipe: { ...recipe, sha256: "A".repeat(64) } },
+    { release, recipe: { ...recipe, url: "http://releases.example.test/home.sh" } },
+    { release, recipe: { url: recipe.url } },
   ])
-    expect(
-      CloudComputerReleaseFeedResponseSchema.safeParse({ releaseManifestUrl, recipe: bad }).success,
-    ).toBe(false);
+    expect(CloudComputerReleaseFeedResponseSchema.safeParse(bad).success).toBe(false);
 });
 
 it("carries optional appHostSuffix on boot response and release feed", () => {
   const suffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
-  expect(
-    CloudComputerReleaseFeedResponseSchema.parse({
-      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
-      appHostSuffix: suffix,
-    }),
-  ).toEqual({
-    releaseManifestUrl: "https://releases.example.test/managed/stable.json",
-    appHostSuffix: suffix,
-  });
+  expect(CloudComputerReleaseFeedResponseSchema.parse({ ...named, appHostSuffix: suffix })).toEqual(
+    { ...named, appHostSuffix: suffix },
+  );
   const boot = {
     hostname: desired.hostname,
     appHostSuffix: suffix,
@@ -448,13 +430,8 @@ it("carries optional appHostSuffix on boot response and release feed", () => {
     ...boot,
     appHostSuffix: null,
   });
-  expect(
-    CloudComputerReleaseFeedResponseSchema.parse({
-      releaseManifestUrl: "https://releases.example.test/managed/stable.json",
-      appHostSuffix: null,
-    }),
-  ).toEqual({
-    releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+  expect(CloudComputerReleaseFeedResponseSchema.parse({ ...named, appHostSuffix: null })).toEqual({
+    ...named,
     appHostSuffix: null,
   });
 
@@ -468,7 +445,7 @@ it("carries optional appHostSuffix on boot response and release feed", () => {
   ]) {
     expect(
       CloudComputerReleaseFeedResponseSchema.safeParse({
-        releaseManifestUrl: "https://releases.example.test/managed/stable.json",
+        ...named,
         appHostSuffix: bad,
       }).success,
     ).toBe(false);

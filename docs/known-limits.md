@@ -36,6 +36,10 @@ directly. Stopping a worker does not undo changes it made to those files.
 Restoring a disk returns it to the time of its snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
 use their own backup and restore process.
 
+A self-hosted Linux Home that updates by itself trusts whoever serves its update feed.
+The manifest there decides which images it runs. A Cloud Computer takes only the
+release its Opensteer account names.
+
 ## Devices and sign-ins
 
 - Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)

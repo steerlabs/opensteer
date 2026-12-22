@@ -1004,12 +1004,7 @@ async function browserJourney(
   api,
   cookie,
   ca,
-  {
-    url = publicPage.url,
-    title = publicPage.title,
-    expectedFailure = false,
-    profileId,
-  } = {},
+  { url = publicPage.url, title = publicPage.title, expectedFailure = false, profileId } = {},
 ) {
   const { tab } = await dispatch(api, cookie, {
     type: "tab.open",
@@ -1268,13 +1263,6 @@ async function managedProof(directory, shipped, managed) {
         accessKeyId: backupFixture.accessKeyId,
         secretAccessKey: backupFixture.secretAccessKey,
       };
-  const feedAddress = `11.${Number.parseInt(suffix.slice(0, 2), 16)}.${Number.parseInt(suffix.slice(2, 4), 16)}.${Number.parseInt(suffix.slice(4, 6), 16)}`;
-  const feedDirectory = `${vmDirectory}/update-feed`;
-  const feedServer = `opensteer-home-feed-${suffix}`;
-  const feedPort = bind + 2;
-  const feedUrl = `https://${feedAddress}:${feedPort}/manifest.json`;
-  let feedAddressAdded = false;
-  let feedServerAttempted = false;
   const unit = homeName(managed);
   let bootRequests = 0;
   let releaseFeedRequests = 0;
@@ -1349,7 +1337,6 @@ async function managedProof(directory, shipped, managed) {
           managedHome: { cloudComputerId, ...generations[replacing ? 1 : 0] },
           ...(replacing ? { restoreSnapshot: snapshotId } : {}),
           release,
-          releaseManifestUrl: feedUrl,
           ...(disk ? { storage: "disk-snapshots" } : { backup: legacyBackup }),
         });
       },
@@ -1376,13 +1363,13 @@ async function managedProof(directory, shipped, managed) {
         if (completeRequests === 1)
           throw new ControlPlaneError("unavailable", "Lost completion acknowledgement");
       },
-      // The account's release feed: the feed's address and the installer it pins with it.
+      // The release the account names: the one this Home was installed with.
       async releaseFeedForHome(id, authorization) {
         releaseFeedRequests++;
         assert.equal(id, cloudComputerId);
         assert.ok(homeCredentials(authorization), "Release feed without the Home's credentials");
         return {
-          releaseManifestUrl: feedUrl,
+          release,
           recipe: { url: spec.installerUrl, sha256: spec.installerSha256 },
         };
       },
@@ -1612,8 +1599,6 @@ async function managedProof(directory, shipped, managed) {
     // Marked first, so a route added in part is still removed.
     accountRouted = true;
     vm(accountRoute.add);
-    vm(`ip address add ${feedAddress}/32 dev lo`);
-    feedAddressAdded = true;
     vm(
       `
       install -d -m 0700 ${quote(vmDirectory)}
@@ -1670,7 +1655,7 @@ async function managedProof(directory, shipped, managed) {
       { managed, allowFailure: true },
     );
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /only from the Account feed/u);
+    assert.match(refused.stderr, /only to the release their Opensteer account names/u);
     const runnerIdentity = (target = managed) =>
       JSON.parse(
         docker([
@@ -1751,35 +1736,14 @@ async function managedProof(directory, shipped, managed) {
       assert.equal(completeRequests, 2);
       return;
     }
-    const feedCertificate = `${feedDirectory}/certificate.pem`;
-    feedServerAttempted = true;
-    vm(
-      `
-      install -d -m 0700 ${quote(feedDirectory)}
-      cd ${quote(feedDirectory)}
-      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout key.pem -out certificate.pem \
-        -subj /CN=${feedAddress} -addext subjectAltName=IP:${feedAddress} 2>/dev/null
-      printf 'HTTP/1.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n%s' ${quote(JSON.stringify(manifest))} > manifest.json
-      systemd-run --quiet --unit=${feedServer} --working-directory=${quote(feedDirectory)} \
-        openssl s_server -quiet -accept ${feedAddress}:${feedPort} -cert certificate.pem -key key.pem -HTTP
-      for attempt in {1..50}; do
-        if ss -Hltn 'sport = :${feedPort}' | grep -Fq ${feedAddress}; then exit 0; fi
-        sleep 0.1
-      done
-      exit 1`,
-      { managed: true },
+    // The Home asks its Account which release to run and finds that it runs it. Asked without
+    // blocking, so the Account fixture, served by this process, can answer.
+    const asked = checked(
+      await vmAsync(`CURL_CA_BUNDLE=${quote(certificate)} operator update`, { managed: true }),
+      "The Home did not take its release from its Account",
     );
-    // The Home asks the Account for its feed and the installer it pins, then fetches the feed: it
-    // trusts both fixtures' certificates. Asked without blocking, so the Account fixture, served
-    // by this process, can answer.
-    const refusedFeed = await vmAsync(
-      `cat ${quote(certificate)} ${quote(feedCertificate)} > ${quote(`${feedDirectory}/both.pem`)}
-      CURL_CA_BUNDLE=${quote(`${feedDirectory}/both.pem`)} operator update`,
-      { managed: true },
-    );
-    assert.notEqual(refusedFeed.status, 0);
-    assert.equal(releaseFeedRequests, 1, refusedFeed.stderr);
-    assert.match(refusedFeed.stderr, /Managed Home releases require a digest/u);
+    assert.equal(releaseFeedRequests, 1);
+    assert.match(asked, /Already on this release/u);
     assert.equal(
       vm(
         `load_compose
@@ -1882,13 +1846,6 @@ async function managedProof(directory, shipped, managed) {
         fi`,
           { managed },
         ).then((child) => checked(child, "stop disk Home"));
-      if (feedServerAttempted || feedAddressAdded) {
-        vm(`
-          if ${feedServerAttempted} && systemctl show ${feedServer}.service -p LoadState --value | grep -qx loaded; then
-            systemctl stop ${feedServer}.service
-          fi
-          if ${feedAddressAdded}; then ip address del ${feedAddress}/32 dev lo; fi`);
-      }
     } finally {
       try {
         if (accountRouted) vm(accountRoute.remove);

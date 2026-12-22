@@ -28,7 +28,6 @@ const recipe = join(import.meta.dirname, "../deploy/home");
 const id = "cc_00000000-0000-4000-8000-000000000001";
 const clientId = "occ_00000000-0000-4000-8000-000000000002";
 const secret = `ocs_${"A".repeat(43)}`;
-const feedUrl = "https://releases.example.test/managed/stable.json";
 const homeHost = "cc-00000000-0000-4000-8000-000000000001.home.example.test";
 const separateSuffix = "cc-00000000-0000-4000-8000-000000000001.apps.example.net";
 const baseCaddyfile = readFileSync(join(recipe, "Caddyfile"), "utf8");
@@ -54,7 +53,6 @@ function writeConfig(extraLines: readonly string[] = []) {
       "OPENSTEER_HOME_ACCOUNT_ORIGIN='https://account.example.test'",
       `OPENSTEER_HOME_MANAGED_ID='${id}'`,
       `OPENSTEER_HOME_OIDC_CLIENT_ID='${clientId}'`,
-      `OPENSTEER_HOME_RELEASE_MANIFEST_URL='${feedUrl}'`,
       ...extraLines,
       "",
     ].join("\n"),
@@ -81,7 +79,7 @@ function runCommon(script: string) {
     "bash",
     [
       "-c",
-      `source "$1"; managed_feed_resolution() { echo ok; }; ${script}`,
+      `source "$1"; public_address_resolution() { echo ok; }; ${script}`,
       "app-addresses",
       join(recipe, "common.sh"),
     ],
@@ -303,7 +301,6 @@ it("validates optional appHostSuffix in managed-boot.sh boot responses", () => {
   const validResponse = {
     hostname: homeHost,
     accountOrigin: "https://account.example.test",
-    releaseManifestUrl: feedUrl,
     setupCodeDigest: "a".repeat(64),
     release: {
       version: "1.2.3",
@@ -379,10 +376,7 @@ it("learns appHostSuffix from release-feed and rejects invalid values", () => {
   const badDir = join(work, "bad-feeds");
   mkdirSync(badDir, { recursive: true });
   for (const [index, bad] of badPayloads.entries()) {
-    writeFileSync(
-      join(badDir, `${index}.json`),
-      JSON.stringify({ releaseManifestUrl: feedUrl, appHostSuffix: bad }),
-    );
+    writeFileSync(join(badDir, `${index}.json`), JSON.stringify({ appHostSuffix: bad }));
   }
   const rejected = runCommon(`
     for payload in "${badDir}"/*.json; do
@@ -392,27 +386,32 @@ it("learns appHostSuffix from release-feed and rejects invalid values", () => {
   expect(rejected.status, rejected.stderr).toBe(0);
   expect(readFileSync(join(home, "config.env"), "utf8")).toBe(before);
 
-  // Valid suffix is written to config.env on managed_feed.
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost });
-  const learned = runCommon("managed_feed");
+  const named = {
+    release: { version: "1.2.3", images: {} },
+    recipe: { url: "https://releases.example.test/home.sh", sha256: "c".repeat(64) },
+  };
+  const readRelease = `managed_release "${work}/release" "${work}/recipe"`;
+  // Valid suffix is written to config.env when the account's release is read.
+  stubAccount({ ...named, appHostSuffix: homeHost });
+  const learned = runCommon(readRelease);
   expect(learned.status, learned.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${homeHost}'`]);
 
   // Moving to a separate apps domain replaces the line.
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: separateSuffix });
-  const moved = runCommon("managed_feed");
+  stubAccount({ ...named, appHostSuffix: separateSuffix });
+  const moved = runCommon(readRelease);
   expect(moved.status, moved.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
 
   // S5: absent key (older Account) keeps the configured suffix untouched.
-  stubAccount({ releaseManifestUrl: feedUrl });
-  const absent = runCommon("managed_feed");
+  stubAccount({ ...named });
+  const absent = runCommon(readRelease);
   expect(absent.status, absent.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
 
   // S5: explicit null removes OPENSTEER_HOME_APP_HOST_SUFFIX from config.env.
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: null });
-  const cleared = runCommon("managed_feed");
+  stubAccount({ ...named, appHostSuffix: null });
+  const cleared = runCommon(readRelease);
   expect(cleared.status, cleared.stderr).toBe(0);
   expect(suffixLines()).toEqual([]);
 });
@@ -445,22 +444,18 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
       "",
     ].join("\n"),
   );
-  writeFileSync(
-    join(work, "release.json"),
-    JSON.stringify({ version: "1.2.3", images, recipe: pin }),
-  );
+  const named = { release: { version: "1.2.3", images }, recipe: pin };
   // The Home's main unit is named as running or stopped here: update.sh asks systemd, and a
   // machine that has systemd (a Linux build machine) answers "inactive" for a unit it never had.
   const scheduledUpdate = (unit: "active" | "inactive") =>
     runCommon(`
     source "${join(recipe, "update.sh")}"
     main_state() { echo ${unit}; }
-    fetch_manifest() { cp "${work}/release.json" "$2"; }
     start_pod() { write_caddyfile && printf 'restarted:%s\\n' "$(configured_app_host_suffix)" > "${work}/restarted"; }
     record_update_result() { :; }
     ${asOpensteerHomeCallsUpdate("scheduled-update")}
   `);
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost, recipe: pin });
+  stubAccount({ ...named, appHostSuffix: homeHost });
   const updated = scheduledUpdate("active");
   expect(updated.status, updated.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${homeHost}'`]);
@@ -468,7 +463,7 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
   expect(readFileSync(join(home, "Caddyfile"), "utf8")).toContain(`https://*.${homeHost} {`);
 
   // S5: explicit null on same release removes the suffix, restarts Host+Caddy, and restores unset Caddyfile.
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: null, recipe: pin });
+  stubAccount({ ...named, appHostSuffix: null });
   const turnedOff = scheduledUpdate("active");
   expect(turnedOff.status, turnedOff.stderr).toBe(0);
   expect(suffixLines()).toEqual([]);
@@ -477,7 +472,7 @@ it("restarts Host and Caddy together when scheduled-update learns a new appHostS
 
   // A Home a person stopped learns the suffix and stays stopped: its next start reads it.
   rmSync(join(work, "restarted"));
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: separateSuffix, recipe: pin });
+  stubAccount({ ...named, appHostSuffix: separateSuffix });
   const stopped = scheduledUpdate("inactive");
   expect(stopped.status, stopped.stderr).toBe(0);
   expect(suffixLines()).toEqual([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
@@ -503,7 +498,7 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
   ]) {
     cpSync(join(recipe, file), join(candidateDir, file));
   }
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: homeHost });
+  stubAccount({ appHostSuffix: homeHost });
   const prepared = runCommon(`
     release_dir="${candidateDir}"
     compose_project() { echo opensteer-home; }
@@ -521,7 +516,7 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
 
   // Self-hosted Home ignores release-feed and preserves its hand-configured suffix.
   rmSync(join(home, "managed"));
-  stubAccount({ releaseManifestUrl: feedUrl, appHostSuffix: separateSuffix });
+  stubAccount({ appHostSuffix: separateSuffix });
   const selfHosted = runCommon(`
     release_dir="${candidateDir}"
     compose_project() { echo opensteer-home; }

@@ -184,7 +184,6 @@ printf '0:%s\\n' "$mode"
   assert.deepEqual(JSON.parse(readFileSync(output)), payload);
   payload = CloudComputerBootResponseSchema.parse({
     ...payload,
-    releaseManifestUrl: "https://release.example.test/home/stable.json",
     portalOrigin: "https://portal.example.test",
   });
   await run("boot", output);

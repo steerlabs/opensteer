@@ -118,7 +118,6 @@ integration("Cloud Computer Account service", () => {
     publicOrigin,
     purchase,
     purge,
-    releaseManifestUrl,
     report,
     requestAs,
     stripe,
@@ -517,7 +516,6 @@ integration("Cloud Computer Account service", () => {
     const { account, id } = await buy();
     const computer = (await getDesired(id))!;
     const booted = await bootable(computer);
-    expect(booted.releaseManifestUrl).toBe(releaseManifestUrl);
     expect(booted.release.images.host).toMatch(/@sha256:/u);
     const run = (...args: string[]) => runCloudComputerOperator(cloud, args);
     expect(await run("show", id)).toMatchObject({
@@ -669,7 +667,7 @@ integration("Cloud Computer Account service", () => {
     expect(JSON.stringify(await cloud.watch(30 * 60_000))).not.toContain("backup_overdue");
   });
 
-  it("tells a booted Home the feed it updates from now, and nobody else", async () => {
+  it("tells a booted Home the release it is to run now, and nobody else", async () => {
     const { id } = await buy();
     const computer = (await getDesired(id))!;
     const booted = await bootable(computer);
@@ -688,10 +686,9 @@ integration("Cloud Computer Account service", () => {
     const answer = await read(credentials(oidc.clientSecret));
     expect(answer.statusCode).toBe(200);
     expect(answer.headers["cache-control"]).toBe("no-store");
-    // The account's feed as it is configured now, not the one the Home was born with, and the
-    // recipe of its release: the installer and SHA-256 pinned in the account's own config.
+    // The whole release as the account's own config names it now: version, digests and recipe.
     expect(CloudComputerReleaseFeedResponseSchema.parse(answer.json())).toEqual({
-      releaseManifestUrl,
+      release: { version: config.release.version, images: config.release.images },
       portalOrigin: portalOrigin.origin,
       appHostSuffix: null,
       recipe: { url: "https://releases.example.test/install.sh", sha256: digest },

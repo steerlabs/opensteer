@@ -419,7 +419,7 @@ write_caddyfile() {
   fi
 }
 
-managed_feed_resolution() {
+public_address_resolution() {
   timeout 10s python3 -I - "$1" <<'PY'
 import ipaddress
 import re
@@ -475,13 +475,6 @@ configured_feed() {
   fail "config.env has an OPENSTEER_HOME_RELEASE_MANIFEST_URL line this Home cannot read. Write it as OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…'."
 }
 
-# Whether a feed address passes the checks boot applies: plain HTTPS of the allowed characters,
-# resolving only to public addresses.
-valid_managed_feed() {
-  [[ ${#1} -le 2048 && $1 =~ ^https://[a-zA-Z0-9.:/_=%+-]+$ ]] &&
-    managed_feed_resolution "$1" >/dev/null
-}
-
 # ask_account <route> <answer file>: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
 # Succeeds only on HTTP 200, with the answer in the file.
@@ -499,44 +492,27 @@ ask_account() {
       -- "$origin/v1/cloud-computers/$id/$route") && [[ $status == 200 ]]
 }
 
-# The feed a managed Home updates from, on stdout: the one its Opensteer account gives now, when it
-# answers and the address passes the boot checks (config.env is rewritten when it changed), and
-# otherwise the one config.env has. An address that fails the checks is never used.
-managed_feed() {
-  local configured asked='' answer recipe=${1:-}
-  configured=$(configured_feed) || return
+# managed_release RELEASE RECIPE: the release a managed Home's Opensteer account names now, and
+# nothing else says what such a Home runs: its version and image digests into RELEASE, its
+# installer's address and SHA-256 into RECIPE. Fails, naming no release, unless the account answers
+# with all of it.
+managed_release() {
+  local answer status=0
   answer=$(mktemp "$home_dir/feed.XXXXXX") || return
   if ask_account release-feed "$answer"; then
-    asked=$(jq -r '.releaseManifestUrl | select(type == "string")' "$answer" 2>/dev/null) || asked=''
-    if [[ -n $asked ]] && valid_managed_feed "$asked"; then
-      # The recipe of the account's release, pinned in its own config, taken with the feed it
-      # names only once that feed passed the checks: kept for the update to fetch.
-      if [[ -n $recipe ]]; then
-        jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
-          (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" \
-          > "$recipe" 2>/dev/null || rm -f -- "$recipe"
-      fi
-      follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
-      follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
-      rm -f -- "$answer"
-      if [[ $asked != "$configured" ]]; then
-        set_configured_feed "$asked" || return
-        echo "This Home now follows the update feed its Opensteer account gives: $asked" >&2
-      fi
-      printf '%s\n' "$asked"
-      return
-    fi
-    echo "The Opensteer account's update feed failed the checks; keeping this Home's own." >&2
+    follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
+    follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
+    jq -ce '.release | select(type == "object") | {version, images}' "$answer" > "$1" 2>/dev/null &&
+      jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
+        (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" > "$2" 2>/dev/null ||
+      status=1
   else
-    echo "The Opensteer account did not answer for its update feed; using this Home's own." >&2
+    echo 'The Opensteer account did not answer.' >&2
+    status=1
   fi
   rm -f -- "$answer"
-  [[ -z $configured ]] && return 0
-  valid_managed_feed "$configured" || fail "This Home's update feed failed the checks: $configured"
-  printf '%s\n' "$configured"
+  return "$status"
 }
-
-set_configured_feed() { set_config_line OPENSTEER_HOME_RELEASE_MANIFEST_URL "$1"; }
 
 # set_config_line KEY VALUE: config.env's line for KEY becomes KEY='VALUE', by one rename.
 set_config_line() {
@@ -622,13 +598,8 @@ release_change() {
 }
 
 fetch_manifest() {
-  local resolution args=()
-  if [[ ${3:-false} == true ]]; then
-    resolution=$(managed_feed_resolution "$1") || fail 'The Account update feed must resolve only to public HTTPS addresses.'
-    args=(--noproxy '*' --resolve "$resolution")
-  fi
   curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 \
-    "${args[@]}" --connect-timeout 10 --max-time 30 --max-filesize 131072 --output "$2" -- "$1"
+    --connect-timeout 10 --max-time 30 --max-filesize 131072 --output "$2" -- "$1"
 }
 
 release_to_env() {
@@ -996,13 +967,13 @@ owns_operator_command() {
 # fetch_recipe URL SHA256 DIRECTORY PINNED: a release from its standalone installer, checked against
 # its SHA-256 and unpacked into the new, empty DIRECTORY without running anything of it: exactly
 # the files its own list names and its version, each a regular file. PINNED (a managed Home)
-# fetches only from public addresses, as the feed does.
+# fetches only from public addresses.
 fetch_recipe() {
   local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=()
   [[ ${#url} -le 2048 && $url =~ ^https://[^@/?#[:space:]]+(/[^?#[:space:]]*)?$ && $sha =~ ^[0-9a-f]{64}$ ]] ||
     { echo 'The release names an invalid recipe.' >&2; return 1; }
   if $pinned; then
-    name=$(managed_feed_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
+    name=$(public_address_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
     args=(--noproxy '*' --resolve "$name")
   fi
   curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
