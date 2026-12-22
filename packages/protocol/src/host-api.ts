@@ -1314,6 +1314,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("mainComputer.change.cancel"),
   }),
+  /** "Not now" to moving to the Cloud Computer that is ready. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    computerId: z.string().min(1).max(200),
+    type: z.literal("mainComputer.change.notNow"),
+  }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     connectionId: AgentConnectionIdSchema,
@@ -1977,6 +1983,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("mainComputer.change.cancel"),
+    mainComputer: MainComputerStatusSchema,
+  }),
+  z.object({
+    type: z.literal("mainComputer.change.notNow"),
     mainComputer: MainComputerStatusSchema,
   }),
   z.object({ type: z.literal("mainComputer.restore.resume") }),
@@ -3013,6 +3023,7 @@ export const hostFeatureCapabilities: Readonly<
   "command phone.screen.detach": "unified-phones-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",

@@ -412,6 +412,13 @@ export const MainComputerStatusSchema = z.object({
     ])
     .nullable()
     .optional(),
+  /**
+   * A Cloud Computer of the account is ready and waits for this Opensteer. Nothing moves until the
+   * person starts it; `notNow` once they answered so, or stopped the move.
+   */
+  waitingCloudComputer: z
+    .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
+    .optional(),
 });
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
 

@@ -1105,6 +1105,14 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("main-computer"),
   },
+  "mainComputer.change.notNow": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+    effect: "database",
+  },
   "mainComputer.change.cancel": {
     family: "home",
     scope: "home",

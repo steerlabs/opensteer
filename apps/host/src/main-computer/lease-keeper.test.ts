@@ -52,7 +52,7 @@ function keeper(
   const clock = input.clock ?? new ManualLeaseClock();
   const events: string[] = [];
   const errors: unknown[] = [];
-  const waiting: { readonly computerId: string; readonly name: string }[] = [];
+  const waiting: ({ readonly computerId: string; readonly name: string } | null)[] = [];
   const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
     state,
@@ -726,11 +726,13 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
-  it("forwards a waitingCloudComputer hint from the Account's lease answer", async () => {
+  it("says with each lease answer which Cloud Computer is ready, or that none is", async () => {
     const { account, keeper: lease, waiting } = keeper();
     account.waitingCloudComputer = { computerId: "cc_bought", name: "Cloud Computer" };
     await lease.start();
-    expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }]);
+    account.waitingCloudComputer = undefined;
+    await lease.renewNow();
+    expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }, null]);
     lease.close();
   });
 

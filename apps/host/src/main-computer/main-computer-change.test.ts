@@ -40,8 +40,6 @@ interface ArchiveWrite {
 async function harness(
   input: {
     readonly managed?: boolean;
-    readonly hasWork?: () => boolean;
-    readonly busyOnSeal?: boolean;
     readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
     readonly write?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
@@ -58,7 +56,6 @@ async function harness(
   const steps: string[] = [];
   const writes: ArchiveWrite[] = [];
   const removed: string[] = [];
-  const audits: { readonly computerId: string; readonly name: string }[] = [];
   let renewals = 0;
   const ports: MainComputerChangePorts = {
     state,
@@ -66,12 +63,10 @@ async function harness(
     deploymentId,
     hostInstanceId,
     seal: {
-      hasWork: async () => input.hasWork?.() ?? false,
-      seal: async (transferId, signal, mode) => {
+      seal: async (transferId, signal) => {
         steps.push(`seal:${transferId}`);
         await state.seal({ transferId, at: new Date(now) });
-        if (mode === "idle-only" && input.busyOnSeal) return "busy";
-        return await input.seal?.(transferId, signal);
+        await input.seal?.(transferId, signal);
       },
       unseal: async (transferId) => {
         steps.push(`unseal:${transferId}`);
@@ -105,9 +100,6 @@ async function harness(
     renewLease: async () => {
       renewals += 1;
     },
-    recordAutomaticMoveAudit: async (target) => {
-      audits.push(target);
-    },
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
     now: () => now,
   };
@@ -119,7 +111,6 @@ async function harness(
     steps,
     writes,
     removed,
-    audits,
     renewals: () => renewals,
     advance: (ms: number) => {
       now += ms;
@@ -219,30 +210,18 @@ describe("MainComputerChange", () => {
     expect(removed).toEqual(["trf_1"]);
   });
 
-  it("ends a move the person narrowed authority during: an automatic one starts again, a chosen one stays stopped", async () => {
-    const cloudTarget = { computerId: "cc_bought", name: "Cloud Computer" };
-    const automatic = await harness();
-    await automatic.change.startAutomaticCloudComputerMove(cloudTarget);
-    await automatic.change.idle();
-    await automatic.change.stopForNarrowing();
-    await automatic.change.idle();
-    expect(automatic.account.transfer?.state).toBe("cancelled");
-    expect(automatic.state.row!.sealedTransferId).toBeNull();
-    expect(automatic.state.row!.change).toBeNull();
-    // Not declined, and the lease is asked at once: its answer starts the move again.
-    expect(automatic.state.row!.declinedCloudComputerIds).toEqual([]);
-    expect(automatic.renewals()).toBe(1);
-    await expect(automatic.change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(true);
-
-    const chosen = await harness();
-    await chosen.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
-    await chosen.change.idle();
-    await chosen.change.stopForNarrowing();
-    await chosen.change.idle();
-    expect(chosen.state.row!.sealedTransferId).toBeNull();
-    expect(chosen.state.row!.change).toBeNull();
-    expect(chosen.state.row!.declinedCloudComputerIds).toEqual(["cc_chosen"]);
-    expect(chosen.renewals()).toBe(0);
+  it("ends a move the person narrowed authority during, and starts none by itself", async () => {
+    const { change, state, account, renewals } = await harness();
+    await change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
+    await change.idle();
+    await change.stopForNarrowing();
+    await change.idle();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+    // They did not turn the Cloud Computer down: it is still offered.
+    expect(state.row!.declinedCloudComputerIds).toEqual([]);
+    expect(renewals()).toBe(0);
   });
 
   it("answers a narrowing only once the Account confirmed the move ended", async () => {
@@ -449,100 +428,37 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
   });
 
-  it("waits for work on the current computer before starting an automatic cloud move", async () => {
-    let busy = true;
-    const target = { computerId: "cc_bought", name: "Cloud Computer" };
-    const { change, state, account, audits, steps } = await harness({ hasWork: () => busy });
-    for (let i = 0; i < 3; i++)
-      expect(await change.startAutomaticCloudComputerMove(target)).toBe(false);
-    expect(audits).toEqual([]);
-    expect(steps).toEqual([]);
-    expect(account.transfers).toEqual([]);
-    expect(state.row?.change).toBeNull();
-    expect(state.row?.declinedCloudComputerIds).toEqual([]);
-    busy = false;
-    expect(await change.startAutomaticCloudComputerMove(target)).toBe(true);
+  it("offers the Cloud Computer that is ready until the person moves or says Not now", async () => {
+    const { change, state, account } = await harness();
+    const offered = () => mainComputerStatus(state.row)!.waitingCloudComputer;
+    expect(offered()).toBeUndefined();
+    await state.recordWaitingCloudComputer("cc_bought");
+    expect(offered()).toEqual({ computerId: "cc_bought", notNow: false });
+    // Being ready starts nothing.
     await change.idle();
-    expect(audits).toEqual([target]);
-    expect(steps).toEqual(["seal:trf_1", "write"]);
-  });
+    expect(account.transfers).toEqual([]);
+    expect(state.row!.change).toBeNull();
 
-  it("does not treat an unavailable idle check as a declined Cloud Computer", async () => {
-    const target = { computerId: "cc_bought", name: "Cloud Computer" };
-    const { change, state, account } = await harness({
-      hasWork: () => {
-        throw new Error("temporary failure");
-      },
+    expect((await change.notNow("cc_bought")).waitingCloudComputer).toEqual({
+      computerId: "cc_bought",
+      notNow: true,
     });
-    await expect(change.startAutomaticCloudComputerMove(target)).rejects.toThrow(
-      "temporary failure",
-    );
-    expect(account.transfers).toEqual([]);
-    expect(state.row?.declinedCloudComputerIds).toEqual([]);
-  });
-
-  it("cancels an automatic handoff if work starts during setup and can retry on the next lease", async () => {
-    const target = { computerId: "cc_bought", name: "Cloud Computer" };
-    const { change, state, account, steps, renewals } = await harness({ busyOnSeal: true });
-    expect(await change.startAutomaticCloudComputerMove(target)).toBe(true);
+    // They can still move to it, and stopping that is another Not now.
+    expect(
+      (await change.start({ kind: "cloud-computer", computerId: "cc_bought" })).change,
+    ).toEqual({ step: "preparing" });
+    expect(offered()).toBeUndefined();
     await change.idle();
-    expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);
-    expect(account.transfer?.state).toBe("cancelled");
-    expect(state.row?.sealedTransferId).toBeNull();
-    expect(state.row?.change).toBeNull();
-    expect(state.row?.declinedCloudComputerIds).toEqual([]);
-    expect(renewals()).toBe(1);
-  });
-
-  it("still lets the owner explicitly move a busy computer", async () => {
-    const { change, steps } = await harness({ hasWork: () => true, busyOnSeal: true });
-    await change.start({ kind: "cloud-computer", computerId: "cc_bought" });
-    await change.idle();
-    expect(steps).toEqual(["seal:trf_1", "write"]);
-  });
-
-  it("auto-starts a move to a waiting Cloud Computer once, records audit, and does not loop after cancel or failure", async () => {
-    const cloudTarget = { computerId: "cc_bought", name: "Cloud Computer" };
-    const { change, state, account, audits } = await harness();
-
-    // Auto-start once via the same Change path and record audit.
-    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(true);
-    expect(audits).toEqual([cloudTarget]);
-    // A second hint while moving is ignored.
-    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
-    await change.idle();
-    expect(account.transfers).toEqual([
-      {
-        request: {
-          deploymentId,
-          hostInstanceId,
-          epoch: 1,
-          target: { kind: "cloud-computer", computerId: "cc_bought" },
-          archive: "source",
-        },
-        archive: expect.objectContaining({ sizeBytes: 100 }),
-      },
-    ]);
-    expect(account.transfer?.state).toBe("ready");
-    // Still waiting for the Cloud Computer: another hint does nothing.
-    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
-
-    // Person cancels: does NOT auto-start for this computer again, but manual start still works.
+    expect(account.transfers).toHaveLength(1);
     await change.cancel();
     await change.idle();
-    expect(state.row!.declinedCloudComputerIds).toContain("cc_bought");
-    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
-    expect(account.transfers).toHaveLength(1);
-
-    // Manual start from the Change dialog still works for the same computer id.
-    await change.start({ kind: "cloud-computer", computerId: "cc_bought" });
-    await change.idle();
-    expect(account.transfers).toHaveLength(2);
-    expect(audits).toHaveLength(1);
+    expect(offered()).toEqual({ computerId: "cc_bought", notNow: true });
+    // Another one is another question.
+    await state.recordWaitingCloudComputer("cc_other");
+    expect(offered()).toEqual({ computerId: "cc_other", notNow: false });
   });
 
-  it("does not loop after beginTransfer refusal or Account-side cancellation, and never auto-starts while sealed", async () => {
-    // 1. Account refuses beginTransfer (failure): computer id is remembered as declined.
+  it("goes on offering a Cloud Computer after a move to it was refused, cancelled there or failed", async () => {
     const refused = await harness();
     refused.account.beginTransfer = async () => {
       throw new AccountRequestError({
@@ -550,61 +466,28 @@ describe("MainComputerChange", () => {
         status: 409,
       });
     };
-    await expect(
-      refused.change.startAutomaticCloudComputerMove({
-        computerId: "cc_refused",
-        name: "Cloud Computer",
-      }),
-    ).resolves.toBe(true);
+    await refused.change.start({ kind: "cloud-computer", computerId: "cc_1" });
     await refused.change.idle({ attempts: 1 });
     expect(refused.state.row!.change).toBeNull();
-    expect(refused.state.row!.declinedCloudComputerIds).toContain("cc_refused");
-    await expect(
-      refused.change.startAutomaticCloudComputerMove({
-        computerId: "cc_refused",
-        name: "Cloud Computer",
-      }),
-    ).resolves.toBe(false);
+    expect(refused.state.row!.declinedCloudComputerIds).toEqual([]);
 
-    // 2. Cloud Computer purchase cancelled while moving: Account cancels transfer -> Mac unseals and returns to normal without looping.
-    const cancelledByAccount = await harness();
-    await expect(
-      cancelledByAccount.change.startAutomaticCloudComputerMove({
-        computerId: "cc_cancelled",
-        name: "Cloud Computer",
-      }),
-    ).resolves.toBe(true);
-    await cancelledByAccount.change.idle();
-    expect(cancelledByAccount.state.row!.sealedTransferId).toBe("trf_1");
-    cancelledByAccount.advance(60_000);
-    cancelledByAccount.change.onTransfer(null, new Date(Date.parse("2026-12-07T12:01:00.000Z")));
-    await cancelledByAccount.change.idle();
-    expect(cancelledByAccount.state.row!.sealedTransferId).toBeNull();
-    expect(cancelledByAccount.state.row!.change).toBeNull();
-    expect(cancelledByAccount.state.row!.declinedCloudComputerIds).toContain("cc_cancelled");
-    await expect(
-      cancelledByAccount.change.startAutomaticCloudComputerMove({
-        computerId: "cc_cancelled",
-        name: "Cloud Computer",
-      }),
-    ).resolves.toBe(false);
-
-    // 3. Never auto-starts while already sealed (even if change row is somehow absent).
-    const sealed = await harness();
-    await sealed.state.seal({ transferId: "trf_existing", at: new Date() });
-    await expect(
-      sealed.change.startAutomaticCloudComputerMove({
-        computerId: "cc_other",
-        name: "Cloud Computer",
-      }),
-    ).resolves.toBe(false);
-    expect(sealed.account.transfers).toHaveLength(0);
+    const cancelled = await harness();
+    await cancelled.change.start({ kind: "cloud-computer", computerId: "cc_1" });
+    await cancelled.change.idle();
+    expect(cancelled.state.row!.sealedTransferId).toBe("trf_1");
+    cancelled.advance(60_000);
+    cancelled.change.onTransfer(null, new Date(Date.parse("2026-12-07T12:01:00.000Z")));
+    await cancelled.change.idle();
+    expect(cancelled.state.row!.sealedTransferId).toBeNull();
+    expect(cancelled.state.row!.change).toBeNull();
+    expect(cancelled.state.row!.declinedCloudComputerIds).toEqual([]);
   });
 
-  it("cannot be triggered by an agent: only the person can move or resume Opensteer and auto-move is not a command", () => {
+  it("cannot be triggered by an agent: only the person can move, put off or resume Opensteer", () => {
     const personOnly = [
       "mainComputer.change.start",
       "mainComputer.change.cancel",
+      "mainComputer.change.notNow",
       "mainComputer.restore.resume",
     ] as const;
     expect(
@@ -627,7 +510,7 @@ describe("MainComputerChange", () => {
       },
     });
     const full = new MainComputerChange({ ...ports, onError: (error) => errors.push(error) });
-    await full.startAutomaticCloudComputerMove({ computerId: "cc_bought", name: "Cloud" });
+    await full.start({ kind: "cloud-computer", computerId: "cc_bought" });
     await full.idle();
     expect(writes).toHaveLength(1);
     expect(account.transfer?.state).toBe("cancelled");
@@ -635,8 +518,6 @@ describe("MainComputerChange", () => {
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
     expect(removed).toEqual(["trf_1"]);
-    // An automatic move is not started again for that computer.
-    expect(state.row!.declinedCloudComputerIds).toEqual(["cc_bought"]);
     expect(errors).toEqual([
       expect.objectContaining({
         code: "conflict",

@@ -421,9 +421,8 @@ export function flippedLease(now: Date) {
 }
 
 /**
- * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any, and
- * bought for it: this answer starts the move. One whose buyer had no Opensteer yet is never named,
- * for they were not told that anything would move. They can move to it when they choose.
+ * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any. The Home
+ * offers it to the person; only they start a move.
  * `oidcClientId` is set once the VM finishes its boot registration and can poll `transfer/claim`.
  */
 async function waitingCloudComputerFor(
@@ -442,14 +441,6 @@ async function waitingCloudComputerFor(
     .where("oidcClientId", "is not", null)
     .where("deletionRequestedAt", "is", null)
     .where("tombstonedAt", "is", null)
-    // From when its buyer went to checkout, the last time for one whose subscription was restarted.
-    .where(
-      sql<boolean>`coalesce(
-        (select checkout.created_at from cloud_computer_checkouts checkout
-          where checkout.stripe_session_id = cloud_computers.stripe_checkout_id),
-        cloud_computers.created_at
-      ) >= (select created_at from deployments where id = ${deploymentId})`,
-    )
     .orderBy("createdAt", "desc")
     .limit(1)
     .executeTakeFirst();

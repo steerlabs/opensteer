@@ -2262,6 +2262,29 @@
       }
     },
     {
+      "type": "mainComputer.change.notNow",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2883: the answer kept on the main computer row (main-computer-store.ts)",
+        "ongoing": false
+      }
+    },
+    {
       "type": "mainComputer.change.cancel",
       "family": "home",
       "governs": "same",

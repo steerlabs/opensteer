@@ -3794,6 +3794,7 @@ async function executeMockCommand(
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":
+    case "mainComputer.change.notNow":
     case "mainComputer.change.cancel": {
       const mainComputer = client.mainComputerCommand(command);
       return mainComputer
@@ -4407,6 +4408,8 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
+  "cloud-ready",
+  "cloud-put-off",
   "moving",
   "moving-packing",
   "moving-waiting",
@@ -4430,6 +4433,12 @@ export function mockMainComputerStatus(
   switch (scene) {
     case "ok":
       return ok;
+    case "cloud-ready":
+    case "cloud-put-off":
+      return {
+        ...ok,
+        waitingCloudComputer: { computerId: "cc_mock_ready", notNow: scene === "cloud-put-off" },
+      };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
     case "moving-packing":
@@ -9535,10 +9544,19 @@ class MockHostState {
             | { readonly kind: "device"; readonly deviceId: string }
             | { readonly kind: "cloud-computer"; readonly computerId: string };
         }
+      | { readonly type: "mainComputer.change.notNow"; readonly computerId: string }
       | { readonly type: "mainComputer.change.cancel" },
   ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
     const status = this.snapshot.mainComputer;
     if (!status) return null;
+    if (command.type === "mainComputer.change.notNow") {
+      const next = {
+        ...status,
+        waitingCloudComputer: { computerId: command.computerId, notNow: true },
+      };
+      this.update({ ...this.snapshot, mainComputer: next });
+      return next;
+    }
     if (command.type === "mainComputer.change.cancel") {
       const next = { ...status, state: "ok" as const, change: null, target: null };
       this.update({ ...this.snapshot, mainComputer: next });

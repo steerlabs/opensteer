@@ -89,7 +89,7 @@ export interface LeaseKeeperOptions {
    * the Account on a `current` lease answer. Checked at Host start, on each 5-minute lease
    * renewal (5-minute worst case; no separate push channel), and when the Mac app nudges renewal.
    */
-  readonly onWaitingCloudComputer?: (computer: WaitingCloudComputer) => void;
+  readonly onWaitingCloudComputer?: (computer: WaitingCloudComputer | null) => void;
   readonly onError?: (error: unknown) => void;
   /** How long boot waits for the first renewal before it decides from what it has. */
   readonly bootTimeoutMs?: number;
@@ -485,8 +485,7 @@ export class MainComputerLeaseKeeper {
     inTime();
     if (workWaited) this.#options.onWorkMayStart?.();
     this.#options.onTransfer?.(answer.transfer, new Date(sent.wall));
-    if (answer.waitingCloudComputer)
-      this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer);
+    this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer ?? null);
   }
 
   /** The lease ends here, durably, and the apps say Opensteer is paused. */

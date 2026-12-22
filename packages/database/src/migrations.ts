@@ -204,6 +204,11 @@ import {
   workFollowsMainComputerMigrationName,
 } from "./work-follows-main-computer-migration.js";
 export { workFollowsMainComputerMigrationName };
+import {
+  applyWaitingCloudComputer,
+  waitingCloudComputerMigrationName,
+} from "./waiting-cloud-computer-migration.js";
+export { waitingCloudComputerMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1919,6 +1924,7 @@ export function migrationProvider(options?: {
               [mainComputerStatusFeedMigrationName]: { up: applyMainComputerStatusFeed },
               [restorePauseMigrationName]: { up: applyRestorePause },
               [workFollowsMainComputerMigrationName]: { up: applyWorkFollowsMainComputer },
+              [waitingCloudComputerMigrationName]: { up: applyWaitingCloudComputer },
             }
           : {}),
       };

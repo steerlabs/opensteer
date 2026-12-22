@@ -353,8 +353,6 @@ integration("main computer wire agreement: real Host client against real Account
     readonly payload: Buffer;
     readonly resolveTarget: MainComputerChangePorts["resolveTarget"];
     readonly onTransfer?: (transfer: TransferView | null) => void;
-    readonly work?: (sealed: boolean) => number;
-    readonly automaticAttempts?: Promise<boolean>[];
   }) {
     const { host } = input;
     const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-wire-source-"));
@@ -371,7 +369,6 @@ integration("main computer wire agreement: real Host client against real Account
     const client = makeHostClient(() => input.credential);
     const seal = new MainComputerSeal({
       state,
-      commandsRunning: () => input.work?.(Boolean(state.row?.sealedAt)) ?? 0,
       inFlight: async () => ({
         runs: [],
         runningOccurrences: 0,
@@ -400,7 +397,7 @@ integration("main computer wire agreement: real Host client against real Account
         change.onTransfer(transfer, sentAt);
       },
       onWaitingCloudComputer: (computer) => {
-        input.automaticAttempts?.push(change.startAutomaticCloudComputerMove(computer));
+        void state.recordWaitingCloudComputer(computer?.computerId ?? null);
       },
       bootTimeoutMs: 5_000,
     });
@@ -1040,7 +1037,7 @@ integration("main computer wire agreement: real Host client against real Account
     }
   });
 
-  it.each(["manual", "automatic"])("moves to a waiting Cloud Computer (%s)", async (mode) => {
+  it("offers a waiting Cloud Computer, and moves to it once the person says so", async () => {
     const owner = await createSessionAccount();
     const { host: sourceHost, credential: sourceCredential } = await insertMacDeployment(
       database,
@@ -1106,8 +1103,7 @@ integration("main computer wire agreement: real Host client against real Account
         stripePriceId: cloudConfig.stripePriceId,
         billingCurrency: cloudConfig.plan.currency,
         billingStatus: "active",
-        // Bought by somebody whose Opensteer was there already: only then may it start a move.
-        createdAt: new Date(),
+        createdAt: now(),
         updatedAt: now(),
       })
       .execute();
@@ -1128,56 +1124,23 @@ integration("main computer wire agreement: real Host client against real Account
     // Source Mac starts a Change to this Cloud Computer, seals, writes the archive on its own disk,
     // and tells the Account it is ready.
     const payload = Buffer.from("mac-to-cloud-computer-archive");
-    let busy = mode === "automatic";
-    let startOnSeal = false;
-    const attempts: Promise<boolean>[] = [];
     const source = await makeSourceHost({
       host: sourceHost,
       credential: sourceCredential,
       name: "Source Mac",
       payload,
       resolveTarget: async () => ({ kind: "cloud-computer", computerId }),
-      ...(mode === "automatic" ? { automaticAttempts: attempts } : {}),
-      work: (sealed) => {
-        if (startOnSeal && sealed) busy = true;
-        return busy ? 1 : 0;
-      },
     });
     const { state: sourceState, keeper: sourceKeeper, change: sourceChange } = source;
 
     let cloudTarget: ReturnType<typeof makeTargetHost> | undefined;
     try {
       await sourceKeeper.start();
-      if (mode === "manual") {
-        await sourceChange.start({ kind: "cloud-computer", computerId });
-      } else {
-        // Checkout finished during an existing command. No transfer starts.
-        expect(await attempts[0]).toBe(false);
-        expect(sourceState.row?.sealedAt).toBeNull();
-        expect(sourceState.row?.change).toBeNull();
-
-        // A command slips in between the next offer and the seal. Account
-        // must acknowledge cancellation before the Mac reopens. Its next
-        // lease must still offer this purchase, even with a cancelled move.
-        busy = false;
-        startOnSeal = true;
-        await sourceKeeper.renewNow();
-        expect(await attempts[1]).toBe(true);
-        await sourceChange.idle();
-        await vi.waitFor(() => expect(attempts).toHaveLength(3), { timeout: 5000 });
-        expect(await attempts[2]).toBe(false);
-        expect(busy).toBe(true);
-        expect(sourceState.row?.sealedAt).toBeNull();
-        expect(sourceState.row?.change).toBeNull();
-        expect(sourceState.row?.declinedCloudComputerIds ?? []).toEqual([]);
-
-        // The command finishes. A normal renewal completes the original
-        // request without a second checkout or explicit manual move.
-        startOnSeal = false;
-        busy = false;
-        await sourceKeeper.renewNow();
-        expect(await attempts[3]).toBe(true);
-      }
+      await sourceChange.idle();
+      expect(sourceState.row?.waitingCloudComputerId).toBe(computerId);
+      expect(sourceState.row?.sealedAt).toBeNull();
+      expect(sourceState.row?.change).toBeNull();
+      await sourceChange.start({ kind: "cloud-computer", computerId });
       await sourceChange.idle();
 
       // Cloud Computer claims with its OIDC Basic credentials.

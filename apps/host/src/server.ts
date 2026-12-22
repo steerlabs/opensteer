@@ -500,6 +500,7 @@ export interface HostServerDependencies {
       target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
     ) => Promise<MainComputerStatus>;
     readonly cancelChange: () => Promise<MainComputerStatus>;
+    readonly notNow: (computerId: string) => Promise<MainComputerStatus>;
     readonly releaseLease?: () => Promise<void>;
     readonly renewLease?: () => Promise<void>;
   };
@@ -3429,6 +3430,7 @@ export async function createHostServer(
         return { type: command.type };
       }
       case "mainComputer.change.start":
+      case "mainComputer.change.notNow":
       case "mainComputer.change.cancel": {
         const mainComputer = dependencies.mainComputer;
         // The person's alone: never run for an agent's proposal, even one the person approved.
@@ -3442,7 +3444,9 @@ export async function createHostServer(
           mainComputer:
             command.type === "mainComputer.change.start"
               ? await mainComputer.startChange(command.target)
-              : await mainComputer.cancelChange(),
+              : command.type === "mainComputer.change.notNow"
+                ? await mainComputer.notNow(command.computerId)
+                : await mainComputer.cancelChange(),
         };
       }
       case "personal.accountLink.unlink": {

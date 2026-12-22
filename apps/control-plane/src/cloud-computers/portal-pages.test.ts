@@ -158,8 +158,8 @@ describe("Cloud Computer website pages", () => {
     });
     for (const fact of [
       "that computer stays one of your devices",
-      "keep it awake after checkout",
-      "moves automatically when work finishes",
+      "it stays there until you move it",
+      "you choose when",
       "Sign in to your sites and AI accounts again on the Cloud Computer.",
     ])
       expect(body).toContain(words(fact));

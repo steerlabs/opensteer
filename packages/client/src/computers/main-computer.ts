@@ -54,6 +54,11 @@ export const mainComputerCopy = {
   "change.work.any": "Your tasks and automations move along and go on with their messages so far.",
   "change.stays": "Staying on {old}: {work}, for the files in {folders} there.",
   "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
+  "ready.title": "Your Cloud Computer is ready",
+  "ready.detail":
+    "Nothing runs on it until you move Opensteer there. Your tasks and automations move along.",
+  "ready.move": "Move Opensteer…",
+  "ready.later": "Not now",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
   "continue.detailFolder":
@@ -220,6 +225,13 @@ export function mainComputerHold(
   };
 }
 
+/** The Cloud Computer that waits for this Opensteer; null while none does, or it is moving. */
+export function waitingCloudComputer(
+  status: MainComputerStatus | null | undefined,
+): NonNullable<MainComputerStatus["waitingCloudComputer"]> | null {
+  return status?.waitingCloudComputer ?? null;
+}
+
 /** Said once on the computer Opensteer moved away from; null anywhere else. */
 export function mainComputerMovedLine(
   status: MainComputerStatus | null | undefined,
@@ -306,6 +318,8 @@ export function mainComputerChoices(input: {
   /** The Account's Cloud Computers; null when this app can't read them. */
   readonly cloudComputers: readonly CloudComputerView[] | null;
   readonly deploymentId: string | null;
+  /** The one the Home says is ready, for an app that can't read the Account's. */
+  readonly waitingCloudComputerId?: string | null;
 }): readonly MainComputerChoice[] {
   const macs = input.machines
     .filter((machine) => machine.id !== input.mainMachineId && machine.kind !== "home")
@@ -319,28 +333,39 @@ export function mainComputerChoices(input: {
       view.adoptsDeploymentId !== undefined &&
       view.adoptsDeploymentId === input.deploymentId,
   );
-  const cloud: MainComputerChoice = bought
+  const waiting = bought ? null : (input.waitingCloudComputerId ?? null);
+  const cloud: MainComputerChoice = waiting
     ? {
-        key: bought.id,
+        key: waiting,
         kind: "cloud-computer",
         title: mainComputerWords("change.cloud"),
-        detail:
-          bought.status === "waiting-for-opensteer"
-            ? mainComputerWords("change.cloudReady")
-            : mainComputerWords("change.cloudPreparing"),
-        target: { kind: "cloud-computer", computerId: bought.id },
-        available: bought.status === "waiting-for-opensteer",
-        machine: null,
-      }
-    : {
-        key: "get-cloud-computer",
-        kind: "get-cloud-computer",
-        title: mainComputerWords("change.cloudGet"),
-        detail: mainComputerWords("change.cloudGetDetail"),
-        target: null,
+        detail: mainComputerWords("change.cloudReady"),
+        target: { kind: "cloud-computer", computerId: waiting },
         available: true,
         machine: null,
-      };
+      }
+    : bought
+      ? {
+          key: bought.id,
+          kind: "cloud-computer",
+          title: mainComputerWords("change.cloud"),
+          detail:
+            bought.status === "waiting-for-opensteer"
+              ? mainComputerWords("change.cloudReady")
+              : mainComputerWords("change.cloudPreparing"),
+          target: { kind: "cloud-computer", computerId: bought.id },
+          available: bought.status === "waiting-for-opensteer",
+          machine: null,
+        }
+      : {
+          key: "get-cloud-computer",
+          kind: "get-cloud-computer",
+          title: mainComputerWords("change.cloudGet"),
+          detail: mainComputerWords("change.cloudGetDetail"),
+          target: null,
+          available: true,
+          machine: null,
+        };
   return [...macs, cloud];
 }
 

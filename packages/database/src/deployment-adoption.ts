@@ -331,6 +331,8 @@ const clearedMainComputer = {
   change: null,
   pendingCompletionTransferId: null,
   pendingCompletionToken: null,
+  waitingCloudComputerId: null,
+  declinedCloudComputerIds: sql<readonly string[]>`'[]'::jsonb`,
 };
 
 /**
