@@ -331,6 +331,8 @@ jobs:
       - name: Prepare checked release bytes
         run: |
           cd "$RUNNER_TEMP/launch-tooling"
+          # Makes the next update a small download; prepare then verifies these exact bytes.
+          pnpm exec tsx scripts/desktop-update-archive.ts "$RUNNER_TEMP/Opensteer.zip"
           pnpm desktop:public-release prepare --channel "$OPENSTEER_RELEASE_TRACK" \
             --app-zip "$RUNNER_TEMP/Opensteer.zip" --version "$OPENSTEER_RELEASE_VERSION" \
             --source-sha "$OPENSTEER_SOURCE_REVISION" --out "$RUNNER_TEMP/prepared" --launch-check-passed
