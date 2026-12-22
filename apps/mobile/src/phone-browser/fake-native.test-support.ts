@@ -200,8 +200,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       throw new PhoneBrowserError("stale-geometry", "Stale native geometry.");
     return tab;
   }
-  async initialize(input: Input<"initialize">) {
+  async initialize(input: Input<"initialize">): Promise<NativeQualification> {
     this.#check(input, "initialize");
+    return this.qualification;
+  }
+  async qualify(input: Input<"qualify">) {
+    this.#check(input, "qualify");
     return this.qualification;
   }
   async setForeground(input: Input<"setForeground">) {

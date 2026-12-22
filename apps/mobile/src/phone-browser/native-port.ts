@@ -65,11 +65,15 @@ export interface NativeTabMetadata {
   readonly width: number;
   readonly height: number;
 }
-export interface NativeQualification {
+/** Which browser this is, known as soon as it can hold the person's own pages. */
+export interface NativeIdentity {
   readonly epoch?: number;
   readonly platform: "ios" | "android";
   readonly runtimeId: string;
   readonly storageInstanceId: string;
+}
+/** What agents and other devices can do in it, proven by a self-test. */
+export interface NativeQualification extends NativeIdentity {
   readonly browser: boolean;
   readonly sharedControl: boolean;
   readonly agentActions: boolean;
@@ -212,9 +216,10 @@ export class PhoneBrowserError extends Error {
  * media uplink, its tickets, and the producers that picture tabs on it (`packages/media`).
  */
 export interface PhoneBrowserNativePort {
-  initialize(
-    input: Epoch & { deploymentId: string; runnerId: string },
-  ): Promise<NativeQualification>;
+  /** Starts the browser for the person's own pages, which wait for nothing more. */
+  initialize(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeIdentity>;
+  /** Proves what agents can do here and tells the Home. It may take seconds, or fail. */
+  qualify(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeQualification>;
   /** Stops remote work and dialogs/agent choosers; a person's picker survives for its original page. */
   fence(reason: string): number;
   currentEpoch?(): number;

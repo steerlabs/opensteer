@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   BrowserClientMessageSchema,
@@ -71,6 +71,40 @@ describe("phone browser manager", () => {
       input: expect.objectContaining({ epoch, kind: "reload" }),
     });
     expect(fixture.presentation().offlineStanding).toBe("online");
+  });
+
+  test("a person's page opens while the self-test for agents still runs, fails and runs again", async () => {
+    const native = new FakePhoneBrowserNative("ios");
+    const first = Promise.withResolvers<typeof native.qualification>();
+    const qualify = vi.spyOn(native, "qualify").mockReturnValueOnce(first.promise);
+    const deploymentId = `dep_${uuid()}`;
+    const manager = new PhoneBrowserManager({
+      native,
+      uuid,
+      deploymentId,
+      runnerId: fences.fence.runnerId,
+    });
+    onTestFinished(() => manager.dispose());
+    await manager.initialize();
+    expect(manager.descriptor).toBeUndefined();
+    const { surfaceId } = await manager.openLocalTab({
+      identity: { kind: "guest" },
+      url: "https://person.test/",
+    });
+    await manager.presentTab(manager.localPresentation(deploymentId, surfaceId)!, "host");
+    expect(manager.getTabPresentation(surfaceId)).toMatchObject({ mount: true });
+
+    // It refuses rather than disturb a person who is typing.
+    first.resolve({ ...native.qualification, browser: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(manager.descriptor).toBeUndefined();
+    expect(manager.getTabPresentation(surfaceId)).toMatchObject({ mount: true });
+    expect(qualify).toHaveBeenCalledOnce();
+    await native.transition("interrupted");
+    await native.transition("active");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(qualify).toHaveBeenCalledTimes(2);
+    expect(manager.descriptor).toBeDefined();
   });
 
   test.each(["native getter", "qualification", "offline event"] as const)(
