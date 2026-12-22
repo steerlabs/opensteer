@@ -262,23 +262,26 @@ it("binds a hosted tab without splitting its guest ID or allowing a path", async
   }
 });
 
-it("runs when started through a file symlink or a symlinked directory, not silently exiting 0", () => {
-  const realScript = fileURLToPath(new URL("./browser-harness.mjs", import.meta.url));
-  const realDir = fileURLToPath(new URL(".", import.meta.url));
-  const scratch = mkdtempSync(join(tmpdir(), "opensteer-harness-link-"));
-  try {
-    const fileLink = join(scratch, "harness-link.mjs");
-    const dirLink = join(scratch, "harness-dir");
-    symlinkSync(realScript, fileLink);
-    symlinkSync(realDir, dirLink);
+it.skipIf(process.platform === "win32")(
+  "runs when started through a file symlink or a symlinked directory, not silently exiting 0",
+  () => {
+    const realScript = fileURLToPath(new URL("./browser-harness.mjs", import.meta.url));
+    const realDir = fileURLToPath(new URL(".", import.meta.url));
+    const scratch = mkdtempSync(join(tmpdir(), "opensteer-harness-link-"));
+    try {
+      const fileLink = join(scratch, "harness-link.mjs");
+      const dirLink = join(scratch, "harness-dir");
+      symlinkSync(realScript, fileLink);
+      symlinkSync(realDir, dirLink);
 
-    for (const candidate of [fileLink, join(dirLink, "browser-harness.mjs")]) {
-      const version = execFileSync(process.execPath, [candidate, "--version"], {
-        encoding: "utf8",
-      });
-      expect(version.trim()).toBe("0.5.0-opensteer");
+      for (const candidate of [fileLink, join(dirLink, "browser-harness.mjs")]) {
+        const version = execFileSync(process.execPath, [candidate, "--version"], {
+          encoding: "utf8",
+        });
+        expect(version.trim()).toBe("0.5.0-opensteer");
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
+  },
+);

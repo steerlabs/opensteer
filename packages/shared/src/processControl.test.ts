@@ -32,28 +32,31 @@ describe("a Windows supervisor's exit code", () => {
 });
 
 describe("startedDirectly", () => {
-  it("matches the file directly and through a file symlink or symlinked directory", () => {
-    const root = mkdtempSync(join(tmpdir(), "opensteer-started-directly-"));
-    try {
-      const target = join(root, "entry.mjs");
-      const other = join(root, "other.mjs");
-      writeFileSync(target, "");
-      writeFileSync(other, "");
-      const fileLink = join(root, "entry-link.mjs");
-      const dirLink = join(root, "dir-link");
-      symlinkSync(target, fileLink);
-      symlinkSync(root, dirLink);
+  it.skipIf(process.platform === "win32")(
+    "matches the file directly and through a file symlink or symlinked directory",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "opensteer-started-directly-"));
+      try {
+        const target = join(root, "entry.mjs");
+        const other = join(root, "other.mjs");
+        writeFileSync(target, "");
+        writeFileSync(other, "");
+        const fileLink = join(root, "entry-link.mjs");
+        const dirLink = join(root, "dir-link");
+        symlinkSync(target, fileLink);
+        symlinkSync(root, dirLink);
 
-      const targetUrl = pathToFileURL(target).href;
-      expect(startedDirectly(targetUrl, target)).toBe(true);
-      expect(startedDirectly(targetUrl, fileLink)).toBe(true);
-      expect(startedDirectly(targetUrl, join(dirLink, "entry.mjs"))).toBe(true);
-      expect(startedDirectly(pathToFileURL(fileLink).href, target)).toBe(true);
-      expect(startedDirectly(targetUrl, other)).toBe(false);
-      expect(startedDirectly(targetUrl, join(root, "missing.mjs"))).toBe(false);
-      expect(startedDirectly(targetUrl, undefined)).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+        const targetUrl = pathToFileURL(target).href;
+        expect(startedDirectly(targetUrl, target)).toBe(true);
+        expect(startedDirectly(targetUrl, fileLink)).toBe(true);
+        expect(startedDirectly(targetUrl, join(dirLink, "entry.mjs"))).toBe(true);
+        expect(startedDirectly(pathToFileURL(fileLink).href, target)).toBe(true);
+        expect(startedDirectly(targetUrl, other)).toBe(false);
+        expect(startedDirectly(targetUrl, join(root, "missing.mjs"))).toBe(false);
+        expect(startedDirectly(targetUrl, undefined)).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
