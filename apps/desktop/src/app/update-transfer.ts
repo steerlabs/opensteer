@@ -601,24 +601,23 @@ class RangeFetcher {
       Math.max(50, this.#options.tuning.silentMs / 6),
     );
     watchdog.unref?.();
+    // The first reply says where the archive lives; the rest skip that redirect.
+    let answered!: () => void;
+    const located = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    const workers = Array.from({ length: this.#options.tuning.concurrency }, (_, index) =>
+      index === 0
+        ? this.#work(index, answered).finally(answered)
+        : located.then(() => this.#work(index)),
+    );
     try {
-      // The first reply says where the archive lives; the rest skip that redirect.
-      let answered!: () => void;
-      const located = new Promise<void>((resolve) => {
-        answered = resolve;
-      });
-      const first = this.#work(0, answered).finally(answered);
-      const rest = located.then(() =>
-        Promise.all(
-          Array.from({ length: this.#options.tuning.concurrency - 1 }, (_, index) =>
-            this.#work(index + 1),
-          ),
-        ),
-      );
-      await Promise.all([first, rest]);
+      await Promise.all(workers);
       this.#report(true);
     } finally {
       clearInterval(watchdog);
+      // The first to fail stops the others, and one of them can be in the middle of a write.
+      await Promise.allSettled(workers);
       await this.#journaling;
     }
   }

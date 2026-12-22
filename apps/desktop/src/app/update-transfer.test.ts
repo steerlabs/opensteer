@@ -18,6 +18,7 @@ import {
 
 const renaming = vi.hoisted(() => ({ archive: vi.fn<() => Promise<void>>() }));
 const reading = vi.hoisted(() => ({ done: vi.fn<() => void>() }));
+const writing = vi.hoisted(() => ({ archive: vi.fn<(position: number) => Promise<void>>() }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -29,7 +30,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: async (...parameters: Parameters<typeof original.open>) => {
       const file = await original.open(...parameters);
       const read = file.read.bind(file) as (...input: unknown[]) => Promise<never>;
+      const write = file.write.bind(file) as (...input: unknown[]) => Promise<never>;
       return Object.assign(file, {
+        write: async (...input: unknown[]) => {
+          await writing.archive(input[3] as number);
+          return write(...input);
+        },
         read: async (...input: unknown[]) => {
           const result = await read(...input);
           reading.done();
@@ -59,6 +65,7 @@ afterEach(async () => {
   vi.useRealTimers();
   renaming.archive.mockReset();
   reading.done.mockReset();
+  writing.archive.mockReset();
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -315,18 +322,63 @@ describe("transferUpdate", () => {
     expect(server.requests.length).toBeLessThan(18 * 14);
   });
 
-  it("counts most of a small update as progress", async () => {
-    const archive = randomBytes(60 * kib);
+  // What got nowhere is tried another way, from the start; what progressed is kept and resumed.
+  it.each([
+    { size: 35_000, received: 17_499, progressed: false },
+    { size: 35_000, received: 17_500, progressed: true },
+    { size: 4096 * kib, received: 896 * kib - 1, progressed: false },
+    { size: 4096 * kib, received: 896 * kib, progressed: true },
+  ])("got $received of $size bytes: progressed is $progressed", async (attempt) => {
+    const archive = randomBytes(attempt.size);
     const { options } = await setup({ archive });
     let first = true;
     const server = connection((request) => {
       if (!first) throw new Error("net::ERR_INTERNET_DISCONNECTED");
       first = false;
-      return served(archive, request, chunks(archive.subarray(0, archive.length - 1)));
+      return served(archive, request, chunks(archive.subarray(0, attempt.received)));
     });
     await expect(transferUpdate({ ...options, connections: [server] })).rejects.toMatchObject({
       name: "UpdateConnectionLostError",
-      progressed: true,
+      progressed: attempt.progressed,
+    });
+  });
+
+  it("reports a failure once every worker has stopped, keeping what the last one wrote", async () => {
+    const archive = randomBytes(64 * kib);
+    const { options, partialFile } = await setup({ archive });
+    let finishWrite!: () => void;
+    const writeHeld = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    let refuse!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      refuse = resolve;
+    });
+    writing.archive.mockImplementation(async () => {
+      refuse();
+      await writeHeld;
+    });
+    const server = connection(async (request) => {
+      if (request.start === 0) return served(archive, request);
+      await writeStarted;
+      return refused(200);
+    });
+    const failed = vi.fn();
+    const transfer = transferUpdate({
+      ...options,
+      connections: [server],
+      tuning: { ...options.tuning, concurrency: 2, maxRequestBytes: 32 * kib },
+    }).catch(failed);
+    await writeStarted;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(server.requests[0]!.signal.aborted).toBe(true);
+    expect(failed).not.toHaveBeenCalled();
+
+    finishWrite();
+    await transfer;
+    expect(failed).toHaveBeenCalledWith(expect.any(UpdateServerRefusedError));
+    expect(JSON.parse(await readFile(`${partialFile}.json`, "utf8"))).toMatchObject({
+      ranges: [[0, 16 * kib]],
     });
   });
 
