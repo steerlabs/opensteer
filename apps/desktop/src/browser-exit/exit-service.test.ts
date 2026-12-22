@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import fixtures from "./fixtures/v1.json" with { type: "json" };
-import { parseHelperReply, type Operation } from "./helper.js";
+import { HelperCleanupFailed, parseHelperReply, type Operation } from "./helper.js";
 import { BrowserExitService } from "./exit-service.js";
 
 describe("home-exit helper v1", () => {
@@ -11,7 +11,12 @@ describe("home-exit helper v1", () => {
     else expect(parse).toThrow(answer.error);
   });
 });
-function setup() {
+function setup(extra?: {
+  serviceStatus?: () => Promise<"approved" | "pending" | "off" | "unknown">;
+  expectedBinarySha256?: () => string | null;
+  restartForUpdate?: () => Promise<boolean>;
+  canEnable?: boolean;
+}) {
   const helper = vi.fn(
     async (op: string) =>
       fixtures.examples.find(
@@ -31,7 +36,10 @@ function setup() {
   );
   const send = vi.fn(),
     hold = vi.fn(),
-    approve = vi.fn(async () => true),
+    approve = vi.fn(
+      async (_homeName: string) =>
+        true as boolean | "declined" | "installed" | "existing" | "cleanup_failed",
+    ),
     unregister = vi.fn(async () => {}),
     save = vi.fn(async () => {});
   const service = new BrowserExitService({
@@ -40,6 +48,7 @@ function setup() {
     approve,
     unregister,
     save,
+    ...extra,
   });
   return { service, helper, send, hold, approve, unregister, save };
 }
@@ -103,7 +112,7 @@ it("fences old and replayed targets, renews a live lease, and stops even if the 
     slot: 2,
     host: "h",
     peerPublicKey: Buffer.alloc(32, 2).toString("base64"),
-    peerEndpoint: "203.0.113.9:51822",
+    peerEndpoint: "93.184.216.34:51822",
     relayToken: null,
     relayTcpAddr: null,
     relayUdpAddr: null,
@@ -177,24 +186,107 @@ it("finishes unregistering a stopped daemon without depending on a dead socket",
   f.unregister.mockRejectedValueOnce(new Error("pending"));
   await expect(f.service.forget()).rejects.toThrow("pending");
   expect(f.save).toHaveBeenLastCalledWith(
-    expect.objectContaining({ keyRemoved: true, notifyHome: true }),
+    expect.objectContaining({ desired: "off", notifyHome: true, removedLocally: false }),
   );
-  f.helper.mockClear();
+  expect(f.service.removable).toBe(true);
+  // Even if the daemon is now dead/stopped, forget finishes unregistering and notifies Home.
+  f.helper.mockRejectedValue(new Error("helper_unavailable"));
   await f.service.forget();
-  expect(f.helper).not.toHaveBeenCalled();
   expect(f.unregister).toHaveBeenCalledTimes(2);
   expect(f.send).toHaveBeenLastCalledWith({ op: "revoked", revision: 1 });
+  expect(f.service.removable).toBe(false);
   await f.service.close();
 });
 it("keeps a failed cleanup pending and does not unregister a helper that still owns a key", async () => {
   const f = setup();
   f.service.connect("home", f.send);
   await f.service.control("home", enable);
-  f.helper.mockRejectedValueOnce(new Error("rollback failed"));
-  await expect(f.service.forget()).rejects.toThrow("rollback failed");
-  expect(f.save).toHaveBeenLastCalledWith(expect.objectContaining({ removing: true }));
+  f.helper.mockRejectedValueOnce(new HelperCleanupFailed("cleanup_failed"));
+  await expect(f.service.forget()).rejects.toThrow("cleanup_failed");
+  expect(f.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({ desired: "off", removedLocally: false }),
+  );
+  expect(f.service.removable).toBe(true);
   expect(f.unregister).not.toHaveBeenCalled();
   f.service.connect("home", f.send);
   await vi.waitFor(() => expect(f.send).toHaveBeenLastCalledWith({ op: "revoked", revision: 1 }));
+  await f.service.close();
+});
+
+it("unregisters a newly approved daemon when first enrolment fails afterward", async () => {
+  const f = setup();
+  f.service.connect("home", f.send);
+  f.approve.mockResolvedValueOnce("installed");
+  f.helper.mockRejectedValueOnce(new Error("helper_unavailable"));
+  await f.service.control("home", enable);
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ op: "declined" }));
+  expect(f.service.removable).toBe(false);
+  await f.service.close();
+});
+
+it("turns off cleanly and notifies Home even when the helper is already stopped or switched off", async () => {
+  const f = setup();
+  f.service.connect("home", f.send);
+  await f.service.control("home", enable);
+  f.helper.mockRejectedValue(new Error("helper_unavailable"));
+  await f.service.forget();
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.send).toHaveBeenLastCalledWith({ op: "revoked", revision: 1 });
+  expect(f.service.removable).toBe(false);
+  await f.service.close();
+});
+
+it("clears daemon, key and binding when a Home is left or forgotten even while disconnected", async () => {
+  const f = setup();
+  f.service.connect("home", f.send);
+  await f.service.control("home", enable);
+  await f.service.disconnect("home");
+  await f.service.removeForHome("other-home");
+  expect(f.service.enabled).toBe(true);
+  await f.service.removeForHome("home");
+  expect(f.helper).toHaveBeenCalledWith("key/remove", {});
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.save).toHaveBeenLastCalledWith(null);
+  expect(f.service.enabled).toBe(false);
+  expect(f.service.removable).toBe(false);
+  await f.service.close();
+});
+
+it("restarts a stale running helper on reconcile when the bundled binary digest changed", async () => {
+  const restartForUpdate = vi.fn(async () => true);
+  const f = setup({
+    expectedBinarySha256: () => "new-sha",
+    restartForUpdate,
+  });
+  f.service.connect("home", f.send);
+  await f.service.control("home", enable);
+  f.helper.mockResolvedValueOnce({
+    ...(fixtures.examples.find((e) => e.name === "status_tunnel_up")!.answer as Record<
+      string,
+      unknown
+    >),
+    binarySha256: "old-sha",
+  } as never);
+  await f.service.reconcile();
+  expect(restartForUpdate).toHaveBeenCalledOnce();
+  await f.service.close();
+});
+
+it("refuses enable from a paired Home without prompting and names the owner's own Home when prompting", async () => {
+  const f = setup();
+  const pairedSend = vi.fn();
+  f.service.connect("paired-home", pairedSend, { owned: false, name: "Someone Else" });
+  await f.service.control("paired-home", enable);
+  expect(f.approve).not.toHaveBeenCalled();
+  expect(pairedSend).toHaveBeenCalledExactlyOnceWith({
+    op: "declined",
+    requestId: enable.requestId,
+  });
+
+  f.service.connect("my-home", f.send, { owned: true, name: "My Cloud Computer" });
+  await f.service.control("my-home", enable);
+  expect(f.approve).toHaveBeenCalledExactlyOnceWith("My Cloud Computer");
+  expect(f.send).toHaveBeenCalledWith(expect.objectContaining({ op: "enrol" }));
   await f.service.close();
 });

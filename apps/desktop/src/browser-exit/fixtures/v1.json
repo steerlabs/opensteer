@@ -149,7 +149,7 @@
       "status": 400,
       "body": {
         "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-        "peerEndpoint": "203.0.113.9:51822"
+        "peerEndpoint": "93.184.216.34:51822"
       },
       "answer": {
         "v": 1,
@@ -164,7 +164,7 @@
       "status": 409,
       "body": {
         "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-        "peerEndpoint": "203.0.113.9:51822",
+        "peerEndpoint": "93.184.216.34:51822",
         "leaseMs": 60000
       },
       "answer": {
@@ -180,7 +180,7 @@
       "status": 409,
       "body": {
         "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-        "peerEndpoint": "203.0.113.9:51822",
+        "peerEndpoint": "93.184.216.34:51822",
         "leaseMs": 60000
       },
       "answer": {
@@ -198,7 +198,7 @@
       "body": {
         "ownerId": "home-owner-1",
         "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-        "peerEndpoint": "203.0.113.9:51822",
+        "peerEndpoint": "93.184.216.34:51822",
         "relayUdpAddr": null,
         "relayTcpAddr": null,
         "relayToken": null,
@@ -215,7 +215,7 @@
         "effective": {
           "interface": "utun4",
           "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-          "peerEndpoint": "203.0.113.9:51822",
+          "peerEndpoint": "93.184.216.34:51822",
           "transport": "direct",
           "exitTunnelIpv4": "10.200.88.1",
           "clientTunnelIpv4": "10.200.88.2",
@@ -238,7 +238,7 @@
       "body": {
         "ownerId": "home-owner-1",
         "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-        "peerEndpoint": "203.0.113.9:51822",
+        "peerEndpoint": "93.184.216.34:51822",
         "relayUdpAddr": null,
         "relayTcpAddr": null,
         "relayToken": null,
@@ -255,7 +255,7 @@
         "effective": {
           "interface": "utun4",
           "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-          "peerEndpoint": "203.0.113.9:51822",
+          "peerEndpoint": "93.184.216.34:51822",
           "transport": "direct",
           "exitTunnelIpv4": "10.200.88.1",
           "clientTunnelIpv4": "10.200.88.2",
@@ -307,7 +307,7 @@
           "effective": {
             "interface": "utun4",
             "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-            "peerEndpoint": "203.0.113.9:51822",
+            "peerEndpoint": "93.184.216.34:51822",
             "transport": "direct",
             "exitTunnelIpv4": "10.200.88.1",
             "clientTunnelIpv4": "10.200.88.2",

@@ -6,6 +6,7 @@ const {
   developerIdRequirement,
   requirementOption,
   readSigningMode,
+  signingKeychainArguments,
 } = require("./signing-input.cjs");
 
 const appId = "com.opensteer.opensteer";
@@ -62,7 +63,7 @@ function homeExitRelease(contents, stage, release, options = {}) {
   const arches = targetArchitectures(options.architecture);
   const expectedArches = arches.join(" ");
   const run = options.run ?? execFileSync;
-  const { identity, teamId, keychain } = mode.signing;
+  const { identity, teamId } = mode.signing;
   const programs = [
     [daemon, "com.opensteer.home-exit"],
     [bridge, "com.opensteer.home-exit.service"],
@@ -95,7 +96,7 @@ function homeExitRelease(contents, stage, release, options = {}) {
         "--force",
         "--sign",
         identity,
-        ...(keychain ? ["--keychain", keychain] : []),
+        ...signingKeychainArguments(),
         "--options",
         "runtime",
         "--timestamp",

@@ -16,6 +16,7 @@ const ok = z.object({ v: z.literal(1) });
 const answers = {
   status: ok.extend({
     state: z.enum(["idle", "starting", "up", "degraded", "blocked", "stopping", "removing"]),
+    binarySha256: z.string().optional(),
     leaseSupported: z.boolean().optional(),
     keyRemovalSupported: z.boolean().optional(),
     keyRemovalPending: z.boolean(),
@@ -38,6 +39,8 @@ const answers = {
 export type Operation = keyof typeof answers;
 /** Only an explicit refusal by the helper releases a pending local binding. */
 export class HelperOwnerConflict extends Error {}
+/** Raised when a live helper explicitly refuses key erasure because rollback verification failed. */
+export class HelperCleanupFailed extends Error {}
 
 export type HelperCall = <K extends Operation>(
   op: K,
@@ -66,6 +69,7 @@ export function parseHelperReply<K extends Operation>(
     const { error } = reason.data;
     if (error === "wrong_owner" || error === "already_enrolled")
       throw new HelperOwnerConflict(error);
+    if (error === "cleanup_failed") throw new HelperCleanupFailed(error);
     throw new Error(error);
   }
   const answer = answers[op].safeParse(body);

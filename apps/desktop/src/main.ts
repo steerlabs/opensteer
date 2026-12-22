@@ -1396,20 +1396,29 @@ async function runDesktop(
     onLog: (event, fields) => reportEvent(event, fields),
   });
   void powerKeepAwake.load();
+  shutdown.add({
+    component: "desktop",
+    step: "dispose-keep-awake",
+    order: 69,
+    timeoutMs: 1_000,
+    stop: () => {
+      powerKeepAwake.dispose();
+    },
+  });
   const browserExit = await desktopBrowserExit({
-    changed: (enabled) => {
+    changed: (removable) => {
       const item = Menu.getApplicationMenu()?.getMenuItemById("forget-browser-exit");
-      if (item) item.visible = enabled;
+      if (item) item.visible = removable;
     },
     packaged: app.isPackaged,
     resources: process.resourcesPath,
     dataDirectory: loaded.config.dataDirectory,
     hold: (active) => powerKeepAwake.setExitCarrying(active),
-    confirm: async () =>
+    confirm: async (homeName) =>
       (
         await dialog.showMessageBox({
           type: "question",
-          message: "Use this Mac as a Cloud Browser exit?",
+          message: `Use this Mac as a Cloud Browser exit for ${homeName}?`,
           detail:
             "Sites will see this connection’s internet address. All tabs and agents will use your upload bandwidth, including for downloads. This Mac stays awake while carrying traffic on power. Approve the background service in System Settings to continue.",
           buttons: ["Cancel", "Continue"],
@@ -3098,6 +3107,7 @@ async function runDesktop(
     appSessions: computerUse.agentSessions,
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
+    browserExitCarrying: browserExit?.carrying === true,
   });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
@@ -3159,7 +3169,6 @@ async function runDesktop(
       powerMonitor.off("unlock-screen", syncKeepAwakePolicy);
       detachKeepAwakeAccess();
       detachKeepAwakeRunner();
-      powerKeepAwake.dispose();
     },
   });
   // A count is the Home's that sent it, never whichever Home is selected when it lands.
@@ -3244,7 +3253,7 @@ async function runDesktop(
       ...(browserExit
         ? {
             exit: {
-              visible: browserExit.enabled,
+              visible: browserExit.removable,
               forget: () =>
                 void browserExit
                   .forget()

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,18 +9,18 @@ import type { HelperCall } from "./helper.js";
 
 const isMac = process.platform === "darwin";
 
-function createPackagedApp(addonSource: string) {
+function createPackagedApp(addonSource: string, helperBinary?: Buffer) {
   const root = mkdtempSync(join(tmpdir(), "home-exit-macos-"));
-  const resources = join(root, "Resources");
+  const resources = join(root, "Contents", "Resources");
   const dataDirectory = join(root, "data");
+  const socketPath = join(root, "home-exit.sock");
+  const helperBinaryPath = join(root, "Contents", "Library", "HelperTools", "opensteer-home-exit");
   mkdirSync(join(resources, "home-exit"), { recursive: true });
+  mkdirSync(join(root, "Contents", "Library", "HelperTools"), { recursive: true });
   mkdirSync(dataDirectory, { recursive: true });
-  // Node loads a JS file as a CJS module when required by path; here we use a
-  // `.node`-free path? No: createRequire requires `.node` as a native addon via
-  // dlopen, so we also verify the real `existsSync(service.node)` path never
-  // invokes dlopen/require unless consent is explicitly granted.
   writeFileSync(join(resources, "home-exit", "service.node"), addonSource);
-  return { root, resources, dataDirectory };
+  if (helperBinary) writeFileSync(helperBinaryPath, helperBinary);
+  return { root, resources, dataDirectory, socketPath, helperBinaryPath };
 }
 
 function fakeHelper() {
@@ -48,9 +49,6 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
 
   it("starts nothing, listens on nothing, and shows no prompt on a Mac not chosen as exit", async () => {
     vi.useFakeTimers();
-    // Invalid Mach-O bytes at service.node: if desktopBrowserExit ever tried to
-    // require/dlopen the native SMAppService bridge without consent, Node would
-    // throw immediately.
     const app = createPackagedApp("not-a-macho-binary");
     tempDirs.push(app.root);
 
@@ -65,6 +63,8 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
       packaged: true,
       resources: app.resources,
       dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      helperBinaryPath: app.helperBinaryPath,
       confirm,
       hold,
       helper,
@@ -73,9 +73,9 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
 
     expect(service).toBeDefined();
     expect(service!.enabled).toBe(false);
+    expect(service!.removable).toBe(false);
 
-    // Connect a Home, sit idle, receive unsolicited non-enable messages, sleep, wake, disconnect, close.
-    service!.connect("home-1", send);
+    service!.connect("home-1", send, { owned: true, name: "Home" });
     await vi.advanceTimersByTimeAsync(120_000);
     await service!.control("home-1", {
       op: "target",
@@ -87,7 +87,7 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
         slot: 2,
         host: "h",
         peerPublicKey: Buffer.alloc(32, 2).toString("base64"),
-        peerEndpoint: "203.0.113.9:51822",
+        peerEndpoint: "93.184.216.34:51822",
         relayToken: null,
         relayTcpAddr: null,
         relayUdpAddr: null,
@@ -100,7 +100,6 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
     await service!.disconnect("home-1");
     await service!.close();
 
-    // Nothing started, nothing loaded, nothing listened or dialed, no prompt, no persisted state.
     expect(confirm).not.toHaveBeenCalled();
     expect(helper).not.toHaveBeenCalled();
     expect(hold).not.toHaveBeenCalled();
@@ -124,18 +123,19 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
       packaged: true,
       resources: app.resources,
       dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      helperBinaryPath: app.helperBinaryPath,
       confirm,
       hold,
       helper,
       pollMs: 1,
     });
 
-    service!.connect("home-1", send);
+    service!.connect("home-1", send, { owned: true, name: "Tim's Computer" });
     const requestId = crypto.randomUUID();
     await service!.control("home-1", { op: "enable", requestId, revision: 1 });
 
-    expect(confirm).toHaveBeenCalledOnce();
-    // Native SMAppService bridge was never loaded, helper never touched, binding never saved.
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Tim's Computer");
     expect(helper).not.toHaveBeenCalled();
     expect(hold).not.toHaveBeenCalled();
     expect(changed).not.toHaveBeenCalled();
@@ -144,7 +144,7 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
     await service!.close();
   });
 
-  it("returns undefined on unpackaged or unbundled installs without touching disk or prompts", async () => {
+  it("returns undefined on unpackaged or unbundled installs without footprint, and keeps removal available on downgrade", async () => {
     const app = createPackagedApp("not-a-macho-binary");
     tempDirs.push(app.root);
     const confirm = vi.fn(async () => true);
@@ -155,6 +155,7 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
         packaged: false,
         resources: app.resources,
         dataDirectory: app.dataDirectory,
+        socketPath: app.socketPath,
         confirm,
         hold: vi.fn(),
       }),
@@ -167,13 +168,175 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
         packaged: true,
         resources: app.resources,
         dataDirectory: app.dataDirectory,
+        socketPath: app.socketPath,
         confirm,
         hold: vi.fn(),
       }),
     ).toBeUndefined();
 
-    expect(confirm).not.toHaveBeenCalled();
+    // Downgrade with an existing binding file: Remove stays available and works without service.node.
+    writeFileSync(
+      join(app.dataDirectory, "browser-exit.json"),
+      JSON.stringify({
+        desired: "chosen",
+        home: "home-1",
+        ownerId: crypto.randomUUID(),
+        revision: 1,
+      }),
+    );
+    const helper = fakeHelper();
+    const send = vi.fn();
+    const downgraded = await desktopBrowserExit({
+      changed: vi.fn(),
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      confirm,
+      hold: vi.fn(),
+      helper,
+      pollMs: 0,
+    });
+    expect(downgraded).toBeDefined();
+    expect(downgraded!.canEnable).toBe(false);
+    expect(downgraded!.removable).toBe(true);
+    downgraded!.connect("home-1", send, { owned: true, name: "Home" });
+    await downgraded!.forget();
+    expect(helper).toHaveBeenCalledWith("key/remove", {});
+    expect(send).toHaveBeenLastCalledWith({ op: "revoked", revision: 1 });
+    await downgraded!.close();
+  });
+
+  it("unregisters the daemon if approved in System Settings but /v1/status readiness times out", async () => {
+    const app = createPackagedApp("not-a-macho-binary");
+    tempDirs.push(app.root);
+
+    const actions: string[] = [];
+    let state: "off" | "pending" | "approved" = "off";
+    const sm = vi.fn((action: "enable" | "status" | "remove") => {
+      actions.push(action);
+      if (action === "enable") state = "approved";
+      if (action === "remove") state = "off";
+      return state;
+    });
+
+    const helper = vi.fn(async () => {
+      throw new Error("helper_unavailable");
+    }) as unknown as HelperCall & ReturnType<typeof vi.fn>;
+    const send = vi.fn();
+
+    const service = await desktopBrowserExit({
+      changed: vi.fn(),
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      confirm: async () => true,
+      hold: vi.fn(),
+      helper,
+      service: sm,
+      pollMs: 0,
+    });
+
+    service!.connect("home-1", send, { owned: true, name: "Home" });
+    const req = crypto.randomUUID();
+    await service!.control("home-1", { op: "enable", requestId: req, revision: 1 });
+
+    // Approved then failed readiness -> immediately unregistered, never orphaned!
+    expect(actions).toContain("enable");
+    expect(actions).toContain("remove");
+    expect(state).toBe("off");
+    expect(send).toHaveBeenLastCalledWith({ op: "declined", requestId: req });
     expect(readdirSync(app.dataDirectory)).toEqual([]);
+    await service!.close();
+  });
+
+  it("coerces a corrupt binding file to off, reconciles at startup, and removes it cleanly", async () => {
+    const app = createPackagedApp("not-a-macho-binary");
+    tempDirs.push(app.root);
+    writeFileSync(join(app.dataDirectory, "browser-exit.json"), "{broken json");
+
+    let state: "off" | "pending" | "approved" = "approved";
+    const sm = vi.fn((action: "enable" | "status" | "remove") => {
+      if (action === "remove") state = "off";
+      return state;
+    });
+    const helper = fakeHelper();
+    const changed = vi.fn();
+
+    const service = await desktopBrowserExit({
+      changed,
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      confirm: vi.fn(async () => true),
+      hold: vi.fn(),
+      helper,
+      service: sm,
+      pollMs: 0,
+    });
+
+    expect(service).toBeDefined();
+    await service!.reconcile();
+    expect(helper).toHaveBeenCalledWith("key/remove", {});
+    expect(state).toBe("off");
+    expect(readdirSync(app.dataDirectory)).toEqual([]);
+    expect(service!.removable).toBe(false);
+    await service!.close();
+  });
+
+  it("restarts the running helper at startup when an app update ships a newer binary", async () => {
+    const newBinary = Buffer.from("updated-helper-binary-v2");
+    const newSha = createHash("sha256").update(newBinary).digest("hex");
+    const app = createPackagedApp("not-a-macho-binary", newBinary);
+    tempDirs.push(app.root);
+    writeFileSync(
+      join(app.dataDirectory, "browser-exit.json"),
+      JSON.stringify({
+        desired: "chosen",
+        home: "home-1",
+        ownerId: crypto.randomUUID(),
+        revision: 1,
+      }),
+    );
+
+    let runningSha = "0".repeat(64);
+    const helper = vi.fn(async (op: string, body?: { restart?: boolean }) => {
+      if (op === "status") {
+        return {
+          ...(fixtures.examples.find((e) => e.name === "status_tunnel_up")!.answer as Record<
+            string,
+            unknown
+          >),
+          binarySha256: runningSha,
+        };
+      }
+      if (op === "stop" && body?.restart === true) {
+        runningSha = newSha;
+        return { v: 1, stopped: true, cleaned: true };
+      }
+      return { v: 1, stopped: true, cleaned: true };
+    }) as unknown as HelperCall & ReturnType<typeof vi.fn>;
+
+    const service = await desktopBrowserExit({
+      changed: vi.fn(),
+      packaged: true,
+      resources: app.resources,
+      dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
+      helperBinaryPath: app.helperBinaryPath,
+      confirm: vi.fn(async () => true),
+      hold: vi.fn(),
+      helper,
+      service: vi.fn(() => "approved" as const),
+      pollMs: 0,
+    });
+
+    await service!.reconcile();
+    expect(helper).toHaveBeenCalledWith("stop", { restart: true });
+    expect(runningSha).toBe(newSha);
+    await service!.close();
   });
 
   it("registers the daemon only after explicit enable and confirmation, and rolls back if System Settings stays pending", async () => {
@@ -200,6 +363,7 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
       packaged: true,
       resources: app.resources,
       dataDirectory: app.dataDirectory,
+      socketPath: app.socketPath,
       confirm,
       hold,
       helper,
@@ -207,20 +371,18 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
       pollMs: 0,
     });
 
-    // Before enable: SMAppService was never touched.
     expect(actions).toEqual([]);
 
-    // First try: owner confirms dialog, but never approves in System Settings -> rolls back with remove.
-    service!.connect("home-1", send);
+    service!.connect("home-1", send, { owned: true, name: "My Cloud Computer" });
     const firstReq = crypto.randomUUID();
     await service!.control("home-1", { op: "enable", requestId: firstReq, revision: 1 });
     expect(actions[0]).toBe("status");
     expect(actions[1]).toBe("enable");
-    expect(actions.at(-1)).toBe("remove");
+    expect(actions).toContain("remove");
+    expect(state).toBe("off");
     expect(helper).not.toHaveBeenCalled();
     expect(send).toHaveBeenLastCalledWith({ op: "declined", requestId: firstReq });
 
-    // Second try: owner approves in System Settings -> daemon starts, key enrolled, binding saved.
     actions.length = 0;
     sm.mockImplementation((action) => {
       actions.push(action);
@@ -232,6 +394,7 @@ describe.skipIf(!isMac)("desktopBrowserExit on macOS", () => {
     await service!.control("home-1", { op: "enable", requestId: secondReq, revision: 1 });
     expect(actions).toEqual(["status", "enable"]);
     expect(service!.enabled).toBe(true);
+    expect(service!.removable).toBe(true);
     expect(changed).toHaveBeenLastCalledWith(true);
     expect(send).toHaveBeenLastCalledWith(
       expect.objectContaining({ op: "enrol", requestId: secondReq }),

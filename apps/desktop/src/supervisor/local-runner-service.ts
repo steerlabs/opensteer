@@ -1417,6 +1417,7 @@ export class LocalRunnerService {
     const slot = this.#slot(deploymentId);
     if (this.#fenced.has(deploymentId)) this.#disableIntent(slot);
     this.#fence(deploymentId);
+    await this.#browserExit?.removeForHome(deploymentId).catch(() => undefined);
     await this.#setupIssuances.run(() => this.#prepareLeave(deploymentId));
     await this.#refreshLeaveRoute(deploymentId);
     await this.#finishObligation(deploymentId);
@@ -2396,10 +2397,17 @@ export class LocalRunnerService {
               }
               if (parsed.data.type === "runner.worker.exit-ready") {
                 if (parsed.data.connected)
-                  this.#browserExit?.connect(target.deploymentId, (report) => {
-                    if (slot.child === child && slot.state !== "stopping")
-                      child.postMessage({ type: "runner.worker.exit-report", report });
-                  });
+                  this.#browserExit?.connect(
+                    target.deploymentId,
+                    (report) => {
+                      if (slot.child === child && slot.state !== "stopping")
+                        child.postMessage({ type: "runner.worker.exit-report", report });
+                    },
+                    {
+                      owned: target.source.kind === "account",
+                      ...(target.name ? { name: target.name } : {}),
+                    },
+                  );
                 else void this.#browserExit?.disconnect(target.deploymentId).catch(() => undefined);
                 return;
               }
@@ -2591,7 +2599,9 @@ export class LocalRunnerService {
               workerSecrets,
               stoppedSince !== undefined ? { agentsStoppedSince: stoppedSince } : undefined,
             ),
-            ...(this.#browserExit && !slot.confirmationOnly ? { browserExit: true } : {}),
+            ...(this.#browserExit && !slot.confirmationOnly && target.source.kind === "account"
+              ? { browserExit: true }
+              : {}),
           });
           if (!this.#intentIsCurrent(slot, intentGeneration)) {
             cancel();
@@ -2805,6 +2815,7 @@ export class LocalRunnerService {
     }
     await slot.browserShutdown;
     await slot.computerUseShutdown;
+    await this.#browserExit?.removeForHome(deploymentId).catch(() => undefined);
     await this.#profileErasure.erase(deploymentId, slot.browserHeld ? "held" : "stopped");
     await this.#erasePasswords?.();
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });
