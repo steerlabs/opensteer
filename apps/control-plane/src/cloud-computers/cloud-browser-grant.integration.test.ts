@@ -109,9 +109,9 @@ integration("Cloud browser grants", () => {
           .execute();
       }
       expect(await grants()).toEqual([
-        // Website logout queues a stop directly. An app loses its family at
-        // global logout and the lifecycle sweep picks up that inactive grant.
-        { who: "app", live: end !== "everywhere", ending: false },
+        // Each sign-out queues the stops it causes. An app keeps its family when a website signs
+        // out, and loses it when the person signs out everywhere.
+        { who: "app", live: end !== "everywhere", ending: end === "everywhere" },
         { who: "web", live: false, ending: true },
       ]);
     },

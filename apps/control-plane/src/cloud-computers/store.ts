@@ -1,6 +1,7 @@
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
 import { CloudComputerInvitations } from "./invitations.js";
+import { provenDeployment } from "./proven-opensteer.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 import type {
   LinuxSshWakeRequest,
@@ -60,7 +61,7 @@ import {
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import { z } from "zod";
-import { DeploymentIdSchema, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
+import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import {
   sql,
@@ -1704,6 +1705,15 @@ export class CloudComputerStore {
             reason: "main-computer-target-unavailable",
           },
         );
+      // A new Home makes an Opensteer of its own. One that names somebody else's is refused before
+      // its word is written down.
+      const named = await tx
+        .selectFrom("deployments")
+        .select("ownerAccountId")
+        .where("id", "=", input.identity.deploymentId)
+        .executeTakeFirst();
+      if (named && named.ownerAccountId !== row.accountId)
+        throw new ControlPlaneError("conflict", "This Home names another account's Opensteer");
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", id)
@@ -2376,10 +2386,10 @@ export class CloudComputerStore {
   ): Promise<{ readonly recorded: true; readonly waiting?: true }> {
     const candidate = await this.#db
       .selectFrom("cloudComputers")
-      .select(["adoptDeploymentId", "deploymentId"])
+      .select(["adoptDeploymentId", "deploymentId", "bootstrapReceiptAt"])
       .where("id", "=", id)
       .executeTakeFirst();
-    const lockDeploymentId = candidate?.adoptDeploymentId ?? candidate?.deploymentId ?? null;
+    const lockDeploymentId = candidate?.adoptDeploymentId ?? provenDeployment(candidate) ?? null;
     return this.#db.transaction().execute(async (tx) => {
       if (lockDeploymentId) {
         await tx
@@ -3479,14 +3489,15 @@ export class CloudComputerStore {
       if (action === "reissue") {
         const target = await tx
           .selectFrom("cloudComputers")
-          .select(["adoptDeploymentId", "deploymentId", "oidcClientId"])
+          .select(["adoptDeploymentId", "deploymentId", "bootstrapReceiptAt", "oidcClientId"])
           .where("id", "=", id)
           .executeTakeFirst();
-        if (target && !target.adoptDeploymentId && target.deploymentId) {
+        const listed = provenDeployment(target);
+        if (listed && !target?.adoptDeploymentId) {
           await tx
             .selectFrom("deployments")
             .select("id")
-            .where("id", "=", DeploymentIdSchema.parse(target.deploymentId))
+            .where("id", "=", listed)
             // FOR UPDATE: lock the fresh Home's deployment before forgetHome deletes it.
             .forUpdate()
             .executeTakeFirst();
@@ -4014,14 +4025,15 @@ async function replaceBackupTarget(tx: TransactionDb, id: CloudComputerId) {
 async function lockHomeReferences(tx: TransactionDb, id: CloudComputerId) {
   const row = await tx
     .selectFrom("cloudComputers")
-    .select(["deploymentId", "oidcClientId"])
+    .select(["deploymentId", "bootstrapReceiptAt", "oidcClientId"])
     .where("id", "=", id)
     .executeTakeFirst();
-  if (row?.deploymentId) {
+  const listed = provenDeployment(row);
+  if (listed) {
     await tx
       .selectFrom("deployments")
       .select("id")
-      .where("id", "=", DeploymentIdSchema.parse(row.deploymentId))
+      .where("id", "=", listed)
       // FOR UPDATE: lock the deployment before forgetHome deletes it.
       .forUpdate()
       .executeTakeFirst();
@@ -4046,18 +4058,6 @@ function sameHomeReferences(
 }
 
 /** The Account's listing and OIDC client for a Home that no longer exists. */
-/**
- * The Opensteer that took its owner on this computer. A booted Home names one before its signed
- * claim, and that name alone never touches another row.
- */
-function provenDeployment(
-  row: Pick<Computer, "deploymentId" | "bootstrapReceiptAt"> | undefined,
-): DeploymentId | undefined {
-  return row?.deploymentId && row.bootstrapReceiptAt
-    ? DeploymentIdSchema.parse(row.deploymentId)
-    : undefined;
-}
-
 async function forgetHome(tx: TransactionDb, row: Computer, client: boolean) {
   const owner = row.accountId;
   if (row.deploymentId && owner)

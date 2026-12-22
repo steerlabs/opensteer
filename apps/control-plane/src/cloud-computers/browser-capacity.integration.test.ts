@@ -28,6 +28,7 @@ integration("Account capacity while the browser controller stalls", () => {
   } = f;
   const person = () => ({
     deviceSessionId: randomUUID(),
+    signedInAt: f.now.toISOString(),
     expiresAt: new Date(+f.now + 60_000).toISOString(),
     grantId: null,
   });

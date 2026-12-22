@@ -353,6 +353,8 @@ export const databaseLockOrder = [
   "control-plane:cloud_browser_sign_ins",
   "control-plane:cloud_computer_browsers",
   "control-plane:cloud_browser_exit_devices",
+  // Signing out everywhere writes the moment once its browser sign-ins are held.
+  "control-plane:account_sign_outs",
   "advisory:browser-exit-device",
   "control-plane:cloud_browser_grants",
   "control-plane:cloud_computer_backup_targets",

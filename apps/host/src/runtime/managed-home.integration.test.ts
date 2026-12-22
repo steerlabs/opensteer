@@ -787,6 +787,7 @@ it.each([true, false])(
           late = Promise.withResolvers<Response>();
         const ended = Promise.withResolvers<string>();
         const deviceSessionId = createId("authSession");
+        const signedInAt = new Date(Date.now() - 60_000);
         const hostedFetch: typeof globalThis.fetch = async (url, init) => {
           const path = String(url).split("/browser/")[1];
           if (!path) return account(url, init);
@@ -794,7 +795,13 @@ it.each([true, false])(
           const body = JSON.parse(String(init?.body));
           if (path === "placement") return Response.json({ hosted: { browserId: "one" } });
           if (path === "open") {
-            expect(body).toEqual({ deviceSessionId, grantId: null, expiresAt: expect.any(String) });
+            expect(body).toEqual({
+              deviceSessionId,
+              // The website's own Account grant, though this Home did not issue its sign-in.
+              grantId: "ahs_before-the-move",
+              signedInAt: signedInAt.toISOString(),
+              expiresAt: expect.any(String),
+            });
             issued.resolve();
             return late.promise;
           }
@@ -831,7 +838,7 @@ it.each([true, false])(
             .insertInto("authSessions")
             .values({
               id: deviceSessionId,
-              createdAt: now,
+              createdAt: signedInAt,
               updatedAt: now,
               absoluteExpiresAt: expiresAt,
               expiresAt,
@@ -841,6 +848,19 @@ it.each([true, false])(
               userId: ownerId,
               userAgent: null,
               ipAddress: null,
+            })
+            .execute();
+          await sessions
+            .insertInto("personalRemoteSessions")
+            .values({
+              authSessionId: deviceSessionId,
+              createdAt: signedInAt,
+              delivery: "cookie",
+              routeGeneration: 1,
+              routeKind: "connect",
+              routeOrigin: home,
+              accountGrantId: "ahs_before-the-move",
+              accountGrantConfirmedAt: now,
             })
             .execute();
           const pending = hosted.open(ownerId, deviceSessionId, { browserId: "one", watch: false });

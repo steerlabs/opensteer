@@ -32,7 +32,8 @@ function busy(error: unknown) {
     error instanceof Busy ||
     (error instanceof Error &&
       "code" in error &&
-      (error.code === "55P03" || error.code === "57014"))
+      // A lock not granted in time, a statement out of time, or the loser of a deadlock.
+      ["55P03", "57014", "40P01"].includes(String(error.code)))
   );
 }
 

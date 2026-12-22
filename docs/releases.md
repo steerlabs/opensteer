@@ -115,3 +115,10 @@ key. Restore the same set before restarting.
 Old and new versions can run together during a rollout. Account and Host refuse
 databases with unknown migrations. Recovery after a migration requires a forward
 fix or the previous image with its matching database snapshot.
+
+Migrations 0074 to 0076 change how a Cloud Computer gets its browser, who may
+buy one and what stays when Opensteer leaves it. Ordinary sign-in and sign-out
+work with both versions side by side. A replica of an earlier version records no
+browser sign-in for an app, sells to people without an invitation and cannot read
+a new browser exit. After this release, wait until no earlier replica is left.
+Only then import a browser exit, open sales or admit a new Home.

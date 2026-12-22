@@ -4,6 +4,7 @@ import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
 import { issueCloudBrowser } from "../cloud-computers/cloud-browser.js";
+import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { cloudComputerClaimantKey } from "../cloud-computers/store.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -111,7 +112,7 @@ export function cloudComputerTransfers(
       const leaving = await tx
         .selectFrom("cloudComputers")
         .select("oidcClientId")
-        .where("deploymentId", "=", deploymentId)
+        .where(provenToRun(deploymentId))
         .where("tombstonedAt", "is", null)
         .$if(onto !== null, (query) => query.where("id", "!=", onto as never))
         .executeTakeFirst();
@@ -136,12 +137,7 @@ export function cloudComputerTransfers(
         ])
         .where((eb) =>
           eb.or([
-            eb.and([
-              eb("deploymentId", "=", deploymentId),
-              // One that only booted has named an Opensteer, not taken it.
-              eb("bootstrapReceiptAt", "is not", null),
-              eb("tombstonedAt", "is", null),
-            ]),
+            eb.and([provenToRun(deploymentId)(eb), eb("tombstonedAt", "is", null)]),
             ...(onto ? [eb("id", "=", onto as never)] : []),
           ]),
         )
@@ -166,6 +162,7 @@ export function cloudComputerTransfers(
             hostKeyFingerprint: null,
             oidcClientId: null,
             sealedOidcClientSecret: null,
+            sealedHostCredential: null,
             // Being deleted already, it goes on being deleted.
             ...(former.deletionRequestedAt
               ? {}

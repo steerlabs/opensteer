@@ -126,6 +126,21 @@ integration("Cloud browser lifetime", () => {
     ).resolves.toMatchObject({ deploymentId: host.deploymentId });
     expect(await service.placement(host.deploymentId)).toEqual(own);
   });
+  it("refuses a booting Home that names another person’s Opensteer", async () => {
+    const { host } = await insertMacDeployment(db, (await f.createAccount()).id);
+    const { id } = await f.buy();
+    const computer = (await f.getDesired(id))!;
+    await f.bootable(computer);
+    const named = (identity: Partial<typeof f.identity>) =>
+      f.complete(computer, { ...f.identity, ...identity });
+    const refused = await named({ deploymentId: host.deploymentId });
+    expect(refused.statusCode, refused.body).toBe(409);
+    const said = () =>
+      db.selectFrom("cloudComputers").select("deploymentId").where("id", "=", id).execute();
+    expect(await said()).toEqual([{ deploymentId: null }]);
+    expect((await named({})).statusCode).toBe(200);
+    expect(await said()).toEqual([{ deploymentId }]);
+  });
   it("requires the Home deployment credential and returns no cacheable ticket or caller-selected identity", async () => {
     controller.mockClear();
     const { account, id } = await f.buy();
@@ -159,6 +174,7 @@ integration("Cloud browser lifetime", () => {
     const input = {
       deviceSessionId: randomUUID(),
       grantId: null,
+      signedInAt: f.now.toISOString(),
       expiresAt: new Date(+f.now + 60000).toISOString(),
     };
     expect(
@@ -205,6 +221,7 @@ integration("Cloud browser lifetime", () => {
       .execute();
     const input = {
       deviceSessionId: randomUUID(),
+      signedInAt: session.createdAt.toISOString(),
       expiresAt: session.expiresAt.toISOString(),
       grantId,
     };
@@ -954,30 +971,155 @@ integration("Cloud browser lifetime", () => {
     else expect(other).toEqual({ signedOut: true });
   });
 
-  it("ends sign-ins without a grant individually on an unmatched sign-out, without ending agents", async () => {
-    const { input, session } = await prepare();
-    const legacy = { ...input, grantId: null };
-    await db.deleteFrom("cloudBrowserGrants").where("sessionId", "=", session.id).execute();
-    await service.open(deploymentId, legacy);
-    await service.open(deploymentId, { ...legacy, deviceSessionId: randomUUID() });
-    await service.open(deploymentId, null);
-    // Reproduce a slow fixture without sleeping. The original two-second
-    // advance would see no due sign-outs even though both jobs exist.
-    f.now = new Date(+f.now - 5000);
+  it("leaves an app its Home vouches for alone when only the website signs out", async () => {
+    const { input, session, open } = await prepare();
+    await open();
+    const app = { ...input, grantId: null, deviceSessionId: randomUUID() };
+    expect(await service.open(deploymentId, app)).toHaveProperty("url");
+    controller.mockClear();
     await db.deleteFrom("authSessions").where("id", "=", session.id).execute();
-    const later = await db
-      .selectFrom("cloudBrowserSignIns")
-      .select("who")
-      .where("endDueAt", ">", new Date(+f.now + 2000))
-      .execute();
-    expect(later).toHaveLength(2);
     await drainAfterWrite();
-    const ends = controller.mock.calls
-      .filter(([c]) => c.path === "/end")
-      .map(([c]) => bodyOf("/end", c).who);
-    expect(new Set(ends).size).toBe(2);
-    expect(ends).not.toContain("agent");
-    expect(await service.open(deploymentId, legacy)).toHaveProperty("url");
+    expect(controller.mock.calls.filter(([c]) => c.path === "/end")).toHaveLength(1);
+    expect(await open()).toEqual({ signedOut: true });
+    expect(await service.open(deploymentId, app)).toHaveProperty("url");
+  });
+  it.each(["with the website still open", "with no website session left"])(
+    "signs every app out of the browser on a sign-out everywhere, %s",
+    async (website) => {
+      const { account, session, input, open } = await prepare();
+      const store = new ControlPlaneStore(db, f.publicOrigin, { portalOrigin: f.portalOrigin });
+      await open();
+      // Signed in at their Home before it moved here, so without a grant.
+      const app = () => ({ ...input, grantId: null, deviceSessionId: randomUUID() });
+      const [used, neverUsed] = [app(), app()];
+      expect(await service.open(deploymentId, used)).toHaveProperty("url");
+      await service.open(deploymentId, null);
+      if (website === "with no website session left") {
+        await store.revokeAccountSession(account.id, session.id);
+        await drainAfterWrite();
+      }
+      controller.mockClear();
+      await store.revokeAccountSessions(account.id);
+      await drainAfterWrite();
+      const ended = controller.mock.calls
+        .filter(([c]) => c.path === "/end")
+        .map(([c]) => bodyOf("/end", c).who);
+      expect(ended).toHaveLength(website === "with the website still open" ? 2 : 1);
+      expect(ended).not.toContain("agent");
+      // Its Home still vouches for each of them. That is not enough any more.
+      for (const asked of [used, neverUsed, used])
+        expect(await service.open(deploymentId, asked)).toEqual({ signedOut: true });
+      // Signed in anew, at a Home that has no grant to give.
+      const again = { ...app(), signedInAt: new Date(Date.now() + 60_000).toISOString() };
+      expect(await service.open(deploymentId, again)).toHaveProperty("url");
+    },
+  );
+  /** Runs `first`, then `second`, each until it waits for a row that is held; then lets both go on. */
+  async function crossing(
+    hold: string,
+    first: () => Promise<unknown>,
+    second: () => Promise<unknown>,
+  ) {
+    // Started outside the transaction that holds the row, as any other request is.
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const settled = Promise.allSettled(
+      [first, second].map((run, index) => gates[index]!.promise.then(run)),
+    );
+    await db.transaction().execute(async (tx) => {
+      await sql`select from cloud_browser_sign_ins where who=${hold} for no key update`.execute(tx);
+      for (const [index, gate] of gates.entries()) {
+        gate.resolve();
+        // One that skips the held row never waits.
+        for (let n = 0; n < 40; n++) {
+          await sql`select pg_stat_clear_snapshot()`.execute(tx);
+          const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
+            from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
+            tx,
+          );
+          if (Number(rows[0]!.waiting) > index) break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+    });
+    return settled;
+  }
+  it.each(["expired sign-ins", "a suspended computer"])(
+    "never locks a sign-out and %s against each other",
+    async (kind) => {
+      const { account, browserId, id, session, input } = await prepare();
+      await service.open(deploymentId, input);
+      const store = new ControlPlaneStore(f.other, f.publicOrigin, {
+        portalOrigin: f.portalOrigin,
+      });
+      // Two windows of one website, stored in the other order than their keys.
+      await db.deleteFrom("cloudBrowserSignIns").execute();
+      for (const who of ["b", "a"])
+        await db
+          .insertInto("cloudBrowserSignIns")
+          .values({
+            browser: browserId,
+            who,
+            grantId: input.grantId,
+            expiresAt: kind === "expired sign-ins" ? new Date(0) : new Date(+f.now + 60_000),
+          })
+          .execute();
+      const settled = await crossing(
+        "a",
+        () => store.revokeAccountSession(account.id, session.id),
+        () =>
+          kind === "expired sign-ins"
+            ? service.poll(vi.fn())
+            : db
+                .updateTable("cloudComputers")
+                .set({ state: "suspended" })
+                .where("id", "=", id)
+                .execute(),
+      );
+      expect(settled.map((run) => (run.status === "rejected" ? String(run.reason) : "ok"))).toEqual(
+        ["ok", "ok"],
+      );
+    },
+  );
+  it("lets two Accounts open one browser first at the same moment", async () => {
+    const { id, input } = await prepare(false);
+    await addExit();
+    await addExit();
+    const replica = f.createBillingStore().browsers;
+    const people = [randomUUID(), randomUUID()].map((deviceSessionId) => ({
+      ...input,
+      deviceSessionId,
+    }));
+    // Both have joined the computer and wait for it to take its exit.
+    const gate = Promise.withResolvers<void>();
+    const opening = Promise.all([
+      gate.promise.then(() => service.open(deploymentId, people[0]!)),
+      gate.promise.then(() => replica.open(deploymentId, people[1]!)),
+    ]);
+    await db.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("id", "=", id)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      gate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
+        from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
+        tx,
+      );
+      expect(Number(rows[0]!.waiting)).toBe(2);
+    });
+    const answers = await opening;
+    for (const answer of answers)
+      expect([JSON.stringify({ waiting: "opening" }), "url"]).toContain(
+        "url" in (answer as object) ? "url" : JSON.stringify(answer),
+      );
+    expect((await cloud.fleetEgress.list()).filter((exit) => exit.computerId === id)).toHaveLength(
+      1,
+    );
+    for (const person of people)
+      expect(await service.open(deploymentId, person)).toHaveProperty("url");
   });
   it.each(["device", "account"])(
     "fences late answers at %s sign-out and ends that who",

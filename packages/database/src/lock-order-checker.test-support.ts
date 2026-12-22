@@ -381,6 +381,8 @@ type State = {
   triggers: Map<string, readonly string[]>;
   deferredTables: readonly string[];
   orderedDeferredTables: ReadonlySet<string>;
+  /** Per table, those its row triggers lock in key order before they write them. */
+  orderedTriggerTables: ReadonlyMap<string, ReadonlySet<string>>;
 };
 const states = new WeakMap<Client, State>();
 const sessionLocks = new WeakMap<Client, Map<string, Held[]>>();
@@ -615,9 +617,25 @@ const functionCatalog = `select json_build_array(
 )::text as catalog`;
 type FunctionLocks = Pick<
   State,
-  "functions" | "triggers" | "deferredTables" | "orderedDeferredTables"
+  "functions" | "triggers" | "deferredTables" | "orderedDeferredTables" | "orderedTriggerTables"
 >;
 const functionLockCache = new Map<string, FunctionLocks>();
+/**
+ * Whether a trigger's own body takes this table's rows with one ordered locking read before it
+ * writes any. Its statements are read in the order they stand.
+ */
+export function locksInOrderFirst(body: string, table: string): boolean {
+  const name = new RegExp(`\\b(?:from|join|update|into)\\s+(?:only\\s+)?${table}\\b`, "iu");
+  for (const statement of body.replace(/--[^\n]*/gu, "").split(";")) {
+    if (!name.test(statement)) continue;
+    if (/\border\s+by\b[\s\S]*\bfor\s+(?:no\s+key\s+)?update\b/iu.test(statement)) return true;
+    if (
+      new RegExp(`\\b(?:update|delete\\s+from)\\s+(?:only\\s+)?${table}\\b`, "iu").test(statement)
+    )
+      return false;
+  }
+  return false;
+}
 /** Expand callees before probing their relations, so a trigger wrapper cannot hide its locks.
  * Snapshots below observe only rows this backend actually locked or changed.
  */
@@ -656,6 +674,24 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
   const triggers = new Map<string, string[]>();
   const deferredTables = new Set<string>();
   const orderedDeferredTables = new Set<string>();
+  const orderedTriggerTables = new Map<string, Set<string>>();
+  const writtenByTrigger = (table: string) =>
+    triggerRows.filter(([on, , deferrable]) => on === table && !deferrable);
+  for (const table of new Set(triggerRows.map(([on]) => on))) {
+    const procedures = writtenByTrigger(table).map(([, procedure]) => procedure);
+    for (const target of new Set(procedures.flatMap((name) => functions.get(name) ?? [])))
+      if (
+        procedures.every(
+          (name) =>
+            !functions.get(name)?.includes(target) ||
+            locksInOrderFirst(byName.get(name) ?? "", target),
+        )
+      )
+        orderedTriggerTables.set(
+          table,
+          (orderedTriggerTables.get(table) ?? new Set<string>()).add(target),
+        );
+  }
   for (const [table, procedure, deferrable] of triggerRows) {
     if (deferrable) {
       for (const target of functions.get(procedure) ?? []) deferredTables.add(target);
@@ -735,6 +771,7 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
     triggers,
     deferredTables: [...deferredTables],
     orderedDeferredTables,
+    orderedTriggerTables,
   };
   if (functionLockCache.size >= 64) functionLockCache.clear();
   functionLockCache.set(String(row.fingerprint), locks);
@@ -767,6 +804,7 @@ function sessionState(client: Client): State {
     triggers: new Map(),
     deferredTables: [],
     orderedDeferredTables: new Set(),
+    orderedTriggerTables: new Map(),
     ...(high
       ? {
           high,
@@ -1175,6 +1213,11 @@ async function checked(
       (table === "client_changes" &&
         /^\s*delete\b/iu.test(statement) &&
         [...state.held.keys()].some((key) => key.startsWith("client_sync_state:"))) ||
+      // One changed row fires each trigger once, so the order in its body is the whole order.
+      (mutation !== undefined &&
+        mutation.table !== table &&
+        (result.rowCount ?? 0) <= 1 &&
+        state.orderedTriggerTables.get(mutation.table)?.has(table)) ||
       (flushingDeferred &&
         state.orderedDeferredTables.has(table) &&
         (table !== "plugin_servers" || retiringPlacements)) ||

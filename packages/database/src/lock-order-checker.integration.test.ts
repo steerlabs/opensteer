@@ -599,6 +599,40 @@ integration("PostgreSQL global lock order checker", () => {
       await client.query("drop function pg_temp.phase3m_lock_deployment()");
     }
   });
+  it("accepts rows a trigger locks in key order before it writes them, for one changed row", async () => {
+    const update = "update client_sync_state set name='trigger'";
+    const run = async (body: string, statement: string) => {
+      await client.query(
+        `create or replace function pg_temp.parity_ordered_trigger() returns trigger language plpgsql as $$ begin ${body} return null; end $$`,
+      );
+      await client.query(
+        "create or replace trigger parity_ordered_trigger after update on client_sync_state for each row execute function pg_temp.parity_ordered_trigger()",
+      );
+      await client.query("begin");
+      try {
+        await client.query(statement);
+      } finally {
+        await client.query("rollback");
+      }
+    };
+    const write = "update threads set name='trigger';";
+    const lock = "perform 1 from threads order by id for no key update;";
+    const refused = /unordered multi-row threads/isu;
+    try {
+      await run(lock + write, `${update} where id='a'`);
+      await expect(run(write, `${update} where id='a'`)).rejects.toThrow(refused);
+      // Taken after the write, or with no order, the lock proves nothing.
+      await expect(run(write + lock, `${update} where id='a'`)).rejects.toThrow(refused);
+      await expect(
+        run("perform 1 from threads for no key update;" + write, `${update} where id='a'`),
+      ).rejects.toThrow(refused);
+      // Two changed rows fire it twice, so its order is not the order of the whole statement.
+      await expect(run(lock + write, update)).rejects.toThrow(/unordered multi-row/isu);
+    } finally {
+      await client.query("drop trigger parity_ordered_trigger on client_sync_state");
+      await client.query("drop function pg_temp.parity_ordered_trigger()");
+    }
+  });
   it("checks a trigger's remaining targets after another target is dropped mid-transaction", async () => {
     await client.query("create temporary table parity_gone (id text primary key)");
     await client.query(
