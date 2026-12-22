@@ -280,12 +280,6 @@ else
     if jq -e '.managedHome.personalLinux == true' "$result" >/dev/null; then
       touch "$home_dir/personal-linux"
     fi
-    # Provider snapshots cover the whole computer. Only a legacy restore needs restic credentials.
-    if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
-      for item in repository password accessKeyId secretAccessKey; do
-        jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"
-      done
-    fi
     OPENSTEER_HOME_APP_HOST_SUFFIX=$(account_app_host_suffix "$result")
     # A Cloud Computer's Home is claimed by its Account and signs its owner in with it.
     # shellcheck disable=SC2034 # Written to config.env through ${!key} below.
@@ -384,12 +378,6 @@ else
       # Exit 78 stops the managed unit without recording a permanent boot/refused marker so a
       # later billing-resume power-on can still check Account again.
       exit "$adopt_status"
-    fi
-    snapshot=$(jq -r '.restoreSnapshot // empty' "$result")
-    if [[ -n $snapshot ]]; then
-      # shellcheck source=deploy/home/backup.sh
-      source "$release_dir/backup.sh"
-      backup_command managed-restore "$snapshot"
     fi
     start_pod
     identity=$(local_discovery)

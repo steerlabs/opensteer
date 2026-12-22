@@ -52,7 +52,7 @@ fi
 jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --arg id "$id" '
   def secret: type == "string" and length > 0 and length <= 8192 and (test("[[:cntrl:]]") | not);
   (.hostname == $hostname and .accountOrigin == $origin) and
-  (.restoreSnapshot == null or (.restoreSnapshot | type == "string" and test("^[0-9a-f]{8,64}$"))) and
+  (has("restoreSnapshot") | not) and
   (.adoptsDeploymentId == null or ((.adoptsDeploymentId |
     type == "string" and test("^dep_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
     .managedHome != null)) and
@@ -74,7 +74,7 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))) and
   (if .storage == "disk-snapshots" then
     (.managedHome != null and
-      (has("backup") or has("restoreSnapshot") or has("egress") | not))
+      (has("backup") or has("egress") | not))
   else
     (has("storage") | not) and (.backup |
     (.endpoint | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")) and

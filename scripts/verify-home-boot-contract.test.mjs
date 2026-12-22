@@ -124,7 +124,6 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
     accountOrigin,
     setupCodeDigest: "a".repeat(64),
     release: { version, images },
-    restoreSnapshot: "f".repeat(64),
     managedHome: {
       cloudComputerId: id,
       generation: 2,
@@ -194,9 +193,9 @@ printf '0:%s\\n' "$mode"
     exec("bash", ["-c", `source deploy/home/common.sh; ${source}`, "proof", ...args], {
       cwd: root,
     });
-  // Current Homes boot without an object-storage account. A saved boot answer must
-  // A saved boot answer must never mix storage modes.
-  const { backup, restoreSnapshot, ...base } = accepted;
+  // Current Homes boot without an object-storage account. A saved boot answer must never mix
+  // storage modes.
+  const { backup, ...base } = accepted;
   const snapshot = CloudComputerSnapshotBootSchema.parse({
     ...base,
     storage: "disk-snapshots",
@@ -208,13 +207,20 @@ printf '0:%s\\n' "$mode"
   for (const bad of [
     { ...snapshot, backup },
     { ...snapshot, egress: {} },
-    { ...snapshot, restoreSnapshot },
     { ...snapshot, storage: "unknown" },
   ]) {
     assert.equal(CloudComputerSnapshotBootSchema.safeParse(bad).success, false);
     rawResponse = bad;
     await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
     assert.deepEqual(JSON.parse(readFileSync(output)), snapshot);
+  }
+  // No Home restores itself from an object-storage snapshot at boot: that needs its Account's fence.
+  for (const answer of [snapshot, accepted]) {
+    rawResponse = { ...answer, restoreSnapshot: "f".repeat(64) };
+    await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
+    const savedAnswer = resolve(temp, "saved-answer.json");
+    write(savedAnswer, JSON.stringify(rawResponse));
+    await assert.rejects(parseLocal('usable_boot_answer "$1"', savedAnswer));
   }
   rawResponse = undefined;
   payload = accepted;

@@ -193,13 +193,10 @@ restore_evidence() {
   else
     return 1
   fi
-  for marker in cutover committed managed previous-empty; do
+  for marker in cutover committed; do
     [[ ! -L "$journal/$marker" ]] || return 1
     [[ ! -e "$journal/$marker" || ( -f "$journal/$marker" && ! -s "$journal/$marker" ) ]] || return 1
   done
-  if [[ -f "$journal/previous-empty" ]]; then
-    [[ -f "$journal/managed" && -f "$journal/previous-default" ]] || return 1
-  fi
   restore_state || return
   if [[ $volume_set == "$failed_set" && -f "$journal/cutover" ]]; then
     cmp -s "$active" <(restore_selector "$failed_set")
@@ -225,9 +222,6 @@ restore_rollback() {
   if [[ -f "$journal/committed" ]]; then
     restore_set_exists "$failed_set" || { recovery_needs_operator "$journal"; return 1; }
     sync "$home_dir/volumes.env" "$home_dir" "$journal/committed" "$journal" || return
-    if [[ -f "$journal/managed" ]]; then
-      durable_marker "$home_dir/boot/restored" || return
-    fi
     rm -f -- "$home_dir/setup-link.pending" || return
     for volume in postgres-data postgres-socket "${payload_volumes[@]}"; do
       if docker volume inspect "${previous_set}_$volume" >/dev/null 2>&1; then
@@ -237,9 +231,7 @@ restore_rollback() {
     rm -rf -- "$home_dir/identity/$previous_set" && retire_journal "$journal"
     return
   fi
-  if [[ ! -f "$journal/previous-empty" ]]; then
-    restore_set_exists "$previous_set" || { recovery_needs_operator "$journal"; return 1; }
-  fi
+  restore_set_exists "$previous_set" || { recovery_needs_operator "$journal"; return 1; }
   staged="$home_dir/identity/$failed_set/volumes.env"
   if [[ -e $staged || -L $staged ]]; then
     if [[ -L $staged ]] || ! cmp -s "$staged" <(restore_selector "$failed_set"); then
@@ -256,7 +248,7 @@ restore_rollback() {
       rm -f -- "$home_dir/volumes.env" || return
     fi
     sync "$home_dir" || return
-    if [[ ! -f "$journal/managed" ]]; then start_pod || return; fi
+    start_pod || return
   fi
   restore_evidence && [[ $volume_set == "$previous_set" ]] ||
     { recovery_needs_operator "$journal"; return 1; }
@@ -273,8 +265,7 @@ restore_rollback() {
 }
 
 restore_home() {
-  local replace=false source_stopped=false state snapshot_id=latest managed_replace=$1
-  shift
+  local replace=false source_stopped=false state snapshot_id=latest
   while (($#)); do
     case "$1" in
       --replace) replace=true ;;
@@ -283,14 +274,11 @@ restore_home() {
     esac
     shift
   done
-  $managed_replace || $source_stopped || fail "Permanently stop the source Home, then acknowledge it with --source-stopped."
+  $source_stopped || fail "Permanently stop the source Home, then acknowledge it with --source-stopped."
   restore_rollback
-  if $managed_replace && [[ -f "$home_dir/boot/restored" ]]; then return; fi
-  if ! $managed_replace; then
-    if ! claimed_state >/dev/null 2>&1; then start_pod; fi
-    state=$(claimed_state) || fail "Could not establish whether this Home is already claimed."
-    [[ $state == required ]] || $replace || fail "This Home is claimed. Use --replace to overwrite it."
-  fi
+  if ! claimed_state >/dev/null 2>&1; then start_pod; fi
+  state=$(claimed_state) || fail "Could not establish whether this Home is already claimed."
+  [[ $state == required ]] || $replace || fail "This Home is claimed. Use --replace to overwrite it."
   printf '%s\n' 'Restore will overwrite the database, Host identity and secrets, Runner and engine data, Agent home, browser profiles, messaging identity, and TLS data.'
 
   volume_args=()
@@ -304,7 +292,7 @@ restore_home() {
     [[ -d "$restored/volumes/$volume" ]] || fail "The selected snapshot is missing $volume."
   done
 
-  local stage_id stage_dir stage_env previous_volumes journal="$home_dir/restore.pending" old_set=$volume_set
+  local stage_id stage_dir stage_env journal="$home_dir/restore.pending" old_set=$volume_set
   stage_id="$project-restore-$(openssl rand -hex 6)"
   stage_dir="$home_dir/identity/$stage_id"
   mkdir "$staging/cutover"
@@ -314,11 +302,6 @@ restore_home() {
     cp "$home_dir/volumes.env" "$staging/cutover/previous.env"
   else
     touch "$staging/cutover/previous-default"
-  fi
-  if $managed_replace; then
-    touch "$staging/cutover/managed"
-    previous_volumes=$(docker volume ls --format '{{.Name}}' --filter "name=^${old_set}_")
-    if [[ -z $previous_volumes ]]; then touch "$staging/cutover/previous-empty"; fi
   fi
   sync -f "$home_dir"
   cleanup_restore=true
@@ -348,11 +331,9 @@ restore_home() {
   volume_env="$stage_env" stage_project="$stage_id" compose down
 
   durable_marker "$journal/cutover"
-  if ! $managed_replace; then
-    compose stop gateway runner browser-runtime browser-egress channel-runtime
-    state=$(claimed_state) || fail "Could not establish claim state before restore cutover."
-    [[ $state == required ]] || $replace || fail "This Home was claimed while the snapshot was staging. Use --replace to overwrite it."
-  fi
+  compose stop gateway runner browser-runtime browser-egress channel-runtime
+  state=$(claimed_state) || fail "Could not establish claim state before restore cutover."
+  [[ $state == required ]] || $replace || fail "This Home was claimed while the snapshot was staging. Use --replace to overwrite it."
   compose down
   cp "$stage_env" "$home_dir/volumes.env.new"
   sync -f "$home_dir"
@@ -400,6 +381,9 @@ backup_command() {
     if [[ $action == backup ]]; then
       fail "Managed Cloud Computers back up automatically through the Opensteer Account."
     fi
+    if [[ $action == restore ]]; then
+      fail "Managed Cloud Computers are restored through the Opensteer Account."
+    fi
   fi
   local backup_mounts=() volume_args=() project hostname staging resume_after_backup=false cleanup_restore=false restored volume_set identity_secrets
   if ! backup_config; then
@@ -424,9 +408,7 @@ backup_command() {
       [[ $# == 0 ]] || fail "Usage: opensteer-home snapshots"
       restic_container "$restic_script"'snapshot snapshots --no-lock --host "$1" --tag opensteer-home' "$hostname"
     elif [[ $action == restore ]]; then
-      restore_home false "$@"
-    elif [[ $action == managed-restore ]]; then
-      restore_home true "$@"
+      restore_home "$@"
     else
       [[ $# == 0 ]] || fail "Usage: opensteer-home backup"
       backup_home

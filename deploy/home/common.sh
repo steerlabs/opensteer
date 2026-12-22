@@ -763,9 +763,10 @@ check_firewall() { firewall "$1" check; }
 usable_boot_answer() {
   jq -e 'def text: type == "string" and length > 0;
     select(type == "object" and (.release | type) == "object" and (.setupCodeDigest | text) and
+      (has("restoreSnapshot") | not) and
       (if .storage == "disk-snapshots" then
         (.managedHome != null and
-          (has("backup") or has("restoreSnapshot") or has("egress") | not))
+          (has("backup") or has("egress") | not))
        else
         (has("storage") | not) and
         all(.backup.repository, .backup.password, .backup.accessKeyId, .backup.secretAccessKey; text)
