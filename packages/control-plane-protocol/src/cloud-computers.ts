@@ -660,6 +660,7 @@ const cloudComputerViewFields = {
   egress: z.enum(["pending", "assigned", "unavailable"]),
   deploymentId: DeploymentIdSchema.optional(),
   region: CloudComputerRegionSchema.optional(),
+  /** Read by apps already installed. No Account sends it any more. */
   egressAddress: CloudComputerEgressAddressSchema.optional(),
   renewsAt: z.iso.datetime().optional(),
   lastBackupAt: z.iso.datetime().optional(),

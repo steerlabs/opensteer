@@ -742,16 +742,6 @@ export function cloudComputerSections(props: {
         label: `${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`,
         detail: computer.browserIp.detail,
       },
-      ...(computer.browserAddress
-        ? [
-            {
-              key: "browser-address",
-              kind: "text" as const,
-              label: cloudWords("cloud.ip.address"),
-              ...addressDetail(computer.browserAddress),
-            },
-          ]
-        : []),
       ...(computer.region
         ? [
             {

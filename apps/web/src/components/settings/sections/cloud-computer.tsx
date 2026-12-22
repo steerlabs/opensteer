@@ -448,9 +448,6 @@ function ComputerStatus({
             <span className="card__row-detail">{computer.browserIp.detail}</span>
           </span>
         </div>
-        {computer.browserAddress ? (
-          <SettingsRow title={cloudWords("cloud.ip.address")} detail={computer.browserAddress} />
-        ) : null}
         {computer.region ? (
           <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />
         ) : null}
