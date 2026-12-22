@@ -211,7 +211,6 @@ import {
   AgentPhoneHostTargetSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
   BrowserSessionIdSchema,
-  BrowserSurfaceIdSchema,
   ConfigurePersonalRemoteAccessRequestSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
   CorrelationIdSchema,
@@ -649,9 +648,6 @@ export interface HostServerDependencies {
     import("./identity/managed-home-claim.js").ManagedHomeClaimService,
     "claim"
   >;
-  /** Reports a pending or selected pool on loopback /ready only. */
-  readonly browserPoolStatus?: () =>
-    import("./browser/managed-pool-home.js").ManagedBrowserPoolStatus | undefined;
   /** Refuse any local Runner browser auxiliary stream for the main computer on a managed Home. */
   readonly refuseLocalMainBrowserRelay?: boolean;
   /** The Opensteer Account link, on every Personal Host whether or not it has Remote access. */
@@ -1171,8 +1167,7 @@ export async function createHostServer(
       request.headers["x-forwarded-proto"] === undefined &&
       request.headers.forwarded === undefined;
     if (!isDirectLoopback) return reply.code(404).send({ error: "Not found" });
-    const browserPool = dependencies.browserPoolStatus?.();
-    return browserPool ? { ok: true, browserPool } : { ok: true };
+    return { ok: true };
   });
   app.get("/.well-known/opensteer", apiRead(), async (request, reply) => {
     setBrowserSourceExtensionCors(reply, request.headers.origin);
@@ -2845,13 +2840,6 @@ export async function createHostServer(
         await hosted.exits.command(command);
         return { type: command.type };
       }
-      case "browser.pool.restart":
-        await dependencies.browser.restartPooledBrowser(
-          userId,
-          command.runnerId as RunnerId,
-          command.idempotencyKey,
-        );
-        return { type: command.type };
     }
   };
 
@@ -3545,19 +3533,6 @@ export async function createHostServer(
       case "tab.registerLocal":
       case "tab.syncLocal":
         return dependencies.tabs.executeCommand(userId, command, readmit);
-      case "browser.session.dismiss":
-        await dependencies.browser.dismissUnconfirmedSession(
-          userId,
-          BrowserSessionIdSchema.parse(command.sessionId),
-        );
-        return { type: command.type };
-      case "browser.pool.notice.seen":
-        await dependencies.browser.poolNoticeSeen(
-          userId,
-          BrowserSurfaceIdSchema.parse(command.surfaceId),
-          command.noticeId,
-        );
-        return { type: command.type };
     }
     throw new OpensteerError({
       code: "not_found",
@@ -4984,7 +4959,7 @@ export function attachRunnerAuxiliarySocket(options: {
           options.refuseLocalMainBrowserRelay &&
           options.runners.identityForRunner(claims.runnerId)?.runnerKind === "main"
         ) {
-          outcome(false, "managed-browser-pool-refuses-local-browser");
+          outcome(false, "managed-home-refuses-local-browser");
           await dispatch.send({
             error: {
               code: "forbidden",
@@ -4994,7 +4969,7 @@ export function attachRunnerAuxiliarySocket(options: {
             type: "host.auxiliary.rejected",
           });
           if (socket.readyState === socket.OPEN) {
-            socket.close(4003, "Managed browser pool refuses local browser relay");
+            socket.close(4003, "Managed Home refuses local browser relay");
           }
           return;
         }

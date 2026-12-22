@@ -2,10 +2,7 @@ import { answerTooLargeWords } from "@opensteer/browser-runtime-core";
 import { OpensteerError } from "@opensteer/core";
 import { z } from "zod";
 import type { Clock } from "@opensteer/shared/clock";
-import {
-  OperationOutcomeUnknown,
-  type PooledBrowserSend,
-} from "../agent-work/agent-work-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   ReplService,
   type ComputerReplContext,
@@ -77,9 +74,7 @@ function readsBrowser(request: AnyReplRequest): boolean {
 }
 
 export type BrowserUsePage = z.infer<typeof browserPageSchema>;
-export type BrowserUseTarget = z.infer<typeof browserTargetSchema> & {
-  readonly pooledWitness?: string;
-};
+export type BrowserUseTarget = z.infer<typeof browserTargetSchema>;
 export interface BrowserUseEvent {
   readonly method: string;
   readonly paramsJson: string;
@@ -95,7 +90,6 @@ export interface BrowserUseCall extends BrowserUseBudget {
   readonly contextKey: string;
   readonly signal: AbortSignal;
   readonly deadline: number;
-  readonly browserSend?: PooledBrowserSend;
 }
 
 export class BrowserUseCdpError extends Error {
@@ -141,7 +135,7 @@ export interface BrowserUsePort<Target extends BrowserUseTarget = BrowserUseTarg
     call: BrowserUseCall,
   ): Promise<string>;
   release?(target: Target): void;
-  rebind?(previous: Target, call: BrowserUseCall): Promise<Target>;
+
   subscribe(
     target: Target,
     onEvent: (event: BrowserUseEvent) => void,
@@ -155,9 +149,6 @@ type Binding<Target> = {
   target: Target;
   value: ReplReply["value"];
   unsubscribe?: () => void;
-  detached?: true;
-  reattaching?: Promise<Target>;
-  originalTarget?: Target;
 };
 type BrowserContext<Target> = {
   nextHandle: number;
@@ -298,34 +289,19 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
     signal?: AbortSignal,
     bindingKey?: string,
     recheck?: () => Promise<void>,
-    browserSend?: PooledBrowserSend,
   ): Promise<ReplResult> {
     return this.#repl.execute(
       {
         runId: contextKey,
         generation: 0,
-        ...(recheck
-          ? { connectedAgent: true, ...(browserSend ? { tracksScriptSends: true } : {}) }
-          : {}),
+        ...(recheck ? { connectedAgent: true } : {}),
       },
       code,
       signal,
-      recheck || browserSend
+      recheck
         ? async (request) => {
-            await recheck?.();
-            const submitted = request.markSubmitted;
-            return this.#invoke(
-              request,
-              submitted && browserSend
-                ? {
-                    ...browserSend,
-                    submitted: () => {
-                      browserSend.submitted();
-                      submitted();
-                    },
-                  }
-                : browserSend,
-            );
+            await recheck();
+            return this.#invoke(request);
           }
         : undefined,
       bindingKey,
@@ -396,58 +372,14 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
       target,
       (event) => this.#event(context, state, handle, event),
       () => {
-        if (target.pooledWitness && this.#port.rebind) {
-          binding.detached = true;
-          this.#unsubscribe(binding);
-          delete binding.unsubscribe;
-        } else this.#retire(context, state, binding);
+        this.#retire(context, state, binding);
       },
       eventBudget,
     );
-    if (binding.detached || !state.targets.has(handle)) {
+    if (!state.targets.has(handle)) {
       this.#unsubscribe(binding);
       delete binding.unsubscribe;
     }
-  }
-
-  async #currentTarget(
-    context: ComputerReplContext,
-    state: BrowserContext<Target>,
-    binding: Binding<Target>,
-    call: BrowserUseCall,
-  ): Promise<Target> {
-    const { target } = binding;
-    if (!binding.detached) return target;
-    if (binding.reattaching) return binding.reattaching;
-    const reattach = async () => {
-      let replacement: Target | undefined;
-      try {
-        if (call.browserSend && target.pooledWitness)
-          replacement = await this.#port.rebind?.(target, call);
-        if (
-          !replacement ||
-          replacement.tabId !== target.tabId ||
-          replacement.pooledWitness !== target.pooledWitness ||
-          this.#contexts.get(context.runId) !== state
-        )
-          throw new BrowserBridgeError("page-ended", "This browser page handle is stale.");
-        call.signal.throwIfAborted();
-        binding.originalTarget ??= target;
-        binding.target = replacement;
-        delete binding.detached;
-        this.#subscribe(context, state, binding);
-        if (binding.detached)
-          throw new BrowserBridgeError("page-ended", "This browser page handle is stale.");
-        return replacement;
-      } catch (error) {
-        if (replacement) this.#port.release?.(replacement);
-        this.#retire(context, state, binding);
-        throw error;
-      }
-    };
-    const reconnecting = reattach().finally(() => delete binding.reattaching);
-    binding.reattaching = reconnecting;
-    return reconnecting;
   }
 
   #event(
@@ -548,19 +480,6 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
     call: BrowserUseCall,
     state: BrowserContext<Target>,
   ): Promise<ReplReply> {
-    // A pooled page's handle outlives its attachment (a park detaches it, a use rebinds it), so
-    // one whose tab has closed since, by the agent or the person, is found here: at the limit,
-    // a detached handle whose tab the agent can no longer list stops counting.
-    if (
-      state.targets.size + state.opening >= browserReplLimits.handles &&
-      [...state.targets.values()].some((binding) => binding.detached)
-    ) {
-      const listed = new Set((await this.#port.listPages(call)).map(({ tabId }) => tabId));
-      // Deleting from a Map while iterating it visits each remaining entry once.
-      for (const binding of state.targets.values())
-        if (binding.detached && !listed.has(binding.target.tabId))
-          this.#retire(request.context, state, binding);
-    }
     if (state.targets.size + state.opening >= browserReplLimits.handles)
       throw new BrowserBridgeError(
         "bridge-limit",
@@ -614,7 +533,7 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
         this.#retire(request.context, state, binding);
         throw error;
       }
-      if (!state.targets.has(handle) || binding.detached) {
+      if (!state.targets.has(handle)) {
         this.#retire(request.context, state, binding);
         throw new BrowserBridgeError(
           "page-ended",
@@ -629,7 +548,7 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
     }
   }
 
-  async #invoke(request: BrowserInvocation, browserSend?: PooledBrowserSend): Promise<ReplReply> {
+  async #invoke(request: BrowserInvocation): Promise<ReplReply> {
     const { signal, deadline } = request;
     signal.throwIfAborted();
     const screenshot =
@@ -644,7 +563,6 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
       maxEntries: browserReplLimits.jsonEntries,
       maxBytes: limits.bridgeBytes,
       ...request.replyBudget,
-      ...(browserSend ? { browserSend } : {}),
     };
     switch (request.operation) {
       case "browser.pages": {
@@ -670,19 +588,7 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
             "This page handle has ended. Bind the tab again with openPage(tabId).",
           );
         const { method, params, sessionId } = request.args;
-        const target = binding.detached
-          ? await this.#currentTarget(request.context, state, binding, call)
-          : binding.target;
-        const original = binding.originalTarget;
-        const encoded = await this.#port.command(
-          target,
-          method,
-          original && params?.targetId === original.targetId
-            ? { ...params, targetId: target.targetId }
-            : params,
-          original && sessionId === original.sessionId ? target.sessionId : sessionId,
-          call,
-        );
+        const encoded = await this.#port.command(binding.target, method, params, sessionId, call);
         signal.throwIfAborted();
         if (screenshot && typeof encoded === "string" && encoded.length > call.maxBytes)
           throw screenshotTooLarge();

@@ -21,6 +21,7 @@ export function homeOffersCommand(
   type: CommandType,
   home?: { readonly offersBrowserExits: () => boolean },
 ): boolean {
+  if (type === "browser.pool.restart") return false;
   return (
     hostFeatureCapabilities[`command ${type}`] !== browserExitCapability ||
     home?.offersBrowserExits() === true
@@ -51,7 +52,6 @@ export const ownerCoreTypes = [
   "runner.enrollment.retire",
   "browser.session.start",
   "browser.session.close",
-  "browser.pool.restart",
   "device.exit.enable",
   "device.exit.disable",
   "browser.exit.set",

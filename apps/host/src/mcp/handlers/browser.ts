@@ -138,8 +138,7 @@ export interface BrowserToolPorts {
   /** Refuses as the browser does for an agent: Device stopped, asleep, offline or switched off. */
   readonly requireDevice: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly issueTicket: BrowserService["issueStandardCdpTicket"];
-  readonly pooledBrowser?: BrowserService["pooledDirectBrowser"];
-  readonly pooledTab?: TabService["connectionTab"];
+
   /** The Home's own origin, the one connected agents already reach it at. */
   readonly origin: URL;
 }
@@ -283,7 +282,6 @@ export class BrowserToolHandlers {
       );
     }
     const connection = caller;
-    const pooled = await this.#pooledTarget(connection, target);
     const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
       agentConnectionId: connection.connectionId,
@@ -293,9 +291,7 @@ export class BrowserToolHandlers {
       tool: "browser_use",
       input,
       target: target.operation,
-      targetGeneration:
-        pooled?.generation ?? (target.generation === null ? null : String(target.generation)),
-      ...(pooled ? { pooledBrowser: pooled } : {}),
+      targetGeneration: target.generation === null ? null : String(target.generation),
       effect: "write",
       calls: code,
       execute: async (context) => {
@@ -309,7 +305,6 @@ export class BrowserToolHandlers {
               code,
               signal: context.signal,
               recheck: context.recheck,
-              ...(context.browserSend ? { browserSend: context.browserSend } : {}),
             }),
           );
         const result = await this.#ports.confinement.run(
@@ -335,7 +330,7 @@ export class BrowserToolHandlers {
     const connection = requireConnection(caller);
     const { tabId, profileId, reason } = input;
     const target = await this.#target(connection, { tabId, profileId }, "browser_connect");
-    const pooled = await this.#pooledTarget(connection, target);
+
     const where = target.operation.device ? ` on ${target.operation.device.name}` : "";
     const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
@@ -346,17 +341,13 @@ export class BrowserToolHandlers {
       tool: "browser_connect",
       input,
       target: target.operation,
-      targetGeneration:
-        pooled?.generation ?? (target.generation === null ? null : String(target.generation)),
-      ...(pooled ? { pooledBrowser: pooled } : {}),
+      targetGeneration: target.generation === null ? null : String(target.generation),
       effect: "write",
       calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop the agent, or when you disconnect it.`,
       execute: async (context) => {
         await context.recheck();
         await this.#checkTab(connection, target);
-        const issued = await browserEffect(() =>
-          this.#attach(context, target, pooled?.recheckTarget),
-        );
+        const issued = await browserEffect(() => this.#attach(context, target));
         // As every reply: work the person stopped meanwhile ends with its receipt, no endpoint.
         if (context.signal.aborted && context.signal.reason instanceof OpensteerError)
           throw interrupted(context);
@@ -387,73 +378,13 @@ export class BrowserToolHandlers {
     if (generation !== target.generation) throw tabNotFound();
   }
 
-  async #pooledTarget(caller: ConnectionCaller, target: BrowserTarget) {
-    const { profileId } = target;
-    const pool = this.#ports.pooledBrowser?.(target.runnerId);
-    if (!pool) return;
-    const actor = { kind: "connection", caller } as const;
-    const witness = async (tabId: TabId) => {
-      const row = await this.#ports.pooledTab?.(actor, tabId);
-      if (
-        !row ||
-        row.generation !== target.generation ||
-        row.profileId !== target.profileId ||
-        row.computerId !== target.operation.device?.id ||
-        row.pageBinding?.surfaceId !== tabId
-      )
-        throw tabNotFound();
-      const { sessionId, lineageId } = row.pageBinding;
-      // Null: its session is being reattached and its document is not known yet.
-      const document = pool.pageDocument(sessionId, tabId);
-      if (document === undefined) throw tabNotFound();
-      return { tab: JSON.stringify([row.generation, sessionId, lineageId]), document, sessionId };
-    };
-    const seen = target.tabId ? await witness(target.tabId) : null;
-    // A document not known when the call began is bound at the first check that knows it, once
-    // the session is back; from then on, and at every send, it is compared as always.
-    let document = seen?.document ?? null;
-    return {
-      ...pool,
-      reserve: (signal: AbortSignal) =>
-        pool.reserve(
-          signal,
-          seen ? { sessionId: seen.sessionId } : { ownerId: caller.userId, profileId },
-        ),
-      generation: seen
-        ? JSON.stringify([...(JSON.parse(seen.tab) as unknown[]), seen.document])
-        : null,
-      recheckTarget: async (afterSubmit = false) => {
-        const profile = (await this.#ports.profiles(caller.userId)).find(
-          ({ id }) => id === target.profileId,
-        );
-        if (
-          profile?.home?.runnerId !== target.runnerId ||
-          (await this.#ports.requireDevice(target.runnerId)) !== target.operation.device?.id
-        )
-          throw tabNotFound();
-        if (!target.tabId || !seen) return;
-        const now = await witness(target.tabId);
-        if (
-          now.tab !== seen.tab ||
-          (!afterSubmit && document !== null && now.document !== document)
-        )
-          throw tabNotFound();
-        document ??= now.document;
-      },
-    };
-  }
-
-  async #attach(
-    context: DirectOperationContext,
-    target: BrowserTarget,
-    recheckPooledTarget?: () => Promise<void>,
-  ) {
+  async #attach(context: DirectOperationContext, target: BrowserTarget) {
     const actor = agentActor(context);
     const tabId =
       target.tabId ??
       (
         await this.#ports.tabs.open(
-          context.browserSend ? { ...actor, browserSend: context.browserSend } : actor,
+          actor,
           { kind: "page", profileId: target.profileId, url: "about:blank" },
           `operation:${context.operationId}`,
         )
@@ -488,15 +419,6 @@ export class BrowserToolHandlers {
           mode: context.mode,
           targetGeneration: target.generation,
         },
-        ...(recheckPooledTarget
-          ? {
-              recheckPooledTarget: async () => {
-                await context.recheck();
-                await recheckPooledTarget();
-                context.signal.throwIfAborted();
-              },
-            }
-          : {}),
       });
     } catch (error) {
       // A refused attachment, including a browser with no root that keeps a raw client inside

@@ -145,7 +145,7 @@ export type MediaViewerAuthorization =
       readonly firstPictureTimeoutMs?: number;
       readonly onAttached?: (attachment: MediaSubscriptionAttachment) => void;
       readonly canWake?: () => boolean;
-      /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
+      /** Releases the resources acquired for this subscription. */
       readonly onDetached?: () => void;
     }
   | {
@@ -547,7 +547,7 @@ export class MediaHub {
     socket.once("error", onEnd);
   }
 
-  /** Attaches an in-process producer: a pool guest's runtime pipe, or a test's. */
+  /** Attaches an in-process media producer. */
   attachLocalProducer(producerId: string, sink: MediaProducerSink): MediaProducerLink {
     if (this.#closed) {
       sink.close(mediaCloseCodes.hostShutdown, "Host stopping");

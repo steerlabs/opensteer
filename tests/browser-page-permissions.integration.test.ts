@@ -4,7 +4,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { withTimeout } from "../packages/shared/src/withTimeout.js";
 import { expect, it, vi } from "vitest";
-import { journey } from "./browser-pool-journey.test-support.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  TestChromiumLauncher,
+  findChromium,
+} from "../apps/browser-runtime/src/browser/browser-test-lifecycle.js";
+import { nativeProfileRequest } from "../apps/browser-runtime/src/browser/native-profile.test-support.js";
 
 /**
  * What page script gets in the Home's own Chromium without a person, on each way the Home
@@ -59,13 +66,22 @@ async function probeLaunch(path: "guest" | "profile") {
   site.listen(0, "127.0.0.1");
   await once(site, "listening");
   const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
-  const j = await journey(`page-permissions-${path}`, { profile: path === "profile" });
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-page-permissions-"));
+  const launcher = new TestChromiumLauncher({
+    executablePath: findChromium(),
+    chromiumSandbox: false,
+    headless: true,
+  });
+  let launched;
   try {
-    const home = await j.startHome();
-    if (path === "profile")
-      await home.service.start({ ownerId: j.task.userId, profileId: j.profile!.id });
-    else await home.service.openTab(j.task.userId, j.command("page-permissions"));
-    const page = j.launched()!.context.pages().at(-1)!;
+    const request = nativeProfileRequest(directory);
+    launched = await launcher.launch(
+      path === "profile"
+        ? request
+        : { ...request, partitionKey: `session:${request.sessionId}`, storage: { kind: "guest" } },
+    );
+    const page = await launched.context.createPage();
+
     const cdp = await page.cdp();
     await cdp.send("Page.navigate", { url: `${origin}/` });
     await vi.waitFor(async () => {
@@ -76,7 +92,7 @@ async function probeLaunch(path: "guest" | "profile") {
       expect(state.result.value).toBe(`${origin} complete`);
     });
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    const pagesBefore = j.launched()!.context.pages().length;
+    const pagesBefore = launched.context.pages().length;
     // A page that stops answering gave its script nothing either.
     const evaluate = (expression: string) =>
       withTimeout(
@@ -101,9 +117,10 @@ async function probeLaunch(path: "guest" | "profile") {
       externalScheme(`opensteer-g8-${randomUUID().slice(0, 8)}`),
     );
     seen.serial = await evaluate(`(() => { ${settle} return settle(() => ${serial}); })()`);
-    return { seen, newPages: j.launched()!.context.pages().length - pagesBefore };
+    return { seen, newPages: launched.context.pages().length - pagesBefore };
   } finally {
-    await j.close();
+    await launched?.close();
+    await rm(directory, { recursive: true, force: true });
     site.close();
   }
 }

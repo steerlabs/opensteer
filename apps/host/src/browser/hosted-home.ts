@@ -75,10 +75,8 @@ export class HostedAccount {
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  // Undefined means the Home has no authority yet. Only null permits legacy pool selection.
-  async placement(runnerId?: RunnerId) {
+  async placement(runnerId: RunnerId) {
     const answer = await this.call("placement", {}).catch(async () => {
-      if (!runnerId) return null;
       const saved = await this.#store.database
         .selectFrom("browserProfiles")
         .select("hostedBrowserId")

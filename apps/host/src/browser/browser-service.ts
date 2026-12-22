@@ -3,7 +3,6 @@ import type { HostedHome } from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
-import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
 import {
   type MediaHub,
@@ -23,7 +22,7 @@ import {
   isPageCloseCommand,
   type BrowserRuntime,
 } from "@opensteer/browser-runtime-core";
-import { browserPoolSessionGoneReason } from "@opensteer/protocol";
+
 import type {
   StandardCdpAttemptReconciliation,
   StandardCdpLeaseReconciliation,
@@ -34,7 +33,6 @@ import {
   standardCdpConnectPrefix,
   type CdpAuthority,
   type StandardCdpFacts,
-  type StandardCdpPoolReservation,
   type StandardCdpTicketClaims,
 } from "./standard-cdp-tickets.js";
 import {
@@ -56,8 +54,6 @@ import {
   type PageWrite,
   storablePageUrl,
   acquireBrowserStandardCdpLease,
-  admitExecution,
-  getBrowserPoolSessionForTeardown,
   listBrowserStandardCdpLeases,
   getStoredBrowserProfile,
   readLiveAgentConnectionRow,
@@ -107,7 +103,6 @@ type BrowserTabOpenAgent = Pick<CdpAuthority, "script"> & {
   readonly owner: WorkOwner;
   /** Where the task runs: a Guest page it names no computer for opens beside its work. */
   readonly environmentId?: EnvironmentId;
-  readonly browserSend?: PooledBrowserSend;
   readonly noteOpenHold?: (sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId) => void;
 };
 
@@ -125,7 +120,7 @@ export async function loadOwnedBrowserSession(
   const record = await repository.getBrowserSessionForOwner(sessionId, ownerId);
   return record ? (record as OwnedBrowserSessionRecord) : null;
 }
-import { browserBasicInputAllows, type BrowserPoolReportView } from "@opensteer/protocol/browser";
+import { browserBasicInputAllows } from "@opensteer/protocol/browser";
 import { editingClipboardPartCount } from "@opensteer/protocol/editing";
 import {
   BrowserListTabsParametersSchema,
@@ -179,7 +174,6 @@ import {
   workOwnerKey,
 } from "@opensteer/core";
 import {
-  BrowserPoolAdmissionClosed,
   homeWaitingReason,
   OpensteerStore,
   withDatabaseOperationSignal,
@@ -256,38 +250,8 @@ import WebSocket from "ws";
 import { z } from "zod";
 import type { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import type { BrowserAttachTicketSigner } from "./browser-ticket.js";
-import {
-  BrowserPoolAttemptRefused,
-  BrowserPoolTargetReplaced,
-  browserPoolWakeRefusal,
-  type BrowserPoolGate,
-  type BrowserPoolReservation,
-} from "./browser-pool-gate.js";
-import type { BrowserPoolAdopter, BrowserPoolCoordinator } from "./browser-pool-coordinator.js";
-import { PooledBrowserRelay } from "./browser-pool-relay.js";
-import type { BrowserPoolDocument, BrowserPoolRuntimeFence } from "@opensteer/browser-runtime-core";
-import {
-  listBrowserPoolRuntimeSessions,
-  readBrowserPoolOwner,
-  closeBrowserPoolSessions,
-  type BrowserPoolCloseEvidence,
-  type BrowserPoolSessionTarget,
-  readBrowserPoolSlot,
-  listBrowserPoolReportedNotices,
-  listBrowserPoolReadySessions,
-  listBrowserPoolClosingSessions,
-  listBrowserPoolUnconfirmedClosings,
-  dismissBrowserPoolUnconfirmedSession,
-  stopBrowserPoolSession,
-  seeBrowserPoolDocumentLoss,
-  readBrowserPoolSessionLineage,
-  type BrowserPoolSessionLoss,
-  type BrowserPoolTargetIdentity,
-} from "@opensteer/database";
-import {
-  OperationOutcomeUnknown,
-  type PooledBrowserSend,
-} from "../agent-work/agent-work-service.js";
+
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { browserViewerEditingVersion, browserViewerMessage } from "./browser-viewer-protocol.js";
 import { BrowserRuntimeProtocolFailure } from "./runner-browser-runtime.js";
 import type { ShadowCatalog, ShadowInventory } from "./shadow-comparison.js";
@@ -584,7 +548,7 @@ export interface BrowserSessionRecord {
   readonly runtimeId: string;
   readonly state: HostedBrowserSessionState;
   /** W15: Stop never got its replaced browser's word; kept closing honestly (Rule 4). */
-  readonly closeUnconfirmed?: true;
+
   readonly updatedAt: Date;
 }
 
@@ -618,7 +582,7 @@ export interface BrowserSessionRepository extends Pick<
     binding: BrowserTabOpenBinding;
     identityKey: string | null;
     runnerId: RunnerId;
-    pooled?: true;
+
     closing?: AbortSignal;
   }): Promise<void>;
   settleBrowserTabOpen(binding: BrowserTabOpenBinding): Promise<BrowserTabOpenBinding | null>;
@@ -698,9 +662,6 @@ export interface BrowserSessionRepository extends Pick<
     readonly origin: "agent" | "trigger" | "person";
     readonly profileId: BrowserProfileId | null;
     readonly runtimeId: string;
-    readonly pooled?: true;
-    readonly onPooledComputer?: true;
-    readonly pooledRunner?: RunnerId;
   }): Promise<BrowserSessionRecord>;
   countBrowserSessionAttachments(sessionId: BrowserSessionId): Promise<number>;
   /** One consistent read of a session's open tabs and Run eligibility; null if it is gone. */
@@ -730,7 +691,6 @@ export interface BrowserSessionRepository extends Pick<
     readonly agentBindingId: string;
     readonly ownerId: UserId;
     readonly sessionId: BrowserSessionId;
-    readonly pool?: BrowserPoolTargetIdentity;
   }): Promise<boolean>;
   detachBrowserSessionAttachments(
     agentBindingId: string,
@@ -795,7 +755,6 @@ export interface BrowserSessionRepository extends Pick<
     ownerId: UserId,
     options?: {
       readonly forAgent?: boolean;
-      readonly pooled?: boolean;
       readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
     },
   ): Promise<readonly BrowserSessionRecord[]>;
@@ -812,7 +771,7 @@ export interface BrowserSessionRepository extends Pick<
     readonly session: BrowserSessionRecord;
     readonly profileArchived?: boolean;
   }>;
-  /** A session that is not pooled; a pooled one is refused by the store's own statement. */
+
   closeUnpooledBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];
     readonly sessionId: BrowserSessionId;
@@ -945,8 +904,7 @@ export type StartBrowserSessionInput = {
   /** The binding the restored row had; null when its close released it. */
   readonly previousPageBinding?: PageBinding | null;
   readonly initialSurfaceId?: BrowserSurfaceId;
-  /** The initial tab's row exactly as binding it to this session wrote it. */
-  readonly onPageBound?: (row: TabRecord) => void;
+
   readonly dormantSurfaceIds?: readonly BrowserSurfaceId[];
   readonly opener?: BrowserSessionOpenerRecord | null;
   readonly agentBindingId?: string;
@@ -1014,7 +972,6 @@ interface ConfirmedCdpDispatch {
   readonly maxEntries: number;
   readonly signal?: AbortSignal;
   readonly eventBudget?: Pick<ConfirmedCdpDispatch, "maxBytes" | "maxDepth" | "maxEntries">;
-  readonly browserSend?: PooledBrowserSend;
 }
 
 type BrowserCdpRequest = Extract<BrowserClientMessage, { readonly type: "cdp.command" }>;
@@ -1109,21 +1066,9 @@ interface BrowserServiceOptions {
   readonly eraseLocalProfiles?: (runnerId: RunnerId) => Promise<void>;
   readonly repository: BrowserSessionRepository;
   readonly signer: BrowserAttachTicketSigner;
-  /** Signs attach/end tickets for the managed pooled browser (`keys/browser-pool-keys.json`). */
-  readonly poolSigner?: BrowserAttachTicketSigner;
+
   readonly targetResolver?: BrowserRuntimeTargetResolver;
-  /** Each pooled Cloud Computer's coordinator, by its Runner; empty for an ordinary Home. */
-  readonly pools?: ReadonlyMap<RunnerId, BrowserPoolCoordinator>;
-  /**
-   * A pooled Cloud Computer's Runner, before its coordinator is chosen: the startup sweep keeps
-   * that Runner's sessions for the coordinator to reattach or end with their notes.
-   */
-  readonly pooledRunner?: RunnerId;
-  /**
-   * This Home runs a managed pooled browser on its Cloud Computer: never fall back to a local
-   * browser runtime for the main computer, even before its Runner enrolls or its target is ready.
-   */
-  readonly pooledOnly?: boolean;
+
   /** New sessions' ids (a random one each by default); a search derives them from its seed. */
   readonly newSessionId?: () => BrowserSessionId;
   readonly media?: MediaHub;
@@ -1383,7 +1328,7 @@ export class BrowserService {
       runnerId,
       (this.#runnerAccessGeneration.get(runnerId) ?? 0) + 1,
     );
-    for (const waiters of this.#poolAgentWaiters.values())
+    for (const waiters of this.#agentBrowserWaiters.values())
       for (const waiter of waiters)
         if (waiter.runnerId === runnerId) waiter.controller.abort(this.#deviceAccessDisabled);
     for (const abortOpen of this.#agentOpens.get(runnerId) ?? [])
@@ -1409,20 +1354,12 @@ export class BrowserService {
   readonly #lastHeldBindingBySession = new Map<BrowserSessionId, string>();
   readonly #lastHeldSessionByBinding = new Map<string, BrowserSessionId>();
   readonly #signer: BrowserAttachTicketSigner;
-  #poolSigner: BrowserAttachTicketSigner | undefined;
+
   readonly #targetResolver: BrowserRuntimeTargetResolver | undefined;
-  /** Held here by Runner, so a Runner that is away or removed still has its coordinator. */
-  readonly #pools: Map<RunnerId, BrowserPoolCoordinator>;
-  readonly #poolPlacements = new Map<
-    RunnerId,
-    { readonly label: string; readonly environmentIds: readonly EnvironmentId[] }
-  >();
-  #pooledRunner: RunnerId | undefined;
-  readonly #pooledOnly: boolean;
-  #pooledUnavailableReason: (() => string | undefined) | undefined;
+
   readonly #newSessionId: () => BrowserSessionId;
-  readonly #poolWaiters = new Map<BrowserSessionId, Set<AbortController>>();
-  readonly #poolAgentWaiters = new Map<
+
+  readonly #agentBrowserWaiters = new Map<
     string,
     Set<{ readonly controller: AbortController; readonly runnerId?: RunnerId }>
   >();
@@ -1451,14 +1388,9 @@ export class BrowserService {
     this.#admitViewerSend = options.admitViewerSend;
     this.#tabStills = options.tabStills ?? new TabStills();
     this.#readWindowStill = options.readWindowStill;
-    this.#pools = new Map(options.pools ?? []);
+
     this.#newSessionId = options.newSessionId ?? createBrowserSessionId;
-    // A Home given a pool is a pooled computer, its coordinator here or not later (W11).
-    this.#pooledRunner = options.pooledRunner ?? [...(options.pools?.keys() ?? [])][0];
-    this.#pooledOnly = options.pooledOnly === true;
-    this.#poolSigner = options.poolSigner;
-    // A personal Home has one pooled Cloud Computer at most: the startup sweep keeps its rows.
-    if (this.#pools.size > 1) throw new Error("A Home serves at most one pooled browser.");
+
     this.#requireAgentAccess = options.requireAgentAccess ?? (async () => {});
     this.#requireAgentVisibility = options.requireAgentVisibility ?? (async () => {});
     this.#detachRunnerAgents = options.detachRunnerAgents;
@@ -1534,155 +1466,8 @@ export class BrowserService {
     this.#targetResolver = options.targetResolver;
   }
 
-  setPooledRunner(runnerId: RunnerId): void {
-    this.#pooledRunner = runnerId;
-  }
-
-  setPoolSigner(signer: BrowserAttachTicketSigner): void {
-    this.#poolSigner = signer;
-  }
-
-  setPooledUnavailableReason(reason: () => string | undefined): void {
-    this.#pooledUnavailableReason = reason;
-  }
-
-  #signerFor(pooled: boolean): BrowserAttachTicketSigner {
-    if (pooled) {
-      if (this.#poolSigner) return this.#poolSigner;
-      if (this.#pooledOnly)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The pooled browser attach key is not configured.",
-        });
-    }
-    return this.#signer;
-  }
-
-  #pooledRefusalMessage(
-    homes: readonly { readonly id: RunnerId; readonly kind: string }[],
-    runnerId: RunnerId | undefined,
-    fallback: string,
-  ): string {
-    if (!this.#pooledUnavailableReason) return fallback;
-    const isPooled = runnerId
-      ? this.#isPooledRunner(runnerId) ||
-        (this.#pooledOnly && homes.some((home) => home.id === runnerId && home.kind === "main"))
-      : this.#pooledOnly;
-    if (!isPooled) return fallback;
-    return this.#pooledUnavailableReason() ?? fallback;
-  }
-
-  #pooledRefusalWords(savedStateKept: boolean | undefined): {
-    readonly reason: BrowserTabOpenRefusalReason;
-    readonly message: string;
-  } {
-    return savedStateKept
-      ? {
-          reason: "browser-pool-refused",
-          message:
-            "Your Cloud Computer’s browser can’t start right now. Your tabs and sign-ins are kept.",
-        }
-      : {
-          reason: "browser-pool-start-refused",
-          message: "Your Cloud Computer’s browser can’t start right now. Try again in a moment.",
-        };
-  }
-
-  #pooledPlacementRefusal(
-    homes: readonly { readonly id: RunnerId; readonly kind: string }[],
-    runnerId: RunnerId | undefined,
-    fallback: string,
-  ): { readonly reason: BrowserTabOpenRefusalReason; readonly message: string } {
-    const pool = runnerId
-      ? this.#pool(runnerId)
-      : (() => {
-          const pooledHomes = homes
-            .map((home) => this.#pool(home.id))
-            .filter((candidate): candidate is BrowserPoolCoordinator => candidate !== undefined);
-          return pooledHomes.length === 1 ? pooledHomes[0] : undefined;
-        })();
-    if (pool) {
-      if (pool.gate.phase === "released") {
-        return { reason: "browser-placement-unavailable", message: "This device was removed." };
-      }
-      const report = pool.report();
-      if (pool.over || (report?.refused !== undefined && poolOverReasons.has(report.refused))) {
-        return {
-          reason: "browser-pool-setting-up",
-          message: "Setting up your browser… This can take a few minutes.",
-        };
-      }
-      if (
-        report?.unreachable ||
-        report?.relayFailed ||
-        pool.unanswered ||
-        pool.gate.phase === "unavailable"
-      ) {
-        return {
-          reason: "browser-pool-unreachable",
-          message: "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
-        };
-      }
-      if (report?.refused) {
-        return this.#pooledRefusalWords(report.savedStateKept);
-      }
-      if (pool.gate.phase === "open") {
-        return {
-          reason: "browser-pool-disconnected",
-          message:
-            "Your Cloud Computer’s browser isn’t connected right now. Try again in a moment.",
-        };
-      }
-    }
-    return {
-      reason: "browser-placement-unavailable",
-      message: this.#pooledRefusalMessage(homes, runnerId, fallback),
-    };
-  }
-
-  #pooledWakeRefusal(
-    error: unknown,
-    pool: BrowserPoolCoordinator | undefined,
-  ): { readonly reason: BrowserTabOpenRefusalReason; readonly message: string } {
-    if (pool?.gate.phase === "released") {
-      return { reason: "browser-placement-unavailable", message: "This device was removed." };
-    }
-    const report = pool?.report();
-    if (pool?.over || (report?.refused !== undefined && poolOverReasons.has(report.refused))) {
-      return {
-        reason: "browser-pool-setting-up",
-        message: "Setting up your browser… This can take a few minutes.",
-      };
-    }
-    if (error instanceof BrowserPoolAttemptRefused) {
-      return this.#pooledRefusalWords(error.savedStateKept);
-    }
-    if (
-      report?.unreachable ||
-      report?.relayFailed ||
-      pool?.unanswered ||
-      pool?.gate.phase === "unavailable"
-    ) {
-      return {
-        reason: "browser-pool-unreachable",
-        message: "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
-      };
-    }
-    if (report?.refused && !pool?.retryingRefused) {
-      return this.#pooledRefusalWords(report.savedStateKept);
-    }
-    return {
-      reason: "browser-pool-unreachable",
-      message: "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
-    };
-  }
-
   get available(): boolean {
     return Boolean(this.#targetResolver) && !this.#closed;
-  }
-
-  get usesPoolAdmission(): boolean {
-    return this.#pools.size > 0;
   }
 
   isPlacementReady(runnerId: RunnerId, runtimeId: string): boolean {
@@ -1695,105 +1480,19 @@ export class BrowserService {
     }
   }
 
-  pooledDirectBrowser(runnerId: RunnerId) {
-    const found = this.#pool(runnerId);
-    if (!found) return undefined;
-    /** The coordinator this call waits on, and once admitted, the one that serves it. */
-    let pool: BrowserPoolCoordinator = found;
-    return {
-      identity: () => pool.identity(),
-      reserve: async (
-        signal: AbortSignal,
-        scope:
-          | { readonly sessionId: BrowserSessionId }
-          | { readonly ownerId: UserId; readonly profileId: BrowserProfileId },
-      ) => {
-        let reservation: BrowserPoolReservation;
-        for (;;) {
-          try {
-            reservation = await pool.gate.reserve(signal, "sessionId" in scope ? scope : undefined);
-            break;
-          } catch (error) {
-            // A different target replaced the one this call waited for (a replaced pool host):
-            // nothing was sent, and a call on the profile waits for the new one within its own
-            // bound. A call on a session of the old target is refused: that session ended with it.
-            if (!(error instanceof BrowserPoolTargetReplaced) || "sessionId" in scope) throw error;
-            pool = await this.#replacementPool(runnerId, pool, signal);
-          }
-        }
-        if ("profileId" in scope && pool.reattaching()) {
-          const { runtimeId } = pool.identity();
-          try {
-            await this.#readyBrowserSessions(
-              scope.ownerId,
-              { runnerId, profileId: scope.profileId },
-              (row) => row.runtimeId === runtimeId,
-              {
-                pool,
-                signal: reservation.ended ? AbortSignal.any([signal, reservation.ended]) : signal,
-              },
-            );
-          } catch (error) {
-            reservation.release();
-            throw error;
-          }
-        }
-        return reservation;
-      },
-      /**
-       * The page's document: live, or while the browser is away the one last known. Null: its
-       * session is being reattached and no document is known (after a Home crash); undefined:
-       * there is no such page.
-       */
-      pageDocument: (sessionId: BrowserSessionId, tabId: TabId): string | null | undefined =>
-        this.pageInventory(sessionId)?.records.get(tabId)?.documentId ??
-        (pool.gate.retiringOrAdopting || pool.reattaching(sessionId)
-          ? (pool.knownDocument(sessionId, tabId) ??
-            (pool.reattaching(sessionId) ? null : undefined))
-          : undefined),
-    };
-  }
-
-  /** Read again after a matching session reattaches or ends. Other identities can go ahead. */
   async #readyBrowserSessions(
     ownerId: UserId,
     readyFor: { runnerId: RunnerId; profileId: BrowserProfileId | null },
     matches: (row: BrowserSessionRecord) => boolean,
-    wait?: { readonly pool: BrowserPoolCoordinator; readonly signal: AbortSignal },
   ): Promise<BrowserSessionRecord[]> {
-    for (;;) {
-      wait?.signal.throwIfAborted();
-      const ready = (
-        await this.#repository.listBrowserSessions(ownerId, { ready: readyFor })
-      ).filter(
-        (row) =>
-          row.state === "ready" &&
-          row.runnerId === readyFor.runnerId &&
-          row.profileId === readyFor.profileId &&
-          matches(row),
-      );
-      if (!wait) return ready;
-      wait.signal.throwIfAborted();
-      const pending = ready.find((row) => wait.pool.reattaching(row.id));
-      if (!pending) return ready;
-      (await wait.pool.gate.reserve(wait.signal, { sessionId: pending.id })).release();
-    }
-  }
-
-  async #pooledScriptWitnesses(ownerId: UserId, sessionId: BrowserSessionId, tabId: TabId) {
-    const tab = await this.#workspaceTabs?.get(ownerId, tabId);
-    const documentId = this.pageInventory(sessionId)?.records.get(tabId)?.documentId;
-    if (
-      tab?.pageBinding?.sessionId !== sessionId ||
-      tab.pageBinding.surfaceId !== tabId ||
-      !tab.profileId ||
-      !documentId
-    )
-      return undefined;
-    return {
-      tab: JSON.stringify([tab.profileId, tab.generation, tab.pageBinding.lineageId]),
-      page: JSON.stringify([tab.profileId, tab.generation, tab.pageBinding.lineageId, documentId]),
-    };
+    const ready = (await this.#repository.listBrowserSessions(ownerId, { ready: readyFor })).filter(
+      (row) =>
+        row.state === "ready" &&
+        row.runnerId === readyFor.runnerId &&
+        row.profileId === readyFor.profileId &&
+        matches(row),
+    );
+    return ready;
   }
 
   /**
@@ -1811,628 +1510,13 @@ export class BrowserService {
     return at >= since;
   }
 
-  async pooledScriptPageWitness(ownerId: UserId, sessionId: BrowserSessionId, tabId: TabId) {
-    return (await this.#pooledScriptWitnesses(ownerId, sessionId, tabId))?.page;
-  }
-
-  /**
-   * A pooled Cloud Computer's coordinator, chosen by its Home's target service for the target it
-   * read (phase B, W6): nothing else adds one, and a Home with no target has none.
-   */
-  async adoptPool(
-    runnerId: RunnerId,
-    coordinator: BrowserPoolCoordinator,
-    placement?: { readonly label: string; readonly environmentIds: readonly EnvironmentId[] },
-  ): Promise<void> {
-    if (this.#closed) throw unavailable("The Host browser service is shutting down.");
-    if (this.#pools.size && !this.#pools.has(runnerId))
-      throw new Error("A Home serves at most one pooled browser.");
-    if (this.#pools.has(runnerId))
-      throw new Error("This pooled browser already has a coordinator.");
-    this.#pools.set(runnerId, coordinator);
-    this.#poolChanged();
-    if (placement) this.#poolPlacements.set(runnerId, placement);
-    else this.#poolPlacements.delete(runnerId);
-    coordinator.setAdopter(this.#poolAdopter(runnerId));
-    // A ready pooled slot is always offered from adoption on, whatever the guest's phase and
-    // whether or not a relay is attached yet.
-    this.#onSessionsChanged([]);
-    // Its first recovery is not awaited here: a pool host that does not answer holds this
-    // browser's gate closed, never the Home's start.
-    void coordinator.recover().catch((error: unknown) => this.#onError(error));
-  }
-
-  /**
-   * W8: a replaced target that still holds Stops waiting for its word. Its coordinator, in drain
-   * mode, asks it until none waits (each ended by evidence about that target), then goes. Only its
-   * end requests and status reads are sent; it serves nothing.
-   */
-  drainPool(runnerId: RunnerId, coordinator: BrowserPoolCoordinator): Promise<void> {
-    if (this.#closed) throw unavailable("The Host browser service is shutting down.");
-    this.#draining.add(coordinator);
-    coordinator.setAdopter(this.#poolAdopter(runnerId, true));
-    const drained = coordinator.drain();
-    void drained.finally(() => this.#draining.delete(coordinator)).catch(() => undefined);
-    return drained;
-  }
-
-  /** Replaced targets being drained (W8). */
-  readonly #draining = new Set<BrowserPoolCoordinator>();
-
-  /**
-   * A different target replaces this one: everything in flight on it ends (each with its
-   * outcome or its note), and the coordinator goes. The next one is adopted on its own.
-   */
-  async retirePool(runnerId: RunnerId, reason: string): Promise<void> {
-    const coordinator = this.#pools.get(runnerId);
-    if (!coordinator) return;
-    try {
-      await coordinator.retire(reason);
-    } finally {
-      this.#pools.delete(runnerId);
-      this.#poolPlacements.delete(runnerId);
-      this.#poolChanged();
-    }
-    this.#onSessionsChanged([]);
-    this.#onTabsChanged();
-  }
-
-  /** Aborted whenever a pooled browser's coordinator is adopted or retired. */
-  #poolsChanged = new AbortController();
-
-  #poolChanged(): void {
-    const previous = this.#poolsChanged;
-    this.#poolsChanged = new AbortController();
-    previous.abort();
-  }
-
-  /**
-   * The coordinator that replaced `replaced` for this Runner's pooled browser, once adopted. A
-   * caller refused because its target was replaced waits here, within its own bound, never past
-   * it: nothing was sent, so the new target may serve it.
-   */
-  async #replacementPool(
-    runnerId: RunnerId,
-    replaced: BrowserPoolCoordinator,
-    signal: AbortSignal,
-  ): Promise<BrowserPoolCoordinator> {
-    const bounded = AbortSignal.any([signal, this.#closing.signal]);
-    for (;;) {
-      if (bounded.aborted) throw browserPoolWakeRefusal(bounded);
-      const next = this.#pool(runnerId);
-      if (next && next !== replaced) return next;
-      const changed = this.#poolsChanged.signal;
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          changed.removeEventListener("abort", done);
-          bounded.removeEventListener("abort", done);
-          resolve();
-        };
-        changed.addEventListener("abort", done, { once: true });
-        bounded.addEventListener("abort", done, { once: true });
-      });
-    }
-  }
-
   async initialize(hostedBrowserId?: string): Promise<void> {
     if (this.#personal) {
-      const pooled = [...this.#pools.keys()][0] ?? this.#pooledRunner;
-      if (pooled) await this.#repository.failActiveBrowserSessions(undefined, pooled);
-      else if (hostedBrowserId)
+      if (hostedBrowserId)
         await this.#repository.failActiveBrowserSessions(undefined, undefined, hostedBrowserId);
       else await this.#repository.failActiveBrowserSessions();
     }
     await this.pruneHistory();
-    for (const [runnerId, pool] of this.#pools) {
-      // The gate stays closed until the state the sweep kept is recovered. Recovery is not
-      // waited for: while its host does not answer it goes on for as long as that lasts, and the
-      // Home starts all the same (as adoptPool does).
-      pool.setAdopter(this.#poolAdopter(runnerId));
-      void pool.recover().catch((error: unknown) => this.#onError(error));
-    }
-  }
-
-  /**
-   * The Home's per-session part of a pooled adoption; one session's failure is its own. Only a
-   * pooled target's coordinator calls it, so no ordinary Home reaches any of it.
-   */
-  #poolAdopter(runnerId: RunnerId, draining = false): BrowserPoolAdopter {
-    if (!draining && !this.#pools.has(runnerId))
-      throw new Error("Only the pooled target adopts retained sessions.");
-    return {
-      inventory: () =>
-        [...this.#brokers]
-          .filter(([, broker]) => broker.pooled && broker.live)
-          .flatMap(([sessionId]) =>
-            [...(this.pageInventory(sessionId)?.records.keys() ?? [])].map((surfaceId) => ({
-              sessionId,
-              surfaceId,
-            })),
-          ),
-      live: (sessionId) => this.#brokers.get(sessionId)?.live === true,
-      reachable: () => {
-        const pool = this.#pool(runnerId);
-        return pool !== undefined && this.isPlacementReady(runnerId, pool.identity().runtimeId);
-      },
-      pagesOf: async (sessionId) => {
-        if (!(this.#repository instanceof OpensteerStore)) return [];
-        const owner = await readBrowserPoolOwner(this.#repository.database);
-        return owner ? (await this.savedPages(owner, sessionId)).map((tab) => tab.id) : [];
-      },
-      withoutChannel: async (target) => {
-        // No live Runner is needed: a Runner that is away still has its sessions.
-        if (!(this.#repository instanceof OpensteerStore)) return [];
-        const ready = await listBrowserPoolReadySessions(this.#repository.database, target);
-        // A ready session whose broker is gone or no longer live has no channel here.
-        return ready.filter((sessionId) => !this.#brokers.get(sessionId)?.live);
-      },
-      ending: async (target) => {
-        if (!(this.#repository instanceof OpensteerStore)) return [];
-        const closing = await listBrowserPoolClosingSessions(this.#repository.database, target);
-        // One with a broker is being stopped through it.
-        return closing.filter((sessionId) => !this.#brokers.has(sessionId));
-      },
-      endTicket: async ({ sessionId, fence, runtimeId, signal }) => {
-        if (this.#closed || !(this.#repository instanceof OpensteerStore)) return undefined;
-        const owner = await readBrowserPoolOwner(this.#repository.database);
-        const record = owner
-          ? await getBrowserPoolSessionForTeardown(this.#repository.database, {
-              sessionId,
-              ownerId: owner,
-              runnerId,
-              runtimeId,
-              target: { slotId: fence.slot, term: fence.term },
-            })
-          : null;
-        signal?.throwIfAborted();
-        // A row another path already ended has nothing left to end.
-        if (!record || isTerminal(record.state)) return "gone";
-        if (
-          record.state !== "closing" ||
-          record.runnerId !== runnerId ||
-          record.runtimeId !== runtimeId
-        )
-          return undefined;
-        const origin = record.origin === "person" ? "person" : "agent";
-        // Only an end: the runtime refuses this ticket on every attach, and finds the session by
-        // its id (the identity is not what it ends).
-        return this.#signerFor(true).issue({
-          creationOrigin:
-            origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
-          actor: origin,
-          homeAddresses: true,
-          access: "read-write",
-          pool: { ...fence, end: true },
-          identity: { kind: "fresh" },
-          runtimeId,
-          sessionId,
-          subject: owner!,
-        });
-      },
-      ended: async (sessionId, target, evidence = { kind: "runtime-ended" }) => {
-        // Only a row still closing: another path that ended it has its own evidence.
-        if (!(this.#repository instanceof OpensteerStore)) return;
-        const owner = await readBrowserPoolOwner(this.#repository.database);
-        const row = owner
-          ? await getBrowserPoolSessionForTeardown(this.#repository.database, {
-              sessionId,
-              ownerId: owner,
-              runnerId,
-              target,
-            })
-          : null;
-        if (row?.state !== "closing") return;
-        await this.#transitionBrowserSession({
-          from: ["closing"],
-          sessionId,
-          state: "closed",
-          evidence,
-          target,
-        });
-      },
-      quiesce: async (signal) => {
-        if (!(this.#repository instanceof OpensteerStore)) return;
-        // Its target's own, known with or without a slot row yet.
-        const sessions = await listBrowserPoolRuntimeSessions(
-          this.#repository.database,
-          this.#pools.get(runnerId)!.ownSessions,
-        );
-        // An unredeemed ticket would hold the gate until it expires, or attach meanwhile.
-        this.standardCdpTickets.revokePooled((claims) =>
-          sessions.includes(claims.browserSessionId),
-        );
-        for (const entry of this.#standardCdpAttachments.values())
-          if (entry.runnerId === runnerId) entry.close("This browser is restarting.");
-        // Each socket is ended at once; waiting for the brokers to finish ends with the step.
-        const detached = Promise.all(
-          sessions.map((sessionId) =>
-            this.#brokers.get(sessionId)?.detachPooled("This browser is restarting."),
-          ),
-        );
-        if (!signal) return void (await detached);
-        void detached.catch(() => undefined);
-        await withTimeout(detached, quiesceDetachMs, {
-          signal,
-          timeoutError: () => new Error("A pooled browser did not let go in time."),
-        });
-      },
-      reattach: async ({ sessions, documents, fence, attempt, signal, back, gone }) => {
-        if (!sessions.length || this.#closed || !(this.#repository instanceof OpensteerStore))
-          return [];
-        const owner = await readBrowserPoolOwner(this.#repository.database);
-        if (!owner) return [];
-        const results: (readonly BrowserPoolSessionLoss[])[] = sessions.map(() => []);
-        let cursor = 0;
-        const workerCount = Math.min(4, sessions.length);
-        await Promise.all(
-          Array.from({ length: workerCount }, async () => {
-            while (cursor < sessions.length && !signal?.aborted) {
-              const index = cursor++;
-              const sessionId = sessions[index]!;
-              try {
-                results[index] = await this.#adoptPooledSession(
-                  runnerId,
-                  owner,
-                  sessionId,
-                  documents,
-                  fence,
-                  attempt,
-                  signal,
-                );
-                if (back && this.#brokers.get(sessionId)?.live) back(sessionId);
-              } catch (error) {
-                if (
-                  gone &&
-                  error instanceof OpensteerError &&
-                  error.code === "not_found" &&
-                  error.reason === browserPoolSessionGoneReason
-                )
-                  await gone(sessionId).catch(this.#onError);
-                else this.#onError(error);
-              }
-            }
-          }),
-        );
-        return results.flat();
-      },
-    };
-  }
-
-  /** A ready session is reattached under a fresh attempt and kept. */
-  async #adoptPooledSession(
-    runnerId: RunnerId,
-    ownerId: UserId,
-    sessionId: BrowserSessionId,
-    documents: readonly BrowserPoolDocument[],
-    fence: BrowserPoolRuntimeFence,
-    attempt: number,
-    signal: AbortSignal | undefined,
-  ): Promise<readonly BrowserPoolSessionLoss[]> {
-    const pool = this.#pool(runnerId);
-    const target = this.#resolveTarget({ kind: "runner", runnerId });
-    if (!pool || !target || this.#closed || !(this.#repository instanceof OpensteerStore))
-      return [];
-    const database = this.#repository.database;
-    const record = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
-    // Stop or Disconnect while parked already ended this row: it is not reattached.
-    if (
-      !record ||
-      record.state !== "ready" ||
-      // Adoption does not rebuild a Trigger's session yet; a stopped one is ended by its runtime.
-      record.origin === "trigger" ||
-      record.runnerId !== runnerId ||
-      record.runtimeId !== target.runtimeId ||
-      record.placementKey !== target.placementKey
-    )
-      return [];
-    const profile = record.profileId
-      ? await this.#repository.getStoredBrowserProfile(record.profileId, ownerId)
-      : null;
-    let identity: Parameters<BrowserAttachTicketSigner["issue"]>[0]["identity"] = { kind: "fresh" };
-    if (record.profileId) {
-      if (profile?.homeRunnerId !== runnerId || !this.#localProfiles)
-        throw new Error("The pooled profile is not on this computer.");
-      const local = await this.#localProfiles.identity(
-        record.profileId,
-        runnerId,
-        target,
-        false,
-        signal,
-      );
-      if (!local.initialized) throw new Error("The pooled profile has no storage.");
-      identity = local;
-    }
-    signal?.throwIfAborted();
-    const origin = record.origin === "person" ? "person" : "agent";
-    // A Stop that committed during the lookups above wins: the row is read again before attach.
-    const stillReady = async () =>
-      (await this.#repository.getBrowserSessionForOwner(sessionId, ownerId))?.state === "ready";
-    const adopting = { active: true };
-    // Under Stop's own lane: the row is read again, the lineage read, the ticket sent and the
-    // broker registered, so a Stop either commits before (nothing is attached) or finds the broker.
-    // The wait to enter the lane ends with the attempt; once entered, the lane is awaited, never
-    // abandoned, and once the attempt has ended nothing in it is sent.
-    let entered = false;
-    const lane = this.#serialize(async () => {
-      entered = true;
-      if (signal?.aborted || !(await stillReady()) || this.#closed) return undefined;
-      // Person use is keyed by the session's persistent lineage, which survives the old broker.
-      const groupId = (await readBrowserPoolSessionLineage(database, sessionId)) ?? sessionId;
-      if (signal?.aborted) return undefined;
-      const socket = target.connect(
-        this.#signerFor(true).issue({
-          creationOrigin:
-            origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
-          actor: origin,
-          homeAddresses: true,
-          access: "read-write",
-          reattach: true,
-          pool: { ...fence, attachment: attempt },
-          identity,
-          runtimeId: target.runtimeId,
-          sessionId,
-          subject: ownerId,
-          ...(target.tabRestoreVersion ? { tabRestoreVersion: 1 as const } : {}),
-          ...(target.surfaceState ? { surfaceState: target.surfaceState } : {}),
-          ...(target.mobileViewport ? { mobileViewport: target.mobileViewport } : {}),
-          ...(target.basicInput ? { basicInput: target.basicInput } : {}),
-          ...(target.navigationVersion ? { navigationVersion: 1 as const } : {}),
-          ...(target.navigationAttributionVersion
-            ? { navigationAttributionVersion: 1 as const }
-            : {}),
-          ...(target.popupFollowVersion ? { popupFollowVersion: 1 as const } : {}),
-          ...(target.editing ? { editingVersion: target.editing } : {}),
-          ...(target.editing === 2 ? { clipboard: target.clipboard === true } : {}),
-        }),
-      );
-      // The person's use of tabs survives the park with the session.
-      const personUse = this.#personUseGroups.get(groupId) ?? {
-        tabs: new Set<BrowserSurfaceId>(),
-        ended: false,
-        ownerId,
-        profileId: record.profileId,
-      };
-      const broker = new HostedBrowserBroker({
-        holdsHomeAddresses: true,
-        ownerId,
-        poolAdmission: this.#poolAdmission(pool, adopting),
-        onChannelLost: (documents) => pool.channelLost(sessionId, documents),
-        adoptedFromPool: true,
-        personUse,
-        onPersonUseChanged: () => {
-          if (personUse.ended) return;
-          if (personUse.tabs.size) this.#personUseGroups.set(groupId, personUse);
-          else if (this.#personUseGroups.get(groupId) === personUse)
-            this.#personUseGroups.delete(groupId);
-        },
-        sessionId,
-        socket,
-        groupId,
-        profileId: record.profileId,
-        tabRestoreVersion: target.tabRestoreVersion === true,
-        ...(this.#workspaceTabs
-          ? {
-              personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
-                const tab = await this.#workspaceTabs!.get(ownerId, surfaceId);
-                return tab?.pageBinding?.sessionId === sessionId ? tab.generation : null;
-              },
-            }
-          : {}),
-        historyWrite: (operation) => {
-          if (!this.#history || !profile) return;
-          void this.#historyOperation(profile.id, async () => {
-            if (await operation(this.#history!)) this.#onHistoryChanged(ownerId, profile.id);
-          }).catch(() => this.#onError(new Error("Browser history persistence failed")));
-        },
-        readSessionState: () => this.#sessionState(sessionId),
-        onPageChanged: () => this.#announcePresence(sessionId),
-        onViewerLeft: (page) => void this.#capturePagePreview(sessionId, page),
-        onTabDocument: (surfaceId, documentId, state, url) => {
-          this.#tabStills.settle(surfaceId, documentId, undefined, { url });
-          this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
-          if (state === "asleep") {
-            this.#dropPendingAgentPreview(sessionId, surfaceId);
-            this.#media?.notifyTargetAsleep(sessionId, surfaceId);
-          } else if (state === "live") {
-            this.#media?.notifyTargetAwake(sessionId, surfaceId);
-            if (this.#previewAfterActing.get(sessionId)?.has(surfaceId)) {
-              this.#captureSettledAgentPreviews(sessionId, this.#activityClock.now());
-            }
-          } else if (state === "removed") {
-            this.#dropPendingAgentPreview(sessionId, surfaceId);
-            this.#media?.notifyTargetClosed(sessionId, surfaceId);
-          }
-        },
-        onViewerInput: (userId, surfaceId, authSessionId) => {
-          this.#media?.markViewerInput(userId, sessionId, surfaceId, authSessionId);
-        },
-        ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
-        onTabDialog: (surfaceId, open) =>
-          this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
-        onTabsChanged: (structural) => {
-          if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
-          else this.#queueTabDescriptors(sessionId);
-        },
-        onRecordsChanged: (ids) => this.tabInventoryChanged(sessionId, ids),
-        onActivity: (activity) => this.#runtimeActivity(sessionId, activity),
-        cdpBoundary: target.cdpBoundary === true,
-        agentActions: target.agentActions === true,
-        tabPreview: target.tabPreview === true,
-        basicInput: target.basicInput,
-        surfaceState: target.surfaceState,
-        sharedControl: target.sharedControl === true,
-        navigation: target.navigationVersion === true,
-        passkeys: false,
-        passkeyOwnOrigins: this.#passkeyOwnOrigins,
-        editing: target.editing,
-        clipboard: target.editing === 1 || target.clipboard === true,
-        computer: target.computer ?? null,
-        connectTimeoutMs: this.#connectTimeoutMs,
-        fileStaging: false,
-        signIn: false,
-        stateImport: false,
-        // A pooled broker says closed only on its runtime's `closed` status (P16): that runtime,
-        // under the fence its ticket named, ended the session (V1).
-        onState: (state) =>
-          state === "closed"
-            ? this.#transitionBrowserSession({
-                from: ["closing"],
-                sessionId,
-                state,
-                evidence: { kind: "runtime-ended" },
-                target: { slotId: fence.slot, term: fence.term },
-              })
-            : // A reattach that did not take ends nothing: the session stays ready for the next
-              // attempt, and its window's end records the loss with its note.
-              state === "failed"
-              ? Promise.resolve(record)
-              : this.#transitionBrowserSession({
-                  ...(state === "ready" ? { from: ["starting", "ready"] as const } : {}),
-                  sessionId,
-                  state,
-                }),
-        onTerminal: async () => {
-          if (this.#brokers.get(sessionId) !== broker) return;
-          await this.#flushTabDescriptors(sessionId, broker).catch(this.#onError);
-          if (this.#brokers.get(sessionId) === broker) {
-            this.#media?.notifySessionEnded(sessionId);
-            this.#brokers.delete(sessionId);
-            this.#clearPendingAgentPreviews(sessionId);
-            this.#dropSessionHolds(sessionId);
-            this.#sessionProfiles.delete(sessionId);
-          }
-          this.#onTabsChanged();
-        },
-      });
-      this.#brokers.set(sessionId, broker);
-      if (record.profileId) this.#sessionProfiles.set(sessionId, record.profileId);
-      return broker;
-    });
-    const broker = await enteredOrAborted(lane, () => entered, signal);
-    if (!broker) return [];
-    let stopped = false;
-    try {
-      await withTimeout(broker.ready(), this.#connectTimeoutMs, {
-        ...(signal ? { signal } : {}),
-        timeoutError: () => new Error("The retained browser session did not reattach."),
-      });
-      // Stop may have taken the row while the channel attached: then it is not adopted, and the
-      // channel is ended before this returns. The row is the Stop's: closing until the runtime's
-      // own word (the adoption leaves the session out), never written here.
-      if (!(await stillReady())) {
-        stopped = true;
-        await broker.detachPooled(
-          "The retained browser session was stopped while it reattached.",
-          signal,
-        );
-        pool.stopped();
-        throw new Error("The retained browser session was stopped while it reattached.");
-      }
-      const live = this.pageInventory(sessionId)?.records;
-      const lineageId = broker.groupId;
-      // Guest close deletes the row. Distinguish those pages from ones still being registered.
-      const surfaceIds = Array.from(live?.keys() ?? [], (id) => BrowserSurfaceIdSchema.parse(id));
-      const retained = documents.filter((document) => document.sessionId === sessionId);
-      const closedGuests =
-        record.profileId === null
-          ? await this.#workspaceTabs?.closedGuestTabs(ownerId, [
-              ...new Set([...surfaceIds, ...retained.map((document) => document.surfaceId)]),
-            ])
-          : undefined;
-      const losses: { surfaceId: string; documentId: string | null }[] = [];
-      for (const document of retained) {
-        const tab = await this.#workspaceTabs?.get(ownerId, document.surfaceId, true);
-        // A tab the person closed, or one that let go of this page, loses nothing: its page ends
-        // below.
-        if (tab ? this.#pageUnbound(tab, broker) : closedGuests?.has(document.surfaceId)) continue;
-        const page = live?.get(document.surfaceId);
-        if (!page || page.documentId !== document.documentId)
-          losses.push({ surfaceId: document.surfaceId, documentId: document.documentId });
-      }
-      // Rule B over the live pages: a page no open row binds ends now, durably, whatever happened
-      // while this Home was not holding it (a close while parked, a restart mid-close, a reopen).
-      // When it was the session's last page, the session closes with that answer, an ordinary
-      // close. A close that fails here is left to the next time the Home learns these pages.
-      for (const surfaceId of surfaceIds) {
-        const tab = await this.#workspaceTabs?.get(ownerId, surfaceId, true);
-        if (
-          tab &&
-          !tab.closedAt &&
-          tab.pageBinding?.sessionId === sessionId &&
-          tab.pageBinding.lineageId === lineageId &&
-          tab.pageBinding.surfaceId === tab.id
-        ) {
-          broker.pageGenerations.set(tab.id, tab.generation);
-          if (tab.url && tab.url !== "about:blank") broker.pagesAwaitingNavigation.add(tab.id);
-          continue;
-        }
-        if (tab ? !this.#pageUnbound(tab, broker) : !closedGuests?.has(surfaceId)) continue;
-        try {
-          const closed = await broker.requestCdp(
-            {
-              type: "cdp.command",
-              requestId: randomUUID(),
-              command: {
-                method: browserHostMethods.closeTab,
-                parameters: {
-                  surfaceId,
-                  inventoryRevision: broker.inventoryRevision,
-                  durable: true,
-                },
-              },
-            },
-            signal,
-          );
-          if (
-            z.object({ outcome: z.enum(["tab-closed", "session-closed"]) }).safeParse(closed.result)
-              .data?.outcome === "session-closed"
-          ) {
-            await this.#sessionEndedByAnswer(
-              pool,
-              sessionId,
-              { slotId: fence.slot, term: fence.term },
-              AbortSignal.any([
-                ...(signal ? [signal] : []),
-                this.#closing.signal,
-                AbortSignal.timeout(browserOpenWorkMs),
-              ]),
-            );
-            return [];
-          }
-        } catch (error) {
-          this.#onError(error);
-        }
-      }
-      if (broker.hasTabChanges) await this.#flushTabDescriptors(sessionId, broker);
-      return losses.length
-        ? [{ sessionId, reason: "document-changed", surfaces: losses, endSession: false }]
-        : [];
-    } catch (error) {
-      if (!stopped)
-        await broker
-          .detachPooled("The retained browser session did not reattach.", signal)
-          .catch(() => undefined);
-      throw error;
-    } finally {
-      adopting.active = false;
-    }
-  }
-
-  /** Every send of a pooled broker: a park before D is vetoed, a send after it waits. */
-  #poolAdmission(
-    pool: BrowserPoolCoordinator,
-    adopting?: { active: boolean },
-  ): PoolBrokerAdmission {
-    const pass: BrowserPoolReservation = { release: () => {} };
-    return {
-      runnerId: pool.identity().runnerId,
-      allowsPreview: () => !adopting?.active && pool.gate.admits,
-      now: () => (adopting?.active ? pass : pool.gate.backgroundNow()),
-      wait: (signal) => (adopting?.active ? Promise.resolve(pass) : pool.gate.background(signal)),
-      retiring: () => pool.gate.retiringOrAdopting,
-      // An adoption's pass has no end of its own; a restart's or a removal's hold still refuses.
-      refusesWrite: (reservation) => pool.gate.refusesWrite(reservation),
-    };
   }
 
   async workspaceBootstrap(
@@ -2462,7 +1546,7 @@ export class BrowserService {
     const live = (this.#targetResolver?.placements(ids) ?? []).filter(
       ({ runnerId }) => !allowed || allowed.has(runnerId),
     );
-    return this.#mergePooledPlacements(live, ids).map(publicPlacement);
+    return this.#withHostedPlacement(live, ids).map(publicPlacement);
   }
 
   #placeData(sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId) {
@@ -2596,7 +1680,7 @@ export class BrowserService {
     // `stop()` looks up `getBrowserSessionForOwner`, which filters out archived profiles.
     // The archive commit already retired and announced their tabs; durable archive state
     // (`browser_profiles.archived_at is not null`) suppresses duplicate tab notices across
-    // synchronous teardown, async pool endings, and Home restarts while keeping session
+    // synchronous teardown and Home restarts while keeping session
     // `browser-placement` and `browser-availability` notices.
     const stops = await Promise.allSettled(
       sessions
@@ -2615,10 +1699,6 @@ export class BrowserService {
 
   #stopDeletedProfileSession(session: BrowserSessionRecord): Promise<void> {
     return this.#serialize(async () => {
-      for (const waiter of this.#poolWaiters.get(session.id) ?? [])
-        waiter.abort(
-          new OpensteerError({ code: "conflict", message: "The person stopped this browser." }),
-        );
       this.#endPersonUse(this.#brokers.get(session.id)?.groupId ?? session.id);
       this.#dropSessionHolds(session.id);
       await this.#stopRecord(session);
@@ -2686,24 +1766,17 @@ export class BrowserService {
     input: StartBrowserSessionInput,
     personNavigation?: { readonly typed: boolean },
   ): Promise<StartBrowserSessionResult> {
-    const budget = this.#poolStartBudget(input.operationBudget?.signal);
-    try {
-      return await this.#startSession(input, personNavigation, budget);
-    } finally {
-      budget?.pool?.reservation.release();
-    }
+    return this.#startSession(input, personNavigation);
   }
 
   async #startSession(
     input: StartBrowserSessionInput,
     personNavigation?: { readonly typed: boolean },
-    budget?: BrowserTabOpenBudget,
   ): Promise<StartBrowserSessionResult> {
     const finish = await this.#prepareStart(
       input,
       undefined,
       personNavigation ? { ownerId: input.ownerId, typed: personNavigation.typed } : undefined,
-      budget,
     );
     const result = await finish();
     const record = await this.#repository.getBrowserSessionForOwner(
@@ -2826,22 +1899,8 @@ export class BrowserService {
     return record;
   }
 
-  /**
-   * Ended for anything new: a terminal row, or a pooled one a Stop left closing until its runtime
-   * answers. An ordinary Home's closing row is as before.
-   */
   #ended(record: BrowserSessionRecord): boolean {
-    return (
-      isTerminal(record.state) ||
-      (record.state === "closing" &&
-        ((this.#pools.size > 0 && this.#pool(record.runnerId) !== undefined) ||
-          this.#isPooledRunner(record.runnerId)))
-    );
-  }
-
-  /** The pooled computer's runner, with or without its coordinator here now. */
-  #isPooledRunner(runnerId: RunnerId): boolean {
-    return this.#pooledRunner !== undefined && runnerId === this.#pooledRunner;
+    return isTerminal(record.state);
   }
 
   async readTabIcon(
@@ -2974,66 +2033,32 @@ export class BrowserService {
         ...previousReleaseEligibility(new Date()),
       });
     }
-    const pool = this.#pool(session.runnerId);
-    const signal = pool
-      ? AbortSignal.any([this.#closing.signal, AbortSignal.timeout(browserOpenWorkMs)])
-      : undefined;
-    const readTab = async () => {
-      const row = await this.#workspaceTabs?.get(ownerId, input.tabId);
-      if (row?.pageBinding?.sessionId !== session.id || row.pageBinding.surfaceId !== input.tabId)
-        throw new OpensteerError({ code: "not_found", message: "This tab has closed." });
-      return row;
+
+    const broker = this.#brokers.get(input.sessionId);
+    if (!broker?.live)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Update the browser computer to read this page.",
+      });
+    const response = await broker.requestCdp({
+      type: "cdp.command",
+      requestId: randomUUID(),
+      command: {
+        method: browserHostMethods.contextCandidate,
+        parameters: { surfaceId: input.tabId },
+      },
+    });
+    const candidate = BrowserContextCandidateSchema.parse(response.result);
+    if (candidate.sessionId !== input.sessionId || candidate.tabId !== input.tabId)
+      throw new OpensteerError({ code: "conflict", message: "The browser page changed." });
+    return {
+      sessionId: candidate.sessionId,
+      tabId: candidate.tabId,
+      documentId: candidate.documentId,
+      title: candidate.title,
+      url: candidate.url,
+      ...previousReleaseEligibility(new Date()),
     };
-    const before = pool ? await readTab() : undefined;
-    const reservation =
-      pool && signal ? await this.#reservePool(pool.gate, signal, session.id) : undefined;
-    try {
-      const broker = this.#brokers.get(input.sessionId);
-      if (!broker?.live)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Update the browser computer to read this page.",
-        });
-      const response = await broker.requestCdp(
-        {
-          type: "cdp.command",
-          requestId: randomUUID(),
-          command: {
-            method: browserHostMethods.contextCandidate,
-            parameters: { surfaceId: input.tabId },
-          },
-        },
-        signal,
-        before
-          ? {
-              recheck: async () => {
-                const current = await this.#requireSession(ownerId, session.id);
-                const tab = await readTab();
-                if (
-                  current.runtimeId !== session.runtimeId ||
-                  current.runnerId !== session.runnerId ||
-                  tab.generation !== before.generation
-                )
-                  throw new OpensteerError({ code: "not_found", message: "This tab has closed." });
-              },
-              submitted: () => {},
-            }
-          : undefined,
-      );
-      const candidate = BrowserContextCandidateSchema.parse(response.result);
-      if (candidate.sessionId !== input.sessionId || candidate.tabId !== input.tabId)
-        throw new OpensteerError({ code: "conflict", message: "The browser page changed." });
-      return {
-        sessionId: candidate.sessionId,
-        tabId: candidate.tabId,
-        documentId: candidate.documentId,
-        title: candidate.title,
-        url: candidate.url,
-        ...previousReleaseEligibility(new Date()),
-      };
-    } finally {
-      reservation?.release();
-    }
   }
 
   async #connectedSelectedGrant(agent: { ownerId: UserId; agentBindingId: string }) {
@@ -3053,7 +2078,6 @@ export class BrowserService {
     },
     signal: AbortSignal,
     agent?: BrowserTabOpenAgent,
-    onPoolWait?: (runnerId: RunnerId | undefined) => void,
   ): Promise<{
     profileId: BrowserProfileId | null;
     placement: BrowserPlacementSelector;
@@ -3061,7 +2085,6 @@ export class BrowserService {
     holder: BrowserSessionRecord | null;
     storage: Awaited<ReturnType<BrowserLocalProfiles["storage"]>>;
     target: BrowserRuntimeTarget;
-    pool?: { target: BrowserPoolCoordinator; reservation: BrowserPoolReservation };
   }> {
     const profileId = command.identity.kind === "profile" ? command.identity.profileId : null;
     const identityKey = profileId ?? "guest";
@@ -3135,235 +2158,61 @@ export class BrowserService {
             });
           },
         );
-        if (waited) return this.#resolveIdentityOpen(ownerId, command, signal, agent, onPoolWait);
+        if (waited) return this.#resolveIdentityOpen(ownerId, command, signal, agent);
       } else if (await this.#waitForBrowser(homes, intended.runnerId, signal)) {
-        return this.#resolveIdentityOpen(ownerId, command, signal, agent, onPoolWait);
+        return this.#resolveIdentityOpen(ownerId, command, signal, agent);
       }
     }
-    // Reserve the pooled browser's gate before checking target availability and keep that
-    // reservation into `select()`: a parked (memory or disk) slot, Home restart, or relay
-    // reconnect wakes here on demand instead of refusing as unavailable or selecting a stale
-    // session before reattach finishes.
-    const candidateRunnerId =
-      intended?.runnerId ??
-      (() => {
-        const available = this.#eligiblePlacements(homes).filter(
-          (candidate) => candidate.available,
-        );
-        return available.length === 1 ? available[0]!.runnerId : undefined;
-      })();
-    const wakeSignal = AbortSignal.any([
-      this.#closing.signal,
-      signal ?? AbortSignal.timeout(browserOpenWorkMs),
-    ]);
-    let heldPool:
-      { target: BrowserPoolCoordinator; reservation: BrowserPoolReservation } | undefined;
-    try {
-      // Loops only if a running gate transitions to reconnecting while `pendingChannelLoss`
-      // drains (so the stale hold is released and the caller waits at the gate once).
-      for (;;) {
-        const pool = candidateRunnerId ? this.#pool(candidateRunnerId) : undefined;
-        if (!pool || !candidateRunnerId) break;
-        const selector: BrowserPlacementSelector = { kind: "runner", runnerId: candidateRunnerId };
-        const agentRecheck = agent
-          ? async () => {
-              // Run the device-access check first (serialized by `withRunnerAdmission`) so the
-              // exact grant read is the last await before synchronous `gate.reserve(...)`; a
-              // grant narrowing committed during that final read can still reserve, wake, or dial
-              // a detached relay once (if the gate grants immediately while the relay is detached)
-              // before the post-wait, post-attach, or selection recheck refuses with no tab or
-              // data (`not_found` for a connected agent, or authority-ended for an ended Run),
-              // which avoids adding a cross-path grant fence on every browser open.
-              await this.#requireAgentAccess(candidateRunnerId, this.#repository.database);
-              await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
-                profileId,
-              });
-            }
-          : undefined;
-        onPoolWait?.(candidateRunnerId);
-        let reservation: BrowserPoolReservation;
-        if (agent && agentRecheck) {
-          reservation = await this.#withAgentPoolWaiter(
-            agent.agentBindingId,
-            candidateRunnerId,
-            wakeSignal,
-            agentRecheck,
-            async (agentSignal, waiterSignal) => {
-              const reserved = await this.#reserveAgentPoolWithWaiter(
-                pool.gate,
-                candidateRunnerId,
-                undefined,
-                agentSignal,
-                waiterSignal,
-                agentRecheck,
-                { failOnRefusal: true },
-              );
-              onPoolWait?.(undefined);
-              heldPool = { target: pool, reservation: reserved };
-              if (reserved.waited) await agentRecheck();
-              if (this.#targetResolver?.pendingAdmission?.(candidateRunnerId)) {
-                await this.#targetResolver
-                  .waitForTarget?.(candidateRunnerId, agentSignal)
-                  .catch(() => undefined);
-                if (waiterSignal.aborted) throw waiterSignal.reason;
-              } else if (!this.#resolveTarget(selector)) {
-                await pool.ensureRelayAttached(agentSignal).catch(() => undefined);
-                if (waiterSignal.aborted) throw waiterSignal.reason;
-                if (this.#targetResolver?.pendingAdmission?.(candidateRunnerId)) {
-                  await this.#targetResolver
-                    .waitForTarget?.(candidateRunnerId, agentSignal)
-                    .catch(() => undefined);
-                  if (waiterSignal.aborted) throw waiterSignal.reason;
-                }
-              }
-              if (!this.#resolveTarget(selector)) await agentRecheck();
-              if (!this.#resolveTarget(selector) && pool.gate.admits) {
-                const pendingLosses = [...this.#brokers.values()].filter(
-                  (broker) =>
-                    broker.poolRunnerId === candidateRunnerId && broker.pendingChannelLoss,
-                );
-                if (pendingLosses.length > 0) {
-                  await Promise.all(
-                    pendingLosses.map((broker) => broker.waitForChannelLoss(agentSignal)),
-                  );
-                  if (waiterSignal.aborted) throw waiterSignal.reason;
-                }
-              }
-              return reserved;
-            },
-          );
-        } else {
-          reservation = await this.#reservePool(pool.gate, wakeSignal, undefined, {
-            failOnRefusal: true,
-          });
-          onPoolWait?.(undefined);
-          heldPool = { target: pool, reservation };
-          if (this.#targetResolver?.pendingAdmission?.(candidateRunnerId)) {
-            await this.#targetResolver
-              .waitForTarget?.(candidateRunnerId, wakeSignal)
-              .catch(() => undefined);
-          } else if (!this.#resolveTarget(selector)) {
-            await pool.ensureRelayAttached(wakeSignal).catch(() => undefined);
-            if (this.#targetResolver?.pendingAdmission?.(candidateRunnerId))
-              await this.#targetResolver
-                .waitForTarget?.(candidateRunnerId, wakeSignal)
-                .catch(() => undefined);
-          }
-          // If the Runner dropped and a pooled broker on it has already left OPEN while its
-          // channel-loss notification is still draining to the coordinator, wait for that loss to
-          // land so `pool.gate` reflects the reconnect before deciding unavailability.
-          if (!this.#resolveTarget(selector) && pool.gate.admits) {
-            const pendingLosses = [...this.#brokers.values()].filter(
-              (broker) => broker.poolRunnerId === candidateRunnerId && broker.pendingChannelLoss,
-            );
-            if (pendingLosses.length > 0) {
-              await Promise.all(
-                pendingLosses.map((broker) => broker.waitForChannelLoss(wakeSignal)),
-              );
-            }
-          }
-        }
-        if (
-          !this.#resolveTarget(selector) &&
-          !pool.gate.admits &&
-          pool.gate.phase !== "released" &&
-          pool.gate.phase !== "unavailable"
-        ) {
-          reservation.release();
-          heldPool = undefined;
-          wakeSignal.throwIfAborted();
-          continue;
-        }
-        break;
-      }
-      if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
-      const eligible = this.#eligiblePlacements(homes).filter((candidate) => candidate.available);
-      if (
-        command.placement &&
-        !eligible.some((candidate) => candidate.runnerId === command.placement?.runnerId)
-      ) {
-        const refusal = this.#pooledPlacementRefusal(
-          homes,
-          command.placement.runnerId,
-          "The selected browser computer is unavailable.",
-        );
-        throw this.#tabOpenRefusal(
-          refusal.reason,
-          refusal.message,
-          this.#eligiblePlacements(homes),
-        );
-      }
-      if (this.#personal && !profile && !command.placement && !main) {
-        const refusal = this.#pooledPlacementRefusal(
-          homes,
-          undefined,
-          "The browser on the computer your agents run on isn't available.",
-        );
-        throw this.#tabOpenRefusal(refusal.reason, refusal.message);
-      }
-      let placement = intended;
-      if (!placement) {
-        if (eligible.length > 1)
-          throw this.#tabOpenRefusal(
-            "browser-placement-ambiguous",
-            "Choose which computer should open this browser.",
-            eligible,
-          );
-        placement = eligible[0] ? placementSelector(eligible[0]) : null;
-      }
-      if (
-        !placement ||
-        !eligible.some((candidate) => candidate.runnerId === placement.runnerId) ||
-        !this.#resolveTarget(placement)
-      ) {
-        const refusal = this.#pooledPlacementRefusal(
-          homes,
-          placement?.runnerId,
-          boundRunnerId
-            ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
-            : "The selected browser computer is unavailable.",
-        );
-        throw this.#tabOpenRefusal(
-          refusal.reason,
-          refusal.message,
-          this.#eligiblePlacements(homes),
-        );
-      }
-      return {
-        profileId,
-        identityKey,
-        placement,
-        holder,
-        storage,
-        target: this.#resolveTarget(placement)!,
-        ...(heldPool ? { pool: heldPool } : {}),
-      };
-    } catch (error) {
-      onPoolWait?.(undefined);
-      heldPool?.reservation.release();
-      const pool = candidateRunnerId ? this.#pool(candidateRunnerId) : undefined;
-      const explicitAbort =
-        signal.aborted &&
-        (signal.reason instanceof BrowserCdpConnectionEnded ||
-          (signal.reason instanceof Error && signal.reason.name === "AbortError"));
-      if (
-        pool &&
-        candidateRunnerId &&
-        !this.#closing.signal.aborted &&
-        !explicitAbort &&
-        (error instanceof BrowserPoolAttemptRefused ||
-          error instanceof BrowserPoolAdmissionClosed ||
-          (error instanceof OpensteerError && error.reason === "browser-open.timeout"))
-      ) {
-        const refusal = this.#pooledWakeRefusal(error, pool);
-        throw this.#tabOpenRefusal(
-          refusal.reason,
-          refusal.message,
-          this.#eligiblePlacements(homes),
-        );
-      }
-      throw error;
+
+    if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
+    const eligible = this.#eligiblePlacements(homes).filter((candidate) => candidate.available);
+    if (
+      command.placement &&
+      !eligible.some((candidate) => candidate.runnerId === command.placement?.runnerId)
+    ) {
+      throw this.#tabOpenRefusal(
+        "browser-placement-unavailable",
+        "The selected browser computer is unavailable.",
+        this.#eligiblePlacements(homes),
+      );
     }
+    if (this.#personal && !profile && !command.placement && !main) {
+      throw this.#tabOpenRefusal(
+        "browser-placement-unavailable",
+        "The main computer's browser is unavailable.",
+      );
+    }
+    let placement = intended;
+    if (!placement) {
+      if (eligible.length > 1)
+        throw this.#tabOpenRefusal(
+          "browser-placement-ambiguous",
+          "Choose which computer should open this browser.",
+          eligible,
+        );
+      placement = eligible[0] ? placementSelector(eligible[0]) : null;
+    }
+    if (
+      !placement ||
+      !eligible.some((candidate) => candidate.runnerId === placement.runnerId) ||
+      !this.#resolveTarget(placement)
+    ) {
+      throw this.#tabOpenRefusal(
+        "browser-placement-unavailable",
+        boundRunnerId
+          ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
+          : "The selected browser computer is unavailable.",
+        this.#eligiblePlacements(homes),
+      );
+    }
+    return {
+      profileId,
+      identityKey,
+      placement,
+      holder,
+      storage,
+      target: this.#resolveTarget(placement)!,
+    };
   }
 
   #historyOperation<T>(profileId: BrowserProfileId, operation: () => Promise<T>): Promise<T> {
@@ -3450,14 +2299,8 @@ export class BrowserService {
       abort: (reason) => cancellation.abort(reason),
       ...(confirmedSignal ? { confirmed: true } : {}),
       ...(claimPage ? { claimPage } : {}),
-      ...(agent?.browserSend ? { browserSend: agent.browserSend } : {}),
     };
     const timeout = () => {
-      if (budget.poolWaitingRunnerId && !budget.admitted && !budget.pageRequested) {
-        const waitingRunner = budget.poolWaitingRunnerId;
-        const refusal = this.#pooledWakeRefusal(undefined, this.#pool(waitingRunner));
-        return this.#tabOpenRefusal(refusal.reason, refusal.message, this.resourcePlacements());
-      }
       return new OpensteerError({
         code: "conflict",
         message: "Opening this browser timed out. Retry to open a new page.",
@@ -3492,9 +2335,7 @@ export class BrowserService {
       )
         throw this.#tabOpenRefusal(
           "browser-tab-open-outcome-unknown",
-          budget.pool
-            ? "Opening did not confirm its outcome. Inspect the browser before opening another page."
-            : "Opening did not confirm its outcome. Retry this request to recover its original page.",
+          "Opening did not confirm its outcome. Retry this request to recover its original page.",
         );
       if (budget.admitted) {
         const remaining = Math.max(1, expiresAt - Date.now());
@@ -3509,7 +2350,7 @@ export class BrowserService {
                 });
                 if (budget.admitted!.browserStarted)
                   await this.#transitionBrowserSession({
-                    from: budget.pool ? ["starting"] : ["starting", "ready", "closing"],
+                    from: ["starting", "ready", "closing"],
                     sessionId: budget.admitted!.chosenSessionId,
                     state: "failed",
                   }).catch(() => undefined);
@@ -3546,7 +2387,6 @@ export class BrowserService {
       throw error;
     } finally {
       clearTimeout(timer);
-      budget.cleanupPoolAbort?.();
     }
   }
 
@@ -3575,17 +2415,6 @@ export class BrowserService {
               message: "Idempotency key already used.",
             });
           if (earlier.outcome.kind === "pending") {
-            if (this.#pools.size) {
-              const bound = await this.#repository.getBrowserSessionForOwner(
-                earlier.chosenSessionId,
-                ownerId,
-              );
-              if (!bound || this.#pools.has(bound.runnerId))
-                throw this.#tabOpenRefusal(
-                  "browser-tab-open-outcome-unknown",
-                  "The original page outcome is unknown. Inspect the browser before opening another page.",
-                );
-            }
             budget.admitted = earlier;
           }
           return await this.#resumeTabOpen(ownerId, command, earlier, budget, agent);
@@ -3602,35 +2431,7 @@ export class BrowserService {
           let opening: StartBrowserSessionInput | null = null;
           let identityKey: string | null = null;
           let runnerId: RunnerId;
-          const releasePoolReservation = () => {
-            budget.cleanupPoolAbort?.();
-            delete budget.cleanupPoolAbort;
-            budget.pool?.reservation.release();
-            delete budget.pool;
-          };
-          const attachPoolReservation = (
-            target: BrowserPoolCoordinator,
-            reservation: BrowserPoolReservation,
-          ) => {
-            budget.cleanupPoolAbort?.();
-            delete budget.cleanupPoolAbort;
-            budget.pool = { target, reservation };
-            const ended = reservation.ended;
-            if (ended) {
-              const onEnded = () =>
-                budget.abort?.(
-                  ended.reason ?? new BrowserPoolAdmissionClosed("This browser is restarting."),
-                );
-              if (ended.aborted) onEnded();
-              else {
-                ended.addEventListener("abort", onEnded, { once: true });
-                budget.cleanupPoolAbort = () => ended.removeEventListener("abort", onEnded);
-              }
-            }
-            reservation.onForcedEnd?.(async () => {
-              budget.abort?.(new BrowserPoolAdmissionClosed("This browser is restarting."));
-            });
-          };
+
           if (command.sessionId !== undefined) {
             record = await this.#repository.getBrowserSessionForOwner(command.sessionId, ownerId);
             if (!record)
@@ -3651,14 +2452,8 @@ export class BrowserService {
               },
               budget.signal,
               agent,
-              (waitingRunnerId) => {
-                if (waitingRunnerId) budget.poolWaitingRunnerId = waitingRunnerId;
-                else delete budget.poolWaitingRunnerId;
-              },
             );
-            if (resolved.pool) {
-              attachPoolReservation(resolved.pool.target, resolved.pool.reservation);
-            }
+
             const { profileId, placement } = resolved;
             identityKey = resolved.identityKey;
             runnerId = placement.runnerId;
@@ -3672,7 +2467,6 @@ export class BrowserService {
                   : candidate.origin === "person" &&
                     candidate.opener?.kind === "person" &&
                     candidate.opener.userId === ownerId,
-              resolved.pool && { pool: resolved.pool.target, signal: budget.signal },
             );
             const candidates = sessions
               .filter((candidate) => this.#brokers.get(candidate.id)?.live)
@@ -3719,65 +2513,7 @@ export class BrowserService {
                       opening && "profileId" in opening ? (opening.profileId ?? null) : null,
                   },
             );
-            if (!record || budget.pool)
-              await this.#requireAgentAccess(runnerId, this.#repository.database);
-          }
-          const pooled = this.#pool(runnerId);
-          if (
-            budget.browserSend &&
-            !isDeepStrictEqual(budget.browserSend.target, pooled?.identity())
-          )
-            throw unavailable("The pooled browser changed before opening the page.");
-          if (pooled) {
-            const openRecheck = agent
-              ? async () => {
-                  await this.admitAgentBrowser(
-                    agent,
-                    "read-write",
-                    record ? [record] : [],
-                    this.#repository,
-                    false,
-                    record
-                      ? undefined
-                      : {
-                          profileId:
-                            opening && "profileId" in opening ? (opening.profileId ?? null) : null,
-                        },
-                  );
-                  await this.#requireAgentAccess(runnerId, this.#repository.database);
-                }
-              : undefined;
-            if (budget.pool?.target !== pooled) {
-              releasePoolReservation();
-              const reservation = agent
-                ? await this.#reserveAgentPool(
-                    pooled.gate,
-                    agent.agentBindingId,
-                    record?.id,
-                    budget.signal,
-                    runnerId,
-                    openRecheck,
-                  )
-                : await this.#reservePool(pooled.gate, budget.signal, record?.id);
-              attachPoolReservation(pooled, reservation);
-              budget.signal.throwIfAborted();
-              if (openRecheck && reservation.waited) await openRecheck();
-            } else {
-              budget.signal.throwIfAborted();
-            }
-            if (record) {
-              const current = await this.#repository.getBrowserSessionForOwner(record.id, ownerId);
-              if (
-                !current ||
-                current.runnerId !== runnerId ||
-                current.runtimeId !== record.runtimeId
-              )
-                throw unavailable("The browser session changed while waiting.");
-              this.#requireOpenableSession(current);
-              record = current;
-            }
-          } else if (budget.pool) {
-            releasePoolReservation();
+            if (!record) await this.#requireAgentAccess(runnerId, this.#repository.database);
           }
           const binding: BrowserTabOpenBinding = {
             callerUserId: ownerId,
@@ -3790,19 +2526,17 @@ export class BrowserService {
               .digest("hex"),
             outcome: { kind: "pending" },
           };
-          if (!pooled) {
-            admitted = binding;
-            budget.admitted = binding;
-          }
+
+          admitted = binding;
+          budget.admitted = binding;
+
           await this.#repository.bindBrowserTabOpen({
             binding,
             identityKey,
             runnerId,
-            ...(pooled ? { pooled: true } : { closing: this.#closing.signal }),
+            closing: this.#closing.signal,
           });
           budget.newBinding = true;
-          admitted = binding;
-          budget.admitted = binding;
           budget.signal.throwIfAborted();
           if (opening) {
             let tabId: BrowserSurfaceId | undefined;
@@ -3876,7 +2610,6 @@ export class BrowserService {
         if (
           admitted &&
           !(error instanceof OperationOutcomeUnknown) &&
-          (!budget.pool || !budget.pageRequested) &&
           (admitted.browserStarted || error instanceof BrowserCdpRefusal)
         ) {
           const settled = await this.#repository.settleBrowserTabOpen({
@@ -3890,8 +2623,6 @@ export class BrowserService {
               : this.#tabOpenFailure(settled, error);
         }
         throw error;
-      } finally {
-        budget.pool?.reservation.release();
       }
     });
   }
@@ -4025,10 +2756,9 @@ export class BrowserService {
               command: {
                 method: browserHostMethods.openTab,
                 parameters: {
-                  operationAuthority: this.#signerFor(Boolean(budget.pool)).issue({
+                  operationAuthority: this.#signer.issue({
                     creationOrigin: agent ? "agent" : "person",
                     access: "read-write",
-                    ...(budget.pool ? { pool: budget.pool.target.fence() } : {}),
                     identity: { kind: "fresh" },
                     runtimeId: record.runtimeId,
                     sessionId: record.id,
@@ -4047,31 +2777,8 @@ export class BrowserService {
                 },
               },
             },
-            budget.confirmed || budget.pool ? budget.signal : undefined,
+            budget.confirmed ? budget.signal : undefined,
             {
-              ...(budget.pool
-                ? {
-                    recheck: async () => {
-                      const current = await this.#repository.getBrowserSessionForOwner(
-                        record.id,
-                        ownerId,
-                      );
-                      if (
-                        !current ||
-                        current.runnerId !== record.runnerId ||
-                        current.runtimeId !== record.runtimeId ||
-                        current.profileId !== record.profileId
-                      )
-                        throw unavailable("The browser session changed while waiting.");
-                      this.#requireOpenableSession(current);
-                      if (agent) {
-                        await this.admitAgentBrowser(agent, "read-write", [current]);
-                        await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-                      }
-                      await budget.browserSend?.recheck();
-                    },
-                  }
-                : {}),
               ...(agent
                 ? {
                     beforeWrite: () => {
@@ -4090,9 +2797,7 @@ export class BrowserService {
               submitted: () => {
                 untrackOpen?.();
                 budget.pageRequested = true;
-                budget.browserSend?.submitted();
               },
-              ...(budget.browserSend ? { acknowledged: budget.browserSend.acknowledged } : {}),
             },
           );
           // Awaited just after the lane releases; a rejection meanwhile is not unhandled.
@@ -4144,8 +2849,7 @@ export class BrowserService {
           "browser-tab-open-outcome-unknown",
           "The page outcome is unknown.",
         );
-      if (budget.pool && agent && !agent.browserSend)
-        await this.#holdForAgent(agent, record, { accessGeneration, recheck: true });
+
       if (!budget.signal.aborted) agent?.noteOpenHold?.(record.id, binding.outcome.tabId);
       // A settled browser operation can outlive a failed catalog commit.
       budget.claimPage?.(record.id, binding.outcome.tabId);
@@ -4267,19 +2971,12 @@ export class BrowserService {
   }
 
   /**
-   * Ends a page now, by its identity (session, surface), whatever it shows: a courtesy with a
-   * bound, the same on both paths. Fenced first, then closed, at most `pageCloseAttempts` times
-   * with backoff; a pooled attempt takes the gate only for itself and settles its relay row when
-   * the guest answers. Then it stops: a page it did not end is one no open row binds, and the
-   * Home ends it wherever it next learns the session's pages (the attach, the reattach after a
-   * restart, the adoption at a wake). The first attempt's end settles the caller off the pool;
-   * on the pool the caller does not wait for the guest.
+   * Fence the page before asking the browser to close it. The caller waits for the first attempt.
    */
   #queuePhysicalPageClose(
     sessionId: BrowserSessionId,
     surfaceId: BrowserSurfaceId,
     onFailure?: () => void,
-    witness?: { ownerId: UserId; row?: TabRecord },
     attempts = pageCloseAttempts,
   ): Promise<void> {
     const broker = this.#brokers.get(sessionId);
@@ -4308,27 +3005,23 @@ export class BrowserService {
         attempt++
       ) {
         try {
-          if (broker.pooled) {
-            entry.settleInitial();
-            await this.#closePooledPage(broker, sessionId, surfaceId, witness, entry.releaseFence);
-          } else {
-            if (entry.fence) {
-              try {
-                await broker.requestCdp({
-                  type: "cdp.command",
-                  requestId: randomUUID(),
-                  command: { method: browserHostMethods.fenceTab, parameters: { surfaceId } },
-                });
-                entry.releaseFence();
-              } catch (error) {
-                // A runtime without the separate fence can still close the page. Keep
-                // the forwarding barrier up until one of those operations succeeds.
-                failed(error);
-              }
+          if (entry.fence) {
+            try {
+              await broker.requestCdp({
+                type: "cdp.command",
+                requestId: randomUUID(),
+                command: { method: browserHostMethods.fenceTab, parameters: { surfaceId } },
+              });
+              entry.releaseFence();
+            } catch (error) {
+              // A runtime without the separate fence can still close the page. Keep
+              // the forwarding barrier up until one of those operations succeeds.
+              failed(error);
             }
-            const response = await this.#requestPhysicalTabClose(broker, surfaceId, true);
-            z.object({ outcome: z.enum(["tab-closed", "session-closed"]) }).parse(response.result);
           }
+          const response = await this.#requestPhysicalTabClose(broker, surfaceId, true);
+          z.object({ outcome: z.enum(["tab-closed", "session-closed"]) }).parse(response.result);
+
           entry.releaseFence();
           entry.settleDone(true);
           return;
@@ -4357,139 +3050,12 @@ export class BrowserService {
   async #endOrphanedPage(
     sessionId: BrowserSessionId,
     surfaceId: BrowserSurfaceId,
-    bound: TabRecord | undefined,
-    ownerId: UserId,
   ): Promise<boolean> {
     if (!this.#brokers.get(sessionId)?.live) return true;
     // One attempt, never retried (rule 4): a close it cannot confirm is reported as unknown.
-    void this.#queuePhysicalPageClose(
-      sessionId,
-      surfaceId,
-      undefined,
-      { ownerId, ...(bound ? { row: bound } : {}) },
-      1,
-    );
+    void this.#queuePhysicalPageClose(sessionId, surfaceId, undefined, 1);
     const entry = this.#pendingPageCloses.get(sessionId)?.get(surfaceId);
     return entry ? await entry.done : true;
-  }
-
-  /**
-   * One bounded attempt to end a pooled page by its identity (session, surface), whatever document
-   * it shows: the person closed the tab, not a document of it. The attempt is recorded before its
-   * frames (a PooledBrowserRelay).
-   */
-  async #closePooledPage(
-    broker: HostedBrowserBroker,
-    sessionId: BrowserSessionId,
-    surfaceId: BrowserSurfaceId,
-    witness?: { ownerId: UserId; row?: TabRecord },
-    fenced?: () => void,
-  ) {
-    if (!witness || !this.#pools.size || !(this.#repository instanceof OpensteerStore))
-      throw unavailable("The pooled browser page has no durable close witness.");
-    const runnerId = (await this.#repository.getBrowserSessionForOwner(sessionId, witness.ownerId))
-      ?.runnerId;
-    const pool = runnerId ? this.#pools.get(runnerId) : undefined;
-    if (!pool) return;
-    // Its page is already gone.
-    if (!this.pageInventory(sessionId)?.records.has(surfaceId)) return;
-    const identity = pool.identity();
-    const signal = AbortSignal.any([this.#closing.signal, AbortSignal.timeout(browserOpenWorkMs)]);
-    const reservation = await pool.gate.background(signal);
-    let tracked: PooledBrowserRelay | undefined;
-    try {
-      const recheck = async () => {
-        if (
-          this.#brokers.get(sessionId) !== broker ||
-          !isDeepStrictEqual(pool.identity(), identity)
-        )
-          throw unavailable("The pooled browser changed before the page closed.");
-        signal.throwIfAborted();
-      };
-      await recheck();
-      const relay = await PooledBrowserRelay.open(this.#repository.database, identity, reservation);
-      tracked = relay;
-      const admission = {
-        recheck,
-        submitted: () => relay.submitted(),
-        acknowledged: () => relay.acknowledged(),
-      };
-      await broker.requestCdp(
-        {
-          type: "cdp.command",
-          requestId: randomUUID(),
-          command: { method: browserHostMethods.fenceTab, parameters: { surfaceId } },
-        },
-        signal,
-        admission,
-      );
-      // The runtime's own fence holds the page now: the session's other work goes on.
-      fenced?.();
-      const result = await broker.requestCdp(
-        {
-          type: "cdp.command",
-          requestId: randomUUID(),
-          command: {
-            method: browserHostMethods.closeTab,
-            parameters: { surfaceId, inventoryRevision: broker.inventoryRevision, durable: true },
-          },
-        },
-        signal,
-        admission,
-      );
-      const { outcome } = z
-        .object({ outcome: z.enum(["tab-closed", "session-closed"]) })
-        .parse(result.result);
-      relay.confirmedClosed();
-      if (outcome === "session-closed")
-        await this.#sessionEndedByAnswer(
-          pool,
-          sessionId,
-          { slotId: identity.slotId, term: identity.term },
-          signal,
-        );
-    } finally {
-      if (tracked) await tracked.close();
-      else reservation.release();
-    }
-  }
-
-  /**
-   * The guest answered a close of the Home's own that it ended the session with its last page
-   * (V1's runtime-ended, under the fence the close was admitted under): an ordinary close, recorded
-   * through the pool's one closed-writer, the one record of it for the direct close and for the
-   * close at a wake. The coordinator is told first, so the channel's end is no loss and no
-   * reattach looks for it; the write is retried within the close's bound, and if it is never
-   * written the mark is taken back, so loss recovery sees the session again.
-   */
-  async #sessionEndedByAnswer(
-    pool: BrowserPoolCoordinator,
-    sessionId: BrowserSessionId,
-    target: BrowserPoolSessionTarget,
-    signal: AbortSignal,
-  ): Promise<void> {
-    pool.endedByAnswer(sessionId);
-    let backoff = 250;
-    for (;;) {
-      try {
-        await this.#transitionBrowserSession({
-          sessionId,
-          state: "closed",
-          evidence: { kind: "runtime-ended" },
-          target,
-        });
-        return;
-      } catch (error) {
-        this.#onError(error);
-        try {
-          await delay(backoff, undefined, { signal, ref: false });
-        } catch {
-          pool.forgetEndedByAnswer(sessionId);
-          return;
-        }
-        backoff = Math.min(backoff * 2, 5_000);
-      }
-    }
   }
 
   async closeEngineSignInPage(
@@ -5482,78 +4048,23 @@ export class BrowserService {
         await catalog.binding(row.id);
         return { kind: "page", sessionId: catalog.sessionId, surfaceId: row.id };
       }
-      const pooledSession =
-        this.#pools.size && row.pageBinding
-          ? await this.#repository.getBrowserSessionForOwner(row.pageBinding.sessionId, ownerId)
-          : null;
-      const pool =
-        pooledSession && !this.#ended(pooledSession)
-          ? this.#pool(pooledSession.runnerId)
-          : undefined;
-      const signal = pool
-        ? AbortSignal.any([this.#closing.signal, AbortSignal.timeout(browserOpenWorkMs)])
-        : undefined;
-      let expectedSession = row.pageBinding?.sessionId;
-      const recheck = async () => {
-        signal?.throwIfAborted();
-        const current = await this.#requireWorkspaceGeneration(ownerId, row);
-        if (pool && current.pageBinding?.sessionId !== expectedSession)
-          throw new OpensteerError({ code: "not_found", message: "This tab has changed browser." });
-        return current;
-      };
-      if (pool) await recheck();
-      let reservation: BrowserPoolReservation | undefined;
-      if (pool && signal) {
-        try {
-          reservation = await this.#reservePool(pool.gate, signal, pooledSession!.id, {
-            failOnRefusal: true,
-          });
-        } catch (error) {
-          if (error instanceof BrowserPoolAttemptRefused) {
-            const refusal = this.#pooledWakeRefusal(error, pool);
-            throw new OpensteerError({
-              code: "runner_offline",
-              reason: refusal.reason,
-              message: refusal.message,
-              retryable: true,
-              cause: error,
-            });
-          }
-          throw error;
-        }
-      }
-      try {
-        if (pool) await recheck();
-        const session = await this.#restoreWorkspacePage(ownerId, row, undefined, signal);
-        expectedSession = session.id;
-        const broker = this.#brokers.get(session.id);
-        // TS10: always asked of a runtime that sleeps tabs, never read from this Home's copy of the
-        // tab's state, which can be a sleep behind the runtime's; waking a tab that is awake is
-        // nothing there. A runtime that did not negotiate surface state has no sleeping tabs.
-        if (broker?.surfaceState === 1)
-          await broker.requestCdp(
-            {
-              type: "cdp.command",
-              requestId: randomUUID(),
-              command: { method: browserHostMethods.resumeTab, parameters: { surfaceId: row.id } },
-            },
-            signal,
-            pool
-              ? {
-                  recheck: async () => {
-                    await recheck();
-                  },
-                  submitted: () => {},
-                }
-              : undefined,
-          );
-        const current = await recheck();
-        await this.pageTabs.admitted!(current, session.id);
-        await broker?.markPersonUsed(row.id);
-        return { kind: "page", sessionId: session.id, surfaceId: row.id };
-      } finally {
-        reservation?.release();
-      }
+
+      const session = await this.#restoreWorkspacePage(ownerId, row);
+
+      const broker = this.#brokers.get(session.id);
+      // TS10: always asked of a runtime that sleeps tabs, never read from this Home's copy of the
+      // tab's state, which can be a sleep behind the runtime's; waking a tab that is awake is
+      // nothing there. A runtime that did not negotiate surface state has no sleeping tabs.
+      if (broker?.surfaceState === 1)
+        await broker.requestCdp({
+          type: "cdp.command",
+          requestId: randomUUID(),
+          command: { method: browserHostMethods.resumeTab, parameters: { surfaceId: row.id } },
+        });
+      const current = await this.#requireWorkspaceGeneration(ownerId, row);
+      await this.pageTabs.admitted!(current, session.id);
+      await broker?.markPersonUsed(row.id);
+      return { kind: "page", sessionId: session.id, surfaceId: row.id };
     },
     bind: (claims, row) => this.bindPage(claims, row),
     bindBrowserScript: (actor, row) => {
@@ -5567,7 +4078,7 @@ export class BrowserService {
           code: "conflict",
           message: "This tab is in use by another task.",
         });
-      return this.#bindWorkspacePage(actor.authority, row, actor.signal, actor.browserSend, {
+      return this.#bindWorkspacePage(actor.authority, row, actor.signal, {
         ownerId: actor.authority.ownerId,
         owner: actor.owner,
       });
@@ -5616,10 +4127,7 @@ export class BrowserService {
       if (closePage) this.#dropSessionHolds(binding.sessionId, { ownerId, tabId: row.id });
       if (this.hosted?.catalog.owns(row)) return;
       const closing = closePage
-        ? this.#queuePhysicalPageClose(binding.sessionId, binding.surfaceId, undefined, {
-            ownerId,
-            row,
-          })
+        ? this.#queuePhysicalPageClose(binding.sessionId, binding.surfaceId)
         : undefined;
       this.#brokers.get(binding.sessionId)?.removePersonTab(row.id, row.generation);
       await closing;
@@ -5756,7 +4264,6 @@ export class BrowserService {
                     actor.signal,
                   );
               },
-              ...(actor.browserSend ? { browserSend: actor.browserSend } : {}),
             }
           : undefined;
     if (
@@ -5811,7 +4318,7 @@ export class BrowserService {
             code: "not_found",
             message: "The browser ended before opening its tab.",
           });
-        await this.#admitAgentBackend({ ...agent, sessionId }, undefined, !agent.browserSend);
+        await this.#admitAgentBackend({ ...agent, sessionId }, undefined, true);
         await this.#recordAgentTabPlace(agent, record, tabId);
       }
       const broker = this.#brokers.get(sessionId);
@@ -5849,8 +4356,6 @@ export class BrowserService {
     initial: TabRecord,
     agent?: CdpAuthority,
     signal?: AbortSignal,
-    /** The pooled operation this restore runs in: its sends are that operation's. */
-    browserSend?: PooledBrowserSend,
   ): Promise<BrowserSessionRecord> {
     if (!this.#workspaceTabs)
       throw new OpensteerError({ code: "not_found", message: "Workspace tabs are unavailable." });
@@ -5899,9 +4404,7 @@ export class BrowserService {
               )
               .map((other) => other.id)
           : [];
-        const started = this.#poolStartBudget(signal);
-        const budget = started && browserSend ? { ...started, browserSend } : started;
-        let bound: TabRecord | undefined;
+
         try {
           const finish = await this.#prepareStart(
             {
@@ -5909,9 +4412,6 @@ export class BrowserService {
               sessionId,
               tabGroupId: lineageId,
               initialSurfaceId: row.id,
-              onPageBound: (written) => {
-                bound = written;
-              },
               tabGeneration: row.generation,
               previousPageBinding: binding ?? null,
               dormantSurfaceIds: dormant,
@@ -5932,7 +4432,6 @@ export class BrowserService {
             },
             undefined,
             undefined,
-            budget,
           );
           await finish();
           try {
@@ -5940,13 +4439,12 @@ export class BrowserService {
           } catch (error) {
             // Only the tab's own verdict that it is gone ends the page that started for it: no
             // tab shows that page and no one could close it. Any other failure leaves the person's
-            // open tab bound to its live session for the next activation. The witness is the row
-            // as the bind wrote it. One bounded attempt, never retried: a close it cannot confirm
+            // open tab bound to its live session for the next activation. One bounded attempt, never retried: a close it cannot confirm
             // is reported as unknown, never as the tab simply having closed.
             if (
               error instanceof OpensteerError &&
               error.code === "not_found" &&
-              !(await this.#endOrphanedPage(sessionId, initial.id, bound, ownerId))
+              !(await this.#endOrphanedPage(sessionId, initial.id))
             )
               throw new OpensteerError({
                 code: "conflict",
@@ -5968,8 +4466,6 @@ export class BrowserService {
           // A reopening that did not finish leaves no page waiting for its navigation.
           this.#brokers.get(sessionId)?.pagesAwaitingNavigation.delete(initial.id);
           throw error;
-        } finally {
-          budget?.pool?.reservation.release();
         }
       },
     );
@@ -5984,7 +4480,6 @@ export class BrowserService {
     agent: CdpAuthority,
     row: TabRecord,
     signal?: AbortSignal,
-    pooled?: PooledBrowserSend,
     /** The task the bind is for, where it names one: the tab is that task's while bound. */
     holder: BoundHolder = null,
   ) {
@@ -6000,173 +4495,66 @@ export class BrowserService {
       return { tabId: row.id, sessionId: record.id, backend: "cdp" as const, reloaded: false };
     }
     const old = current.pageBinding;
-    if (pooled) {
-      // A tab with no page to bind (its close let go of it and it was reopened, or its session
-      // ended) loads its address again in a page of its own, within this operation, as the bind
-      // off the pool does: never a stale refusal for a tab that simply has no page yet.
-      const recorded = old
-        ? await this.#repository.getBrowserSessionForOwner(old.sessionId, agent.ownerId)
-        : null;
-      if (!old || !recorded || this.#ended(recorded)) {
-        const session = await this.#restoreWorkspacePage(
-          agent.ownerId,
-          current,
-          agent,
-          signal,
-          pooled,
-        );
-        if (
-          session.runnerId !== pooled.target.runnerId ||
-          session.runtimeId !== pooled.target.runtimeId ||
-          !this.#brokers.get(session.id)?.live
-        )
-          throw new BrowserCdpConnectionEnded("This browser page is stale.");
-        // Its page is the agent's once the Home has its document, as for every pooled bind.
-        await this.#flushTabDescriptors(session.id);
-        await withTimeout(
-          (async () => {
-            while (!(await this.pooledScriptPageWitness(agent.ownerId, session.id, row.id)))
-              await delay(50, undefined, signal ? { signal } : {});
-          })(),
-          browserOpenWorkMs,
-          { timeoutError: () => new BrowserCdpConnectionEnded("This browser page is stale.") },
-        );
-        const { backend } = await this.#admitAgentBackend({ ...agent, sessionId: session.id });
-        await this.#recordAgentTabPlace(agent, session, row.id);
-        this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
-        return { tabId: row.id, sessionId: session.id, backend, reloaded: true };
-      }
-      const session = await this.#usableAgentSession(agent, old.sessionId, false);
-      if (
-        !session ||
-        session.runnerId !== pooled.target.runnerId ||
-        session.runtimeId !== pooled.target.runtimeId ||
-        !this.#brokers.get(session.id)?.live ||
-        !(await this.pooledScriptPageWitness(agent.ownerId, session.id, row.id))
-      )
-        throw new BrowserCdpConnectionEnded("This browser page is stale.");
-      const { backend } = await this.#admitAgentBackend({ ...agent, sessionId: session.id });
-      await this.#requireWorkspaceGeneration(agent.ownerId, row);
-      // V5: a pooled bind records the agent's tab like every other bind, so the tab is the
-      // agent's (slept last) from the bind, not from its first input.
-      await this.#recordAgentTabPlace(agent, session, row.id);
-      this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
-      return { tabId: row.id, sessionId: session.id, backend, reloaded: false };
-    }
-    const found =
-      this.#pools.size &&
+
+    const live =
       old &&
-      (await this.#repository.getBrowserSessionForOwner(old.sessionId, agent.ownerId));
-    // An ended session (a pooled one a Stop left closing included) wakes nothing for this page.
-    const existing = found && !this.#ended(found) ? found : undefined;
-    const pool = existing ? this.#pool(existing.runnerId) : undefined;
-    const bindRecheck =
-      pool && existing
-        ? async () => {
-            const owned = await this.#repository.getBrowserSessionForOwner(
-              existing.id,
-              agent.ownerId,
-            );
-            if (!owned || this.#ended(owned))
-              throw new BrowserCdpConnectionEnded(
-                isAgentWorkBinding(agent.agentBindingId)
-                  ? "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId."
-                  : "This tab is unavailable to this task. Use tab_list to find an open page tab.",
-              );
-            await this.#requireAgentAccess(existing.runnerId, this.#repository.database);
-            await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
-              profileId: existing.profileId,
-            });
-          }
-        : undefined;
-    if (pool && existing) {
-      // Check the exact profile grant first so an out-of-grant profile stays `not_found` even when
-      // the device's Browser switch is off; then `precheck` runs ownership and device access before
-      // the final exact grant read immediately ahead of synchronous `gate.reserve(...)`.
-      await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
-        profileId: existing.profileId,
-      });
-    }
-    const reservation =
-      pool && existing && bindRecheck
-        ? await this.#reserveAgentPool(
-            pool.gate,
-            agent.agentBindingId,
-            existing.id,
-            signal,
-            existing.runnerId,
-            bindRecheck,
-            { precheck: bindRecheck },
-          )
-        : undefined;
-    try {
-      if (reservation) {
-        const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
-        if (fresh.pageBinding?.sessionId !== old?.sessionId)
-          throw new BrowserCdpConnectionEnded("This browser page changed while waiting.");
-      }
-      const live =
-        old &&
-        this.#brokers.get(old.sessionId)?.live &&
-        this.#brokers.get(old.sessionId)?.pageOf(row.id);
-      const session = await this.#restoreWorkspacePage(agent.ownerId, current, agent, signal);
-      // TS11: a sleeping tab is woken before the agent is given it, and handed over once its page
-      // has loaded; a wake that cannot finish is refused in its own sentence.
-      // V3: the wake and its load wait end with the operation (Stop, Disconnect): the broker
-      // cancels the runtime's wait, and this bind ends at once; a slow wake has its own bound.
-      const broker = this.#brokers.get(session.id);
-      let reopened = false;
-      let woken = false;
-      // Z1: this Home's copy of the tab's state is a picture of the past and decides nothing: a
-      // runtime that sleeps tabs is always asked, and says itself whether it woke the tab and
-      // whether a wake's load is unfinished; only then does it wait.
-      if (broker?.surfaceState === 1) {
-        const woke = await withTimeout(
-          broker.requestCdp(
-            {
-              type: "cdp.command",
-              requestId: randomUUID(),
-              ...(broker.supportsCdpReplyBudget
-                ? { replyBudget: { maxBytes: 4096, maxDepth: 8, maxEntries: 64 } }
-                : {}),
-              command: {
-                method: browserHostMethods.resumeTab,
-                parameters: { surfaceId: row.id, loaded: true },
-              },
-            },
-            signal,
-          ),
-          bindWakeMs,
+      this.#brokers.get(old.sessionId)?.live &&
+      this.#brokers.get(old.sessionId)?.pageOf(row.id);
+    const session = await this.#restoreWorkspacePage(agent.ownerId, current, agent, signal);
+    // TS11: a sleeping tab is woken before the agent is given it, and handed over once its page
+    // has loaded; a wake that cannot finish is refused in its own sentence.
+    // V3: the wake and its load wait end with the operation (Stop, Disconnect): the broker
+    // cancels the runtime's wait, and this bind ends at once; a slow wake has its own bound.
+    const broker = this.#brokers.get(session.id);
+    let reopened = false;
+    let woken = false;
+    // Z1: this Home's copy of the tab's state is a picture of the past and decides nothing: a
+    // runtime that sleeps tabs is always asked, and says itself whether it woke the tab and
+    // whether a wake's load is unfinished; only then does it wait.
+    if (broker?.surfaceState === 1) {
+      const woke = await withTimeout(
+        broker.requestCdp(
           {
-            ...(signal ? { signal } : {}),
-            timeoutError: () =>
-              new BrowserCdpConnectionEnded("This tab did not wake in time. Try again shortly."),
+            type: "cdp.command",
+            requestId: randomUUID(),
+            ...(broker.supportsCdpReplyBudget
+              ? { replyBudget: { maxBytes: 4096, maxDepth: 8, maxEntries: 64 } }
+              : {}),
+            command: {
+              method: browserHostMethods.resumeTab,
+              parameters: { surfaceId: row.id, loaded: true },
+            },
           },
-        );
-        const answer = woke.result as { reopened?: unknown; reloaded?: unknown } | undefined;
-        reopened = answer?.reopened === true;
-        woken = answer?.reloaded === true;
-      }
-      const { backend } = await this.#admitAgentBackend(
-        { ...agent, sessionId: session.id },
-        undefined,
-        true,
+          signal,
+        ),
+        bindWakeMs,
+        {
+          ...(signal ? { signal } : {}),
+          timeoutError: () =>
+            new BrowserCdpConnectionEnded("This tab did not wake in time. Try again shortly."),
+        },
       );
-      const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
-      await this.pageTabs.admitted!(fresh, session.id);
-      await this.admitAgentBrowser(agent, "read-write", [session]);
-      await this.#recordAgentTabPlace(agent, session, row.id);
-      this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
-      return {
-        tabId: row.id,
-        sessionId: session.id,
-        backend,
-        reloaded: !live || woken || reopened,
-        ...(reopened ? { reopened: true } : {}),
-      };
-    } finally {
-      reservation?.release();
+      const answer = woke.result as { reopened?: unknown; reloaded?: unknown } | undefined;
+      reopened = answer?.reopened === true;
+      woken = answer?.reloaded === true;
     }
+    const { backend } = await this.#admitAgentBackend(
+      { ...agent, sessionId: session.id },
+      undefined,
+      true,
+    );
+    const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
+    await this.pageTabs.admitted!(fresh, session.id);
+    await this.admitAgentBrowser(agent, "read-write", [session]);
+    await this.#recordAgentTabPlace(agent, session, row.id);
+    this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
+    return {
+      tabId: row.id,
+      sessionId: session.id,
+      backend,
+      reloaded: !live || woken || reopened,
+      ...(reopened ? { reopened: true } : {}),
+    };
   }
   /**
    * The one rule that ends pages: a live page that no open row binds. Its row is closed, or let
@@ -6250,7 +4638,7 @@ export class BrowserService {
           (await tabs.closedGuestTabs(ownerId, [descriptor.id])).has(descriptor.id))
       ) {
         // Tombstoned Guest tab must never be resurrected; ask the runtime to close its stale page.
-        void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId });
+        void this.#queuePhysicalPageClose(record.id, descriptor.id);
         continue;
       }
       if (!row && !descriptor.openerId && record.origin === "person") {
@@ -6309,7 +4697,7 @@ export class BrowserService {
         }
       }
       if (recorded === null) {
-        void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId });
+        void this.#queuePhysicalPageClose(record.id, descriptor.id);
         continue;
       }
       if (recorded) {
@@ -6334,7 +4722,7 @@ export class BrowserService {
       }
       // A page no open row binds ends, wherever the Home learns of it (rule B).
       if (this.#pageUnbound(row, broker)) {
-        void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId, row });
+        void this.#queuePhysicalPageClose(record.id, descriptor.id);
         continue;
       }
       if (!row.closedAt) {
@@ -6655,31 +5043,15 @@ export class BrowserService {
       if (!(await this.agentMayAccessSession(input, record))) {
         throw hiddenTarget("That tab is not available to this task.", "forbidden");
       }
-      const pool = this.#pool(record.runnerId);
-      if (pool) await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-      const reservation = pool
-        ? await this.#reserveAgentPool(
-            pool.gate,
-            input.agentBindingId,
-            record.id,
-            input.signal,
-            record.runnerId,
-            () => this.#admitAgentSession(input, record.id, false),
-          )
-        : undefined;
-      try {
-        await this.#holdForAgent(input, record, {
-          recheck: Boolean(pool && reservation?.waited),
-          requireAccess: true,
-          accessGeneration,
-        });
-        return {
-          session: await this.#agentSessionSummary(input, record.id),
-          wasExisting: true,
-        };
-      } finally {
-        reservation?.release();
-      }
+
+      await this.#holdForAgent(input, record, {
+        requireAccess: true,
+        accessGeneration,
+      });
+      return {
+        session: await this.#agentSessionSummary(input, record.id),
+        wasExisting: true,
+      };
     }
 
     if (
@@ -6705,43 +5077,38 @@ export class BrowserService {
       ownerId: input.ownerId,
       reuseExisting: false,
     };
-    const budget = this.#poolStartBudget(input.signal);
-    try {
-      const selection = input.profileId
-        ? { ...opening, profileId: input.profileId }
-        : { ...opening, fresh: true as const };
-      const opened = budget
-        ? await this.#startSession(selection, undefined, budget)
-        : await this.start(selection);
-      const openedRecord = await this.#repository.getBrowserSessionForOwner(
-        opened.session.id,
-        input.ownerId,
-      );
-      // The post-open check refusing, by throwing or otherwise, stops the browser it started.
-      const reachable =
-        openedRecord &&
-        (await this.agentMayAccessSession(input, openedRecord).catch(async (error: unknown) => {
-          await this.stop(input.ownerId, opened.session.id).catch(() => undefined);
-          throw error;
-        }));
-      if (!reachable) {
+
+    const selection = input.profileId
+      ? { ...opening, profileId: input.profileId }
+      : { ...opening, fresh: true as const };
+    const opened = await this.start(selection);
+
+    const openedRecord = await this.#repository.getBrowserSessionForOwner(
+      opened.session.id,
+      input.ownerId,
+    );
+    // The post-open check refusing, by throwing or otherwise, stops the browser it started.
+    const reachable =
+      openedRecord &&
+      (await this.agentMayAccessSession(input, openedRecord).catch(async (error: unknown) => {
         await this.stop(input.ownerId, opened.session.id).catch(() => undefined);
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "The browser became unavailable to this task while it was opening.",
-        });
-      }
-      await this.#holdForAgent(input, openedRecord, {
-        requireAccess: true,
-        globalAccessGeneration,
+        throw error;
+      }));
+    if (!reachable) {
+      await this.stop(input.ownerId, opened.session.id).catch(() => undefined);
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "The browser became unavailable to this task while it was opening.",
       });
-      return {
-        session: await this.#agentSessionSummary(input, opened.session.id),
-        wasExisting: false,
-      };
-    } finally {
-      budget?.pool?.reservation.release();
     }
+    await this.#holdForAgent(input, openedRecord, {
+      requireAccess: true,
+      globalAccessGeneration,
+    });
+    return {
+      session: await this.#agentSessionSummary(input, opened.session.id),
+      wasExisting: false,
+    };
   }
 
   async hasBrowserProfiles(ownerId: UserId, agentBindingId?: string): Promise<boolean> {
@@ -6947,9 +5314,8 @@ export class BrowserService {
     onEvent: (event: BrowserActionEvent) => void,
     onClosed?: () => void,
   ) {
-    const record = await this.#usableAgentSession(input, input.sessionId, false);
-    if (this.#pool(record.runnerId))
-      throw new BrowserCdpConnectionEnded("This browser action transport has no detach receipt.");
+    await this.#usableAgentSession(input, input.sessionId, false);
+
     return this.#attachActionsForAgent(input, onEvent, onClosed);
   }
 
@@ -7280,119 +5646,46 @@ export class BrowserService {
     readonly mode: StandardCdpMode;
     readonly ttl?: number;
     readonly seedTabId?: TabId;
-    readonly recheckPooledTarget?: () => Promise<void>;
+
     readonly operationWitness?: {
       readonly grantRevision: number;
       readonly mode: NonNullable<StandardCdpFacts["accessMode"]>;
       readonly targetGeneration: number | null;
     };
   }): Promise<{ readonly ticket: string; readonly path: string; readonly mode: StandardCdpMode }> {
-    const reserve = await this.#reserveBeforeCdpIssue(input);
-    const { facts, mode, record } = await (
-      this.hosted?.catalog.sessionId === input.browserSessionId
-        ? this.#hostedStandardAdmission(input.authority, input.browserSessionId, input.seedTabId)
-        : this.#standardCdpAdmission(input, input.seedTabId)
-    ).catch((error: unknown) => {
-      reserve?.release();
-      throw error;
-    });
-    const pooled = this.#pool(record.runnerId);
-    try {
-      const witness = input.operationWitness;
-      if (
-        witness &&
-        (facts.grantRevision !== witness.grantRevision ||
-          facts.accessMode !== witness.mode ||
-          (witness.targetGeneration !== null &&
-            facts.seed?.generation !== witness.targetGeneration))
-      )
-        throw new BrowserCdpConnectionEnded(
-          "This browser authority changed. Request a new attachment.",
-        );
-      if (this.#closed || this.#endedBindings.has(input.authority.agentBindingId))
-        throw new BrowserCdpConnectionEnded("This browser authority has ended.");
-      if (pooled && !reserve) throw new BrowserCdpConnectionEnded("The browser runtime changed.");
-      let pool: StandardCdpPoolReservation | undefined;
-      if (pooled && reserve) {
-        if (!(this.#repository instanceof OpensteerStore) || !facts.agentConnectionId)
-          throw new BrowserCdpConnectionEnded("This pooled connection has no durable attempt.");
-        const documentId =
-          facts.seed &&
-          this.pageInventory(record.id)?.records.get(facts.seed.surfaceId)?.documentId;
-        if (facts.seed && !documentId)
-          throw new BrowserCdpConnectionEnded("This browser tab is no longer available.");
-        await input.recheckPooledTarget?.();
-        if (this.browserBindingEnded(input.authority.agentBindingId))
-          throw new BrowserCdpConnectionEnded("This browser authority has ended.");
-        pool = {
-          target: pooled.identity(),
-          release: reserve.release,
-          ...(reserve.ended ? { ended: reserve.ended } : {}),
-          ...(documentId ? { documentId } : {}),
-        };
-      }
-      const ticket = this.standardCdpTickets.issue({ ...input, facts, mode }, pool);
-      // V4: the seed tab is the agent's from its wake until the client attaches or the link
-      // expires: nothing puts it to sleep before the agent has it. A pooled browser sleeps no tab
-      // (its parks keep every document), and a hold there would only veto its park.
-      if (facts.seed && !pooled && this.hosted?.catalog.sessionId !== record.id)
-        this.#holdForAttach(record.id, facts.seed.surfaceId, input.ttl ?? 60_000);
-      return { ticket, path: `${standardCdpConnectPrefix}${ticket}`, mode };
-    } catch (error) {
-      reserve?.release();
-      throw error;
-    }
-  }
+    const { facts, mode, record } = await (this.hosted?.catalog.sessionId === input.browserSessionId
+      ? this.#hostedStandardAdmission(input.authority, input.browserSessionId, input.seedTabId)
+      : this.#standardCdpAdmission(input, input.seedTabId));
 
-  /**
-   * A parked pooled browser wakes before a ticket is issued, never after. Visibility comes from
-   * Home data first, so a session outside the task's reach is refused with no wake.
-   */
-  async #reserveBeforeCdpIssue(input: {
-    readonly authority: CdpAuthority;
-    readonly browserSessionId: BrowserSessionId;
-  }): Promise<BrowserPoolReservation | undefined> {
-    if (!this.#pools.size) return undefined;
-    const record = await this.#repository.getBrowserSessionForOwner(
-      input.browserSessionId,
-      input.authority.ownerId,
-    );
-    const pooled = record && !this.#ended(record) && this.#pool(record.runnerId);
-    if (!record || !pooled) return undefined;
-    const { authority } = input;
-    // Current access is checked from Home data before the wake: a refused caller wakes nothing.
+    const witness = input.operationWitness;
     if (
-      this.#closed ||
-      this.#endedBindings.has(authority.agentBindingId) ||
-      (authority.expiresAt !== undefined && authority.expiresAt <= Date.now())
+      witness &&
+      (facts.grantRevision !== witness.grantRevision ||
+        facts.accessMode !== witness.mode ||
+        (witness.targetGeneration !== null && facts.seed?.generation !== witness.targetGeneration))
     )
+      throw new BrowserCdpConnectionEnded(
+        "This browser authority changed. Request a new attachment.",
+      );
+    if (this.#closed || this.#endedBindings.has(input.authority.agentBindingId))
       throw new BrowserCdpConnectionEnded("This browser authority has ended.");
-    const held = await this.#repository.listActiveBrowserSessionsForAgentBinding(
-      authority.agentBindingId,
-    );
-    if (!held.some(({ id }) => id === record.id))
-      throw new BrowserCdpConnectionEnded("This task does not have access to that browser tab.");
-    await this.admitAgentBrowser(authority, "read-write", [record]);
-    await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-    return pooled.gate.reserve(
-      AbortSignal.any([this.#closing.signal, AbortSignal.timeout(browserOpenWorkMs)]),
-      { sessionId: record.id },
-    );
+
+    const ticket = this.standardCdpTickets.issue({ ...input, facts, mode });
+    // V4: the seed tab is the agent's from its wake until the client attaches or the link
+    // expires, so it cannot go to sleep before attachment.
+
+    if (facts.seed && this.hosted?.catalog.sessionId !== record.id)
+      this.#holdForAttach(record.id, facts.seed.surfaceId, input.ttl ?? 60_000);
+    return { ticket, path: `${standardCdpConnectPrefix}${ticket}`, mode };
   }
 
   async attachStandardCdpForAgent(
     claims: StandardCdpTicketClaims,
     signal: AbortSignal,
     admission?: AbortSignal,
-    pool?: StandardCdpPoolReservation,
   ) {
     const id = randomUUID();
-    const heldEnds = (gate: BrowserPoolGate | undefined) => {
-      if (gate ? gate.refusesWrite(pool) : pool?.ended?.aborted)
-        throw new BrowserCdpConnectionEnded(
-          "This browser is restarting. Request a new attachment.",
-        );
-    };
+
     const ending = new AbortController();
     const entry: StandardCdpEntry = {
       claims,
@@ -7403,7 +5696,6 @@ export class BrowserService {
         (other) => other.claims.authority.agentBindingId === claims.authority.agentBindingId,
       ).length >= standardCdpMaxLivePerBinding
     ) {
-      pool?.release();
       throw new BrowserCdpConnectionEnded("This task has too many live browser connections.");
     }
     this.#standardCdpAttachments.set(id, entry);
@@ -7488,7 +5780,7 @@ export class BrowserService {
         : undefined;
     let attemptRecorded = false;
     let handedOff = false;
-    let transportOwnsPool = false;
+
     const verify = async (check: AbortSignal, expiresAt: number, checkSeed = false) => {
       const checked = AbortSignal.any([life, check]);
       checked.throwIfAborted();
@@ -7499,18 +5791,15 @@ export class BrowserService {
           claims.facts.seed,
         ),
       );
-      const pooled = this.#pool(admitted.record.runnerId);
+
       if (
         JSON.stringify(admitted.facts) !== JSON.stringify(claims.facts) ||
-        admitted.mode !== claims.mode ||
-        Boolean(pooled) !== Boolean(pool) ||
-        (pool && !isDeepStrictEqual(pooled?.identity(), pool.target))
+        admitted.mode !== claims.mode
       )
         throw new BrowserCdpConnectionEnded(
           "This browser authority changed. Request a new attachment.",
         );
-      // A restart or a removal holds admission: no ticket is redeemed and no frame passes.
-      if (pool) heldEnds(pooled?.gate);
+
       checked.throwIfAborted();
       return admitted;
     };
@@ -7522,8 +5811,7 @@ export class BrowserService {
       const expiresAt = Date.now() + standardCdpAdmissionMs;
       const admitted = await this.#runProfileLane(claims.facts.profileId, async () => {
         const verified = await verify(deadline, expiresAt, true);
-        if (pool && (!attempts || !verified.target.standardCdpRecovery))
-          throw new BrowserCdpConnectionEnded("This pooled connection has no durable attempt.");
+
         const { profileId } = verified.facts;
         const current = profileId ? this.#standardCdpProfiles.held(profileId) : undefined;
         if (current)
@@ -7616,30 +5904,12 @@ export class BrowserService {
             "This computer has too many live browser connections.",
           );
         entry.runnerId = record.runnerId;
-        if (pool) {
-          await verify(deadline, expiresAt, true);
-          const document =
-            claims.facts.seed &&
-            this.pageInventory(record.id)?.records.get(claims.facts.seed.surfaceId)?.documentId;
-          if (document !== pool.documentId)
-            throw new BrowserCdpConnectionEnded("This browser page changed before attachment.");
-        }
-        const ticket = this.#signerFor(Boolean(pool)).issue({
+
+        const ticket = this.#signer.issue({
           access: "read-write",
           creationOrigin: "agent",
-          ...(target.actorClaim || pool ? { actor: "agent" } : {}),
-          homeAddresses: target.homeAddresses === true || pool !== undefined,
-          ...(pool
-            ? {
-                pool: {
-                  slot: pool.target.slotId,
-                  term: pool.target.term,
-                  instance: pool.target.instanceId,
-                  epoch: pool.target.epoch,
-                  attachment: 1,
-                },
-              }
-            : {}),
+          ...(target.actorClaim ? { actor: "agent" } : {}),
+          homeAddresses: target.homeAddresses === true,
           standardCdp: mode,
           ...(attemptRecovery
             ? {
@@ -7665,8 +5935,7 @@ export class BrowserService {
           operationExpiresAt,
         });
         if (lease || attemptRecovery) target.standardCdpRecovery?.assertCurrent();
-        // The attach leaves for the guest here: the pool's admission is checked at the dispatch.
-        if (pool) heldEnds(this.#pool(record.runnerId!)?.gate);
+
         handedOff = true;
         return {
           opening: target.standardRuntime
@@ -7680,49 +5949,26 @@ export class BrowserService {
       // V4: the agent has its tab now; the hold from its wake ends.
       if (claims.facts.seed) this.#releaseAttachHold(record.id, claims.facts.seed.surfaceId);
       const held = profileLease;
-      if (pool && attempts) {
-        transportOwnsPool = true;
-        const settled = transport.settled.then(async () => {
-          await attempts.settled(record.id, id);
-          if (held) await releaseProfile(held);
-        });
-        const lost = transport.contactLost?.then(() => attempts.lost(record.id, id));
-        const recorded = lost ? Promise.race([settled, lost]) : settled;
-        // Every exit releases the hold, even when recording the end or the flush fails.
-        void recorded
-          .catch(this.#onError)
-          .then(async () => {
+
+      const terminal = transport.contactLost
+        ? Promise.race([transport.settled, transport.contactLost])
+        : transport.settled;
+      void terminal
+        .then(async () => {
+          try {
             if (claims.facts.seed) await this.#flushTabDescriptors(record.id, broker);
-          })
-          .catch(this.#onError)
-          .finally(() => {
+          } finally {
             this.#standardCdpAttachments.delete(id);
-            pool.release();
-          });
-        void settled.catch(this.#onError);
-        void lost?.catch(this.#onError);
-      } else {
-        const terminal = transport.contactLost
-          ? Promise.race([transport.settled, transport.contactLost])
-          : transport.settled;
-        void terminal
-          .then(async () => {
-            try {
-              if (claims.facts.seed) await this.#flushTabDescriptors(record.id, broker);
-            } finally {
-              this.#standardCdpAttachments.delete(id);
-            }
-          })
-          .catch(this.#onError);
-        if (attempts) {
-          void transport.settled.then(() => attempts.settled(record.id, id)).catch(this.#onError);
-          if (transport.contactLost)
-            void transport.contactLost
-              .then(() => attempts.lost(record.id, id))
-              .catch(this.#onError);
-        }
-        if (held) void transport.settled.then(() => releaseProfile(held)).catch(this.#onError);
+          }
+        })
+        .catch(this.#onError);
+      if (attempts) {
+        void transport.settled.then(() => attempts.settled(record.id, id)).catch(this.#onError);
+        if (transport.contactLost)
+          void transport.contactLost.then(() => attempts.lost(record.id, id)).catch(this.#onError);
       }
+      if (held) void transport.settled.then(() => releaseProfile(held)).catch(this.#onError);
+
       const close = () => transport.close();
       if (life.aborted) close();
       else life.addEventListener("abort", close, { once: true });
@@ -7753,13 +5999,11 @@ export class BrowserService {
           // bound passing, ends the connection.
           const unanswered = standardCdpUnansweredRetry(life);
           for (;;) {
-            // The command is checked as it is written; a pooled browser's check includes its seed.
-            const began = Date.now();
             try {
               await verify(
                 AbortSignal.timeout(standardCdpCheckDeadlineMs),
                 Date.now() + standardCdpCheckDeadlineMs,
-                Boolean(pool),
+                false,
               );
             } catch (error) {
               await unanswered(error);
@@ -7771,36 +6015,11 @@ export class BrowserService {
                 ({ fence }) => (fence ? [fence] : []),
               );
               if (fences.length) return { fences };
-              if (pool) {
-                try {
-                  // Asked again in the lane only when that check began longer ago than an
-                  // authority stays fresh; the lane's own checks below always run.
-                  if (Date.now() - began >= standardCdpFreshMs)
-                    await verify(AbortSignal.timeout(1_000), Date.now() + 1_000, true);
-                } catch (error) {
-                  // Asked again outside the Runner's admission, so no other work waits on it.
-                  if (standardCdpAuthorityRefused(error)) throw error;
-                  return { unanswered: error as unknown };
-                }
-                // The live document is compared at every frame, as at attach.
-                if (
-                  claims.facts.seed &&
-                  this.pageInventory(record.id)?.records.get(claims.facts.seed.surfaceId)
-                    ?.documentId !== pool.documentId
-                )
-                  throw new BrowserCdpConnectionEnded(
-                    "This browser page changed. Request a new attachment.",
-                  );
-              }
-              // After the frame's last asynchronous step, immediately before it is written.
-              if (pool) heldEnds(this.#pool(record.runnerId!)?.gate);
+
               return { work: transport.send(frame) };
             });
             if (next.work) return next.work;
-            if ("unanswered" in next) {
-              await unanswered(next.unanswered);
-              continue;
-            }
+
             await withTimeout(Promise.all(next.fences), agentRequestTimeoutMs, {
               signal: life,
               timeoutError: () => new BrowserCdpConnectionEnded("A browser tab is still closing."),
@@ -7811,15 +6030,13 @@ export class BrowserService {
     } catch (error) {
       this.#standardCdpAttachments.delete(id);
       entry.close("CDP attachment refused.");
-      try {
-        if (attempts && attemptRecorded && !transportOwnsPool) {
-          if (handedOff) await attempts.lost(claims.browserSessionId, id);
-          else await attempts.settled(claims.browserSessionId, id);
-        }
-        if (profileLease && !handedOff) await releaseProfile(profileLease).catch(this.#onError);
-      } finally {
-        if (!transportOwnsPool) pool?.release();
+
+      if (attempts && attemptRecorded) {
+        if (handedOff) await attempts.lost(claims.browserSessionId, id);
+        else await attempts.settled(claims.browserSessionId, id);
       }
+      if (profileLease && !handedOff) await releaseProfile(profileLease).catch(this.#onError);
+
       throw error;
     }
   }
@@ -7861,13 +6078,7 @@ export class BrowserService {
 
   lowerStandardCdpTaskMode(threadId: ThreadId, accessMode: StandardCdpAuthority["mode"]): void {
     const task: WorkOwner = { kind: "task", threadId };
-    this.standardCdpTickets.revokePooled(
-      ({ facts }) =>
-        !!facts.owner &&
-        sameOwner(facts.owner, task) &&
-        !!facts.accessMode &&
-        !threadAccessModeAtMost(facts.accessMode, accessMode),
-    );
+
     for (const [
       id,
       {
@@ -8051,16 +6262,14 @@ export class BrowserService {
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
       readonly scriptOwner?: WorkOwner;
-      readonly browserSend?: PooledBrowserSend;
-      readonly expectedPooledWitness?: string;
+
       readonly signal?: AbortSignal;
     },
     onEvent: (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void,
     onClosed?: () => void,
   ): Promise<{
     readonly session: HostedBrowserSession;
-    readonly pooledWitness?: string;
-    readonly pooledClose?: () => Promise<void>;
+
     close(): void;
     /**
      * Admits the command and hands it to the browser, resolving once it is on
@@ -8079,8 +6288,6 @@ export class BrowserService {
       ? await this.#usableAgentSession(input, input.sessionId, false)
       : await this.#followedAgentSession(input, false);
     if (this.hosted?.catalog.sessionId === record.id || this.#isolated.has(record.id)) {
-      if (input.browserSend || input.expectedPooledWitness)
-        throw new BrowserCdpConnectionEnded("Browser placement changed.");
       let facts: StandardCdpAuthority | undefined;
       await this.#hostedHold(input, record.id, (f) => {
         facts = f;
@@ -8162,35 +6369,11 @@ export class BrowserService {
         request: async (command) => (await dispatch(command)).result,
       };
     }
-    const pool = !input.browserSend && this.#pool(record.runnerId);
-    if (pool) {
-      if (!(this.#repository instanceof OpensteerStore))
-        throw new BrowserCdpConnectionEnded("This pooled connection has no durable attempt.");
-      await this.admitAgentBrowser(input, "read-write", [record]);
-      await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-      const gate = await this.#reserveAgentPool(
-        pool.gate,
-        input.agentBindingId,
-        record.id,
-        input.signal,
-        record.runnerId,
-        () => this.#admitAgentSession(input, record.id, false),
-      );
-      let relay: PooledBrowserRelay | undefined;
-      try {
-        relay = await PooledBrowserRelay.open(this.#repository.database, pool.identity(), gate);
-        const admitted = relay;
-        return await this.#attachCdpForAgent(input, onEvent, onClosed, admitted);
-      } catch (error) {
-        if (relay) await relay.close();
-        else gate.release();
-        throw error;
-      }
-    }
+
     // Always acquire the profile lane before the runner admission lane (PH1).
     return this.#runProfileLane(record.profileId, (profileWaited) =>
       this.withRunnerAdmission(record.runnerId, () =>
-        this.#attachCdpForAgent(input, onEvent, onClosed, undefined, {
+        this.#attachCdpForAgent(input, onEvent, onClosed, {
           heldProfileId: record.profileId,
           profileWaited,
           inRunnerAdmission: true,
@@ -8204,12 +6387,9 @@ export class BrowserService {
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
       readonly scriptOwner?: WorkOwner;
-      readonly browserSend?: PooledBrowserSend;
-      readonly expectedPooledWitness?: string;
     },
     onEvent: (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void,
     onClosed?: () => void,
-    pooledRelay?: PooledBrowserRelay,
     lane?: {
       readonly heldProfileId?: BrowserProfileId | null;
       readonly profileWaited?: boolean;
@@ -8217,8 +6397,7 @@ export class BrowserService {
     },
   ): Promise<{
     readonly session: HostedBrowserSession;
-    readonly pooledWitness?: string;
-    readonly pooledClose?: () => Promise<void>;
+
     close(): void;
     /**
      * Admits the command and hands it to the browser, resolving once it is on
@@ -8241,7 +6420,7 @@ export class BrowserService {
     const { record, broker } = await this.#admitAgentBackend(
       input,
       "cdp",
-      !input.browserSend,
+      true,
       undefined,
       (facts) => {
         if (facts.agentConnectionId !== null) {
@@ -8256,21 +6435,7 @@ export class BrowserService {
     // command it unpacks is checked where it is unpacked; the Home's gate stays for any other.
     const runtimeHoldsConnection =
       connectionWork && this.#resolveTarget(placementOf(record))?.connectionCommands === true;
-    const pool = input.browserSend && this.#pool(record.runnerId);
-    const readWitnesses = (tabId: TabId) =>
-      this.#pooledScriptWitnesses(input.ownerId, record.id, tabId);
-    const initialWitness =
-      pool && input.scriptTabId ? await readWitnesses(input.scriptTabId) : undefined;
-    const expectedTab = initialWitness?.tab;
-    let currentPageWitness = initialWitness?.page;
-    if (
-      input.browserSend &&
-      (!pool ||
-        !expectedTab ||
-        !currentPageWitness ||
-        (input.expectedPooledWitness && input.expectedPooledWitness !== currentPageWitness))
-    )
-      throw new BrowserCdpConnectionEnded("This browser page is stale.");
+
     if (input.scriptTabId && (this.#endedBindings.has(input.agentBindingId) || this.#closed))
       throw new BrowserCdpConnectionEnded("This browser attachment has ended.");
     if (input.scriptTabId && !broker.supportsBrowserScriptAttachments)
@@ -8455,7 +6620,7 @@ export class BrowserService {
           })
           .catch(() => undefined);
       }
-      if (pooledRelay) void pooledRelay.close().catch(this.#onError);
+
       onClosed?.();
     };
     const unsubscribe = broker.subscribeCdp((event) => {
@@ -8595,7 +6760,7 @@ export class BrowserService {
       this.#deviceAttachments.set(deviceAttachmentId, {
         runnerId: record.runnerId,
         close,
-        ...(scriptAttachmentId || pooledRelay ? { binding: input.agentBindingId } : {}),
+        ...(scriptAttachmentId ? { binding: input.agentBindingId } : {}),
         ...(agentConnectionId ? { agentConnectionId } : {}),
       });
       if (nativeAttachment) {
@@ -8678,14 +6843,7 @@ export class BrowserService {
               });
             const bindingWasEnded = this.#endedBindings.has(input.agentBindingId);
             if (confirmed && bindingWasEnded) assertAttached(false);
-            if (
-              pooledRelay &&
-              (command.method === "Target.setAutoAttach" ||
-                command.method === "Target.autoAttachRelated")
-            )
-              throw new BrowserCdpConnectionEnded(
-                "Use an explicit page attachment on this browser.",
-              );
+
             if (confirmed && !broker.supportsCdpReplyBudget)
               throw new OpensteerError({
                 code: "conflict",
@@ -8847,15 +7005,7 @@ export class BrowserService {
                 ? {}
                 : { maxImageBytes: confirmed.maxImageBytes }),
             };
-            const browserSend = confirmed?.browserSend;
-            if (pool && !browserSend)
-              throw new BrowserCdpConnectionEnded("This pooled browser command has no admission.");
-            if (
-              browserSend &&
-              (browserSend.target.runnerId !== record.runnerId ||
-                browserSend.target.runtimeId !== record.runtimeId)
-            )
-              throw new BrowserCdpConnectionEnded("This page changed browser.");
+
             const beforeWrite = () => {
               if (!bindingWasEnded && this.#endedBindings.has(input.agentBindingId))
                 throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
@@ -8917,57 +7067,15 @@ export class BrowserService {
                 confirmed?.signal && caller
                   ? AbortSignal.any([confirmed.signal, caller])
                   : (confirmed?.signal ?? caller),
-                browserSend
-                  ? {
-                      recheck: async () => {
-                        writeAccessGeneration =
-                          this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
-                        await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-                        if (lease && !(await fillAllowed())) throw new BrowserCdpConnectionEnded();
-                        await browserSend.recheck();
-                        if (
-                          !input.scriptTabId ||
-                          (await readWitnesses(input.scriptTabId))?.tab !== expectedTab
-                        )
-                          throw new BrowserCdpConnectionEnded("This browser page is stale.");
-                        assertAttached(false);
-                      },
-                      beforeWrite,
-                      // The broker still tracks and cancels the request. Releasing DevTools
-                      // handles adds no effect to the script's operation receipt.
-                      ...(command.method === browserScriptHousekeepingMethod
-                        ? { submitted: () => {} }
-                        : {
-                            submitted: browserSend.submitted,
-                            acknowledged: browserSend.acknowledged,
-                          }),
-                    }
-                  : pooledRelay
-                    ? {
-                        recheck: async () => {
-                          writeAccessGeneration =
-                            this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
-                          await this.#requireAgentAccess(
-                            record.runnerId,
-                            this.#repository.database,
-                          );
-                          await this.admitAgentBrowser(input, "read-write", [record]);
-                          assertAttached(false);
-                        },
-                        beforeWrite,
-                        submitted: () => pooledRelay.submitted(),
-                        acknowledged: () => pooledRelay.acknowledged(),
-                      }
-                    : {
-                        beforeWrite,
-                        submitted: () => {},
-                      },
+                {
+                  beforeWrite,
+                },
               );
             } catch (error) {
               if (tracksPendingAttach) releasePendingAttach(namedAttach, pendingTargetId);
               throw error;
             }
-            pooledRelay?.track(command.method, command.parameters, answered);
+
             if (scriptAttachmentId && command.method === browserHostMethods.resumeTab)
               scriptOpening = answered;
             return {
@@ -9134,10 +7242,7 @@ export class BrowserService {
                       this.#onError(error);
                     }
                   }
-                  if (pool && input.scriptTabId && !attachmentClosed) {
-                    const latest = await readWitnesses(input.scriptTabId);
-                    if (latest && latest.tab === expectedTab) currentPageWitness = latest.page;
-                  }
+
                   return response.result;
                 },
                 (error) => {
@@ -9156,23 +7261,8 @@ export class BrowserService {
       dispatch,
       request: async (command: BrowserCdpRequest["command"]) => (await dispatch(command)).result,
       session: publicSession(record),
-      ...(pooledRelay
-        ? {
-            pooledClose: async () => {
-              close();
-              await pooledRelay.close();
-            },
-          }
-        : {}),
     };
-    return currentPageWitness
-      ? {
-          ...base,
-          get pooledWitness(): string {
-            return currentPageWitness!;
-          },
-        }
-      : base;
+    return base;
   }
 
   /**
@@ -9727,7 +7817,7 @@ export class BrowserService {
         for (const surfaceId of actor.surfaces.keys())
           agentTabs.add(BrowserSurfaceIdSchema.parse(surfaceId));
     // V5: and every tab a live binding was handed at its bind, before the agent has an actor
-    // in this session (a connected agent's script, a pooled bind).
+    // in this session (a connected agent's script).
     for (const [surfaceId, bindings] of this.#boundTabs.get(sessionId) ?? [])
       if ([...bindings.keys()].some((binding) => !this.#endedBindings.has(binding)))
         agentTabs.add(surfaceId);
@@ -9866,15 +7956,8 @@ export class BrowserService {
     const peers = this.#authConsumers.get(options.authSessionId) ?? new Set<BrowserConsumerPeer>();
     peers.add(peer);
     this.#authConsumers.set(options.authSessionId, peers);
-    // The reservation only wakes a parked browser for this viewer: it is released once the viewer
-    // is attached, and the viewer is then counted as one (W10), which never holds the repair.
-    let pooledViewer: BrowserPoolReservation | undefined;
-    let viewing: (() => void) | undefined;
-    let detached = false;
+
     const detachAuth = () => {
-      detached = true;
-      pooledViewer?.release();
-      viewing?.();
       peers.delete(peer);
       if (peers.size === 0) this.#authConsumers.delete(options.authSessionId);
     };
@@ -9883,19 +7966,7 @@ export class BrowserService {
       if (!persisted) {
         throw hiddenTarget("Browser session not found.", "not_found");
       }
-      const pool = this.#pool(persisted.runnerId);
-      if (pool && !this.#ended(persisted)) {
-        if (!peer.isOpen() || !(await options.signedIn()))
-          throw new OpensteerError({ code: "forbidden", message: "Browser access ended." });
-        pooledViewer = await this.#reservePool(
-          pool.gate,
-          AbortSignal.any([this.#closing.signal, AbortSignal.timeout(this.#connectTimeoutMs)]),
-          sessionId,
-        );
-        persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
-        if (!persisted || !peer.isOpen())
-          throw hiddenTarget("Browser session not found.", "not_found");
-      }
+
       const broker = this.#brokers.get(sessionId);
       if (!broker || this.#ended(persisted)) {
         throw new OpensteerError({
@@ -9941,11 +8012,7 @@ export class BrowserService {
           autofill: options.autofill,
         },
       );
-      if (pooledViewer && !detached) {
-        viewing = this.#pool(persisted.runnerId)?.gate.viewing();
-        pooledViewer.release();
-        pooledViewer = undefined;
-      }
+
       return attached;
     } catch (error) {
       detachAuth();
@@ -10011,95 +8078,34 @@ export class BrowserService {
         reason: "Browser session not found",
       };
     }
-    const pool = this.#pool(persisted.runnerId);
-    let pooledViewer: BrowserPoolReservation | undefined;
-    try {
-      if (pool && !this.#ended(persisted)) {
-        const isPoolReleased = () => pool.gate.phase === "released";
-        if (isPoolReleased()) {
-          return { allowed: false, code: mediaCloseCodes.ended, reason: "Browser session ended" };
-        }
-        if (input.reauthorize) {
-          if (!pool.gate.admits) {
-            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
-          }
-        } else if (input.mode === "control") {
-          try {
-            pooledViewer = await this.#reservePool(
-              pool.gate,
-              AbortSignal.any([this.#closing.signal, AbortSignal.timeout(this.#connectTimeoutMs)]),
-              parsedSession.data,
-            );
-          } catch {
-            if (this.#closed) {
-              return {
-                allowed: false,
-                code: mediaCloseCodes.hostShutdown,
-                reason: "Host stopping",
-              };
-            }
-            if (isPoolReleased()) {
-              return {
-                allowed: false,
-                code: mediaCloseCodes.ended,
-                reason: "Browser session ended",
-              };
-            }
-            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
-          }
-          persisted = await this.#repository.getBrowserSessionForOwner(
-            parsedSession.data,
-            input.userId,
-          );
-          if (!persisted) {
-            return {
-              allowed: false,
-              code: mediaCloseCodes.accessEnded,
-              reason: "Browser session not found",
-            };
-          }
-        } else {
-          // Watch-only viewers must not wake a parked pooled browser, and retry while away.
-          pooledViewer = pool.gate.backgroundNow();
-          if (!pooledViewer) {
-            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
-          }
-        }
-      }
-      const broker = this.#brokers.get(parsedSession.data);
-      if (!broker || this.#ended(persisted)) {
-        return { allowed: false, code: mediaCloseCodes.ended, reason: "Browser session ended" };
-      }
-      try {
-        await withTimeout(broker.ready(), this.#connectTimeoutMs, {
-          timeoutError: () => unavailable("Browser is reconnecting."),
-        });
-      } catch {
-        return {
-          allowed: false,
-          code: mediaCloseCodes.tryAgain,
-          reason: "Browser is reconnecting",
-        };
-      }
-      const info = broker.describeMediaSurface(parsedSurface.data);
-      if (!info.exists) {
-        return { allowed: false, code: mediaCloseCodes.ended, reason: "Tab not found" };
-      }
-      const onDetached =
-        pooledViewer && !input.reauthorize
-          ? this.#pool(persisted.runnerId)?.gate.viewing()
-          : undefined;
-      return {
-        allowed: true,
-        targetKey: targetKeyOf(parsedSession.data, parsedSurface.data),
-        producerId: `${persisted.runnerId}:browser`,
-        state: info.asleep ? "asleep" : "starting",
-        documentId: info.documentId,
-        ...(onDetached ? { onDetached } : {}),
-      };
-    } finally {
-      pooledViewer?.release();
+
+    const broker = this.#brokers.get(parsedSession.data);
+    if (!broker || this.#ended(persisted)) {
+      return { allowed: false, code: mediaCloseCodes.ended, reason: "Browser session ended" };
     }
+    try {
+      await withTimeout(broker.ready(), this.#connectTimeoutMs, {
+        timeoutError: () => unavailable("Browser is reconnecting."),
+      });
+    } catch {
+      return {
+        allowed: false,
+        code: mediaCloseCodes.tryAgain,
+        reason: "Browser is reconnecting",
+      };
+    }
+    const info = broker.describeMediaSurface(parsedSurface.data);
+    if (!info.exists) {
+      return { allowed: false, code: mediaCloseCodes.ended, reason: "Tab not found" };
+    }
+
+    return {
+      allowed: true,
+      targetKey: targetKeyOf(parsedSession.data, parsedSurface.data),
+      producerId: `${persisted.runnerId}:browser`,
+      state: info.asleep ? "asleep" : "starting",
+      documentId: info.documentId,
+    };
   }
 
   async startMediaStream(
@@ -10154,10 +8160,7 @@ export class BrowserService {
       if (!persisted) {
         throw hiddenTarget("Browser session not found.", "not_found");
       }
-      for (const waiter of this.#poolWaiters.get(sessionId) ?? [])
-        waiter.abort(
-          new OpensteerError({ code: "conflict", message: "The person stopped this browser." }),
-        );
+
       this.#endPersonUse(this.#brokers.get(sessionId)?.groupId ?? sessionId);
       await this.#stopRecord(persisted);
     });
@@ -10170,133 +8173,6 @@ export class BrowserService {
    * there is nothing to write: what is left is the live broker, which would
    * otherwise keep relaying for a computer the Deployment no longer trusts.
    */
-  /**
-   * What clients show of a pooled browser: phase and since, the last fresh start, failed starts,
-   * and the pages not kept until seen. Nothing for an ordinary Home, and no read either.
-   */
-  async resourcePools(runnerIds: readonly RunnerId[]): Promise<readonly BrowserPoolReportView[]> {
-    if (!this.#pools.size || !(this.#repository instanceof OpensteerStore)) return [];
-    const reports: BrowserPoolReportView[] = [];
-    for (const runnerId of runnerIds)
-      if (this.#pools.has(runnerId)) reports.push(...(await this.#poolReport(runnerId)));
-    return reports;
-  }
-
-  async #poolReport(runnerId: RunnerId): Promise<readonly BrowserPoolReportView[]> {
-    const database = (this.#repository as OpensteerStore).database;
-    const slot = await readBrowserPoolSlot(database, runnerId);
-    const shown = this.#pool(runnerId)?.report();
-    const notReady = poolNotReady(shown);
-    // A first start the controller refused has no slot row yet: it is reported all the same.
-    if (!slot && shown)
-      return [
-        {
-          runnerId,
-          phase: shown.phase,
-          since: shown.since.toISOString(),
-          ...(notReady ? { notReady } : {}),
-        },
-      ];
-    // A removed device's slot waits only for its guest to stop: there is no browser to show.
-    if (!slot || slot.phase === "releasing") return [];
-    const start = slot.lastStart as { reason?: string; id?: string } | null;
-    // The newest unseen notice of each tab, bounded well under the protocol's limit; older
-    // unseen ones fall to retention.
-    const losses = await listBrowserPoolReportedNotices(database, runnerId);
-    const owner = await readBrowserPoolOwner(database);
-    const pages = await Promise.all(
-      losses.map(async ({ surfaceId, sessionId, intentId, typed }) => {
-        const tab = owner ? await this.#workspaceTabs?.get(owner, surfaceId) : null;
-        // Reopened in another session: it came back by reloading. Otherwise it is lost.
-        const reloaded =
-          tab?.pageBinding?.sessionId !== undefined && tab.pageBinding.sessionId !== sessionId;
-        return {
-          surfaceId,
-          noticeId: intentId,
-          outcome: reloaded ? ("reloaded" as const) : ("lost" as const),
-          typed:
-            typed === true
-              ? ("yes" as const)
-              : typed === false
-                ? ("no" as const)
-                : ("unknown" as const),
-        };
-      }),
-    );
-    const unconfirmedClosings = await listBrowserPoolUnconfirmedClosings(database, runnerId);
-    return [
-      {
-        runnerId,
-        phase: shown?.phase ?? slot.phase,
-        since: (shown?.since ?? slot.phaseSince).toISOString(),
-        ...(start?.reason && start.id
-          ? { start: { reason: start.reason as never, at: start.id } }
-          : {}),
-        ...(slot.failedStarts ? { failures: slot.failedStarts } : {}),
-        ...(pages.length ? { pages } : {}),
-        ...(notReady ? { notReady } : {}),
-        ...(unconfirmedClosings.length
-          ? {
-              unconfirmedClosings: unconfirmedClosings.map(({ sessionId, surfaceIds }) => ({
-                sessionId,
-                surfaceIds: [...surfaceIds],
-              })),
-            }
-          : {}),
-      },
-    ];
-  }
-
-  /**
-   * The owner's Restart browser on a pooled Cloud Computer browser. The owner is decided where
-   * every person's authority is (`admitExecution`). Before the guest is replaced, every Standard
-   * CDP connection and broker of this computer is closed without ending its row, so each send
-   * already dispatched gets its outcome and the fresh start notes each session it ends.
-   */
-  async restartPooledBrowser(
-    ownerId: UserId,
-    runnerId: RunnerId,
-    idempotencyKey?: string,
-  ): Promise<void> {
-    if (!this.#pools.has(runnerId) || !(this.#repository instanceof OpensteerStore))
-      throw new OpensteerError({ code: "not_found", message: "This browser does not restart." });
-    const database = this.#repository.database;
-    await admitExecution(database, { ownerUserId: ownerId, subject: { kind: "person" } });
-    await this.#pool(runnerId)!.restart(idempotencyKey ? { key: idempotencyKey } : {});
-  }
-
-  /** The person was shown a pooled browser's note: it leaves the report. Nothing elsewhere. */
-  async poolNoticeSeen(ownerId: UserId, surfaceId: BrowserSurfaceId, noticeId: string) {
-    if (!this.#pools.size || !(this.#repository instanceof OpensteerStore))
-      throw new OpensteerError({ code: "not_found", message: "This note is not here." });
-    await seeBrowserPoolDocumentLoss(this.#repository.database, ownerId, surfaceId, noticeId);
-  }
-
-  /**
-   * W15: removes an unconfirmed-closing replaced-browser session from the person's list without
-   * changing its database state (Rule 4: an unconfirmed Stop stays closing).
-   */
-  async dismissUnconfirmedSession(ownerId: UserId, sessionId: BrowserSessionId): Promise<void> {
-    if (!(this.#repository instanceof OpensteerStore))
-      throw hiddenTarget("Browser session not found.", "not_found");
-    await dismissBrowserPoolUnconfirmedSession(this.#repository.database, {
-      ownerId,
-      sessionId,
-      subject: { kind: "person" },
-    });
-    this.#onSessionsChanged([sessionId]);
-  }
-
-  /**
-   * A removed device's pooled browser: `ended` are the sessions its revocation already ended,
-   * which get their notes with the rest. An ordinary Home returns before any read.
-   */
-  async poolDeviceRemoved(
-    runnerId: RunnerId,
-    ended: readonly BrowserSessionId[] = [],
-  ): Promise<void> {
-    await this.#pools.get(runnerId)?.releaseDevice(ended);
-  }
 
   abandonSession(sessionId: BrowserSessionId): void {
     const broker = this.#brokers.get(sessionId);
@@ -10307,20 +8183,14 @@ export class BrowserService {
     this.#media?.notifySessionEnded(sessionId);
     this.#taskPageOpens.delete(sessionId);
     this.#dropSessionHolds(sessionId);
-    void broker.stop().then(
-      () => {
-        // A pooled close the runtime did not answer left the row closing: the loop ends it.
-        if (broker.pooled) for (const pool of this.#pools.values()) pool.stopped();
-      },
-      () => undefined,
-    );
+    void broker.stop().catch(() => undefined);
   }
 
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
     this.#closing.abort(unavailable("The Host browser service is shutting down."));
-    this.standardCdpTickets.revokePooled(() => true);
+
     this.#onTabsChanged();
     this.#authorityGeneration++;
     for (const actor of this.#actors.values()) this.#clearActor(actor);
@@ -10339,10 +8209,7 @@ export class BrowserService {
     }
     this.#authConsumers.clear();
     // A drain is the next Home's to go on with, from the retired target's record (W8).
-    for (const coordinator of this.#draining) coordinator.close();
-    this.#draining.clear();
-    for (const coordinator of this.#pools.values()) coordinator.close();
-    this.#pools.clear();
+
     this.#closePromise = (async () => {
       await this.#runPlaces.close();
       await Promise.allSettled(this.#sessionOperations.values());
@@ -10352,15 +8219,9 @@ export class BrowserService {
           this.#flushTabDescriptors(sessionId, broker),
         ),
       );
-      // A pooled session outlives this Home: nothing is sent for its channel (a close would be
-      // relayed to the guest as the session's end) and its row is kept. The Home's link to the
-      // Runner ends with the Home, the guest sees its channel lost and keeps the person's pages
-      // for its window, and the next Home reattaches them (V7).
-      await Promise.allSettled(
-        [...this.#brokers.values()].map((broker) =>
-          broker.pooled ? broker.letGoPooled("The Home is shutting down.") : broker.stop(),
-        ),
-      );
+
+      await Promise.allSettled([...this.#brokers.values()].map((broker) => broker.stop()));
+
       await Promise.allSettled(this.#historyTails.values());
       this.#brokers.clear();
       for (const id of this.#personUseGroups.keys()) this.#endPersonUse(id);
@@ -10373,11 +8234,10 @@ export class BrowserService {
     input: StartBrowserSessionInput,
     onInitialPage?: (tabId: BrowserSurfaceId) => void,
     personNavigation?: { ownerId: UserId; typed: boolean },
-    poolStart?: BrowserTabOpenBudget,
   ): Promise<() => Promise<StartBrowserSessionResult>> {
     return this.#serializeKey(
       input.profileId ? `profile-admission:${input.profileId}` : `start:${input.ownerId}`,
-      () => this.#admitStart(input, onInitialPage, personNavigation, poolStart),
+      () => this.#admitStart(input, onInitialPage, personNavigation),
     );
   }
 
@@ -10385,7 +8245,6 @@ export class BrowserService {
     input: StartBrowserSessionInput,
     onInitialPage?: (tabId: BrowserSurfaceId) => void,
     personNavigation?: { ownerId: UserId; typed: boolean },
-    poolStart?: BrowserTabOpenBudget,
   ): Promise<() => Promise<StartBrowserSessionResult>> {
     if (this.#closed) throw unavailable("The Host browser service is shutting down.");
     const initialUrl = input.initialUrl ? safeNavigationUrl(input.initialUrl) : undefined;
@@ -10395,15 +8254,9 @@ export class BrowserService {
       input.reuseExisting !== true || origin !== "person"
         ? null
         : await this.#repository.findActiveBrowserSessionForPerson(input.ownerId);
-    // A pooled session a Stop left closing is neither reused nor ended here: it stays closing
-    // until its runtime answers, and this start opens another.
+
     const existing = found && !this.#ended(found) ? found : null;
     if (existing) {
-      const pool = poolStart && this.#pool(existing.runnerId);
-      if (pool && poolStart) {
-        const reservation = await this.#reservePool(pool.gate, poolStart.signal, existing.id);
-        poolStart.pool = { target: pool, reservation };
-      }
       const broker = this.#brokers.get(existing.id);
       if (broker) {
         // Identity is immutable, so a personal session that does not already
@@ -10441,20 +8294,12 @@ export class BrowserService {
           return { session: await this.#personSession(existing, input.ownerId), wasExisting: true };
         };
       }
-      // A pooled one with no channel here may still be held by its guest: it is stopped, and ends
-      // with the runtime's answer. Any other is a row with no browser behind it.
-      if (this.#pool(existing.runnerId) || this.#isPooledRunner(existing.runnerId))
-        await this.#stopRecord(existing);
-      else
-        await this.#transitionBrowserSession({
-          from: ["starting", "ready", "closing"],
-          sessionId: existing.id,
-          state: "failed",
-        });
-      if (poolStart?.pool) {
-        poolStart.pool.reservation.release();
-        delete poolStart.pool;
-      }
+
+      await this.#transitionBrowserSession({
+        from: ["starting", "ready", "closing"],
+        sessionId: existing.id,
+        state: "failed",
+      });
     }
 
     const profile = input.profileId
@@ -10485,155 +8330,22 @@ export class BrowserService {
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
       );
-    const pooled = this.#pool(placement.runnerId);
-    const isPooledComputer =
-      pooled !== undefined ||
-      this.#isPooledRunner(placement.runnerId) ||
-      (this.#pooledOnly &&
-        homes.some((home) => home.id === placement.runnerId && home.kind === "main"));
-    // Only the computer this open will use is worth waiting for. A pooled computer waits on its
-    // pool gate below rather than on a Runner browser websocket, and refuses immediately when no
-    // target is adopted.
-    if (
-      !isPooledComputer &&
-      (await this.#waitForBrowser(homes, placement.runnerId, input.operationBudget?.signal))
-    )
-      return this.#admitStart(input, onInitialPage, personNavigation, poolStart);
+
+    if (await this.#waitForBrowser(homes, placement.runnerId, input.operationBudget?.signal))
+      return this.#admitStart(input, onInitialPage, personNavigation);
     if (origin !== "person")
       await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
-    // On a pooled computer a session is created bound to its target, or not at all (W11): with
-    // no coordinator here (before its target is adopted, between two targets) it is refused
-    // before any row is written and without falling back to a local runtime.
-    if (!pooled && isPooledComputer)
-      throw new BrowserPoolAdmissionClosed(
-        this.#pooledRefusalMessage(
-          homes,
-          placement.runnerId,
-          "The pooled browser is between states. Try again.",
-        ),
+
+    if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
+    if (!placements.some((candidate) => candidate.runnerId === placement.runnerId))
+      throw unavailable("The selected browser computer is unavailable for this open.");
+    const target = this.#resolveTarget(placement);
+    if (!target)
+      throw unavailable(
+        boundRunnerId
+          ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
+          : "The selected Browser Runtime is not connected.",
       );
-    let target: BrowserRuntimeTarget | undefined;
-    let poolBudget = input.operationBudget as BrowserTabOpenBudget | undefined;
-    if (pooled && poolStart) {
-      const startAgent = input.agentBindingId
-        ? { ownerId: input.ownerId, agentBindingId: input.agentBindingId, script: input.script }
-        : undefined;
-      const startRecheck = startAgent
-        ? async () => {
-            await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
-            await this.admitAgentBrowser(startAgent, "read-write", [], this.#repository, false, {
-              profileId: profile?.id ?? null,
-            });
-          }
-        : undefined;
-      if (startAgent) {
-        await this.admitAgentBrowser(startAgent, "read-write", [], this.#repository, false, {
-          profileId: profile?.id ?? null,
-        });
-      }
-      if (startAgent && startRecheck) {
-        await this.#withAgentPoolWaiter(
-          startAgent.agentBindingId,
-          placement.runnerId,
-          poolStart.signal,
-          startRecheck,
-          async (agentSignal, waiterSignal) => {
-            const reservation = await this.#reserveAgentPoolWithWaiter(
-              pooled.gate,
-              placement.runnerId,
-              undefined,
-              agentSignal,
-              waiterSignal,
-              startRecheck,
-              { failOnRefusal: true },
-            );
-            poolStart.pool = { target: pooled, reservation };
-            try {
-              poolStart.signal.throwIfAborted();
-              if (reservation.waited) await startRecheck();
-              if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
-              if (this.#targetResolver?.pendingAdmission?.(placement.runnerId)) {
-                await this.#targetResolver
-                  .waitForTarget?.(placement.runnerId, agentSignal)
-                  .catch(() => undefined);
-                if (waiterSignal.aborted) throw waiterSignal.reason;
-              } else if (!this.#resolveTarget(placement)) {
-                await pooled.ensureRelayAttached(agentSignal).catch(() => undefined);
-                if (waiterSignal.aborted) throw waiterSignal.reason;
-                if (this.#targetResolver?.pendingAdmission?.(placement.runnerId)) {
-                  await this.#targetResolver
-                    .waitForTarget?.(placement.runnerId, agentSignal)
-                    .catch(() => undefined);
-                  if (waiterSignal.aborted) throw waiterSignal.reason;
-                }
-              }
-            } catch (error) {
-              poolStart.pool?.reservation.release();
-              delete poolStart.pool;
-              throw error;
-            }
-          },
-        );
-      } else {
-        let reservation: BrowserPoolReservation;
-        try {
-          reservation = await this.#reservePool(pooled.gate, poolStart.signal, undefined, {
-            failOnRefusal: true,
-          });
-        } catch (error) {
-          if (error instanceof BrowserPoolAttemptRefused) {
-            const refusal = this.#pooledWakeRefusal(error, pooled);
-            throw new OpensteerError({
-              code: "runner_offline",
-              reason: refusal.reason,
-              message: refusal.message,
-              retryable: true,
-              cause: error,
-            });
-          }
-          throw error;
-        }
-        poolStart.pool = { target: pooled, reservation };
-        poolStart.signal.throwIfAborted();
-        if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
-        if (this.#targetResolver?.pendingAdmission?.(placement.runnerId)) {
-          await this.#targetResolver
-            .waitForTarget?.(placement.runnerId, poolStart.signal)
-            .catch(() => undefined);
-        } else if (!this.#resolveTarget(placement)) {
-          await pooled.ensureRelayAttached(poolStart.signal).catch(() => undefined);
-          if (this.#targetResolver?.pendingAdmission?.(placement.runnerId))
-            await this.#targetResolver
-              .waitForTarget?.(placement.runnerId, poolStart.signal)
-              .catch(() => undefined);
-        }
-      }
-      const current = this.#targetResolver?.pendingAdmission?.(placement.runnerId)
-        ? undefined
-        : this.#resolveTarget(placement);
-      if (!current || current.runtimeId !== pooled.runtimeId)
-        throw unavailable(
-          boundRunnerId
-            ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
-            : "The selected Browser Runtime is not connected.",
-        );
-      target = current;
-      poolBudget = poolStart;
-      input = { ...input, operationBudget: poolStart };
-    } else {
-      if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
-      if (!placements.some((candidate) => candidate.runnerId === placement.runnerId))
-        throw unavailable("The selected browser computer is unavailable for this open.");
-      target = this.#resolveTarget(placement);
-      if (!target)
-        throw unavailable(
-          boundRunnerId
-            ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
-            : "The selected Browser Runtime is not connected.",
-        );
-    }
-    if (pooled && poolBudget?.pool?.target !== pooled)
-      throw unavailable("The pooled browser has no start reservation.");
 
     const admit = async () => {
       const sessionId = input.sessionId ?? this.#newSessionId();
@@ -10671,10 +8383,6 @@ export class BrowserService {
         profileId: profile?.id ?? null,
         runtimeId: target.runtimeId,
         ownerId: input.ownerId,
-        ...(pooled ? { pooled: true } : {}),
-        ...(this.#pooledRunner !== undefined
-          ? { onPooledComputer: true as const, pooledRunner: this.#pooledRunner }
-          : {}),
       });
       if (input.initialSurfaceId && this.#workspaceTabs) {
         const row = await this.#workspaceTabs.get(input.ownerId, input.initialSurfaceId);
@@ -10700,7 +8408,6 @@ export class BrowserService {
               code: "conflict",
               message: "The page closed during restoration.",
             });
-          input.onPageBound?.(bound);
         }
       }
       if (input.tabGroupId) this.#onTabsChanged();
@@ -10717,15 +8424,13 @@ export class BrowserService {
         !input.agentBindingId?.startsWith("watch:");
       // The target this session's guest is: the ticket's fence, and the target any end its
       // runtime reports is about (W1).
-      const poolFence = pooled ? pooled.fence() : undefined;
-      const poolTarget = poolFence ? { slotId: poolFence.slot, term: poolFence.term } : undefined;
-      const holdsHomeAddresses = target.homeAddresses === true || pooled !== undefined;
+
+      const holdsHomeAddresses = target.homeAddresses === true;
       const attachAuthority: Parameters<BrowserAttachTicketSigner["issue"]>[0] = {
         creationOrigin:
           origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
-        ...(target.actorClaim || pooled ? { actor: origin === "person" ? "person" : "agent" } : {}),
+        ...(target.actorClaim ? { actor: origin === "person" ? "person" : "agent" } : {}),
         homeAddresses: holdsHomeAddresses,
-        ...(poolFence ? { pool: poolFence } : {}),
         access: "read-write",
         ...(target.passkeys && this.#passkeys ? { passkeys: 1 } : {}),
         ...(target.personFill && this.#personal ? { personFillVersion: target.personFill } : {}),
@@ -10762,7 +8467,7 @@ export class BrowserService {
         // it. An older browser computer refuses a ticket field it does not know.
         ...(input.viewport && target.sharedControl === true ? { viewport: input.viewport } : {}),
       };
-      const ticket = this.#signerFor(Boolean(pooled)).issue({
+      const ticket = this.#signer.issue({
         ...attachAuthority,
         ...(input.operationBudget
           ? {
@@ -10781,7 +8486,7 @@ export class BrowserService {
       try {
         input.operationBudget?.signal.throwIfAborted();
         const reconnect =
-          attachAuthority.actor === "person" && !pooled
+          attachAuthority.actor === "person"
             ? {
                 canReconnect: () => initialPageReady,
                 prepare: async () => {
@@ -10792,12 +8497,7 @@ export class BrowserService {
                 ticket: () => this.#signer.issue({ ...attachAuthority, reattach: true }),
               }
             : undefined;
-        if (pooled && poolBudget) {
-          await poolBudget.browserSend?.recheck();
-          poolBudget.signal.throwIfAborted();
-          poolBudget.pageRequested = true;
-          poolBudget.browserSend?.submitted();
-        }
+
         socket = withoutDatabaseOperationSignal(() => target.connect(ticket, reconnect));
         if (input.operationBudget) input.operationBudget.initialSocket = socket;
       } catch (error) {
@@ -10805,17 +8505,8 @@ export class BrowserService {
           from: ["starting"],
           sessionId,
           state: "failed",
-        }).catch((transitionError: unknown) => {
-          if (
-            pooled &&
-            transitionError instanceof OpensteerError &&
-            transitionError.code === "conflict"
-          ) {
-            pooled.stopped();
-            return;
-          }
-          throw transitionError;
         });
+
         throw browserStartUnavailable(correlationId, stage, error);
       }
       let readinessBudget = input.operationBudget;
@@ -10842,12 +8533,6 @@ export class BrowserService {
           new HostedBrowserBroker({
             holdsHomeAddresses,
             ownerId: input.ownerId,
-            ...(pooled
-              ? {
-                  poolAdmission: this.#poolAdmission(pooled),
-                  onChannelLost: (documents) => pooled.channelLost(sessionId, documents),
-                }
-              : {}),
             personUse,
             onPersonUseChanged: () => {
               if (personUse.ended) return;
@@ -10956,43 +8641,16 @@ export class BrowserService {
                   !localIdentity.initialized
                 )
                   await this.#localProfiles!.acknowledgeReady(localIdentity.binding);
-                // A pooled broker says closed only on its runtime's `closed` status (P16, V1).
-                if (state === "closed")
-                  return poolTarget
-                    ? this.#transitionBrowserSession({
-                        // Only a Stop's closing row: the person's durable ask (W2).
-                        from: ["closing"],
-                        sessionId,
-                        state,
-                        evidence: { kind: "runtime-ended" },
-                        target: poolTarget,
-                      })
-                    : this.#transitionBrowserSession({ sessionId, state, evidence: "not-pooled" });
-                const isPooled = pooled !== undefined || poolTarget !== undefined;
-                const from =
-                  state === "ready" || (state === "failed" && isPooled)
-                    ? (["starting", "ready"] as const)
-                    : undefined;
-                try {
-                  return await this.#transitionBrowserSession({
-                    ...(from ? { from } : {}),
-                    sessionId,
-                    state,
-                  });
-                } catch (error) {
-                  // A pooled Stop committed `closing` before this failure landed: keep the row
-                  // `closing` so the pool coordinator finishes teardown with runtime evidence.
-                  if (
-                    state === "failed" &&
-                    isPooled &&
-                    error instanceof OpensteerError &&
-                    error.code === "conflict"
-                  ) {
-                    pooled?.stopped();
-                    return record;
-                  }
-                  throw error;
-                }
+
+                if (state === "closed") return this.#transitionBrowserSession({ sessionId, state });
+
+                const from = state === "ready" ? (["starting", "ready"] as const) : undefined;
+
+                return await this.#transitionBrowserSession({
+                  ...(from ? { from } : {}),
+                  sessionId,
+                  state,
+                });
               };
               return budget
                 ? withDatabaseOperationSignal(budget.signal, budget.expiresAt, transition)
@@ -11054,7 +8712,6 @@ export class BrowserService {
           {
             initialTabId = validateInitialPage((surfaceId) => broker.hasSurface(surfaceId));
             initialPageReady = true;
-            poolBudget?.browserSend?.acknowledged();
           }
           await this.#flushTabDescriptors(sessionId);
           if (initialTabId) onInitialPage?.(initialTabId);
@@ -11067,25 +8724,21 @@ export class BrowserService {
             this.#startShadow(sessionId, input.ownerId);
           stage = "session-read";
           const latest = await this.#repository.getBrowserSessionForOwner(sessionId, input.ownerId);
-          if (pooled && latest?.state !== "ready")
-            throw unavailable("The browser session ended before it was ready.");
+
           const session = await this.#personSession(latest ?? record, input.ownerId);
           readinessBudget = undefined;
           return { session, wasExisting: false };
         } catch (error) {
           this.#brokers.delete(sessionId);
-          this.#clearPendingAgentPreviews(sessionId);
           this.#media?.notifySessionEnded(sessionId);
           this.#taskPageOpens.delete(sessionId);
           this.#dropSessionHolds(sessionId);
           await broker.abort(`The session failed during ${stage}.`).catch(() => undefined);
           await this.#transitionBrowserSession({
-            from: pooled ? ["starting"] : ["starting", "ready", "closing"],
+            from: ["starting", "ready", "closing"],
             sessionId,
             state: "failed",
-          }).catch(() => {
-            pooled?.stopped();
-          });
+          }).catch(() => {});
           throw browserStartUnavailable(
             correlationId,
             stage,
@@ -11111,147 +8764,6 @@ export class BrowserService {
 
   #resolveTarget(placement: BrowserPlacementSelector): BrowserRuntimeTarget | undefined {
     return this.#targetResolver?.resolve(placement);
-  }
-
-  #pool(runnerId: RunnerId | null | undefined): BrowserPoolCoordinator | undefined {
-    return runnerId ? this.#pools.get(runnerId) : undefined;
-  }
-
-  #poolStartBudget(upstream?: AbortSignal): BrowserTabOpenBudget | undefined {
-    if (!this.#pools.size) return undefined;
-    return {
-      expiresAt: Date.now() + browserOpenWorkMs,
-      signal: AbortSignal.any([
-        this.#closing.signal,
-        AbortSignal.timeout(browserOpenWorkMs),
-        ...(upstream ? [upstream] : []),
-      ]),
-    };
-  }
-
-  async #reservePool(
-    gate: BrowserPoolGate,
-    signal: AbortSignal,
-    sessionId?: BrowserSessionId,
-    options?: { readonly failOnRefusal?: boolean },
-  ) {
-    const reserveSignal = AbortSignal.any([signal, this.#closing.signal]);
-    if (!sessionId) return gate.reserve(reserveSignal, options);
-    const waiters = this.#poolWaiters.get(sessionId) ?? new Set<AbortController>();
-    const waiter = new AbortController();
-    waiters.add(waiter);
-    this.#poolWaiters.set(sessionId, waiters);
-    try {
-      return await gate.reserve(AbortSignal.any([reserveSignal, waiter.signal]), {
-        ...options,
-        sessionId,
-      });
-    } finally {
-      waiters.delete(waiter);
-      if (!waiters.size) this.#poolWaiters.delete(sessionId);
-    }
-  }
-
-  async #withAgentPoolWaiter<T>(
-    binding: string,
-    runnerId: RunnerId | undefined,
-    upstream: AbortSignal | undefined,
-    onDisabled: (() => Promise<unknown>) | undefined,
-    work: (signal: AbortSignal, waiter: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    if (this.browserBindingEnded(binding)) throw new BrowserCdpConnectionEnded();
-    const waiters =
-      this.#poolAgentWaiters.get(binding) ??
-      new Set<{ readonly controller: AbortController; readonly runnerId?: RunnerId }>();
-    const waiter = new AbortController();
-    const entry = { controller: waiter, ...(runnerId ? { runnerId } : {}) };
-    waiters.add(entry);
-    this.#poolAgentWaiters.set(binding, waiters);
-    try {
-      const combined = AbortSignal.any([
-        waiter.signal,
-        this.#closing.signal,
-        upstream ?? AbortSignal.timeout(browserOpenWorkMs),
-      ]);
-      return await work(combined, waiter.signal);
-    } catch (error) {
-      if (
-        runnerId &&
-        waiter.signal.aborted &&
-        waiter.signal.reason === this.#deviceAccessDisabled
-      ) {
-        await this.withRunnerAdmission(runnerId, async () => {
-          if (onDisabled) await onDisabled();
-          else await this.#requireAgentAccess(runnerId, this.#repository.database);
-        });
-        throw new BrowserCdpConnectionEnded("This device's browser access was turned off.");
-      }
-      if (waiter.signal.aborted && waiter.signal.reason instanceof BrowserCdpConnectionEnded) {
-        throw waiter.signal.reason;
-      }
-      throw error;
-    } finally {
-      waiters.delete(entry);
-      if (!waiters.size) this.#poolAgentWaiters.delete(binding);
-    }
-  }
-
-  async #reserveAgentPoolWithWaiter(
-    gate: BrowserPoolGate,
-    runnerId: RunnerId | undefined,
-    sessionId: BrowserSessionId | undefined,
-    agentSignal: AbortSignal,
-    waiterSignal: AbortSignal,
-    precheck?: () => Promise<void>,
-    options?: { readonly failOnRefusal?: boolean },
-  ) {
-    if (precheck) {
-      const runPrecheck = async () => {
-        const genBefore = runnerId ? (this.#runnerAccessGeneration.get(runnerId) ?? 0) : 0;
-        await precheck();
-        if (waiterSignal.aborted) throw waiterSignal.reason;
-        if (runnerId && (this.#runnerAccessGeneration.get(runnerId) ?? 0) !== genBefore)
-          await precheck();
-      };
-      if (runnerId) await this.withRunnerAdmission(runnerId, runPrecheck);
-      else await runPrecheck();
-    }
-    return this.#reservePool(
-      gate,
-      agentSignal,
-      sessionId,
-      options?.failOnRefusal ? { failOnRefusal: true } : undefined,
-    );
-  }
-
-  async #reserveAgentPool(
-    gate: BrowserPoolGate,
-    binding: string,
-    sessionId?: BrowserSessionId,
-    upstream?: AbortSignal,
-    runnerId?: RunnerId,
-    onDisabled?: () => Promise<unknown>,
-    options?: {
-      readonly failOnRefusal?: boolean;
-      readonly precheck?: () => Promise<void>;
-    },
-  ) {
-    return this.#withAgentPoolWaiter(
-      binding,
-      runnerId,
-      upstream,
-      onDisabled,
-      (agentSignal, waiterSignal) =>
-        this.#reserveAgentPoolWithWaiter(
-          gate,
-          runnerId,
-          sessionId,
-          agentSignal,
-          waiterSignal,
-          options?.precheck,
-          options?.failOnRefusal ? { failOnRefusal: true } : undefined,
-        ),
-    );
   }
 
   async #loadUsableOwnedSession(
@@ -11628,81 +9140,60 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded(
           "Another task holds exclusive access to this browser profile.",
         );
-      const pool = this.#pool(record.runnerId);
-      const reservation = pool
-        ? await this.#reserveAgentPool(
-            pool.gate,
-            input.agentBindingId,
-            record.id,
-            undefined,
-            record.runnerId,
-            () => this.#admitAgentSession(input, record.id, false),
-          )
-        : undefined;
-      try {
-        // Rule 7 (PH6): a person's own agent on an unpooled personal Home does not queue behind
-        // sibling holds on the runner admission lane or pay an extra #admitAgentSession pass when
-        // another admission is in flight. It still honours the device switch (generation checks
-        // before and after attachBrowserSession) and task mode (admitted before and re-checked on
-        // profile waits or generation changes).
-        const useRunnerLane = Boolean(pool || isAgentWorkBinding(input.agentBindingId));
-        const admissionWaited =
-          useRunnerLane &&
-          !options?.inRunnerAdmission &&
-          this.#agentAdmissions.busy(record.runnerId);
-        const accessChanged = () =>
-          (this.#runnerAccessGeneration.get(record.runnerId) ?? 0) !== accessGeneration ||
-          (options?.globalAccessGeneration !== undefined &&
-            this.#accessGeneration !== options.globalAccessGeneration);
-        const holdStep = async () => {
-          if (this.#closed || this.#endedBindings.has(input.agentBindingId))
-            throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
-          const mustRecheck = Boolean(
-            options?.recheck ||
-            profileWaited ||
-            reservation?.waited ||
-            admissionWaited ||
-            accessChanged(),
-          );
-          if (mustRecheck) await this.#admitAgentSession(input, record.id, false);
-          else if (options?.requireAccess)
-            await this.#requireAgentAccess(record.runnerId, this.#repository.database);
-          // Run attachment and usage sequentially so they never contend on client_sync_state,
-          // and skip repeat session-only usage writes only when this binding's last recorded
-          // session and this session's last recorded binding are both unchanged.
-          const attached = await this.#repository.attachBrowserSession({
+
+      // Rule 7 (PH6): a person's own agent on a personal Home does not queue behind
+      // sibling holds on the runner admission lane or pay an extra #admitAgentSession pass when
+      // another admission is in flight. It still honours the device switch (generation checks
+      // before and after attachBrowserSession) and task mode (admitted before and re-checked on
+      // profile waits or generation changes).
+      const useRunnerLane = Boolean(isAgentWorkBinding(input.agentBindingId));
+      const admissionWaited =
+        useRunnerLane && !options?.inRunnerAdmission && this.#agentAdmissions.busy(record.runnerId);
+      const accessChanged = () =>
+        (this.#runnerAccessGeneration.get(record.runnerId) ?? 0) !== accessGeneration ||
+        (options?.globalAccessGeneration !== undefined &&
+          this.#accessGeneration !== options.globalAccessGeneration);
+      const holdStep = async () => {
+        if (this.#closed || this.#endedBindings.has(input.agentBindingId))
+          throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
+        const mustRecheck = Boolean(
+          options?.recheck || profileWaited || admissionWaited || accessChanged(),
+        );
+        if (mustRecheck) await this.#admitAgentSession(input, record.id, false);
+        else if (options?.requireAccess)
+          await this.#requireAgentAccess(record.runnerId, this.#repository.database);
+        // Run attachment and usage sequentially so they never contend on client_sync_state,
+        // and skip repeat session-only usage writes only when this binding's last recorded
+        // session and this session's last recorded binding are both unchanged.
+        const attached = await this.#repository.attachBrowserSession({
+          agentBindingId: input.agentBindingId,
+          ownerId: input.ownerId,
+          sessionId: record.id,
+        });
+        if (!useRunnerLane && !options?.inRunnerAdmission && accessChanged()) {
+          await this.#detachRunnerAgents?.(record.runnerId);
+          throw this.#deviceAccessDisabled;
+        }
+        if (!attached && (this.#closed || this.#endedBindings.has(input.agentBindingId))) return;
+        if (attached) this.#onSessionsChanged([record.id]);
+        if (
+          attached ||
+          this.#lastHeldSessionByBinding.get(input.agentBindingId) !== record.id ||
+          this.#lastHeldBindingBySession.get(record.id) !== input.agentBindingId
+        ) {
+          const credits = await this.#repository.recordAgentBrowserUse({
             agentBindingId: input.agentBindingId,
             ownerId: input.ownerId,
+            page: null,
             sessionId: record.id,
-            ...(pool ? { pool: pool.identity() } : {}),
+            tabId: null,
           });
-          if (!useRunnerLane && !options?.inRunnerAdmission && accessChanged()) {
-            await this.#detachRunnerAgents?.(record.runnerId);
-            throw this.#deviceAccessDisabled;
-          }
-          if (!attached && (this.#closed || this.#endedBindings.has(input.agentBindingId))) return;
-          if (attached) this.#onSessionsChanged([record.id]);
-          if (
-            attached ||
-            this.#lastHeldSessionByBinding.get(input.agentBindingId) !== record.id ||
-            this.#lastHeldBindingBySession.get(record.id) !== input.agentBindingId
-          ) {
-            const credits = await this.#repository.recordAgentBrowserUse({
-              agentBindingId: input.agentBindingId,
-              ownerId: input.ownerId,
-              page: null,
-              sessionId: record.id,
-              tabId: null,
-            });
-            this.#noteLastHeldSession(record.id, input.agentBindingId);
-            this.announceUsage(credits);
-          }
-        };
-        if (options?.inRunnerAdmission || !useRunnerLane) await holdStep();
-        else await this.withRunnerAdmission(record.runnerId, holdStep);
-      } finally {
-        reservation?.release();
-      }
+          this.#noteLastHeldSession(record.id, input.agentBindingId);
+          this.announceUsage(credits);
+        }
+      };
+      if (options?.inRunnerAdmission || !useRunnerLane) await holdStep();
+      else await this.withRunnerAdmission(record.runnerId, holdStep);
     };
     if (options?.heldProfileId !== undefined && options.heldProfileId === record.profileId) {
       return runInProfile(Boolean(options.profileWaited));
@@ -11931,7 +9422,7 @@ export class BrowserService {
 
   #forgetAgentBinding(agentBindingId: string): void {
     this.#lastHeldSessionByBinding.delete(agentBindingId);
-    for (const waiter of this.#poolAgentWaiters.get(agentBindingId) ?? [])
+    for (const waiter of this.#agentBrowserWaiters.get(agentBindingId) ?? [])
       waiter.controller.abort(new BrowserCdpConnectionEnded("The browser task ended."));
     this.closeStandardCdpForBinding(agentBindingId, "The browser task ended.");
     for (const attachment of this.#deviceAttachments.values())
@@ -12024,101 +9515,28 @@ export class BrowserService {
     }
     if (this.hosted?.catalog.sessionId === record.id) return;
     const broker = this.#brokers.get(record.id);
-    const pool = this.#pool(record.runnerId);
-    // A session of the pooled runner is pooled whether or not a coordinator is here now (before
-    // its target is adopted, or between two targets): never closed without its evidence (W1).
-    const pooled =
-      (pool !== undefined && record.runtimeId === pool.runtimeId) ||
-      (this.#pooledRunner !== undefined && record.runnerId === this.#pooledRunner);
-    if (pooled && this.#repository instanceof OpensteerStore) {
-      // "The person asked to stop" is durable before the Stop returns, whatever a broker of it
-      // is doing (one already finishing a lost channel included, W2): under the slot's lock,
-      // closed on a parked guest of its own target, closing otherwise until its evidence.
-      const written = isTerminal(record.state)
-        ? undefined
-        : await stopBrowserPoolSession(this.#repository.database, {
-            sessionId: record.id,
-            runnerId: record.runnerId,
-          });
-      if (written)
-        this.#onSessionsChanged([record.id], written.profileArchived ? { tabs: false } : undefined);
-      // Its channel, if it has one, is closed as a Stop closes it; the runtime's own `closed`,
-      // or the end step's answer, ends the row.
-      if (broker) await (broker.pooled ? broker.stopWithReceipt(5_000) : broker.stop());
-      if (written?.state === "closing" || broker?.pooled) pool?.stopped();
-      return;
-    }
+
     if (broker) {
       await broker.stop();
-      if (broker.pooled) pool?.stopped();
+
       return;
     }
     if (isTerminal(record.state)) return;
-    if (pooled) {
-      // A pooled session in a store without the pool's tables: closing until its runtime says.
-      if (record.state !== "closing")
-        await this.#transitionBrowserSession({
-          from: ["starting", "ready"],
-          sessionId: record.id,
-          state: "closing",
-        });
-      pool?.stopped();
-      return;
-    }
-    // Not pooled: closed by the writer that refuses a pooled session in its own statement.
+
     await this.#transitionBrowserSession({
       from: ["starting", "ready", "closing"],
       sessionId: record.id,
       state: "closed",
-      evidence: "not-pooled",
     });
   }
 
-  /**
-   * Every write of a session's state here. `closed` names its evidence (V1): a pooled row is
-   * closed only through the pool's one writer, with the evidence it holds; any other row says
-   * `not-pooled` and is written as before.
-   */
-  async #transitionBrowserSession(
-    input:
-      | {
-          readonly from?: readonly HostedBrowserSessionState[];
-          readonly sessionId: BrowserSessionId;
-          readonly state: Exclude<HostedBrowserSessionState, "closed">;
-        }
-      | {
-          readonly from?: readonly HostedBrowserSessionState[];
-          readonly sessionId: BrowserSessionId;
-          readonly state: "closed";
-          readonly evidence: BrowserPoolCloseEvidence;
-          /** The target the evidence is about: only that target's own session is closed (W1). */
-          readonly target: BrowserPoolSessionTarget;
-        }
-      | {
-          readonly from?: readonly HostedBrowserSessionState[];
-          readonly sessionId: BrowserSessionId;
-          readonly state: "closed";
-          readonly evidence: "not-pooled";
-        },
-  ): Promise<BrowserSessionRecord> {
-    if (input.state === "closed" && input.evidence !== "not-pooled") {
-      const database = (this.#repository as OpensteerStore).database;
-      await closeBrowserPoolSessions(database, input.target, [input.sessionId], input.evidence);
-      const owner = await readBrowserPoolOwner(database);
-      const row = owner
-        ? await getBrowserPoolSessionForTeardown(database, {
-            sessionId: input.sessionId,
-            ownerId: owner,
-            target: input.target,
-          })
-        : null;
-      if (!row) throw new Error("The pooled browser session is gone.");
-      this.#onSessionsChanged([row.id], row.profileArchived ? { tabs: false } : undefined);
-      return row;
-    }
+  async #transitionBrowserSession(input: {
+    readonly from?: readonly HostedBrowserSessionState[];
+    readonly sessionId: BrowserSessionId;
+    readonly state: HostedBrowserSessionState;
+  }): Promise<BrowserSessionRecord> {
     const { from, sessionId } = input;
-    // A session that is not pooled closes through the writer that refuses a pooled one in its
-    // own statement (W5); any other state through the general transition, which cannot close.
+
     const transitioned =
       input.state === "closed"
         ? await this.#repository.closeUnpooledBrowserSession({
@@ -12145,16 +9563,7 @@ export class BrowserService {
     const resolver = this.#targetResolver;
     if (!runnerId || !resolver?.waitForTarget || !homes.some((home) => home.id === runnerId))
       return false;
-    // A pooled Cloud Computer drives its browser through its pool coordinator rather than a local
-    // Runner browser stream: never wait on a Runner stream that will not arrive, unless its
-    // in-process pooled relay has already attached and is only finishing profile reconciliation.
-    if (
-      (this.#pool(runnerId) !== undefined ||
-        this.#isPooledRunner(runnerId) ||
-        (this.#pooledOnly && homes.some((home) => home.id === runnerId && home.kind === "main"))) &&
-      !resolver.pendingAdmission?.(runnerId)
-    )
-      return false;
+
     if (
       resolver
         .placements()
@@ -12178,12 +9587,12 @@ export class BrowserService {
   ): Promise<boolean> {
     if (this.browserBindingEnded(binding)) throw new BrowserCdpConnectionEnded();
     const waiters =
-      this.#poolAgentWaiters.get(binding) ??
+      this.#agentBrowserWaiters.get(binding) ??
       new Set<{ readonly controller: AbortController; readonly runnerId?: RunnerId }>();
     const waiter = new AbortController();
     const entry = { controller: waiter, runnerId };
     waiters.add(entry);
-    this.#poolAgentWaiters.set(binding, waiters);
+    this.#agentBrowserWaiters.set(binding, waiters);
     try {
       await this.withRunnerAdmission(runnerId, async () => {
         const genBefore = this.#runnerAccessGeneration.get(runnerId) ?? 0;
@@ -12209,7 +9618,7 @@ export class BrowserService {
       throw error;
     } finally {
       waiters.delete(entry);
-      if (!waiters.size) this.#poolAgentWaiters.delete(binding);
+      if (!waiters.size) this.#agentBrowserWaiters.delete(binding);
     }
   }
 
@@ -12311,54 +9720,21 @@ export class BrowserService {
     throw unavailable("No Browser Runtime is connected.");
   }
 
-  #poolHasBrowser(pool: BrowserPoolCoordinator): boolean {
-    const phase = pool.gate.phase;
-    return phase !== "released" && phase !== "unavailable";
-  }
-
-  #mergePooledPlacements(
-    live: readonly BrowserRuntimePlacement[],
-    ids?: readonly RunnerId[],
-    homeNames?: ReadonlyMap<RunnerId, string>,
-  ): BrowserRuntimePlacement[] {
-    const hosted = this.hosted?.catalog.placement;
-    if (hosted && (!ids || ids.includes(hosted.runnerId)))
-      return [...live.filter((p) => p.runnerId !== hosted.runnerId), hosted];
-    if (!this.#pools.size) return [...live];
-    const allowed = ids ? new Set(ids) : undefined;
-    const merged = [...live];
-    for (const [runnerId, pool] of this.#pools) {
-      if (allowed && !allowed.has(runnerId)) continue;
-      if (!this.#poolHasBrowser(pool)) continue;
-      const index = merged.findIndex((placement) => placement.runnerId === runnerId);
-      const existing = index >= 0 ? merged[index] : undefined;
-      if (existing?.available) continue;
-      if (existing && !this.#targetResolver?.pendingAdmission?.(runnerId)) continue;
-      const meta = this.#poolPlacements.get(runnerId);
-      const synthesized: BrowserRuntimePlacement = {
-        available: true,
-        agents: false,
-        environmentIds: [...(meta?.environmentIds ?? [])],
-        kind: "runner",
-        label: meta?.label ?? homeNames?.get(runnerId) ?? "Cloud Computer",
-        runnerId,
-        runtimeId: pool.runtimeId,
-      };
-      if (index >= 0) merged[index] = synthesized;
-      else merged.push(synthesized);
-    }
-    return merged;
-  }
-
   #eligiblePlacements(
     homes: Awaited<ReturnType<OpensteerStore["listEligibleBrowserRunners"]>>,
   ): BrowserRuntimePlacement[] {
     const ids = homes.map((home) => home.id);
     const idSet = new Set(ids);
-    const homeNames = new Map(homes.map((home) => [home.id, home.name]));
+
     const live =
       this.#targetResolver?.placements().filter((placement) => idSet.has(placement.runnerId)) ?? [];
-    return this.#mergePooledPlacements(live, ids, homeNames);
+    return this.#withHostedPlacement(live, ids);
+  }
+
+  #withHostedPlacement(live: BrowserRuntimePlacement[], ids?: readonly RunnerId[]) {
+    const hosted = this.hosted?.catalog.placement;
+    if (!hosted || (ids && !ids.includes(hosted.runnerId))) return live;
+    return [...live.filter((placement) => placement.runnerId !== hosted.runnerId), hosted];
   }
 
   #profileHome(
@@ -12418,29 +9794,11 @@ interface PendingStateImport {
   submitted: boolean;
 }
 
-/** How a pooled broker's sends pass the gate. */
-interface PoolBrokerAdmission {
-  readonly runnerId: RunnerId;
-  allowsPreview(): boolean;
-  now(): BrowserPoolReservation | undefined;
-  wait(signal: AbortSignal): Promise<BrowserPoolReservation>;
-  retiring(): boolean;
-  /** At the write: whether these bytes may not leave for the guest now (`refusesWrite`). */
-  refusesWrite(reservation: BrowserPoolReservation | undefined): boolean;
-}
-
 interface HostedBrowserBrokerOptions {
   readonly ownerId?: UserId;
   /** Its runtime reads the actor claim, and holds this Home's addresses as its own state (G1). */
   readonly holdsHomeAddresses?: boolean;
-  readonly poolAdmission?: PoolBrokerAdmission;
-  /**
-   * A pooled broker's channel was lost without the Home closing it; `documents` is each tab's
-   * document when it was lost, which stands for the live one until the session is back.
-   */
-  readonly onChannelLost?: (documents: ReadonlyMap<string, string>) => void;
-  /** A broker an adoption built: its first ready does not replay saved tabs. */
-  readonly adoptedFromPool?: boolean;
+
   readonly personUse?: { tabs: Set<BrowserSurfaceId>; ended: boolean };
   readonly onPersonUseChanged?: () => void;
   readonly readSessionState: () => Promise<
@@ -12506,18 +9864,10 @@ interface HostedBrowserBrokerOptions {
 }
 
 export class HostedBrowserBroker {
-  readonly #poolAdmission: PoolBrokerAdmission | undefined;
-  readonly #onChannelLost: ((documents: ReadonlyMap<string, string>) => void) | undefined;
-  readonly #channelLossSettled = Promise.withResolvers<void>();
-  #channelLossDone = false;
   /** The runtime announced this session's end: its close is not a lost channel. */
   /** The runtime said `closed`: its own word that the session and its pages ended. */
   #runtimeEnded = false;
-  /** The runtime said `closing`: it is ending the session, which it has not said it finished. */
-  #runtimeClosing = false;
-  readonly #adoptedFromPool: boolean;
-  /** A pooled broker's end, for sends waiting on admission; an ordinary broker has none. */
-  readonly #poolEnded: AbortController | undefined;
+
   readonly ownerId: UserId | undefined;
   readonly profileId: BrowserProfileId | null;
   readonly #historyWrite: HostedBrowserBrokerOptions["historyWrite"];
@@ -12748,7 +10098,6 @@ export class HostedBrowserBroker {
     {
       readonly expectedType: "cdp.result";
       readonly removeAbort: () => void;
-      readonly acknowledge: (() => void) | undefined;
       readonly bounded: boolean;
       readonly screenshot: boolean;
       submitted: boolean;
@@ -12785,7 +10134,6 @@ export class HostedBrowserBroker {
    * The Home lets this broker go itself (a local detach, its own shutdown): its channel's close
    * is not a lost channel. It never makes a runtime's closing or closed the end of the session.
    */
-  #detaching = false;
 
   readonly cdpBoundary: boolean;
   readonly agentActions?: boolean | undefined;
@@ -12805,7 +10153,7 @@ export class HostedBrowserBroker {
 
   readonly #readSessionState: HostedBrowserBrokerOptions["readSessionState"];
   #sessionStateTimer: NodeJS.Timeout | undefined;
-  #sessionStateHold: BrowserPoolReservation | undefined;
+
   #sessionStateGeneration = 0;
   #lastSessionState: string | undefined;
   readonly #personUse: { tabs: Set<BrowserSurfaceId>; ended: boolean };
@@ -12819,10 +10167,7 @@ export class HostedBrowserBroker {
   constructor(options: HostedBrowserBrokerOptions) {
     this.ownerId = options.ownerId;
     this.holdsHomeAddresses = options.holdsHomeAddresses === true;
-    this.#poolAdmission = options.poolAdmission;
-    this.#poolEnded = options.poolAdmission ? new AbortController() : undefined;
-    this.#onChannelLost = options.onChannelLost;
-    this.#adoptedFromPool = options.adoptedFromPool === true;
+
     this.#personUse = options.personUse ?? { tabs: new Set(), ended: false };
     this.#pendingPersonUse = new Set(this.#personUse.tabs);
     this.#onPersonUseChanged = options.onPersonUseChanged ?? (() => undefined);
@@ -12952,7 +10297,6 @@ export class HostedBrowserBroker {
         undefined,
         undefined,
         undefined,
-        undefined,
         outlet.commands,
       ).catch(() => undefined);
       return;
@@ -12999,7 +10343,6 @@ export class HostedBrowserBroker {
       undefined,
       undefined,
       undefined,
-      undefined,
       lane,
     ).catch(remember);
   }
@@ -13029,7 +10372,6 @@ export class HostedBrowserBroker {
         inputGeneration,
         ended: true,
       },
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -13156,15 +10498,11 @@ export class HostedBrowserBroker {
   refreshSessionState(): void {
     this.#sessionStateGeneration++;
     if (!this.live || this.#snapshot?.surfaceState !== 1 || this.#sessionStateTimer) return;
-    // A protection fact waiting to be sent keeps a park from starting, or vetoes it before D.
-    this.#sessionStateHold = this.#poolAdmission?.now();
+
     this.#sessionStateTimer = setTimeout(() => {
       this.#sessionStateTimer = undefined;
-      const hold = this.#sessionStateHold;
-      this.#sessionStateHold = undefined;
-      void this.#sendSessionState()
-        .catch(() => undefined)
-        .finally(() => hold?.release());
+
+      void this.#sendSessionState().catch(() => undefined);
     }, 50);
     this.#sessionStateTimer.unref();
   }
@@ -13173,15 +10511,10 @@ export class HostedBrowserBroker {
   async #flushSessionState(options?: { readonly propagateError?: boolean }): Promise<void> {
     if (this.#sessionStateTimer) clearTimeout(this.#sessionStateTimer);
     this.#sessionStateTimer = undefined;
-    const hold = this.#sessionStateHold ?? this.#poolAdmission?.now();
-    this.#sessionStateHold = undefined;
-    try {
-      if (this.live && this.#snapshot?.surfaceState === 1) {
-        const sending = this.#sendSessionState();
-        await (options?.propagateError ? sending : sending.catch(() => undefined));
-      }
-    } finally {
-      hold?.release();
+
+    if (this.live && this.#snapshot?.surfaceState === 1) {
+      const sending = this.#sendSessionState();
+      await (options?.propagateError ? sending : sending.catch(() => undefined));
     }
   }
 
@@ -13290,50 +10623,10 @@ export class HostedBrowserBroker {
   }
 
   /**
-   * The Runtime has sent its snapshot, the session has not ended, and its channel is open. A
-   * closed channel is not live from its close, though the broker finishes later: the pool keeps a
-   * session lost, waiting for it, only while its broker is not live.
+   * The Runtime has sent its snapshot, its session is active and its channel is open.
    */
   get live(): boolean {
     return this.#runtimeReady && !this.#settled && !this.#channelClosed;
-  }
-
-  get pooled(): boolean {
-    return this.#poolAdmission !== undefined;
-  }
-
-  get poolRunnerId(): RunnerId | undefined {
-    return this.#poolAdmission?.runnerId;
-  }
-
-  /** True once a pooled broker's socket has left OPEN while its channel-loss notice is still in flight. */
-  get pendingChannelLoss(): boolean {
-    return (
-      this.#poolAdmission !== undefined &&
-      !this.#channelLossDone &&
-      (this.#socket.readyState === WebSocket.CLOSING ||
-        this.#socket.readyState === WebSocket.CLOSED)
-    );
-  }
-
-  waitForChannelLoss(signal?: AbortSignal): Promise<void> {
-    if (!this.pendingChannelLoss) return Promise.resolve();
-    if (!signal) return this.#channelLossSettled.promise;
-    if (signal.aborted) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const done = () => {
-        signal.removeEventListener("abort", done);
-        resolve();
-      };
-      signal.addEventListener("abort", done, { once: true });
-      void this.#channelLossSettled.promise.finally(done);
-    });
-  }
-
-  #finishChannelLoss(): void {
-    if (this.#channelLossDone) return;
-    this.#channelLossDone = true;
-    this.#channelLossSettled.resolve();
   }
 
   get groupId(): BrowserSessionId {
@@ -13551,8 +10844,6 @@ export class HostedBrowserBroker {
   }
 
   async captureTabPreview(page: BrowserTabRecord): Promise<string | null> {
-    // A thumbnail should never veto a park or wait for a browser to return.
-    if (this.#poolAdmission && !this.#poolAdmission.allowsPreview()) return null;
     const { result } = await this.requestCdp(
       {
         type: "cdp.command",
@@ -13723,10 +11014,8 @@ export class HostedBrowserBroker {
     message: BrowserCdpRequest,
     signal?: AbortSignal,
     admission?: {
-      recheck?(): Promise<void>;
       beforeWrite?(): void;
-      submitted(): void;
-      acknowledged?(): void;
+      submitted?(): void;
     },
   ): Promise<BrowserCdpResponse> {
     signal?.throwIfAborted();
@@ -13796,7 +11085,6 @@ export class HostedBrowserBroker {
         bounded: parsed.replyBudget !== undefined,
         screenshot: parsed.command.method === "Page.captureScreenshot",
         removeAbort: () => signal?.removeEventListener("abort", cancel),
-        acknowledge: admission?.acknowledged,
       };
       if (this.supportsScriptCancellation && parsed.replyBudget)
         signal?.addEventListener("abort", cancel, { once: true });
@@ -13806,9 +11094,8 @@ export class HostedBrowserBroker {
         signal,
         () => {
           pending.submitted = true;
-          admission?.submitted();
+          admission?.submitted?.();
         },
-        admission?.recheck,
         undefined,
         admission?.beforeWrite,
       ).catch((error) => {
@@ -13879,7 +11166,6 @@ export class HostedBrowserBroker {
         () => {
           pending.submitted = true;
         },
-        undefined,
         () => this.#pendingStateImports.get(operationId) === pending,
       ).catch((error: unknown) => {
         if (this.#pendingStateImports.get(operationId) !== pending) return;
@@ -13894,8 +11180,7 @@ export class HostedBrowserBroker {
 
   async prepareRuntimeReconnect(): Promise<void> {
     await this.#runtimeFrameTail;
-    if (!this.live || this.#stopping || this.#detaching)
-      throw new Error("The browser session has ended.");
+    if (!this.live || this.#stopping) throw new Error("The browser session has ended.");
     this.#runtimeReady = false;
     this.#reconnecting = true;
     const reconnectReady = Promise.withResolvers<void>();
@@ -13939,16 +11224,7 @@ export class HostedBrowserBroker {
 
   async stop(): Promise<void> {
     if (this.#finishPromise) return this.#finishPromise;
-    if (this.#poolAdmission) {
-      // A pooled session says closed only on the runtime's own `closed` status, or its answer to
-      // the end step's request; nothing heard leaves the row closing for that step.
-      this.#stopping = true;
-      this.#runtimeReady = false;
-      this.#rejectReady?.(new Error(this.#failure ?? "Browser session stopped during attach."));
-      await this.#onState("closing").catch(() => undefined);
-      await this.stopWithReceipt(5_000);
-      return;
-    }
+
     this.#stopping = true;
     this.#runtimeReady = false;
     this.#rejectReady?.(new Error(this.#failure ?? "Browser session stopped during attach."));
@@ -13961,90 +11237,9 @@ export class HostedBrowserBroker {
     await this.#finish("closed", 1000, "Browser session closed");
   }
 
-  /**
-   * Closes the channel the way Stop does and says whether the channel's close came back as the
-   * Home's own 1000. That is no answer about the session (only the runtime's `closed` status, or
-   * its answer to an end request, is): the session's row is the caller's to write.
-   */
-  async stopWithReceipt(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
-    if (this.#finishPromise) {
-      await this.#finishPromise.catch(() => undefined);
-      return false;
-    }
-    this.#stopping = true;
-    this.#runtimeReady = false;
-    this.#rejectReady?.(new Error(this.#failure ?? "Browser session stopped during attach."));
-    if (this.#socket.readyState !== WebSocket.OPEN) {
-      this.#socket.terminate();
-      await this.#runtimeFrameTail;
-      await this.#finish("pooled", 1000, "Browser session closed");
-      return false;
-    }
-    const answered = new Promise<boolean>((resolve) => {
-      const timeout = setTimeout(() => resolve(false), timeoutMs);
-      timeout.unref();
-      const abort = () => resolve(false);
-      signal?.addEventListener("abort", abort, { once: true });
-      this.#socket.once("close", (code: number) => {
-        clearTimeout(timeout);
-        signal?.removeEventListener("abort", abort);
-        resolve(code === 1000);
-      });
-    });
-    this.#socket.close(1000, "Host stopped session");
-    const receipt = await answered;
-    if (!receipt) this.#socket.terminate();
-    await this.#runtimeFrameTail;
-    // Never closed from here: the row is the end step's, on the runtime's own word.
-    await this.#finish("pooled", 1000, "Browser session closed");
-    return receipt;
-  }
-
-  /**
-   * A pooled reattach that did not take: this broker goes, and the session's row stays for the
-   * next attempt inside its window or the end its deadline records with a note.
-   */
-  /**
-   * `signal`: a step's wait for the frames already received ends with it; the broker still
-   * finishes once they are handled.
-   */
-  async detachPooled(reason: string, signal?: AbortSignal): Promise<void> {
-    this.#failure ??= reason;
-    // The Home ends this channel itself: its close is not a lost channel.
-    this.#detaching = true;
-    this.#runtimeReady = false;
-    this.#rejectReady?.(new Error(this.#failure));
-    if (
-      this.#socket.readyState === WebSocket.CONNECTING ||
-      this.#socket.readyState === WebSocket.OPEN
-    )
-      this.#socket.terminate();
-    const finished = this.#runtimeFrameTail.then(() =>
-      this.#finish("pooled", 1011, "Browser Runtime disconnected"),
-    );
-    if (!signal) return finished;
-    void finished.catch(() => undefined);
-    await untilSettledOrAborted(finished, signal);
-  }
-
-  /** The Home goes: this broker finishes here and sends nothing; its row is kept as it is. */
-  async letGoPooled(reason: string): Promise<void> {
-    this.#failure ??= reason;
-    this.#detaching = true;
-    this.#runtimeReady = false;
-    this.#rejectReady?.(new Error(this.#failure));
-    await this.#runtimeFrameTail;
-    await this.#finish("pooled", 1001, "Browser Runtime disconnected");
-  }
-
   async abort(reason: string): Promise<void> {
     this.#failure ??= reason;
-    if (this.#poolAdmission && (this.#stopping || this.#detaching)) {
-      if (this.#finishPromise) return this.#finishPromise;
-      await this.#runtimeFrameTail;
-      await this.#finish("pooled", 1011, "Browser Runtime disconnected");
-      return;
-    }
+
     this.#rejectReady?.(new Error(this.#failure));
     if (this.#socket.readyState === WebSocket.CONNECTING) this.#socket.terminate();
     else if (this.#socket.readyState === WebSocket.OPEN) this.#socket.terminate();
@@ -14054,7 +11249,6 @@ export class HostedBrowserBroker {
 
   async #waitUntilReady(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      let ready = false;
       let settled = false;
       const abortReady = (error: Error) => {
         if (settled) return;
@@ -14093,12 +11287,12 @@ export class HostedBrowserBroker {
         void handled
           .then((becameReady) => {
             if (!becameReady || settled) return;
-            if (this.#stopping || this.#detaching || !this.#runtimeReady) {
+            if (this.#stopping || !this.#runtimeReady) {
               abortReady(new Error(this.#failure ?? "Browser Runtime detached during attach."));
               return;
             }
             settled = true;
-            ready = true;
+
             clearTimeout(timeout);
             this.#rejectReady = null;
             resolve();
@@ -14111,50 +11305,10 @@ export class HostedBrowserBroker {
         abortReady(
           new Error(`Browser Runtime closed during attach (${code} ${reason.toString()}).`),
         );
-        const retired =
-          !this.#stopping &&
-          !this.#detaching &&
-          this.#poolAdmission?.retiring() &&
-          code === 1012 &&
-          reason.toString() === "browser-pool-retire";
-        // A pooled guest outlives its Runner: a close the Home did not ask for, and that the
-        // runtime did not announce as the session's end, is a lost channel whatever its code.
-        const channelLost =
-          !this.#stopping &&
-          !this.#detaching &&
-          !retired &&
-          ready &&
-          this.#poolAdmission !== undefined &&
-          !this.#runtimeEnded;
-        // A pooled session says closed only on the runtime's `closed` (or its end request's
-        // answer): never on the channel's own close, whatever its code, before or after ready.
-        const pooledOutcome = (): "closed" | "failed" | "pooled" =>
-          this.#runtimeEnded
-            ? "closed"
-            : retired || channelLost || this.#stopping || this.#detaching || this.#runtimeClosing
-              ? "pooled"
-              : "failed";
-        if (channelLost) {
-          const documents = new Map(
-            [...this.#tabs.rows].map(([surfaceId, row]) => [surfaceId, row.documentId]),
-          );
-          queueMicrotask(() => {
-            try {
-              this.#onChannelLost?.(documents);
-            } finally {
-              this.#finishChannelLoss();
-            }
-          });
-        } else {
-          this.#finishChannelLoss();
-        }
+
         void this.#runtimeFrameTail
           .then(async () => {
-            const outcome = this.#poolAdmission
-              ? pooledOutcome()
-              : this.#stopping || code === 1000
-                ? "closed"
-                : "failed";
+            const outcome = this.#stopping || code === 1000 ? "closed" : "failed";
             await this.#finish(
               outcome,
               this.#stopping ? 1000 : 1011,
@@ -14433,21 +11587,19 @@ export class HostedBrowserBroker {
       // A broker being stopped or detached never makes its row ready again: Stop or detach already
       // took it (X6).
       let becameReady = false;
-      if (!this.#runtimeReady && !this.#stopping && !this.#detaching) {
+      if (!this.#runtimeReady && !this.#stopping) {
         let readyConfirmed = true;
         if (!this.#reconnecting) {
           this.#validateInitialReady?.(this.#surfaces);
-          if (!this.#adoptedFromPool) await this.#sendSavedTabs();
+          await this.#sendSavedTabs();
           const updated = await this.#onState("ready");
           readyConfirmed = updated?.state === "ready";
         }
-        if (readyConfirmed && !this.#stopping && !this.#detaching) {
+        if (readyConfirmed && !this.#stopping) {
           becameReady = true;
           this.#reconnecting = false;
           this.#runtimeReady = true;
-          // Hold the pool gate unconditionally across the initial session.state send
-          // (including on re-attach after a Runner restart) and flush any deferred
-          // refreshSessionState() timer scheduled by #onState("ready").
+
           await this.#flushSessionState({ propagateError: true });
           this.#flushPendingReleases();
           const reconnectReady = this.#reconnectReady;
@@ -14488,7 +11640,7 @@ export class HostedBrowserBroker {
           changes.added.some((id) => this.#pendingPersonUse.has(BrowserSurfaceIdSchema.parse(id))))
       )
         this.refreshSessionState();
-      return stream.op === "end" && this.#runtimeReady && !this.#stopping && !this.#detaching;
+      return stream.op === "end" && this.#runtimeReady && !this.#stopping;
     } else if (message.type === "browser.dialog.changed") {
       if (!this.#snapshot) throw new Error("Browser Runtime snapshot is unavailable.");
       assertBrowserDialogSurface(message.dialog, this.#surfaces);
@@ -14503,14 +11655,12 @@ export class HostedBrowserBroker {
         this.#snapshot = { ...this.#snapshot, dialog: message.dialog };
     } else if (message.type === "browser.status") {
       if (!this.#snapshot) throw new Error("Browser Runtime snapshot is unavailable.");
-      // Only `closed` ends a pooled session's row; `closing` is not that (P16).
-      if (message.state === "closing") this.#runtimeClosing = true;
+
       if (message.state === "closed") this.#runtimeEnded = true;
       if (message.state === "closing") {
         this.#runtimeReady = false;
-        // A pooled session the runtime ends on its own, not on a Stop, is not the person's
-        // closing: its row stays as it is, and its end is a loss with its note.
-        if (!this.#poolAdmission || this.#stopping) await this.#onState("closing");
+
+        await this.#onState("closing");
       }
       if (message.state === "closed") this.#runtimeReady = false;
     }
@@ -14740,25 +11890,6 @@ export class HostedBrowserBroker {
       void consumer.sendText(JSON.stringify(tagged)).catch(() => undefined);
     }
     if (message.type === "browser.status" && message.state === "closed") {
-      // A pooled session the runtime ended on its own (its browser went, or its host was
-      // retired), not on a Stop: the person did not end it, so its row is not closed here. It is
-      // a loss, the pool's to record with its notes when its window ends.
-      if (this.#poolAdmission && !this.#stopping) {
-        const documents = new Map(
-          [...this.#tabs.rows].map(([surfaceId, row]) => [surfaceId, row.documentId]),
-        );
-        queueMicrotask(() => {
-          try {
-            this.#onChannelLost?.(documents);
-          } finally {
-            this.#finishChannelLoss();
-          }
-        });
-        if (this.#socket.readyState === WebSocket.OPEN)
-          this.#socket.close(1000, "Browser Runtime closed session");
-        await this.#finish("pooled", 1011, "Browser Runtime disconnected");
-        return false;
-      }
       if (message.reason === "retired") this.#stopping = true;
       if (this.#socket.readyState === WebSocket.OPEN) {
         this.#socket.close(1000, "Browser Runtime closed session");
@@ -14779,7 +11910,6 @@ export class HostedBrowserBroker {
     pending.removeAbort();
     this.#pendingCdpRequests.delete(message.requestId);
     if (message.type === "cdp.error") {
-      if (pending.submitted) pending.acknowledge?.();
       const cause = agentProtocolError(message.error);
       if (pending.bounded) {
         // A7: an answer over its limit arrived, so the command ran: it fails, naming the answer's
@@ -14836,7 +11966,6 @@ export class HostedBrowserBroker {
       pending.reject(new Error("Browser Runtime returned the wrong correlated CDP response."));
       throw new Error("Browser Runtime returned the wrong correlated CDP response.");
     }
-    if (pending.submitted) pending.acknowledge?.();
     pending.resolve(message);
   }
 
@@ -15194,9 +12323,7 @@ export class HostedBrowserBroker {
           this.#onPersonUseChanged();
         }
         this.refreshSessionState();
-        // A pooled runtime may just have been adopted: the viewer's protection reaches it before
-        // the subscription does.
-        if (this.#poolAdmission) await this.#flushSessionState();
+
         if (outlet.targetEpoch !== epoch) return Promise.resolve();
         this.#passkeys?.refresh();
         // Editing reaches a viewer only once it names what it shows, so each
@@ -15462,7 +12589,6 @@ export class HostedBrowserBroker {
         submitted = true;
         handedOff();
       },
-      undefined,
       () => !outlet.closed,
       undefined,
       outlet.commands,
@@ -15576,7 +12702,6 @@ export class HostedBrowserBroker {
     message: BrowserClientMessage,
     signal?: AbortSignal,
     onSubmit?: () => void,
-    recheck?: () => Promise<void>,
     shouldSend?: () => boolean,
     beforeWrite?: () => void,
     lane: { tail: Promise<void>; writing?: boolean } = this.#hostCommands,
@@ -15592,19 +12717,8 @@ export class HostedBrowserBroker {
           message: "Update the browser computer to reload without cache.",
         }),
       );
-    // Taken at queue time: a queued send keeps a park from starting, or vetoes one before D.
-    const admission = this.#poolAdmission;
-    let poolHold = admission?.now();
-    const admitted =
-      admission && !poolHold
-        ? lane.tail.then(async () => {
-            const ended = this.#poolEnded!.signal;
-            poolHold = await admission.wait(signal ? AbortSignal.any([signal, ended]) : ended);
-          })
-        : lane.tail;
     const generation = this.#runtimeConnectionGeneration;
-    const tail = recheck ? admitted.then(recheck) : admitted;
-    const operation = tail.then(
+    const operation = lane.tail.then(
       () =>
         new Promise<void>((resolve, reject) => {
           signal?.throwIfAborted();
@@ -15667,11 +12781,7 @@ export class HostedBrowserBroker {
             }
           }
           const frame = JSON.stringify(runtimeMessage);
-          // The pool's admission is checked here, where the bytes leave, after the last await.
-          if (admission?.refusesWrite(poolHold)) {
-            reject(new BrowserPoolAdmissionClosed("This browser is restarting or was removed."));
-            return;
-          }
+
           if (shouldSend && !shouldSend()) {
             resolve();
             return;
@@ -15691,7 +12801,7 @@ export class HostedBrowserBroker {
           }
         }),
     );
-    const settled = admission ? operation.finally(() => poolHold?.release()) : operation;
+    const settled = operation;
     lane.tail = settled.catch(() => undefined);
     return settled;
   }
@@ -15704,7 +12814,7 @@ export class HostedBrowserBroker {
   }
 
   #finish(
-    state: "closed" | "failed" | "pooled",
+    state: "closed" | "failed",
     consumerCloseCode: number,
     consumerCloseReason: string,
   ): Promise<void> {
@@ -15714,12 +12824,7 @@ export class HostedBrowserBroker {
       new OpensteerError({ code: "conflict", message: this.#failure ?? "Browser closed." }),
     );
     if (this.#sessionStateTimer) clearTimeout(this.#sessionStateTimer);
-    this.#sessionStateHold?.release();
-    this.#sessionStateHold = undefined;
-    // An ordinary broker allocates nothing for the pool here, and constructs no error.
-    this.#poolEnded?.abort(
-      new OpensteerError({ code: "conflict", message: "Browser Runtime is not connected." }),
-    );
+
     this.#historyNavigations.clear();
     this.#historyDocuments.clear();
     this.#historyIcons.clear();
@@ -15767,7 +12872,7 @@ export class HostedBrowserBroker {
       }
       this.#consumers.clear();
       try {
-        if (state !== "pooled") await this.#onState(state);
+        await this.#onState(state);
       } catch (cause) {
         throw new OpensteerError({
           cause,
@@ -15777,8 +12882,7 @@ export class HostedBrowserBroker {
         });
       } finally {
         try {
-          const transportDisconnect =
-            state === "failed" && !this.#stopping && !this.#runtimeEnded && !this.#poolAdmission;
+          const transportDisconnect = state === "failed" && !this.#stopping && !this.#runtimeEnded;
           await this.#onTerminal({ transportDisconnect });
         } finally {
           this.pageGenerations.clear();
@@ -16059,7 +13163,6 @@ export function publicProfile(record: BrowserProfileRecord): BrowserProfile {
 function publicSession(record: BrowserSessionRecord): HostedBrowserSession {
   return {
     access: "read-write",
-    ...(record.closeUnconfirmed ? { closeUnconfirmed: true as const } : {}),
     createdAt: record.createdAt.toISOString(),
     id: record.id,
     origin: record.origin,
@@ -16152,87 +13255,6 @@ function safeNavigationUrl(value: string): string {
   }
   return url.toString();
 }
-
-/** Reasons the coordinator gives when its target is over: a new one is awaited. */
-const poolOverReasons = new Set(["slot-deleted", "fenced", "browser-replaced"]);
-
-/**
- * Why a pooled browser cannot be used now, as its report says it: a target that is over is a
- * browser being set up again; a start the host refused carries its reason; calls unanswered past
- * their bound mean the browser cannot be reached.
- */
-function poolNotReady(
-  shown: ReturnType<BrowserPoolCoordinator["report"]>,
-): { readonly reason: string; readonly savedStateKept?: boolean } | undefined {
-  if (shown?.refused) {
-    if (poolOverReasons.has(shown.refused)) return { reason: "setting-up" };
-    if (
-      shown.refused === "egress-required" ||
-      shown.refused === "egress-proxy-down" ||
-      shown.savedStateKept
-    )
-      return {
-        reason: shown.refused,
-        ...(shown.savedStateKept ? { savedStateKept: true } : {}),
-      };
-    return { reason: "start-refused" };
-  }
-  if (shown?.unreachable) return { reason: "unreachable" };
-  if (shown?.proxyDown) return { reason: "egress-proxy-down" };
-  return undefined;
-}
-
-/** `promise`, or the signal's reason once it fires first; what it awaits goes on. */
-function untilSettledOrAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", abort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
-}
-
-/**
- * The lane's result; or, if `signal` fires before the lane's work has begun, undefined at once.
- * Work already begun is awaited to its end. Work that begins after the signal fired sees it and
- * returns undefined itself, so nothing is left registered.
- */
-async function enteredOrAborted<T>(
-  lane: Promise<T | undefined>,
-  entered: () => boolean,
-  signal: AbortSignal | undefined,
-): Promise<T | undefined> {
-  if (!signal) return lane;
-  if (signal.aborted && !entered()) return undefined;
-  return new Promise<T | undefined>((resolve, reject) => {
-    const abort = () => {
-      if (!entered()) resolve(undefined);
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    lane.then(
-      (value) => {
-        signal.removeEventListener("abort", abort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
-}
-
-/** How long a restart's quiesce waits for the old runtime's brokers to finish detaching. */
-const quiesceDetachMs = 15_000;
 
 function isTerminal(state: HostedBrowserSessionState): boolean {
   return state === "closed" || state === "failed";
@@ -16355,17 +13377,11 @@ interface BrowserTabOpenBudget {
   readonly signal: AbortSignal;
   readonly expiresAt: number;
   readonly abort?: (reason?: unknown) => void;
-  readonly browserSend?: PooledBrowserSend;
+
   openAccessGeneration?: number;
   admitted?: BrowserTabOpenBinding;
   initialSocket?: BrowserRuntimeConnection;
   pageRequested?: boolean;
-  poolWaitingRunnerId?: RunnerId;
-  cleanupPoolAbort?: () => void;
-  pool?: {
-    target: BrowserPoolCoordinator;
-    reservation: BrowserPoolReservation;
-  };
 }
 
 /** A7: what an agent reads when a browser command may have run and its reply cannot tell. */

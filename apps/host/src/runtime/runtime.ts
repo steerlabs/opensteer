@@ -306,13 +306,6 @@ import { RunFileRelay } from "../agents/run-file-relay.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
 import { BrowserService } from "../browser/browser-service.js";
-import {
-  startManagedBrowserPool,
-  type ManagedBrowserPoolHome,
-  type ManagedBrowserPoolStatus,
-} from "../browser/managed-pool-home.js";
-import { loadOrCreateManagedBrowserPoolKeys } from "../browser/managed-pool-keys.js";
-import { ManagedBrowserPoolUnclaimed } from "../browser/managed-pool-target.js";
 import { BrowserSourceService } from "../browser/browser-source-service.js";
 import { BrowserAttachTicketSigner } from "../browser/browser-ticket.js";
 import { HomeAddressBook } from "../browser/home-addresses.js";
@@ -638,22 +631,6 @@ export interface HostRuntimeOptions {
   readonly agentOperationHoldMs?: number;
   /** Issue and verify Run capabilities in domain time; transport/session tokens stay real. */
   readonly runCapabilityNow?: () => number;
-  /** Target polling and idle-park timings for a pooled Cloud Computer; tests shorten them. */
-  readonly managedBrowserPoolTiming?: {
-    readonly firstDelayMs?: number;
-    readonly maxDelayMs?: number;
-    readonly idleParkMs?: number | null;
-    readonly statusEveryMs?: number;
-    /** Each controller call's own deadline (10 s). */
-    readonly callTimeoutMs?: number;
-    /** How long calls may go unanswered before the target is suspected (two minutes). */
-    readonly unansweredMs?: number;
-    /** The target service's clock. */
-    readonly now?: () => Date;
-    readonly onWake?: (
-      trace: import("../browser/browser-pool-coordinator.js").BrowserPoolWakeTrace,
-    ) => void;
-  };
 }
 export async function createHostRuntime(
   config: HostConfig,
@@ -743,7 +720,6 @@ export async function createHostRuntime(
   let hostedHome: HostedHome | undefined;
   let placementWork = Promise.resolve();
   let requestPlacement: (() => void) | undefined;
-  let managedBrowserPool: ManagedBrowserPoolHome | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
@@ -1246,7 +1222,6 @@ export async function createHostRuntime(
             },
             verifier: accountGrantVerifier,
             onClaimed: () => {
-              managedBrowserPool?.targets.suspect();
               requestPlacement?.();
               void leaseKeeper?.renewNow();
               homeProblems.afterManagedClaim();
@@ -1916,12 +1891,6 @@ export async function createHostRuntime(
         privateKey: keys.privateKey,
         homeAddresses: () => homeAddresses.current().toJSON(),
       }),
-      ...(config.managedHome?.browserPool && !initialPlacement
-        ? {
-            pooledOnly: true,
-            ...(initialMain && initialPlacement === null ? { pooledRunner: initialMain } : {}),
-          }
-        : {}),
       targetResolver: runnerBrowsers,
       media: mediaHub,
       tabStills,
@@ -2985,68 +2954,6 @@ export async function createHostRuntime(
     });
     await browser.initialize(initialPlacement?.browserId);
     let runnersRegistry: RunnerRegistry | undefined;
-    let reportManagedBrowserPoolError: (error: unknown) => void = (error) => {
-      if (!(error instanceof ManagedBrowserPoolUnclaimed))
-        console.warn("Managed browser pool failed", error);
-    };
-    let logManagedBrowserPoolStatus: (_status: ManagedBrowserPoolStatus) => void = () => undefined;
-    let logManagedBrowserPoolWake: (
-      _trace: import("../browser/browser-pool-coordinator.js").BrowserPoolWakeTrace,
-    ) => void = () => undefined;
-    const startPool = async (runnerId: RunnerId | undefined) => {
-      const managedHome = config.managedHome;
-      if (!managedHome?.browserPool) return;
-      if (runnerId) browser.setPooledRunner(runnerId);
-      const poolKeys = await loadOrCreateManagedBrowserPoolKeys(dataDirectory);
-      browser.setPoolSigner(
-        new BrowserAttachTicketSigner({
-          keyId: poolKeys.ticketKey.keyId,
-          privateKey: poolKeys.ticketKey.key,
-          // A pooled guest is a browser this Home owns: it refuses the Home's addresses (G1, M2).
-          homeAddresses: () => homeAddresses.current().toJSON(),
-        }),
-      );
-      managedBrowserPool = await startManagedBrowserPool({
-        database,
-        dataDirectory,
-        cloudComputerId: managedHome.cloudComputerId,
-        keys: poolKeys,
-        runnerId,
-        resolveRunnerId: readManagedMainRunner,
-        onRunnerBound: (runnerId) => browser.setPooledRunner(runnerId),
-        environmentIds: [personalConfig.environmentId],
-        hostKey: keys.privateKey,
-        browser,
-        browserRelay,
-        passkeys: config.passkeys === true,
-        isAgentsStopped: (runnerId) =>
-          (runnersRegistry?.agentsStoppedSince(runnerId) ?? null) !== null,
-        account: {
-          controlApiOrigin: managedHome.accountOrigin,
-          hostCredential: async () =>
-            (
-              await database
-                .selectFrom("personalRemoteAccountLink")
-                .select("hostCredential")
-                .where("singletonKey", "=", "opensteer-account")
-                .where("state", "=", "active")
-                .executeTakeFirst()
-            )?.hostCredential ?? null,
-          ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
-        },
-        ...options.managedBrowserPoolTiming,
-        onStatusChanged: (status) => {
-          logManagedBrowserPoolStatus(status);
-          announceResources("browser-placement", "browser-availability", "tab");
-        },
-        onWake: (trace) => {
-          logManagedBrowserPoolWake(trace);
-          options.managedBrowserPoolTiming?.onWake?.(trace);
-        },
-        onError: (error) => reportManagedBrowserPoolError(error),
-      });
-      browser.setPooledUnavailableReason(() => managedBrowserPool!.unavailableReason());
-    };
     const enableBrowserExits = () => {
       if (hostedAccount?.deviceExit && hostedHome && runnersRegistry)
         hostedHome.exits = new BrowserExits(
@@ -3060,15 +2967,7 @@ export async function createHostRuntime(
       runnerId: RunnerId | undefined,
       placement: { browserId: string } | null | undefined,
     ) => {
-      if (
-        !hostedAccount ||
-        hostClosing ||
-        hostedHome ||
-        managedBrowserPool ||
-        placement === undefined
-      )
-        return;
-      if (!placement) return startPool(runnerId);
+      if (!hostedAccount || hostClosing || hostedHome || !placement) return;
       if (!runnerId) return;
       const settings = await findPersonalSettings(database);
       if (!settings || settings.agentHome.computerId !== runnerId) return;
@@ -3096,12 +2995,12 @@ export async function createHostRuntime(
       requestPlacement = () => {
         placementWork = placementWork
           .then(async () => {
-            if (hostClosing || hostedHome || managedBrowserPool) return;
+            if (hostClosing || hostedHome) return;
             const runnerId = await readManagedMainRunner();
-            if (!runnerId && !config.managedHome?.browserPool) return;
+            if (!runnerId) return;
             const placement = await hostedAccount.placement(runnerId);
             const current = await readManagedMainRunner();
-            if (!runnerId || current === runnerId) await bindBrowser(current, placement);
+            if (current === runnerId) await bindBrowser(current, placement);
           })
           .catch((error: unknown) => console.warn("Cloud browser placement failed", error));
       };
@@ -3819,8 +3718,6 @@ export async function createHostRuntime(
               queuePluginSync(identity);
             }
             temporaryComputers.connected(identity.runnerId, identity.connectionGeneration);
-            if (identity.runnerKind === "main" && managedBrowserPool)
-              managedBrowserPool.bindRunner(identity.runnerId);
             pluginWorkMode(identity);
             await initializePersonal();
             if (identity.runnerKind === "main") requestPlacement?.();
@@ -5179,12 +5076,6 @@ export async function createHostRuntime(
         });
       },
       onError: (error) => reportAgentWorkError(error),
-      ...(config.managedHome?.browserPool && !hostedHome
-        ? {
-            onPooledBrowserUseTiming: (trace) =>
-              app.log.info({ event: "browser_pool.browser_use.timing", ...trace }),
-          }
-        : {}),
       // After a narrowing, reset old script contexts and release tabs the new grant cannot reach.
       resetBinding: (bindingId, revision) =>
         browserScripts.resetBrowserScriptsForBinding(bindingId, revision),
@@ -5319,8 +5210,6 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          pooledBrowser: (runnerId) => browser.pooledDirectBrowser(runnerId),
-          pooledTab: (actor, tabId) => tabs.connectionTab(actor, tabId),
           origin: config.canonicalOrigin,
         }),
         agentPerson: new AgentPersonTools({
@@ -5678,12 +5567,6 @@ export async function createHostRuntime(
             }
           : {}),
         ...(config.managedHome ? { refuseLocalMainBrowserRelay: true } : {}),
-        ...(config.managedHome?.browserPool && !hostedHome
-          ? {
-              browserPoolStatus: () =>
-                hostedHome ? undefined : (managedBrowserPool?.status() ?? "no-target"),
-            }
-          : {}),
         ownerProfile,
         websiteSignIns,
         realtime,
@@ -5818,21 +5701,6 @@ export async function createHostRuntime(
       app.log.warn({ err: error }, "Owner name refresh from the Opensteer Account failed");
     reportBrowserUsageError = (error) =>
       app.log.warn({ err: error }, "Browser usage recording failed");
-    if (config.managedHome?.browserPool && !hostedHome) {
-      const cloudComputerId = config.managedHome.cloudComputerId;
-      reportManagedBrowserPoolError = (error) => {
-        if (error instanceof ManagedBrowserPoolUnclaimed) return;
-        app.log.warn({ err: error, cloudComputerId }, "Managed browser pool failed");
-      };
-      logManagedBrowserPoolStatus = (status) =>
-        app.log.info({ browserPool: status, cloudComputerId }, "Managed browser pool status");
-      logManagedBrowserPoolWake = (trace) =>
-        app.log.info(
-          { event: "browser_pool.woke", cloudComputerId, ...trace },
-          "Managed browser pool woke",
-        );
-      logManagedBrowserPoolStatus(managedBrowserPool?.status() ?? "no-target");
-    }
     // The Account's copy of this Host's signed discovery envelope is what every
     // client verifies before it will route here, and only the Host can refresh
     // it. Re-assert it on every start, whichever way this Host reaches its
@@ -6278,7 +6146,6 @@ export async function createHostRuntime(
           await servers.close();
         });
         hostedHome?.close();
-        await step("managed browser pool", () => managedBrowserPool?.close());
         await step("browser", () => browser.close());
         await step("tab previews", () => tabStills.flush());
         await step("password sign-ins", () => passwordSignIns.close());
@@ -6339,7 +6206,6 @@ export async function createHostRuntime(
     mainComputerChange?.close();
     await closeTemporaryComputers?.();
     hostedHome?.close();
-    await managedBrowserPool?.close();
     await browserProfileSeeder?.close();
     await defaultPluginsSeeder?.close();
     await pluginService?.close();

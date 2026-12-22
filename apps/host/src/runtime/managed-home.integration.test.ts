@@ -12,8 +12,6 @@ import {
   ConnectProjectionRequestSchema,
   ManagedHomeClaimAuthoritySchema,
   ManagedHomeClaimReceiptSchema,
-  managedBrowserPoolRegistrationPath,
-  managedBrowserPoolTargetPath,
   managedHomeClaimPath,
   managedWorkspaceCheckPath,
   managedWorkspaceEnrollmentPath,
@@ -100,7 +98,6 @@ function managedConfig(
     ...(primary
       ? {
           OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
-          OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
         }
       : {}),
     OPENSTEER_SIGNUP_POLICY: "closed",
@@ -471,7 +468,6 @@ it.each([true, false])(
         // Claim preceded the first main. No pool flag or restart is needed.
         await expect.poll(() => host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
         expect(host.browser.hosted?.catalog.browserId).toBe("without-pool");
-        expect(host.browser.usesPoolAdmission).toBe(false);
       }
       // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
       const join = () =>
@@ -719,7 +715,7 @@ it.each([true, false])(
         // A deployment-owned main is retired by a move, never by device removal.
         expect(computerFetch).toHaveBeenCalledTimes(2);
         await host.close();
-        // An older Account knows the pool routes but has no hosted placement route.
+        // An Account without a placement must leave the main without a browser.
         const probes: string[] = [];
         const prior = await createHostRuntime(config, {
           personalAccountGrantFetch: accountFetch,
@@ -730,10 +726,7 @@ it.each([true, false])(
               probes.push(path);
               return new Response(null, { status: 404 });
             }
-            if (
-              path === managedBrowserPoolRegistrationPath ||
-              path === managedBrowserPoolTargetPath
-            ) {
+            if (path.startsWith("/v1/cloud-computers/browser-pool/")) {
               probes.push("pool");
             }
             return account(url, init);
@@ -741,9 +734,8 @@ it.each([true, false])(
         });
         try {
           if (prior.kind !== "personal") throw new Error("Expected a personal Home");
-          await expect
-            .poll(() => probes.slice(0, 2))
-            .toEqual(["/v1/cloud-computers/browser/placement", "pool"]);
+          expect(probes).toContain("/v1/cloud-computers/browser/placement");
+          expect(probes).not.toContain("pool");
           expect(prior.browser.hosted).toBeUndefined();
           const saved = await prior.store.database
             .selectFrom("browserProfiles")
@@ -755,7 +747,7 @@ it.each([true, false])(
           await prior.close();
         }
 
-        // The operator enrolls this already-claimed computer. Restart the Home
+        // Account places this computer’s browser. Restart the Home
         // while Linux is asleep: the browser needs neither a Runner nor a pool slot.
         const issued = Promise.withResolvers<void>(),
           late = Promise.withResolvers<Response>();
@@ -878,11 +870,7 @@ it.each([true, false])(
             const path = new URL(String(url)).pathname;
             if (path === "/v1/cloud-computers/browser/placement")
               return new Response(null, { status: 403 });
-            if (
-              path === managedBrowserPoolRegistrationPath ||
-              path === managedBrowserPoolTargetPath
-            )
-              refused.push(path);
+            if (path.startsWith("/v1/cloud-computers/browser-pool/")) refused.push(path);
             return account(url, init);
           },
         });
