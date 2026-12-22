@@ -3,7 +3,7 @@ import { BrowserExitAction } from "@opensteer/control-plane-protocol/browser-exi
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { z } from "zod";
 import type { CloudComputerId } from "@opensteer/control-plane-protocol";
@@ -179,6 +179,10 @@ export async function browserErased(tx: Tx, computerId: CloudComputerId) {
     .executeTakeFirst());
 }
 
+/** What the browser service keeps of an allocation, and tells its owner by: `digestOf` there. */
+export const allocationKey = (allocation: string) =>
+  createHash("sha256").update(JSON.stringify(allocation)).digest("hex").slice(0, 32);
+
 interface Options {
   deviceExit?: boolean;
   now: () => Date;
@@ -247,6 +251,90 @@ export class CloudBrowsers {
       .where("c.deletionRequestedAt", "is", null)
       .where("c.billingStatus", "=", "active")
       .where("b.state", "in", ["first", "open"]);
+  }
+  /**
+   * Gives a computer a browser that exists already, in place of its own that nobody has opened: one
+   * whose disk another browser service hands over, under the id written on that disk. In two steps,
+   * because the browser service takes that disk only while nothing has asked it for the id. Without
+   * `allocation` it checks, writes nothing and answers one, with the `key` the disk is restored
+   * under. With it, once the disk is there, the browser becomes the computer's, known as open, so
+   * nothing ever makes an empty one of its name. Repeating that answers the same.
+   */
+  async takeOver(computerId: CloudComputerId, browser: string, allocation?: string) {
+    return this.db.transaction().execute(async (tx) => {
+      const computer = await tx
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("id", "=", computerId)
+        .where("accountId", "is not", null)
+        .where("deletionRequestedAt", "is", null)
+        .where("tombstonedAt", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
+      const rows = await tx
+        .selectFrom("cloudComputerBrowsers")
+        .selectAll()
+        .where((eb) =>
+          eb.or([
+            eb("browser", "=", browser),
+            eb.and([eb("computerId", "=", computerId), eb("state", "in", ["first", "open"])]),
+          ]),
+        )
+        .orderBy("browser")
+        // FOR UPDATE: its own unopened row is replaced.
+        .forUpdate()
+        .execute();
+      const answer = (taken: boolean, allocation: string) => ({
+        browser,
+        allocation,
+        key: allocationKey(allocation),
+        taken,
+      });
+      const known = rows.find((row) => row.browser === browser);
+      if (
+        allocation &&
+        known?.computerId === computerId &&
+        known.state === "open" &&
+        known.allocation === allocation
+      )
+        return answer(true, allocation);
+      if (known) throw new ControlPlaneError("conflict", "This Account already knows that browser");
+      const [own] = rows;
+      if (!own) throw new ControlPlaneError("conflict", "This computer has no browser yet");
+      const device = await tx
+        .selectFrom("cloudBrowserExitDevices")
+        .select("browser")
+        .where("browser", "=", own.browser)
+        .executeTakeFirst();
+      if (own.state !== "first" || own.startAttempted || device || own.claimId)
+        throw new ControlPlaneError("conflict", "This computer's own browser is in use");
+      if (!allocation) return answer(false, randomUUID());
+      await tx
+        .updateTable("cloudComputerBrowsers")
+        .set({ state: "closing" })
+        .where("browser", "=", own.browser)
+        .execute();
+      await tx
+        .insertInto("cloudComputerBrowsers")
+        .values({
+          browser,
+          allocation,
+          computerId,
+          deploymentId: own.deploymentId,
+          state: "open",
+          startAttempted: true,
+        })
+        .execute();
+      // Who signed out before stays signed out.
+      await tx
+        .updateTable("cloudBrowserSignIns")
+        .set({ browser })
+        .where("browser", "=", own.browser)
+        .execute();
+      await tx.deleteFrom("cloudComputerBrowsers").where("browser", "=", own.browser).execute();
+      return answer(true, allocation);
+    });
   }
   /** The Home's browser, or null while there is none or nothing runs browsers yet. A suspended
    * computer keeps its own: only opening it is refused. */
