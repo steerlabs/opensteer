@@ -1,5 +1,6 @@
 import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,11 +9,14 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
 import {
+  CloudComputerClaimReceiptRequestSchema,
+  CloudComputerClaimRequestSchema,
   CloudComputerIdSchema,
+  cloudComputerClaimPath,
+  cloudComputerClaimReceiptPath,
   ConnectProjectionRequestSchema,
   ManagedHomeClaimAuthoritySchema,
   ManagedHomeClaimReceiptSchema,
-  managedHomeClaimPath,
   managedWorkspaceCheckPath,
   managedWorkspaceEnrollmentPath,
   managedWorkspaceWakePath,
@@ -22,6 +26,8 @@ import {
   type PersonalHostAccessRouteEnvelope,
   managedHomeClaimReceiptSigningBytes,
   type ManagedHomeClaimClaims,
+  type ManagedHomeClaimReceipt,
+  type ManagedHomeClaimRequest,
 } from "@opensteer/control-plane-protocol";
 import {
   hostLeasePath,
@@ -166,20 +172,68 @@ async function assertion(
     .sign(accountKeys.privateKey);
 }
 
-function claim(
-  host: PersonalHostRuntime,
-  token: string,
-  code = setupCode,
-  credential = hostCredential,
-) {
-  return host.app.inject({
-    method: "POST",
-    url: managedHomeClaimPath,
-    headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
-    payload: { schemaVersion: 1, setupCode: code, assertion: token, hostCredential: credential },
-  });
+/**
+ * The Account a Home asks for its claim. Each claim given here answers with the Home's receipt, or
+ * with undefined once the Home asks again without one: it refused. The Account never confirms a
+ * receipt until `done`, so the Home keeps asking.
+ */
+function claimingAccount() {
+  let give: ((claim: ManagedHomeClaimRequest | null) => void) | undefined;
+  let asked = Promise.withResolvers<void>();
+  let answer: ((receipt: ManagedHomeClaimReceipt | undefined) => void) | undefined;
+  let done = false;
+  const settle = (receipt?: ManagedHomeClaimReceipt) => {
+    answer?.(receipt);
+    answer = undefined;
+  };
+  return {
+    done: () => {
+      done = true;
+      give?.(null);
+    },
+    /** What `next` does, with the claim's two routes in front of it. */
+    fetch:
+      (next: typeof globalThis.fetch): typeof globalThis.fetch =>
+      async (url, init) => {
+        const id = CloudComputerIdSchema.parse(cloudComputerId);
+        const path = new URL(String(url)).pathname;
+        if (path === cloudComputerClaimPath(id)) {
+          expect(new Headers(init?.headers).get("authorization")).toMatch(/^Basic /u);
+          CloudComputerClaimRequestSchema.parse(JSON.parse(String(init?.body)));
+          settle();
+          if (done) return Response.json({ claim: null });
+          const offered = new Promise<ManagedHomeClaimRequest | null>((resolve) => {
+            give = resolve;
+          });
+          asked.resolve();
+          const claim = await Promise.race([
+            offered,
+            once(init!.signal!, "abort").then(() => {
+              throw new Error("The Home stopped asking");
+            }),
+          ]);
+          return Response.json({ claim });
+        }
+        if (path === cloudComputerClaimReceiptPath(id)) {
+          const body = CloudComputerClaimReceiptRequestSchema.parse(JSON.parse(String(init?.body)));
+          settle(body.receipt);
+          return done ? Response.json({ recorded: true }) : new Response(null, { status: 503 });
+        }
+        return next(url, init);
+      },
+    async claim(token: string, code = setupCode, credential = hostCredential) {
+      while (!give) await asked.promise;
+      const receipt = new Promise<ManagedHomeClaimReceipt | undefined>((resolve) => {
+        answer = resolve;
+      });
+      const offer = give;
+      give = undefined;
+      asked = Promise.withResolvers();
+      offer({ schemaVersion: 1, setupCode: code, assertion: token, hostCredential: credential });
+      return receipt;
+    },
+  };
 }
-
 it("is claimed once by its Account's signed assertion, and by nothing else", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-home-"));
@@ -189,11 +243,13 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
     proof: randomBytes(32).toString("base64url"),
   };
   let linkSubject: string | undefined;
+  const account = claimingAccount();
   try {
     const { host } = await ownTestDatabaseProducer(database.url, async () => {
       const runtime = await createHostRuntime(config, {
         personalAccountGrantFetch: accountFetch,
-        accountControlFetch: async (url, init) => {
+        managedClaimRetryMs: 1,
+        accountControlFetch: account.fetch(async (url, init) => {
           if (
             String(url) !==
             accountOrigin + "/v1/cloud-computers/" + cloudComputerId + "/workspace/check"
@@ -210,7 +266,7 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
           if (check.permit.proof !== permit.proof || !linkSubject)
             return new Response(null, { status: 403 });
           return Response.json({ subject: linkSubject, requestId: check.permit.requestId });
-        },
+        }),
       });
       if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
       return { host: runtime, close: () => runtime.close() };
@@ -231,43 +287,33 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
       error: { reason: "managed-home-setup-link-refused" },
     });
 
-    const refusals: [Promise<string>, string | undefined, number][] = [
-      [
-        assertion(identity, { authority: { deploymentId: createId("deployment") } }),
-        undefined,
-        403,
-      ],
-      [
-        assertion(identity, { authority: { hostKeyFingerprint: `sha256:${"b".repeat(43)}` } }),
-        undefined,
-        403,
-      ],
+    // Nobody can hand this Home a claim: it takes one only from the Account it asked.
+    const pushed = await host.app.inject({
+      method: "POST",
+      url: "/v1/managed-home/claim",
+      headers: { host: "cc-home.example.test", origin: home, ...apiVersionHeaders() },
+      payload: {},
+    });
+    expect(pushed.statusCode).toBe(404);
+
+    const refusals: [Promise<string>, string?][] = [
+      [assertion(identity, { authority: { deploymentId: createId("deployment") } })],
+      [assertion(identity, { authority: { hostKeyFingerprint: `sha256:${"b".repeat(43)}` } })],
       // Built from another installation's discovery: not this Home.
-      [
-        assertion(identity, { authority: { hostInstanceId: createId("hostInstance") } }),
-        undefined,
-        403,
-      ],
-      [assertion(identity, { generation: generation - 1 }), undefined, 409],
-      [assertion(identity, { credential: `osc_${"x".repeat(43)}` }), undefined, 403],
-      [assertion(identity, { issuedAt: Math.floor(Date.now() / 1_000) - 600 }), undefined, 403],
-      [assertion(identity), randomBytes(32).toString("base64url"), 403],
+      [assertion(identity, { authority: { hostInstanceId: createId("hostInstance") } })],
+      [assertion(identity, { generation: generation - 1 })],
+      [assertion(identity, { credential: `osc_${"x".repeat(43)}` })],
+      [assertion(identity, { issuedAt: Math.floor(Date.now() / 1_000) - 600 })],
+      [assertion(identity), randomBytes(32).toString("base64url")],
     ];
-    for (const [token, code, status] of refusals)
-      expect((await claim(host, await token, code)).statusCode).toBe(status);
+    for (const [token, code] of refusals)
+      expect(await account.claim(await token, code)).toBeUndefined();
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([]);
 
-    // Two Accounts race for the same code: exactly one becomes the owner.
-    const subjects = [
-      "acct_0192f4a1-2222-4000-8000-000000000002",
-      "acct_0192f4a1-3333-4000-8000-000000000003",
-    ];
-    const raced = await Promise.all(
-      subjects.map(async (subject) => claim(host, await assertion(identity, { subject }))),
-    );
-    expect(raced.map((response) => response.statusCode).sort()).toEqual([200, 409]);
-    const winner = raced.findIndex((response) => response.statusCode === 200);
-    const receipt = ManagedHomeClaimReceiptSchema.parse(raced[winner]!.json());
+    const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
+    const stranger = "acct_0192f4a1-3333-4000-8000-000000000003";
+    const answered = await account.claim(await assertion(identity, { subject }));
+    const receipt = ManagedHomeClaimReceiptSchema.parse(answered);
     const enroll = async (proof = permit.proof) =>
       host.app.inject({
         method: "POST",
@@ -276,9 +322,9 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
         payload: { ...permit, proof },
       });
     expect((await enroll()).statusCode).toBe(403);
-    linkSubject = subjects[1 - winner];
+    linkSubject = stranger;
     expect((await enroll()).statusCode).toBe(403);
-    linkSubject = subjects[winner];
+    linkSubject = subject;
     expect((await enroll("x".repeat(43))).statusCode).toBe(403);
     const originGrant = await enroll();
     expect(originGrant.statusCode, originGrant.statusCode === 200 ? "" : originGrant.body).toBe(
@@ -290,7 +336,7 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
     expect(originGrant.body).not.toContain(config.managedHome!.oidc.clientSecret);
     expect((await enroll()).json().token).toBe(originGrant.json().token);
     expect(receipt.document).toMatchObject({
-      account: { issuer: accountOrigin, subject: subjects[winner] },
+      account: { issuer: accountOrigin, subject },
       authority: { canonicalOrigin: home, ...identity },
       claim: { cloudComputerId, generation },
       linkGeneration,
@@ -311,28 +357,20 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
     ).toBe(true);
 
     // The same claim again, with a fresh assertion, answers the first receipt.
-    const replay = await claim(host, await assertion(identity, { subject: subjects[winner]! }));
-    expect(replay.statusCode).toBe(200);
-    expect(replay.json()).toEqual(receipt);
+    expect(await account.claim(await assertion(identity, { subject }))).toEqual(receipt);
     // The receipt names the credential it installed; the same claim with another is refused.
     expect(receipt.document.hostCredentialSha256).toBe(
       createHash("sha256").update(hostCredential).digest("base64url"),
     );
     const otherCredential = `osc_${randomBytes(32).toString("base64url")}`;
-    const swapped = await claim(
-      host,
-      await assertion(identity, { subject: subjects[winner]!, credential: otherCredential }),
-      setupCode,
-      otherCredential,
-    );
-    expect(swapped.statusCode).toBe(409);
+    const swapped = await assertion(identity, { subject, credential: otherCredential });
+    expect(await account.claim(swapped, setupCode, otherCredential)).toBeUndefined();
     // A Cloud Computer stays linked to the Account that owns it; nothing is written.
     await expect(refuseManagedAccountUnlink(host.store.database)).rejects.toMatchObject({
       reason: "managed-home-unlink-refused",
     });
-    expect(
-      (await claim(host, await assertion(identity, { subject: subjects[1 - winner]! }))).statusCode,
-    ).toBe(409);
+    expect(await account.claim(await assertion(identity, { subject: stranger }))).toBeUndefined();
+    account.done();
 
     // One owner, linked to that Account for sign-in and for push.
     await expect(
@@ -349,7 +387,7 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
         issuer: accountOrigin,
         linkGeneration,
         state: "active",
-        subject: subjects[winner],
+        subject,
       },
     ]);
     const configured = await host.app.inject({
@@ -392,7 +430,8 @@ it.each([true, false])(
     let asks = 0;
     const wakes: RequestInit[] = [];
     const sockets: PrimaryConnection["socket"][] = [];
-    const account: typeof globalThis.fetch = async (url, init) => {
+    const claiming = claimingAccount();
+    const account = claiming.fetch(async (url, init) => {
       if (!primary && String(url) === accountOrigin + "/v1/cloud-computers/browser/placement") {
         asks++;
         return Response.json({ hosted: { browserId: "without-pool" } });
@@ -422,7 +461,7 @@ it.each([true, false])(
         return new Response(null, { status: 204 });
       }
       return new Response(null, { status: 404 });
-    };
+    });
     try {
       const { host } = await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
@@ -435,7 +474,8 @@ it.each([true, false])(
       });
       await host.listen();
       const { identity } = await discoverHome(host);
-      expect((await claim(host, await assertion(identity, { subject }))).statusCode).toBe(200);
+      expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
+      claiming.done();
       // The durable queue holds all new work until the linked Home has an Account lease.
       await expect
         .poll(
@@ -1009,12 +1049,14 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     }
     return Response.json({ error: { code: "not_found" } }, { status: 404 });
   };
+  const claiming = claimingAccount();
   let identity = { deploymentId: "", hostInstanceId: "", hostKeyFingerprint: "" };
   const start = async () =>
     (
       await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
           personalAccountGrantFetch: account,
+          accountControlFetch: claiming.fetch(account),
           accountDirectoryFetch: account,
           managedConnectorBinary: binary,
         });
@@ -1027,7 +1069,8 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     identity = (await discoverHome(host)).identity;
     stable = `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.example.test`;
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
-    expect((await claim(host, await assertion(identity, { subject }))).statusCode).toBe(200);
+    expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
+    claiming.done();
     // Claimed, it turns its Connect route on by itself, once its Account link is active.
     await host.close();
     host = await start();

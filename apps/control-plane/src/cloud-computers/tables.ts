@@ -40,8 +40,6 @@ export interface CloudComputerTable {
   oidcClientId: string | null;
   sealedOidcClientSecret: string | null;
   sealedHostCredential: string | null;
-  claimAttempt: Generated<number>;
-  claimNextAt: NullableTimestamp;
   claimError: string | null;
   readinessStartedAt: Timestamp;
   phase: CloudComputerReport["phase"];

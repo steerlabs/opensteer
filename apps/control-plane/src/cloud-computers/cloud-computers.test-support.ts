@@ -16,6 +16,9 @@ import {
   CloudComputerIdentitySchema,
   cloudComputerBootPath,
   cloudComputerBootCompletePath,
+  cloudComputerClaimPath,
+  cloudComputerClaimReceiptPath,
+  CloudComputerClaimResponseSchema,
   cloudComputerLeasePath,
   cloudComputerLeaseHeader,
   cloudComputerStatusPath,
@@ -25,21 +28,18 @@ import {
   ManagedHomeClaimClaimsSchema,
   ManagedHomeClaimReceiptDocumentSchema,
   ManagedHomeClaimReceiptSchema,
-  ManagedHomeClaimRequestSchema,
-  managedHomeClaimPath,
   managedHomeClaimReceiptSigningBytes,
   type CloudComputerNegotiatedBoot,
   type CloudComputerDesired,
   type CloudComputerReport,
   type ControlPlaneAccountId,
   type ManagedHomeClaimReceipt,
+  type ManagedHomeClaimRequest,
 } from "@opensteer/control-plane-protocol";
 import {
   HostDiscoveryDocumentSchema,
-  hostApiVersion,
   hostDiscoverySigningBytes,
   hostKeyFingerprint,
-  minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
@@ -54,7 +54,7 @@ import { ControlPlaneStore } from "../database/store.js";
 import { googleServiceAccountVerifier } from "./provisioner-verifier.js";
 import { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { createControlPlaneServer } from "../server/server.js";
-import { CloudComputerClaimer, HttpManagedHomeClient } from "./claim.js";
+import { CloudComputerClaims } from "./claim.js";
 import { loadCloudComputerConfig } from "./config.js";
 import { CloudComputerStore } from "./store.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
@@ -190,28 +190,19 @@ export function cloudComputerFixture(
   const connectLifecycle = new ConnectLifecycleService(database, connectProvider, {
     managedConnectDomain: "connect.test.invalid",
   });
-  const kickBootstrap = vi.fn<() => void>();
   const kickBilling = vi.fn<() => void>();
-  const claimErrors: unknown[] = [];
+  const claims = new CloudComputerClaims({
+    store: cloud,
+    issuer: publicOrigin,
+    sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
+    now: () => now.getTime(),
+  });
   const directory = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
-  const claimer = (
-    fetch: typeof globalThis.fetch,
-    store: ConstructorParameters<typeof CloudComputerClaimer>[0]["store"] = cloud,
-  ) =>
-    new CloudComputerClaimer({
-      store,
-      home: new HttpManagedHomeClient({ fetch }),
-      issuer: publicOrigin,
-      sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
-      onError: (error) => claimErrors.push(error),
-      now: () => now.getTime(),
-    });
 
   /**
-   * A Home behind exactly the two routes Account calls, making the same checks
-   * the real Host makes (pinned in apps/host managed-home.integration.test.ts):
-   * the Account's EdDSA assertion against its live JWKS, every binding, the
-   * setup code against the digest it booted with, one owner, replay.
+   * A booted Home that asks for its owner, making the same checks the real Host makes (pinned in
+   * apps/host managed-home.integration.test.ts): the Account's EdDSA assertion against its live
+   * JWKS, every binding, the setup code against the digest it booted with, one owner, replay.
    */
   function fakeHome(input: {
     readonly hostname: string;
@@ -244,22 +235,11 @@ export function cloudComputerFixture(
     } = {
       claims: 0,
     };
-    const answer = (status: number) => Response.json({ error: { status } }, { status });
-    const fetch: typeof globalThis.fetch = async (target, init) => {
-      const url = new URL(String(target));
-      expect(url.origin).toBe(origin);
-      if (url.pathname === "/.well-known/opensteer")
-        return Response.json({
-          kind: "personal",
-          apiVersion: minimumHostApiVersion,
-          currentApiVersion: hostApiVersion,
-          authority,
-          bootstrapMethods: ["oidc"],
-          capabilities: [],
-        });
-      if (url.pathname !== managedHomeClaimPath) return answer(404);
+    /** The Home's own answer to a claim: its receipt, or undefined where it refuses. */
+    const take = async (
+      request: ManagedHomeClaimRequest,
+    ): Promise<ManagedHomeClaimReceipt | undefined> => {
       state.claims += 1;
-      const request = ManagedHomeClaimRequestSchema.parse(JSON.parse(String(init?.body)));
       const jwks = await http({ method: "GET", url: "/api/auth/jwks" });
       let claims;
       try {
@@ -271,7 +251,7 @@ export function cloudComputerFixture(
         });
         claims = ManagedHomeClaimClaimsSchema.parse(verified.payload);
       } catch {
-        return answer(403);
+        return undefined;
       }
       if (
         claims.authority.deploymentId !== document.deploymentId ||
@@ -281,14 +261,13 @@ export function cloudComputerFixture(
           createHash("sha256").update(request.hostCredential).digest("base64url") ||
         digestSecret(request.setupCode) !== input.boot.setupCodeDigest
       )
-        return answer(403);
+        return undefined;
       if (
         claims.claim.cloudComputerId !== input.boot.managedHome?.cloudComputerId ||
         claims.claim.generation !== input.boot.managedHome.generation
       )
-        return answer(409);
-      if (state.receipt)
-        return state.owner === claims.sub ? Response.json(state.receipt) : answer(409);
+        return undefined;
+      if (state.receipt) return state.owner === claims.sub ? state.receipt : undefined;
       const receiptDocument = ManagedHomeClaimReceiptDocumentSchema.parse({
         purpose: "opensteer-managed-home-claim-receipt",
         documentVersion: 1,
@@ -315,9 +294,32 @@ export function cloudComputerFixture(
       });
       state.owner = claims.sub;
       state.hostCredential = request.hostCredential;
-      return Response.json(state.receipt);
+      return state.receipt;
     };
-    return { fetch, state };
+    const post = (url: string, payload: object) => {
+      const oidc = input.boot.managedHome!.oidc;
+      return http({
+        method: "POST",
+        url,
+        headers: {
+          authorization: `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
+        },
+        payload,
+      });
+    };
+    const id = input.boot.managedHome!.cloudComputerId;
+    const ask = () => post(cloudComputerClaimPath(id), { authorityEnvelope: authority });
+    const send = (receipt: ManagedHomeClaimReceipt) =>
+      post(cloudComputerClaimReceiptPath(id), { authorityEnvelope: authority, receipt });
+    /** One whole exchange, as the Host makes it. Whether Account recorded the receipt. */
+    const claim = async (): Promise<boolean> => {
+      const offered = await ask();
+      if (offered.statusCode !== 200) return false;
+      const { claim: request } = CloudComputerClaimResponseSchema.parse(offered.json());
+      const receipt = request && (await take(request));
+      return receipt ? (await send(receipt)).statusCode === 200 : false;
+    };
+    return { ask, claim, send, take, state };
   }
   const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let provisionerToken: string;
@@ -386,7 +388,7 @@ export function cloudComputerFixture(
         },
         cloudComputers: {
           store: cloud,
-          kickBootstrap,
+          claims,
           kickBilling,
           stripeWebhookSecret: webhookSecret,
           verifyProvisioner: googleServiceAccountVerifier({
@@ -411,7 +413,6 @@ export function cloudComputerFixture(
       .deleteFrom("deployments")
       .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
       .execute();
-    claimErrors.length = 0;
     checkout.mockClear();
     eraseKey.mockReset().mockImplementation(vault.destroy);
     purge.mockReset().mockResolvedValue(true);
@@ -425,7 +426,6 @@ export function cloudComputerFixture(
     billingAttention.mockClear();
     stripe.findCheckout.mockReset().mockResolvedValue(undefined);
     stripe.validateOffer.mockReset().mockResolvedValue(undefined);
-    kickBootstrap.mockClear();
     kickBilling.mockClear();
     logs.length = 0;
     now = new Date();
@@ -693,11 +693,8 @@ export function cloudComputerFixture(
     cloud,
     connectProvider,
     connectLifecycle,
-    kickBootstrap,
     kickBilling,
-    claimErrors,
     directory,
-    claimer,
     fakeHome,
     get provisionerToken() {
       return provisionerToken;

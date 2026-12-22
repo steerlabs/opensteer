@@ -135,7 +135,7 @@ integration("shared service and a personal Linux main computer", () => {
       bound,
       ready,
       health,
-      claim: () => f.claimer(home.fetch).runOnce(),
+      claim: () => home.claim(),
     };
   }
   it("keeps the original named clock across checkout retries and shared controller reads", async () => {
@@ -231,11 +231,11 @@ integration("shared service and a personal Linux main computer", () => {
     async (first) => {
       const { account, bound, id, health, claim, ready, authorization } = await firstBoot();
       await health(false);
-      if (first === "claim") expect(await claim()).toBe(1);
+      if (first === "claim") expect(await claim()).toBe(true);
       else await health();
       expect(setup).not.toHaveBeenCalled();
       if (first === "claim") await Promise.all([health(), health()]);
-      else expect(await claim()).toBe(1);
+      else expect(await claim()).toBe(true);
       await Promise.all([ready(), health(), ready()]);
       expect(setup).toHaveBeenCalledExactlyOnceWith(expect.anything(), id);
       expect(await f.cloud.show(id)).toMatchObject({ personalLinux: true, status: "ready" });
@@ -255,7 +255,7 @@ integration("shared service and a personal Linux main computer", () => {
   );
   it("retries a capacity refusal without side effects on reads, suspension or a manual first change", async () => {
     const { account, id, health, claim, ready } = await firstBoot();
-    expect(await claim()).toBe(1);
+    expect(await claim()).toBe(true);
     setup.mockResolvedValueOnce(false);
     await health();
     await f.cloud.show(id);
@@ -278,7 +278,7 @@ integration("shared service and a personal Linux main computer", () => {
 
   it("requires the provider to verify the computer’s enrollment permit", async () => {
     const { id, account, bound, authorization, claim, health } = await firstBoot();
-    expect(await claim()).toBe(1);
+    expect(await claim()).toBe(true);
     await health();
     const requestId = randomUUID();
     const check = () =>

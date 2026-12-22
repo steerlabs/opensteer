@@ -2243,6 +2243,394 @@
       }
     ]
   },
+  "CloudComputerClaimReceiptRequestSchema": {
+    "type": "object",
+    "properties": {
+      "authorityEnvelope": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "canonicalOrigin": {
+                "type": "string",
+                "format": "uri"
+              },
+              "deploymentId": {
+                "type": "string",
+                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostInstanceId": {
+                "type": "string",
+                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostKey": {
+                "type": "object",
+                "properties": {
+                  "algorithm": {
+                    "type": "string",
+                    "const": "Ed25519"
+                  }
+                },
+                "required": [
+                  "algorithm"
+                ],
+                "additionalProperties": false
+              },
+              "deploymentShape": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "personal"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "canonicalOrigin",
+              "deploymentId",
+              "hostInstanceId",
+              "hostKey",
+              "deploymentShape"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{40,200}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "receipt": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "purpose": {
+                "type": "string",
+                "const": "opensteer-managed-home-claim-receipt"
+              },
+              "documentVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "account": {
+                "type": "object",
+                "properties": {
+                  "issuer": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "format": "uri"
+                  },
+                  "subject": {
+                    "type": "string",
+                    "pattern": "^acct_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "issuer",
+                  "subject"
+                ],
+                "additionalProperties": false
+              },
+              "authority": {
+                "type": "object",
+                "properties": {
+                  "canonicalOrigin": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "format": "uri"
+                  },
+                  "deploymentId": {
+                    "type": "string",
+                    "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "hostKeyFingerprint": {
+                    "type": "string",
+                    "pattern": "^sha256:[A-Za-z0-9_-]{43}$"
+                  },
+                  "hostInstanceId": {
+                    "type": "string",
+                    "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "canonicalOrigin",
+                  "deploymentId",
+                  "hostKeyFingerprint",
+                  "hostInstanceId"
+                ],
+                "additionalProperties": false
+              },
+              "claim": {
+                "type": "object",
+                "properties": {
+                  "cloudComputerId": {
+                    "type": "string",
+                    "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "cloudComputerId",
+                  "generation"
+                ],
+                "additionalProperties": false
+              },
+              "linkGeneration": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "hostCredentialSha256": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "claimedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              }
+            },
+            "required": [
+              "purpose",
+              "documentVersion",
+              "account",
+              "authority",
+              "claim",
+              "linkGeneration",
+              "hostCredentialSha256",
+              "claimedAt"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{59}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "authorityEnvelope",
+      "receipt"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimReceiptResponseSchema": {
+    "type": "object",
+    "properties": {
+      "recorded": {
+        "type": "boolean",
+        "const": true
+      }
+    },
+    "required": [
+      "recorded"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimRequestSchema": {
+    "type": "object",
+    "properties": {
+      "authorityEnvelope": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "canonicalOrigin": {
+                "type": "string",
+                "format": "uri"
+              },
+              "deploymentId": {
+                "type": "string",
+                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostInstanceId": {
+                "type": "string",
+                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostKey": {
+                "type": "object",
+                "properties": {
+                  "algorithm": {
+                    "type": "string",
+                    "const": "Ed25519"
+                  }
+                },
+                "required": [
+                  "algorithm"
+                ],
+                "additionalProperties": false
+              },
+              "deploymentShape": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "personal"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "canonicalOrigin",
+              "deploymentId",
+              "hostInstanceId",
+              "hostKey",
+              "deploymentShape"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{40,200}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "authorityEnvelope"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimResponseSchema": {
+    "type": "object",
+    "properties": {
+      "claim": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "setupCode": {
+                "type": "string",
+                "minLength": 32,
+                "maxLength": 4096
+              },
+              "assertion": {
+                "type": "string",
+                "minLength": 64,
+                "maxLength": 16384,
+                "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+              },
+              "hostCredential": {
+                "type": "string",
+                "pattern": "^osc_[A-Za-z0-9_-]{43}$"
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "setupCode",
+              "assertion",
+              "hostCredential"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "claim"
+    ],
+    "additionalProperties": false
+  },
   "CloudComputerDeleteRequestSchema": {
     "type": "object",
     "properties": {
@@ -13325,174 +13713,6 @@
       "claim",
       "owner",
       "link"
-    ],
-    "additionalProperties": false
-  },
-  "ManagedHomeClaimReceiptSchema": {
-    "type": "object",
-    "properties": {
-      "document": {
-        "type": "object",
-        "properties": {
-          "purpose": {
-            "type": "string",
-            "const": "opensteer-managed-home-claim-receipt"
-          },
-          "documentVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "account": {
-            "type": "object",
-            "properties": {
-              "issuer": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "subject": {
-                "type": "string",
-                "pattern": "^acct_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              }
-            },
-            "required": [
-              "issuer",
-              "subject"
-            ],
-            "additionalProperties": false
-          },
-          "authority": {
-            "type": "object",
-            "properties": {
-              "canonicalOrigin": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "deploymentId": {
-                "type": "string",
-                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              },
-              "hostKeyFingerprint": {
-                "type": "string",
-                "pattern": "^sha256:[A-Za-z0-9_-]{43}$"
-              },
-              "hostInstanceId": {
-                "type": "string",
-                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              }
-            },
-            "required": [
-              "canonicalOrigin",
-              "deploymentId",
-              "hostKeyFingerprint",
-              "hostInstanceId"
-            ],
-            "additionalProperties": false
-          },
-          "claim": {
-            "type": "object",
-            "properties": {
-              "cloudComputerId": {
-                "type": "string",
-                "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              },
-              "generation": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "cloudComputerId",
-              "generation"
-            ],
-            "additionalProperties": false
-          },
-          "linkGeneration": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
-          },
-          "hostCredentialSha256": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
-          },
-          "claimedAt": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          }
-        },
-        "required": [
-          "purpose",
-          "documentVersion",
-          "account",
-          "authority",
-          "claim",
-          "linkGeneration",
-          "hostCredentialSha256",
-          "claimedAt"
-        ],
-        "additionalProperties": false
-      },
-      "publicKey": {
-        "type": "object",
-        "properties": {
-          "algorithm": {
-            "type": "string",
-            "const": "Ed25519"
-          },
-          "spki": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{59}$"
-          }
-        },
-        "required": [
-          "algorithm",
-          "spki"
-        ],
-        "additionalProperties": false
-      },
-      "signature": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_-]{86}$"
-      }
-    },
-    "required": [
-      "document",
-      "publicKey",
-      "signature"
-    ],
-    "additionalProperties": false
-  },
-  "ManagedHomeClaimRequestSchema": {
-    "type": "object",
-    "properties": {
-      "schemaVersion": {
-        "type": "number",
-        "const": 1
-      },
-      "setupCode": {
-        "type": "string",
-        "minLength": 32,
-        "maxLength": 4096
-      },
-      "assertion": {
-        "type": "string",
-        "minLength": 64,
-        "maxLength": 16384,
-        "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
-      },
-      "hostCredential": {
-        "type": "string",
-        "pattern": "^osc_[A-Za-z0-9_-]{43}$"
-      }
-    },
-    "required": [
-      "schemaVersion",
-      "setupCode",
-      "assertion",
-      "hostCredential"
     ],
     "additionalProperties": false
   },

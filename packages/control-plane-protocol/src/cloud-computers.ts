@@ -5,6 +5,7 @@ import {
   HostKeyFingerprintSchema,
   TimeZoneSchema,
 } from "@opensteer/core";
+import { HostDiscoveryEnvelopeSchema } from "@opensteer/deployment-authority/authority";
 import { z } from "zod";
 import { ControlPlaneAccountIdSchema, prefixedIdSchema } from "./account-id.js";
 
@@ -749,9 +750,6 @@ export const accountCloudComputerSuspendPath = (id: CloudComputerId) =>
 export const accountCloudComputerResumePath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/resume`;
 
-/** The Home route the Account claims a ready managed Home on, once. */
-export const managedHomeClaimPath = "/v1/managed-home/claim";
-
 const base64Url43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 
 /** The exact Home a claim is for: what the Account pinned when the Home reported ready. */
@@ -877,6 +875,36 @@ export const ManagedHomeClaimReceiptSchema = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
 });
 export type ManagedHomeClaimReceipt = z.infer<typeof ManagedHomeClaimReceiptSchema>;
+
+/**
+ * A booted Home asks its Account whom it belongs to, with its own client credentials and its signed
+ * discovery, and answers with its receipt. It always dials out: nothing has to reach it.
+ */
+export const cloudComputerClaimPath = (id: CloudComputerId) => `/v1/cloud-computers/${id}/claim`;
+export const cloudComputerClaimReceiptPath = (id: CloudComputerId) =>
+  `${cloudComputerClaimPath(id)}/receipt`;
+export const CloudComputerClaimRequestSchema = z.strictObject({
+  authorityEnvelope: HostDiscoveryEnvelopeSchema,
+});
+export type CloudComputerClaimRequest = z.infer<typeof CloudComputerClaimRequestSchema>;
+export const CloudComputerClaimResponseSchema = z.strictObject({
+  /** Null once the Account has the Home's receipt: nothing is left to do. */
+  claim: ManagedHomeClaimRequestSchema.nullable(),
+});
+export type CloudComputerClaimResponse = z.infer<typeof CloudComputerClaimResponseSchema>;
+export const CloudComputerClaimReceiptRequestSchema = z.strictObject({
+  authorityEnvelope: HostDiscoveryEnvelopeSchema,
+  receipt: ManagedHomeClaimReceiptSchema,
+});
+export type CloudComputerClaimReceiptRequest = z.infer<
+  typeof CloudComputerClaimReceiptRequestSchema
+>;
+export const CloudComputerClaimReceiptResponseSchema = z.strictObject({
+  recorded: z.literal(true),
+});
+export type CloudComputerClaimReceiptResponse = z.infer<
+  typeof CloudComputerClaimReceiptResponseSchema
+>;
 
 /** Exact bytes the Home signs, in a fixed field order every runtime agrees on. */
 export function managedHomeClaimReceiptSigningBytes(

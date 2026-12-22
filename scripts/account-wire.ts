@@ -84,6 +84,9 @@ const retiredBrowserPool = [
   "CloudComputerSnapshotBootSchema/properties/browserPoolNetwork",
   "CloudComputerLeaseSchema/properties/poolNetwork",
   "CloudComputerLeaseSchema/properties/poolAdminPort",
+  // Now parts of the exchange a Cloud Computer's Home itself opens with its Account.
+  "ManagedHomeClaimReceiptSchema",
+  "ManagedHomeClaimRequestSchema",
 ].map((name) => `${name} was removed`);
 
 /**

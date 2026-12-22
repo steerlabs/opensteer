@@ -274,7 +274,7 @@ import {
   managedWorkspaceComputer,
   managedWorkspaceEnrollment,
 } from "../identity/managed-workspace.js";
-import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
+import { ManagedHomeClaimer, ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
 import { ManagedConnector } from "../access/managed-connector.js";
@@ -607,6 +607,8 @@ export interface HostRuntimeOptions {
   readonly phoneUpdateRelease?: () => AgentPhoneUpdateRelease | null;
   readonly accountControlFetch?: typeof globalThis.fetch;
   readonly accountDirectoryFetch?: typeof globalThis.fetch;
+  /** The first wait before a Cloud Computer's Home asks for its claim again; tests shorten it. */
+  readonly managedClaimRetryMs?: number;
   /** Where a Cloud Computer's Host finds `cloudflared`; tests point it at a stand-in. */
   readonly managedConnectorBinary?: string;
   /**
@@ -726,6 +728,7 @@ export async function createHostRuntime(
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
   let managedConnector: ManagedConnector | undefined;
+  let managedClaimer: ManagedHomeClaimer | undefined;
   let mainComputerChange: MainComputerChange | undefined;
   let exportCredentialKey: Buffer | undefined;
   try {
@@ -5589,7 +5592,6 @@ export async function createHostRuntime(
         ...(managedWorkspace ? { managedWorkspace } : {}),
         ...(managedHomeClaim && config.managedHome
           ? {
-              managedHomeClaim,
               enrollManagedWorkspace: managedWorkspaceEnrollment({
                 ...config.managedHome,
                 ...(config.managedHome.personalLinux
@@ -5929,6 +5931,7 @@ export async function createHostRuntime(
             );
             // Nobody reaches this computer at Opensteer's address any more.
             void managedConnector?.close();
+            managedClaimer?.close();
             stopWorkConnections();
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
@@ -5981,6 +5984,20 @@ export async function createHostRuntime(
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
         : undefined;
+    managedClaimer =
+      managedHomeClaim && config.managedHome
+        ? new ManagedHomeClaimer({
+            service: managedHomeClaim,
+            authorityEnvelope: discoveryEnvelope,
+            managed: config.managedHome,
+            ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+            ...(options.managedClaimRetryMs === undefined
+              ? {}
+              : { retryMs: options.managedClaimRetryMs }),
+            onError: (error) =>
+              app.log.warn({ err: error }, "This Cloud Computer is not claimed for its owner yet"),
+          })
+        : undefined;
     // A move's archive stays only while that move is open here.
     await removeTransferArchivesExcept(
       dataDirectory,
@@ -5993,6 +6010,7 @@ export async function createHostRuntime(
     if (!leaseKeeper?.superseded) {
       await mainComputerChange?.resume();
       managedConnector?.start();
+      managedClaimer?.start();
     }
     coordinator.start();
     continuations.start();
@@ -6160,6 +6178,7 @@ export async function createHostRuntime(
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
         deviceAskReconciler?.close();
+        managedClaimer?.close();
         await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
         await step("temporary computers", () => temporaryComputers.close());
@@ -6255,6 +6274,7 @@ export async function createHostRuntime(
     exportCredentialKey = undefined;
     leaseKeeper?.close();
     deviceAskReconciler?.close();
+    managedClaimer?.close();
     await managedConnector?.close();
     mainComputerChange?.close();
     await closeTemporaryComputers?.();

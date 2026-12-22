@@ -1848,7 +1848,6 @@
     "tests/mac-app-cleanup.test.ts": 1823,
     "tests/mac-preparation.test.ts": 1505,
     "tests/mac-signing-timing.test.ts": 1518,
-    "tests/managed-home-claim-transport.test.ts": 1612,
     "tests/memory-pass-script.test.ts": 2110,
     "tests/migration-compat.test.ts": 1665,
     "tests/mobile-abort-support.test.ts": 1505,

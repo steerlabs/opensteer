@@ -13,6 +13,10 @@ import {
   CloudComputerBillingUrlResponseSchema,
   CloudComputerBootRequestSchema,
   CloudComputerBootCompleteRequestSchema,
+  CloudComputerClaimReceiptRequestSchema,
+  CloudComputerClaimReceiptResponseSchema,
+  CloudComputerClaimRequestSchema,
+  CloudComputerClaimResponseSchema,
   CloudComputerBootCompleteResponseSchema,
   CloudComputerCheckSchema,
   CloudComputerCheckResponseSchema,
@@ -52,6 +56,7 @@ import { cloudComputerSetupFailure, logAccountEvent } from "../server/events.js"
 import { HomeHealthReportSchema } from "@opensteer/protocol/problems";
 import { requestSourceAddress } from "../server/request-source-address.js";
 import { ControlPlaneError } from "../server/errors.js";
+import type { CloudComputerClaims } from "./claim.js";
 import type { CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
 import type { DeploymentTransferService } from "../main-computer/transfers.js";
@@ -61,7 +66,8 @@ export interface CloudComputerRouteOptions {
   readonly transfers?: DeploymentTransferService;
   readonly verifyProvisioner: (authorization: string | undefined) => Promise<void>;
   readonly stripeWebhookSecret: string;
-  readonly kickBootstrap?: () => void;
+  /** How a booted Home gets its owner. */
+  readonly claims?: CloudComputerClaims;
   /** Asks the billing pass to run now rather than at its next turn, best effort. */
   readonly kickBilling?: () => void;
   /** The Opensteer website, the one origin allowed to read the public offer from a page. */
@@ -165,7 +171,6 @@ export function registerCloudComputerRoutes(
     if (report.id !== id)
       throw new ControlPlaneError("bad_request", "Cloud Computer report ID does not match the URL");
     const result = await store.report(report);
-    if (result.kick) options.kickBootstrap?.();
     if (result.newlyFailed) {
       const code = cloudComputerSetupFailure(report.lastError, null);
       logAccountEvent(
@@ -207,6 +212,37 @@ export function registerCloudComputerRoutes(
           : CloudComputerBootResponseSchema
       ).parse(answer);
     });
+
+  // A booted Home asks whom it belongs to, then returns its receipt.
+  const claimLimit = new BootRateLimit();
+  for (const receipt of [false, true])
+    app.post(
+      `${provisionerPath}/claim${receipt ? "/receipt" : ""}`,
+      { bodyLimit: 32 * 1_024 },
+      async (request, reply) => {
+        privateResponse(reply);
+        const { id } = params.parse(request.params);
+        if (!claimLimit.allow(id, request))
+          return reply
+            .code(429)
+            .header("retry-after", "60")
+            .send({
+              error: { code: "rate_limited", message: "Too many Cloud Computer claim requests" },
+            });
+        if (!options.claims)
+          throw new ControlPlaneError("unavailable", "This Account claims no Cloud Computers");
+        const { authorization } = request.headers;
+        if (receipt) {
+          const body = CloudComputerClaimReceiptRequestSchema.parse(request.body);
+          await options.claims.record(id, authorization, body.authorityEnvelope, body.receipt);
+          return CloudComputerClaimReceiptResponseSchema.parse({ recorded: true });
+        }
+        const { authorityEnvelope } = CloudComputerClaimRequestSchema.parse(request.body);
+        return CloudComputerClaimResponseSchema.parse({
+          claim: await options.claims.offer(id, authorization, authorityEnvelope),
+        });
+      },
+    );
 
   // A booted Home asks at each update check, so it follows a feed this account moves later.
   const feedLimit = new BootRateLimit();

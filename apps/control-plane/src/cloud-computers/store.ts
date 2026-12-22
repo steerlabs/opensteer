@@ -106,7 +106,8 @@ const paidFulfillmentDeadlineMs = 15 * 60_000;
 /** A deleted Cloud Computer still unsettled with Stripe this long after its request is reported. */
 const unsettledDeletionMs = 60 * 60_000;
 const emptyDigest = "0".repeat(64);
-const claimLeaseMs = 2 * 60_000;
+/** Past this after its Home was asked for, an unclaimed Cloud Computer needs a person. */
+const claimDeadlineMs = 60 * 60_000;
 const providerWriteGraceMs = 3 * 60_000;
 const dispatchedWriteGraceMs = 15 * 60_000;
 /** A pool with fewer free entries than this is about to stop checkout or browsing. */
@@ -141,7 +142,7 @@ export type CloudComputerFinding =
       readonly free: number;
     };
 
-/** One ready Home the Account is about to claim, as it was when the attempt began. */
+/** One booted Home that asks for its owner, as its row was then. */
 export interface CloudComputerClaimJob {
   readonly id: CloudComputerId;
   readonly generation: number;
@@ -149,14 +150,14 @@ export interface CloudComputerClaimJob {
   readonly hostname: string;
   readonly deploymentId: string;
   readonly hostKeyFingerprint: string;
-  readonly attempt: number;
-  /** The desired-state revision the attempt was leased at; any change supersedes it. */
+  /** The desired-state revision it had; any change supersedes the exchange. */
   readonly revision: number;
-  readonly readinessStartedAt: Date;
 }
 
-/** Raised when the row moved on (deleted, reissued, claimed) while an attempt ran. */
-export class CloudComputerClaimSupersededError extends Error {}
+/** The row moved on (deleted, reissued, claimed) meanwhile. The Home asks again. */
+function claimSuperseded() {
+  return new ControlPlaneError("conflict", "This Cloud Computer changed; ask again");
+}
 
 export interface StoreOptions {
   readonly workspaces?: WorkspaceProvider;
@@ -1148,7 +1149,8 @@ export class CloudComputerStore {
     for (const row of rows) {
       // Waiting to take over the account's Opensteer is not being late to set up.
       if (waitingToAdopt(row)) continue;
-      const claim = operatorClaimError(row.claimError);
+      const claim =
+        operatorClaimError(row.claimError) ?? (claimOverdue(row, now) ? "timeout" : null);
       const code = cloudComputerSetupFailure(row.lastError, claim);
       const claimed = row.bootstrapReceiptAt !== null;
       // Working means ready and claimed for its buyer. The watch, once, for everything else:
@@ -1877,7 +1879,7 @@ export class CloudComputerStore {
             !report.providerServerRef ||
             report.providerServerRef !== row.providerServerRef))
       ) {
-        return { recorded: false, kick: false, newlyFailed: false };
+        return { recorded: false, newlyFailed: false };
       }
       const identity = report.observedIdentity;
       if (
@@ -1904,7 +1906,7 @@ export class CloudComputerStore {
       const judged = report.judgedReadinessStartedAt;
       const current =
         judged !== undefined && Date.parse(judged) === row.readinessStartedAt.getTime();
-      if (deadline && !current) return { recorded: true, kick: false, newlyFailed: false };
+      if (deadline && !current) return { recorded: true, newlyFailed: false };
       const stale = deadline && (row.phase === "ready" || waitingToAdopt(row));
       const phase = stale ? "booting" : report.phase;
       const lastError = stale ? null : report.lastError;
@@ -1979,7 +1981,6 @@ export class CloudComputerStore {
       }
       return {
         recorded: true,
-        kick: ready && row.bootstrapReceiptAt === null,
         setup:
           ready && row.personalLinux && !row.workspaceAllocated && row.bootstrapReceiptAt !== null,
         // Said once, as the setup turns failed; the watch keeps saying it while it stays so.
@@ -2487,7 +2488,6 @@ export class CloudComputerStore {
             transfer.state === "cancelled"
               ? cloudComputerAdoptionCancelledError
               : cloudComputerAdoptionReplacedError,
-          claimNextAt: null,
           updatedAt: now,
         })
         .where("id", "=", id)
@@ -2567,24 +2567,6 @@ export class CloudComputerStore {
           .map(({ code }) => code),
       ),
     ];
-  }
-
-  async setupCodeForReadyHome(
-    id: CloudComputerId,
-    generation: number,
-  ): Promise<string | undefined> {
-    const row = await this.#db
-      .selectFrom("cloudComputers")
-      .select(["sealedSetupCode", "generation"])
-      .where("id", "=", id)
-      .where("generation", "=", generation)
-      .where("state", "=", "active")
-      .where("phase", "=", "ready")
-      .where("bootstrapReceiptAt", "is", null)
-      .executeTakeFirst();
-    return row?.sealedSetupCode
-      ? this.#options.cipher.open(id, row.generation, row.sealedSetupCode)
-      : undefined;
   }
 
   /**
@@ -2668,51 +2650,27 @@ export class CloudComputerStore {
     };
   }
 
-  /** Leases the next ready Home whose claim is due; none when nothing is. */
-  async claimDue(): Promise<CloudComputerClaimJob | undefined> {
-    return this.#db.transaction().execute(async (tx) => {
-      const now = this.#now();
-      const row = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("state", "=", "active")
-        .where("phase", "=", "ready")
-        .where("bootstrapReceiptAt", "is", null)
-        .where("claimError", "is", null)
-        .where("tombstonedAt", "is", null)
-        .where("deletionRequestedAt", "is", null)
-        .where("deploymentId", "is not", null)
-        .where("accountId", "is not", null)
-        .where("adoptDeploymentId", "is", null)
-        .where((eb) => eb.or([eb("claimNextAt", "is", null), eb("claimNextAt", "<=", now)]))
-        .orderBy("readinessStartedAt")
-        .limit(1)
-        .forNoKeyUpdate()
-        .skipLocked()
-        .executeTakeFirst();
-      if (!row) return undefined;
-      const owner = row.accountId;
-      if (!owner) return undefined;
-      await tx
-        .updateTable("cloudComputers")
-        .set({
-          claimAttempt: row.claimAttempt + 1,
-          claimNextAt: new Date(now.getTime() + claimLeaseMs),
-        })
-        .where("id", "=", row.id)
-        .executeTakeFirstOrThrow();
-      return {
-        id: row.id,
-        generation: row.generation,
-        accountId: owner,
-        hostname: row.hostname,
-        deploymentId: row.deploymentId!,
-        hostKeyFingerprint: row.hostKeyFingerprint!,
-        attempt: row.claimAttempt + 1,
-        revision: row.revision,
-        readinessStartedAt: row.readinessStartedAt,
-      };
-    });
+  /**
+   * The claim a booted Home asks for, or undefined once its receipt is recorded or while it takes
+   * an existing Opensteer instead. It never waits for the machine to be reported ready.
+   */
+  async claimForHome(
+    id: CloudComputerId,
+    authorization: string | undefined,
+  ): Promise<CloudComputerClaimJob | undefined> {
+    const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
+    if (row.bootstrapReceiptAt || row.adoptDeploymentId) return undefined;
+    // A claim that failed stays failed until an operator looked at it.
+    if (row.claimError || !row.deploymentId || !row.hostKeyFingerprint) throw claimSuperseded();
+    return {
+      id: row.id,
+      generation: row.generation,
+      accountId: row.accountId!,
+      hostname: row.hostname,
+      deploymentId: row.deploymentId,
+      hostKeyFingerprint: row.hostKeyFingerprint,
+      revision: row.revision,
+    };
   }
 
   /** What the claim carries: the sealed setup code and link credential, and who the owner is. */
@@ -2723,18 +2681,16 @@ export class CloudComputerStore {
       .where((eb) => claimFence(eb, job))
       .where("state", "=", "active")
       .executeTakeFirst();
-    if (!computer || computer.accountId !== job.accountId)
-      throw new CloudComputerClaimSupersededError();
+    if (!computer || computer.accountId !== job.accountId) throw claimSuperseded();
     const owner = await this.#db
       .selectFrom("users")
       .select(["displayName", "email", "emailVerified"])
       .where("id", "=", job.accountId)
       .executeTakeFirst();
-    const setupCode = await this.setupCodeForReadyHome(job.id, job.generation);
-    if (!computer.sealedHostCredential || !owner || !setupCode)
-      throw new CloudComputerClaimSupersededError();
+    if (!computer.sealedHostCredential || !computer.sealedSetupCode || !owner)
+      throw claimSuperseded();
     return {
-      setupCode,
+      setupCode: this.#options.cipher.open(job.id, job.generation, computer.sealedSetupCode),
       hostCredential: this.#options.cipher.open(
         `host-credential:${job.id}`,
         job.generation,
@@ -2745,34 +2701,17 @@ export class CloudComputerStore {
     };
   }
 
-  async deferClaim(job: CloudComputerClaimJob, at: Date): Promise<void> {
-    await this.#claimRow(job).set({ claimNextAt: at }).executeTakeFirst();
-  }
-
-  async failClaim(job: CloudComputerClaimJob, reason: string): Promise<void> {
-    await this.#claimRow(job)
-      .set({ claimError: reason.slice(0, 1000), claimNextAt: null, updatedAt: this.#now() })
-      .executeTakeFirst();
-  }
-
-  #claimRow(job: CloudComputerClaimJob) {
-    return this.#db
-      .updateTable("cloudComputers")
-      .where((eb) => claimFence(eb, job))
-      .where("bootstrapReceiptAt", "is", null);
-  }
-
   /**
    * Records the Home's signed receipt and lists the Home for its owner, in one
-   * transaction. Idempotent: a receipt already recorded is
-   * left as it is.
+   * transaction. Idempotent: a receipt already recorded is left as it is. False when this Home
+   * gets no owner now: the row says why, and what follows.
    */
   async recordClaim(
     job: CloudComputerClaimJob,
     receipt: ManagedHomeClaimReceipt,
     authorityEnvelope: HostDiscoveryEnvelope,
-  ): Promise<void> {
-    const setup = await this.#db.transaction().execute(async (tx) => {
+  ): Promise<boolean> {
+    const { recorded, setup } = await this.#db.transaction().execute(async (tx) => {
       await lockAccountDeploymentCapacity(tx, job.accountId);
       await tx
         .selectFrom("users")
@@ -2788,7 +2727,6 @@ export class CloudComputerStore {
       if (
         !row ||
         row.generation !== job.generation ||
-        row.claimAttempt !== job.attempt ||
         row.revision !== job.revision ||
         row.state !== "active" ||
         row.deletionRequestedAt !== null ||
@@ -2799,8 +2737,8 @@ export class CloudComputerStore {
         row.adoptDeploymentId !== null ||
         !row.sealedHostCredential
       )
-        throw new CloudComputerClaimSupersededError();
-      if (row.bootstrapReceiptAt) return;
+        throw claimSuperseded();
+      if (row.bootstrapReceiptAt) return { recorded: true, setup: false };
       const now = this.#now();
       const deploymentId = DeploymentIdSchema.parse(job.deploymentId);
       const matching = await tx
@@ -2853,9 +2791,9 @@ export class CloudComputerStore {
           .updateTable("cloudComputers")
           .where((eb) => claimFence(eb, job))
           .where("bootstrapReceiptAt", "is", null)
-          .set({ claimError: cloudComputerOpensteerStaysError, claimNextAt: null, updatedAt: now })
+          .set({ claimError: cloudComputerOpensteerStaysError, updatedAt: now })
           .executeTakeFirst();
-        return;
+        return { recorded: false, setup: false };
       }
       if (!listed && !existingOther) {
         await tx
@@ -2926,7 +2864,6 @@ export class CloudComputerStore {
       const pinned = await lockedComputer(tx, job.id);
       if (
         pinned.generation !== job.generation ||
-        pinned.claimAttempt !== job.attempt ||
         pinned.revision !== job.revision ||
         pinned.state !== "active" ||
         pinned.deletionRequestedAt ||
@@ -2937,8 +2874,8 @@ export class CloudComputerStore {
         pinned.sealedHostCredential !== row.sealedHostCredential ||
         pinned.oidcClientId !== row.oidcClientId
       )
-        throw new CloudComputerClaimSupersededError();
-      if (pinned.bootstrapReceiptAt) return;
+        throw claimSuperseded();
+      if (pinned.bootstrapReceiptAt) return { recorded: true, setup: false };
       if (!listed && existingOther) {
         // The account already owns an Opensteer: rebuild onto a fresh VM generation in adoption
         // mode so the replacement boots into the adoption controller instead of reusing a fresh
@@ -2979,8 +2916,6 @@ export class CloudComputerStore {
             oidcClientId: null,
             sealedOidcClientSecret: null,
             sealedHostCredential: null,
-            claimAttempt: 0,
-            claimNextAt: null,
             claimError: null,
             lastError: null,
             updatedAt: now,
@@ -2992,21 +2927,21 @@ export class CloudComputerStore {
             .deleteFrom("oauthClients")
             .where("clientId", "=", pinned.oidcClientId)
             .executeTakeFirst();
-        return;
+        return { recorded: false, setup: false };
       }
       await tx
         .updateTable("cloudComputers")
         .set({
           bootstrapReceipt: JSON.stringify(receipt),
           bootstrapReceiptAt: now,
-          claimNextAt: null,
           updatedAt: now,
         })
         .where("id", "=", row.id)
         .executeTakeFirstOrThrow();
-      return pinned.personalLinux && !pinned.workspaceAllocated;
+      return { recorded: true, setup: pinned.personalLinux && !pinned.workspaceAllocated };
     });
     if (setup) await this.#ensurePrimaryComputer(job.id);
+    return recorded;
   }
 
   // Health, the signed claim, and readiness may arrive in any order. Each
@@ -3141,8 +3076,6 @@ export class CloudComputerStore {
       billingStatus: row.billingStatus,
       leftAt: row.leftAt,
       claim: {
-        attempt: row.claimAttempt,
-        nextAt: row.claimNextAt,
         receiptAt: row.bootstrapReceiptAt,
         error: operatorClaimError(row.claimError),
       },
@@ -3168,7 +3101,6 @@ export class CloudComputerStore {
       if (!row) throw missing();
       if (
         row.state !== "active" ||
-        row.phase !== "ready" ||
         !row.deploymentId ||
         !row.claimError ||
         row.bootstrapReceiptAt ||
@@ -3183,8 +3115,6 @@ export class CloudComputerStore {
         .where("id", "=", id)
         .set({
           claimError: null,
-          claimNextAt: null,
-          claimAttempt: row.claimAttempt + 1,
           readinessStartedAt: now,
           updatedAt: now,
         })
@@ -3679,8 +3609,6 @@ export class CloudComputerStore {
       oidcClientId: null,
       sealedOidcClientSecret: null,
       sealedHostCredential: null,
-      claimAttempt: 0,
-      claimNextAt: null,
       claimError: null,
     };
   }
@@ -4111,6 +4039,24 @@ function needsVm(row: Computer) {
   );
 }
 
+const claimTookTooLong = "Your Cloud Computer took too long to set up. Contact support.";
+
+/** Booted, and its Home has not taken its owner in all the time that is allowed. */
+function claimOverdue(
+  row: Pick<
+    Computer,
+    "adoptDeploymentId" | "bootCompletedAt" | "bootstrapReceiptAt" | "readinessStartedAt"
+  >,
+  now: number,
+) {
+  return (
+    row.bootCompletedAt !== null &&
+    row.bootstrapReceiptAt === null &&
+    !row.adoptDeploymentId &&
+    now - row.readinessStartedAt.getTime() > claimDeadlineMs
+  );
+}
+
 /** Booted on this generation and waiting for the account's Opensteer to move onto it. */
 function waitingToAdopt(
   row: Pick<
@@ -4410,11 +4356,11 @@ function view(
           ? `https://${connectHostname(DeploymentIdSchema.parse(row.deploymentId), options.connectDomain)}`
           : `https://${row.hostname}`,
     };
-  if (row.claimError)
+  if (row.claimError || claimOverdue(row, now.getTime()))
     return {
       ...base,
       status: "needs_attention",
-      reason: cloudComputerSetupIssue(row.claimError),
+      reason: cloudComputerSetupIssue(row.claimError ?? claimTookTooLong),
       reasonCode: "cloud-computer-claim-failed",
     };
   if (row.bootstrapExpiresAt && row.bootstrapExpiresAt <= now) {
@@ -4444,7 +4390,7 @@ function missing() {
   });
 }
 
-/** The row exactly as a claim attempt leased it: a later attempt, edit, delete or re-pin wins. */
+/** The row exactly as the Home's claim read it: a later edit, delete or re-pin wins. */
 function claimFence(
   eb: ExpressionBuilder<ControlPlaneDatabaseSchema, "cloudComputers">,
   job: CloudComputerClaimJob,
@@ -4452,7 +4398,6 @@ function claimFence(
   return eb.and([
     eb("id", "=", job.id),
     eb("generation", "=", job.generation),
-    eb("claimAttempt", "=", job.attempt),
     eb("revision", "=", job.revision),
     eb("deploymentId", "=", job.deploymentId),
     eb("hostKeyFingerprint", "=", job.hostKeyFingerprint),

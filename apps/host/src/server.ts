@@ -74,7 +74,6 @@ import {
   type managedWorkspaceComputer,
   type managedWorkspaceEnrollment,
 } from "./identity/managed-workspace.js";
-import { registerManagedHomeClaimRoute } from "./identity/managed-home-claim.js";
 import { deviceAccess, deviceAllowed, type MachineAccessPolicy } from "@opensteer/protocol";
 import {
   deviceMembershipTurn,
@@ -638,15 +637,10 @@ export interface HostServerDependencies {
   readonly localBootstrap?: { readonly service: LocalBootstrapService } | undefined;
   /** Present when reachability is routed personal. */
   readonly personalRemoteAccess?: { readonly service: PersonalRemoteAccessService } | undefined;
-  /** A Cloud Computer's Home: where its Account claims it, once. */
   readonly enrollManagedWorkspace?: ReturnType<typeof managedWorkspaceEnrollment>;
   readonly managedWorkspace?: Pick<
     ReturnType<typeof managedWorkspaceComputer>,
     "identify" | "request"
-  >;
-  readonly managedHomeClaim?: Pick<
-    import("./identity/managed-home-claim.js").ManagedHomeClaimService,
-    "claim"
   >;
   /** Refuse any local Runner browser auxiliary stream for the main computer on a managed Home. */
   readonly refuseLocalMainBrowserRelay?: boolean;
@@ -1054,15 +1048,6 @@ export async function createHostServer(
       consumeAnonymousRateLimit(
         dependencies.store.database,
         `managed-workspace:${address}`,
-        30,
-        new Date(),
-      ),
-    );
-  if (dependencies.managedHomeClaim)
-    registerManagedHomeClaimRoute(app, dependencies.managedHomeClaim, (address) =>
-      consumeAnonymousRateLimit(
-        dependencies.store.database,
-        `managed-home-claim:${address}`,
         30,
         new Date(),
       ),

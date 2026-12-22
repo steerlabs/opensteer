@@ -20,7 +20,7 @@ integration("Cloud browser grants", () => {
     expect((await f.complete(computer)).statusCode).toBe(200);
     expect((await f.report((await f.getDesired(id))!)).json()).toEqual({ recorded: true });
     const home = f.fakeHome({ hostname: computer.hostname, boot });
-    expect(await f.claimer(home.fetch).runOnce()).toBe(1);
+    expect(await home.claim()).toBe(true);
     const session = await db
       .selectFrom("authSessions")
       .selectAll()

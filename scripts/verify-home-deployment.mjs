@@ -45,7 +45,6 @@ const [
   {
     CloudComputerBootResponseSchema,
     CloudComputerSnapshotBootSchema,
-    managedHomeClaimPath,
     managedHomeClaimReceiptSigningBytes,
   },
   { MediaLinkClient },
@@ -1247,6 +1246,8 @@ async function managedProof(directory, shipped, managed) {
         authorization ===
         `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
     );
+  /** Each generation's claim receipt, and whether the Home was told that it is recorded. */
+  const receipts = new Map();
   const codes = new Map();
   const accessTokens = new Set();
 
@@ -1400,6 +1401,23 @@ async function managedProof(directory, shipped, managed) {
       throw Error("Unexpected provisioner route");
     },
     stripeWebhookSecret: "fixture",
+    // Each Home asks whose it is, once its boot-complete is recorded.
+    claims: {
+      async offer(id, authorization, envelope) {
+        const managedHome = asking(id, authorization, envelope);
+        if (receipts.get(managedHome.generation)?.recorded) return null;
+        return claimFor(managedHome, envelope);
+      },
+      async record(id, authorization, envelope, receipt) {
+        const managedHome = asking(id, authorization, envelope);
+        assertReceipt(managedHome, envelope, receipt);
+        const first = receipts.get(managedHome.generation);
+        receipts.set(managedHome.generation, { receipt, recorded: Boolean(first) });
+        // Asked again after a lost answer, the Home gives its first receipt.
+        if (!first) throw new ControlPlaneError("unavailable", "Lost claim receipt");
+        assert.deepEqual(receipt, first.receipt);
+      },
+    },
   });
   // The Account's OIDC provider for this Home's client, as the Host's sign-in reads it.
   app.addContentTypeParser(
@@ -1473,13 +1491,24 @@ async function managedProof(directory, shipped, managed) {
   const accountRoute = accountFixtureRoute(target, accountAddress, accountPort);
   let accountRouted = false;
 
-  /** The Account claims a ready Home once per generation with its signed assertion. */
-  async function accountClaim(api, managedHome, setupCode) {
-    const discovered = expectStatus(
-      await api("/.well-known/opensteer", { negotiation: false }),
-      200,
-    ).json.authority;
-    const document = verifyHostDiscoveryEnvelope(discovered);
+  function asking(id, authorization, envelope) {
+    assert.equal(id, cloudComputerId);
+    const managedHome = homeCredentials(authorization);
+    assert.ok(managedHome, "A claim without the Home's credentials");
+    const document = verifyHostDiscoveryEnvelope(envelope);
+    if (!identity || (managedHome === generations[1] && !replacementCompleted))
+      throw new ControlPlaneError("unauthorized", "This Home has not booted yet");
+    assert.equal(document.canonicalOrigin, `https://${managedHostname}`);
+    assert.deepEqual(identity, {
+      deploymentId: document.deploymentId,
+      hostKeyFingerprint: hostKeyFingerprint(envelope.publicKey.spki),
+    });
+    return managedHome;
+  }
+
+  /** The Account's signed assertion of whose Home this is, with the setup code it sealed. */
+  async function claimFor(managedHome, envelope) {
+    const document = verifyHostDiscoveryEnvelope(envelope);
     const issuedAt = Math.floor(Date.now() / 1_000);
     const assertion = await new SignJWT({
       tokenUse: "opensteer-managed-home-claim",
@@ -1487,7 +1516,7 @@ async function managedProof(directory, shipped, managed) {
         canonicalOrigin: document.canonicalOrigin,
         deploymentId: document.deploymentId,
         hostInstanceId: document.hostInstanceId,
-        hostKeyFingerprint: hostKeyFingerprint(discovered.publicKey.spki),
+        hostKeyFingerprint: hostKeyFingerprint(envelope.publicKey.spki),
       },
       claim: { cloudComputerId, generation: managedHome.generation },
       owner,
@@ -1504,33 +1533,41 @@ async function managedProof(directory, shipped, managed) {
       .setExpirationTime(issuedAt + 120)
       .setJti(`mhc_${randomUUID()}`)
       .sign(accountKeys.privateKey);
-    const claimed = expectStatus(
-      await api(managedHomeClaimPath, {
-        body: { schemaVersion: 1, setupCode, assertion, hostCredential },
-        negotiation: false,
-      }),
-      200,
-    ).json;
-    assert.equal(claimed.publicKey.spki, discovered.publicKey.spki);
+    // A replacement gets a setup code of its own; the restored Account link is what it matches.
+    const setupCode =
+      managedHome === generations[0] ? setupToken : randomBytes(32).toString("base64url");
+    return { schemaVersion: 1, setupCode, assertion, hostCredential };
+  }
+
+  function assertReceipt(managedHome, envelope, receipt) {
+    assert.equal(receipt.publicKey.spki, envelope.publicKey.spki);
     assert.ok(
       verify(
         null,
-        managedHomeClaimReceiptSigningBytes(claimed.document),
+        managedHomeClaimReceiptSigningBytes(receipt.document),
         createPublicKey({
-          key: Buffer.from(claimed.publicKey.spki, "base64url"),
+          key: Buffer.from(receipt.publicKey.spki, "base64url"),
           format: "der",
           type: "spki",
         }),
-        Buffer.from(claimed.signature, "base64url"),
+        Buffer.from(receipt.signature, "base64url"),
       ),
       "The Home's claim receipt signature does not verify",
     );
-    assert.deepEqual(claimed.document.claim, {
+    assert.deepEqual(receipt.document.claim, {
       cloudComputerId,
       generation: managedHome.generation,
     });
-    assert.equal(claimed.document.account.subject, accountSubject);
-    return claimed;
+    assert.equal(receipt.document.account.subject, accountSubject);
+  }
+
+  /** Waits until this generation's Home took its owner and its receipt is recorded. */
+  async function claimed({ generation }) {
+    for (let n = 0; n < 240; n++) {
+      if (receipts.get(generation)?.recorded) return;
+      await delay(500);
+    }
+    assert.fail(`Generation ${generation} of this Home did not take its owner`);
   }
 
   /** The owner signs in through the Account's OIDC provider, as a browser would. */
@@ -1611,12 +1648,7 @@ async function managedProof(directory, shipped, managed) {
       deploymentId: document.deploymentId,
       hostKeyFingerprint: hostKeyFingerprint(authority.publicKey.spki),
     });
-    const config = expectStatus(await rpc(api, "auth.config"), 200).data;
-    assert.equal(config.setupState, "required");
-    // The Account claims the Home with the setup code it sealed and its signed assertion.
-    const claim = await accountClaim(api, generations[0], setupToken);
-    assert.ok(claim);
-    assert.deepEqual(await accountClaim(api, generations[0], setupToken), claim);
+    await claimed(generations[0]);
     assert.equal(expectStatus(await rpc(api, "auth.config"), 200).data.setupState, "complete");
     const owner = await accountSignIn(api);
 
@@ -1844,9 +1876,7 @@ async function managedProof(directory, shipped, managed) {
       identity.deploymentId,
     );
     assert.equal(hostKeyFingerprint(restoredAuthority.publicKey.spki), identity.hostKeyFingerprint);
-    // The Account claims the new generation for the same linked owner; the setup code it sends
-    // is the replacement's, and the restored Account link is what the Home matches.
-    await accountClaim(restoredApi, generations[1], randomBytes(32).toString("base64url"));
+    await claimed(generations[1]);
     const restoredOwner = await accountSignIn(restoredApi);
     assert.equal(restoredOwner.data.session.user.id, owner.data.session.user.id);
     startLoopbackServer("replacement");

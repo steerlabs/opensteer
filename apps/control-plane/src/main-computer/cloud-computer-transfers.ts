@@ -200,7 +200,6 @@ export function cloudComputerTransfers(
             bootstrapExpiresAt: null,
             // Adopted, not claimed: there is no claim receipt, and none is owed.
             bootstrapReceiptAt: now,
-            claimNextAt: null,
             updatedAt: now,
           })
           .where("id", "=", target.id)

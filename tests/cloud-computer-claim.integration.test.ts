@@ -2,9 +2,9 @@ import { testBackupVault } from "../apps/control-plane/src/cloud-computers/backu
 /**
  * A paid Cloud Computer, end to end through the real Account and a real Home:
  * the provisioner reports it, the Home boots from what `/boot` returned and
- * completes, the production claim client claims it, the buyer finds it in
- * their directory and signs in to it through the Account's own OIDC provider,
- * and another Account user is refused.
+ * completes, asks the Account whose it is, the buyer finds it in their directory
+ * and signs in to it through the Account's own OIDC provider, and another
+ * Account user is refused.
  *
  * What the test substitutes, and only this:
  * - The provider: the real provisioner API is driven as the reconciler drives it
@@ -14,17 +14,10 @@ import { testBackupVault } from "../apps/control-plane/src/cloud-computers/backu
  *   certificate minted for them here is trusted, and TLS connections to those
  *   two names are sent to this computer's loopback ports, where each service
  *   sits behind a TLS front. Hostname, SNI and certificate checks still run.
- * - The claim client and the Home's JWKS fetch are the production public-HTTPS
- *   client, given only its injectable resolver (loopback) and trust root.
+ * - The Home's calls to its Account use the production public-HTTPS client,
+ *   given only its injectable resolver (loopback) and trust root.
  */
-import {
-  createHash,
-  createHmac,
-  generateKeyPairSync,
-  randomBytes,
-  randomUUID,
-  sign,
-} from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -35,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import tls from "node:tls";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../apps/control-plane/src/account/connect-lifecycle.js";
 import { PersonalAccountLinkOperationCipher } from "../apps/control-plane/src/account/personal-account-link-operation-crypto.js";
 import { PersonalRemoteAccountService } from "../apps/control-plane/src/account/personal-remote-account.js";
@@ -43,15 +36,9 @@ import {
   ControlPlaneAuthenticator,
   createControlPlaneAuth,
 } from "../apps/control-plane/src/auth/auth.js";
-import {
-  CloudComputerClaimer,
-  HttpManagedHomeClient,
-} from "../apps/control-plane/src/cloud-computers/claim.js";
+import { CloudComputerClaims } from "../apps/control-plane/src/cloud-computers/claim.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
-import {
-  CloudComputerClaimSupersededError,
-  CloudComputerStore,
-} from "../apps/control-plane/src/cloud-computers/store.js";
+import { CloudComputerStore } from "../apps/control-plane/src/cloud-computers/store.js";
 import type {
   StripeBilling,
   StripeSubscription,
@@ -67,11 +54,11 @@ import { createHostRuntime, type PersonalHostRuntime } from "../apps/host/src/ru
 import { createPublicHttpsFetch } from "../packages/access/src/host.js";
 import { parseHostConfig } from "../packages/config/src/index.js";
 import {
+  CloudComputerIdSchema,
   CloudComputerBootResponseSchema,
   CloudComputerDesiredResponseSchema,
   ControlPlaneAccountIdSchema,
   ManagedHomeClaimReceiptSchema,
-  managedHomeClaimPath,
   ListAccountDeploymentsResponseSchema,
   accountCloudComputerCheckoutPath,
   accountPathWithUnderstanding,
@@ -331,13 +318,10 @@ const cloud = new CloudComputerStore(database, {
   cipher: new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url")),
   stripe,
 });
-const claimErrors: unknown[] = [];
-const claimer = new CloudComputerClaimer({
+const claims = new CloudComputerClaims({
   store: cloud,
-  home: new HttpManagedHomeClient({ ca: cert, resolve: loopback }),
   issuer: publicOrigin,
   sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
-  onError: (error) => claimErrors.push(error),
 });
 const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const lease = randomUUID();
@@ -522,6 +506,14 @@ async function startManagedHome(booted: CloudComputerBootResponse) {
   });
   const { host, close } = await ownTestDatabaseProducer(homeDatabase.url, async () => {
     const runtime = await createHostRuntime(homeConfig, {
+      managedClaimRetryMs: 50,
+      accountControlFetch: createPublicHttpsFetch({
+        ca: cert,
+        maxRequestBytes: 64 * 1_024,
+        maxResponseBytes: 64 * 1_024,
+        resolve: loopback,
+        timeoutMs: 10_000,
+      }),
       personalAccountGrantFetch: createPublicHttpsFetch({
         ca: cert,
         maxRequestBytes: 1,
@@ -547,7 +539,8 @@ async function startManagedHome(booted: CloudComputerBootResponse) {
 /**
  * The provisioner's path for one paid Cloud Computer, then the claim:
  * `/boot`, a Home started from exactly what it returned, `boot-complete` with
- * the identity that Home's discovery proves, readiness, and the claimer.
+ * the identity that Home's discovery proves, then readiness and the Home's own
+ * question whose it is, in whichever order they come.
  */
 async function bootAndClaim(id: string) {
   const computer = await desired(id);
@@ -586,16 +579,18 @@ async function bootAndClaim(id: string) {
   expect(completed.status, await completed.text()).toBe(200);
   await report(await desired(id), "ready", identity);
 
-  claimErrors.length = 0;
-  expect(await claimer.runOnce()).toBe(1);
-  expect(claimErrors).toEqual([]);
-  const recorded = await database
-    .selectFrom("cloudComputers")
-    .select(["bootstrapReceipt", "claimError"])
-    .where("id", "=", id as never)
-    .executeTakeFirstOrThrow();
-  expect(recorded.claimError).toBeNull();
-  const receipt = ManagedHomeClaimReceiptSchema.parse(recorded.bootstrapReceipt);
+  const receipt = await vi.waitFor(
+    async () => {
+      const recorded = await database
+        .selectFrom("cloudComputers")
+        .select(["bootstrapReceipt", "claimError"])
+        .where("id", "=", id as never)
+        .executeTakeFirstOrThrow();
+      expect(recorded.claimError).toBeNull();
+      return ManagedHomeClaimReceiptSchema.parse(recorded.bootstrapReceipt);
+    },
+    { interval: 100, timeout: 30_000 },
+  );
   return { ...home, booted, identity, receipt };
 }
 
@@ -619,14 +614,14 @@ async function readyUnclaimed() {
     .executeTakeFirstOrThrow();
   const computer = await desired(id);
   await report(computer, "provisioning", null);
-  expect(
-    (
-      await operator.request(
-        account(cloudComputerBootPath(computer.id)),
-        json({ hostname: computer.hostname, bootstrapToken: computer.bootstrapToken }),
-      )
-    ).status,
-  ).toBe(200);
+  const boot = await operator.request(
+    account(cloudComputerBootPath(computer.id)),
+    json({ hostname: computer.hostname, bootstrapToken: computer.bootstrapToken }),
+  );
+  expect(boot.status).toBe(200);
+  const { oidc } = CloudComputerBootResponseSchema.parse(await boot.json()).managedHome!;
+  const authorization =
+    "Basic " + Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64");
   const keys = generateKeyPairSync("ed25519");
   const identity = {
     deploymentId: createId("deployment"),
@@ -643,19 +638,8 @@ async function readyUnclaimed() {
     ).status,
   ).toBe(200);
   await report(await desired(id), "ready", identity);
-  return { buyer, id, identity };
-}
-
-/** A lease taken now: the job a claim worker would carry. */
-async function leaseClaim(id: string) {
-  await database
-    .updateTable("cloudComputers")
-    .set({ claimNextAt: null })
-    .where("id", "=", id as never)
-    .execute();
-  const job = await cloud.claimDue();
-  if (job?.id !== id) throw new Error(`Expected to lease ${id}`);
-  return job;
+  const ask = () => cloud.claimForHome(CloudComputerIdSchema.parse(id), authorization);
+  return { buyer, id, identity, ask };
 }
 
 /** A call to the Home's own API as its web app makes it. */
@@ -730,8 +714,8 @@ beforeAll(async () => {
       }),
       cloudComputers: {
         store: cloud,
-        kickBootstrap: () => undefined,
         stripeWebhookSecret: webhookSecret,
+        claims,
         verifyProvisioner: googleServiceAccountVerifier({
           audience: publicOrigin.origin,
           email: provisionerEmail,
@@ -869,106 +853,61 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
     expect(refused.status).toBe(401);
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
 
-    const wrongCredential = `osc_${randomBytes(32).toString("base64url")}`;
-    const issuedAt = Math.floor(Date.now() / 1000);
-    const assertion = (
-      await auth.api.signJWT({
-        body: {
-          payload: {
-            tokenUse: "opensteer-managed-home-claim",
-            iss: publicOrigin.origin,
-            aud: homeOrigin,
-            sub: stranger.id,
-            iat: issuedAt,
-            exp: issuedAt + 120,
-            jti: `mhc_${randomUUID()}`,
-            authority: receipt.document.authority,
-            claim: receipt.document.claim,
-            owner: { email: "stranger@example.test", displayName: "Stranger", emailVerified: true },
-            link: {
-              generation: receipt.document.linkGeneration,
-              hostCredentialSha256: createHash("sha256")
-                .update(wrongCredential)
-                .digest("base64url"),
-            },
-          },
-        },
-      })
-    ).token;
-    const refusedClaim = await operator.request(
-      `${homeOrigin}${managedHomeClaimPath}`,
-      json({
-        schemaVersion: 1,
-        setupCode: randomBytes(32).toString("base64url"),
-        assertion,
-        hostCredential: wrongCredential,
-      }),
-    );
-    expect(refusedClaim.status, await refusedClaim.clone().text()).toBe(409);
+    // Nobody can hand this Home a claim: it takes one only from the Account it asks.
+    const pushed = await operator.request(`${homeOrigin}/v1/managed-home/claim`, {
+      ...json({}),
+      headers: { "content-type": "application/json", ...apiVersionHeaders() },
+    });
+    expect(pushed.status, await pushed.text()).toBe(404);
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
   },
   240_000,
 );
 
 it.skipIf(!controlPlaneUrl || !hostUrl)(
-  "fences each claim attempt on the row exactly as it was leased",
+  "records a claim only on the row exactly as the Home's question read it",
   async () => {
     const receiptFor = (origin: string) =>
       ({ document: { authority: { canonicalOrigin: origin } } }) as never;
 
-    // A stale worker can neither fail nor record a newer attempt.
+    // Anything that changed the computer meanwhile wins. The Home asks again.
     const first = await readyUnclaimed();
-    const stale = await leaseClaim(first.id);
-    const current = await leaseClaim(first.id);
-    expect(current.attempt).toBe(stale.attempt + 1);
-    await cloud.failClaim(stale, "A stale worker's verdict");
-    await cloud.deferClaim(stale, new Date(Date.now() + 3_600_000));
-    const after = await database
-      .selectFrom("cloudComputers")
-      .select(["claimError", "claimNextAt"])
-      .where("id", "=", first.id as never)
-      .executeTakeFirstOrThrow();
-    expect(after.claimError).toBeNull();
-    expect(after.claimNextAt!.getTime()).toBeLessThan(Date.now() + 3_600_000);
-    await expect(cloud.claimMaterial(stale)).rejects.toBeInstanceOf(
-      CloudComputerClaimSupersededError,
-    );
+    const stale = (await first.ask())!;
+    await cloud.mutate(stale.id, "operator-suspend", undefined, "Checking");
+    await expect(first.ask()).rejects.toMatchObject({ code: "unauthorized" });
+    await cloud.mutate(stale.id, "operator-unsuspend");
+    const superseded = { code: "conflict", message: "This Cloud Computer changed; ask again" };
+    await expect(cloud.claimMaterial(stale)).rejects.toMatchObject(superseded);
     await expect(
       cloud.recordClaim(stale, receiptFor("https://x"), {} as never),
-    ).rejects.toBeInstanceOf(CloudComputerClaimSupersededError);
+    ).rejects.toMatchObject(superseded);
+    expect((await first.ask())!.revision).toBeGreaterThan(stale.revision);
 
-    // A deletion intent stops leasing and recording, before the tombstone.
+    // A deletion intent stops asking and recording, before the tombstone.
     const second = await readyUnclaimed();
-    const leased = await leaseClaim(second.id);
+    const asked = (await second.ask())!;
     // Stripe is down: the delete is recorded and waits, the row still active.
     stripeUnavailable = true;
-    await cloud.mutate(second.id as never, "delete", second.buyer.id).catch(() => undefined);
+    await cloud.mutate(asked.id, "delete", second.buyer.id).catch(() => undefined);
     stripeUnavailable = false;
     const waiting = await database
       .selectFrom("cloudComputers")
       .select(["deletionRequestedAt", "revision", "state"])
-      .where("id", "=", second.id as never)
+      .where("id", "=", asked.id)
       .executeTakeFirstOrThrow();
     expect(waiting.state).toBe("active");
     expect(waiting.deletionRequestedAt).not.toBeNull();
-    // Even a job carrying the row's current revision is refused, on the intent alone.
-    const atRevision = { ...leased, revision: waiting.revision };
-    await database
-      .updateTable("cloudComputers")
-      .set({ claimNextAt: null })
-      .where("id", "=", second.id as never)
-      .execute();
-    expect(await cloud.claimDue()).toBeUndefined();
-    await expect(cloud.claimMaterial(atRevision)).rejects.toBeInstanceOf(
-      CloudComputerClaimSupersededError,
-    );
+    await expect(second.ask()).rejects.toMatchObject({ code: "unauthorized" });
+    // Even a question carrying the row's current revision is refused, on the intent alone.
+    const atRevision = { ...asked, revision: waiting.revision };
+    await expect(cloud.claimMaterial(atRevision)).rejects.toMatchObject(superseded);
     await expect(
       cloud.recordClaim(atRevision, receiptFor("https://x"), {} as never),
-    ).rejects.toBeInstanceOf(CloudComputerClaimSupersededError);
+    ).rejects.toMatchObject(superseded);
 
     // The owner's own listing is accepted only as this very Home.
     const third = await readyUnclaimed();
-    const job = await leaseClaim(third.id);
+    const job = (await third.ask())!;
     const { hostname } = await database
       .selectFrom("cloudComputers")
       .select("hostname")
