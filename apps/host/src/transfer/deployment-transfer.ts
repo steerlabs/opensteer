@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
+import { settleRestoredPluginWork } from "../plugins/engine-storage.js";
 import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
@@ -122,7 +123,10 @@ export async function prepareRestoredDeployment(config: HostConfig): Promise<voi
     await migrateToLatest(database);
     const now = new Date();
     await settleRestoredWork(database, now);
-    await withDatabaseTransaction(database, (tx) => holdAfterRestore(tx, now));
+    await withDatabaseTransaction(database, settleRestoredPluginWork);
+    await withDatabaseTransaction(database, (tx) =>
+      holdAfterRestore(tx, now, undefined, config.managedHome?.personalLinux === true),
+    );
   } finally {
     await authority?.close().catch(() => undefined);
     await database.destroy();

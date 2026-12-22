@@ -436,6 +436,7 @@ export async function holdAfterRestore(
   tx: Transaction<DatabaseSchema>,
   now: Date,
   installFence?: (transaction: Transaction<DatabaseSchema>) => Promise<void>,
+  personalLinux = false,
 ): Promise<void> {
   await repairPersonalStateInMigration(tx, async () => {
     const main = await tx.selectFrom("mainComputer").selectAll().executeTakeFirst();
@@ -490,7 +491,11 @@ export async function holdAfterRestore(
     await tx
       .updateTable("runnerEnrollments")
       .set({ expiresAt: now })
-      .where("createdBy", "is not", null)
+      .where((eb) =>
+        personalLinux
+          ? eb.or([eb("createdBy", "is not", null), eb("runnerKind", "=", "main")])
+          : eb("createdBy", "is not", null),
+      )
       .where("expiresAt", ">", now)
       .where("consumedAt", "is", null)
       .execute();
@@ -498,11 +503,12 @@ export async function holdAfterRestore(
     await tx
       .updateTable("runners")
       .set({ signInRequiredAt: now })
-      // Main and built-in service Runners are the Home itself. A managed
-      // attachment can also be deployment-owned but belong to a person.
-      .where("kind", "!=", "main")
+      // Only the colocated Main shares the restored disk. A separate
+      // Ubuntu needs a new permit even though the deployment owns it.
+      .$if(!personalLinux, (q) => q.where("kind", "!=", "main"))
       .where((eb) =>
         eb.or([
+          ...(personalLinux ? [eb("kind", "=", "main")] : []),
           eb("ownerKind", "=", "user"),
           eb("ownerUserId", "is not", null),
           eb(
@@ -586,6 +592,7 @@ export async function holdAfterRestore(
 export async function resumeAfterRestore(
   database: Kysely<DatabaseSchema>,
   restoreId: string,
+  skipPluginSchedules?: (tx: Transaction<DatabaseSchema>, now: Date) => Promise<void>,
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx, mutation) => {
     const row = await tx
@@ -602,6 +609,7 @@ export async function resumeAfterRestore(
       });
     const now = new Date();
     await skipMissedSchedules((work) => work(tx), undefined, now);
+    await skipPluginSchedules?.(tx, now);
     if (row.restoreStandalone)
       await tx.deleteFrom("mainComputer").where("restoreId", "=", restoreId).execute();
     else

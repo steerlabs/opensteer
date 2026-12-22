@@ -702,11 +702,13 @@ describeStore("adopting a Deployment", (test) => {
 });
 
 describeStore("restoring a backup", (test) => {
-  async function restore(f: StoreFixture) {
+  async function restore(f: StoreFixture, personalLinux = false) {
     const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
     try {
       await settleRestoredWork(db, new Date());
-      await withDatabaseTransaction(db, (tx) => holdAfterRestore(tx, new Date()));
+      await withDatabaseTransaction(db, (tx) =>
+        holdAfterRestore(tx, new Date(), undefined, personalLinux),
+      );
     } finally {
       await db.destroy();
     }
@@ -768,6 +770,36 @@ describeStore("restoring a backup", (test) => {
     expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
     expect((await f.triggers.claimDueSchedules(trigger.nextFireAt!)).occurrences).toHaveLength(1);
     expect(await f.store.claimCommand(queued.command.id, "resumed")).not.toBeNull();
+  });
+  test("only a colocated main Runner keeps its key across a restore", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("restore-main");
+    const main = await mainComputer(f);
+    const connect = () =>
+      f.store.authenticateRunnerConnection(
+        testRunnerDescriptor({
+          environmentId: main.environmentId,
+          name: "Main computer",
+          runnerId: main.runnerId,
+          runnerKind: "main",
+        }),
+      );
+    await resumeAfterRestore(f.database, await restore(f));
+    await expect(connect()).resolves.toMatchObject({ publicKeyPem: main.publicKeyPem });
+    const id = await restore(f, true);
+    await expect(connect()).rejects.toMatchObject({ code: "forbidden" });
+    await resumeAfterRestore(f.database, id);
+    await expect(connect()).rejects.toMatchObject({ code: "forbidden" });
+    expect(
+      (
+        await f.database
+          .selectFrom("executionEnvironments")
+          .select("runnerId")
+          .where("id", "=", main.environmentId)
+          .executeTakeFirstOrThrow()
+      ).runnerId,
+    ).toBe(main.runnerId);
   });
   test("a lease cannot resume work and Resume cannot sign agents or devices back in", async ({
     storeFixture: f,

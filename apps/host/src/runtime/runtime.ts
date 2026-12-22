@@ -81,7 +81,10 @@ import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { HostProviders } from "../plugins/host-providers.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
-import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
+import {
+  hasUnfinishedPluginWorkflows,
+  skipRestoredPluginSchedules,
+} from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
@@ -214,6 +217,8 @@ import {
   acquireDeploymentAuthorityLease,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
+  assertHomeMayStartWork,
+  mainComputerStanding,
   readMainComputer,
   resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
@@ -2108,6 +2113,7 @@ export async function createHostRuntime(
     let lastEngineStatus: string | undefined;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
+      beforeLaunch: () => assertHomeMayStartWork(database),
       databaseUrl: config.databaseUrl,
       releaseVersion: config.webDistribution?.expectedHostVersion,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
@@ -5493,7 +5499,7 @@ export async function createHostRuntime(
             }
           : {}),
         resumeRestore: async (restoreId) => {
-          await resumeAfterRestore(database, restoreId);
+          await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           if (leaseKeeper) await leaseKeeper.renewNow();
           else wakeMainComputerWork();
         },
@@ -5685,7 +5691,6 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
-    void pluginService.start().catch(() => undefined);
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5853,8 +5858,13 @@ export async function createHostRuntime(
         return issuer ? { issuer, hostCredential: row.hostCredential } : null;
       },
     });
-    // Work that waited for the lease or a seal goes on by itself.
+    // Only after startup has discarded any lease in the backup. A later
+    // Resume, lease grant or unseal starts the services that waited here.
+    let startBackgroundWork: (() => Promise<void>) | undefined;
     const wakeMainComputerWork = () => {
+      void startBackgroundWork?.().catch((error: unknown) =>
+        app.log.warn({ err: error }, "Could not resume background work"),
+      );
       coordinator.wake();
       followSharedApps();
       wakeDefaults();
@@ -5997,7 +6007,28 @@ export async function createHostRuntime(
     // Resuming can start a new publish for a shared app. Discard any lease
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
-    await hosting.resume().catch(() => undefined);
+    startBackgroundWork = async () => {
+      if (mainComputerStanding(await readMainComputer(database), new Date()) !== "ok") return;
+      void pluginService?.start().catch(() => undefined);
+      if (usageLimitRecoveryService) {
+        await usageLimitRecoveryService.reconcile();
+        return;
+      }
+      usageLimitRecoveryService = new UsageLimitRecoveryService({
+        list: () => listLimitRecoveryCandidates(store.database),
+        autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
+        autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+        admit: async (input) => {
+          const resumed = await admitUsageLimitResume(store.database, input);
+          if (resumed) coordinator.wake();
+          return resumed;
+        },
+        onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+      });
+      await hosting.resume().catch(() => undefined);
+      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
+    };
+    await startBackgroundWork();
     // Publishing a shipped plugin starts work. A restored Home must first
     // end the old lease and ask Account for its own. A later lease grant
     // or a new hosting Runner wakes a deferred publish.
@@ -6083,20 +6114,6 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
     if (!leaseKeeper?.superseded) await idleCompactionService.start();
-    usageLimitRecoveryService = new UsageLimitRecoveryService({
-      list: () => listLimitRecoveryCandidates(store.database),
-      autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
-      autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
-      admit: async (input) => {
-        const resumed = await admitUsageLimitResume(store.database, input);
-        if (resumed) coordinator.wake();
-        return resumed;
-      },
-      onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
-    });
-    if (!leaseKeeper?.superseded) {
-      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
-    }
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),

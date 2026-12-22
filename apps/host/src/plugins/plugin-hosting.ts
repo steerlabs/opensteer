@@ -1665,6 +1665,7 @@ export class PluginHosting {
     for (const pending of await this.#hosting.listPendingHostedCleanups()) {
       const appId = parseAppId(pending);
       try {
+        await assertHomeMayStartWork(this.#database);
         const mark = await this.#hosting.pendingHostedCleanup(appId);
         const attempt = await openHostedAttempt(this.#database, appId);
         await this.#endHosted(null, appId, attempt);
