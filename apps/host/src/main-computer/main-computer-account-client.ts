@@ -1,4 +1,3 @@
-import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { OpensteerError } from "@opensteer/core";
 import {
   HostLeaseReleaseRequestSchema,
@@ -28,7 +27,11 @@ import {
   type MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { ControlPlaneErrorResponseSchema } from "@opensteer/control-plane-protocol";
-import { AccountRequestError, AccountUnreachable } from "../access/account-directory-client.js";
+import {
+  AccountRequestError,
+  AccountUnreachable,
+  readAccountJson,
+} from "../access/account-directory-client.js";
 
 /** Where this Home's Account is and the credential it signs in with; null when not linked. */
 export interface MainComputerAccountLink {
@@ -205,36 +208,18 @@ export class MainComputerAccountClient implements MainComputerAccount {
     }
     if (!response.ok) {
       const refusal = await mainComputerRefusalReason(response);
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       throw new MainComputerAccountError({
         request: `${label} API returned HTTP ${response.status}`,
         status: response.status,
         refusal,
       });
     }
-    if (allowEmpty && (response.status === 204 || response.headers.get("content-length") === "0")) {
-      await response.body?.cancel();
+    if (allowEmpty && (!response.body || response.headers.get("content-length") === "0"))
       return null;
-    }
-    return readBoundedJson(response, {
-      emptyError: () =>
-        allowEmpty
-          ? new EmptyResponse()
-          : new UnusableResponse(`${label} API returned an empty response`),
-      invalidJsonError: (cause: unknown) =>
-        new UnusableResponse(`${label} API returned invalid JSON`, { cause }),
-      maximumBytes: maximumResponseBytes,
-      sizeError: () => new UnusableResponse(`${label} API response exceeded its size limit`),
-    }).catch((error: unknown) => {
-      if (error instanceof EmptyResponse) return null;
-      // The connection was lost before the whole answer arrived.
-      throw error instanceof UnusableResponse ? error : new AccountUnreachable(error);
-    });
+    return readAccountJson(response, label, maximumResponseBytes);
   }
 }
-
-class EmptyResponse extends Error {}
-class UnusableResponse extends Error {}
 
 /** The Account's refusal of a main-computer step, with the reason it gave when it gave one. */
 export class MainComputerAccountError extends AccountRequestError {
@@ -256,12 +241,7 @@ async function mainComputerRefusalReason(
   if (response.status !== 409) return null;
   try {
     const body = ControlPlaneErrorResponseSchema.safeParse(
-      await readBoundedJson(response, {
-        emptyError: () => new EmptyResponse(),
-        invalidJsonError: () => new EmptyResponse(),
-        maximumBytes: maximumResponseBytes,
-        sizeError: () => new EmptyResponse(),
-      }),
+      await readAccountJson(response, "Refusal", maximumResponseBytes),
     );
     if (!body.success || body.data.error.code !== "conflict") return null;
     return MainComputerRefusalReasonSchema.safeParse(body.data.error.reason).data ?? null;

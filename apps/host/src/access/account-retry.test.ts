@@ -31,7 +31,6 @@ it("counts an outage and a failure the Account answers with apart", () => {
   const retry = new AccountRetry();
   for (let failures = 0; failures < 100; failures += 1) retry.failed(offline);
   between(retry.failed(failing).waitMs, 2_000);
-  expect(retry.failing).toBe(true);
 });
 
 it("reports an outage once, and every failure the Account answers with", () => {
@@ -41,6 +40,5 @@ it("reports an outage once, and every failure the Account answers with", () => {
   );
   expect(reported).toEqual([true, false, true, true, true, false]);
   retry.succeeded();
-  expect(retry.failing).toBe(false);
   expect(retry.failed(offline).report).toBe(true);
 });

@@ -162,18 +162,20 @@ describe("MainComputerAccountClient", () => {
       epoch: 1,
       mainComputer: { kind: "mac", name: "Mac" },
     } as const;
-    const cut = client(
-      () =>
-        new Response(
-          new ReadableStream({
-            start: (body) => {
-              body.enqueue(new TextEncoder().encode('{"status":'));
-              body.error(new TypeError("terminated"));
-            },
-          }),
-        ),
-    );
-    await expect(cut.account.lease(request)).rejects.toBeInstanceOf(AccountUnreachable);
+    const cut = (status: number) =>
+      client(
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (body) => body.enqueue(new TextEncoder().encode('{"status":')),
+              pull: (body) => body.error(new TypeError("terminated")),
+            }),
+            { status },
+          ),
+      ).account.lease(request);
+    await expect(cut(200)).rejects.toBeInstanceOf(AccountUnreachable);
+    // A refusal was answered, though its reason was lost.
+    await expect(cut(409)).rejects.toMatchObject({ status: 409, refusal: null });
     const garbled = client(() => new Response('{"status":'));
     await expect(garbled.account.lease(request)).rejects.toThrow(/invalid JSON/u);
   });

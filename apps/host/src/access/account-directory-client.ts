@@ -90,7 +90,7 @@ export class AccountDirectoryClient {
       "Host authority publication",
     );
     const acknowledged = PublishHostAuthorityResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     );
     if (acknowledged.deploymentId !== this.#authorityEnvelope.document.deploymentId) {
       throw new Error("Host authority publication acknowledged a different Deployment");
@@ -121,7 +121,7 @@ export class AccountDirectoryClient {
       },
     );
     const activated = ActivatePersonalHostAccountLinkResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     );
     if (
       activated.deploymentId !== this.#authorityEnvelope.document.deploymentId ||
@@ -152,7 +152,7 @@ export class AccountDirectoryClient {
       "Account Connect projection",
     );
     const acknowledged = ConnectProjectionResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     );
     if (
       acknowledged.generation !== input.generation ||
@@ -182,7 +182,7 @@ export class AccountDirectoryClient {
       30_000,
     );
     return ConnectCredentialResponseSchema.parse(
-      await readBoundedJson(response, { ...boundedJsonOptions, maximumBytes: 32 * 1024 }),
+      await readAccountJson(response, "Account directory", 32 * 1024),
     );
   }
 
@@ -198,7 +198,9 @@ export class AccountDirectoryClient {
         request,
         "Personal Connect revoke",
       );
-      return RevokeConnectResponseSchema.parse(await readBoundedJson(response, boundedJsonOptions));
+      return RevokeConnectResponseSchema.parse(
+        await readAccountJson(response, "Account directory"),
+      );
     } catch (error) {
       if (
         error instanceof AccountRequestError &&
@@ -227,7 +229,7 @@ export class AccountDirectoryClient {
       },
     );
     const acknowledged = UnlinkPersonalHostResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     );
     if (acknowledged.deploymentId !== this.#authorityEnvelope.document.deploymentId) {
       throw new Error("Personal Account unlink API acknowledged a different Deployment");
@@ -245,7 +247,7 @@ export class AccountDirectoryClient {
       null,
       "Owner profile",
     );
-    return HostOwnerProfileSchema.parse(await readBoundedJson(response, boundedJsonOptions));
+    return HostOwnerProfileSchema.parse(await readAccountJson(response, "Account directory"));
   }
 
   /**
@@ -265,7 +267,7 @@ export class AccountDirectoryClient {
       timeoutMs,
     );
     return HostBrowserSessionsResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     ).ended;
   }
 
@@ -279,7 +281,7 @@ export class AccountDirectoryClient {
       "Owner profile",
     );
     return UpdateAccountProfileResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
+      await readAccountJson(response, "Account directory"),
     );
   }
 
@@ -316,7 +318,7 @@ export class AccountDirectoryClient {
         accountError = await controlPlaneError(response);
         handleFailure?.(response.status, accountError?.reason ?? null);
       } finally {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => undefined);
       }
       throw new AccountRequestError({
         request: `${label} API returned HTTP ${response.status}`,
@@ -331,6 +333,31 @@ export class AccountDirectoryClient {
     return response;
   }
 }
+
+/**
+ * The JSON the Account answered with. An answer cut short on its way is no answer:
+ * `AccountUnreachable`, as one that never came.
+ */
+export async function readAccountJson(
+  response: Response,
+  label: string,
+  maximumBytes = maximumResponseBytes,
+): Promise<unknown> {
+  const unusable = (problem: string) => (cause?: unknown) =>
+    new UnusableAnswer(`${label} API ${problem}`, { cause });
+  try {
+    return await readBoundedJson(response, {
+      emptyError: unusable("returned an empty response"),
+      invalidJsonError: unusable("returned invalid JSON"),
+      maximumBytes,
+      sizeError: unusable("response exceeded its size limit"),
+    });
+  } catch (error) {
+    throw error instanceof UnusableAnswer ? error : new AccountUnreachable(error);
+  }
+}
+
+class UnusableAnswer extends Error {}
 
 /** The Account could not be reached, or did not answer in time: nothing is known of the effect. */
 export class AccountUnreachable extends OpensteerError {
@@ -431,7 +458,7 @@ export class PersonalAccountLinkNotFoundError extends AccountRequestError {
 async function controlPlaneError(response: Response) {
   let body: unknown;
   try {
-    body = await readBoundedJson(response, boundedJsonOptions);
+    body = await readAccountJson(response, "Account directory");
   } catch {
     return null;
   }
@@ -465,11 +492,3 @@ function hostCredential(value: string): string {
   }
   return value;
 }
-
-const boundedJsonOptions = {
-  emptyError: () => new Error("Account directory API returned an empty response"),
-  invalidJsonError: (cause: unknown) =>
-    new Error("Account directory API returned invalid JSON", { cause }),
-  maximumBytes: maximumResponseBytes,
-  sizeError: () => new Error("Account directory API response exceeded its size limit"),
-} as const;

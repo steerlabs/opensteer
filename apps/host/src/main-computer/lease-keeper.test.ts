@@ -816,23 +816,26 @@ describe("MainComputerLeaseKeeper", () => {
     await pass(clock, lifetime - 1_000);
     expect(await standing()).toBe("ok");
     expect(shown()).toBe("ok");
-    await pass(clock, 2_000);
-    expect(shown()).toBe("waiting-to-confirm");
+    await pass(clock, 1_000);
     expect(state.row?.leaseUntil).toBeNull();
+    await pass(clock, 2 * unreachableRetryMs);
+    expect(shown()).toBe("waiting-to-confirm");
     lease.close();
   });
 
   it("is no pause when the first attempt after waking comes before the network", async () => {
     const { account, clock, keeper: lease, standing, shown, events } = keeper();
     await lease.start();
-    sleep(clock, 8 * 3_600_000);
+    // Its network went before it slept: that attempt still left it a lease.
     account.reachable = false;
+    await lease.renewNow();
+    sleep(clock, 8 * 3_600_000);
     await lease.renewNow();
     // Held, and asking again; the apps are not told of a pause that may last a second.
     expect(await standing()).toBe("waiting-to-confirm");
     expect(shown()).toBe("ok");
     account.reachable = true;
-    await pass(clock, 2_000);
+    await pass(clock, clockCheckMs);
     expect(shown()).toBe("ok");
     expect(await standing()).toBe("ok");
     expect(events).toEqual(["work-may-start", "work-may-start"]);
@@ -876,9 +879,15 @@ describe("MainComputerLeaseKeeper", () => {
       const { state, account, clock, keeper: lease, standing, shown } = keeper();
       await lease.start();
       account.refusal = refusal;
-      vi.spyOn(state, "recordPaused").mockRejectedValueOnce(new Error("database restarting"));
+      const failing = vi
+        .spyOn(state, "recordPaused")
+        .mockRejectedValue(new Error("database restarting"));
       await lease.renewNow();
-      await pass(clock, 4_000);
+      // The Account said so once; whether it can say it again does not matter.
+      account.reachable = false;
+      await pass(clock, 60_000);
+      failing.mockRestore();
+      await pass(clock, clockCheckMs);
       expect(await standing()).toBe("waiting-to-confirm");
       expect(shown()).toBe("waiting-to-confirm");
       // Final: it asks no more.
@@ -888,6 +897,65 @@ describe("MainComputerLeaseKeeper", () => {
       lease.close();
     },
   );
+
+  it("stays moved while the database cannot record it, and says so once it can", async () => {
+    const { state, account, clock, keeper: lease, standing, events } = keeper();
+    await lease.start();
+    account.supersededAt = 2;
+    const failing = vi
+      .spyOn(state, "recordSuperseded")
+      .mockRejectedValue(new Error("database restarting"));
+    await lease.renewNow();
+    account.reachable = false;
+    await pass(clock, 60_000);
+    expect(lease.superseded).toBe(true);
+    expect(events).toEqual(["work-may-start"]);
+    failing.mockRestore();
+    await pass(clock, clockCheckMs);
+    expect(await standing()).toBe("moved");
+    expect(events).toEqual(["work-may-start", "superseded:2:2"]);
+    lease.close();
+  });
+
+  it("ends a lease that ran out though the write fails and the clock is then set back", async () => {
+    const { state, account, clock, keeper: lease, standing } = keeper();
+    await lease.start();
+    account.reachable = false;
+    vi.spyOn(state, "endLease").mockRejectedValueOnce(new Error("database restarting"));
+    sleep(clock, hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds);
+    await vi.advanceTimersByTimeAsync(clockCheckMs);
+    clock.wallMs -= 30_000;
+    await pass(clock, clockCheckMs);
+    expect(state.row?.leaseUntil).toBeNull();
+    expect(await standing()).toBe("waiting-to-confirm");
+    lease.close();
+  });
+
+  it("asks for no lease when Sign out comes while a move completes", async () => {
+    const state = new MemoryMainComputerState();
+    state.deploymentEpoch = 2;
+    await state.ensure();
+    state.row!.pendingCompletionTransferId = "trf_move";
+    state.row!.pendingCompletionToken = completionToken;
+    const { account, keeper: lease, standing, events } = keeper({ state, linked: false });
+    account.epoch = 2;
+    const complete = account.completeTransfer.bind(account);
+    const answered = Promise.withResolvers<void>();
+    vi.spyOn(account, "completeTransfer").mockImplementationOnce(async (...request) => {
+      await answered.promise;
+      return complete(...request);
+    });
+    const starting = lease.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await starting;
+    const releasing = lease.release();
+    answered.resolve();
+    await releasing;
+    expect(account.calls).toEqual(["transfer.complete"]);
+    expect(events).toEqual(["transfer-completed"]);
+    expect(await standing()).toBe("waiting-to-confirm");
+    lease.close();
+  });
 
   it("holds a signed-in Home before it starts, however long the database takes", async () => {
     const { state, keeper: lease, standing } = keeper();

@@ -198,12 +198,15 @@ export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): P
   );
 }
 
-/** A lease the Account granted this Host process, counted from when it was asked for; it ends a pause. Never after superseded. */
+/**
+ * A lease the Account granted this Host process, counted from when it was asked for; it ends a
+ * pause. Answers the row as it is now; undefined, and nothing written, once superseded.
+ */
 export async function recordLeaseRenewed(
   database: Kysely<DatabaseSchema>,
   input: { readonly leaseUntil: Date; readonly renewedAt: Date },
-): Promise<boolean> {
-  const result = await writeMainComputer(database, (transaction) =>
+): Promise<MainComputerRow | undefined> {
+  return writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
       .set({
@@ -214,9 +217,9 @@ export async function recordLeaseRenewed(
       })
       .where("singletonKey", "=", "primary")
       .where("supersededEpoch", "is", null)
+      .returningAll()
       .executeTakeFirst(),
   );
-  return result.numUpdatedRows > 0n;
 }
 
 /**

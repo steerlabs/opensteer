@@ -63,8 +63,36 @@ const retiredHostFrames = new Set([
   "host.tasks-changed",
 ]);
 
-const newChangeKind =
-  /^output host frame host\.changes\/properties\/changes\/items\/anyOf(\[operation=upsert,entityKind=[a-z-]+\] was added|\[operation=remove\]\/properties\/entityKind\/enum changed)$/u;
+interface ChangeRows {
+  readonly properties: {
+    readonly changes: { readonly items: { readonly anyOf: readonly ChangeRow[] } };
+  };
+}
+interface ChangeRow {
+  readonly properties: {
+    readonly entityKind: { readonly const?: string; readonly enum?: readonly string[] };
+  };
+}
+const changeRows = (wire: PersonalWire) =>
+  (wire.output["host frame host.changes"] as unknown as ChangeRows).properties.changes.items.anyOf;
+const rowKinds = (wire: PersonalWire) =>
+  new Set(changeRows(wire).flatMap(({ properties }) => properties.entityKind.const ?? []));
+
+/** The wire as a reader that knows only these kinds of `host.changes` row is left with it. */
+function readingRows(wire: PersonalWire, kinds: ReadonlySet<string>): PersonalWire {
+  const copy = JSON.parse(JSON.stringify(wire)) as PersonalWire;
+  const { items } = (copy.output["host frame host.changes"] as unknown as ChangeRows).properties
+    .changes;
+  Object.assign(items, {
+    anyOf: items.anyOf.flatMap((row) => {
+      const { entityKind } = row.properties;
+      if (entityKind.enum)
+        Object.assign(entityKind, { enum: entityKind.enum.filter((kind) => kinds.has(kind)) });
+      return entityKind.const === undefined || kinds.has(entityKind.const) ? [row] : [];
+    }),
+  });
+  return copy;
+}
 
 function personalWire(): PersonalWire {
   const commandOptions = (union: z.ZodType, surface: "input" | "output") => {
@@ -133,9 +161,12 @@ function personalWire(): PersonalWire {
 /** Where the current tree breaks a reader or sender still inside the window. */
 function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   const breaks: string[] = [];
+  // A new kind of `host.changes` row is no break: every app since API 80 leaves out a row of a
+  // kind it does not know and keeps its session (`readScopedHostMessage`).
+  const read = readingRows(current, rowKinds(baseline));
   for (const surface of ["input", "output"] as const) {
     for (const [name, schema] of Object.entries(baseline[surface])) {
-      const next: JsonSchema | undefined = current[surface][name];
+      const next: JsonSchema | undefined = read[surface][name];
       if (!next) breaks.push(`${surface} ${name} was removed`);
       else breaks.push(...surfaceBreaks(schema, next, surface, `${surface} ${name}`));
     }
@@ -160,13 +191,8 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   // `plugins.server.place` is gone by decision: `plugins.server.install` adds a plugin to a
   // computer or moves it. No released phone app sends it, and the desktop's interface comes from
   // its own Home. Every other field and command is still checked across that cut.
-  //
-  // A new kind of `host.changes` row is no break either: every app since API 80 leaves out a row
-  // of a kind it does not know and keeps its session (`readScopedHostMessage`).
   return [...new Set(breaks)].filter(
-    (issue) =>
-      !/^(input|output) command plugins\.server\.place was removed$/u.test(issue) &&
-      !newChangeKind.test(issue),
+    (issue) => !/^(input|output) command plugins\.server\.place was removed$/u.test(issue),
   );
 }
 
@@ -299,25 +325,13 @@ describe("personal wire compatibility", () => {
 
   it("lets the shell gain a kind of row that apps leave out, and never lose one", () => {
     const wire = personalWire();
-    const without = JSON.parse(JSON.stringify(wire)) as PersonalWire;
-    const rows = (
-      without.output["host frame host.changes"] as unknown as {
-        properties: { changes: { items: { anyOf: { properties: Record<string, JsonSchema> }[] } } };
-      }
-    ).properties.changes.items;
-    rows.anyOf = rows.anyOf.filter(
-      ({ properties }) => properties.entityKind?.const !== "main-computer",
-    );
-    for (const { properties } of rows.anyOf)
-      if (Array.isArray(properties.entityKind?.enum))
-        properties.entityKind = {
-          ...properties.entityKind,
-          enum: properties.entityKind.enum.filter((kind) => kind !== "main-computer"),
-        };
+    const kinds = rowKinds(wire);
+    kinds.delete("main-computer");
+    const without = readingRows(wire, kinds);
     expect(windowBreaks(without, wire)).toEqual([]);
-    expect(windowBreaks(wire, without).join("\n")).toContain(
-      "[operation=upsert,entityKind=main-computer] was removed",
-    );
+    const lost = windowBreaks(wire, without).join("\n");
+    expect(lost).toContain("[operation=upsert,entityKind=main-computer] was removed");
+    expect(lost).toContain("[operation=remove]/properties/entityKind/enum changed");
   });
 
   it("rejects a narrower client.attach even if the Home still advertises the same versions", () => {

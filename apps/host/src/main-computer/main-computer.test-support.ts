@@ -57,13 +57,13 @@ export class MemoryMainComputerState implements MainComputerState {
   }
   async recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }) {
     this.writes.push("lease");
-    if (!this.row || this.row.supersededEpoch !== null) return false;
+    if (!this.row || this.row.supersededEpoch !== null) return undefined;
     Object.assign(this.row, {
       leaseUntil: input.leaseUntil,
       leaseRenewedAt: input.renewedAt,
       pausedAt: null,
     });
-    return true;
+    return this.read();
   }
   async endLease() {
     this.writes.push("end-lease");

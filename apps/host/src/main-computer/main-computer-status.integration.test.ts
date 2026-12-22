@@ -7,6 +7,7 @@ import {
 import { memoryCheckpointStorage } from "@opensteer/client/test-support";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import type { ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
@@ -22,6 +23,7 @@ import { FakeMainComputerAccount } from "./main-computer.test-support.js";
 function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
   let sockets = 0;
   const attached: { readonly cursor?: unknown }[] = [];
+  const told: ScopedHostMessage[] = [];
   const client = new HttpHostClient({
     baseUrl: host.origin,
     ...(streamCache ? { streamCache } : {}),
@@ -39,6 +41,10 @@ function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
         if (message.type === "client.attach") attached.push(message);
         send(data);
       };
+      socket.on("message", (data: Buffer) => {
+        const frame = JSON.parse(data.toString()) as ScopedHostMessage;
+        if ("scope" in frame && frame.scope.kind === "shell") told.push(frame);
+      });
       return socket as unknown as WebSocketClient;
     },
   });
@@ -47,7 +53,7 @@ function app(host: PrivateMachineHost, streamCache?: PersonalStreamCache) {
       timeout: 10_000,
       interval: 20,
     });
-  return { client, shows, attached, sockets: () => sockets };
+  return { client, shows, attached, told, sockets: () => sockets };
 }
 
 it("a pause the network ends is over by itself: in the app left open and in the one opened again", async () => {
@@ -107,12 +113,21 @@ it("a pause the network ends is over by itself: in the app left open and in the 
     account.reachable = true;
     await left.shows("ok");
 
-    // It goes on from what it kept, and is told the pause is over.
+    // It goes on from what it kept, and is told the pause is over, not everything anew.
     const { cursor } = (await kept())!;
     const reopened = open(cache);
     await reopened.client.load();
     await reopened.shows("ok");
     expect(reopened.attached[0]).toMatchObject({ cursor });
+    expect(reopened.told.map(({ type }) => type)).not.toContain("host.snapshot");
+    expect(
+      reopened.told.flatMap((frame) => (frame.type === "host.changes" ? frame.changes : [])),
+    ).toContainEqual(
+      expect.objectContaining({
+        entityKind: "main-computer",
+        value: expect.objectContaining({ state: "ok" }),
+      }),
+    );
   } finally {
     keepers.at(-1)?.close();
     for (const client of opened) client.dispose();

@@ -23,11 +23,11 @@ export interface MainComputerState {
   /** The epoch this Home's Deployment holds. */
   epoch(): Promise<number>;
   ensure(): Promise<void>;
-  /** Whether it was recorded: never once superseded. */
+  /** The row it was recorded in; undefined when it was not, as never once superseded. */
   recordLeaseRenewed(input: {
     readonly leaseUntil: Date;
     readonly renewedAt: Date;
-  }): Promise<boolean>;
+  }): Promise<MainComputerRow | undefined>;
   /** Clears the lease, so no clock can make it current again. */
   endLease(): Promise<void>;
   recordClockWrong(at: Date | null): Promise<void>;

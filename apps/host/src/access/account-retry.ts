@@ -20,11 +20,6 @@ export class AccountRetry {
     this.#wait = wait;
   }
 
-  /** Whether the last attempt failed. */
-  get failing(): boolean {
-    return this.#failures > 0;
-  }
-
   succeeded(): void {
     this.#failures = 0;
   }

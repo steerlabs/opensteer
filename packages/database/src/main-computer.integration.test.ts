@@ -147,12 +147,11 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     await createRunFixture("main-computer-ended");
     await ensureMainComputerRow(database);
     const renewedAt = new Date();
-    expect(
-      await recordLeaseRenewed(database, {
-        leaseUntil: new Date(renewedAt.getTime() + hour),
-        renewedAt,
-      }),
-    ).toBe(true);
+    const lease = { leaseUntil: new Date(renewedAt.getTime() + hour), renewedAt };
+    expect(await recordLeaseRenewed(database, lease)).toMatchObject({
+      leaseUntil: lease.leaseUntil,
+      pausedAt: null,
+    });
     await expect(assertHomeMayStartWork(database)).resolves.toBeUndefined();
 
     // Ended (a Host start, or its clock): gone, not shortened, and not yet a pause.
@@ -211,6 +210,10 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     // Recorded again (another lease answer): nothing to forget, nothing breaks.
     await recordSuperseded(database, { epoch: 3, at: new Date() });
     expect((await readMainComputer(database))?.supersededEpoch).toBe(2);
+    // And no lease is ever recorded here again.
+    expect(
+      await recordLeaseRenewed(database, { leaseUntil: new Date(), renewedAt: new Date() }),
+    ).toBeUndefined();
   });
 
   it("tells every app each change it shows, as it happens or when it resumes, and nothing else", async ({
