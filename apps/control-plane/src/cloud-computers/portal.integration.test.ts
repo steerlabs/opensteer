@@ -14,6 +14,10 @@ import {
 import { escapeHtml } from "@opensteer/shared/browserPage";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import {
+  insertMacDeployment,
+  publishConnectRoute,
+} from "../main-computer/main-computer.test-support.js";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
@@ -345,12 +349,7 @@ integration("Cloud Computer website pages", () => {
     ).toEqual({ timeZone: null });
     expect(setupPersonalLinux).not.toHaveBeenCalled();
     const id = computer!.id;
-    const now = new Date();
-    await database
-      .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
-      .where("id", "=", id)
-      .execute();
+    await heardHome(id, person.id);
     workspaces.set(id, {
       state: "available",
       device: "available",
@@ -430,13 +429,7 @@ integration("Cloud Computer website pages", () => {
     expect((await post(path, owner, stop, { origin: publicOrigin.origin })).status).toBe(403);
     expect((await post(path, other, stop)).status).toBe(404);
     expect((await post(path, owner, stop)).status).toBe(409); // Preparing Home.
-    const now = new Date();
-    const { generation } = await database
-      .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
-      .where("id", "=", id)
-      .returning("generation")
-      .executeTakeFirstOrThrow();
+    const { generation, now } = await heardHome(id, owner.id);
     await database
       .insertInto("cloudComputerHealth")
       .values({ computerId: id, receivedAt: now, workspaceGeneration: generation, report: "{}" })
@@ -580,6 +573,26 @@ integration("Cloud Computer website pages", () => {
     const id = /name="requestId" value="([^"]+)"/u.exec(html)?.[1];
     if (!id) throw new Error("Missing checkout form");
     return id;
+  }
+
+  /** The computer's Home booted, took this owner and was heard on its route. */
+  async function heardHome(id: CloudComputerId, owner: ControlPlaneAccountId) {
+    const now = new Date();
+    const { host } = await insertMacDeployment(database, owner);
+    await publishConnectRoute(database, host.deploymentId);
+    const { generation } = await database
+      .updateTable("cloudComputers")
+      .set({
+        phase: "ready",
+        bootstrapReceiptAt: now,
+        bootCompletedAt: now,
+        deploymentId: host.deploymentId,
+        hostKeyFingerprint: host.fingerprint,
+      })
+      .where("id", "=", id)
+      .returning("generation")
+      .executeTakeFirstOrThrow();
+    return { generation, now };
   }
 
   async function complete(accountId: ControlPlaneAccountId, requestId: string) {

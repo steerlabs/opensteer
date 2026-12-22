@@ -109,6 +109,20 @@ describe("the Opensteers an app can open", () => {
       ]);
   });
 
+  it("judges a Cloud Computer that only went silent by its route, like any other Home", () => {
+    const silent = (id: string) => ({
+      ...cloud("needs_attention", id),
+      reasonCode: "cloud-computer-not-responding" as const,
+    });
+    const away = computer("offline", { kind: "cloud-computer" });
+    expect(reach(openableOpensteers([away], [silent(away.id)], now))).toEqual([
+      ["cloud", { cant: "not-responding" }],
+    ]);
+    expect(
+      reach(openableOpensteers([away], [silent(away.id)], now, probes([away, "answers"]))),
+    ).toEqual([["cloud", { open: "route" }]]);
+  });
+
   it("leaves out a computer nothing can reach whenever anything else is left", () => {
     const stale = computer("off");
     const asleep = computer("offline");
@@ -169,6 +183,14 @@ describe("where a signed-in person goes", () => {
     expect(opensteerDestination([], [cloud("deleted")])).toEqual({ kind: "where" });
     expect(opensteerDestination([], [cloud("preparing")]).kind).toBe("cloud-setup");
     expect(opensteerDestination([], [cloud("suspended")]).kind).toBe("cloud-stopped");
+  });
+
+  it("follows a Cloud Computer that took its owner until its Home is first heard", () => {
+    const claimed = computer("off", { kind: "cloud-computer" });
+    const listed = openableOpensteers([claimed], [cloud("preparing", claimed.id)], now);
+    expect(opensteerDestination(listed, [cloud("preparing", claimed.id)]).kind).toBe("cloud-setup");
+    // One being set up for another Opensteer hides nothing.
+    expect(opensteerDestination(listed, [cloud("preparing")]).kind).toBe("cant-open");
   });
 });
 

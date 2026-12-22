@@ -128,7 +128,6 @@ export async function startControlPlane(
         ? new CloudComputerStore(database, {
             ...(workspaces ? { workspaces } : {}),
             config: cloud,
-            connectDomain: config.connectDomain,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
             cipher: cloudCipher,

@@ -239,7 +239,12 @@ export function cloudComputerLandingBody(input: {
             })
           : row({
               icon: "server",
-              title: cloudWords("cloud.status.attention"),
+              title: cloudWords(
+                computer.status === "needs_attention" &&
+                  computer.reasonCode === "cloud-computer-not-responding"
+                  ? "cloud.status.not-responding"
+                  : "cloud.status.attention",
+              ),
               detail: cloudComputerReason(computer),
               tone: "warn",
             });

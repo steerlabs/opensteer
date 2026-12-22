@@ -227,6 +227,34 @@ describe("Cloud Computer screen", () => {
     expect(schedule.pending).toHaveLength(0);
   });
 
+  it("looks again while a Home isn’t responding, for when it comes back", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const answer = await account.read();
+    if (!answer.ok) throw new Error("Missing account fixture");
+    const { id } = answer.data.computers[0]!;
+    vi.spyOn(account, "read").mockResolvedValueOnce({
+      ok: true,
+      data: {
+        ...answer.data,
+        computers: [
+          {
+            id,
+            egress: "assigned",
+            status: "needs_attention",
+            reason: "Silent.",
+            reasonCode: "cloud-computer-not-responding",
+          },
+        ],
+      },
+    });
+    const { schedule, stop } = await started(account);
+    try {
+      expect(schedule.pending).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not poll Linux from the desktop root or a cached search observer", async () => {
     const account = new MockCloudComputerAccount("ready");
     const answer = await account.read();
@@ -738,6 +766,26 @@ describe("what the Account reports about a Cloud Computer", () => {
       cloudComputerDetail({ id, egress: "assigned", status: "suspended", reason: "Older Account." })
         .status.reason,
     ).toBe("Older Account.");
+  });
+
+  it("says a Home that went silent isn’t responding, not that something is wrong with it", () => {
+    const silent = {
+      id,
+      egress: "assigned",
+      status: "needs_attention",
+      reason: "The Account’s sentence.",
+      reasonCode: "cloud-computer-not-responding",
+    } as const;
+    expect(cloudComputerDetail(silent)).toMatchObject({
+      address: null,
+      canSuspend: true,
+      canDelete: true,
+      status: {
+        label: "Not responding",
+        reason: "Your Cloud Computer can’t be reached right now. It may be restarting.",
+      },
+      steps: null,
+    });
   });
 
   it("offers neither suspend nor delete while a deletion waits on the payment provider", () => {

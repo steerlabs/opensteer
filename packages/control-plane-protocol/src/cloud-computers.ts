@@ -463,6 +463,7 @@ export const CloudComputerReasonCodeSchema = z.enum([
   "cloud-computer-claim-failed",
   "cloud-computer-bootstrap-expired",
   "cloud-computer-provisioning-failed",
+  "cloud-computer-not-responding",
 ]);
 export type CloudComputerReasonCode = z.infer<typeof CloudComputerReasonCodeSchema>;
 

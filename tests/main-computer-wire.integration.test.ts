@@ -1211,6 +1211,7 @@ integration("main computer wire agreement: real Host client against real Account
 
       expect(mainComputerStanding(await cloudTarget.state.read(), now())).toBe("ok");
       expect(afterFlip).toHaveBeenCalledTimes(1);
+      await publishConnectRoute(database, sourceHost.deploymentId);
       expect(await cloudComputers.show(computerId, owner.id)).toMatchObject({
         status: "ready",
         deploymentId: sourceHost.deploymentId,

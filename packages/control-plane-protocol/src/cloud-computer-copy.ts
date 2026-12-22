@@ -166,6 +166,7 @@ export const cloudComputerCopy = {
   "cloud.status.preparing": "Setting up",
   "cloud.status.suspended": "Suspended",
   "cloud.status.attention": "Needs attention",
+  "cloud.status.not-responding": "Not responding",
   "cloud.address": "Address",
   "cloud.copy": "Copy",
   "cloud.copied": "Copied",
@@ -274,6 +275,8 @@ export const cloudComputerCopy = {
   "cloud.reason.deleted": "This Cloud Computer was deleted.",
   "cloud.reason.owner-suspended": "You suspended this Cloud Computer.",
   "cloud.reason.deletion-pending": "Deleting. Waiting for Stripe to end the subscription.",
+  "cloud.reason.not-responding":
+    "Your Cloud Computer can’t be reached right now. It may be restarting.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
   "cloud.next.account-opensteer-exists":

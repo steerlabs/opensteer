@@ -2562,7 +2562,9 @@ integration("Cloud Computer Account service", () => {
         provisionConnect(completed.deploymentCredential, cloudHost.hostInstanceId),
       ).resolves.toMatchObject({ routeOrigin: stableAddress });
 
-      // The Cloud Computer is now ready and listed as this Deployment's computer; the old Mac is superseded.
+      // Listed as this Deployment's computer, the old Mac superseded, and ready once it is heard.
+      expect(await cloud.listForAccount(account.id)).toMatchObject([{ status: "preparing" }]);
+      await fixture.heard(macHost.deploymentId);
       expect(await cloud.listForAccount(account.id)).toEqual([
         expect.objectContaining({
           id: bought.id,

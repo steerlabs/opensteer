@@ -156,7 +156,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
           : view.status === "suspended"
             ? { label: cloudWords("cloud.status.suspended"), tone: "neutral", reason }
             : view.status === "needs_attention"
-              ? { label: cloudWords("cloud.status.attention"), tone: "attention", reason }
+              ? {
+                  label: cloudWords(
+                    view.reasonCode === "cloud-computer-not-responding"
+                      ? "cloud.status.not-responding"
+                      : "cloud.status.attention",
+                  ),
+                  tone: "attention",
+                  reason,
+                }
               : { label: "Deleted", tone: "neutral", reason: null };
   const deletionPending =
     view.status === "needs_attention" && view.reasonCode === "cloud-computer-deletion-pending";
@@ -536,6 +544,12 @@ export class CloudComputerClient {
     }
     this.#transferWatch = null;
     if (current?.status === "preparing") return cloudComputerPollMs;
+    // It may only be restarting: it is back as soon as it is heard again.
+    if (
+      current?.status === "needs_attention" &&
+      current.reasonCode === "cloud-computer-not-responding"
+    )
+      return 30_000;
     // Only a visible settings page follows Linux. A desktop window may
     // observe this store for days just to tell a Cloud Home from a Mac.
     return current === null && this.#following() ? cloudComputerPollMs : null;

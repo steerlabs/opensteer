@@ -11,7 +11,6 @@ import {
   AdoptExistingDeploymentResponseSchema,
   ConnectProjectionResponseSchema,
   ConnectProjectionRequestSchema,
-  connectLivenessLifetimeMilliseconds,
   ControlPlaneAccountIdSchema,
   HostOidcClientSchema,
   ProjectionGenerationSchema,
@@ -91,6 +90,7 @@ import {
   verifyPersonalHostAccessRoute,
 } from "../account/personal-host-proof.js";
 import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
+import { connectLastSeen } from "../account/connect-last-seen.js";
 import { leaseRunOut } from "../main-computer/lease.js";
 import { openTransferViews } from "../main-computer/transfers.js";
 
@@ -1624,7 +1624,6 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
     row.connectAccessRoute === null
       ? null
       : PersonalHostAccessRouteEnvelopeSchema.parse(row.connectAccessRoute);
-  const observedAt = row.connectObservedAt?.toISOString() ?? null;
   return AccountDeploymentSchema.parse({
     access: "owner",
     authorityEnvelope,
@@ -1637,15 +1636,7 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
           accountLink: row.accountLink,
           connectResourceState: directoryConnectResourceState(row.connectResourceState),
           connectRoute,
-          lastSeenAt:
-            connectRoute && observedAt
-              ? {
-                  observedAt,
-                  expiresAt: new Date(
-                    row.connectObservedAt!.getTime() + connectLivenessLifetimeMilliseconds,
-                  ).toISOString(),
-                }
-              : null,
+          lastSeenAt: connectLastSeen(row),
           reachability: "routed" as const,
         }
       : { canonicalOrigin: row.canonicalOrigin, reachability: "canonical" as const }),
@@ -1693,7 +1684,6 @@ function accountDeploymentDirectoryEntry(
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
-  const observedAt = row.connectObservedAt?.toISOString() ?? null;
   return AccountDeploymentDirectoryEntrySchema.parse({
     access: "owner",
     epoch: row.epoch,
@@ -1726,15 +1716,7 @@ function accountDeploymentDirectoryEntry(
           accountLink: row.accountLink,
           connectResourceState: directoryConnectResourceState(row.connectResourceState),
           connectRoute,
-          lastSeenAt:
-            connectRoute && observedAt
-              ? {
-                  observedAt,
-                  expiresAt: new Date(
-                    row.connectObservedAt!.getTime() + connectLivenessLifetimeMilliseconds,
-                  ).toISOString(),
-                }
-              : null,
+          lastSeenAt: connectLastSeen(row),
           reachability: "routed" as const,
         }
       : { canonicalOrigin: row.canonicalOrigin, reachability: "canonical" as const }),

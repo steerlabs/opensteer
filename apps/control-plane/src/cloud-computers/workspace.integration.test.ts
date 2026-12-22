@@ -232,6 +232,7 @@ integration("optional Linux workspaces", () => {
       // Warnings are throttled, but the next read can still recover immediately.
       expect((await requestAs(account, "GET", path)).json()).toEqual({ ...base, workspace: state });
       f.now = new Date(f.now.getTime() + 60_000);
+      await f.heard(base.deploymentId);
       views.mockImplementationOnce(() => {
         throw new Error("private provider details");
       });

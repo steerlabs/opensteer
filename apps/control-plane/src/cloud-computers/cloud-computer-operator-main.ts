@@ -22,7 +22,6 @@ async function main(args: readonly string[]): Promise<void> {
   const stripe = new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin });
   const store = new CloudComputerStore(db, {
     config: cloud,
-    connectDomain: config.connectDomain,
     accountOrigin: config.publicOrigin,
     portalOrigin: config.portalOrigin,
     cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),

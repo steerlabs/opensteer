@@ -44,7 +44,8 @@ import {
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, vi } from "vitest";
-import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { connectHostname, ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { publishConnectRoute } from "../main-computer/main-computer.test-support.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
@@ -108,7 +109,7 @@ const defaultConfig = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
 })!;
 // The Home's own signing key: the fingerprint Account pins is the one its discovery proves.
-const homeKeys = generateKeyPairSync("ed25519");
+export const homeKeys = generateKeyPairSync("ed25519");
 const homeSpki = homeKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
 const identity = CloudComputerIdentitySchema.parse({
   deploymentId: "dep_00000000-0000-4000-8000-000000000010",
@@ -183,7 +184,6 @@ export function cloudComputerFixture(
     cipher,
     stripe,
     now: () => now,
-    connectDomain: "connect.test.invalid",
   };
   const cloud = new CloudComputerStore(database, cloudOptions);
   const connectProvider = new MemoryConnectProvider();
@@ -211,6 +211,8 @@ export function cloudComputerFixture(
     readonly hostInstanceId?: string;
     readonly privateKey?: KeyObject;
     readonly spki?: string;
+    /** Claimed, but its Connect route is not up yet. */
+    readonly silent?: true;
   }) {
     const spki = input.spki ?? homeSpki;
     const privateKey = input.privateKey ?? homeKeys.privateKey;
@@ -317,10 +319,18 @@ export function cloudComputerFixture(
       if (offered.statusCode !== 200) return false;
       const { claim: request } = CloudComputerClaimResponseSchema.parse(offered.json());
       const receipt = request && (await take(request));
-      return receipt ? (await send(receipt)).statusCode === 200 : false;
+      const recorded = receipt ? (await send(receipt)).statusCode === 200 : false;
+      if (recorded && !input.silent) await heard(document.deploymentId);
+      return recorded;
     };
-    return { ask, claim, send, take, state };
+    return { ask, authority, claim, send, take, state };
   }
+  /** The Home's Connect route is up and it was heard there, now. */
+  const heard = (deploymentId: string) => {
+    const id = DeploymentIdSchema.parse(deploymentId);
+    const origin = `https://${connectHostname(id, "connect.test.invalid")}`;
+    return publishConnectRoute(database, id, origin, now);
+  };
   const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let provisionerToken: string;
   let listener: URL;
@@ -696,6 +706,7 @@ export function cloudComputerFixture(
     kickBilling,
     directory,
     fakeHome,
+    heard,
     get provisionerToken() {
       return provisionerToken;
     },

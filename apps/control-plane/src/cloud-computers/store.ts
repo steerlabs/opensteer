@@ -8,6 +8,7 @@ import type {
   WorkspacePermitCheck,
   WorkspaceWake,
 } from "@opensteer/control-plane-protocol";
+import { connectLastSeen } from "../account/connect-last-seen.js";
 import { keepsLease } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
@@ -55,6 +56,7 @@ import {
   type CloudComputerReport,
   type CloudComputerView,
   type ControlPlaneAccountId,
+  PersonalHostAccessRouteEnvelopeSchema,
 } from "@opensteer/control-plane-protocol";
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
@@ -82,7 +84,6 @@ import {
   hashCredential,
 } from "../auth/credentials.js";
 import { cloudComputerRegion, type CloudComputerConfig } from "./config.js";
-import { connectHostname } from "../account/connect-lifecycle.js";
 import {
   billingStatus,
   matchesPrice,
@@ -172,12 +173,6 @@ export interface StoreOptions {
   readonly onBillingAttention?: (message: string) => void;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
-  /**
-   * The managed Connect domain: a ready Cloud Computer's address is its Opensteer's stable
-   * Connect address there, never the VM's own hostname (which only its boot, claim and hosted
-   * Apps use). Absent only in tests that never show an address.
-   */
-  readonly connectDomain?: string;
 }
 
 export class CloudComputerStore {
@@ -3042,7 +3037,35 @@ export class CloudComputerStore {
     if (rows.length === 0) return [];
     const assigned = await this.fleetEgress.assigned(rows.map(({ id }) => id));
     const now = this.#now();
-    const views = rows.map((row) => view(row, assigned.has(row.id), this.#options, now));
+    const claimed = rows.flatMap((row) =>
+      row.deploymentId && row.bootstrapReceiptAt
+        ? [DeploymentIdSchema.parse(row.deploymentId)]
+        : [],
+    );
+    const heard = new Map<string, HomeHeard | null>(
+      claimed.length === 0
+        ? []
+        : (
+            await this.#db
+              .selectFrom("deploymentConnect")
+              .select([
+                "deploymentId",
+                "accessRoute as connectAccessRoute",
+                "observedAt as connectObservedAt",
+              ])
+              .where("deploymentId", "in", claimed)
+              .execute()
+          ).map((home) => [home.deploymentId, homeHeard(home)] as const),
+    );
+    const views = rows.map((row) =>
+      view(
+        row,
+        assigned.has(row.id),
+        this.#options,
+        now,
+        (row.deploymentId && heard.get(row.deploymentId)) || null,
+      ),
+    );
     const provider = this.#options.workspaces;
     if (!provider || purpose === "directory") return views;
     const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
@@ -4135,6 +4158,32 @@ function outageBegin(
   return { downAt: now, unstableSince: newRun ? now : row.unstableSince! };
 }
 
+interface HomeHeard {
+  readonly origin: string;
+  readonly at: number;
+  readonly until: number;
+}
+
+/** Where and when Connect last heard a Home, as the account's directory reads it for any Home. */
+function homeHeard(home: Parameters<typeof connectLastSeen>[0]): HomeHeard | null {
+  const seen = connectLastSeen(home);
+  return (
+    seen && {
+      origin: PersonalHostAccessRouteEnvelopeSchema.parse(home.connectAccessRoute).document.route
+        .origin,
+      at: Date.parse(seen.observedAt),
+      until: Date.parse(seen.expiresAt),
+    }
+  );
+}
+
+/**
+ * How long a Home that took its owner, or was turned on again, is starting before its silence
+ * means that it can't be reached. A Home heard longer than this before its attempt began was
+ * heard before it was last turned off.
+ */
+const homeStartMs = 10 * 60_000;
+
 function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   const machineSeen =
     row.providerServerId !== null || row.providerServerRef !== null || row.phase === "ready";
@@ -4145,7 +4194,8 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
     { id: "opensteer", state: opensteerReady ? "done" : machineSeen ? "current" : "pending" },
     {
       id: "claim",
-      state: row.bootstrapReceiptAt ? "done" : opensteerReady ? "current" : "pending",
+      // Taking its owner is not the end of it: the Home must also be heard at its address.
+      state: opensteerReady ? "current" : "pending",
     },
   ];
 }
@@ -4153,8 +4203,9 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
 function view(
   row: Computer,
   exitAssigned: boolean,
-  options: Pick<StoreOptions, "config" | "connectDomain">,
+  options: Pick<StoreOptions, "config">,
   now: Date,
+  heard: HomeHeard | null,
 ): CloudComputerView {
   const config = options.config;
   const region = cloudComputerRegion(row.region, config);
@@ -4252,16 +4303,23 @@ function view(
       };
     return { ...base, status: "preparing", steps: preparationSteps(row) };
   }
-  // Ready means claimed for its Account.
-  if (row.phase === "ready" && row.bootstrapReceiptAt)
-    return {
-      ...base,
-      status: "ready",
-      address:
-        options.connectDomain && row.deploymentId
-          ? `https://${connectHostname(DeploymentIdSchema.parse(row.deploymentId), options.connectDomain)}`
-          : `https://${row.hostname}`,
-    };
+  // Ready means a person can open it: it took its owner, and Connect hears it at the address it
+  // signed. What the provider says of the machine (`phase`) is another fact, for the operator.
+  if (heard && heard.until > now.getTime())
+    return { ...base, status: "ready", address: heard.origin };
+  if (row.bootstrapReceiptAt) {
+    const started = row.readinessStartedAt.getTime();
+    if (
+      (heard && heard.at > started - homeStartMs) ||
+      now.getTime() - Math.max(started, row.bootstrapReceiptAt.getTime()) > homeStartMs
+    )
+      return {
+        ...base,
+        status: "needs_attention",
+        reason: cloudWords("cloud.reason.not-responding"),
+        reasonCode: "cloud-computer-not-responding",
+      };
+  }
   if (row.claimError || claimOverdue(row, now.getTime()))
     return {
       ...base,

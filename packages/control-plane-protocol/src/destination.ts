@@ -89,7 +89,12 @@ export function openableOpensteers(
     const cloud = kind === "cloud";
     const one = (reach: Opensteer["reach"]): Opensteer[] => [{ entry, kind, reach }];
     // Before anything else: a stopped Cloud Computer answers nowhere, at its address or not.
-    if (computer?.status === "suspended" || computer?.status === "needs_attention")
+    // One that only went silent is judged like any other Home, by its route.
+    if (
+      computer?.status === "suspended" ||
+      (computer?.status === "needs_attention" &&
+        computer.reasonCode !== "cloud-computer-not-responding")
+    )
       return one({ cant: "cloud-stopped" });
     const probe = probes?.get(entry.id);
     if (entry.reachability === "canonical") {
@@ -154,10 +159,17 @@ export function opensteerDestination(
 ): OpensteerDestination {
   const [only] = opensteers;
   if (opensteers.length > 1) return { kind: "choose", opensteers };
-  if (only)
-    return "open" in only.reach
-      ? { kind: "open", opensteer: only }
+  if (only) {
+    if ("open" in only.reach) return { kind: "open", opensteer: only };
+    // Claimed, and not heard at its address yet: it is still starting.
+    const starting = computers?.find(
+      (candidate): candidate is Extract<CloudComputerView, { status: "preparing" }> =>
+        candidate.status === "preparing" && candidate.deploymentId === only.entry.id,
+    );
+    return starting
+      ? { kind: "cloud-setup", computer: starting }
       : { kind: "cant-open", opensteer: only };
+  }
   // No Opensteer yet: one being set up on a Cloud Computer says where it stands.
   const computer = computers?.find((candidate) => candidate.status !== "deleted");
   if (!computer) return { kind: "where" };

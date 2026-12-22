@@ -291,6 +291,8 @@ export function registerCloudComputerPortal(
     if (
       (state.kind === "computer" &&
         (state.computer.status === "preparing" ||
+          (state.computer.status === "needs_attention" &&
+            state.computer.reasonCode === "cloud-computer-not-responding") ||
           state.computer.deletion ||
           (state.computer.status === "ready" &&
             state.computer.personalLinux &&
