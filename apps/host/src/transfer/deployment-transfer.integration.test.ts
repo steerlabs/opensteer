@@ -1646,3 +1646,40 @@ it(
   },
   wholeLoopMs,
 );
+
+it(
+  "prepares a backup offline and refuses the database of a running Host",
+  async () => {
+    const fixture = await createStoreFixture();
+    await fixture.createRunFixture("backup-offline");
+    const source = await computer("backup", fixture.databaseUrl, "/unused");
+    try {
+      const env: NodeJS.ProcessEnv = {
+        OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
+        OPENSTEER_DEPLOYMENT_KIND: "personal",
+        OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+        OPENSTEER_PORT: "4310",
+        OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
+        OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
+        OPENSTEER_HOST_DATA_DIR: source.config.dataDirectory,
+        OPENSTEER_DATABASE_URL: fixture.databaseUrl,
+
+        OPENSTEER_AGENT_HOME: source.config.personal!.agentHome,
+        OPENSTEER_HOSTING_ENVIRONMENT_ID: source.config.personal!.environmentId,
+      };
+      const prepare = () => deploymentTransferMain(["restored"], env);
+      const authority = await acquireDeploymentAuthorityLease(fixture.database);
+      try {
+        await expect(prepare()).rejects.toThrow();
+      } finally {
+        await authority.close();
+      }
+      expect(await readMainComputer(fixture.database)).toBeUndefined();
+      expect(await prepare()).toBe(0);
+      expect((await readMainComputer(fixture.database))?.restoreId).toBeTruthy();
+    } finally {
+      await source.close();
+    }
+  },
+  wholeLoopMs,
+);

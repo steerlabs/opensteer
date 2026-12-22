@@ -215,6 +215,7 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
+  resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
@@ -5470,6 +5471,11 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        resumeRestore: async (restoreId) => {
+          await resumeAfterRestore(database, restoreId);
+          if (leaseKeeper) await leaseKeeper.renewNow();
+          else wakeMainComputerWork();
+        },
         transferArchive: async (transferId) =>
           servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
         ...(config.mainComputer

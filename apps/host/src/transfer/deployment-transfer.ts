@@ -44,6 +44,9 @@ import {
   deploymentAdoptionUnfinished,
   deploymentPredecessorVerificationKeys,
   findPersonalSettings,
+  holdAfterRestore,
+  settleRestoredWork,
+  withDatabaseTransaction,
   migrateToLatest,
   migrationProvider,
   OpensteerStore,
@@ -106,6 +109,24 @@ function openDatabase(config: HostConfig) {
     // One more than the work needs: adoption keeps the authority lock on its own connection.
     maxConnections: 3,
   });
+}
+
+/** Run only against an isolated restored database, before starting its Host. */
+export async function prepareRestoredDeployment(config: HostConfig): Promise<void> {
+  const database = openDatabase(config);
+  let authority: DeploymentAuthorityLease | undefined;
+  try {
+    authority = await acquireDeploymentAuthorityLease(database);
+    if ((await databaseIsEmpty(database)) || (await deploymentAdoptionUnfinished(database)))
+      throw new Error("Expected a restored Home database.");
+    await migrateToLatest(database);
+    const now = new Date();
+    await settleRestoredWork(database, now);
+    await withDatabaseTransaction(database, (tx) => holdAfterRestore(tx, now));
+  } finally {
+    await authority?.close().catch(() => undefined);
+    await database.destroy();
+  }
 }
 
 /** A fresh archive id in the manifest's format. */

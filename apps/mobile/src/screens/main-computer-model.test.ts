@@ -30,6 +30,22 @@ describe("the phone's main computer rows", () => {
     expect(words(rows("stopping"))).toEqual(["Moving to Alex's MacBook Pro… · Stopping…"]);
   });
 
+  it("offers Resume for the restore the person sees", () => {
+    const onResume = vi.fn();
+    const restoreId = "2c602f91-4a2f-4f8f-b0f1-bf10bb0606cd";
+    const list = mainComputerRows({
+      status: { ...status("paused"), restoreId },
+      computer,
+      onChange: vi.fn(),
+      onStop: vi.fn(),
+      onResume,
+    });
+    expect(words(list)[0]).toContain("Restored from a backup");
+    const button = list[1];
+    expect(button?.label).toBe("Resume");
+    if (button?.kind === "button") button.onPress();
+    expect(onResume).toHaveBeenCalledWith(restoreId);
+  });
   it("says Opensteer is paused, with no button", () => {
     expect(words(rows("paused"))).toEqual([
       "Opensteer is paused · It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
