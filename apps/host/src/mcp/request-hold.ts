@@ -109,28 +109,9 @@ export class RequestHold {
               { signal: input.signal, timeoutError: () => pastDeadline },
             );
             if (outcome) {
-              const needsFilesRouteRebuild =
-                outcome.request.status === "fulfilled" &&
-                ((outcome.request.command?.type === "access.set" &&
-                  isRecord(outcome.request.command.command.change) &&
-                  outcome.request.command.command.change.kind === "files" &&
-                  outcome.request.command.command.change.rule === "allow" &&
-                  outcome.request.command.outcome?.status === "done") ||
-                  (outcome.request.kind === "device.access" &&
-                    outcome.request.payload.kind === "device.access" &&
-                    outcome.request.payload.access === "files") ||
-                  (outcome.request.settlement?.subjectKind === "device-needs" &&
-                    outcome.request.settlement.needs?.some(
-                      (need) => need.kind === "switch" && need.capability === "files",
-                    ) === true));
-              if (needsFilesRouteRebuild) {
-                await stopRun("device-access");
-                throw executionEnded;
-              }
-              // A tool result carries no files every engine can read, so an answer with
-              // files ends the call's Run and continues the task with them as its input.
-              if (answerAttachments(outcome.request).length > 0) {
-                await stopRun("answer-files");
+              const reason = continuationRequired(outcome.request);
+              if (reason) {
+                await stopRun(reason);
                 throw executionEnded;
               }
               const record = outcomeRecord(input.tool, input.result, outcome);
@@ -156,6 +137,27 @@ export class RequestHold {
       await delay(stopped || remaining <= 0 ? 500 : Math.min(500, remaining), input.signal);
     }
   }
+}
+
+/** A new Run must rebuild file routes or receive the person's files as input. */
+export function continuationRequired(request: Request): HeldRunStopReason | undefined {
+  if (
+    request.status === "fulfilled" &&
+    ((request.command?.type === "access.set" &&
+      isRecord(request.command.command.change) &&
+      request.command.command.change.kind === "files" &&
+      request.command.command.change.rule === "allow" &&
+      request.command.outcome?.status === "done") ||
+      (request.kind === "device.access" &&
+        request.payload.kind === "device.access" &&
+        request.payload.access === "files") ||
+      (request.settlement?.subjectKind === "device-needs" &&
+        request.settlement.needs?.some(
+          (need) => need.kind === "switch" && need.capability === "files",
+        ) === true))
+  )
+    return "device-access";
+  return answerAttachments(request).length ? "answer-files" : undefined;
 }
 
 function ended(): OpensteerError {
