@@ -215,6 +215,7 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
+  removeProfileTabs,
   resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
@@ -3012,6 +3013,8 @@ export async function createHostRuntime(
       for (const old of previous) {
         await store.failActiveBrowserSessions("hosted:" + old.hostedBrowserId);
         await commitPersonalMutation(database, async (tx, mutation) => {
+          // Its pages went with it: a tab left in the list could never open again.
+          await removeProfileTabs(tx, ownerId, old.id);
           await tx
             .updateTable("browserProfiles")
             .set({ archivedAt: new Date() })
