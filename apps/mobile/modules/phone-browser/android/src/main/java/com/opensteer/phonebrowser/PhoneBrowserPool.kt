@@ -151,7 +151,7 @@ internal class PhoneBrowserPool(
 
   fun detach(host: PhoneBrowserPoolHost) {
     hostRegistry.detach(host)
-    tabs.values.filter { it.view?.parent === host.frame }.forEach { tab ->
+    tabs.values.filter { host.holds(it.view) }.forEach { tab ->
       parkOrCover(tab, preferCovered = foreground)
     }
   }
@@ -607,7 +607,7 @@ internal class PhoneBrowserPool(
       if (needsReattach) {
         host.currentTabId()?.takeIf { it != tab.id }?.let { previousId ->
           tabs[previousId]?.let { previous ->
-            if (previous.view?.parent === host.frame) {
+            if (host.holds(previous.view)) {
               previous.view?.let(::detachView)
               previous.hostId = null
             }
@@ -840,7 +840,7 @@ internal class PhoneBrowserPool(
 
   private fun size(view: WebView, width: Int, height: Int) {
     if (width <= 0 || height <= 0) throw BrowserFailure("invalid-viewport")
-    (view.parent as? PageFrame)?.let { it.resize(width, height); return }
+    (view.parent?.parent as? PageFrame)?.let { it.resize(width, height); return }
     view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
     view.layout(0, 0, width, height)
   }
