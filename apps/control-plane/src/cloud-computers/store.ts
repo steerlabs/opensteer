@@ -1,5 +1,6 @@
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
+import { CloudComputerInvitations } from "./invitations.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 import type {
   LinuxSshWakeRequest,
@@ -182,6 +183,7 @@ export interface StoreOptions {
 export class CloudComputerStore {
   readonly browsers: CloudBrowsers;
   readonly fleetEgress: FleetEgress;
+  readonly invitations: CloudComputerInvitations;
   readonly #db: Database;
   readonly #options: StoreOptions;
   readonly #now: () => Date;
@@ -194,6 +196,7 @@ export class CloudComputerStore {
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
     this.fleetEgress = new FleetEgress(database, options.cipher);
+    this.invitations = new CloudComputerInvitations(database, options.config.sales);
     this.browsers = new CloudBrowsers(database, {
       now: this.#now,
       who: (id) => options.cipher.browserSignIn(id),
@@ -213,9 +216,20 @@ export class CloudComputerStore {
     return { ...plan, interval, ...(personalLinux ? { personalLinux } : {}) };
   }
 
-  /** The plan a checkout would sell now, or null while Stripe hasn't confirmed the offer. */
-  get offer() {
+  get #sellable() {
     return this.#offerValid && this.#newPlacements ? this.plan : null;
+  }
+
+  /** The plan a checkout would sell to anybody now: null while Stripe hasn't confirmed it, and
+   * while only invited people can buy. */
+  get offer() {
+    return this.invitations.open ? this.#sellable : null;
+  }
+
+  /** The plan a checkout would sell to this person now. */
+  async offerFor(accountId: ControlPlaneAccountId) {
+    const plan = this.#sellable;
+    return plan && (await this.invitations.allows(accountId)) ? plan : null;
   }
 
   #vault(project = this.#options.config.backupKeyProject): BackupKeyVault {
@@ -292,12 +306,7 @@ export class CloudComputerStore {
     personalLinux = false,
     timeZone?: string,
   ) {
-    if (!this.#offerValid)
-      throw new ControlPlaneError(
-        "unavailable",
-        "Cloud Computer checkout is not available right now",
-        { reason: "cloud-computer-sales-not-open" },
-      );
+    if (!this.#offerValid) throw salesNotOpen();
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
       .selectFrom("cloudComputerCheckouts")
@@ -331,6 +340,8 @@ export class CloudComputerStore {
         .where("accountId", "=", accountId)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
+      // The owner of a Cloud Computer can always pay for it again.
+      if (!existing && !(await this.invitations.allows(accountId, tx))) throw salesNotOpen();
       // Record the product the buyer accepted, including on a payment that
       // finishes after a rollout. A renewal keeps its original architecture.
       const purchaseMode =
@@ -4413,6 +4424,15 @@ function claimFence(
     eb("deletionRequestedAt", "is", null),
     eb("tombstonedAt", "is", null),
   ]);
+}
+
+/** The same answer whether nobody can buy yet or only this person can't. */
+function salesNotOpen() {
+  return new ControlPlaneError(
+    "unavailable",
+    "Cloud Computer checkout is not available right now",
+    { reason: "cloud-computer-sales-not-open" },
+  );
 }
 
 function noComputerCapacity() {

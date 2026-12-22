@@ -14,6 +14,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   egress-list | egress-import <restricted-json-file> | egress-remove <exit-id>
   egress-assign <computer-id> <exit-id>
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
+  invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
   lease-show | lease-release <holder>
   checkout-list | billing-reconcile | claim-retry <computer-id>
 
@@ -33,6 +34,11 @@ export async function runCloudComputerOperator(
   else if (action === "egress-import" && subject && !args.length)
     result = await store.fleetEgress.import(readFleetRegistration(subject));
   else if (action === "egress-list" && !subject) result = await store.fleetEgress.list();
+  else if (action === "invitations" && !subject) result = await store.invitations.list();
+  else if (action === "invite" && subject && !args.length)
+    result = await store.invitations.invite(subject);
+  else if (action === "uninvite" && subject && !args.length)
+    result = await store.invitations.uninvite(subject);
   else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
   else if (action === "lease-show" && !subject) result = await store.provisionerLease();
   else if (action === "lease-release" && subject && args.length === 0) {

@@ -102,6 +102,7 @@ const defaultConfig = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
+  OPENSTEER_CLOUD_COMPUTER_SALES: "open",
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
@@ -119,6 +120,7 @@ export function cloudComputerFixture(
     snapshotCapacity?: number;
     personalLinux?: true;
     maxConnections?: number;
+    sales?: "invited";
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
   } = {},
 ) {

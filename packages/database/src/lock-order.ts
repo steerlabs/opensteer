@@ -344,6 +344,7 @@ export const databaseLockOrder = [
   "control-plane:deployment_former_instances",
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
+  "control-plane:cloud_computer_invitations",
   "control-plane:cloud_computer_checkouts",
   "control-plane:cloud_computers",
   "control-plane:cloud_computer_egress_endpoints",

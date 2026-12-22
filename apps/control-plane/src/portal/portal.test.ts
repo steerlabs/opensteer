@@ -203,7 +203,12 @@ async function signedInPortal(input: {
               if (computers instanceof Error) throw computers;
               return computers;
             },
-            offer: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+            offerFor: async () => ({
+              amountMinor: 2000,
+              currency: "usd",
+              interval: "month",
+              name: "Cloud",
+            }),
             plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
           } as never,
         }

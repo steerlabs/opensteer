@@ -1,4 +1,5 @@
 import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
+import { cloudComputerInvitationMigration } from "../cloud-computers/invitations.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
@@ -731,6 +732,7 @@ const migrationProvider = {
         },
       },
       "0074_cloud_browsers": cloudBrowserMigration,
+      "0075_cloud_computer_invitations": cloudComputerInvitationMigration,
     };
   },
 };

@@ -406,7 +406,7 @@ export function registerCloudComputerRoutes(
     return CloudComputerListResponseSchema.parse({
       computers: await store.listForAccount(accountId),
       plan: store.plan,
-      offer: store.offer,
+      offer: await store.offerFor(accountId),
     });
   });
   if (store.workspaces) {

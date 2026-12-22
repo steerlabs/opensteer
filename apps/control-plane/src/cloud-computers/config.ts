@@ -147,6 +147,8 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       env[`${prefix}IPV6`] === undefined && env[`${prefix}IPV6_FILE`] === undefined
         ? false
         : read("IPV6", z.enum(["off", "on"])) === "on",
+    /** Whom checkout sells to: the people an operator invited, or anybody. */
+    sales: has("SALES") ? read("SALES", z.enum(["invited", "open"])) : ("invited" as const),
     /**
      * A person who paid and has no ready Cloud Computer this many minutes after its readiness
      * began is a page. At least 15, and keep it above the provisioner's own readiness deadline

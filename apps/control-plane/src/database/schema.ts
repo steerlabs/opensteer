@@ -629,6 +629,7 @@ export interface ControlPlaneDatabaseSchema {
   cloudComputerBackupTargets: CloudComputerBackupTargetTable;
   cloudComputerBackupNamespaces: CloudComputerBackupNamespaceTable;
   cloudComputerCheckouts: CloudComputerCheckoutTable;
+  cloudComputerInvitations: import("../cloud-computers/invitations.js").CloudComputerInvitationTable;
   cloudComputerHealth: import("../cloud-computers/tables.js").CloudComputerHealthTable;
   cloudComputerEgressEndpoints: CloudComputerEgressEndpointTable;
   cloudComputerStripeEvents: CloudComputerStripeEventTable;
