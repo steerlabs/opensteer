@@ -46,6 +46,12 @@ export const HostLeaseRequestSchema = z.strictObject({
    * retry) is answered with the one generation that start was given, never a newer one.
    */
   leaseStart: z.string().min(16).max(64).optional(),
+  /**
+   * Nothing but this lease holds this Home's work: no restore waits for its owner's Resume, and no
+   * move is under way. Only a Cloud Computer's Home says it, for the owner's separate Linux
+   * computer, which is let in and woken only then.
+   */
+  workReady: z.literal(true).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
   mainComputer: z.strictObject({
     kind: MainComputerKindSchema,

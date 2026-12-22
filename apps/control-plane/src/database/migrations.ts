@@ -753,6 +753,15 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      // Nullable without a default: nothing is rewritten, and an Account of before reads past it.
+      "0078_main_computer_work_ready": {
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table deployments add column main_computer_work_ready_epoch integer
+          `.execute(db);
+        },
+      },
     };
   },
 };

@@ -316,6 +316,8 @@ export interface DeploymentTable {
   mainComputerLeaseStart: Generated<string | null>;
   /** Earlier starts the current one replaced, oldest first; none of them takes a lease again. */
   mainComputerLeaseStartsEnded: Generated<string[]>;
+  /** The epoch at which the main computer's last renewal said that only its lease holds its work. */
+  mainComputerWorkReadyEpoch: Generated<number | null>;
 }
 
 export interface DeploymentTransferTable {

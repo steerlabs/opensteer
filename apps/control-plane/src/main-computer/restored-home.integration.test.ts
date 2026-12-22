@@ -3,7 +3,7 @@ import {
   cloudComputerFixture,
   integration,
 } from "../cloud-computers/cloud-computers.test-support.js";
-import { MainComputerLeaseStore } from "./lease.js";
+import { homeMayStartWork, hostLeaseAccountMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import { bearer, insertMacDeployment, publishConnectRoute } from "./main-computer.test-support.js";
 import { fenceRestoredHome } from "./restored-home.js";
 
@@ -32,20 +32,22 @@ integration("a Cloud Computer's Home restored from a snapshot", () => {
       .set({ mainComputerKind: "cloud-computer" })
       .where("id", "=", host.deploymentId)
       .execute();
-    const renew = (token: string, epoch: number) =>
+    const renew = (token: string, epoch: number, workReady?: true) =>
       leases.renew(bearer(token), {
+        ...(workReady ? { workReady } : {}),
         deploymentId: host.deploymentId,
         hostInstanceId: host.hostInstanceId,
         epoch,
         mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
       });
+    const mayWork = () => homeMayStartWork(database, { computerId: id, now: f.now });
     const fence = () =>
       database
         .transaction()
         .execute((tx) =>
           fenceRestoredHome(tx, { computerId: id, deploymentId: host.deploymentId, now: f.now }),
         );
-    return { credential, deploymentId: host.deploymentId, fence, id, renew };
+    return { credential, deploymentId: host.deploymentId, fence, id, mayWork, renew };
   }
 
   it("gives a lease only to the machine that got the new credential", async () => {
@@ -70,6 +72,30 @@ integration("a Cloud Computer's Home restored from a snapshot", () => {
     expect(route).toMatchObject({ state: "offline", observedAt: null });
     expect(route.origin).not.toBeNull();
     expect(route.accessRoute).not.toBeNull();
+  });
+
+  it("may start work only on the restored machine, once its owner resumed work there", async () => {
+    const { credential, fence, mayWork, renew } = await home();
+    expect(await mayWork()).toBe(false);
+    await renew(credential, 1, true);
+    expect(await mayWork()).toBe(true);
+    const { hostCredential } = await fence();
+    expect(await mayWork()).toBe(false);
+    // The old machine asks once more, ready as ever.
+    await renew(credential, 1, true);
+    expect(await mayWork()).toBe(false);
+    // The restored one has its lease and waits for its owner; then Resume.
+    await renew(hostCredential, 2);
+    expect(await mayWork()).toBe(false);
+    await renew(hostCredential, 2, true);
+    expect(await mayWork()).toBe(true);
+    const at = f.now;
+    try {
+      f.now = new Date(+at + hostLeaseAccountMilliseconds + 60_000);
+      expect(await mayWork()).toBe(false);
+    } finally {
+      f.now = at;
+    }
   });
 
   it("fences a credential that was lost on the way when it is asked for again", async () => {

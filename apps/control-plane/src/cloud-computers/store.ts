@@ -9,7 +9,7 @@ import type {
   WorkspaceWake,
 } from "@opensteer/control-plane-protocol";
 import { connectLastSeen } from "../account/connect-last-seen.js";
-import { keepsLease } from "../main-computer/lease.js";
+import { homeMayStartWork, keepsLease } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
   CloudComputerCancelledLate,
@@ -3160,6 +3160,10 @@ export class CloudComputerStore {
         throw new ControlPlaneError("unavailable", "This Home is starting. Try again shortly.");
       throw denied();
     }
+    // Its main computer comes in, and is woken, only for a Home that may start work: not for one
+    // that waits for its owner after a restore, nor for a copy that lost the lease.
+    if (row.personalLinux && !(await homeMayStartWork(tx, { computerId: id, now: this.#now() })))
+      throw new ControlPlaneError("unavailable", "This Home is starting. Try again shortly.");
     return { subject: row.accountId, generation: row.generation, personalLinux: row.personalLinux };
   }
 

@@ -1,4 +1,4 @@
-import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -90,6 +90,31 @@ export function presentedHostCredentialHash(authorization: string | undefined): 
   if (!/^osc_[A-Za-z0-9_-]{43}$/u.test(raw))
     throw new ControlPlaneError("unauthorized", "Host credential is invalid");
   return hashCredential(raw);
+}
+
+/**
+ * Whether the Home of this Cloud Computer may start work now, and no other copy of it: at its
+ * present epoch it said that nothing holds its work, with the lease it still has. False after a
+ * fence (`fenceRestoredHome`) until the owner has resumed work on the restored machine. A read
+ * without a lock, for whoever lets in or wakes the owner's separate Linux computer.
+ */
+export async function homeMayStartWork(
+  db: Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>,
+  input: { readonly computerId: CloudComputerId; readonly now: Date },
+): Promise<boolean> {
+  const ready = await db
+    .selectFrom("cloudComputers")
+    .innerJoin("deployments", "deployments.id", "cloudComputers.deploymentId")
+    .select("deployments.id")
+    .where("cloudComputers.id", "=", input.computerId)
+    .where("cloudComputers.state", "=", "active")
+    .where("cloudComputers.bootstrapReceiptAt", "is not", null)
+    .where("deployments.lifecycle", "=", "active")
+    .where("deployments.leaseExpiresAt", ">", input.now)
+    .where("deployments.mainComputerSignedOutAt", "is", null)
+    .whereRef("deployments.mainComputerWorkReadyEpoch", "=", "deployments.epoch")
+    .executeTakeFirst();
+  return ready !== undefined;
 }
 
 /** What the lease tells the current main computer about a transfer from its epoch. */
@@ -220,6 +245,7 @@ export class MainComputerLeaseStore {
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
           mainComputerSignedOutAt: null,
+          mainComputerWorkReadyEpoch: request.workReady ? deployment.epoch : null,
           ...(request.leaseGeneration === undefined && !sameStart
             ? {
                 mainComputerLeaseGeneration: sql<number>`coalesce(main_computer_lease_generation, 0) + 1`,

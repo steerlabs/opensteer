@@ -323,11 +323,19 @@ export function cloudComputerFixture(
     };
     return { ask, authority, claim, send, take, state };
   }
-  /** The Home's Connect route is up and it was heard there, now. */
-  const heard = (deploymentId: string) => {
+  /** The Home is up: it holds its lease, with nothing else holding its work, and is heard now. */
+  const heard = async (deploymentId: string) => {
     const id = DeploymentIdSchema.parse(deploymentId);
     const origin = `https://${connectHostname(id, "connect.test.invalid")}`;
-    return publishConnectRoute(database, id, origin, now);
+    await publishConnectRoute(database, id, origin, now);
+    await database
+      .updateTable("deployments")
+      .set((eb) => ({
+        leaseExpiresAt: new Date(+now + 24 * 60 * 60_000),
+        mainComputerWorkReadyEpoch: eb.ref("epoch"),
+      }))
+      .where("id", "=", id)
+      .execute();
   };
   const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let provisionerToken: string;

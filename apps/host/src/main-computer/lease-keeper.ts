@@ -273,12 +273,14 @@ export class MainComputerLeaseKeeper {
       // Signed out or stopped meanwhile: a lease asked for now would be taken from the next start.
       if (this.#released || this.#closed) return;
       const generation = this.#generation;
+      const workReady = await this.#workReady();
       const sent = this.#now();
       const answer = await this.#options.account.lease({
         deploymentId: this.#options.deploymentId,
         hostInstanceId: this.#options.hostInstanceId,
         epoch,
         ...(generation === null ? { leaseStart: this.#start } : { leaseGeneration: generation }),
+        ...(workReady ? { workReady } : {}),
         mainComputer: {
           kind: this.#options.kind,
           name: name || unnamedComputer[this.#options.kind],
@@ -286,6 +288,8 @@ export class MainComputerLeaseKeeper {
       });
       if (this.#closed) return;
       await this.#apply(answer, epoch, generation, sent);
+      // The owner resumed work, or a move began, while this answer was on its way: say so now.
+      if (workReady !== (await this.#workReady())) next = 0;
       this.#retry.succeeded();
       this.#inVain = 0;
     } catch (error) {
@@ -298,6 +302,13 @@ export class MainComputerLeaseKeeper {
     } finally {
       if (!this.#superseded && !this.#released) this.#askIn(next);
     }
+  }
+
+  /** What this Home tells the Account of its work beside the lease (`HostLeaseRequest`). */
+  async #workReady(): Promise<true | undefined> {
+    if (this.#options.kind !== "cloud-computer") return undefined;
+    const row = await this.#options.state.read();
+    return row?.restoreId || row?.sealedAt || row?.pendingCompletionTransferId ? undefined : true;
   }
 
   /** Asks after `delay`, or as the lease runs out if that is sooner. */
