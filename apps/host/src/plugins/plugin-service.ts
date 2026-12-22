@@ -76,8 +76,7 @@ export type PluginAnswer = {
   content?: Record<string, PluginJson> | undefined;
 };
 export interface PluginServiceOptions {
-  /** A request can launch the engine before the supervisor starts. */
-  readonly beforeLaunch?: () => Promise<void>;
+  readonly restorePending?: () => boolean;
   readonly databaseUrl: string;
   readonly releaseVersion?: string | undefined;
   /** V8's old space for the engine in MiB (OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB); 1,024 unset. */
@@ -451,7 +450,9 @@ export class PluginService {
     }
   }
   async #launch() {
-    await this.#options.beforeLaunch?.();
+    // A page request can start the engine even before supervision starts.
+    if (this.#options.restorePending?.())
+      throw new PluginServiceError("unavailable", "Resume this restored Home to start plugins.");
     await this.#cleaning;
     const [namespace, machineId] = await Promise.all([
       (this.#namespace ??= engineProcessNamespace()),
