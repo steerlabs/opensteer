@@ -40,7 +40,10 @@ import { decodeBase64Url } from "@opensteer/shared/base64url";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { ProtocolError } from "@opensteer/protocol";
-import { pageBrowserTabs } from "@opensteer/protocol/browser-actions";
+import {
+  BrowserResumeTabParametersSchema,
+  pageBrowserTabs,
+} from "@opensteer/protocol/browser-actions";
 import { PhoneCdpSession } from "./cdp.js";
 import { phoneBrowserDescriptor } from "./descriptor.js";
 import {
@@ -1905,12 +1908,12 @@ export class PhoneBrowserManager {
               "unsupported-operation",
               "This browser cannot open a sleeping tab.",
             );
-          const { surfaceId } = z
-            .strictObject({ surfaceId: BrowserSurfaceIdSchema })
-            .parse(parameters);
+          const { surfaceId } = BrowserResumeTabParametersSchema.parse(parameters);
           const tab = this.#requireTab(session, surfaceId);
+          // Its page loads again if native had let it go. On iPhone what an agent does there waits for it.
+          const reloaded = tab.state === "discarded";
           if (!this.#local.hasIntent(surfaceId)) await this.#claimCovered(tab, null, channel);
-          result = {};
+          result = { reloaded };
           await this.#publish(session);
         } else if (method === browserHostMethods.closeTab) {
           const parsed = closeParametersSchema.parse(parameters);

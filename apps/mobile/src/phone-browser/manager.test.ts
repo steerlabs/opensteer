@@ -1440,6 +1440,32 @@ describe("phone browser manager", () => {
     );
   });
 
+  test("an agent takes up an open tab as the Home asks, and hears whether its page loads again", async () => {
+    const fixture = await setup();
+    const wake = async () => {
+      await fixture.client({
+        type: "cdp.command",
+        requestId: uuid(),
+        // What a bind sends every runtime that lets pages sleep.
+        command: {
+          method: "Opensteer.resumeTab",
+          parameters: { surfaceId: fixture.surfaceId, loaded: true },
+        },
+      });
+      return fixture.server().findLast(({ type }) => type.startsWith("cdp."));
+    };
+    expect(await wake()).toMatchObject({ type: "cdp.result", result: { reloaded: false } });
+    expect(fixture.presentation().state).toBe("live-covered");
+    await fixture.native.emit({
+      type: "memoryPressure",
+      epoch: fixture.native.epoch,
+      level: "critical",
+    });
+    expect(fixture.presentation().state).toBe("discarded");
+    expect(await wake()).toMatchObject({ type: "cdp.result", result: { reloaded: true } });
+    expect(fixture.presentation().state).toBe("live-covered");
+  });
+
   test("one attachment switches retained tabs without losing forms or reloading", async () => {
     const fixture = await setup();
     await fixture.open("second");
