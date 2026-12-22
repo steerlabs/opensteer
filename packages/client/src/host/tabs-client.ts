@@ -128,8 +128,13 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       return result;
     },
     async syncLocalTabs(input) {
+      port.store.sendingLocal(input.tabs);
       const { type: _type, ...result } = await send({ type: "tab.syncLocal", ...input });
-      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, input.closedTabIds);
+      port.store.applyLocalSync(
+        { ...result, tabs: result.tabs as Tab[] },
+        input.closedTabIds,
+        input.tabs,
+      );
       return result;
     },
     upsertLocalTab(tab, options) {

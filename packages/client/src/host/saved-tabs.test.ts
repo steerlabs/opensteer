@@ -27,6 +27,7 @@ import type { SavedDeviceTabs } from "./tab-store.js";
  * - what was done with no Home dies with the app;
  * - a copy outlives the sign-in it belongs to, or a write lands after a sign-out;
  * - a record this app cannot read stops the launch;
+ * - one it cannot read yet, or a write that failed, is taken for done, and what it held is lost;
  * - every title change is a write.
  */
 
@@ -109,6 +110,7 @@ async function settle() {
     });
 }
 
+const kinds = (record: SavedDeviceTabs | undefined) => record?.outbox.map(({ kind }) => kind);
 const guest = (tab: Tab) => tab.kind === "page" && !tab.profile;
 const page = (tabId: string, extra: Partial<Tab> = {}): Tab =>
   TabSchema.parse({
@@ -143,7 +145,7 @@ test("lists the last known tabs with the viewer, with no Home and before any soc
   expect(client.getSnapshot().connection).not.toBe("connected");
   expect(tabs.syncing).toBe(true);
   expect([...tabs.rows.values()].some(guest)).toBe(false);
-  expect(tabs.unsent).toEqual({ tabs: [], closed: [] });
+  expect(tabs.outbox.size).toBe(0);
 });
 
 test("gives way to a Home that answers with another list", async () => {
@@ -184,11 +186,11 @@ test("keeps what is closed and opened with no Home, though the app never reached
   const [closed, ...rest] = await f.used();
   const away = f.launch(false);
   await away.client.initialSavedState;
-  away.client.markLocalClosed(closed!);
+  away.tabs.closeHere(closed!);
   const added = page("added");
-  away.client.upsertLocalTab(added);
+  away.tabs.openHere(added);
   away.client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.closed).toEqual([closed]));
+  await vi.waitFor(() => expect(kinds(f.record())).toEqual(["closed", "opened"]));
   away.client.dispose();
 
   const again = f.launch(false);
@@ -203,8 +205,7 @@ test("keeps what is closed and opened with no Home, though the app never reached
   await vi.waitFor(() => expect(reached.tabs.complete).toBe(true));
   expect(reached.tabs.get(closed!)).toBeUndefined();
   expect(reached.tabs.strip.ordered).toContain(added.tabId);
-  expect(reached.tabs.unsent.closed.map(({ tabId }) => tabId)).toEqual([closed]);
-  expect(reached.tabs.unsent.tabs.map(({ tab }) => tab.tabId)).toEqual([added.tabId]);
+  expect([...reached.tabs.outbox.keys()]).toEqual([closed, added.tabId]);
 });
 
 test("a Home that answers before the disk keeps its list, and nothing done here is written over", async () => {
@@ -212,11 +213,11 @@ test("a Home that answers before the disk keeps its list, and nothing done here 
   const [closed] = await f.used();
   const away = f.launch(false);
   await away.client.initialSavedState;
-  away.client.markLocalClosed(closed!);
+  away.tabs.closeHere(closed!);
   const added = page("added");
-  away.client.upsertLocalTab(added);
+  away.tabs.openHere(added);
   away.client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.closed).toEqual([closed]));
+  await vi.waitFor(() => expect(kinds(f.record())).toEqual(["closed", "opened"]));
   away.client.dispose();
 
   const cache = createPersonalStreamCache(f.storage);
@@ -231,15 +232,17 @@ test("a Home that answers before the disk keeps its list, and nothing done here 
   expect(tabs.get(closed!)).toBeDefined();
   client.flushSavedState();
   await settle();
-  expect(f.record()?.closed).toEqual([closed]);
+  expect(kinds(f.record())).toEqual(["closed", "opened"]);
   disk.resolve();
   await vi.waitFor(() => expect(tabs.get(added.tabId)).toEqual(added));
   expect(tabs.get(closed!)).toBeUndefined();
   expect(tabs.complete).toBe(true);
   client.flushSavedState();
-  await vi.waitFor(() =>
-    expect(f.record()).toMatchObject({ closed: [closed], unsent: [{ tab: added }] }),
-  );
+  await settle();
+  expect(f.record()?.outbox).toMatchObject([
+    { kind: "closed", tabId: closed },
+    { kind: "opened", tab: added },
+  ]);
 });
 
 test("a kill between a change and its save leaves the last saved list whole", async () => {
@@ -253,7 +256,7 @@ test("a kill between a change and its save leaves the last saved list whole", as
     entered.resolve();
     return new Promise<never>(() => {});
   };
-  away.client.markLocalClosed(ordered[0]!);
+  away.tabs.closeHere(ordered[0]!);
   away.client.flushSavedState();
   await entered.promise;
   away.client.dispose();
@@ -261,7 +264,7 @@ test("a kill between a change and its save leaves the last saved list whole", as
   const again = f.launch(false);
   await again.client.initialSavedState;
   expect(again.tabs.strip.ordered).toEqual(ordered);
-  expect(again.tabs.unsent).toEqual({ tabs: [], closed: [] });
+  expect(again.tabs.outbox.size).toBe(0);
 });
 
 test.each(["this app", "the account", "every Opensteer"] as const)(
@@ -279,7 +282,7 @@ test.each(["this app", "the account", "every Opensteer"] as const)(
       await release.promise;
       return write(...args);
     };
-    away.client.markLocalClosed(ordered[0]!);
+    away.tabs.closeHere(ordered[0]!);
     away.client.flushSavedState();
     await entered.promise;
     if (from === "this app") away.client.dispose();
@@ -288,7 +291,7 @@ test.each(["this app", "the account", "every Opensteer"] as const)(
     await (from === "every Opensteer" ? eraser.clear() : eraser.removeDeployment(f.deploymentId));
     release.resolve();
     // And one that only begins now.
-    away.client.markLocalClosed(ordered[1]!);
+    away.tabs.closeHere(ordered[1]!);
     away.client.flushSavedState();
     await settle();
     expect(f.record()).toBeUndefined();
@@ -302,7 +305,7 @@ test("writes nothing after a sign-out this client was not told of, even as its f
   const { client, tabs } = f.launch(false);
   await client.initialSavedState;
   await createPersonalStreamCache(f.storage).removeDeployment(f.deploymentId);
-  client.markLocalClosed(ordered[0]!);
+  tabs.closeHere(ordered[0]!);
   expect(tabs.get(ordered[0]!)).toBeUndefined();
   client.flushSavedState();
   await settle();
@@ -419,10 +422,12 @@ test("keeps this phone's own profiles alone, and its tabs under the Runner it kn
   const tab = page("own", {
     computer: { computerId: DeviceIdSchema.parse(machine.id), name: "x" },
   });
-  client.upsertLocalTab(tab);
+  tabs.openHere(tab);
   client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.unsent).toHaveLength(1));
-  expect(f.record()!.unsent[0]!.tab.computer).toEqual({ computerId: own, name: "x" });
+  await vi.waitFor(() => expect(f.record()?.outbox).toHaveLength(1));
+  expect(f.record()!.outbox[0]).toMatchObject({
+    tab: { computer: { computerId: own, name: "x" } },
+  });
   expect(f.record()!.profiles.every(({ homeRunnerId }) => homeRunnerId === own)).toBe(true);
   expect(f.record()!.profiles).toContainEqual(mine);
   client.dispose();
@@ -436,9 +441,9 @@ test("keeps this phone's own profiles alone, and its tabs under the Runner it kn
   // A save before this phone knows its Runner again keeps them.
   const early = f.launch(false, { savedTabs: { localRunnerId: () => null } });
   await early.client.initialSavedState;
-  early.client.upsertLocalTab(page("early"));
+  early.tabs.openHere(page("early"));
   early.client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.unsent).toHaveLength(2));
+  await vi.waitFor(() => expect(f.record()?.outbox).toHaveLength(2));
   expect(f.record()!.profiles).toEqual(profiles);
 });
 
@@ -447,7 +452,15 @@ test.each([
   ["empty", () => "null"],
   ["without its order", (value: string) => value.replace('"layout"', '"arrangement"')],
   ["with rows it cannot read", (value: string) => value.replaceAll('"page"', '"site"')],
-  ["from another version", (value: string) => value.replace('"closed":[', '"closed":[7,')],
+  [
+    "from another version",
+    (value: string) => value.replace('"outbox":[', '"closed":[],"outbox":['),
+  ],
+  ["with an address no tab opens", (value: string) => value.replaceAll('"https:', '"file:')],
+  [
+    "with a Guest's page",
+    (value: string) => value.replace(/"profile":\{[^}]*\}/u, '"profile":null'),
+  ],
 ])("ignores a record %s, and the next save replaces it", async (_, damage) => {
   const f = phone();
   await f.used();
@@ -458,28 +471,161 @@ test.each([
   // The rest of the saved start is untouched.
   expect(client.getSnapshot().user).not.toBeNull();
   expect(tabs.rows.size).toBe(0);
-  client.upsertLocalTab(page("fresh"));
+  tabs.openHere(page("fresh"));
   client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.unsent).toHaveLength(1));
+  await vi.waitFor(() => expect(f.record()?.outbox).toHaveLength(1));
+});
+
+test("never writes over a record it could not read, and has it once it can", async () => {
+  const f = phone();
+  const [closed, ...rest] = await f.used();
+  const away = f.launch(false);
+  await away.client.initialSavedState;
+  away.tabs.closeHere(closed!);
+  away.client.flushSavedState();
+  await vi.waitFor(() => expect(kinds(f.record())).toEqual(["closed"]));
+  away.client.dispose();
+
+  const { read } = f.storage;
+  f.storage.read = async (key) => {
+    if (key.includes('"tabs"')) throw new Error("The phone is locked.");
+    return read(key);
+  };
+  const { client, tabs } = f.launch(false);
+  await client.initialSavedState;
+  expect(client.getSnapshot().user).not.toBeNull();
+  const added = page("added");
+  tabs.openHere(added);
+  client.flushSavedState();
+  await settle();
+  expect(kinds(f.record())).toEqual(["closed"]);
+  f.storage.read = read;
+  client.flushSavedState();
+  await settle();
+  expect(kinds(f.record())?.toSorted()).toEqual(["closed", "opened"]);
+  expect(tabs.strip.ordered).toEqual([...rest, added.tabId]);
+});
+
+test.each([
+  ["refuses it", async () => false],
+  ["fails", () => Promise.reject(new Error("The phone ran out of space."))],
+])("keeps a save for the next flush when the storage %s", async (_, fails) => {
+  const f = phone();
+  const [closed] = await f.used();
+  const { client, tabs } = f.launch(false);
+  await client.initialSavedState;
+  const { write } = f.storage;
+  const failing = vi.fn(fails);
+  f.storage.write = failing;
+  tabs.closeHere(closed!);
+  client.flushSavedState();
+  await settle();
+  expect(failing).toHaveBeenCalledOnce();
+  expect(kinds(f.record())).toEqual([]);
+  // Nothing has changed since.
+  f.storage.write = write;
+  client.flushSavedState();
+  await settle();
+  expect(kinds(f.record())).toEqual(["closed"]);
+});
+
+test("keeps of another computer's address only what names the page", async () => {
+  const f = phone();
+  const { client, tabs } = f.launch(true);
+  await client.load();
+  void [client.getSnapshot().browserProfiles, client.getSnapshot().machines];
+  await vi.waitFor(() => {
+    expect(tabs.complete).toBe(true);
+    expect(client.getSnapshot().loadedResources).toContain("browser-profile");
+  });
+  const mine = { id: createId("browserProfile"), name: "Phone", homeRunnerId: runnerId };
+  client.getSnapshot().browserProfiles.push(mine);
+  const url = "https://bank.example/statement?token=secret#row";
+  const own = page("own", {
+    url,
+    profile: { profileId: BrowserProfileIdSchema.parse(mine.id), name: "Phone" },
+  });
+  const mac = page("mac", {
+    url,
+    computer: { computerId: DeviceIdSchema.parse(createId("device")), name: "Mac" },
+  });
+  tabs.replaceCurrent({
+    tabs: [own, mac],
+    layout: {
+      revision: tabs.layout.revision + 1,
+      items: [own, mac].map(({ tabId }) => ({ kind: "tab", tabId })),
+    },
+    complete: true,
+  });
+  client.flushSavedState();
+  await settle();
+  expect(f.record()?.tabs.map((tab) => [tab.tabId, tab.url])).toEqual([
+    ["own", url],
+    ["mac", "https://bank.example/statement"],
+  ]);
+});
+
+test("writes nothing once a sign-out came between the saved login and anything after it", async () => {
+  const f = phone();
+  const ordered = await f.used();
+  const cache = createPersonalStreamCache(f.storage);
+  const { client, tabs } = f.launch(
+    false,
+    {},
+    {
+      ...cache,
+      latestShell: async (id) => {
+        const shell = await cache.latestShell(id);
+        // The other process signs out as this one still believes the login it just read.
+        await createPersonalStreamCache(f.storage).removeDeployment(f.deploymentId);
+        return shell;
+      },
+    },
+  );
+  await client.initialSavedState;
+  expect(client.getSnapshot().user).not.toBeNull();
+  tabs.closeHere(ordered[0]!);
+  client.flushSavedState();
+  await settle();
+  expect(f.storage.values.size).toBe(0);
+});
+
+test("a fence that could not be read is never read again as that person's", async () => {
+  const f = phone();
+  const cache = createPersonalStreamCache(f.storage);
+  const fence = vi
+    .fn<PersonalStreamCache["fence"]>(cache.fence)
+    .mockRejectedValueOnce(new Error("temporarily unreadable"));
+  const { client, tabs } = f.launch(true, {}, { ...cache, fence });
+  await client.load();
+  await vi.waitFor(() => expect(tabs.complete).toBe(true));
+  expect(fence).toHaveBeenCalledOnce();
+  // One read now would already be past this sign-out.
+  await createPersonalStreamCache(f.storage).removeDeployment(f.deploymentId);
+  tabs.openHere(page("added"));
+  client.flushSavedState();
+  await settle();
+  expect(fence).toHaveBeenCalledOnce();
+  expect(f.storage.values.size).toBe(0);
 });
 
 test("hundreds of tabs fit, and a list that does not fit is not written", async () => {
   const f = phone();
   await f.used();
-  const { client } = f.launch(false);
+  const { client, tabs } = f.launch(false);
   await client.initialSavedState;
   const long = "x".repeat(400);
   for (let index = 0; index < 500; index++)
-    client.upsertLocalTab(page(`tab-${index}`, { title: long, url: `https://x.example/${long}` }));
+    tabs.openHere(page(`tab-${index}`, { title: long, url: `https://x.example/${long}` }));
   client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.unsent).toHaveLength(500));
+  await vi.waitFor(() => expect(f.record()?.outbox).toHaveLength(500));
   const bytes = () => Math.max(...[...f.storage.values.values()].map(({ value }) => value.length));
   expect(bytes()).toBeLessThan(personalCheckpointMaxBytes);
-  for (let index = 0; index < 100; index++)
-    client.upsertLocalTab(page(`big-${index}`, { url: `https://x.example/${"y".repeat(16_000)}` }));
+  for (let index = 0; index < 200; index++)
+    tabs.openHere(page(`big-${index}`, { url: `https://x.example/${"y".repeat(8_000)}` }));
   client.flushSavedState();
   await settle();
-  expect(f.record()?.unsent).toHaveLength(500);
+  expect(f.record()?.outbox).toHaveLength(500);
 });
 
 test("writes when quiet, once for many changes, and only when what is saved would differ", async () => {
@@ -491,7 +637,7 @@ test("writes when quiet, once for many changes, and only when what is saved woul
   });
   const write = vi.spyOn(f.storage, "write");
   vi.useFakeTimers();
-  const { client } = f.launch(false, {}, createPersonalStreamCache(f.storage, { whenQuiet }));
+  const { client, tabs } = f.launch(false, {}, createPersonalStreamCache(f.storage, { whenQuiet }));
   await client.initialSavedState;
   // A launch that changes nothing writes nothing.
   await vi.advanceTimersByTimeAsync(3_000);
@@ -499,11 +645,8 @@ test("writes when quiet, once for many changes, and only when what is saved woul
   await vi.advanceTimersByTimeAsync(0);
   expect(write).not.toHaveBeenCalled();
   for (let index = 0; index < 50; index++) {
-    client.patchLocalTab(tabId!, {
-      title: `Loading ${index}`,
-      url: `https://moved.example/${index}`,
-      loading: index % 2 === 0,
-    });
+    client.patchLocalTab(tabId!, { loading: index % 2 === 0 });
+    tabs.moveHere(tabId!, `https://moved.example/${index}`, `Loading ${index}`, 1);
     await vi.advanceTimersByTimeAsync(10);
   }
   expect(write).not.toHaveBeenCalled();
@@ -513,11 +656,11 @@ test("writes when quiet, once for many changes, and only when what is saved woul
   quiet!();
   await vi.advanceTimersByTimeAsync(0);
   expect(write).toHaveBeenCalledTimes(1);
-  expect(f.record()?.unsent[0]?.tab.url).toBe("https://moved.example/49");
+  expect(f.record()?.outbox).toMatchObject([{ kind: "moved", url: "https://moved.example/49" }]);
   // Progress, loading and a title that comes back to what it was are nothing new.
   client.patchLocalTab(tabId!, { loading: true, progress: 0.4 });
-  client.patchLocalTab(tabId!, { title: "Another" });
-  client.patchLocalTab(tabId!, { title: "Loading 49" });
+  tabs.moveHere(tabId!, "https://moved.example/49", "Another", 1);
+  tabs.moveHere(tabId!, "https://moved.example/49", "Loading 49", 1);
   await vi.advanceTimersByTimeAsync(3_000);
   quiet!();
   await vi.advanceTimersByTimeAsync(0);

@@ -7,7 +7,6 @@ import {
 import {
   BrowserSurfaceIdSchema,
   PageOpenUrlSchema,
-  tabsMaxPerMutation,
   deriveBrowserSecurityState,
   classifyNavigationError,
   type BrowserNavigationError,
@@ -334,6 +333,7 @@ export class LocalTabViews {
   readonly #listeners = new Map<string, Set<() => void>>();
   readonly #presentations = new Map<string, LocalPhoneTabPresentation>();
   readonly #localIntents = new Map<string, Set<symbol>>();
+  /** Tabs whose page here ended with them, until whoever sends this phone's tabs takes them. */
   readonly closed = new Set<TabId>();
   readonly #syncListeners = new Set<() => void>();
   readonly #popupListeners = new Set<(event: LocalPopupOpened) => void>();
@@ -472,10 +472,6 @@ export class LocalTabViews {
     for (const listener of this.#popupListeners) listener(event);
   }
 
-  closedTabIds(): TabId[] {
-    return [...this.closed].slice(0, tabsMaxPerMutation);
-  }
-
   onLocalSyncNeeded(listener: () => void): () => void {
     this.#syncListeners.add(listener);
     return () => this.#syncListeners.delete(listener);
@@ -503,12 +499,6 @@ export class LocalTabViews {
       this.#syncScheduled = false;
       if (!this.#disposed) for (const listener of this.#syncListeners) listener();
     });
-  }
-
-  /** Acknowledge only IDs from a successfully delivered snapshot. Later closes stay queued. */
-  acknowledgeLocalClosures(ids: readonly TabId[]): void {
-    for (const id of ids) this.closed.delete(id);
-    if (this.closed.size) this.scheduleSync();
   }
 
   dispose(): void {

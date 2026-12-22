@@ -5430,7 +5430,7 @@ describe("a page this phone draws itself", () => {
     press(menu(), "Close tab");
     expect(tabs.get(tabId)).toBeUndefined();
     expect(manager.getTabPresentation(tabId)).toBeNull();
-    expect(manager.getLocalSyncSnapshot().closedTabIds).toEqual([tabId]);
+    expect(tabs.outbox.get(tabId)?.kind).toBe("closed");
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(host.closeTabs).not.toHaveBeenCalled();
     expect(host.activateTab).not.toHaveBeenCalled();

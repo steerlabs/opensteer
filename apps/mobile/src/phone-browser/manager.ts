@@ -418,16 +418,19 @@ export class PhoneBrowserManager {
       .map((tab) => this.getTabPresentation(tab.id)!);
   }
 
-  getLocalSyncSnapshot(): { tabs: LocalTabDescriptor[]; closedTabIds: TabId[] } {
-    const tabs = this.listLocalTabs().map((snapshot): LocalTabDescriptor => {
+  /** What each page running here shows now. */
+  describeLocalTabs(): LocalTabDescriptor[] {
+    return this.listLocalTabs().map((snapshot): LocalTabDescriptor => {
       const tab = this.#tabs.get(snapshot.surfaceId)!;
       return localDescriptor(tab, this.#requireSession(tab.sessionId), snapshot);
     });
-    return { tabs, closedTabIds: this.#local.closedTabIds() };
   }
 
-  acknowledgeLocalClosures(ids: readonly TabId[]): void {
-    this.#local.acknowledgeLocalClosures(ids);
+  /** The tabs that closed with their page here since this was last asked. */
+  takeLocalClosures(): TabId[] {
+    const closed = [...this.#local.closed];
+    this.#local.closed.clear();
+    return closed;
   }
 
   async openLocalTab(input: OpenLocalTabInput): Promise<LocalPhoneTabPresentation> {
@@ -438,7 +441,7 @@ export class PhoneBrowserManager {
       : typeof globalThis.crypto?.randomUUID === "function"
         ? createLocalTabId()
         : BrowserSurfaceIdSchema.parse("bsf_" + this.#uuid());
-    if (this.#tabs.has(id) || this.#opening.has(id) || this.#local.closed.has(id))
+    if (this.#tabs.has(id) || this.#opening.has(id))
       throw new PhoneBrowserError("target-closed", "The tab ID was already used.");
     const url = phoneNavigationUrl(input.url ?? "about:blank");
     if (input.identity.kind === "profile" && input.identity.binding)
@@ -531,14 +534,11 @@ export class PhoneBrowserManager {
     }
   }
 
-  /** Closes a tab, or one still opening. The Home is told of one it already `listed`. */
-  async closeLocalTab(surfaceId: string, listed = false): Promise<void> {
+  /** Closes a tab, or one still opening. */
+  async closeLocalTab(surfaceId: string): Promise<void> {
     const tab = this.#tabs.get(surfaceId);
     if (tab) return this.#closeTab(this.#requireSession(tab.sessionId), tab, false, true);
     this.#cancelLocalOpening(surfaceId);
-    if (!listed) return;
-    this.#local.closed.add(BrowserSurfaceIdSchema.parse(surfaceId));
-    this.#local.scheduleSync();
   }
 
   #markSessionClosed(session: PhoneSession, tabId: string): void {
@@ -2413,7 +2413,6 @@ export class PhoneBrowserManager {
           session.initialId === id));
     if (
       session.closed.has(id) ||
-      this.#local.closed.has(BrowserSurfaceIdSchema.parse(id)) ||
       ((retained || (session.localGuest && id === session.initialId)) && !restore) ||
       this.#opening.has(id)
     )

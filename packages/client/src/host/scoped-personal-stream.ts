@@ -97,7 +97,8 @@ export interface PersonalResourcePort {
 
 /** The open tabs, for a device that keeps its own copy of them (`SavedDeviceTabs`). */
 export interface PersonalTabsPort {
-  saved(): SavedDeviceTabs;
+  /** Null while there is nothing yet to keep. */
+  saved(): SavedDeviceTabs | null;
   restore(saved: SavedDeviceTabs): void;
 }
 
@@ -115,8 +116,10 @@ type ShellCandidate = {
     readonly state: import("zod").infer<typeof PersonalShellSnapshotSchema>;
   };
   readonly details: ReadonlyMap<string, DetailCheckpoint>;
-  readonly tabs?: PersonalStreamCheckpoint | null;
+  readonly tabs?: TabsRead | undefined;
 };
+/** What was saved of the tabs, if anything was. A read that failed is no answer: it is undefined. */
+type TabsRead = { readonly held: PersonalStreamCheckpoint | null };
 
 /** How long a subscription, or the socket's attach, waits for saved state before going without. */
 export const savedStartWaitMs = 150;
@@ -189,7 +192,11 @@ export class ScopedPersonalStream {
   readonly cache: PersonalStreamCache | undefined;
   /** The Deployment a saved start is read for, also cleared when no viewer is known yet. */
   readonly #cacheDeploymentId: string | undefined;
-  /** The cache fence this stream's identity was confirmed under; its writes carry it. */
+  /**
+   * The cache fence this stream's identity was confirmed under, or its saved login's shell was
+   * saved under; its writes carry it. One that could not be read stays so: a later one could be
+   * newer than a sign-out.
+   */
   #fence: Promise<number> | undefined;
   readonly #tabs: PersonalTabsPort | undefined;
   /** Set once this viewer's saved tabs were taken in, and none are written before: the last save. */
@@ -311,6 +318,7 @@ export class ScopedPersonalStream {
     if (this.#startup) {
       candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
       if (this.#authority !== authority || this.#identity) return;
+      this.#fence = Promise.resolve(shell.fence);
       if (this.#send) {
         this.#lateShell = candidate;
         return;
@@ -502,43 +510,77 @@ export class ScopedPersonalStream {
     void this.#takeFence(identity);
     if (this.#tabs && !this.#savedTabs) {
       const authority = this.#authority;
-      void this.#readTabs(identity).then((held) => {
-        if (authority === this.#authority) this.#showTabs(held);
+      void this.#readTabs(identity).then((read) => {
+        if (authority === this.#authority) this.#showTabs(read);
       });
     }
   }
 
-  /**
-   * The fence is taken before the read: under a saved login the tabs are written too, and a
-   * sign-out from here on must refuse that.
-   */
-  async #readTabs(identity: Identity) {
-    if (!this.#tabs) return null;
-    void this.#takeFence(identity);
-    return this.#load({ ...identity, scopeKey: "tabs", format: personalCacheFormat });
+  async #readTabs(identity: Identity): Promise<TabsRead | undefined> {
+    if (!this.#tabs || !this.cache) return;
+    const scope = { ...identity, scopeKey: "tabs", format: personalCacheFormat } as const;
+    return this.cache.load(scope).then(
+      (held) => ({ held }),
+      () => undefined,
+    );
   }
 
-  #showTabs(held: PersonalStreamCheckpoint | null | undefined) {
+  #showTabs(read: TabsRead | undefined) {
     if (!this.#tabs || this.#savedTabs) return;
-    const state = held?.kind === "tabs" ? held.state : null;
-    const saved = SavedDeviceTabsSchema.safeParse(state);
-    this.#savedTabs = { value: saved.success ? JSON.stringify(state) : undefined };
-    if (saved.success) this.#tabs.restore(saved.data);
+    if (read) {
+      const state = read.held?.kind === "tabs" ? read.held.state : null;
+      const saved = SavedDeviceTabsSchema.safeParse(state);
+      this.#savedTabs = { value: saved.success ? JSON.stringify(state) : undefined };
+      if (saved.success) this.#tabs.restore(saved.data);
+    }
     this.tabsChanged();
   }
 
   /** What a start without the Host would show of the tabs may differ now. */
   tabsChanged() {
-    if (this.#savedTabs) this.#markDirty("tabs", undefined);
+    if (this.#tabs && this.#readIdentity()) this.#markDirty("tabs", undefined);
+  }
+
+  /**
+   * Written under a saved login too: what is done here with no Host must outlive this run. The
+   * storage still holds each write to that login and to its fence.
+   */
+  async #writeTabs() {
+    const identity = this.#readIdentity();
+    const authority = this.#authority;
+    const current = () => authority === this.#authority;
+    if (!identity || !this.#tabs || !this.cache) return;
+    // Nothing is written over a record that could not be read: it is read again first.
+    if (!this.#savedTabs) {
+      const read = await this.#readTabs(identity);
+      if (current() && read) this.#showTabs(read);
+    }
+    const state = this.#tabs.saved();
+    const value = JSON.stringify(state);
+    if (!current() || !state || value === this.#savedTabs?.value) return;
+    const written =
+      this.#savedTabs !== undefined &&
+      (await this.cache
+        .commit(
+          {
+            scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
+            kind: "tabs",
+            state,
+          },
+          current,
+          (await this.#takeFence(identity)) ?? -1,
+          this.#sessionId,
+        )
+        .catch(() => false));
+    if (!current()) return;
+    if (written) this.#savedTabs = { value };
+    // Left for the next flush, without asking for one.
+    else this.#dirty.set("tabs", undefined);
   }
 
   #takeFence(identity: ScopedPersonalIdentity): Promise<number> | undefined {
     if (!this.cache) return;
-    const fence = (this.#fence ??= this.cache.fence(identity).catch(() => {
-      if (this.#fence === fence) this.#fence = undefined;
-      return -1;
-    }));
-    return fence;
+    return (this.#fence ??= this.cache.fence(identity).catch(() => -1));
   }
 
   setBackground(background: boolean) {
@@ -1323,22 +1365,20 @@ export class ScopedPersonalStream {
       }
       return;
     }
+    if (this.#dirty.delete("tabs")) this.#enqueue("tabs", () => this.#writeTabs());
     const dirty = [...this.#dirty];
     this.#dirty.clear();
-    // Only the tabs are marked under a saved login: what is done here with no Host must outlive
-    // this run. The storage still holds each write to that login and to the fence read with it.
-    const identity = this.#readIdentity();
+    const identity = this.#identity;
     if (!identity) return;
     const written = this.#takeFence(identity);
     if (!written) return;
     for (const [key, entry] of dirty) {
-      const checkpoint =
-        key === "tabs" ? this.#tabsCheckpoint(identity) : this.#checkpointOf(entry);
+      const checkpoint = this.#checkpointOf(entry);
       if (!checkpoint) continue;
       const authority = this.#authority;
       const detail = entry?.detail;
       const generation = () =>
-        detail ? detail.subscriptions : key === "shell" ? this.shell.getSnapshot().generation : 0;
+        detail ? detail.subscriptions : this.shell.getSnapshot().generation;
       const taken = generation();
       const current = () =>
         authority === this.#authority &&
@@ -1356,20 +1396,6 @@ export class ScopedPersonalStream {
           await this.cache!.commit(checkpoint, current, prepared.fence, session, prepared);
       });
     }
-  }
-
-  /** Nothing when it would save what was saved last. */
-  #tabsCheckpoint(identity: Identity): PersonalStreamCheckpoint | undefined {
-    if (!this.#tabs || !this.#savedTabs) return;
-    const state = this.#tabs.saved();
-    const value = JSON.stringify(state);
-    if (value === this.#savedTabs.value) return;
-    this.#savedTabs.value = value;
-    return {
-      scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
-      kind: "tabs",
-      state,
-    };
   }
 
   #checkpointOf(entry: Dirty): PersonalStreamCheckpoint | undefined {

@@ -9,6 +9,15 @@ const state = vi.hoisted(() => ({
   change: (_state: string) => {},
   initialize: vi.fn<() => Promise<void>>(),
   dispose: vi.fn<() => Promise<void>>(),
+  /** Each binding of the tabs to a browser, by whether it still stands. */
+  bindings: [] as { manager: unknown; bound: boolean }[],
+}));
+vi.mock("../browser/local-tabs.js", () => ({
+  bindLocalTabs: (_host: unknown, _deploymentId: string, manager: unknown) => {
+    const binding = { manager, bound: true };
+    state.bindings.push(binding);
+    return () => void (binding.bound = false);
+  },
 }));
 vi.mock("react-native", () => ({
   AppState: {
@@ -32,6 +41,7 @@ beforeEach(() => {
   vi.resetModules();
   state.initialize.mockReset().mockResolvedValue(undefined);
   state.dispose.mockReset().mockResolvedValue(undefined);
+  state.bindings.length = 0;
 });
 
 function platformFixture() {
@@ -101,6 +111,53 @@ test.each(["deployment", null])(
     state.change("active");
     await settle();
     expect(state.initialize).toHaveBeenCalledOnce();
+    attachPhoneBrowserHost(null);
+  },
+);
+
+test.each([false, true])(
+  "the next person starts with a browser of their own (signed out between: %s)",
+  async (signsOut) => {
+    const { attachPhoneBrowserHost, startPhoneBrowserRuntime } = await import("./runtime.js");
+    startPhoneBrowserRuntime(platformFixture().platform);
+    await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledOnce());
+    await settle();
+    let user: { id: string } | null = { id: "first" };
+    let changed = () => {};
+    const hostClient = {
+      getSnapshot: () => ({
+        deploymentId: "deployment",
+        session: user ? "authenticated" : "authentication-required",
+        user,
+      }),
+      subscribe: (listener: () => void) => {
+        changed = listener;
+        return () => {};
+      },
+    } as unknown as HostClient;
+    attachPhoneBrowserHost({ deploymentId: "deployment", hostClient });
+    changed();
+    expect(state.bindings).toMatchObject([{ bound: true }]);
+    // The same person again, as a reconnect says: their pages stay.
+    user = { id: "first" };
+    changed();
+    expect(state.dispose).not.toHaveBeenCalled();
+    if (signsOut) {
+      user = null;
+      changed();
+    }
+    user = { id: "second" };
+    changed();
+    // At once, before anything could be saved or sent as theirs.
+    expect(state.dispose).toHaveBeenCalledOnce();
+    expect(state.bindings).toMatchObject([{ bound: false }]);
+    await vi.waitFor(() => expect(state.bindings).toHaveLength(2));
+    await settle();
+    const [first, second] = state.bindings;
+    expect(second!.bound).toBe(true);
+    expect(second!.manager).not.toBe(first!.manager);
+    expect(state.initialize).toHaveBeenCalledTimes(2);
+    expect(state.dispose).toHaveBeenCalledOnce();
     attachPhoneBrowserHost(null);
   },
 );

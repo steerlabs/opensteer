@@ -10,6 +10,8 @@ let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
 let signedOutDeployment: string | null = null;
+/** Who was last signed in to each deployment: this phone's pages were opened by them. */
+const readers = new Map<string, string>();
 /** This phone's browser could not start. It tries again the next time the app opens. */
 let failed = false;
 let reconcileEnrollment: (() => void) | undefined;
@@ -35,11 +37,20 @@ export function attachPhoneBrowserHost(
       } else if (
         snapshot.deploymentId === deploymentId &&
         snapshot.session === "authenticated" &&
-        snapshot.user &&
-        signedOutDeployment === deploymentId
+        snapshot.user
       ) {
-        signedOutDeployment = null;
-        reconcileEnrollment?.();
+        const { id } = snapshot.user;
+        const before = readers.get(deploymentId) ?? id;
+        readers.set(deploymentId, id);
+        // The pages are not the next person's: as at a sign-out, their browser starts with none.
+        if (before !== id && deploymentId === enrolledDeployment) {
+          signedOutDeployment = deploymentId;
+          reconcileEnrollment?.();
+        }
+        if (signedOutDeployment === deploymentId) {
+          signedOutDeployment = null;
+          reconcileEnrollment?.();
+        }
       }
     }
     const next =

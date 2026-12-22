@@ -1,5 +1,12 @@
 import type { HostClient } from "@opensteer/client/host";
-import { createId, createLocalTabId, DeviceIdSchema, TabSchema, type TabId } from "@opensteer/core";
+import {
+  createId,
+  createLocalTabId,
+  DeviceIdSchema,
+  TabSchema,
+  type TabId,
+  type TabLayout,
+} from "@opensteer/core";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
 import { localTabsFixture as fixture } from "./local-tabs.test-support.js";
@@ -99,7 +106,7 @@ it("coalesces commits and titles, keeps progress local, and reconciles a Host cl
     f.connect(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(apply).toHaveBeenCalledExactlyOnceWith([tabId]);
-    expect(f.tabs.pendingLocalCloseCount).toBe(0);
+    expect(f.tabs.outbox.size).toBe(0);
     expect(f.manager.getTabPresentation(tabId)).toBeNull();
     expect(f.tabs.get(tabId)).toBeUndefined();
     expect(f.sync.mock.calls.at(-1)![0]).toMatchObject({ tabs: [], ackedClosedTabIds: [tabId] });
@@ -124,7 +131,7 @@ it("destroys an idle Guest on a live Host removal without waiting for navigation
     expect(f.manager.getTabPresentation(tabId)).toBeNull();
     await vi.advanceTimersByTimeAsync(100);
     expect(f.native.tabs.has(tabId)).toBe(false);
-    expect(f.manager.getLocalSyncSnapshot().tabs).toEqual([]);
+    expect(f.manager.describeLocalTabs()).toEqual([]);
     expect(f.native.calls.some(({ method }) => method === "finishSessionFiles")).toBe(true);
     expect(f.sync).toHaveBeenCalledOnce();
   } finally {
@@ -138,18 +145,19 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     const first = openOnPhone(f.host, f.guest)!;
     const second = openOnPhone(f.host, f.guest)!;
     await Promise.all([first.opened, second.opened]);
-    const firstContext = f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId;
+    const firstContext = f.manager.describeLocalTabs()[0]!.guestContextId;
     const closing = closeOnPhone(f.host, first.tabId)!;
     expect(f.tabs.get(first.tabId)).toBeUndefined();
     expect(f.manager.getTabPresentation(first.tabId)).toBeNull();
     await closing;
     expect(f.sync).not.toHaveBeenCalled();
-    const ack = vi.spyOn(f.manager, "acknowledgeLocalClosures");
+    const closes = () =>
+      [...f.tabs.outbox].flatMap(([tabId, { kind }]) => (kind === "closed" ? [tabId] : []));
     const inFlight = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
     f.sync.mockRejectedValueOnce(new Error("link lost")).mockReturnValueOnce(inFlight.promise);
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
-    expect(ack).not.toHaveBeenCalled();
+    expect(closes()).toEqual([first.tabId]);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(f.sync).toHaveBeenCalledTimes(2);
     await closeOnPhone(f.host, second.tabId);
@@ -157,15 +165,19 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     expect(f.native.calls.some(({ method }) => method === "finishSessionFiles")).toBe(true);
     const next = openOnPhone(f.host, f.guest)!;
     await next.opened;
-    expect(f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId).not.toBe(firstContext);
+    expect(f.manager.describeLocalTabs()[0]!.guestContextId).not.toBe(firstContext);
     await vi.advanceTimersByTimeAsync(500);
     expect(f.sync).toHaveBeenCalledTimes(2);
     inFlight.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closes()).toEqual([second.tabId]);
     await vi.advanceTimersByTimeAsync(100);
-    expect(ack.mock.calls).toEqual([[[first.tabId]], [[second.tabId]]]);
-    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([]);
-    expect(f.tabs.pendingLocalCloseCount).toBe(0);
-    expect(f.sync.mock.calls[2]![0].closedTabIds).toEqual([second.tabId]);
+    expect(closes()).toEqual([]);
+    expect(f.sync.mock.calls.map(([input]) => input.closedTabIds)).toEqual([
+      [first.tabId],
+      [first.tabId],
+      [second.tabId],
+    ]);
   } finally {
     f.detach();
   }
@@ -186,7 +198,7 @@ it("cancels an immediate provisional close and cleans up a refused native alloca
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(f.sync).not.toHaveBeenCalled();
-    expect(f.tabs.pendingLocalCloseCount).toBe(0);
+    expect(f.tabs.outbox.size).toBe(0);
     expect(closeOnPhone(f.host, "remote" as TabId)).toBeNull();
   } finally {
     f.detach();
@@ -250,25 +262,19 @@ it.each([
         residency: "discarded" as const,
       }));
       const closes = Array.from({ length: count }, () => createLocalTabId());
-      const pending = new Set(closes);
-      vi.spyOn(f.manager, "getLocalSyncSnapshot").mockImplementation(() => ({
-        tabs,
-        closedTabIds: [...pending],
-      }));
-      const ack = vi.spyOn(f.manager, "acknowledgeLocalClosures").mockImplementation((ids) => {
-        for (const id of ids) pending.delete(id);
-      });
+      vi.spyOn(f.manager, "describeLocalTabs").mockReturnValue(tabs);
+      for (const tabId of closes) f.tabs.closeHere(tabId);
       const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
       f.sync.mockReturnValueOnce(first.promise);
       if (retry) f.sync.mockRejectedValueOnce(new Error("temporary failure"));
       f.connect(true);
       await vi.advanceTimersByTimeAsync(100);
-      expect(ack).not.toHaveBeenCalled();
+      expect(f.tabs.outbox.size).toBe(count);
       expect(f.sync).toHaveBeenCalledOnce();
       first.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
       await vi.advanceTimersByTimeAsync(100);
-      expect(ack).toHaveBeenCalledExactlyOnceWith(closes.slice(0, 500));
-      expect([...pending]).toEqual(closes.slice(500));
+      expect(f.sync.mock.calls[0]![0].closedTabIds).toEqual(closes.slice(0, 500));
+      if (retry) expect([...f.tabs.outbox.keys()]).toEqual(closes.slice(500));
       expect(f.sync).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1100);
       const requests = f.sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
@@ -276,9 +282,10 @@ it.each([
       expect(requests[0]!.closedTabIds).toEqual(closes.slice(0, 500));
       expect(requests[1]!.closedTabIds).toEqual(closes.slice(500));
       if (retry) expect(requests[2]).toEqual(requests[1]);
-      expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(tabs);
-      expect([...pending]).toEqual([]);
-      expect(ack.mock.calls.flatMap(([ids]) => ids)).toEqual(closes);
+      expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(
+        tabs.map((tab) => ({ ...tab, generation: 1 })),
+      );
+      expect(f.tabs.outbox.size).toBe(0);
     } finally {
       f.detach();
     }
@@ -295,12 +302,17 @@ it.each([
     const { tabId, opened } = openOnPhone(f.host, target)!;
     await opened;
     await vi.advanceTimersByTimeAsync(100);
-    f.tabs.replaceCurrent({
-      tabs: [f.tabs.get(tabId)!],
-      layout: { revision: 2, items: [{ kind: "tab", tabId, ...(pinned && { pinned: true }) }] },
-      complete: true,
-    });
+    const kept: TabLayout = {
+      revision: 2,
+      items: [{ kind: "tab", tabId, ...(pinned && { pinned: true }) }],
+    };
+    f.tabs.replaceCurrent({ tabs: [f.tabs.get(tabId)!], layout: kept, complete: true });
     f.sync.mockClear();
+    f.sync.mockResolvedValue({
+      tabs: [],
+      layout: pinned ? kept : { revision: 3, items: [] },
+      closeTabIds: [],
+    });
     const { metadata, sessionId } = f.native.tabs.get(tabId)!;
     f.native.tabs.delete(tabId);
     await f.native.emit({

@@ -97,7 +97,7 @@ test("keeps 16 details and 8 MiB unless a larger budget is asked for", async () 
   const threads = Array.from({ length: 20 }, () => checkpoint(`thread:${createId("thread")}`, "1"));
   for (const detail of threads) await cache.commit(detail, () => true, 0);
   expect(storage.values.size).toBe(17);
-  expect(await cache.latestShell(deploymentId)).toEqual(kept);
+  expect(await cache.latestShell(deploymentId)).toEqual({ ...kept, fence: 0 });
   expect(await cache.load(threads[3]!.scope)).toBeNull();
   expect(await cache.load(threads[4]!.scope)).toEqual(threads[4]);
 });
@@ -112,8 +112,8 @@ test("keeps each Deployment's newest shell alongside the newest 64 details", asy
   const threads = Array.from({ length: 70 }, () => checkpoint(`thread:${createId("thread")}`, "1"));
   for (const detail of threads) await cache.commit(detail, () => true, 0);
   expect(storage.values.size).toBe(66);
-  expect(await cache.latestShell(deploymentId)).toEqual(replacement);
-  expect(await cache.latestShell(second.scope.deploymentId)).toEqual(second);
+  expect(await cache.latestShell(deploymentId)).toEqual({ ...replacement, fence: 0 });
+  expect(await cache.latestShell(second.scope.deploymentId)).toEqual({ ...second, fence: 0 });
   expect(await cache.load(first.scope)).toBeNull();
   expect(await cache.load(threads[5]!.scope)).toBeNull();
   expect(await cache.load(threads[6]!.scope)).toEqual(threads[6]);
@@ -138,7 +138,7 @@ test("keeps each Deployment's newest tabs apart from the details and from any on
   expect(await cache.load(tabs().scope)).toEqual(tabs());
   expect(await cache.load(other.scope)).toEqual(other);
   expect(await cache.load(old.scope)).toBeNull();
-  expect(await cache.latestShell(deploymentId)).toEqual(shell());
+  expect(await cache.latestShell(deploymentId)).toEqual({ ...shell(), fence: 0 });
   // Sixteen details less the one removed, two lists of tabs and one shell.
   expect(storage.values.size).toBe(18);
   await cache.removeViewer({ deploymentId, viewerId });
@@ -155,7 +155,7 @@ test("a replacement shell wins even if both writes share a timestamp", async () 
   const replacement = shell(deploymentId, crypto.randomUUID());
   await cache.commit(shell(), () => true, 0);
   await cache.commit(replacement, () => true, 0);
-  expect(await cache.latestShell(deploymentId)).toEqual(replacement);
+  expect(await cache.latestShell(deploymentId)).toEqual({ ...replacement, fence: 0 });
 });
 
 test("limits details to 32 MiB across Deployments without charging for shells", async () => {
@@ -178,7 +178,7 @@ test("limits details to 32 MiB across Deployments without charging for shells", 
   }
   expect(storage.values.size).toBe(33);
   expect(await cache.load(oldest.scope)).toBeNull();
-  expect(await cache.latestShell(other.scope.deploymentId)).toEqual(other);
+  expect(await cache.latestShell(other.scope.deploymentId)).toEqual({ ...other, fence: 0 });
   await cache.commit(checkpoint(`thread:${threadId}`, "x".repeat(1024 * 1024)), () => true, 0);
   expect(await cache.load(oldest.scope)).toBeNull();
 });
@@ -234,7 +234,7 @@ test("reads a saved detail and shell without waiting for a slow commit", async (
   await started.promise;
   try {
     expect(await cache.load(detail.scope)).toEqual(detail);
-    expect(await cache.latestShell(deploymentId)).toEqual(shell);
+    expect(await cache.latestShell(deploymentId)).toEqual({ ...shell, fence: 0 });
   } finally {
     release.resolve();
   }

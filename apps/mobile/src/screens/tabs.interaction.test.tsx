@@ -620,9 +620,12 @@ describe("with no Home since the app was launched", () => {
     expect(f.fetch).not.toHaveBeenCalled();
   });
 
-  it("still offers a new tab once the last one is closed", async () => {
-    const f = await launched("Only");
-    await press(button(f.container, "Close Only"));
+  it.each([
+    ["once the last one is closed", ["Only"]],
+    ["where there was none to keep", []],
+  ])("still offers a new tab %s", async (_, titles) => {
+    const f = await launched(...titles);
+    for (const title of titles) await press(button(f.container, `Close ${title}`));
     expect(f.container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(f.container.textContent).toContain("No tabs yet");
     expect(
@@ -931,7 +934,6 @@ describe("closing", () => {
       url: "https://krillion.com/",
     });
     const tabId = TabIdSchema.parse(guest.surfaceId);
-    const invalidate = vi.spyOn(host, "markLocalClosed");
     const sync = vi
       .spyOn(host, "syncLocalTabs")
       .mockResolvedValue({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] });
@@ -948,9 +950,8 @@ describe("closing", () => {
       });
       expect(host.getSnapshot().connection).not.toBe("connected");
       expect(sync).not.toHaveBeenCalled();
-      // The Home never listed it, so there is nothing to tell it.
-      expect(localClose).toHaveBeenCalledWith(tabId, false);
-      expect(invalidate).toHaveBeenCalledWith(tabId);
+      expect(localClose).toHaveBeenCalledWith(tabId);
+      expect(host.getSnapshot().tabs.outbox.get(tabId)?.kind).toBe("closed");
       expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
       expect(close).not.toHaveBeenCalled();

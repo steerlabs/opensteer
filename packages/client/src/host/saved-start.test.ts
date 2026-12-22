@@ -178,7 +178,7 @@ test("fences a pending write at generation replacement and checkpoints installed
         entered.resolve();
         await release.promise;
       }
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -233,7 +233,7 @@ test("leaving a task before the checkpoint flush still saves what it last showed
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -272,7 +272,7 @@ test("a quick return's catch-up never replaces the checkpoint a task left with",
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -305,7 +305,7 @@ test("a task let go for recency still saves its pending checkpoint", async () =>
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -640,8 +640,9 @@ test("a named socket close purges its task and resumes the unaffected scope", as
   const cache: PersonalStreamCache = {
     ...base,
     commit: async (checkpoint, current, fence) => {
-      await base.commit(checkpoint, current, fence);
+      const written = await base.commit(checkpoint, current, fence);
       if (current()) saved.set(checkpoint.scope.scopeKey, checkpoint);
+      return written;
     },
     removeThread: async (identity, id) => {
       await base.removeThread(identity, id);

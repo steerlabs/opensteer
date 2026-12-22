@@ -72,10 +72,7 @@ export function useTaskTabs(
 export function useTabsHeld(hostClient: HostClient): boolean {
   const tabs = hostClient.getSnapshot().tabs;
   const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
-  const read = useCallback(
-    () => tabs.rows.size > 0 || (tabs.layout.revision > 0 && tabs.layout.items.length === 0),
-    [tabs],
-  );
+  const read = useCallback(() => tabs.rows.size > 0 || tabs.listed, [tabs]);
   return useSyncExternalStore(subscribe, read, read);
 }
 

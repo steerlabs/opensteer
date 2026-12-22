@@ -1432,6 +1432,44 @@ describe("MobileClient startup selection", () => {
     }
   });
 
+  it("lets go of a login and all it saved when this phone was removed while the app was closed", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const records = createSecureRecordStore({
+      keyPrefix: "opensteer.auth",
+      secureStore: new MemorySecureStore(),
+    });
+    let removed: string | null = null;
+    const iphoneApps: IphoneAppsOwner = {
+      enrolledDeploymentId: () => null,
+      removedDeploymentId: () => removed,
+      stop: () => null,
+      tellHost: async () => "unconfirmed",
+      sessionBound: () => false,
+      onRemoved: () => () => {},
+    };
+    for (removed of [null, serverId]) {
+      await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
+      const port = testPort({ held: true });
+      const { client } = open(port.factory, files, { iphoneApps, records });
+      try {
+        await client.catalog.upsertAndSelect(connectComputer(1));
+        await client.initialize();
+        // The Home itself stays listed: Set up again signs this phone back in.
+        expect(client.getSnapshot().rows).toHaveLength(1);
+        const login = await records.read(`personal.${serverId}`);
+        if (removed) expect(login).toBeNull();
+        else expect(login).toContain(personalSession().token);
+        expect(port.streamCleared.length > 0).toBe(removed !== null);
+        if (removed) {
+          expect(port.attached).toEqual([]);
+          expect(files.text("/private/signed-out.json")).toContain(serverId);
+        }
+      } finally {
+        client.dispose();
+      }
+    }
+  });
+
   it("distinguishes local hydration from a settled empty selection", async () => {
     const { client } = open(testPort({ held: false }).factory);
 
@@ -6571,7 +6609,7 @@ describe("mobile offline attachment", () => {
         }
         return write(path, content);
       });
-      host.markLocalClosed(ordered[0]!);
+      host.getSnapshot().tabs.closeHere(ordered[0]!);
       host.flushSavedState();
       await entered.promise;
       const leaving =
@@ -6579,7 +6617,7 @@ describe("mobile offline attachment", () => {
           ? next.client.signOut(next.deploymentId)
           : next.client.remove(next.deploymentId);
       // The phone can't reach the Home to end the session there; here it ends all the same.
-      host.markLocalClosed(ordered[1]!);
+      host.getSnapshot().tabs.closeHere(ordered[1]!);
       host.flushSavedState();
       release.resolve();
       await leaving.catch(() => undefined);

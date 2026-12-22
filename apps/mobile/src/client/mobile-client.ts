@@ -921,8 +921,9 @@ export class MobileClient {
     // Another owner's Opensteer an older catalog kept goes with its login on this phone.
     for (const deploymentId of this.catalog.memberDeploymentIdsLeftOut())
       await this.sessions.clear(deploymentId);
+    // Removed while the app was not running: its login and what it saved go before anything opens.
     const removed = this.#iphoneApps?.removedDeploymentId?.();
-    if (removed) this.#signedOut.add(removed);
+    if (removed) await this.markRemoved(removed);
     this.#selectionPreference = remembered;
     this.#selectionFileLoaded = true;
     if (this.#seed.length > 0 && catalog.deployments.length === 0) {
@@ -1096,11 +1097,8 @@ export class MobileClient {
     return this.#operations.run(async () => {
       await previewCleanup;
       await invalidation;
-      if (
-        !this.#state.catalog.deployments.some(
-          ({ authority }) => authority.document.deploymentId === id,
-        )
-      ) {
+      const { deployments } = await this.catalog.load();
+      if (!deployments.some(({ authority }) => authority.document.deploymentId === id)) {
         await this.#signedOutFile.write(this.#signedOutIds());
         return;
       }
@@ -2446,7 +2444,7 @@ export class MobileClient {
   }
 
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
-    const connection = this.#requireConnection(id);
+    const connection = this.#requireConnection(id, await this.catalog.load());
     try {
       if (usesHostNativeOAuth(connection)) await this.oauth.signOutHost(connection);
       else {

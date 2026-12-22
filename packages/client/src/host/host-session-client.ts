@@ -1076,6 +1076,7 @@ export class HttpHostClient {
       this.#stream.tabsChanged();
       this.#update(this.#snapshot);
     });
+    this.#tabs.subscribeOutbox(() => this.#stream.tabsChanged());
     this.#baseUrl = new URL(options.baseUrl);
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     const rpcOrigins = new WeakMap<
@@ -1265,37 +1266,44 @@ export class HttpHostClient {
   /**
    * The tabs as this device finds them with no Host. Only the Host knows which device a Runner is,
    * so this one's own tabs are kept under its Runner, beside the profiles that Runner holds. Until
-   * the Host lists its profiles, those held are the ones last kept.
+   * the Host lists its profiles, those held are the ones last kept. Another computer's page opens
+   * only there, so all that is kept of its address is what names it.
    */
-  #savedTabs(runnerId: string | null): SavedDeviceTabs {
-    const { tabs, unsent, ...rest } = this.#tabs.saved();
+  #savedTabs(runnerId: string | null): SavedDeviceTabs | null {
+    const saved = this.#tabs.saved();
+    if (!saved) return null;
     const { browserProfiles, loadedResources, machines } = this.#snapshot;
     const listed = loadedResources.includes("browser-profile");
     const computerId = RunnerIdSchema.safeParse(runnerId).data;
     const here =
       computerId && machines.find((machine) => machineSelfRunnerId(machine) === computerId)?.id;
-    const own = (tab: Tab): Tab =>
-      computerId && tab.computer.computerId === here
-        ? {
-            ...tab,
-            computer: { ...tab.computer, computerId: DeviceIdSchema.parse(computerId) },
-          }
-        : tab;
+    const profiles = browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
+      homeRunnerId !== null && (!listed || homeRunnerId === computerId)
+        ? [
+            {
+              id: BrowserProfileIdSchema.parse(id),
+              name,
+              homeRunnerId: RunnerIdSchema.parse(homeRunnerId),
+            },
+          ]
+        : [],
+    );
+    const kept = new Set<string>(profiles.map(({ id }) => id));
+    const placed = (tab: Tab): Tab => {
+      const { computer, profile, url } = tab;
+      if (computerId && [here, runnerId].includes(computer.computerId))
+        return { ...tab, computer: { ...computer, computerId: DeviceIdSchema.parse(computerId) } };
+      return url === undefined || (profile && kept.has(profile.profileId))
+        ? tab
+        : { ...tab, url: url.replace(/[?#].*$/su, "") };
+    };
     return {
-      ...rest,
-      tabs: tabs.map(own),
-      unsent: unsent.map((entry) => ({ ...entry, tab: own(entry.tab) })),
-      profiles: browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
-        homeRunnerId !== null && (!listed || homeRunnerId === computerId)
-          ? [
-              {
-                id: BrowserProfileIdSchema.parse(id),
-                name,
-                homeRunnerId: RunnerIdSchema.parse(homeRunnerId),
-              },
-            ]
-          : [],
+      ...saved,
+      tabs: saved.tabs.map(placed),
+      outbox: saved.outbox.map((entry) =>
+        entry.kind === "opened" ? { ...entry, tab: placed(entry.tab) } : entry,
       ),
+      profiles,
     };
   }
 

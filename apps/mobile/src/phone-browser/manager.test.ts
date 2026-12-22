@@ -3289,7 +3289,7 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       const url = "https://guest.test/form";
       const { surfaceId } = await f.manager.openLocalTab({ identity, url });
       const local = f.manager.localPresentation(f.deploymentId, surfaceId)!;
-      const context = f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId;
+      const context = f.manager.describeLocalTabs()[0]!.guestContextId;
       if (mounted) await f.manager.presentTab(local, "phone");
       const view = f.native.tabs.get(surfaceId)!;
       view.form = "unfinished";
@@ -3317,7 +3317,7 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       expect(create).not.toHaveProperty("url");
       expect(f.native.tabs.get(surfaceId)).toBe(view);
       expect(view).toMatchObject({ mounted, loads: 1, form: "unfinished" });
-      expect(f.manager.getLocalSyncSnapshot().tabs).toMatchObject([
+      expect(f.manager.describeLocalTabs()).toMatchObject([
         { tabId: surfaceId, guestContextId: context },
       ]);
       if (!mounted) {
@@ -3346,7 +3346,7 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       expect(f.manager.localPresentation(f.deploymentId, second.surfaceId)?.sessionId).toBe(
         local.sessionId,
       );
-      expect(f.manager.getLocalSyncSnapshot().tabs.map((tab) => tab.guestContextId)).toEqual([
+      expect(f.manager.describeLocalTabs().map((tab) => tab.guestContextId)).toEqual([
         context,
         context,
       ]);
@@ -3493,7 +3493,7 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       metadata: native.metadata,
     });
     expect(sync).toHaveBeenCalledOnce();
-    expect(f.manager.getLocalSyncSnapshot().tabs[0]).toMatchObject({
+    expect(f.manager.describeLocalTabs()[0]).toMatchObject({
       url,
       progress: null,
       pendingUrl: null,
@@ -3552,8 +3552,8 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     );
     expect(
       f.manager
-        .getLocalSyncSnapshot()
-        .tabs.map((tab) => LocalTabDescriptorSchema.parse(tab).guestContextId),
+        .describeLocalTabs()
+        .map((tab) => LocalTabDescriptorSchema.parse(tab).guestContextId),
     ).toEqual(["personal", "personal", "other"]);
     await f.manager.presentTab(admission, "phone");
     const view = f.native.tabs.get(first)!;
@@ -3566,7 +3566,9 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     expect(view).toMatchObject({ form: "draft", mounted: true, loads: 1 });
     const closing = f.manager.closeLocalTab(first);
     expect(f.manager.getTabPresentation(first)).toBeNull();
-    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([first]);
+    // Whoever sends this phone's tabs takes a close once, and keeps it from then on.
+    expect(f.manager.takeLocalClosures()).toEqual([first]);
+    expect(f.manager.takeLocalClosures()).toEqual([]);
     await closing;
     const finished = () =>
       f.native.calls.filter(
@@ -3575,16 +3577,12 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
           (call.input as { sessionId: string }).sessionId === admission.sessionId,
       );
     expect(finished()).toHaveLength(0);
-    const snapshot = f.manager.getLocalSyncSnapshot();
     await f.manager.applyHostClosedTabs([BrowserSurfaceIdSchema.parse(two!.surfaceId)]);
     expect(finished()).toHaveLength(1);
-    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([first]);
+    expect(f.manager.takeLocalClosures()).toEqual([]);
     await f.manager.closeLocalTab(other!.surfaceId);
-    f.manager.acknowledgeLocalClosures(snapshot.closedTabIds);
-    expect(f.manager.getLocalSyncSnapshot()).toEqual({
-      tabs: [],
-      closedTabIds: [other!.surfaceId],
-    });
+    expect(f.manager.describeLocalTabs()).toEqual([]);
+    expect(f.manager.takeLocalClosures()).toEqual([other!.surfaceId]);
     unsubscribe();
     const next = await f.manager.openLocalTab({ identity });
     expect(f.manager.localPresentation(f.deploymentId, next.surfaceId)?.sessionId).not.toBe(
@@ -3662,7 +3660,7 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
         mount: true,
       });
       expect(
-        LocalTabDescriptorSchema.parse(f.manager.getLocalSyncSnapshot().tabs[0]).navigationError,
+        LocalTabDescriptorSchema.parse(f.manager.describeLocalTabs()[0]).navigationError,
       ).toEqual(error);
       await f.manager.reload(tabId);
       expect(f.native.requests).toEqual([url, url]);
@@ -3831,9 +3829,9 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
         });
       await pending;
       expect(f.manager.getTabPresentation(tabId)).toMatchObject({ mount: false, isGuest: true });
-      expect(
-        f.manager.getLocalSyncSnapshot().tabs.find((tab) => tab.tabId === tabId)?.openerTabId,
-      ).toBe(openerId);
+      expect(f.manager.describeLocalTabs().find((tab) => tab.tabId === tabId)?.openerTabId).toBe(
+        openerId,
+      );
     }
     expect(follow).toHaveBeenCalledTimes(2);
     expect(f.presentation().state).toBe("live-covered");
@@ -3923,7 +3921,6 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     await f.manager.hideTab(toClose.surfaceId);
     expect(f.manager.getResourceStats().tabTurns).toBe(1);
     await f.manager.closeLocalTab(toClose.surfaceId);
-    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toClose.surfaceId)]);
     expect(f.manager.getResourceStats().tabTurns).toBe(0);
 
     const toEvict = await f.manager.openLocalTab({
@@ -3938,7 +3935,6 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     expect(f.manager.getTabPresentation(toEvict.surfaceId)?.state).toBe("discarded");
     expect(f.manager.getResourceStats().tabTurns).toBe(0);
     await f.manager.closeLocalTab(toEvict.surfaceId);
-    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toEvict.surfaceId)]);
 
     // 2. session.closed stays FIFO-bounded while keeping anchor tab open in a multi-day profile session.
     const closedIds: ReturnType<typeof BrowserSurfaceIdSchema.parse>[] = [];
@@ -3950,7 +3946,6 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       const id = BrowserSurfaceIdSchema.parse(opened.surfaceId);
       closedIds.push(id);
       await f.manager.closeLocalTab(id);
-      f.manager.acknowledgeLocalClosures([id]);
     }
     expect(f.manager.getTabPresentation(anchor.surfaceId)).not.toBeNull();
     expect(f.manager.getResourceStats().maxSessionClosed).toBe(maxClosedTabsPerSession);
@@ -3975,7 +3970,6 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     });
     expect(reopened.surfaceId).toBe(oldestClosedId);
     await f.manager.closeLocalTab(oldestClosedId);
-    f.manager.acknowledgeLocalClosures([oldestClosedId]);
 
     // 3. #retiredConnections stays FIFO-bounded across repeated reconnects while still blocking recent replays.
     const fencesUsed: (typeof f.fence)[] = [];

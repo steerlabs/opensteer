@@ -194,7 +194,7 @@ describe("createDocumentPrivateFilesystem", () => {
     );
     platform.refused = (uri) => uri === `${directory}/fences.json`;
     const reopened = fileCheckpointStorage(files, directory, session);
-    expect(await reopened.read(key)).toBeNull();
+    await expect(reopened.read(key)).rejects.toThrow();
     expect(await reopened.write(key, "old writer", { ...viewer, fence: 0 })).toBe(false);
     platform.refused = () => false;
     expect(await reopened.read(key)).toBeNull();

@@ -75,17 +75,26 @@ export interface PersonalStreamCache {
    * any process sharing the storage, is refused and every record saved under one is never loaded.
    */
   fence(viewer: Viewer): Promise<number>;
-  /** The newest saved shell, for this Deployment when named. */
-  latestShell(deploymentId?: string): Promise<PersonalShellCheckpoint | null>;
+  /**
+   * The newest saved shell, for this Deployment when named, with the fence it was saved under: any
+   * clear since has raised it.
+   */
+  latestShell(
+    deploymentId?: string,
+  ): Promise<(PersonalShellCheckpoint & { readonly fence: number }) | null>;
+  /** Null when nothing is saved. A record that could not be read rejects. */
   load(scope: PersonalCacheScope): Promise<PersonalStreamCheckpoint | null>;
-  /** `session` is the Host session the writer saved under; storage refuses it once that ended. */
+  /**
+   * Whether it was saved. `session` is the Host session the writer saved under; storage refuses it
+   * once that ended.
+   */
   commit(
     checkpoint: PersonalStreamCheckpoint,
     isCurrent: () => boolean,
     fence: number,
     session?: string,
     prepared?: PreparedPersonalCheckpoint,
-  ): Promise<void>;
+  ): Promise<boolean>;
   remove(scope: PersonalCacheScope): Promise<void>;
   removeThread(identity: Identity, threadId: string): Promise<void>;
   removeViewer(identity: Viewer): Promise<void>;
@@ -349,10 +358,7 @@ export function createPersonalStreamCache(
   /** A record saved before its viewer's last clear is never handed out. */
   const current = async (held: Stored | null) => {
     if (!held?.scope) return null;
-    const fences = await storage.fences().catch(() => null);
-    if (fences === null || held.fence !== checkpointFence(fences, held.scope)) return null;
-    const { fence: _fence, ...checkpoint } = held;
-    return checkpoint as PersonalStreamCheckpoint;
+    return held.fence === checkpointFence(await storage.fences(), held.scope) ? held : null;
   };
   const evict = async (writtenKey: string) => {
     // A filesystem clock may give successive writes the same millisecond.
@@ -431,19 +437,21 @@ export function createPersonalStreamCache(
         if (!key || !parsedKey || blocked(scope, started) || removed(parsedKey, startedRemovalGen))
           return null;
         const held = await current(parse(await storage.read(key)));
-        return !blocked(scope, started) && !removed(parsedKey, startedRemovalGen) ? held : null;
+        if (!held || blocked(scope, started) || removed(parsedKey, startedRemovalGen)) return null;
+        const { fence: _fence, ...checkpoint } = held;
+        return checkpoint as PersonalStreamCheckpoint;
       }),
     async commit(checkpoint, isCurrent, fence, session, prepared) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       const payload =
         prepared?.checkpoint === checkpoint && prepared.fence === fence
           ? prepared
           : preparePersonalCheckpoint(checkpoint, fence);
-      if (!payload) return;
+      if (!payload) return false;
       const { scope } = checkpoint;
       const key = storageKey(scope, threadOf(scope.scopeKey, checkpoint));
-      await serial(async () => {
-        if (!isCurrent()) return;
+      return serial(async () => {
+        if (!isCurrent()) return false;
         const written = await storage.write(
           key,
           payload.value,
@@ -451,6 +459,7 @@ export function createPersonalStreamCache(
           payload.bytes,
         );
         if (written) await evict(key);
+        return written;
       });
     },
     remove: (scope) =>

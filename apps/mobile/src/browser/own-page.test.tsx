@@ -147,6 +147,15 @@ it("never opens again a tab the person closed", async () => {
     await closeOnPhone(f.host, f.row.tabId);
     await f.show();
     expect(f.native.tabs.has(f.row.tabId)).toBe(false);
+    // Nor for an agent whose Home has not heard of the close yet.
+    await f.manager.openLocalTab({
+      tabId: f.row.tabId,
+      identity: { kind: "profile", profileId: f.binding.profileId },
+      url: f.row.url!,
+    });
+    await vi.waitFor(() => expect(f.native.tabs.has(f.row.tabId)).toBe(false));
+    expect(f.tabs.get(f.row.tabId)).toBeUndefined();
+    expect(f.tabs.outbox.get(f.row.tabId)?.kind).toBe("closed");
   } finally {
     f.end();
   }

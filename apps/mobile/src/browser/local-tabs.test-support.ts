@@ -38,8 +38,11 @@ export async function localTabsFixture(
     layout,
     closeTabIds: [],
   }));
+  /** Reads the Home's list afresh. Here it says again what is held, unless a test answers. */
+  const refresh = vi.fn<HostClient["refresh"]>(async () => {});
   const subscribers = new Set<() => void>();
   const host = {
+    refresh,
     ...createTabsClient({
       store: tabs,
       dispatch: async (command) => {
@@ -66,5 +69,16 @@ export async function localTabsFixture(
     guest: true as const,
     url: "https://example.test/",
   };
-  return { ...f, relayConnect: f.connect, sync, tabs, connect, host, guest, detach, layout };
+  return {
+    ...f,
+    relayConnect: f.connect,
+    refresh,
+    sync,
+    tabs,
+    connect,
+    host,
+    guest,
+    detach,
+    layout,
+  };
 }
