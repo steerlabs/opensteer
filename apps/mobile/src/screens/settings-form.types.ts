@@ -126,6 +126,11 @@ export interface QuietTasksSetting {
   readonly onChange: (days: import("@opensteer/core").QuietTaskDays) => void;
 }
 
+export interface SearchSuggestionsSetting {
+  readonly enabled: boolean;
+  readonly onChange: (enabled: boolean) => void;
+}
+
 /** The Home's mobile interface and the way back to the standard one. */
 export interface InterfaceSetting {
   readonly title: string;
@@ -158,6 +163,8 @@ export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly passwords: PasswordsSettingsModel | null;
   /** Null while the open Host does not move quiet tasks to Done. */
   readonly quietTasks?: QuietTasksSetting | null | undefined;
+  /** Google's suggestions while typing in search, on this phone; null where the Home has none. */
+  readonly searchSuggestions?: SearchSuggestionsSetting | null | undefined;
   readonly interface?: InterfaceSetting | null | undefined;
   /** Null while no Deployment is open. */
   readonly signIns: SignInsSettingsActions | null;
