@@ -3213,6 +3213,26 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     }
   });
 
+  test("lends its profile's page to another device after reading the profile back from storage", async () => {
+    const f = await setup(platform);
+    // Native lists the same fields in an order of its own, and is read again on every connection.
+    f.native.listProfiles = async () => [
+      {
+        phase: "ready",
+        binding: Object.fromEntries(Object.entries(f.binding).reverse()) as typeof f.binding,
+      },
+    ];
+    await f.disconnect();
+    await f.connect();
+    const { surfaceId } = await f.manager.openLocalTab({
+      identity: { kind: "profile", profileId: f.binding.profileId },
+    });
+    const sessionId = "bsn_" + uuid();
+    await f.attach({ sessionId, initialSurfaceId: surfaceId });
+    expect(f.manager.localPresentation(f.deploymentId, surfaceId)).toMatchObject({ sessionId });
+    expect(f.native.tabs.get(surfaceId)).toMatchObject({ loads: 1 });
+  });
+
   test("keeps a mounted device profile in place on its first verified Host attachment", async () => {
     const f = await setup(platform);
     const { surfaceId } = await f.manager.openLocalTab({

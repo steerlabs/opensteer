@@ -73,6 +73,7 @@ import {
   type PhonePresentationAdmission,
   publishNativeLifecycle,
   resetNativeLifecycle,
+  sameBinding,
   type PhoneChannel,
   type PhoneSession,
   type PhoneTab,
@@ -1387,7 +1388,7 @@ export class PhoneBrowserManager {
         session.identity.kind !== claims.identity.kind ||
         (session.identity.kind === "profile-local" &&
           claims.identity.kind === "profile-local" &&
-          JSON.stringify(session.identity.binding) !== JSON.stringify(claims.identity.binding)))
+          !sameBinding(session.identity.binding, claims.identity.binding)))
     )
       throw new PhoneBrowserError("forbidden", "The session binding changed.");
     if (session?.localGuest && !ownerGuestViewer(claims, session.localGuest, session.initialId))
@@ -1605,7 +1606,7 @@ export class PhoneBrowserManager {
             retired === session ||
             retired.channels.size ||
             retired.identity.kind !== "profile-local" ||
-            JSON.stringify(retired.identity.binding) !== JSON.stringify(session.identity.binding)
+            !sameBinding(retired.identity.binding, session.identity.binding)
           )
             continue;
           for (const tab of retired.tabs.values())
@@ -2400,7 +2401,7 @@ export class PhoneBrowserManager {
       previous !== session &&
       ((previous.identity.kind === "profile-local" &&
         session.identity.kind === "profile-local" &&
-        JSON.stringify(previous.identity.binding) === JSON.stringify(session.identity.binding)) ||
+        sameBinding(previous.identity.binding, session.identity.binding)) ||
         (retained.deviceOwned &&
           previous.personOwned &&
           session.localGuest &&
