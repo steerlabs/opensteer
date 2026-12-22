@@ -253,18 +253,19 @@ export class CloudBrowsers {
       .where("b.state", "in", ["first", "open"]);
   }
   /**
-   * Gives a computer a browser that exists already, in place of its own that nobody has opened: one
-   * whose disk another browser service hands over, under the id written on that disk. In two steps,
+   * Gives a suspended computer a browser that exists already, in place of its own that nobody has
+   * opened: one whose disk another browser service hands over, under the id written on that disk. It
+   * keeps the allocation of the one it replaces, which no browser service has seen. In two steps,
    * because the browser service takes that disk only while nothing has asked it for the id. Without
-   * `allocation` it checks, writes nothing and answers one, with the `key` the disk is restored
-   * under. With it, once the disk is there, the browser becomes the computer's, known as open, so
-   * nothing ever makes an empty one of its name. Repeating that answers the same.
+   * `key` it checks, writes nothing and answers the one the disk is restored under. With it, once the
+   * disk is there, the browser becomes the computer's, known as open, so nothing ever makes an empty
+   * one of its name. Repeating that answers the same; another key changes nothing.
    */
-  async takeOver(computerId: CloudComputerId, browser: string, allocation?: string) {
+  async takeOver(computerId: CloudComputerId, browser: string, key?: string) {
     return this.db.transaction().execute(async (tx) => {
       const computer = await tx
         .selectFrom("cloudComputers")
-        .select("id")
+        .select(["state", "operatorSuspension"])
         .where("id", "=", computerId)
         .where("accountId", "is not", null)
         .where("deletionRequestedAt", "is", null)
@@ -272,6 +273,9 @@ export class CloudBrowsers {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
+      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
+      if (computer.state !== "suspended" || computer.operatorSuspension === null)
+        throw new ControlPlaneError("conflict", "Suspend this Cloud Computer first");
       // The sign-ins before the browser, in key order, as a sign-out takes them.
       await tx
         .selectFrom("cloudBrowserSignIns as s")
@@ -297,20 +301,14 @@ export class CloudBrowsers {
         // FOR UPDATE: its own unopened row is replaced.
         .forUpdate()
         .execute();
-      const answer = (taken: boolean, allocation: string) => ({
-        browser,
-        allocation,
-        key: allocationKey(allocation),
-        taken,
-      });
       const known = rows.find((row) => row.browser === browser);
       if (
-        allocation &&
+        key &&
         known?.computerId === computerId &&
         known.state === "open" &&
-        known.allocation === allocation
+        allocationKey(known.allocation) === key
       )
-        return answer(true, allocation);
+        return { browser, key, taken: true };
       if (known) throw new ControlPlaneError("conflict", "This Account already knows that browser");
       const [own] = rows;
       if (!own) throw new ControlPlaneError("conflict", "This computer has no browser yet");
@@ -321,17 +319,20 @@ export class CloudBrowsers {
         .executeTakeFirst();
       if (own.state !== "first" || own.startAttempted || device || own.claimId)
         throw new ControlPlaneError("conflict", "This computer's own browser is in use");
-      if (!allocation) return answer(false, randomUUID());
+      const expected = allocationKey(own.allocation);
+      if (!key) return { browser, key: expected, taken: false };
+      if (key !== expected)
+        throw new ControlPlaneError("conflict", "That is not the key the first step answered");
       await tx
         .updateTable("cloudComputerBrowsers")
-        .set({ state: "closing" })
+        .set({ state: "closing", allocation: randomUUID() })
         .where("browser", "=", own.browser)
         .execute();
       await tx
         .insertInto("cloudComputerBrowsers")
         .values({
           browser,
-          allocation,
+          allocation: own.allocation,
           computerId,
           deploymentId: own.deploymentId,
           state: "open",
@@ -345,7 +346,7 @@ export class CloudBrowsers {
         .where("browser", "=", own.browser)
         .execute();
       await tx.deleteFrom("cloudComputerBrowsers").where("browser", "=", own.browser).execute();
-      return answer(true, allocation);
+      return { browser, key, taken: true };
     });
   }
   /** The Home's browser, or null while there is none or nothing runs browsers yet. A suspended
