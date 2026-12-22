@@ -334,6 +334,8 @@ restore_home() {
   volume_env="$stage_env" stage_project="$stage_id" compose create --no-build
   volume_env="$stage_env" stage_project="$stage_id" compose up -d --wait --wait-timeout 240 --pull never postgres
   volume_env="$stage_env" stage_project="$stage_id" postgres_tool pg_restore --single-transaction --exit-on-error < "$restored/database.dump"
+  # Hold work and invalidate restored sign-ins before publishing any of the new volumes.
+  volume_env="$stage_env" stage_project="$stage_id" compose_adopt=true compose run --rm -T --no-deps host node dist/deployment-transfer.js restored
   volume_set=$stage_id
   volume_mounts /target
   restic_container '

@@ -13,6 +13,7 @@ export function TasksHome({
   onConnectAccount,
   onDismiss,
   onSuggestion,
+  sheet = null,
   starters,
   startersHidden = false,
 }: {
@@ -24,6 +25,8 @@ export function TasksHome({
   readonly onConnectAccount?: (() => void) | undefined;
   readonly onDismiss?: ((id: string) => void) | undefined;
   readonly onSuggestion: (starter: TaskStarter) => void;
+  /** On a phone with a place open, Home is the sheet under it, as a conversation is. */
+  readonly sheet?: "open" | "closed" | null;
   readonly starters: readonly TaskStarter[];
   /** The draft holds something of the person's own: no starters, and the held ones come back. */
   readonly startersHidden?: boolean;
@@ -38,7 +41,15 @@ export function TasksHome({
   else if (holding && held === null) setHeld(starters);
   const shown = startersHidden ? [] : holding ? (held ?? starters) : starters;
   return (
-    <div className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}>
+    <div
+      className={[
+        "thread tasks-home",
+        firstRun ? "tasks-home--first" : "",
+        sheet ? `thread--sheet thread--sheet-${sheet}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       {header}
       <div className="tasks-home__scroll">
         <div

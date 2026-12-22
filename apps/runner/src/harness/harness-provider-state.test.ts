@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createId, HarnessIdSchema } from "@opensteer/core";
@@ -284,6 +294,30 @@ describe("harness provider state", () => {
       code: "ENOENT",
     });
     await expect(stat(join(ambientHome, "auth.json"))).resolves.toBeDefined();
+  });
+
+  it("refuses a zero-byte store metadata file without replacing it and converges under concurrent starts", async () => {
+    const emptyRoot = await temporaryRoot();
+    const emptyAmbient = join(emptyRoot, "ambient");
+    const emptyMeta = ambientMetadataPath(emptyRoot, emptyAmbient);
+    await mkdir(dirname(emptyMeta), { recursive: true, mode: 0o700 });
+    await writeFile(emptyMeta, "", { mode: 0o600 });
+    await expect(
+      prepareHarnessProviderState(definition("isolated"), ambientOptions(emptyRoot, emptyAmbient)),
+    ).rejects.toThrow();
+    expect(await readFile(emptyMeta, "utf8")).toBe("");
+
+    const raceRoot = await temporaryRoot();
+    const raceAmbient = join(raceRoot, "ambient");
+    const options = ambientOptions(raceRoot, raceAmbient);
+    const [first, second] = await Promise.all([
+      prepareHarnessProviderState(definition("isolated"), options),
+      prepareHarnessProviderState(definition("isolated"), options),
+    ]);
+    expect(second.providerState.continuationKey).toBe(first.providerState.continuationKey);
+    expect(await readdir(dirname(ambientMetadataPath(raceRoot, raceAmbient)))).toEqual([
+      "metadata.json",
+    ]);
   });
 });
 

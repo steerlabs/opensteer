@@ -6,6 +6,9 @@ import type { ObserveCommandEffect } from "../../commands/dispatch.js";
 
 type ToolByName = { [T in AgentTool as T["name"]]: T };
 export type ToolInput<Name extends AgentTool["name"]> = z.output<ToolByName[Name]["input"]>;
+export interface RequestDelivery {
+  claim?: () => Promise<boolean>;
+}
 export type ToolCall<Name extends AgentTool["name"]> = {
   readonly caller: AgentCaller;
   readonly input: ToolInput<Name>;
@@ -17,6 +20,8 @@ export type ToolCall<Name extends AgentTool["name"]> = {
    * for it. Only a plugin's sandbox code asks this; its invocation has its own deadline.
    */
   readonly hold?: false;
+  /** Claim the answer only after the wait result has passed validation and presentation. */
+  readonly delivery?: RequestDelivery;
   readonly checkLive?: () => Promise<void>;
   readonly liveCaller?: () => Promise<AgentCaller>;
   readonly discoveryInput?: ToolInput<"discover">;
