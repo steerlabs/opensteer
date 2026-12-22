@@ -761,6 +761,7 @@ async function verifyAuthenticatedUpstream(api, cookie, ca) {
       printf '%s' ${quote(`https://${address}:${port}`)} | save_secret "$home_dir/secrets/egress_url"
       printf '%s' ${quote(username)} | save_secret "$home_dir/secrets/egress_username"
       printf '%s' ${quote(password)} | save_secret "$home_dir/secrets/egress_password"
+      load_compose
       compose up -d --wait --wait-timeout 60 --no-deps --force-recreate browser-egress`);
     await probe("assigned");
     assert.match(docker(["logs", `${project}-egress-fixture`]), /authenticated CONNECT/u);

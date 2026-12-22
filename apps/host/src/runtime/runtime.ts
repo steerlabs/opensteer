@@ -1227,7 +1227,11 @@ export async function createHostRuntime(
             },
             verifier: accountGrantVerifier,
             onClaimed: () => {
-              requestPlacement?.();
+              // The Runner beside this Home was usually here before its owner: nothing else sets the
+              // Home up, and asks for its browser, until that Runner or a person comes back.
+              void initializePersonal()
+                .then(() => requestPlacement?.())
+                .catch(reportMutationFailure);
               void leaseKeeper?.renewNow();
               homeProblems.afterManagedClaim();
             },
