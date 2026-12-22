@@ -248,6 +248,8 @@ export function BrowserPage(props: {
   readonly onSearch: (address: string | null) => void;
   /** A new tab of this browser's profile, at this address, opened by the person. */
   readonly onOpenTab: (url: string) => void;
+  /** Returns to the page that opened this one, while that page is still open. */
+  readonly onOpener?: (() => void) | null;
   /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
@@ -967,6 +969,27 @@ export function BrowserPage(props: {
   const directions = hostedTab ?? localPresentation ?? viewer;
   const canGoBack = ready && directions?.canGoBack === true;
   const canGoForward = ready && directions?.canGoForward === true;
+  const here = useRankedPlaceAgents(hostClient, tabId);
+  const agents = here.agents.length > 0 || here.unnamedActing;
+  const standing = leadPlaceStanding(here);
+  // An address that failed may never have joined the history, which then still stands at the page
+  // it was asked from.
+  const current = history?.entries.find((entry) => entry.index === history.index)?.url ?? "";
+  const failedFrom =
+    retryFailedUrl !== null && current !== retryFailedUrl && pageSite(current) !== null
+      ? current
+      : null;
+  // Closing a popup returns to its opener; one an agent is in stays open, and is only left.
+  const leavePopup = props.onOpener ? (agents ? props.onOpener : closeTab) : null;
+  // At the first page of its history, Back leaves a failed address for the page before it, and a
+  // popup for the page that opened it.
+  const back = canGoBack
+    ? navigateBack
+    : !ready || directions?.canGoBack !== false
+      ? null
+      : failedFrom !== null
+        ? () => void send({ type: "navigation.go", url: failedFrom })
+        : leavePopup;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -1111,18 +1134,20 @@ export function BrowserPage(props: {
     stack.setOptions({ gestureEnabled: false });
     return () => stack.setOptions({ gestureEnabled: true });
   }, [stack]);
-  // Android's Back goes through the page's history first, and then out as any screen's does.
+  // Android's Back goes where the bar's does first, and then out as any screen's does.
   // The sidebar's drawer over the page is what the person sees, and closes first.
   const covered = useSidebarVisible();
-  const takesBack = Platform.OS === "android" && canGoBack && interactive && !covered;
+  const takesBack = Platform.OS === "android" && back !== null && interactive && !covered;
+  const latestBack = useRef(back);
+  latestBack.current = back;
   useEffect(() => {
     if (!takesBack) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      navigateBack();
+      latestBack.current?.();
       return true;
     });
     return () => subscription.remove();
-  }, [navigateBack, takesBack]);
+  }, [takesBack]);
   const paneInView = usePaneInView();
   const paneGeometry = usePaneGeometry();
   const liveBand = useTopBand();
@@ -1163,9 +1188,6 @@ export function BrowserPage(props: {
     useNativeLayoutMetrics(),
   );
   const rail = useRailDock();
-  const here = useRankedPlaceAgents(hostClient, tabId);
-  const agents = here.agents.length > 0 || here.unnamedActing;
-  const standing = leadPlaceStanding(here);
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
@@ -1432,9 +1454,9 @@ export function BrowserPage(props: {
   const pageHistory = (
     <ToolbarGroup accessibilityLabel="Page history" axis={rail ? "vertical" : "horizontal"}>
       <ToolbarButton
-        disabled={!canGoBack}
+        disabled={back === null}
         label="Back"
-        onPress={navigateBack}
+        onPress={back ?? navigateBack}
         symbol={rtl ? "chevron.right" : "chevron.left"}
         {...(hasBackHistory ? { accessibilityHint: holdHint, onLongPress: showBackHistory } : {})}
       />

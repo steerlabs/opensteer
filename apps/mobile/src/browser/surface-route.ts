@@ -1,4 +1,4 @@
-import type { BrowserTabSummary } from "@opensteer/client/host";
+import type { BrowserTabSummary, HostSnapshot } from "@opensteer/client/host";
 import {
   browserPagePart,
   pageSiteLabel,
@@ -61,6 +61,20 @@ export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string):
 /** Another tab in a page's place, with nothing left over from the one before it. */
 export function shownTabParams(tabId: TabId) {
   return { goTo: undefined, popupOf: undefined, tabId } satisfies Partial<TabRoute>;
+}
+
+/** A popup's way back: the last page it came through that is still open, or null. */
+export function openerParams(
+  popupOf: TabRoute["popupOf"],
+  tabs: Pick<HostSnapshot["tabs"], "get">,
+) {
+  const openers = (popupOf ?? []).filter((id) => tabs.get(id) !== undefined);
+  const tabId = openers.pop();
+  if (tabId === undefined) return null;
+  return {
+    ...shownTabParams(tabId),
+    popupOf: openers.length === 0 ? undefined : openers,
+  } satisfies Partial<TabRoute>;
 }
 
 /** The tab sheet, and a search over it, change the page under them in place. */
