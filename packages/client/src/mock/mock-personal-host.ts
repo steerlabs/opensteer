@@ -460,6 +460,16 @@ function diffCuts(previous: Snapshot, next: Snapshot, sequence: string): Change[
       (row) => ({ ...address(row.id), entityKind: "attention", operation: "upsert", value: row }),
       "attention",
     );
+    if (
+      next.mainComputer &&
+      JSON.stringify(previous.mainComputer) !== JSON.stringify(next.mainComputer)
+    )
+      changes.push({
+        ...address("primary"),
+        entityKind: "main-computer",
+        operation: "upsert",
+        value: next.mainComputer,
+      });
     return changes;
   }
   if ("tasks" in previous || "tasks" in next) return undefined;

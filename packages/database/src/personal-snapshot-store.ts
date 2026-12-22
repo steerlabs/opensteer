@@ -89,7 +89,7 @@ export async function buildPersonalShellSnapshot(
     ...(selectedThreadId ? { selectedThreadId } : {}),
   });
   const attention = await readPendingAttention(tx);
-  const mainComputer = mainComputerStatus(await readMainComputer(tx), new Date());
+  const mainComputer = mainComputerStatus(await readMainComputer(tx));
   const { pendingRequestCount, pendingRequestsRevision, needsYouCount, unreadTaskCount } = state;
   return PersonalShellSnapshotSchema.parse({
     deploymentId: state.deploymentId,

@@ -41,6 +41,7 @@ import {
   leaseTransfer,
 } from "../apps/control-plane/src/main-computer/transfers.js";
 import { createControlPlaneServer } from "../apps/control-plane/src/server/server.js";
+import { AccountRetry } from "../apps/host/src/access/account-retry.js";
 import {
   signHostDiscovery,
   signMainComputerTransferProof,
@@ -430,7 +431,7 @@ integration("main computer wire agreement: real Host client against real Account
       resolveTarget: input.resolveTarget,
       renewLease: () => keeper.renewNow(),
       now: () => clock.wall(),
-      retryBaseMs: 50,
+      retry: new AccountRetry(() => 50),
     });
     return {
       state,
@@ -550,7 +551,7 @@ integration("main computer wire agreement: real Host client against real Account
       }),
       completionIssuer: async () => listener.origin,
       bootTimeoutMs: 5_000,
-      retryBaseMs: 50,
+      retry: new AccountRetry(() => 50),
     });
     return { keys, hostInstanceId, state, client, keeper };
   }
