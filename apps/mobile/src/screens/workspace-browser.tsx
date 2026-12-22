@@ -410,7 +410,7 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
   const keep = local || (syncing && !held.current?.local);
   const tab = listed ?? (keep ? held.current?.tab : undefined);
   const left = tab === undefined && !keep && held.current !== null;
-  const shown = props.presence.shown;
+  const { interactive } = props.presence;
   // The person's Open, made by arriving here, outlives the viewer: a tab that
   // was closed or unavailable when first seen has spent it, so its coming back
   // on its own never wakes a phone. Only Try again and Reopen renew it, and
@@ -429,7 +429,7 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
     if (unopened && intent.current === route.tabId) intent.current = null;
   }, [intent, route.tabId, unopened]);
   useEffect(() => {
-    if (!left || !shown || !navigation.isFocused()) return;
+    if (!left || !interactive) return;
     const from = held.current;
     held.current = null;
     const { tabs } = hostClient.getSnapshot();
@@ -444,7 +444,7 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
     }
     succeeded.current = next;
     navigation.setParams(opener ?? shownTabParams(next));
-  }, [hostClient, left, navigation, route.popupOf, shown]);
+  }, [hostClient, interactive, left, navigation, route.popupOf]);
   const ready = useConnectionReady(hostClient.connection);
   if (tab === undefined)
     return (

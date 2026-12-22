@@ -18,6 +18,8 @@ export function conversationRoute() {
 export function show(deploymentId: string | null, target: ShowTarget): boolean {
   if (!deploymentId || !navigationRef.isReady()) return false;
   const route = navigationRef.getCurrentRoute();
+  // Showing a tab closes the search over it, which would lose what the person is typing.
+  if (route?.name === "BrowserSearch") return false;
   const current = route?.params as Record<string, unknown> | undefined;
   const name = target.kind === "thread" ? "Thread" : "WorkspaceBrowser";
   const params =
