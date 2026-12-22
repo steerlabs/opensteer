@@ -25,6 +25,8 @@ const bindings = new WeakMap<
     readonly deploymentId: string;
     readonly manager: PhoneBrowserManager;
     readonly starting: Set<TabId>;
+    /** Tabs opened again from the Home's row, whose generations are the Home's to count. */
+    readonly reopened: Set<TabId>;
     /** Tabs of this phone the Home opens: ones the phone refused, or whose page closed itself. */
     readonly leftToHome: Set<TabId>;
     readonly watched: Map<TabId, () => void>;
@@ -260,11 +262,12 @@ function reopenOnPhone(client: HostClient, tab: Tab): void {
   const binding = bindings.get(client);
   const { user } = client.getSnapshot();
   if (!binding || !user || !opensOwnPage(client, tab)) return;
-  const { leftToHome, manager, starting } = binding;
+  const { leftToHome, manager, reopened, starting } = binding;
   const { tabId } = tab;
   const url = tab.url ?? "about:blank";
   const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
   starting.add(tabId);
+  reopened.add(tabId);
   void manager
     .openLocalTab({
       tabId,
@@ -279,6 +282,7 @@ function reopenOnPhone(client: HostClient, tab: Tab): void {
       },
       () => {
         if (!settle()) return;
+        reopened.delete(tabId);
         leftToHome.add(tabId);
         client.getSnapshot().tabs.releaseLocalTab(tabId);
       },
@@ -411,11 +415,13 @@ export function bindLocalTabs(
   const watched = new Map<TabId, () => void>();
   const closeReceipts = new Map<TabId, () => void>();
   const leftToHome = new Set<TabId>();
+  const reopened = new Set<TabId>();
   const binding = {
     deploymentId,
     manager,
     starting: new Set<TabId>(),
     leftToHome,
+    reopened,
     watched,
     closeReceipts,
   };
@@ -480,7 +486,11 @@ export function bindLocalTabs(
       );
       for (let offset = 0; offset < count; offset += tabsMaxPerMutation) {
         const end = offset + tabsMaxPerMutation;
-        const tabs = snapshot.tabs.slice(start + offset, start + end);
+        const tabs = snapshot.tabs
+          .slice(start + offset, start + end)
+          .map(({ generation, ...tab }) =>
+            generation === undefined || reopened.has(tab.tabId) ? tab : { ...tab, generation },
+          );
         const closedTabIds = snapshot.closedTabIds.slice(offset, end);
         const receipts = ackedClosedTabIds.slice(offset, end);
         const result = await client.syncLocalTabs({

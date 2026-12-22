@@ -1548,6 +1548,20 @@ describe("resuming a browser page", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
+  it("keeps the person's place while the page's computer, or this phone itself, is offline", async () => {
+    state.extraTabs = [
+      {
+        ...page,
+        state: "unavailable",
+        unavailableCode: "computer-offline",
+        unavailableReason: "This computer is offline.",
+      },
+    ];
+    await setup(params);
+    expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
+    expect(state.goBack).not.toHaveBeenCalled();
+  });
+
   it("never opens a held row while offline or after an unreadable inventory", async () => {
     state.extraTabs = [page];
     const opened = await setup(params, { snapshot: { ...snapshot([]), network: "offline" } });

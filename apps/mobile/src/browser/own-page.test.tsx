@@ -66,7 +66,11 @@ it("opens a kept page again on this phone from its row, with no Home and no conn
     // The Home is told of the same tab, never of a second one.
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
-    expect(f.sync.mock.calls[0]![0].tabs.map(({ tabId }) => tabId)).toEqual([f.row.tabId]);
+    const [sent, ...rest] = f.sync.mock.calls[0]![0].tabs;
+    expect(rest).toEqual([]);
+    expect(sent).toMatchObject({ tabId: f.row.tabId, url: f.row.url });
+    // A count of this launch's pages never stands against the Home's count of the tab's own past.
+    expect(sent).not.toHaveProperty("generation");
     await f.show();
     expect(create).toHaveBeenCalledOnce();
   } finally {

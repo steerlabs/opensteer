@@ -67,9 +67,15 @@ export function selectedTabParams(tabId: TabId) {
   } satisfies Partial<TabRoute>;
 }
 
-/** Only a page in a saved profile may be selected automatically on a cold launch. */
+/**
+ * Only a page in a saved profile may be selected automatically on a cold launch. A computer that is
+ * offline costs nobody their place: it comes back, and until this phone connects it is one itself.
+ */
 export function resumableProfile(tab: Tab | undefined): BrowserProfileId | undefined {
-  return tab?.kind === "page" && tab.state !== "unavailable" ? tab.profile?.profileId : undefined;
+  return tab?.kind === "page" &&
+    (tab.state !== "unavailable" || tab.unavailableCode === "computer-offline")
+    ? tab.profile?.profileId
+    : undefined;
 }
 
 /** The tab a route held in the stack, or a link, names; null for anything else. */
