@@ -112,12 +112,8 @@ import {
 } from "../browser/local-tabs.js";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
-import {
-  openerParams,
-  resumableProfile,
-  shownTabParams,
-  type TabRoute,
-} from "../browser/surface-route.js";
+import { openerOf, rememberOpener } from "../browser/popup-openers.js";
+import { resumableProfile, shownTabParams, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
@@ -435,16 +431,16 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
     const { tabs } = hostClient.getSnapshot();
     // A popup returns to the page that opened it. Whatever left with a tab, as when a group
     // closes, is no neighbour to land on.
-    const opener = openerParams(route.popupOf, tabs);
     const next =
-      opener?.tabId ?? (from === null ? null : tabSuccessor(from.strip, tabs.strip, from.tabId));
+      openerOf(hostClient, route.tabId) ??
+      (from === null ? null : tabSuccessor(from.strip, tabs.strip, from.tabId));
     if (next === null) {
       if (navigation.canGoBack()) navigation.goBack();
       return;
     }
     succeeded.current = next;
-    navigation.setParams(opener ?? shownTabParams(next));
-  }, [hostClient, interactive, left, navigation, route.popupOf]);
+    navigation.setParams(shownTabParams(next));
+  }, [hostClient, interactive, left, navigation, route.tabId]);
   const ready = useConnectionReady(hostClient.connection);
   if (tab === undefined)
     return (
@@ -883,23 +879,13 @@ function Focused(
     [navigation],
   );
   // A popup takes the place of the page that opened it, and its ending returns there.
-  const { popupOf } = route;
   const onPopup = useCallback(
-    (tabId: string) =>
-      navigation.setParams({
-        ...shownTabParams(TabIdSchema.parse(tabId)),
-        popupOf: [...(popupOf ?? []), tab.tabId],
-      }),
-    [navigation, popupOf, tab.tabId],
+    (tabId: string) => {
+      rememberOpener(hostClient, TabIdSchema.parse(tabId), tab.tabId);
+      onSwitchTab(tabId);
+    },
+    [hostClient, onSwitchTab, tab.tabId],
   );
-  const hasOpener = useHostSelector(
-    hostClient,
-    (snapshot) => openerParams(popupOf, snapshot.tabs) !== null,
-  );
-  const toOpener = useCallback(() => {
-    const opener = openerParams(popupOf, hostClient.getSnapshot().tabs);
-    if (opener) navigation.setParams(opener);
-  }, [hostClient, navigation, popupOf]);
   // This phone's browser comes back to the tab it showed last: the grid rings it and opens there.
   const inFront = props.presence.shown;
   useEffect(() => {
@@ -1155,7 +1141,6 @@ function Focused(
         onOpenTab={onOpenTab}
         onSearch={onSearch}
         onWent={onWent}
-        onOpener={hasOpener ? toOpener : null}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
         onSwitchTab={onSwitchTab}
@@ -1425,7 +1410,6 @@ function BrowserTab(props: {
   readonly onOpenTab: (url: string) => void;
   readonly onSearch: (address: string | null) => void;
   readonly onWent: () => void;
-  readonly onOpener: (() => void) | null;
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
   readonly onReactivate: () => void;
@@ -1666,7 +1650,6 @@ function BrowserTab(props: {
       hostClient={hostClient}
       key={tabId}
       goTo={props.goTo}
-      onOpener={props.onOpener}
       onOpenTab={props.onOpenTab}
       onSearch={props.onSearch}
       onSwitchTab={props.onSwitchTab}

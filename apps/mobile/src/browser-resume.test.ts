@@ -9,6 +9,7 @@ import { createId, TabIdSchema, type Tab } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { testDeploymentConnection } from "../test-support/deployment-fixtures.js";
 import { browserLoginId, BrowserResume } from "./browser-resume.js";
+import { rememberOpener } from "./browser/popup-openers.js";
 import { selectedTabParams } from "./browser/surface-route.js";
 import { describeDeploymentRow } from "./client/deployment-rows.js";
 import type { MobileSelection } from "./client/mobile-client.js";
@@ -264,11 +265,14 @@ describe("browser launch preference", () => {
   });
 
   it("never replays new-tab, popup or sheet actions, and keeps task navigation separate", async () => {
-    const { resume, selection } = fixture();
+    const { resume, selection, host } = fixture();
+    const popup = tabFixture({ ...tab, tabId: TabIdSchema.parse("popup") });
+    host.tabs.upsertLocalTab(popup);
+    rememberOpener(selection.hostClient!, popup.tabId, tab.tabId);
     const thread = { key: "task", name: "Thread", params: { deploymentId, threadId: "t" } };
     for (const state of [
       stack(grid, { key: "search", name: "BrowserSearch" }),
-      stack(grid, { ...page, params: { ...page.params, popupOf: [tab.tabId] } }),
+      stack(grid, { ...page, params: { ...page.params, tabId: popup.tabId } }),
       stack(task, thread, { key: "tabs", name: "ThreadTabs" }),
       stack(grid, page, thread),
       stack(task, thread, page, { key: "sheet", name: "BrowserTabs" }),

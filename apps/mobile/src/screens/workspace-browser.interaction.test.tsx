@@ -33,7 +33,8 @@ import {
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
 import { PhoneBrowserManager } from "../phone-browser/manager.js";
-import type { TabRoute } from "../browser/surface-route.js";
+import { openerOf, rememberOpener } from "../browser/popup-openers.js";
+import { shownTabParams, type TabRoute } from "../browser/surface-route.js";
 import type { TabViewer } from "@opensteer/protocol";
 import {
   createThreadDraftStore,
@@ -1639,6 +1640,15 @@ describe("resuming a browser page", () => {
   });
 });
 
+/** A popup this phone followed from the page that opened it. */
+function cameFrom(popup: string, opener: string): void {
+  rememberOpener(
+    state.hostClient as unknown as HostClient,
+    TabIdSchema.parse(popup),
+    TabIdSchema.parse(opener),
+  );
+}
+
 describe("mobile pages", () => {
   /** Two pages of one browser, listed in that order. */
   function twoPages(): HostSnapshot {
@@ -1682,11 +1692,10 @@ describe("mobile pages", () => {
     await render();
     expect(state.popupFollow?.tab).toEqual({ sessionId: chosen.id, tabId });
     state.popupFollow?.follow("popup-tab");
-    expect(state.setParams).toHaveBeenLastCalledWith({
-      goTo: undefined,
-      popupOf: [tabId],
-      tabId: "popup-tab",
-    });
+    expect(state.setParams).toHaveBeenLastCalledWith({ goTo: undefined, tabId: "popup-tab" });
+    expect(
+      openerOf(state.hostClient as unknown as HostClient, TabIdSchema.parse("popup-tab")),
+    ).toBe(tabId);
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
@@ -1697,9 +1706,10 @@ describe("mobile pages", () => {
       popup,
       { id: "page-2", title: "Next", url: "https://next.example.com" },
     ];
-    const popupOf = [TabIdSchema.parse("page-1"), TabIdSchema.parse("closed")];
+    cameFrom("popup", "closed");
+    cameFrom("closed", "page-1");
     const { render } = await setup(
-      { popupOf, sessionId: "chosen", tabId: "popup" },
+      { sessionId: "chosen", tabId: "popup" },
       { snapshot: snapshot([session("chosen", "ready", pages)]) },
     );
     state.focused = false;
@@ -1714,7 +1724,6 @@ describe("mobile pages", () => {
     // Not to the tab beside it, nor to a popup it came through that has closed since.
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
       goTo: undefined,
-      popupOf: undefined,
       tabId: "page-1",
     });
     expect(state.goBack).not.toHaveBeenCalled();
@@ -1722,11 +1731,12 @@ describe("mobile pages", () => {
 
   describe("Back on a popup's first page", () => {
     const popupId = TabIdSchema.parse("popup");
-    const toOpener = { goTo: undefined, popupOf: undefined, tabId: "page-1" };
-    async function openPopup(popupOf: readonly string[] | undefined, popup: Partial<PageInput>) {
+    const toOpener = { goTo: undefined, tabId: "page-1" };
+    async function openPopup(opener: string | null, popup: Partial<PageInput> = {}) {
       const closeTabs = vi.fn(async (closed: readonly string[]) => ({ closed, failed: [] }));
       const send = vi.fn(() => true);
       state.hostClient = { closeTabs, sendBrowserCommand: send };
+      if (opener !== null) cameFrom(popupId, opener);
       const pages = (navigation: Partial<BrowserViewerSurface>) =>
         withAgents([
           session("chosen", "ready", [
@@ -1741,18 +1751,14 @@ describe("mobile pages", () => {
           ]),
         ]);
       const opened = await setup(
-        {
-          ...(popupOf ? { popupOf: popupOf.map((id) => TabIdSchema.parse(id)) } : {}),
-          sessionId: "chosen",
-          tabId: popupId,
-        },
+        { sessionId: "chosen", tabId: popupId },
         { snapshot: pages({ canGoBack: false }) },
       );
       return { ...opened, closeTabs, pages, send };
     }
 
     it("closes it and returns to the page that opened it, once its own history is behind it", async () => {
-      const { closeTabs, container, pages, render, send } = await openPopup(["page-1"], {});
+      const { closeTabs, container, pages, render, send } = await openPopup("page-1");
       state.snapshot = pages({ canGoBack: true });
       await render();
       press(container, "Back");
@@ -1775,28 +1781,44 @@ describe("mobile pages", () => {
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith(toOpener);
     });
 
+    it("still returns after a swipe to another tab and back", async () => {
+      const { closeTabs, container, render, route } = await openPopup(null);
+      const show = async (tabId: string) => {
+        route.params = { ...route.params, ...shownTabParams(TabIdSchema.parse(tabId)) };
+        await render();
+      };
+      await show("page-1");
+      state.popupFollow?.follow(popupId);
+      for (const tabId of [popupId, "page-1", popupId]) await show(tabId);
+      await pressAsync(container, "Back");
+      expect(closeTabs).toHaveBeenCalledExactlyOnceWith([popupId]);
+    });
+
     it("answers Android's Back too", async () => {
       state.os = "android";
-      const { closeTabs } = await openPopup(["page-1"], {});
+      const { closeTabs } = await openPopup("page-1");
       await act(async () => {
         expect([...state.backHandlers].some((handle) => handle())).toBe(true);
       });
       expect(closeTabs).toHaveBeenCalledExactlyOnceWith([popupId]);
     });
 
-    it("only returns while an agent is in it", async () => {
-      const occupant = { acting: true, lastActiveAt: agentAt, threadId: "thread-agent" };
-      const { closeTabs, container } = await openPopup(["page-1"], { occupants: [occupant] });
+    it("only returns while an agent holds it, one this phone has no name for too", async () => {
+      const { closeTabs, container } = await openPopup("page-1", {
+        occupants: [{ threadId: "thread-unknown" }],
+      });
+      // Nobody is named in the page's bar.
+      expect(element(container, "Ask")).not.toBeNull();
       await pressAsync(container, "Back");
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith(toOpener);
       expect(closeTabs).not.toHaveBeenCalled();
     });
 
     it.each([
-      ["the person opened the page themselves", undefined],
-      ["the page that opened it has closed", ["closed"]],
-    ])("leads nowhere when %s", async (_, popupOf) => {
-      const { container } = await openPopup(popupOf, {});
+      ["the person opened the page themselves", null],
+      ["the page that opened it has closed", "closed"],
+    ])("leads nowhere when %s", async (_, opener) => {
+      const { container } = await openPopup(opener);
       expect(element(container, "Back")).toHaveProperty("disabled", true);
     });
   });
@@ -1915,7 +1937,6 @@ describe("mobile pages", () => {
     ]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: "page-2",
     });
     expect(state.goBack).not.toHaveBeenCalled();
@@ -1941,7 +1962,6 @@ describe("mobile pages", () => {
     });
     await settle();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: fresh,
     });
     expect(state.goBack).not.toHaveBeenCalled();
@@ -1965,7 +1985,6 @@ describe("mobile pages", () => {
     state.snapshot = snapshot([session("chosen", "ready", [third])]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: "page-3",
     });
   });
@@ -2108,7 +2127,6 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -26, velocityX: -730 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: "page-2",
     });
   });
@@ -2241,7 +2259,6 @@ describe("mobile pages", () => {
       expect(preview()).not.toBeNull();
       act(() => state.swipe!.onDeactivate({ translationX: 110, velocityX: 160 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popupOf: undefined,
         tabId: "page-2",
       });
     } finally {
@@ -2257,7 +2274,6 @@ describe("mobile pages", () => {
       act(() => state.swipe!.onUpdate({ translationX: -104 }));
       act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popupOf: undefined,
         tabId: "page-2",
       });
       expect(state.hostClient.activateTab).toHaveBeenCalledTimes(1);
@@ -2435,7 +2451,6 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -200 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: "page-2",
     });
     const opening = Promise.withResolvers<TabViewer>();
@@ -3296,7 +3311,6 @@ describe("any kind of tab, by its tabId", () => {
     state.extraTabs = [nativeTab(false)];
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popupOf: undefined,
       tabId: "tab_native",
     });
     route.params = { ...route.params, tabId: "tab_native" };
@@ -3667,7 +3681,6 @@ describe("a page beside its agent's thread", () => {
       // Tapping the conversation's live card switches the page in place without remounting the thread.
       act(() => state.besideShowTab?.("page-2"));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popupOf: undefined,
         tabId: "page-2",
       });
       await showTab("page-2");
@@ -5437,7 +5450,6 @@ describe("a page this phone draws itself", () => {
     expect(tabs.get("popup")?.url).toBe(popup.url);
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
       goTo: undefined,
-      popupOf: ["page-1"],
       tabId: "popup",
     });
   });
