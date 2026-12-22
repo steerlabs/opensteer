@@ -17,7 +17,14 @@ import type { HostSnapshot } from "./client.js";
 import type { BrowserHistoryPage } from "./browser-history.js";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
 import type { TabLayout, TabTarget } from "@opensteer/core";
-import { matchSearch, rankSearch, searchQuery, searchText, type SearchField } from "./search.js";
+import {
+  matchSearch,
+  rankSearch,
+  searchQuery,
+  searchText,
+  type SearchField,
+  type SearchQuery,
+} from "./search.js";
 import type { TabDestination } from "./surfaces.js";
 
 export type BrowserIdentityChoice =
@@ -197,7 +204,7 @@ export interface StartPageModelInput {
   readonly history?: readonly BrowserHistoryPage[];
 }
 /** Includes the default action. */
-export const startPageResultLimit = 8;
+const startPageResultLimit = 8;
 
 interface IndexedPlace {
   readonly fillText: string;
@@ -229,7 +236,7 @@ export interface StartPageIndex {
   readonly connected: boolean;
 }
 /** The exact HostSnapshot fields `startPageIndex` reads when `places` is passed separately. */
-export type StartPageIndexSnapshot = Pick<
+type StartPageIndexSnapshot = Pick<
   HostSnapshot,
   "connection" | "browserProfiles" | "browserPlacements" | "machines"
 > & {
@@ -394,13 +401,53 @@ export function inlineAutocomplete(
   return match ? query + displayAddress(match.url).slice(query.length) : null;
 }
 
-/** The row Return executes, or null when the leading row cannot open right now. */
-export function startPageEnterRow(rows: readonly StartPageResult[]): StartPageResult | null {
-  const first = rows[0];
-  return first && first.available && first.notReady === undefined ? first : null;
+/** A page as typing finds it: how its site and title begin, then every word in it. Folded once. */
+const searchedPages = new WeakMap<
+  BrowserHistoryPage,
+  { readonly starts: readonly string[]; readonly fields: readonly SearchField[] }
+>();
+
+function searchedPage(entry: BrowserHistoryPage) {
+  const held = searchedPages.get(entry);
+  if (held) return held;
+  const { host } = new URL(entry.url);
+  const address = searchText(displayAddress(entry.url));
+  const title = searchText(entry.title);
+  const searched = {
+    // "mail.google.com" begins as mail and as google, never as com.
+    starts: [address.phrase, title.phrase, ...host.toLocaleLowerCase().split(".").slice(1, -1)],
+    fields: [
+      { text: address, weight: 1 },
+      { text: searchText(entry.url), weight: 1 },
+      { text: searchText(host), weight: 1 },
+      { text: title, weight: 0.8 },
+    ],
+  };
+  searchedPages.set(entry, searched);
+  return searched;
 }
 
-/** The default is stable and first. A navigate and a switch to the same URL are distinct actions. */
+/**
+ * The pages in history `words` find, those whose site or title starts with them first. One or two
+ * letters start some word deep inside almost any page, so they find nothing deeper than that.
+ */
+function matchingPages(
+  history: readonly BrowserHistoryPage[],
+  words: SearchQuery,
+): readonly BrowserHistoryPage[] {
+  const phrase = words.join(" ");
+  const named: BrowserHistoryPage[] = [];
+  const deeper: BrowserHistoryPage[] = [];
+  for (const { item } of rankSearch(history, (entry) =>
+    matchSearch(searchedPage(entry).fields, words),
+  ))
+    (searchedPage(item).starts.some((start) => start.startsWith(phrase)) ? named : deeper).push(
+      item,
+    );
+  return /^[a-z0-9]{1,2}$/u.test(phrase) ? named : [...named, ...deeper];
+}
+
+/** What was typed is first, and what Return does. A navigate and a switch to the same URL are distinct actions. */
 export function startPageResults(
   index: StartPageIndex,
   input: {
@@ -412,23 +459,12 @@ export function startPageResults(
     readonly includeApps?: boolean;
     /** False drops web address, search, suggestion and recent-site rows (when no browser exists). */
     readonly includeWeb?: boolean;
-    /**
-     * Which row leads when typing:
-     * - `"web"` (default): the address or web search leads (keeps desktop address bar unchanged).
-     * - `"exact-tab"`: an available open tab at the exact typed URL leads over Go; words stay web-first.
-     * - `"open-tab"`: an exact-URL open tab, or for words the best available open tab (else a
-     *   prefix-matching ready app), leads ahead of the web row.
-     */
-    readonly lead?: "web" | "exact-tab" | "open-tab";
     readonly limit?: number;
-    /** Stable-partitions matching open tabs before ranking so in-scope tabs win ties. */
-    readonly preferredPlaceKeys?: ReadonlySet<string> | null;
   },
 ): readonly StartPageResult[] {
   const words = searchQuery(input.query);
   if (!words.length) return [];
   const includeWeb = input.includeWeb !== false;
-  const lead = input.lead ?? "web";
   const limit = input.limit ?? startPageResultLimit;
   const target = { identity: input.choice };
   const selected = startPageProfile(index, input.choice);
@@ -499,55 +535,31 @@ export function startPageResults(
         action: { kind: "search-web" as const, target, query: suggestion },
       }))
     : [];
-  const recentRows: StartPageResult[] = includeWeb
-    ? rankSearch(history, (entry) =>
-        matchSearch(
-          [
-            { text: searchText(displayAddress(entry.url)), weight: 1 },
-            { text: searchText(entry.url), weight: 1 },
-            { text: searchText(new URL(entry.url).host), weight: 1 },
-            { text: searchText(entry.title), weight: 0.8 },
-          ],
-          words,
-        ),
-      ).map(({ item: entry }) => {
-        const profile = visitedIn.get(entry.profileId)!;
-        return {
-          key: `history:${entry.profileId}:${entry.url}`,
-          kind: "recent" as const,
-          title: displayAddress(entry.url),
-          fillText: displayAddress(entry.url),
-          detail: entry.title || null,
-          historyUrl: entry.url,
-          historyProfileId: entry.profileId,
-          label: `Go to site · ${profile.presentation.name}`,
-          available: profile.available,
-          action: {
-            kind: "open-url" as const,
-            target: { identity: profile.identity },
-            url: entry.url,
-          },
-        };
-      })
-    : [];
-  const preferred = input.preferredPlaceKeys;
-  const candidates =
-    preferred && preferred.size > 0
-      ? [
-          ...index.places.filter((entry) => preferred.has(entry.place.key)),
-          ...index.places.filter((entry) => !preferred.has(entry.place.key)),
-        ]
-      : index.places;
+  const recentRows = matchingPages(history, words).map((entry): StartPageResult => {
+    const profile = visitedIn.get(entry.profileId)!;
+    return {
+      key: `history:${entry.profileId}:${entry.url}`,
+      kind: "recent",
+      title: displayAddress(entry.url),
+      fillText: displayAddress(entry.url),
+      detail: entry.title || null,
+      historyUrl: entry.url,
+      historyProfileId: entry.profileId,
+      label: `Go to site · ${profile.presentation.name}`,
+      available: profile.available,
+      action: { kind: "open-url", target: { identity: profile.identity }, url: entry.url },
+    };
+  });
   const exactUrlFor = (place: PlaceItem): boolean => {
     if (detected.kind !== "url" || place.kind !== "page" || !place.tab.url) return false;
     const address = parseNavigationInput(place.tab.url);
     return address.kind === "url" && detected.url === address.url;
   };
   const shownKeys = new Set<string>();
-  const rawTabRows: Array<{ readonly result: StartPageResult; readonly exactUrl: boolean }> = [];
+  const foundTabs: StartPageResult[] = [];
   for (const {
     item: { place, fillText },
-  } of rankSearch(candidates, (entry) =>
+  } of rankSearch(index.places, (entry) =>
     exactUrlFor(entry.place)
       ? { score: 100, ranges: [], hint: null }
       : matchSearch(entry.fields, words),
@@ -555,26 +567,23 @@ export function startPageResults(
     if (input.includeApps === false && place.kind !== "page") continue;
     shownKeys.add(place.key);
     if (place.tab.pluginId) shownKeys.add(pluginItemKey(place.tab.pluginId));
-    rawTabRows.push({
-      exactUrl: exactUrlFor(place),
-      result: {
-        key: place.key,
-        kind: "tab",
-        title: place.title,
-        fillText,
-        detail: place.kind === "page" ? fillText : place.device.name,
-        label: "Switch to tab",
-        available: place.availability !== "unavailable",
-        action: { kind: "switch-to-place", destination: place.destination, placeKey: place.key },
-        place,
-      },
+    foundTabs.push({
+      key: place.key,
+      kind: "tab",
+      title: place.title,
+      fillText,
+      detail: place.kind === "page" ? fillText : place.device.name,
+      label: "Switch to tab",
+      available: place.availability !== "unavailable",
+      action: { kind: "switch-to-place", destination: place.destination, placeKey: place.key },
+      place,
     });
   }
   // When two open page tabs share the same title and address (e.g. across profiles or devices),
   // append profile (and device when profiles also match) so visible and spoken labels stay distinct.
   const pairCounts = new Map<string, number>();
   const profilePairCounts = new Map<string, number>();
-  for (const { result } of rawTabRows) {
+  for (const result of foundTabs) {
     const place = result.place;
     if (place?.kind !== "page") continue;
     const baseKey = `${result.title}\0${result.detail ?? ""}`;
@@ -583,40 +592,36 @@ export function startPageResults(
     const profileKey = `${baseKey}\0${profileName}`;
     profilePairCounts.set(profileKey, (profilePairCounts.get(profileKey) ?? 0) + 1);
   }
-  const tabRows = rawTabRows.map((row) => {
-    const place = row.result.place;
+  const tabRows = foundTabs.map((row) => {
+    const place = row.place;
     if (place?.kind !== "page") return row;
-    const baseKey = `${row.result.title}\0${row.result.detail ?? ""}`;
+    const baseKey = `${row.title}\0${row.detail ?? ""}`;
     if ((pairCounts.get(baseKey) ?? 0) < 2) return row;
     const profileName = place.identity?.name ?? null;
     const profileKey = `${baseKey}\0${profileName ?? ""}`;
     const needDevice = (profilePairCounts.get(profileKey) ?? 0) >= 2 && place.device.name !== "";
     const suffix = [profileName, needDevice ? place.device.name : null].filter(Boolean).join(" · ");
     if (!suffix) return row;
-    const detail = row.result.detail ? `${row.result.detail} · ${suffix}` : suffix;
-    return { ...row, result: { ...row.result, detail } };
+    return { ...row, detail: row.detail ? `${row.detail} · ${suffix}` : suffix };
   });
-  const pluginRows: Array<{ readonly result: StartPageResult; readonly namePhrase: string }> = [];
+  const pluginRows: StartPageResult[] = [];
   if (input.includeApps !== false)
     for (const { plugin, fields } of index.plugins) {
       const key = pluginItemKey(plugin.id);
       if (shownKeys.has(key) || !matchSearch(fields, words)) continue;
       pluginRows.push({
-        namePhrase: fields[0]?.text.phrase ?? "",
-        result: {
-          key,
-          kind: "app",
-          title: plugin.name,
-          fillText: plugin.name,
-          detail: opensteerAppProvenance,
-          label: `Open ${plugin.name}`,
-          available: index.connected,
-          action: { kind: "open-tab", target: { kind: "plugin", pluginId: plugin.id } },
-          plugin,
-        },
+        key,
+        kind: "app",
+        title: plugin.name,
+        fillText: plugin.name,
+        detail: opensteerAppProvenance,
+        label: `Open ${plugin.name}`,
+        available: index.connected,
+        action: { kind: "open-tab", target: { kind: "plugin", pluginId: plugin.id } },
+        plugin,
       });
     }
-  const readyAppRows: Array<{ readonly result: StartPageResult; readonly namePhrase: string }> = [];
+  const readyAppRows: StartPageResult[] = [];
   const notReadyAppRows: StartPageResult[] = [];
   if (input.includeApps !== false)
     for (const app of index.apps) {
@@ -642,55 +647,17 @@ export function startPageResults(
         app: app.app,
         ...(readiness ? { notReady: readiness } : {}),
       };
-      if (readiness) notReadyAppRows.push(result);
-      else readyAppRows.push({ namePhrase: app.fields[0]?.text.phrase ?? "", result });
+      (readiness ? notReadyAppRows : readyAppRows).push(result);
     }
-  const phrase = words.join(" ");
-  const exactTab = tabRows.find((row) => row.exactUrl && row.result.available)?.result ?? null;
-  let best: StartPageResult | null = null;
-  if (lead === "exact-tab") {
-    best = exactTab;
-  } else if (lead === "open-tab") {
-    if (detected.kind === "url") {
-      best = exactTab;
-    } else {
-      const apps = [...pluginRows, ...readyAppRows];
-      best =
-        tabRows.find((row) => row.result.available)?.result ??
-        apps.find((row) => row.result.available && row.namePhrase === phrase)?.result ??
-        apps.find((row) => row.result.available && row.namePhrase.startsWith(phrase))?.result ??
-        null;
-    }
-    if (!includeWeb && best === null) {
-      best =
-        tabRows.find((row) => row.result.available)?.result ??
-        pluginRows.find((row) => row.result.available)?.result ??
-        readyAppRows.find((row) => row.result.available)?.result ??
-        null;
-    }
-  }
-  const ordered: StartPageResult[] =
-    lead === "open-tab"
-      ? [
-          ...(best ? [best] : []),
-          ...(webRow ? [webRow] : []),
-          ...suggestionRows,
-          ...tabRows.map((row) => row.result),
-          ...recentRows,
-          ...pluginRows.map((row) => row.result),
-          ...readyAppRows.map((row) => row.result),
-          ...notReadyAppRows,
-        ]
-      : [
-          ...(best ? [best] : []),
-          ...(webRow ? [webRow] : []),
-          ...suggestionRows,
-          ...recentRows,
-          ...tabRows.map((row) => row.result),
-          ...pluginRows.map((row) => row.result),
-          ...readyAppRows.map((row) => row.result),
-          ...notReadyAppRows,
-        ];
+  const ordered = [
+    ...(webRow ? [webRow] : []),
+    ...suggestionRows,
+    ...recentRows,
+    ...tabRows,
+    ...pluginRows,
+    ...readyAppRows,
+    ...notReadyAppRows,
+  ];
   // The same address opened with another profile is another row: it signs in as someone else.
   const seen = new Set<string>();
   return ordered

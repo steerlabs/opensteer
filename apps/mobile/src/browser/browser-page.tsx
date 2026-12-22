@@ -5,7 +5,6 @@ import { useTabZoom } from "../shell/tab-zoom.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { readPageCandidate } from "@opensteer/client/composer-shelf";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserErrorPage } from "./browser-error-page.js";
 import { HistorySheet, type HistoryDirection } from "./history-sheet.js";
 import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
@@ -29,7 +28,6 @@ import {
   browserSiteForTab,
   browserTabTitle,
   browserViewState,
-  parseNavigationInput,
   webSearchUrl,
   type BrowserCommand,
   type BrowserSessionSummary,
@@ -115,7 +113,7 @@ import { AppText, Notice } from "../ui/primitives.js";
 import { useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
-import { AddressCapsule, AddressEditor, AddressField, OpenTabSuggestions } from "./address-bar.js";
+import { AddressCapsule } from "./address-bar.js";
 import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
@@ -130,7 +128,7 @@ import { ChromeSignInAction } from "./chrome-sign-in-action.js";
 import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
-import { pageSite, viewedPage } from "./surface-route.js";
+import { pageSite, viewedPage, type TabRoute } from "./surface-route.js";
 import { usePlaceStanding } from "./place-agents.js";
 import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
@@ -236,10 +234,14 @@ export function BrowserPage(props: {
    */
   readonly localExpired?: boolean;
   readonly tabId: string;
-  readonly editAddress: boolean;
+  /** Where this page's search sent it, until it has gone there. */
+  readonly goTo: TabRoute["goTo"];
+  readonly onWent: () => void;
+  /** Opens search: on this page's address, or for a new tab. */
+  readonly onSearch: (address: string | null) => void;
   /** A new tab of this browser's profile, at this address, opened by the person. */
   readonly onOpenTab: (url: string) => void;
-  /** Another tab of this browser, chosen from its address or its suggestions. */
+  /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
   readonly arrival?: -1 | 0 | 1;
@@ -417,11 +419,6 @@ export function BrowserPage(props: {
   const [showHistory, setShowHistory] = useState<HistoryDirection | null>(null);
   const shield = !foreground && local && (localPresentation?.isGuest ?? listed?.profile === null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [addressOpen, setAddressOpen] = useState(props.editAddress);
-  // Null shows the page's own address; anything else is the person's, kept
-  // until they go there or put it away.
-  const [addressDraft, setAddressDraft] = useState<string | null>(null);
-  const draftValue = addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl);
   const proxy = useRef<NativeEditingProxyHandle>(null);
   const menuInteraction = useRef(0);
   useEffect(
@@ -686,10 +683,7 @@ export function BrowserPage(props: {
   useEffect(() => () => onViewing(null), [onViewing]);
   // A page's prompt takes the keyboard too, so its answer and buttons stay above it.
   const prompting = dialog?.type === "prompt";
-  useEffect(
-    () => onTyping(typing || addressOpen || prompting),
-    [addressOpen, onTyping, prompting, typing],
-  );
+  useEffect(() => onTyping(typing || prompting), [onTyping, prompting, typing]);
 
   // The page's place: its width, whether it is regular, and the room it rests
   // in. The resting room is kept while the keyboard is up, so the page keeps
@@ -700,7 +694,7 @@ export function BrowserPage(props: {
   const regular = pageWidth >= regularWidth;
   const [room, setRoom] = useState({ height: 0, width: 0 });
   const [visibleHeight, setVisibleHeight] = useState(0);
-  const lifted = typing || addressOpen || prompting;
+  const lifted = typing || prompting;
   const onStage = (event: LayoutChangeEvent) => {
     reportStage();
     const { height, width: stageWidth } = event.nativeEvent.layout;
@@ -851,7 +845,11 @@ export function BrowserPage(props: {
     (host: string) => askPage({ type: "navigation.go", url: webSearchUrl(host) }),
     [askPage],
   );
-  const openAddressEditor = useCallback(() => setAddressOpen(true), []);
+  const { goTo, onSearch, onWent } = props;
+  const editAddress = useCallback(
+    () => onSearch(addressUrl === "about:blank" ? "" : addressUrl),
+    [addressUrl, onSearch],
+  );
   const showBackHistory = useCallback(() => setShowHistory("back"), []);
   const showForwardHistory = useCallback(() => setShowHistory("forward"), []);
   const onPageLayout = useCallback((event: LayoutChangeEvent) => {
@@ -889,45 +887,16 @@ export function BrowserPage(props: {
     props.connected,
     ready,
   ]);
-  // The address is editable during activation. Only an explicit submission
-  // can navigate, and a later edit, cancel or tab switch supersedes it.
-  const submitted = useRef<string | null>(null);
-  const changeDraft = (text: string | null) => {
-    submitted.current = null;
-    setAddressDraft(text);
-  };
-  const go = useCallback((url: string) => {
-    if (!latestSend.current({ type: "navigation.go", url, typed: true })) return;
-    setProblem(null);
-    setAddressDraft(null);
-    setAddressOpen(false);
-  }, []);
+  // An address chosen while the page was still coming back waits for it, and is sent once.
+  const sent = useRef<TabRoute["goTo"]>(undefined);
   useEffect(() => {
-    if (!interactive || !addressOpen || !props.connected) submitted.current = null;
-    if (!ready || submitted.current === null) return;
-    const url = submitted.current;
-    submitted.current = null;
-    go(url);
-  }, [addressOpen, go, interactive, props.connected, ready]);
-  const navigate = () => {
-    const address = draftValue.trim();
-    if (!address) return;
-    const parsed = address === "about:blank" ? null : parseNavigationInput(address);
-    const url =
-      address === "about:blank"
-        ? address
-        : parsed?.kind === "url"
-          ? parsed.url
-          : parsed?.kind === "search"
-            ? webSearchUrl(parsed.query)
-            : null;
-    if (url === null) {
-      setProblem("Enter a valid website address.");
-      return;
-    }
-    if (ready) go(url);
-    else if (interactive && props.connected) submitted.current = url;
-  };
+    if (goTo === undefined || goTo === sent.current || !interactive || !ready) return;
+    const { typed, url } = goTo;
+    if (!latestSend.current({ type: "navigation.go", url, ...(typed ? { typed } : {}) })) return;
+    sent.current = goTo;
+    setProblem(null);
+    onWent();
+  }, [goTo, interactive, onWent, ready]);
   // Closing takes the tab off the list; an agent working in it keeps working.
   const closeTab = () => {
     const closing = closeOnPhone(hostClient, surfaceId);
@@ -946,9 +915,7 @@ export function BrowserPage(props: {
       })
       .catch((error: unknown) => setProblem(failureWords(error, tabActionSpecs.close)));
   };
-  const openTab = () => {
-    props.onOpenTab("about:blank");
-  };
+  const openTab = () => onSearch(null);
   // Only an explicit choice can take over the size from a second viewer or an agent.
   const setPageLayout = (desktop: boolean) => {
     const next = pageViewport(rested, supportsMobile, desktop);
@@ -1023,8 +990,6 @@ export function BrowserPage(props: {
       );
     }) as readonly string[];
   }, [browser, hostClient, strip, tabId]);
-  const tabs = useTabSuggestions(hostClient, addressOpen);
-  const otherTabs = useMemo(() => tabs.filter(({ id }) => id !== tabId), [tabId, tabs]);
   const position = useMemo(() => tabIds.indexOf(tabId), [tabId, tabIds]);
   const fitted =
     picture.height > 0 &&
@@ -1130,14 +1095,7 @@ export function BrowserPage(props: {
     !!passwordSave && !passwordSave.result && passwordSave.offer.offer.kind === "save";
   const floating = useFloatingBar(
     edge,
-    !floats ||
-      addressOpen ||
-      dialog !== null ||
-      signingIn ||
-      offline.cover ||
-      failed ||
-      typing ||
-      offeringSave,
+    !floats || dialog !== null || signingIn || offline.cover || failed || typing || offeringSave,
   );
   // A streamed page's ends are known only where it runs: a new document arriving brings its bar
   // back whole, as reaching the top of a page on this phone does.
@@ -1158,7 +1116,6 @@ export function BrowserPage(props: {
     top &&
     focused &&
     paneInView &&
-    !addressOpen &&
     dialog === null &&
     !signingIn &&
     !offline.cover &&
@@ -1206,9 +1163,8 @@ export function BrowserPage(props: {
   const onHeadHeight = useCallback((height: number) => {
     setLiveHeadHeight((current) => (current === height ? current : height));
   }, []);
-  const holdChromeHeight = addressOpen || veilHolding;
-  const footHeight = useHeld(liveFootHeight, holdChromeHeight);
-  const headHeight = useHeld(liveHeadHeight, holdChromeHeight);
+  const footHeight = useHeld(liveFootHeight, veilHolding);
+  const headHeight = useHeld(liveHeadHeight, veilHolding);
   const headRegion = band.inBand
     ? band.under
     : headHeight > 0
@@ -1492,7 +1448,7 @@ export function BrowserPage(props: {
       loading={loading}
       localManager={localManager}
       progress={viewer?.progress ?? null}
-      onEdit={openAddressEditor}
+      onEdit={editAddress}
       swipe={swipe}
       secure={
         !navigationFailed &&
@@ -1512,56 +1468,8 @@ export function BrowserPage(props: {
       {rail ? null : more}
     </Toolbar>
   );
-  const cancelAddress = () => {
-    changeDraft(null);
-    setAddressOpen(false);
-  };
-  const switchFromEditor = (next: string) => {
-    changeDraft(null);
-    setAddressOpen(false);
-    onSwitchTab(next);
-  };
-  const topAddressField = (
-    <AddressField
-      draft={draftValue}
-      editable
-      inTopRow
-      onCancel={cancelAddress}
-      onChange={changeDraft}
-      onGo={navigate}
-    />
-  );
-  const editor = (
-    <AddressEditor
-      draft={draftValue}
-      editable
-      onCancel={cancelAddress}
-      onChange={changeDraft}
-      onGo={navigate}
-      onSwitch={switchFromEditor}
-      tabs={otherTabs}
-      under={false}
-    />
-  );
-  const topSuggestionsOverlay =
-    top && addressOpen ? (
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.suggestionsOverlay,
-          {
-            left: heldInsets.left + space[12],
-            right: heldInsets.right + space[12],
-            top: headRegion + space[8],
-          },
-        ]}
-        testID="address-suggestions-overlay"
-      >
-        <OpenTabSuggestions draft={draftValue} onSwitch={switchFromEditor} tabs={otherTabs} />
-      </View>
-    ) : null;
   const keyboardOpen = typing && ready && editable && tab !== undefined;
-  const railShown = rail !== null && !keyboardUp && !addressOpen && !keyboardOpen;
+  const railShown = rail !== null && !keyboardUp && !keyboardOpen;
   const railNode =
     rail === null ? null : (
       <PageRail
@@ -1593,7 +1501,7 @@ export function BrowserPage(props: {
   useEffect(() => {
     slide.value = withTiming(slideTo, { duration: duration.enter });
   }, [slide, slideTo]);
-  const zoom = usePageZoom(picture, pictureTop, keyboardOpen || addressOpen);
+  const zoom = usePageZoom(picture, pictureTop, keyboardOpen);
   const offer =
     ready && tab !== undefined && !autoFit && !lifted && !zoom.zoomed
       ? fitOffer(clear, picture)
@@ -1669,9 +1577,9 @@ export function BrowserPage(props: {
     floats && top ? (
       <PageEdge
         band={band}
-        bar={addressOpen ? topAddressField : bar}
+        bar={bar}
         edge="top"
-        floating={addressOpen ? null : floating}
+        floating={floating}
         label={expandLabel}
         onExpand={restoreBar}
         onHeight={onHeadHeight}
@@ -1680,10 +1588,10 @@ export function BrowserPage(props: {
     ) : null;
   const footEdge = (lead: ReactNode) => (
     <PageEdge
-      bar={top ? null : addressOpen ? editor : bar}
+      bar={top ? null : bar}
       edge="bottom"
       edgeRef={footView}
-      floating={floats && !top && !addressOpen ? floating : null}
+      floating={floats && !top ? floating : null}
       label={expandLabel}
       lead={lead}
       onExpand={restoreBar}
@@ -1704,7 +1612,7 @@ export function BrowserPage(props: {
             onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
             testID="page-head"
           >
-            {addressOpen ? topAddressField : bar}
+            {bar}
           </TopBandRow>
         ) : null}
         <View style={styles.native} testID="local-page">
@@ -1740,14 +1648,6 @@ export function BrowserPage(props: {
               {props.notices}
             </View>
           )}
-          {addressOpen ? (
-            <Pressable
-              accessibilityLabel="Keep this page"
-              accessibilityRole="button"
-              onPress={cancelAddress}
-              style={styles.dim}
-            />
-          ) : null}
           {floatingHead}
           {footEdge(
             <>
@@ -1767,7 +1667,6 @@ export function BrowserPage(props: {
             </>,
           )}
         </View>
-        {topSuggestionsOverlay}
         {railNode}
         {historySheet}
         {shield ? (
@@ -1799,7 +1698,7 @@ export function BrowserPage(props: {
           onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
           testID="page-head"
         >
-          {addressOpen ? topAddressField : bar}
+          {bar}
         </TopBandRow>
       ) : streamTop > 0 ? (
         <View style={{ height: streamTop }} />
@@ -1840,7 +1739,7 @@ export function BrowserPage(props: {
                     documentId={liveTab?.documentId}
                     hostClient={hostClient}
                     interactive
-                    inputEnabled={interactive && !addressOpen && !failed && pageMenu === null}
+                    inputEnabled={interactive && !failed && pageMenu === null}
                     inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
                     label={label}
                     onPageSize={onPageSize}
@@ -1862,8 +1761,6 @@ export function BrowserPage(props: {
                     }}
                     {...(floats ? { onTravel: floating.onTravel } : {})}
                     onTap={() => {
-                      setAddressOpen(false);
-                      setAddressDraft(null);
                       setPageFocused(true);
                       // A page that reports its fields keeps the keyboard up from one
                       // field to the next and puts it away when nothing has focus.
@@ -1901,17 +1798,6 @@ export function BrowserPage(props: {
               </Animated.View>
             ) : null}
             {errorPage}
-            {addressOpen ? (
-              <Pressable
-                accessibilityLabel="Keep this page"
-                accessibilityRole="button"
-                onPress={() => {
-                  setAddressDraft(null);
-                  setAddressOpen(false);
-                }}
-                style={styles.dim}
-              />
-            ) : null}
             {(props.notices === null || props.notices === undefined) &&
             pageProblem === null &&
             !feed.inputError &&
@@ -2041,7 +1927,7 @@ export function BrowserPage(props: {
             {banner.row}
           </View>
         </GestureDetector>
-        {ready && tab !== undefined && !addressOpen && !dialog && !signingIn ? (
+        {ready && tab !== undefined && !dialog && !signingIn ? (
           <PageTyping
             ref={proxy}
             focused={pageFocused}
@@ -2078,7 +1964,6 @@ export function BrowserPage(props: {
             </>,
           )
         : null}
-      {topSuggestionsOverlay}
       {railNode}
     </View>
   );
@@ -2376,7 +2261,6 @@ const styles = StyleSheet.create({
     gap: space[8],
     padding: space[12] - (1 - StyleSheet.hairlineWidth),
   },
-  dim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.5)" },
   fitBand: { alignItems: "center", justifyContent: "center", position: "absolute" },
   grow: { flex: 1, minWidth: 0 },
   iconButton: {
@@ -2410,7 +2294,6 @@ const styles = StyleSheet.create({
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },
   stage: { backgroundColor: color.background, flex: 1, minHeight: 0, overflow: "hidden" },
   stageTopStack: { left: 0, position: "absolute", right: 0, top: 0 },
-  suggestionsOverlay: { position: "absolute" },
   top: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[12] },
   typingField: { flex: 1, minWidth: 0 },
   typingRound: { width: touchTarget },

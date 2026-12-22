@@ -1,19 +1,10 @@
 import type { HostClient } from "@opensteer/client/host";
 import { memo, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 import { useAddressSwipe, type TabSwipe } from "./tab-swipe.js";
-import { bottomToolbarHeight } from "../shell/bottom-bar-metrics.js";
-import { OmniboxField } from "../omnibox/omnibox-field.js";
-import {
-  color,
-  controlFontScaleLimit,
-  headerFontScaleLimit,
-  radius,
-  space,
-  touchTarget,
-} from "../theme.js";
+import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
 import { HostLine } from "../ui/address-text.js";
 import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
@@ -282,155 +273,6 @@ function PageHistoryButton(props: {
   );
 }
 
-/** A tab this browser already has open, offered before going anywhere new. */
-export interface OpenTabSuggestion {
-  readonly favicon: string | null;
-  readonly id: string;
-  readonly site: string | null;
-  readonly title: string;
-}
-
-/**
- * The address input capsule plus Cancel button, usable both inside a top band row
- * (where suggestions overlay full-width below the band) and composed inside `AddressEditor`.
- */
-export function AddressField(props: {
-  readonly draft: string;
-  readonly editable: boolean;
-  /** Inside a top band row, the field keeps horizontal gutter padding with zero vertical padding. */
-  readonly inTopRow?: boolean;
-  readonly onCancel: () => void;
-  readonly onChange: (text: string) => void;
-  readonly onGo: () => void;
-}): ReactNode {
-  return (
-    <View
-      style={[styles.editRow, props.inTopRow === true ? styles.editRowTop : null]}
-      testID="address-field"
-    >
-      <ToolbarCapsule style={styles.field}>
-        <View style={styles.searchGlyph}>
-          <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
-        </View>
-        <OmniboxField
-          accessibilityHint="Enter an address or search the web"
-          accessibilityLabel="Website address"
-          autoFocus
-          editable={props.editable}
-          onChangeText={props.onChange}
-          onSubmitEditing={props.onGo}
-          placeholder="Search or enter address"
-          selectTextOnFocus
-          style={styles.input}
-          value={props.draft}
-        />
-      </ToolbarCapsule>
-      <Pressable
-        accessibilityHint="Keeps the current page address"
-        accessibilityLabel="Cancel"
-        accessibilityRole="button"
-        hitSlop={space[6]}
-        onPress={props.onCancel}
-        style={styles.cancel}
-      >
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondaryMedium" tone="ember">
-          Cancel
-        </AppText>
-      </Pressable>
-    </View>
-  );
-}
-
-/** Open-tab suggestions filtered by the current address draft. */
-export function OpenTabSuggestions(props: {
-  readonly draft: string;
-  readonly onSwitch: (tabId: string) => void;
-  readonly tabs: readonly OpenTabSuggestion[];
-}): ReactNode {
-  const { fontScale } = useWindowDimensions();
-  const query = props.draft.trim().toLowerCase();
-  const matches = (
-    query === ""
-      ? props.tabs
-      : props.tabs.filter(
-          ({ site, title }) =>
-            title.toLowerCase().includes(query) || (site?.toLowerCase().includes(query) ?? false),
-        )
-  ).slice(0, fontScale > 1.3 ? 2 : 4);
-  if (matches.length === 0) return null;
-  return (
-    <View accessibilityLabel="Tabs in this browser" style={styles.suggestions}>
-      {matches.map((tab) => (
-        <Pressable
-          accessibilityHint="Switches to this tab"
-          accessibilityLabel={[tab.title, tab.site].filter(Boolean).join(", ")}
-          accessibilityRole="button"
-          key={tab.id}
-          onPress={() => props.onSwitch(tab.id)}
-          style={({ pressed }) => [styles.suggestion, pressed && styles.suggestionPressed]}
-        >
-          {tab.favicon === null ? (
-            <View style={styles.suggestionIcon}>
-              <Symbol name="globe" size={15} tint={color.textSoft} />
-            </View>
-          ) : (
-            <FaviconImage favicon={tab.favicon} style={styles.suggestionIcon} />
-          )}
-          <View style={styles.suggestionWords}>
-            <AppText numberOfLines={1} role="secondaryMedium">
-              {tab.title}
-            </AppText>
-            {tab.site === null ? (
-              <AppText numberOfLines={1} role="caption" tone="muted">
-                Switch to tab
-              </AppText>
-            ) : (
-              <HostLine before="Switch to tab · " host={tab.site} role="caption" tone="muted" />
-            )}
-          </View>
-          <Symbol name="square.on.square" size={15} tint={color.muted} />
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
-/**
- * Editing the address, as Safari does: the field takes the bar's place above
- * the keyboard, and what is already open in this browser is offered over it,
- * so a page the agent has open is switched to rather than opened twice.
- */
-export function AddressEditor(props: {
-  readonly draft: string;
-  readonly editable: boolean;
-  readonly onCancel: () => void;
-  readonly onChange: (text: string) => void;
-  readonly onGo: () => void;
-  readonly onSwitch: (tabId: string) => void;
-  readonly tabs: readonly OpenTabSuggestion[];
-  /** The field is over the page, so what is open is offered under it. */
-  readonly under?: boolean;
-}): ReactNode {
-  const suggestions = (
-    <OpenTabSuggestions draft={props.draft} onSwitch={props.onSwitch} tabs={props.tabs} />
-  );
-  const field = (
-    <AddressField
-      draft={props.draft}
-      editable={props.editable}
-      onCancel={props.onCancel}
-      onChange={props.onChange}
-      onGo={props.onGo}
-    />
-  );
-  return (
-    <View style={[styles.editor, props.under === true ? null : styles.editorBottom]}>
-      {props.under === true ? field : suggestions}
-      {props.under === true ? suggestions : field}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   address: {
     alignItems: "flex-start",
@@ -444,64 +286,16 @@ const styles = StyleSheet.create({
   },
   addressLeading: { paddingStart: space[12] },
   agentFadeWide: { flexShrink: 1, minWidth: 0 },
-  cancel: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[4] },
-  editRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
-  editRowTop: { minHeight: touchTarget, paddingHorizontal: space[12] },
-  editor: {
-    gap: space[8],
-    paddingBottom: space[4],
-    paddingHorizontal: space[12],
-    paddingTop: space[8],
-  },
-  editorBottom: {
-    minHeight: bottomToolbarHeight,
-    paddingBottom: 0,
-    paddingTop: space[6],
-  },
   favicon: { borderRadius: 3, height: 15, width: 15 },
-  field: { flex: 1, minWidth: 0, paddingEnd: space[14] },
   history: {
     alignItems: "center",
     height: touchTarget,
     justifyContent: "center",
     width: touchTarget - space[12],
   },
-  input: {
-    alignSelf: "stretch",
-    color: color.text,
-    flex: 1,
-    fontSize: 16,
-    minWidth: 0,
-  },
   pressed: { opacity: 0.6 },
-  searchGlyph: { paddingEnd: space[8], paddingStart: space[14] },
   site: { alignItems: "center", flexDirection: "row", gap: space[6], width: "100%" },
   addressLabel: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   siteText: { flexShrink: 1 },
   slot: { flex: 1, minWidth: 0 },
-  suggestion: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[12],
-    minHeight: 56,
-    paddingHorizontal: space[14],
-  },
-  suggestionIcon: {
-    alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.sm,
-    height: 30,
-    justifyContent: "center",
-    width: 30,
-  },
-  suggestionPressed: { backgroundColor: color.surfacePressed },
-  suggestionWords: { flex: 1, minWidth: 0 },
-  suggestions: {
-    backgroundColor: color.surfaceElevated,
-    borderColor: color.line,
-    borderRadius: radius.xxl,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: "hidden",
-    paddingVertical: space[4],
-  },
 });

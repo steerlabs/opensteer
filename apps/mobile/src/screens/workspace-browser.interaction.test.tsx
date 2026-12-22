@@ -1298,14 +1298,13 @@ async function settle(): Promise<void> {
 /** Who the fake client tells when the Host's snapshot changes. */
 const clientListeners = new Set<() => void>();
 
-function changeAddress(container: HTMLElement, text: string) {
-  const input = container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
-  if (!input) throw new Error("Address editor did not open");
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  return input;
+/** Search as this page opens it: on the page's address, or for a new tab. */
+function search(params: Record<string, unknown>) {
+  return {
+    type: "PUSH",
+    name: "BrowserSearch",
+    params: { deploymentId: state.deploymentId, threadId: "thread-parent", ...params },
+  };
 }
 
 async function setup(
@@ -1792,7 +1791,6 @@ describe("mobile pages", () => {
     ]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: "page-2",
     });
@@ -1819,7 +1817,6 @@ describe("mobile pages", () => {
     });
     await settle();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: fresh,
     });
@@ -1844,7 +1841,6 @@ describe("mobile pages", () => {
     state.snapshot = snapshot([session("chosen", "ready", [third])]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: "page-3",
     });
@@ -1988,7 +1984,6 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -26, velocityX: -730 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: "page-2",
     });
@@ -2122,7 +2117,6 @@ describe("mobile pages", () => {
       expect(preview()).not.toBeNull();
       act(() => state.swipe!.onDeactivate({ translationX: 110, velocityX: 160 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        editAddress: false,
         popup: false,
         tabId: "page-2",
       });
@@ -2139,7 +2133,6 @@ describe("mobile pages", () => {
       act(() => state.swipe!.onUpdate({ translationX: -104 }));
       act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        editAddress: false,
         popup: false,
         tabId: "page-2",
       });
@@ -2259,11 +2252,14 @@ describe("mobile pages", () => {
       expect(container.querySelector('[aria-label^="Tabs"]')).not.toBeNull();
       expect(container.querySelector('[aria-label="More"]')).not.toBeNull();
       press(container, "Address, next.example.com");
-      const input = changeAddress(container, "example.org");
-      act(() => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      });
+      expect(state.dispatch).toHaveBeenLastCalledWith(
+        search({ address: { tabId: "page-2", url: "https://next.example.com" } }),
+      );
+      // Search hands the address back while the page is still coming: it waits for the page.
+      route.params = { ...route.params, goTo: { typed: true, url: "https://example.org/" } };
+      await render();
       expect(send).not.toHaveBeenCalled();
+      expect(state.setParams).not.toHaveBeenCalled();
       await act(async () =>
         opening.resolve({
           kind: "page",
@@ -2277,39 +2273,8 @@ describe("mobile pages", () => {
         typed: true,
         url: "https://example.org/",
       });
+      expect(state.setParams.mock.calls).toEqual([[{ goTo: undefined }]]);
       expect(!!toolbar()?.closest('[data-testid="page-head-floating"]')).toBe(width >= 600);
-    },
-  );
-
-  it.each(["edit", "cancel"])(
-    "forgets a submission followed by %s before the page is ready",
-    async (action) => {
-      const send = vi.fn();
-      state.hostClient = { sendBrowserCommand: send };
-      const { container, render, route } = await setup(
-        { sessionId: "chosen" },
-        { snapshot: twoPages() },
-      );
-      const opening = Promise.withResolvers<TabViewer>();
-      state.activate = () => opening.promise;
-      route.params = { ...route.params, tabId: "page-2" };
-      await render();
-      press(container, "Address, next.example.com");
-      const input = changeAddress(container, "example.org");
-      act(() => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      });
-      if (action === "edit") changeAddress(container, "example.net");
-      else press(container, "Cancel");
-      await act(async () =>
-        opening.resolve({
-          kind: "page",
-          sessionId: "chosen" as never,
-          surfaceId: "page-2" as TabId,
-        }),
-      );
-      expect(send).not.toHaveBeenCalled();
-      if (action === "edit") expect(input.value).toBe("example.net");
     },
   );
 
@@ -2346,7 +2311,6 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -200 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: "page-2",
     });
@@ -2384,22 +2348,13 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("lets a remote Guest start typing over its opener without waiting on a blank tab", async () => {
+  it("asks where a new tab goes before there is one", async () => {
     const openTab = vi.fn(async () => ({ tabId: "new-page" }));
     state.hostClient = { openTab };
     await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
     await pressAsync(menu(), "New tab");
     expect(openTab).not.toHaveBeenCalled();
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "PUSH",
-      name: "OpenApp",
-      params: {
-        deploymentId: "deployment-a",
-        fromPage: {
-          threadId: "thread-parent",
-        },
-      },
-    });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(search({}));
   });
 
   it("signs the page's site in with Chrome from the page's menu and reloads the page", async () => {
@@ -3218,7 +3173,6 @@ describe("any kind of tab, by its tabId", () => {
     state.extraTabs = [nativeTab(false)];
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
       popup: false,
       tabId: "tab_native",
     });
@@ -3333,9 +3287,9 @@ describe("any kind of tab, by its tabId", () => {
  * measured yet is straddled; a phone draws a second pane.
  */
 describe("a page beside its agent's thread", () => {
-  /** One live page with an acting agent, opened, with the address field open when asked. */
-  async function openPage(editAddress = false, occupants?: readonly Occupant[]) {
-    const opened = await setup({ editAddress, sessionId: "browser-child", tabId: "page-1" });
+  /** One live page with an acting agent, opened. */
+  async function openPage(occupants?: readonly Occupant[]) {
+    const opened = await setup({ sessionId: "browser-child", tabId: "page-1" });
     state.snapshot = withAgents([
       occupied("browser-child", occupants ?? [{ acting: true, threadId: "thread-agent" }]),
     ]);
@@ -3438,7 +3392,7 @@ describe("a page beside its agent's thread", () => {
 
   it("chooses whose thread is beside the page from the page's own menu", async () => {
     state.pair = { height: 1000, width: 744 };
-    const { container } = await openPage(false, [
+    const { container } = await openPage([
       { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-trip" },
       { acting: true, threadId: "thread-agent" },
     ]);
@@ -3580,7 +3534,6 @@ describe("a page beside its agent's thread", () => {
       // Tapping the conversation's live card switches the page in place without remounting the thread.
       act(() => state.besideShowTab?.("page-2"));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        editAddress: false,
         popup: false,
         tabId: "page-2",
       });
@@ -3652,7 +3605,7 @@ describe("a page beside its agent's thread", () => {
   });
 
   it("puts the bar away while typing into the page, and keeps it mounted", async () => {
-    const { container, render } = await openPage(true);
+    const { container, render } = await openPage();
     press(container, "Tap the page");
     press(container, "Keyboard");
     state.keyboard = true;
@@ -3676,14 +3629,8 @@ describe("a page beside its agent's thread", () => {
 
   it("lifts only the pane being typed in", async () => {
     state.pair = { height: 1000, width: 744 };
-    // The address field is open, so the page is what the keyboard is for.
-    const typingPage = await openPage(true);
     state.keyboard = true;
-    await typingPage.render();
-    expect(slot(typingPage.container, "page").avoids).toBe(true);
-    expect(slot(typingPage.container, "conversation").avoids).toBe(false);
-
-    // A page's own prompt takes the keyboard for its answer, as the address does.
+    // A page's own prompt takes the keyboard for its answer.
     const prompted = await openPage();
     expect(slot(prompted.container, "page").avoids).toBe(false);
     const [browser] = state.snapshot!.browserSessions;
@@ -4159,70 +4106,24 @@ describe("native page layout and controls", () => {
     return { ...opened, chosen, send };
   }
 
-  it.each([
-    ["coffee near me", "https://www.google.com/search?q=coffee%20near%20me"],
-    ["example.org", "https://example.org/"],
-  ])("navigates %s from the address editor", async (text, url) => {
-    const { container, chosen, send } = await open();
+  it("goes where its search sends it once, and is let go for whatever comes next", async () => {
+    const { container, chosen, render, route, send } = await open();
     press(container, "Address, mail.example.com");
-    const input = changeAddress(container, text);
-    act(() => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
+    expect(state.dispatch).toHaveBeenLastCalledWith(
+      search({ address: { tabId: chosen.pages[0]!.id, url: chosen.pages[0]!.url } }),
+    );
+    const url = "https://www.google.com/search?q=coffee%20near%20me";
+    route.params = { ...route.params, goTo: { typed: false, url } };
+    await render();
     expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
       type: "navigation.go",
       surfaceId: chosen.pages[0]!.id,
-      typed: true,
       url,
     });
+    expect(state.setParams.mock.calls).toEqual([[{ goTo: undefined }]]);
   });
 
-  it("keeps an empty new tab ready for input when Go is pressed", async () => {
-    const send = vi.fn();
-    state.hostClient = { sendBrowserCommand: send };
-    const chosen = session("chosen", "ready", [{ ...firstPage, title: "", url: "about:blank" }]);
-    const { container } = await setup(
-      { sessionId: chosen.id, tabId: chosen.pages[0]!.id, editAddress: true },
-      { snapshot: snapshot([chosen]) },
-    );
-    const field = () =>
-      container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
-    expect(field()?.value).toBe("");
-    act(() => {
-      field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(send).not.toHaveBeenCalled();
-    expect(field()?.value).toBe("");
-    expect(container.textContent).not.toContain("Enter a valid website address.");
-  });
-
-  it("cancels a draft address and switches a suggested tab in the page route", async () => {
-    const { container, chosen, render, send } = await open();
-    const other = {
-      id: "srf_00000000-0000-4000-8000-000000000002",
-      title: "Other",
-      url: "https://other.example",
-    };
-    state.snapshot = snapshot([session(chosen.id, "ready", [...chosen.pages, other])]);
-    await render();
-    press(container, "Address, mail.example.com");
-    changeAddress(container, "discard this");
-    press(container, "Cancel");
-    press(container, "Address, mail.example.com");
-    expect(
-      container.querySelector<HTMLInputElement>('input[aria-label="Website address"]')?.value,
-    ).toBe(chosen.pages[0]!.url);
-    changeAddress(container, "Other");
-    press(container, "Other, other.example");
-    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      editAddress: false,
-      popup: false,
-      tabId: other.id,
-    });
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it("offers Fit only for a wide band outside address editing and fits the stage", async () => {
+  it("offers Fit only for a wide band and fits the stage", async () => {
     state.layout = { width: 400, height: 800 };
     const { container, send, chosen, render } = await open();
     expect(element(container, "Fit to screen")).toBeNull();
@@ -4235,9 +4136,6 @@ describe("native page layout and controls", () => {
       width: 400,
       height: 800,
     });
-    press(container, "Address, mail.example.com");
-    expect(element(container, "Fit to screen")).toBeNull();
-    press(container, "Cancel");
     state.layout = { width: 400, height: 250 };
     await render();
     expect(element(container, "Fit to screen")).toBeNull();
@@ -4407,13 +4305,8 @@ describe("native page layout and controls", () => {
       }
     });
 
-    it("stays whole while the address is edited, and a new page arrives with it whole", async () => {
+    it("arrives whole with a new page", async () => {
       const { chosen, container, render } = await open();
-      press(container, "Address, mail.example.com");
-      press(container, "Read down the page");
-      expect(pill(container)).toBeNull();
-      press(container, "Cancel");
-      // Counting starts afresh from where the person was when the bar let go.
       press(container, "Read down the page");
       expect(pill(container)).not.toBeNull();
 
@@ -5312,56 +5205,12 @@ describe("a page this phone draws itself", () => {
     return { ...opened, manager, host, native, tabId };
   }
 
-  it("opens a blank Guest tab immediately above its offline opener, without the opening screen", async () => {
-    const { manager, host, native, tabId } = await openDeviceGuest();
-    const gate = Promise.withResolvers<void>();
-    const create = native.createLocalTab.bind(native);
-    const creating = vi.spyOn(native, "createLocalTab").mockImplementation(async (input) => {
-      await gate.promise;
-      return create(input);
-    });
-    press(menu(), "New tab");
-    const next = creating.mock.calls[0]![0].tabId;
-    expect(tabs.strip.ordered).toEqual([tabId, next]);
-    expect(manager.getTabPresentation(next)).toBeNull();
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "PUSH",
-      name: "WorkspaceBrowser",
-      params: {
-        deploymentId: state.deploymentId,
-        tabId: next,
-        threadId: "thread-parent",
-        editAddress: true,
-        arrival: "new-tab",
-      },
-    });
-    expect(host.openTab).not.toHaveBeenCalled();
-    await act(async () => gate.resolve());
-    expect(manager.getTabPresentation(next)?.isGuest).toBe(true);
-    expect(host.activateTab).not.toHaveBeenCalled();
-  });
-
-  it("opens New tab with the person's choice, never the Guest of the page it was asked from", async () => {
-    const { host, native } = await openDeviceGuest();
+  it("asks where a new tab goes before this phone makes one, offline too", async () => {
+    const { native } = await openDeviceGuest();
     const creating = vi.spyOn(native, "createLocalTab");
-    const elsewhere = createId("browserProfile");
-    state.snapshot = {
-      ...state.snapshot!,
-      browserPlacements: [{ available: true, runnerId: createId("runner") }],
-      browserProfiles: [{ homeRunnerId: null, id: elsewhere, name: "Work" }],
-      connection: "connected",
-      loadedResources: ["browser-profile", "browser-placement", "machine"],
-    } as unknown as HostSnapshot;
-    host.browserPreferences.pickBrowser({ kind: "profile", profileId: elsewhere });
     press(menu(), "New tab");
-    // Work is not this phone's to open, so the person types first and it opens in one trip.
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "PUSH",
-      name: "OpenApp",
-      params: { deploymentId: state.deploymentId, fromPage: { threadId: "thread-parent" } },
-    });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(search({}));
     expect(creating).not.toHaveBeenCalled();
-    expect(host.openTab).not.toHaveBeenCalled();
   });
 
   it("leaves a Guest page on local close even while offline and syncing the catalog", async () => {
@@ -5406,7 +5255,7 @@ describe("a page this phone draws itself", () => {
       "https://www.google.com/search?q=krillion.com",
     );
     press(container, "Address, krillion.com");
-    expect(container.querySelector("input")?.value).toBe(url);
+    expect(state.dispatch).toHaveBeenLastCalledWith(search({ address: { tabId: "page-1", url } }));
     expect(state.hostClient.activateTab).not.toHaveBeenCalled();
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -5671,24 +5520,15 @@ describe("a page this phone draws itself", () => {
     expect(text(container)).toContain("listed.example");
   });
 
-  it("goes where the person types through its own browser, even while the Host is away", async () => {
-    const { container, manager, render } = await openLocal({
+  it("goes where its search sends it through its own browser, even while the Host is away", async () => {
+    const { manager, render, route } = await openLocal({
       offlineStanding: "offline-covered",
       offlineStandingUntil: 60_000,
     });
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
-    press(container, "Address, local.example");
-    const field = container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
-    expect(field).not.toBeNull();
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(field, "example.org");
-      field!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    act(() => {
-      field!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
+    route.params = { ...route.params, goTo: { typed: true, url: "https://example.org/" } };
+    await render();
     await settle();
     expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://example.org/");
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
@@ -6002,7 +5842,7 @@ describe("a page this phone draws itself", () => {
       });
     });
 
-    it("iPhone Duo cover rail (local & streamed): moves More and Tabs to page-rail, hides on edit, and supports left rail", async () => {
+    it("iPhone Duo cover rail (local & streamed): moves More and Tabs to page-rail, and supports left rail", async () => {
       state.window = { height: 678, width: 466 };
       state.pair = { height: 678, width: 466 };
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
@@ -6041,12 +5881,6 @@ describe("a page this phone draws itself", () => {
         marginStart: 0,
       });
 
-      // Opening the address editor hides the rail from accessibility.
-      press(local.container, "Address, local.example");
-      const hiddenRail = local.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
-      expect(hiddenRail.getAttribute("aria-hidden")).toBe("true");
-      expect(hiddenRail.dataset["a11y"]).toBe("no-hide-descendants");
-
       // Left vertical bar places the rail on the physical left (streamed page too).
       state.phoneManager = null;
       state.safeArea = { bottom: 20, left: 84, right: 0, top: 0 };
@@ -6065,7 +5899,7 @@ describe("a page this phone draws itself", () => {
       expect(JSON.parse(leftRail.dataset["style"]!)).not.toHaveProperty("end");
     });
 
-    it("veils the status bar only in Duo unfolded top band on scroll, and restores on scroll-up, editor, dialog, blur, or unmount", async () => {
+    it("veils the status bar only in Duo unfolded top band on scroll, and restores on scroll-up, dialog, blur, or unmount", async () => {
       const scrollDown = () => {
         act(() => {
           const onScroll = state.lastChrome?.onPageScroll as unknown as
@@ -6183,16 +6017,6 @@ describe("a page this phone draws itself", () => {
       };
       duo.update({});
       expect(state.lastChrome?.barInsets?.top).toBe(82);
-
-      // Scroll down -> open address editor -> momentum scroll while editing cannot re-collapse/veil.
-      scrollDown();
-      expect(statusBarCalls().at(-1)).toBe(true);
-      press(duo.container, "Address, local.example");
-      expect(statusBarCalls().at(-1)).toBe(false);
-      const callsBeforeMomentum = statusBarCalls().length;
-      scrollDown();
-      expect(statusBarCalls().length).toBe(callsBeforeMomentum);
-      press(duo.container, "Cancel");
 
       // Scroll down -> dialog appears -> veil off.
       scrollDown();

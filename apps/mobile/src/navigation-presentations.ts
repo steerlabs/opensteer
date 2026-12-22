@@ -23,6 +23,7 @@ export const screenPresentations = {
   PluginConnect: "modal",
   AgentAuthorization: "modal",
   FileViewer: "fullScreenModal",
+  BrowserSearch: "transparentModal",
 } as const satisfies Readonly<Record<string, NativeStackNavigationOptions["presentation"]>>;
 
 const presentations: Readonly<Record<string, NativeStackNavigationOptions["presentation"]>> =
