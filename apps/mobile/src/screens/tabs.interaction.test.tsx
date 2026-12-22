@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { phoneWithNoHome } from "../../test-support/phone-with-no-home.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -321,7 +322,8 @@ vi.mock("../computers/app-mark.js", () => ({
     <i data-app-icon={props.app.bundleId} />
   ),
 }));
-vi.mock("../client/mobile-client.js", () => ({
+vi.mock("../client/mobile-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../client/mobile-client.js")>()),
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error ? error.message : fallback,
 }));
@@ -587,6 +589,47 @@ async function openGroup(container: HTMLElement, name: string): Promise<void> {
   await press(found);
 }
 const searchLabel = "Search tabs, websites and apps";
+
+describe("with no Home since the app was launched", () => {
+  async function launched(...titles: string[]) {
+    const f = await phoneWithNoHome(...titles);
+    harness.client = f.host;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<Stack deploymentId={f.deploymentId} threadId={null} />));
+    return { ...f, container };
+  }
+
+  it("lists every tab this phone last knew, opens its own search and closes its own tabs", async () => {
+    const f = await launched("First", "Mac page", "Last");
+    expect(f.host.connection.getSnapshot().phase).not.toBe("ready");
+    expect(cardLabels(f.container)).toEqual(["First", "Mac page", "Last"]);
+    await press(button(f.container, "New tab"));
+    expect(harness.dispatch.at(-1)).toMatchObject({
+      type: "PUSH",
+      payload: { name: "BrowserSearch" },
+    });
+    await press(button(f.container, "Close First"));
+    expect(cardLabels(f.container)).toEqual(["Mac page", "Last"]);
+    // Another computer's own page is that computer's to close: it stays, and says why.
+    await press(button(f.container, "Close Mac page"));
+    await waitFor(() => /not closed/iu.test(f.container.textContent ?? ""), "why it stays");
+    expect(cardLabels(f.container)).toEqual(["Mac page", "Last"]);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("still offers a new tab once the last one is closed", async () => {
+    const f = await launched("Only");
+    await press(button(f.container, "Close Only"));
+    expect(f.container.querySelector('[data-gate="connection"]')).toBeNull();
+    expect(f.container.textContent).toContain("No tabs yet");
+    expect(
+      [...f.container.querySelectorAll("button")].map(({ textContent }) => textContent),
+    ).toContain("New tab");
+  });
+});
 
 describe("one mixed grid", () => {
   // A list it had shown went under the connecting gate when the connection dropped: the Host's

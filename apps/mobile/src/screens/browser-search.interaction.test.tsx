@@ -26,6 +26,7 @@ import {
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
+import { phoneWithNoHome } from "../../test-support/phone-with-no-home.js";
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
 import { PhoneBrowserManager } from "../phone-browser/manager.js";
@@ -1922,6 +1923,40 @@ it("opens krillion.com as Guest offline once this phone has made its page, keepi
     await act(async () => detach());
     await manager.dispose();
   }
+});
+
+it("finds a kept tab and opens a new one in this phone's profile, with no Home since launch", async () => {
+  const f = await phoneWithNoHome("Ferry times", "Mac page");
+  state.host = f.host as MockHostClient;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(<BrowserSearchScreen route={{ params: { deploymentId: f.deploymentId } }} />),
+  );
+  await type("ferry");
+  const row = [...container.querySelectorAll("button")].find((each) =>
+    each.getAttribute("aria-label")?.startsWith("Ferry times"),
+  )!;
+  expect(row.getAttribute("aria-label")).toContain("Switch to tab");
+  await act(async () => row.click());
+  expect(state.dispatch.mock.calls.at(-1)![0]).toMatchObject({
+    payload: { name: "WorkspaceBrowser", params: { tabId: f.rows[0]!.tabId } },
+  });
+  await type("krillion.com");
+  await submit();
+  await vi.waitFor(() => expect(state.dispatch).toHaveBeenCalledTimes(2));
+  const { tabId } = state.dispatch.mock.calls.at(-1)![0].payload.params;
+  expect(f.manager.getTabPresentation(tabId)).toMatchObject({ profileId: f.profileId });
+  expect(f.host.getSnapshot().tabs.get(tabId)).toMatchObject({
+    url: "https://krillion.com/",
+    profile: { profileId: f.profileId, name: "iPhone" },
+  });
+  expect(f.host.getSnapshot().tabs.strip.ordered).toEqual([
+    ...f.rows.map((each) => each.tabId),
+    tabId,
+  ]);
+  expect(f.openWebSocket).not.toHaveBeenCalled();
 });
 
 it("says in search when this phone can't make the page, keeping what was typed", async () => {

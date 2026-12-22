@@ -1,4 +1,4 @@
-import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import type { TabId, WorkOwner } from "@opensteer/core";
 import {
   CommonActions,
@@ -8,10 +8,11 @@ import {
 } from "@react-navigation/native";
 import { useCallback, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import { useBrowsing } from "../browser/local-tabs.js";
 import { selectedTabParams, type PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
 import { useTabsHeld, useTaskTabScope } from "../tabs/use-tabs.js";
-import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
+import { useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space } from "../theme.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -61,7 +62,7 @@ function BrowserTabs(props: {
   const navigation = useNavigation();
   const insets = useContentInsets();
   const hereId = useHereDeviceId(deploymentId);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const browsing = useBrowsing(hostClient);
   const syncing = useTabsSyncing(hostClient);
   const held = useTabsHeld(hostClient);
   const ready = useConnectionReady(hostClient.connection);
@@ -117,7 +118,7 @@ function BrowserTabs(props: {
     <View style={[styles.sheet, { paddingTop: insets.top }]}>
       <TabList
         empty={
-          syncing ? (
+          syncing && !held ? (
             <AppText role="secondary" style={styles.finding} tone="muted">
               Finding tabs…
             </AppText>
@@ -141,8 +142,6 @@ function BrowserTabs(props: {
 }
 
 const tabsTitle = "Tabs";
-
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 const styles = StyleSheet.create({
   finding: { paddingHorizontal: space[4], paddingTop: space[12] },

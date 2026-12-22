@@ -1611,6 +1611,75 @@ describe("resuming a browser page", () => {
     expect(state.hostClient.activateTab).not.toHaveBeenCalled();
   });
 
+  /** Launched with no Home: a list this phone kept, not confirmed. */
+  const noHome = () =>
+    ({
+      ...snapshot([]),
+      connection: "connecting",
+      network: "offline",
+      deploymentId: state.deploymentId,
+    }) as unknown as HostSnapshot;
+
+  it("opens a page this phone keeps from its own list, with no Home", async () => {
+    const native = new FakePhoneBrowserNative();
+    const bindingId = crypto.randomUUID();
+    const runnerId = studio.computerId;
+    native.profiles.set(bindingId, {
+      phase: "ready",
+      binding: {
+        version: 1,
+        deploymentId: state.deploymentId,
+        runnerId,
+        storageInstanceId: native.qualification.storageInstanceId,
+        profileId,
+        bindingId,
+        engine: "wkwebview",
+      },
+    } as never);
+    const manager = new PhoneBrowserManager({
+      deploymentId: state.deploymentId,
+      runnerId,
+      uuid: () => crypto.randomUUID(),
+      native,
+    });
+    await manager.initialize();
+    state.tabsComplete = false;
+    state.extraTabs = [{ ...page, computer: studio }];
+    const opened = await setup(params, { snapshot: noHome() });
+    // Its browser is still starting.
+    expect(state.setParams).not.toHaveBeenCalled();
+    state.phoneManager = manager;
+    let detach!: () => void;
+    act(() => {
+      detach = bindLocalTabs(
+        state.hostClient as unknown as HostClient,
+        state.deploymentId,
+        manager,
+      );
+    });
+    onTestFinished(async () => {
+      detach();
+      await manager.dispose();
+    });
+    expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
+    opened.route.params = { ...opened.route.params, resume: undefined };
+    await opened.render();
+    await vi.waitFor(() => expect(manager.getTabPresentation(page.tabId)).not.toBeNull());
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+
+  it("says when a tab on another computer opens, with no Home to ask for it", async () => {
+    state.tabsComplete = false;
+    state.extraTabs = [page];
+    const { container } = await setup({ tabId: page.tabId }, { snapshot: noHome() });
+    expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    const retry = vi.spyOn(state.hostClient.connection as HostClient["connection"], "retry");
+    press(container, "Try again");
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["gone", []],
     ["Guest", [{ ...page, profile: null }]],

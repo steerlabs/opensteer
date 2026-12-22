@@ -107,6 +107,7 @@ import { ToolbarButton } from "../browser/toolbar.js";
 import {
   localTabStarting,
   publishLocalTab,
+  useOpensHere,
   useOwnPage,
   useTabChrome,
 } from "../browser/local-tabs.js";
@@ -154,7 +155,7 @@ import { topRowRegion } from "../ui/top-band.js";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
-import { useConnectionReady } from "../ui/connection-live.js";
+import { retryConnection, useConnectionReady } from "../ui/connection-live.js";
 import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
@@ -319,20 +320,23 @@ function ResumePage(props: {
   const ready = useConnectionReady(hostClient.connection);
   const syncing = useTabsSyncing(hostClient);
   const { unreadable } = useUnreadableResources(hostClient, ["tab", "tab-layout"]);
-  const profileId = resumableProfile(useTabChrome(hostClient, tabId));
+  const tab = useTabChrome(hostClient, tabId);
+  const profileId = resumableProfile(tab);
+  const opensHere = useOpensHere(hostClient, tab);
   useLayoutEffect(() => {
     if (!focused || !navigation.isFocused()) return;
     // An incomplete inventory cannot establish absence. A failed read belongs on the grid,
     // which already offers a retry. Never activate an unrelated tab or reopen a closed one.
+    // A page this phone keeps waits for no Home: a list that then lacks it closes it as any other.
     if (userId === resume.userId && !unreadable) {
-      if (!ready || syncing) return;
+      if (!opensHere && (!ready || syncing)) return;
       if (profileId === resume.profileId) {
         navigation.setParams({ resume: undefined });
         return;
       }
     }
     navigation.goBack();
-  }, [focused, navigation, profileId, ready, resume, syncing, unreadable, userId]);
+  }, [focused, navigation, opensHere, profileId, ready, resume, syncing, unreadable, userId]);
   return (
     <Screen>
       {ready ? (
@@ -620,12 +624,18 @@ function ViewedTab(
         />
       </Screen>
     );
+  // With no Home there is nobody to ask for a tab elsewhere, and it says so instead of loading on.
+  const unasked = !local && !props.connected && state.status === "activating";
   const status =
     state.status === "failed" ? (
       <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
-    ) : state.status === "waiting" ? (
+    ) : state.status === "waiting" || unasked ? (
       <TabStatus
-        action={{ label: "Try again", onPress: reactivate }}
+        action={{
+          label: "Try again",
+          onPress: unasked ? () => retryConnection(hostClient.connection) : reactivate,
+        }}
+        delayed={unasked}
         detail={
           onThisPhone
             ? "This tab opens as soon as this phone is ready."
