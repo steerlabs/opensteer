@@ -603,17 +603,12 @@ export const skippedMemoryAfterMove = {
 export class TriggerStore {
   readonly #database: Kysely<DatabaseSchema>;
   readonly #skipQuietLightSchedules: boolean;
-  readonly #deferQuietMemoryRetries: boolean;
   constructor(
     database: Kysely<DatabaseSchema>,
-    options?: {
-      readonly skipQuietLightSchedules?: boolean;
-      readonly deferQuietMemoryRetries?: boolean;
-    },
+    options?: { readonly skipQuietLightSchedules?: boolean },
   ) {
     this.#database = database;
     this.#skipQuietLightSchedules = options?.skipQuietLightSchedules === true;
-    this.#deferQuietMemoryRetries = options?.deferQuietMemoryRetries === true;
   }
   async create(input: CreateTriggerInput) {
     return commitPersonalMutation(this.#database, (transaction) =>
@@ -2699,7 +2694,7 @@ export class TriggerStore {
             this.#skipQuietLightSchedules &&
             trigger.systemRole === "memory-light" &&
             !runningOccurrence &&
-            (await quietLightSchedule(transaction, trigger, now, this.#deferQuietMemoryRetries))
+            (await quietLightSchedule(transaction, trigger.id, now))
           )
         ) {
           await seam?.beforeEnqueue?.();
