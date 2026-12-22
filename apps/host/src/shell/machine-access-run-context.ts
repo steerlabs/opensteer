@@ -32,6 +32,8 @@ export async function computeMachineAccess(options: {
   /** The Run's own computer, as the Deployment names it. */
   readonly callerMachineName: string;
   readonly callerRunnerId: RunnerId;
+  /** The Run's own Runner takes `asleep` (`machineAccessAsleepCapability`). */
+  readonly callerTakesAsleep: boolean;
   /** The Run's admitted execution authority; filters reachable shells for connection lineages. */
   readonly execution?: Pick<ExecutionAuthority, "actor" | "agentConnection">;
   readonly requestedBy: UserId;
@@ -75,7 +77,7 @@ export async function computeMachineAccess(options: {
         shares: machine.shares,
         status: options.runners.isRunnerConnected(machine.runnerId)
           ? "online"
-          : options.runners.wakesForWork?.(machine.runnerId)
+          : options.callerTakesAsleep && options.runners.wakesForWork?.(machine.runnerId)
             ? "asleep"
             : "offline",
       },

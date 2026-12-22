@@ -722,7 +722,10 @@ export const MachineAccessRunMachineSchema = z.strictObject({
   platform: RunnerShellModuleSchema.shape.platform,
   runnerId: RunnerIdSchema,
   shares: z.array(MachineAccessShareSchema).max(machineAccessMaxShares),
-  /** Asleep only where a connection starts the computer; any other sleeping one is offline. */
+  /**
+   * Asleep only where a connection starts the computer, and only to a Runner with
+   * `machineAccessAsleepCapability`; any other sleeping one is offline.
+   */
   status: z.enum(["online", "asleep", "offline"]),
 });
 export type MachineAccessRunMachine = z.infer<typeof MachineAccessRunMachineSchema>;

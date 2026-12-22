@@ -47,6 +47,7 @@ import {
   agentSessionGuardsCapability,
   appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
+  machineAccessAsleepCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -3830,6 +3831,7 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
+    machineAccessAsleepCapability,
     automaticEngineUpdatesCapability,
   ];
 }
