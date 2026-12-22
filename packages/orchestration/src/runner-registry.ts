@@ -1564,6 +1564,8 @@ export class RunnerRegistry {
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
+    /** The models last recorded for the account: what judges an image while its computer sleeps. */
+    readonly recordedCatalog?: HarnessInstanceCatalog | null;
     readonly steering?: boolean;
   }): string | null {
     const capabilities = this.#byEnvironment.get(input.environmentId)?.identity.capabilities;
@@ -1572,7 +1574,7 @@ export class RunnerRegistry {
     const parts = input.content.filter((part) => part.type === "artifact");
     if (parts.length === 0) return null;
     const connection = this.#byEnvironment.get(input.environmentId);
-    const advertised = connection?.identity.modules.agents?.harnessDrivers.find(
+    const advertised = this.offeredAgents(input.environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === input.driverKind,
     );
     if (!advertised || advertised.readiness === "unavailable" || !advertised.messageAttachments) {
@@ -1593,7 +1595,9 @@ export class RunnerRegistry {
         return `Image ${image.name} exceeds the selected AI engine's verified input size`;
       }
     }
-    const catalog = connection?.catalogCache.get(input.harnessInstanceId)?.catalog;
+    const catalog = connection
+      ? connection.catalogCache.get(input.harnessInstanceId)?.catalog
+      : input.recordedCatalog;
     if (catalog?.status !== "ready") {
       return "The selected AI engine's image input capability is unverified";
     }

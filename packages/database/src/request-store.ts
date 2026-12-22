@@ -23,6 +23,7 @@ import { topLevelThread } from "./thread-lineage.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
 import { bindAnswerAttachments, lockAnswerAttachments } from "./attachment-store.js";
+import { getHarnessCatalog } from "./harness-store.js";
 import {
   AssignmentIdSchema,
   BrowserProfileIdSchema,
@@ -100,6 +101,7 @@ import {
   BrowserSessionIdSchema,
   PasswordSignInRequestResponseSchema,
   type DurableWindow,
+  type HarnessInstanceCatalog,
   type PasswordSignInRequestResponse,
 } from "@opensteer/protocol";
 import {
@@ -549,6 +551,7 @@ export class RequestStore {
         readonly environmentId: EnvironmentId;
         readonly harnessInstanceId: HarnessInstanceId;
         readonly modelSelection: ModelSelection;
+        readonly recordedCatalog: HarnessInstanceCatalog | null;
         readonly steering: false;
       },
     ) => void;
@@ -664,6 +667,11 @@ export class RequestStore {
             environmentId: reader.environmentId,
             harnessInstanceId: reader.harnessInstanceId,
             modelSelection: reader.modelSelection,
+            recordedCatalog: await getHarnessCatalog(
+              transaction,
+              reader.environmentId,
+              reader.harnessInstanceId,
+            ),
             steering: false,
           });
           await bindAnswerAttachments(transaction, {
