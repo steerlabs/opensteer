@@ -266,7 +266,10 @@ describe("a page's bar at every iPhone width", () => {
       const pill = container.querySelector(
         '[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]',
       );
-      if (pill) expect(overlaps(frames.frame(site), frames.frame(pill))).toBe(false);
+      if (pill) {
+        expect(frames.frame(pill).width).toBeGreaterThanOrEqual(44);
+        expect(overlaps(frames.frame(site), frames.frame(pill))).toBe(false);
+      }
     },
   );
 });

@@ -175,6 +175,21 @@ vi.mock("@react-navigation/native", async () => {
     state.focusListeners.add(listener);
     return () => state.focusListeners.delete(listener);
   };
+  // One object for the screen's life, as the stack keeps it.
+  const navigation = {
+    addListener: (name: string, listener: (event: { data: { closing: boolean } }) => void) => {
+      if (name !== "transitionEnd") return () => undefined;
+      state.transitionEnd.add(listener);
+      return () => state.transitionEnd.delete(listener);
+    },
+    canGoBack: () => true,
+    dispatch: state.dispatch,
+    getState: () => ({ key: "stack", index: state.routes.length - 1, routes: state.routes }),
+    goBack: state.goBack,
+    isFocused: () => state.navigationFocused,
+    setOptions: state.setOptions,
+    setParams: state.setParams,
+  };
   return {
     StackActions: {
       pop: (count: number) => ({ type: "POP", count }),
@@ -199,20 +214,7 @@ vi.mock("@react-navigation/native", async () => {
       return select({ index: routes.length - 1, routes });
     },
     useRoute: () => ({ key: "page" }),
-    useNavigation: () => ({
-      addListener: (name: string, listener: (event: { data: { closing: boolean } }) => void) => {
-        if (name !== "transitionEnd") return () => undefined;
-        state.transitionEnd.add(listener);
-        return () => state.transitionEnd.delete(listener);
-      },
-      canGoBack: () => true,
-      dispatch: state.dispatch,
-      getState: () => ({ key: "stack", index: state.routes.length - 1, routes: state.routes }),
-      goBack: state.goBack,
-      isFocused: () => state.navigationFocused,
-      setOptions: state.setOptions,
-      setParams: state.setParams,
-    }),
+    useNavigation: () => navigation,
   };
 });
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 88 }));

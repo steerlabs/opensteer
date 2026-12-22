@@ -10,7 +10,7 @@ import {
 import { withOpeningViewport } from "./browser-viewport.js";
 import { openOnPhone } from "./local-tabs.js";
 import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
-import { tabRoute } from "./surface-route.js";
+import { paramsTabId, tabRoute } from "./surface-route.js";
 
 export { preconnectRemotePageMedia };
 
@@ -21,7 +21,8 @@ export type OpeningTabRoute = { deploymentId: string; address: string; openingId
  * The opening screen stands in for the tab until the Host answers, and the
  * answer settles that screen wherever it now sits in the stack: a screen the
  * person covered is still theirs to come back to, one they left is not. A page
- * in front stays instead, until the new tab exists and takes its place.
+ * in front stays instead, until the new tab exists and takes its place. Once the
+ * person has gone on from that page, the new tab is only in Tabs.
  */
 export async function openMobileTab(input: {
   navigation: Omit<NavigationProp<ParamListBase>, "getState"> & {
@@ -59,13 +60,17 @@ export async function openMobileTab(input: {
       target,
       input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
     );
-  const front = navigation.getState();
+  const inFront = () => {
+    const state = navigation.getState();
+    return state?.routes[state.index];
+  };
+  const front = inFront();
   // Without a page in front, HostedLaunch supplies a hosted browser's temporary visible WebView.
-  if (browser.hosted || front?.routes[front.index]?.name === "WorkspaceBrowser") {
+  if (browser.hosted || front?.name === "WorkspaceBrowser") {
     try {
       if (!browser.hosted) preconnect();
       const tab = await browser.openTab(target);
-      if (navigation.isFocused())
+      if (navigation.isFocused() && paramsTabId(inFront()?.params) === paramsTabId(front?.params))
         navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(tab.tabId)));
     } catch (error) {
       input.failed(error);

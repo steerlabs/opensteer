@@ -44,6 +44,8 @@ describe("a page's bar", () => {
   it("keeps the agents' dot where their words would cut the address short", () => {
     expect(bar(375, { agents: true })).toEqual({ forward: false, pill: "mark" });
     expect(bar(440, { agents: true })).toEqual({ forward: false, pill: "words" });
+    // Short of a whole touch target, the dot waits in More too.
+    expect(bar(360, { agents: true })).toEqual({ forward: false, pill: "none" });
   });
 
   it("holds everything until it is measured", () => {

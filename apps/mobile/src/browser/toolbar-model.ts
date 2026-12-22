@@ -26,7 +26,7 @@ export function toolbarRoom(controls: number): number {
 /** The room a page's address keeps: a domain such as "wikipedia.org", read whole. */
 const addressLeast = 94;
 /** The pill inside the address capsule: Ask, an agent's words, or its dot alone. */
-const pillRoom = { ask: 48, mark: 32, words: 86 } as const;
+const pillRoom = { ask: 48, mark: touchTarget, words: 86 } as const;
 
 /**
  * What a page's bar `width` wide (null before it is measured) shows, as Safari's gives its room to

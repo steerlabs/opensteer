@@ -65,3 +65,14 @@ it("pushes a tab over a Thread, another tab or a different deployment", () => {
     );
   }
 });
+
+it("leaves the person's search over a tab as they are typing it", () => {
+  vi.mocked(navigationRef.getCurrentRoute).mockReturnValue({
+    key: "search",
+    name: "BrowserSearch",
+    params: { deploymentId: "d" },
+  });
+  expect(show("d", tab("B"))).toBe(false);
+  expect(show("d", { kind: "thread", threadId: "t" })).toBe(false);
+  expect(navigationRef.dispatch).not.toHaveBeenCalled();
+});
