@@ -85,4 +85,20 @@ describe("Host signing keys", () => {
     await expect(loadOrCreateHostKeys({ dataDirectory: symlinkDir })).rejects.toThrow();
     expect(await readdir(linkKeysDir)).toEqual(["host-private.pem"]);
   });
+
+  it("follows a link when the operator names the key files, as mounted secrets are", async () => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-host-keys-mounted-"));
+    directories.push(dataDirectory);
+    const created = await loadOrCreateHostKeys({ dataDirectory });
+    const mounted = join(dataDirectory, "mounted");
+    await mkdir(mounted);
+    const privateKeyPath = join(mounted, "private.pem");
+    const publicKeyPath = join(mounted, "public.pem");
+    await symlink(created.privateKeyPath, privateKeyPath);
+    await symlink(created.publicKeyPath, publicKeyPath);
+
+    const named = await loadOrCreateHostKeys({ dataDirectory, privateKeyPath, publicKeyPath });
+    expect(named.publicKeyPem).toBe(created.publicKeyPem);
+    expect((await readdir(mounted)).sort()).toEqual(["private.pem", "public.pem"]);
+  });
 });

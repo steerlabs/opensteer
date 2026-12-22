@@ -171,8 +171,9 @@ export async function loadOrCreateHostKeys(options: {
   );
   const generated = !options.privateKeyPath;
 
-  let privatePem = await readOptional(privateKeyPath, true);
-  let publicPem = await readOptional(publicKeyPath, false);
+  // A key the operator names may be a link, as mounted secrets are; one the Home made never is.
+  let privatePem = await readOptional(privateKeyPath, { private: true, followLinks: !generated });
+  let publicPem = await readOptional(publicKeyPath, { private: false, followLinks: !generated });
   if (privatePem === undefined && publicPem !== undefined) {
     throw new Error("Host public key exists without its private key");
   }
@@ -189,7 +190,7 @@ export async function loadOrCreateHostKeys(options: {
   const privateKey = createPrivateKey(privatePem);
   const derivedPublic = createPublicKey(privateKey);
   const derivedPublicPem = derivedPublic.export({ format: "pem", type: "spki" }).toString();
-  publicPem = await readOptional(publicKeyPath, false);
+  publicPem = await readOptional(publicKeyPath, { private: false, followLinks: !generated });
   if (publicPem === undefined) {
     await createPrivateFileAtomically(publicKeyPath, derivedPublicPem, {
       mode: 0o644,
@@ -318,14 +319,17 @@ export class SignedTokenService {
 
 async function readOptional(
   path: string,
-  tightenPrivateMode: boolean,
+  options: { readonly private: boolean; readonly followLinks: boolean },
 ): Promise<string | undefined> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | (options.followLinks ? 0 : noFollowFlag()) | fsConstants.O_NONBLOCK,
+    );
     const metadata = await handle.stat();
     if (!metadata.isFile()) throw new Error(`Host key path is not a regular file: ${path}`);
-    if (tightenPrivateMode && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
+    if (options.private && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
       await setPrivateHandleMode(handle, 0o600);
     }
     return await handle.readFile("utf8");
