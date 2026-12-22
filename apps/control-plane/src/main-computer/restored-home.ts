@@ -3,6 +3,7 @@ import { ConnectOperationIdSchema, type CloudComputerId } from "@opensteer/contr
 import type { DeploymentId } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
+import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -77,8 +78,7 @@ export async function fenceRestoredHome(
     .selectFrom("cloudComputers")
     .select("id")
     .where("id", "=", computerId)
-    .where("deploymentId", "=", deploymentId)
-    .where("bootstrapReceiptAt", "is not", null)
+    .where(provenToRun(deploymentId))
     .where("deletionRequestedAt", "is", null)
     .where("tombstonedAt", "is", null)
     .forNoKeyUpdate()
