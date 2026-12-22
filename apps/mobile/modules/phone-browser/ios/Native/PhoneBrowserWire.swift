@@ -42,6 +42,8 @@ struct BrowserHelperRefusal: CodedError {
     primitive.epoch = input.epoch; primitive.tabId = tab.id; primitive.documentId = tab.documentId
     primitive.geometryRevision = input.geometryRevision; primitive.timeoutMs = remaining
     primitive.actorToken = input.actorToken
+    // What is loaded behind an error is not the page this tab says it shows. An agent goes on from it.
+    if tab.navigationError != nil, !["page.navigate", "page.history", "file.stage"].contains(type) { throw BrowserRefusal.helperNotReady }
     switch type {
     case "page.wait":
       return try await waitPage(input, tab: tab, action: action, timeout: remaining)
