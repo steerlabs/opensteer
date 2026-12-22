@@ -1,0 +1,402 @@
+import {
+  isAbsoluteThreadFolder,
+  ModelSelectionSchema,
+  nonTerminalRunStatuses,
+  OpensteerError,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type ModelSelection,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
+import type { FollowingWork } from "@opensteer/protocol/personal-sync";
+import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
+import type { DatabaseSchema } from "./schema.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
+import { personalSettings } from "./personal-settings-store.js";
+import { jsonValue } from "./store-primitives.js";
+import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
+import { moveWatchActivation } from "./trigger-store.js";
+
+/*
+ * The person's work is on their main computer. When that changes, the tasks and automations of the
+ * former one go on at the new one, in both directions alike:
+ *
+ * 1. The change marks them, before any Host starts on the moved database (`markFollowingTasks`).
+ *    From then on nothing of them is handed to a computer (`taskFollowsMainComputer`): a schedule
+ *    that comes due is queued once, and waits.
+ * 2. The new main computer connects, and the Host places them there (`placeFollowingTasks`), what
+ *    was queued included. A task's engine starts a new conversation with the task's messages.
+ *
+ * A task stays on its computer when it works in a folder outside Agent home, for its files are
+ * there, and while its last Run there was never confirmed as stopped. The person can still have
+ * either go on at the main computer (`continueAtMainComputer`).
+ */
+
+/** Not a memory job: those are placed by themselves, with the choice made for them. */
+const anchorsNoSystemJob = sql<boolean>`not exists (
+  select 1 from triggers system_job
+  where system_job.anchor_thread_id = threads.id and system_job.system_role is not null)`;
+
+/** Marks what follows the main computer away from `environmentIds`. Agent home is still the former one's. */
+export async function markFollowingTasks(
+  transaction: Transaction<DatabaseSchema>,
+  environmentIds: readonly EnvironmentId[],
+  formerAgentHome: string,
+): Promise<void> {
+  const tasks = await transaction
+    .selectFrom("threads")
+    .select(["id", "folder"])
+    .where("environmentId", "in", environmentIds)
+    .where("removedAt", "is", null)
+    .where(anchorsNoSystemJob)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const inFolders = new Map<string | null, ThreadId[]>();
+  for (const { id, folder } of tasks) {
+    const inside = folderInAgentHome(folder, formerAgentHome);
+    if (inside === undefined) continue;
+    const ids = inFolders.get(inside) ?? [];
+    ids.push(id);
+    inFolders.set(inside, ids);
+  }
+  for (const [folder, ids] of inFolders)
+    for (let start = 0; start < ids.length; start += 1_000)
+      await transaction
+        .updateTable("threads")
+        .set({ folder, followsMainComputer: true })
+        .where("id", "in", ids.slice(start, start + 1_000))
+        .execute();
+}
+
+/** The folder as Agent home keeps it wherever that is; undefined when it lies outside. */
+function folderInAgentHome(folder: string | null, agentHome: string): string | null | undefined {
+  if (folder === null || !isAbsoluteThreadFolder(folder)) return folder;
+  const inside = homeRelativePath(agentHome, folder);
+  return inside === null ? undefined : inside || null;
+}
+
+/** An account of the former main computer that following tasks run on. */
+export interface FollowedAccount {
+  readonly harnessInstanceId: HarnessInstanceId;
+  readonly driverKind: string;
+  readonly sourceId: string;
+}
+
+/** The accounts whose tasks wait to be placed; empty when nothing does. */
+export async function followedAccounts(
+  database: Kysely<DatabaseSchema>,
+): Promise<readonly FollowedAccount[]> {
+  return database
+    .selectFrom("threads")
+    .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
+    .select([
+      "harnessInstances.id as harnessInstanceId",
+      "harnessInstances.driverKind",
+      "harnessInstances.sourceId",
+    ])
+    .distinct()
+    .where("threads.followsMainComputer", "=", true)
+    .orderBy("harnessInstances.id")
+    .execute();
+}
+
+/** Where a task goes on: an account of the main computer, and its own model there or another. */
+export interface FollowingAccount {
+  readonly harnessInstanceId: HarnessInstanceId;
+  /** Absent: the model the task has. */
+  readonly modelSelection?: ModelSelection;
+}
+
+const placedAtOnce = 100;
+
+/**
+ * Places the next following tasks after `after` on the main computer, `environmentId`, each on the
+ * account its own maps to. Answers the last one looked at, null when there was none: those that
+ * could not be placed yet keep their mark.
+ */
+export async function placeFollowingTasks(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+    readonly after: ThreadId | null;
+  },
+): Promise<{ readonly last: ThreadId | null; readonly placed: number }> {
+  return commitPersonalMutation(database, async (tx) => {
+    const candidates = await tx
+      .selectFrom("threads")
+      .select(["id", "environmentId", "harnessInstanceId", "unconfirmedStopRunId"])
+      .where("followsMainComputer", "=", true)
+      .$if(input.after !== null, (query) => query.where("id", ">", input.after!))
+      .orderBy("id")
+      .limit(placedAtOnce)
+      .execute();
+    const last = candidates.at(-1)?.id ?? null;
+    const placed = await placeTasks(
+      tx,
+      input.environmentId,
+      candidates.flatMap((task) => {
+        const account = input.accounts.get(task.harnessInstanceId);
+        return task.environmentId !== input.environmentId && !task.unconfirmedStopRunId && account
+          ? [{ threadId: task.id, account }]
+          : [];
+      }),
+    );
+    // The computer it is on became the main one again.
+    const home = candidates.filter((task) => task.environmentId === input.environmentId);
+    for (const { id } of home) {
+      await tx
+        .updateTable("threads")
+        .set({ followsMainComputer: false })
+        .where("id", "=", id)
+        .execute();
+      await publishRunQueue(tx, id);
+    }
+    return { last, placed: placed + home.length };
+  });
+}
+
+/**
+ * Moves tasks onto the main computer, with what is queued in them. One that runs somewhere now is
+ * left as it is. Personal mutations are serialized, so nothing starts or is queued meanwhile; rows
+ * are taken table by table in the lock order.
+ */
+async function placeTasks(
+  tx: Transaction<DatabaseSchema>,
+  environmentId: EnvironmentId,
+  placements: readonly { readonly threadId: ThreadId; readonly account: FollowingAccount }[],
+  /** The person's own word for one task: out of a folder that stays, or past an unconfirmed stop. */
+  leaving: { readonly folder?: true; readonly unconfirmedStop?: true } = {},
+): Promise<number> {
+  if (placements.length === 0) return 0;
+  const candidateIds = placements.map(({ threadId }) => threadId);
+  const runs = await tx
+    .selectFrom("runs")
+    .select(["id", "threadId", "status"])
+    .where("threadId", "in", candidateIds)
+    .where("status", "in", nonTerminalRunStatuses)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const occurrences = await tx
+    .selectFrom("triggerOccurrences")
+    .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
+    .select(["triggerOccurrences.id", "triggerOccurrences.status", "triggers.anchorThreadId"])
+    .where("triggers.anchorThreadId", "in", candidateIds)
+    .where("triggerOccurrences.status", "in", ["pending", "running"])
+    .orderBy("triggerOccurrences.id")
+    .forNoKeyUpdate("triggerOccurrences")
+    .execute();
+  const environments = [
+    ...new Set([
+      environmentId,
+      ...(
+        await tx
+          .selectFrom("threads")
+          .select("environmentId")
+          .where("id", "in", candidateIds)
+          .execute()
+      ).map((task) => task.environmentId),
+    ]),
+  ];
+  await tx
+    .selectFrom("executionEnvironments")
+    .select("id")
+    .where("id", "in", environments)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const available = new Set(
+    (
+      await tx
+        .selectFrom("harnessInstances")
+        .select("id")
+        .where("id", "in", [...new Set(placements.map(({ account }) => account.harnessInstanceId))])
+        .where("environmentId", "=", environmentId)
+        .where("removedAt", "is", null)
+        .orderBy("id")
+        .forShare()
+        .execute()
+    ).map(({ id }) => id),
+  );
+  const busy = new Set<ThreadId>([
+    ...runs.filter(({ status }) => status !== "queued").map(({ threadId }) => threadId),
+    ...occurrences
+      .filter(({ status }) => status !== "pending")
+      .map(({ anchorThreadId }) => anchorThreadId),
+  ]);
+  const moving = placements
+    .filter(
+      ({ threadId, account }) => !busy.has(threadId) && available.has(account.harnessInstanceId),
+    )
+    .sort((a, b) => (a.threadId < b.threadId ? -1 : 1));
+  if (moving.length === 0) return 0;
+  const ids = moving.map(({ threadId }) => threadId);
+  const now = new Date();
+  for (const { threadId, account } of moving)
+    await tx
+      .updateTable("threads")
+      .set({
+        ...choiceOf(environmentId, account),
+        ...(leaving.folder ? { folder: null } : {}),
+        ...(leaving.unconfirmedStop
+          ? { unconfirmedStopRunId: null, runStartHoldReason: null }
+          : {}),
+        followsMainComputer: false,
+      })
+      .where("id", "=", threadId)
+      .execute();
+  for (const { threadId, account } of moving) {
+    const queued = runs.filter((run) => run.threadId === threadId).map(({ id }) => id);
+    if (queued.length === 0) continue;
+    await tx
+      .updateTable("runs")
+      .set({
+        ...choiceOf(environmentId, account),
+        ...(leaving.unconfirmedStop ? { startHoldReason: null } : {}),
+      })
+      .where("id", "in", queued)
+      .execute();
+  }
+  const due = occurrences.filter((row) => ids.includes(row.anchorThreadId)).map(({ id }) => id);
+  if (due.length > 0)
+    await tx
+      .updateTable("triggerOccurrences")
+      .set({ environmentId, updatedAt: now })
+      .where("id", "in", due)
+      .execute();
+  const watches = await tx
+    .selectFrom("triggers")
+    .select("id")
+    .where("anchorThreadId", "in", ids)
+    .where("kind", "=", "watch")
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  for (const { id } of watches) await moveWatchActivation(tx, id, environmentId, now);
+  const commands = await tx
+    .selectFrom("commands")
+    .select("id")
+    .where("threadId", "in", ids)
+    .where("status", "=", "pending")
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (commands.length > 0)
+    await tx
+      .updateTable("commands")
+      .set({ environmentId, updatedAt: now })
+      .where(
+        "id",
+        "in",
+        commands.map(({ id }) => id),
+      )
+      .execute();
+  for (const id of ids) {
+    await publishRunQueue(tx, id);
+    await publishThreadSummary(tx, id);
+  }
+  await wakeTriggerSchedules(tx);
+  for (const id of environments) await wakeWatches(tx, id);
+  return moving.length;
+}
+
+function choiceOf(environmentId: EnvironmentId, account: FollowingAccount) {
+  return {
+    environmentId,
+    harnessInstanceId: account.harnessInstanceId,
+    ...(account.modelSelection
+      ? { modelSelection: jsonValue(ModelSelectionSchema.parse(account.modelSelection)) }
+      : {}),
+  };
+}
+
+/**
+ * The person has a task that stayed on another computer go on at the main one: in Agent home, for
+ * a folder elsewhere is that computer's, and though its last Run there was never confirmed as
+ * stopped. That Run keeps its unknown end.
+ */
+export async function continueAtMainComputer(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly ownerId: UserId;
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly account: FollowingAccount;
+  },
+): Promise<void> {
+  await commitPersonalMutation(database, async (tx) => {
+    const task = await tx
+      .selectFrom("threads")
+      .select(["environmentId", "folder", "unconfirmedStopRunId"])
+      .where("id", "=", input.threadId)
+      .where("createdBy", "=", input.ownerId)
+      .where("removedAt", "is", null)
+      .executeTakeFirst();
+    if (!task) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+    if (task.environmentId === input.environmentId) return;
+    const placed = await placeTasks(
+      tx,
+      input.environmentId,
+      [{ threadId: input.threadId, account: input.account }],
+      {
+        ...(task.folder !== null && isAbsoluteThreadFolder(task.folder) ? { folder: true } : {}),
+        ...(task.unconfirmedStopRunId ? { unconfirmedStop: true } : {}),
+      },
+    );
+    if (placed === 0)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This task is working on that computer now. Stop it there first.",
+      });
+  });
+}
+
+const foldersShown = 5;
+
+/** What a change of the main computer takes along, for the person to read before it. */
+export async function followingWork(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<FollowingWork> {
+  const { agentHome } = await personalSettings(database);
+  const rows = await database
+    .selectFrom("threads")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+    .select([
+      "threads.folder",
+      sql<string>`count(*) filter (where ${sidebarTaskSql()} and threads.status <> 'archived')`.as(
+        "tasks",
+      ),
+      sql<string>`coalesce(sum((select count(*) from triggers automation
+        where automation.anchor_thread_id = threads.id and automation.status in ('active', 'paused'))), 0)`.as(
+        "automations",
+      ),
+    ])
+    .where("executionEnvironments.runnerId", "=", agentHome.computerId)
+    .where("threads.createdBy", "=", ownerId)
+    .where("threads.removedAt", "is", null)
+    .where(anchorsNoSystemJob)
+    .groupBy("threads.folder")
+    .orderBy("threads.folder")
+    .execute();
+  const moving = { tasks: 0, automations: 0 };
+  const staying = { tasks: 0, automations: 0, folders: [] as string[] };
+  for (const row of rows) {
+    const stays = folderInAgentHome(row.folder, agentHome.path) === undefined;
+    const counts = stays ? staying : moving;
+    counts.tasks += Number(row.tasks);
+    counts.automations += Number(row.automations);
+    if (
+      stays &&
+      Number(row.tasks) + Number(row.automations) > 0 &&
+      staying.folders.length < foldersShown
+    )
+      staying.folders.push(row.folder!);
+  }
+  return { ...moving, staying };
+}

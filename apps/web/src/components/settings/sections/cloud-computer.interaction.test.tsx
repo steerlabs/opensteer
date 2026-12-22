@@ -279,7 +279,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).toContain("Your Opensteer, always on in the cloud.");
     expect(page.textContent).toContain("Works while your computer sleeps");
     expect(page.textContent).toContain(
-      "Tasks and automations assigned to your computer still need it awake.",
+      "Only those that work with files on your computer need it awake.",
     );
     expect(page.querySelector(".cloud-computer__price .card__row-title")?.textContent).toBe(
       "$20.00 a month",

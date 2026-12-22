@@ -362,6 +362,19 @@ const counts = z.object({
  * `change.step` `backing-up` is the copy being written on this computer, where the other computer
  * copies it from.
  */
+/** What moves along when the main computer changes, and what stays on it. */
+export const FollowingWorkSchema = z.object({
+  tasks: z.int().nonnegative(),
+  automations: z.int().nonnegative(),
+  staying: z.object({
+    tasks: z.int().nonnegative(),
+    automations: z.int().nonnegative(),
+    /** A few of the folders outside Agent home that keep them there. */
+    folders: z.array(z.string().max(4_096)).max(5),
+  }),
+});
+export type FollowingWork = z.infer<typeof FollowingWorkSchema>;
+
 export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
   /** Only a fresh owner confirmation for this restore can release its pause. */

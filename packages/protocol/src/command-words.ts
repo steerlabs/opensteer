@@ -15,6 +15,7 @@ import {
 export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.create": "Start a task",
   "thread.rename": "Rename a task",
+  "thread.continueOnMainComputer": "Continue a task on your main computer",
   "thread.icon.set": "Change a task's icon",
   "thread.sendMessage": "Send a message to a task",
   "thread.inputQueue.resume": "Resume a task's waiting messages",
@@ -288,6 +289,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Block: "blocked",
   Cancel: "cancelled",
   Change: "changed",
+  Continue: "continued",
   Check: "checked",
   Clear: "cleared",
   Close: "closed",

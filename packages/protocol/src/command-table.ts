@@ -303,6 +303,15 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.continueOnMainComputer": {
+    family: "tasks",
+    scope: "task",
+    // It leaves the computer its files are on, or a Run there nobody saw stop: the person's word.
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.icon.set": {
     family: "tasks",
     scope: "task",

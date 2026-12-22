@@ -7,7 +7,7 @@ import {
   type MainComputerChoice,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
-import { useCloudComputer } from "@opensteer/client/react";
+import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
@@ -37,6 +37,7 @@ export function ChangeMainComputer(props: {
 }): ReactNode {
   const snapshot = props.host.getSnapshot();
   const views = useCloudComputer(useMobileClient().cloudComputers ?? null).views;
+  const work = useFollowingWork(props.host);
   const [chosen, setChosen] = useState<string | null>(null);
   const move = useScreenAction(props.host, "main-computer-change", {
     label: "move Opensteer",
@@ -96,6 +97,7 @@ export function ChangeMainComputer(props: {
             from: props.from,
             fromCloudComputer: props.onCloudComputer,
             to: mainComputerChoiceName(choice),
+            work,
           }).map((line) => (
             <AppText key={line} role="secondary" tone="soft">
               {`• ${line}`}

@@ -843,6 +843,11 @@ export interface ThreadTable {
   /** Where it stands in its list (`TaskOrderKeySchema`, `collate "C"`); the top when written. */
   orderKey: Generated<string>;
   folder: Generated<string | null>;
+  /**
+   * It was on the main computer when that changed, and is still to be placed on the new one
+   * (`following-work.ts`). Nothing of it starts until then.
+   */
+  followsMainComputer: Generated<boolean>;
   /** The person's group it is in (`task_groups`). Kept while it is Pinned or Done. */
   groupId: Generated<TaskGroupId | null>;
   environmentId: EnvironmentId;

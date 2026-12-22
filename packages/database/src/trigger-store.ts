@@ -4243,6 +4243,23 @@ async function stopActiveWatchActivation(
     .where("desired", "=", "active")
     .execute();
 }
+/** The automation's task is on another computer now: its running script ends, and starts there. */
+export async function moveWatchActivation(
+  transaction: Transaction<DatabaseSchema>,
+  triggerId: TriggerId,
+  environmentId: EnvironmentId,
+  now: Date,
+): Promise<void> {
+  const active = await transaction
+    .selectFrom("triggerWatchActivations")
+    .select(["anchorThreadId", "createdBy", "revisionId"])
+    .where("triggerId", "=", triggerId)
+    .where("desired", "=", "active")
+    .executeTakeFirst();
+  if (!active) return;
+  await stopActiveWatchActivation(transaction, triggerId, now);
+  await createWatchActivation(transaction, { ...active, environmentId, triggerId });
+}
 async function automationHandoffWitness(
   transaction: Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,

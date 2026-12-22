@@ -21,6 +21,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
+import { markFollowingTasks } from "./following-work.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunner } from "./runner-store.js";
@@ -264,7 +265,7 @@ export async function completeDeploymentAdoption(
         transaction,
       );
       const deployment = await adoptedDeployment(transaction, input);
-      const computers = await rebindMainComputer(transaction, input, now);
+      const { former, report } = await rebindMainComputer(transaction, input, now);
       const epoch = (input.completion ? input.completion.fromEpoch : deployment.epoch) + 1;
       await transaction
         .updateTable("deployments")
@@ -289,6 +290,8 @@ export async function completeDeploymentAdoption(
           publicOrigin: deployment.canonicalOrigin,
         })
         .execute();
+      if (former && former.environmentIds.length > 0)
+        await markFollowingTasks(transaction, former.environmentIds, former.agentHome);
       if (input.completion) {
         // The target starts with no Account credential from the source; completion installs the new one.
         await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
@@ -305,7 +308,7 @@ export async function completeDeploymentAdoption(
           .where("singletonKey", "=", "opensteer-account")
           .execute();
       }
-      rebound = { epoch, ...computers };
+      rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
     return { ...settled, ...rebound! };
@@ -739,7 +742,7 @@ export async function settleSealedHomeWork(
 }
 
 /**
- * Pending user tasks stay on their computer. A managed memory wake reads the
+ * Pending user tasks follow the main computer (`following-work.ts`). A managed memory wake reads the
  * hosting computer's Agent home, so it cannot be dispatched there after a move.
  * Skip only work known never to have left. The next pass reads from the last
  * completed pass, including changes covered by this skipped wake.
@@ -1178,7 +1181,7 @@ async function rebindMainComputer(
     .updateTable("personalSettings")
     .set({ agentHomeRebind: true })
     .where("singletonKey", "=", "personal")
-    .returning("ownerId")
+    .returning(["ownerId", "agentHomePath"])
     .executeTakeFirst();
   // The new main computer enrolls as an initial one, and the Host here enrolls its own services
   // under their configured keys: none of the old computer's Deployment-authored enrollments,
@@ -1341,10 +1344,11 @@ async function rebindMainComputer(
         .forNoKeyUpdate()
         .execute()
     : [];
-  const formerMain = new Set<string>(
-    environments.filter(({ runnerId }) => runnerId !== promote?.id).map(({ id }) => id),
-  );
-  if (settings && formerMain.size > 0) await forgetComputerChoices(transaction, formerMain);
+  const formerMain = environments
+    .filter(({ runnerId }) => runnerId !== promote?.id)
+    .map(({ id }) => id);
+  if (settings && formerMain.length > 0)
+    await forgetComputerChoices(transaction, new Set(formerMain));
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")
@@ -1352,8 +1356,11 @@ async function rebindMainComputer(
       .where("runnerId", "=", runner.id)
       .execute();
   return {
-    formerMainRunnerIds: mains.map((main) => main.id),
-    promotedRunnerId: promote?.id ?? null,
+    report: {
+      formerMainRunnerIds: mains.map((main) => main.id),
+      promotedRunnerId: promote?.id ?? null,
+    },
+    former: settings ? { environmentIds: formerMain, agentHome: settings.agentHomePath } : null,
   };
 }
 

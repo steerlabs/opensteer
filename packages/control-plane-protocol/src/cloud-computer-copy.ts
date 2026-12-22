@@ -30,9 +30,9 @@ export const cloudComputerCopy = {
   "cloud.personal.installDetail":
     "Your projects, apps and AI sign-ins stay on this computer when it sleeps.",
   "cloud.personal.changes":
-    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves when work finishes, with your tasks and automations. Those that work in a folder of their own on that computer stay there, and it stays connected. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.changes.app":
-    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves when work finishes, with your tasks and automations. Those that work in a folder of their own on that computer stay there, and it stays connected. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.consent":
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
@@ -102,7 +102,7 @@ export const cloudComputerCopy = {
   "cloud.lead": "Your Opensteer, always on in the cloud.",
   "cloud.point.awake.title": "Works while your computer sleeps",
   "cloud.point.awake.detail":
-    "Cloud tasks keep running. Tasks and automations assigned to your computer still need it awake.",
+    "Tasks and automations keep running. Only those that work with files on your computer need it awake.",
   "cloud.point.ip.title": "A browser with a steady address",
   "cloud.point.ip.detail": "Sites see the same IP address every day.",
   "cloud.point.backup.title": "A snapshot every day",

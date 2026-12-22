@@ -12,6 +12,7 @@ import {
   mainComputerMigrationName,
   restoreSignInMigrationName,
   restorePauseMigrationName,
+  workFollowsMainComputerMigrationName,
   predecessorPublicOriginMigrationName,
   mainComputerLeaseFenceMigrationName,
   mainComputerPendingBackupsMigrationName,
@@ -267,6 +268,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0232_device_permission_requests",
         "0233_main_computer_status_feed",
         restorePauseMigrationName,
+        workFollowsMainComputerMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

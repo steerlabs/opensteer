@@ -30,6 +30,7 @@ import {
   requestReceiptsMigrationName,
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
+  workFollowsMainComputerMigrationName,
   providerCatalogV2MigrationName,
 } from "./migrations.js";
 import type {
@@ -216,6 +217,7 @@ const fixtureSchemaMigrations = new Set<string>([
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
   providerCatalogV2MigrationName,
+  workFollowsMainComputerMigrationName,
 ]);
 
 export async function initializePluginHistory(

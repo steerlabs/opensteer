@@ -85,7 +85,12 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
+import {
+  followingWork,
+  requirePersonalOwner,
+  needsYouPage,
+  personTaskReader,
+} from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -481,6 +486,11 @@ export interface HostServerDependencies {
   /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
   readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
   readonly resumeRestore?: (restoreId: string) => Promise<void>;
+  /** A task that stayed on another computer goes on at the main one (`following-work.ts`). */
+  readonly continueOnMainComputer?: (
+    ownerId: UserId,
+    threadId: import("@opensteer/core").ThreadId,
+  ) => Promise<void>;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).
@@ -2123,6 +2133,11 @@ export async function createHostServer(
         });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
+    "mainComputer.change.preview": async (_input, context) => {
+      const ownerId = requireRpcSession(context).user.id;
+      await requirePersonalOwner(dependencies.store.database, ownerId);
+      return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
+    },
     "access.get": async (_input, context) =>
       rpcSuccess(await accessView(dependencies.store.database, requireRpcSession(context).user.id)),
     "machines.wakeWorkspace": async ({ environmentId }, context) => {
@@ -2335,6 +2350,7 @@ export async function createHostServer(
     | "machines.list"
     | "machines.wakeWorkspace"
     | "problems.get"
+    | "mainComputer.change.preview"
     | "requests.list"
     | "requests.read"
     | "run.attempts.list"
@@ -3041,6 +3057,12 @@ export async function createHostServer(
           })),
           type: command.type,
         };
+      }
+      case "thread.continueOnMainComputer": {
+        if (readmit || !dependencies.continueOnMainComputer)
+          throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        await dependencies.continueOnMainComputer(userId, command.threadId);
+        return { type: command.type };
       }
       case "thread.stop": {
         return {
@@ -4324,6 +4346,7 @@ export function advertisedCapabilities(
     "task-group-pins-v1",
     "usage-limit-recovery-v1",
     "restore-resume-v1",
+    "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

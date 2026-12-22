@@ -11,7 +11,7 @@ import {
 import { presentMessageActionFailure, presentMessageTakeBack } from "@opensteer/client/feedback";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
-import { issueLine } from "../ui/client-feedback.js";
+import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useConnectionReady, useShowsLive } from "../ui/connection-live.js";
 import { ConnectionGate } from "../ui/connection-gate.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
@@ -31,6 +31,7 @@ import {
   groupTranscriptEntries,
   sameTranscriptGroup,
   isPlacementPending,
+  continueOnMainOffer,
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedPosition,
@@ -119,7 +120,7 @@ import { color, material, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { AppText, DisplayTitle } from "../ui/primitives.js";
+import { AppText, DisplayTitle, Notice } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { usePaneInView } from "../ui/pane.js";
 import { useCenteredContentInsets } from "../ui/screen.js";
@@ -375,6 +376,7 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
         ? snapshot.personalSettings?.voiceHistories?.find(({ id }) => id === threadId)?.createdAt
         : undefined,
     environments: snapshot.environments,
+    workFollowsMainComputerAvailable: snapshot.workFollowsMainComputerAvailable === true,
     executionResourcesLoaded:
       snapshot.loadedResources.includes("environment") &&
       snapshot.loadedResources.includes("harness") &&
@@ -712,6 +714,22 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : canRespond && environment?.status === "disconnected" && !computerPending
           ? `${taskComputer?.name ?? environment.name} offline`
           : null;
+
+  const continueOffer =
+    thread && canRespond && snapshot.voiceHistory === null
+      ? continueOnMainOffer({
+          capable: snapshot.workFollowsMainComputerAvailable,
+          environments: snapshot.environments,
+          runQueue: threadDetail.runQueue,
+          thread,
+        })
+      : null;
+  const continueOnMain = useScreenAction(hostClient, "continue-on-main", {
+    label: "continue this task there",
+    done: "moved",
+    happened: "the task moved",
+    execute: (threadId: string) => hostClient.continueOnMainComputer(threadId),
+  });
 
   const entries = threadDetail.entries;
   // A voice conversation reads as messages, each reply's steps in its
@@ -2034,6 +2052,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             </ComposerDockRow>
           ) : (
             <>
+              {continueOffer ? (
+                <Notice
+                  action={{
+                    label: continueOffer.action,
+                    onPress: () => void continueOnMain.run(thread!.id),
+                  }}
+                  detail={continueOnMain.line?.text ?? continueOffer.detail}
+                  title={continueOffer.waiting}
+                  tone="neutral"
+                />
+              ) : null}
               {waitingEdit?.replyFull ? (
                 <AnswerPill
                   label={editingReply ? "Back to waiting edit" : "Edit reply draft"}

@@ -22,6 +22,7 @@ export * from "./use-browser-presentation-wait.js";
 export * from "./use-schedules.js";
 export * from "./use-app-cover.js";
 export * from "./use-app-icon.js";
+export * from "./use-following-work.js";
 export * from "./use-host-read.js";
 export * from "./use-remote-desktop-update.js";
 

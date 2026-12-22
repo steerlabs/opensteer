@@ -2886,6 +2886,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "machine.access.history": async () => rpcSuccess({ nextCursor: null, sessions: [] }),
     // A computer's placed tasks are counted in this read, from the tasks the preview holds.
     // The preview sends nothing anywhere; with a destination set it shows the bytes a Host would.
+    "mainComputer.change.preview": async () => rpcSuccess(client.followingWork()),
     "problems.get": async () =>
       rpcSuccess({
         problems: client.problems,
@@ -3539,6 +3540,9 @@ async function executeMockCommand(
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
         type: command.type,
       });
+    case "thread.continueOnMainComputer":
+      client.continueOnMainComputer(command.threadId);
+      return rpcSuccess({ type: command.type });
     case "thread.stop.recheck":
       return rpcSuccess({
         proven: true,
@@ -5994,6 +5998,14 @@ export class MockHostClient implements HostClient {
     const updated = this.getSnapshot().threads.find(({ id }) => id === input.threadId);
     if (!updated) throw new Error(`Thread not found: ${input.threadId}`);
     return updated;
+  }
+
+  async continueOnMainComputer(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-continue-on-main:${crypto.randomUUID()}`,
+      threadId: ThreadIdSchema.parse(threadId),
+      type: "thread.continueOnMainComputer",
+    });
   }
 
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
@@ -9492,6 +9504,26 @@ class MockHostState {
 
   mockMainComputer(scene: MockMainComputerScene): void {
     this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
+  }
+
+  /** What a change of the main computer takes along: every task here, for none names a folder. */
+  followingWork(): import("@opensteer/protocol/personal-sync").FollowingWork {
+    return {
+      tasks: this.snapshot.threads.filter((thread) => thread.purpose === "task").length,
+      automations: 0,
+      staying: { tasks: 0, automations: 0, folders: [] },
+    };
+  }
+
+  continueOnMainComputer(threadId: string): void {
+    const main = this.snapshot.environments.find(({ kind }) => kind === "main");
+    if (!main) throw new Error("No main computer.");
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((thread) =>
+        thread.id === threadId ? { ...thread, environmentId: main.id, folder: null } : thread,
+      ),
+    });
   }
 
   /** `mainComputer.change.start` and `.cancel`, as the Home answers them. */
@@ -17911,6 +17943,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     },
     executionPreferences: emptyExecutionPreferences,
     threadRenameAvailable: true,
+    workFollowsMainComputerAvailable: true,
     taskMarksAvailable: true,
     taskArrangementAvailable: true,
     taskGroupsAvailable: true,

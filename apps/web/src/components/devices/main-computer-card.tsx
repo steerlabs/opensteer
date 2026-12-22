@@ -15,7 +15,7 @@ import {
   type MainComputerView,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
-import { useCloudComputer } from "@opensteer/client/react";
+import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -239,6 +239,7 @@ export function ChangeMainComputerDialog({
 }) {
   const { hostClient, snapshot } = useShell();
   const cloud = useCloudComputer(useCloudComputerAccount());
+  const work = useFollowingWork(hostClient);
   const navigate = useNavigate();
   const titleId = useId();
   const [chosen, setChosen] = useState<string | null>(null);
@@ -374,6 +375,7 @@ export function ChangeMainComputerDialog({
                 from,
                 fromCloudComputer: onCloudComputer,
                 to: mainComputerChoiceName(choice),
+                work,
               }).map((line) => (
                 <li key={line}>{line}</li>
               ))}

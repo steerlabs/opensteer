@@ -55,6 +55,30 @@
       }
     },
     {
+      "type": "thread.continueOnMainComputer",
+      "family": "tasks",
+      "governs": "task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: a task leaves the computer its files are on, or a Run there nobody saw stop",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:3061 → following-work.ts (`continueAtMainComputer`): one store write; its Runs start after the commit",
+        "ongoing": true,
+        "lineageWhy": "the task keeps its own lineage; only the person moves it"
+      }
+    },
+    {
       "type": "thread.icon.set",
       "family": "tasks",
       "governs": "task ← `threadId`",

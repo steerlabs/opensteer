@@ -5,12 +5,13 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (32)
+## Tasks, inputs, Requests (33)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `thread.create` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | `tsvc:74` |
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `thread.continueOnMainComputer` | task ← `threadId` | person-view | nf | nf | nf | nf | person only: a task leaves the computer its files are on, or a Run there nobody saw stop |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
 | `thread.sendMessage` | task ← `threadId` | widen-self | now | now | now | now | `connection` with selected grant: own lineage only |
 | `thread.inputQueue.resume` | task queue ← `threadId` (+ who paused it, stored) | widen-self | now | now | now | now | X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |

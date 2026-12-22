@@ -244,6 +244,8 @@ export function executionChangeLabel(
     ]
       .filter(Boolean)
       .join(" · ");
+  if (change.toMainComputer)
+    return "This task moved to your main computer and goes on with its messages so far";
   const { from, to, messageCount } = change;
   const route =
     from && to && from !== to

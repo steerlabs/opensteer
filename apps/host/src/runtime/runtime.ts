@@ -354,6 +354,7 @@ import {
   type NotificationPublicationTarget,
 } from "../notifications/notification-publication-client.js";
 import { createHostServer } from "../server.js";
+import { FollowingWork } from "../main-computer/following-work.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
@@ -708,6 +709,7 @@ export async function createHostRuntime(
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
   let memoryProvisioning: MemoryPassService | undefined;
+  let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let startUiUpdateTask: StartUiUpdateTask | undefined;
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -2590,6 +2592,7 @@ export async function createHostRuntime(
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
       memoryProvisioning?.observe(reaction);
+      followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
@@ -4106,6 +4109,7 @@ export async function createHostRuntime(
                 catalogConvergence?.wake();
               }
               memoryProvisioning?.wake();
+              followingWork?.wake();
               wakeDefaults();
             }
           },
@@ -4800,6 +4804,11 @@ export async function createHostRuntime(
       });
       return threadId;
     };
+    const movedWork = new FollowingWork({
+      store,
+      onError: (error) =>
+        app.log.warn({ err: error }, "Placing work on the new main computer failed"),
+    });
     const memoryPasses = new MemoryPassService({
       store,
       runners,
@@ -5496,6 +5505,7 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -5813,6 +5823,8 @@ export async function createHostRuntime(
     memoryProvisioning = memoryPasses;
     memoryPasses.wake();
     await memoryPasses.idle();
+    followingWork = movedWork;
+    movedWork.wake();
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
@@ -6283,6 +6295,7 @@ export async function createHostRuntime(
         await step("Run finishes", () => finishLoop?.close());
         await step("task result returns", () => assignmentReturns?.close());
         await step("memory passes", () => memoryPasses.close());
+        await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("default plugins", () => defaultPluginsSeeder?.close());

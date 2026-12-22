@@ -12,7 +12,7 @@ import {
   homeWorkHeld,
   homeWorkHeldAtClaim,
 } from "./resource-access.js";
-import { environmentAgentsOff } from "./device-store.js";
+import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { failNodeStop } from "./node-control.js";
 import {
   assertThreadCaller,
@@ -1458,6 +1458,7 @@ export async function claimNextCommand(
           ]),
         ]),
       )
+      .where(sql<boolean>`not ${workFollowsMainComputer()}`)
       // An automation's program on a computer whose Agents switch is off is held there too,
       // queued, not failed, until the person turns it on again.
       .where((expression) =>
@@ -1788,6 +1789,7 @@ export async function listPendingCommands(
           ),
         ]),
       )
+      .where(sql<boolean>`not ${workFollowsMainComputer()}`)
       // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
       .where(sql<boolean>`not ${chatRuns ? chatRunHeld() : sql`(${chatLinkedRun()})`}`)
       .$if(ticks, (query) => query.where(sql<boolean>`not ${chatTriggerHeld()}`))
@@ -1809,6 +1811,14 @@ const homeHeldCommandTypes: readonly CommandRow["type"][] = [
   "run.steer",
   "trigger.execute",
 ];
+/**
+ * The command starts work of a task that is still to be placed on the new main computer. Reads
+ * `commands` and the left-joined `threads`.
+ */
+function workFollowsMainComputer() {
+  return sql<boolean>`(commands.type in ('run.execute', 'trigger.execute')
+    and ${taskFollowsMainComputer()})`;
+}
 /**
  * The command is a paused chat's work, held until the chat is back (asked of the one state
  * function): a Run in the chat's lineage or a message steered into one, or an automation's run
@@ -1884,6 +1894,7 @@ export async function claimCommand(
     const observed = await transaction
       .selectFrom("commands")
       .leftJoin("runs", "runs.id", "commands.runId")
+      .leftJoin("threads", "threads.id", "commands.threadId")
       .select([
         "commands.environmentId",
         "commands.id",
@@ -1893,6 +1904,7 @@ export async function claimCommand(
         "commands.threadId",
         "commands.type",
         "runs.connectionId",
+        workFollowsMainComputer().as("followsMainComputer"),
         // The Agents switch of its computer, as it stands at the claim.
         environmentAgentsOff(sql.ref("commands.environmentId")).as("agentsOff"),
       ])
@@ -1911,6 +1923,8 @@ export async function claimCommand(
       observed.agentsOff
     )
       return null;
+    // Its task is to be placed on the new main computer first, and this command with it.
+    if (observed.followsMainComputer) return null;
     const result = await claimObservedCommand(transaction, observed, dispatcherId);
     if (result?.blocked && !options?.includeBlocked) return null;
     return result;
