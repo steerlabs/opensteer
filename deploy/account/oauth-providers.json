@@ -92,9 +92,7 @@
       "https://www.googleapis.com/auth/spreadsheets",
       "https://www.googleapis.com/auth/presentations",
       "https://www.googleapis.com/auth/tasks",
-      "https://www.googleapis.com/auth/discoveryengine.readwrite",
-      "https://www.googleapis.com/auth/youtube",
-      "https://www.googleapis.com/auth/youtube.force-ssl"
+      "https://www.googleapis.com/auth/discoveryengine.readwrite"
     ],
     "oauth": {
       "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -157,8 +155,7 @@
         "tasks.googleapis.com",
         "us-discoveryengine.googleapis.com",
         "vision.googleapis.com",
-        "www.googleapis.com",
-        "youtube.googleapis.com"
+        "www.googleapis.com"
       ]
     }
   },

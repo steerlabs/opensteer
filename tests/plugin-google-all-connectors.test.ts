@@ -27,8 +27,6 @@ import photos from "../experiments/google-connectors/google-photos-picker/index.
 import consoleApp from "../experiments/google-connectors/google-search-console-rest/index.ts";
 import analytics from "../experiments/google-connectors/google-analytics-rest/index.ts";
 import bigquery from "../experiments/google-connectors/google-bigquery-rest/index.ts";
-import youtube from "../experiments/google-connectors/google-youtube-rest/index.ts";
-import ads from "../experiments/google-connectors/google-ads-rest/index.ts";
 import gmailRestricted from "../experiments/google-connectors/google-gmail-restricted-mcp/index.ts";
 import driveRestrictedRead from "../experiments/google-connectors/google-drive-restricted-read-mcp/index.ts";
 import driveRestrictedWrite from "../experiments/google-connectors/google-drive-restricted-write-mcp/index.ts";
@@ -441,79 +439,10 @@ const rest: readonly RestProfile[] = [
       ],
     ],
   },
-  {
-    id: "google-youtube-rest",
-    app: youtube,
-    track: "2b",
-    hosts: ["youtube.googleapis.com"],
-    scopes: ["youtube.readonly"],
-    writes: [],
-    calls: [
-      [
-        "list_my_channels",
-        {},
-        "GET",
-        "https://youtube.googleapis.com/youtube/v3/channels?part=snippet%2CcontentDetails%2Cstatistics&mine=true&maxResults=25",
-      ],
-      [
-        "list_playlists",
-        {},
-        "GET",
-        "https://youtube.googleapis.com/youtube/v3/playlists?part=snippet%2CcontentDetails&mine=true&maxResults=25",
-      ],
-      [
-        "list_playlist_items",
-        { playlistId: "PLdemo" },
-        "GET",
-        "https://youtube.googleapis.com/youtube/v3/playlistItems?part=snippet%2CcontentDetails&playlistId=PLdemo&maxResults=25",
-      ],
-      [
-        "get_videos",
-        { videoIds: ["aBc0123DeFg"] },
-        "GET",
-        "https://youtube.googleapis.com/youtube/v3/videos?part=snippet%2CcontentDetails%2Cstatistics&id=aBc0123DeFg",
-      ],
-      [
-        "search_videos",
-        { query: "a & b" },
-        "GET",
-        "https://youtube.googleapis.com/youtube/v3/search?part=snippet&type=video&q=a+%26+b&maxResults=25",
-      ],
-    ],
-  },
-  {
-    id: "google-ads-rest",
-    app: ads,
-    track: "2b",
-    hosts: ["googleads.googleapis.com"],
-    scopes: ["adwords"],
-    writes: [],
-    calls: [
-      [
-        "list_accessible_customers",
-        {},
-        "GET",
-        "https://googleads.googleapis.com/v26/customers:listAccessibleCustomers",
-        { resourceNames: ["customers/1234567890"] },
-      ],
-      [
-        "search",
-        {
-          customerId: "1234567890",
-          loginCustomerId: "0987654321",
-          query: "SELECT campaign.id FROM campaign LIMIT 5",
-        },
-        "POST",
-        "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:search",
-        { results: [{ campaign: { id: "1" } }], totalResultsCount: "1" },
-      ],
-    ],
-  },
 ];
 
 async function bind(
   app: unknown,
-  developerToken?: string,
   googleAccounts = [{ id: accountId, fields: { access_token: token } as JsonObject }],
 ) {
   const handler = createAppHandler(app);
@@ -531,7 +460,6 @@ async function bind(
   expect(result.ok).toBe(true);
   const { accounts } = Schema.decodeUnknownSync(DeclaredRequirements)(result.value);
   const requirement = accounts.user.google!;
-  const legacy = accounts.app.legacyDeveloperToken;
   const account = {
     id: accountId,
     provider: requirement.definition,
@@ -539,22 +467,7 @@ async function bind(
     fields: { access_token: token },
   };
   const context = hostContext({
-    app:
-      legacy === undefined
-        ? {}
-        : {
-            legacyDeveloperToken:
-              developerToken === undefined
-                ? []
-                : [
-                    {
-                      id: "acc_google_ads_legacy",
-                      provider: legacy.definition,
-                      method: "token",
-                      fields: { developer_token: developerToken },
-                    },
-                  ],
-          },
+    app: {},
     user: { google: googleAccounts.map((binding) => ({ ...account, ...binding })) },
   });
 
@@ -655,13 +568,8 @@ function selectBroker(
 }
 
 test("the deployed Google OAuth registry includes all connectors, Calendar, and legacy Google", () => {
-  expect(Object.keys(pluginProviders).sort()).toEqual(
-    [
-      "google",
-      "google-calendar-mcp",
-      "google-photos-library",
-      ...matrix.map(({ id }) => id),
-    ].sort(),
+  expect(Object.keys(pluginProviders).toSorted()).toEqual(
+    ["google", "google-calendar-mcp", ...matrix.map(({ id }) => id)].toSorted(),
   );
   const calendarHost = pluginProviders["google-calendar-mcp"]?.placement?.hosts[0];
   const attachedWorkspaceHosts = new Set([
@@ -670,6 +578,47 @@ test("the deployed Google OAuth registry includes all connectors, Calendar, and 
   ]);
   expect(attachedWorkspaceHosts.size).toBe(9);
   for (const host of attachedWorkspaceHosts) expect(workspaceMcpServers).toHaveProperty([host!]);
+});
+
+test("Google bundles and broker templates match the submitted scope sets by project", () => {
+  const groups = rolloutOAuth.groups;
+  const check = (profiles: { provider: string; allowedScopes: string[] }[], expected: string[]) => {
+    const scopes = profiles.flatMap(({ allowedScopes }) => allowedScopes);
+    const ids = new Set(profiles.map(({ provider }) => provider));
+    const bundles = matrix.filter(({ id }) => ids.has(id));
+    expect(bundles.flatMap(({ scopes }) => scopes).toSorted()).toEqual(expected.toSorted());
+    expect(scopes.toSorted()).toEqual(expected.map((scope) => authPrefix + scope).toSorted());
+  };
+  check(
+    [
+      driveOAuth,
+      gmailOAuth,
+      ...groups.OPENSTEER_GOOGLE_APPS_MCP,
+      ...groups.OPENSTEER_GOOGLE_APPS_REST,
+    ],
+    [
+      "drive.file",
+      "gmail.send",
+      "documents",
+      "spreadsheets",
+      "presentations",
+      "tasks",
+      "contacts.readonly",
+      "chat.spaces.readonly",
+      "photospicker.mediaitems.readonly",
+      "webmasters.readonly",
+      "analytics.readonly",
+      "bigquery",
+    ],
+  );
+  check(groups.OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED, [
+    "gmail.modify",
+    "drive.readonly",
+    "drive",
+    "chat.messages.readonly",
+    "chat.spaces.readonly",
+  ]);
+  expect(JSON.stringify(legacyOAuth)).not.toMatch(/youtube/i);
 });
 
 test("a preexisting BigQuery OAuth declaration still selects legacy Google", async () => {
@@ -698,7 +647,7 @@ for (const profile of matrix) {
       cardinality: "many",
       health: true,
       definition: {
-        hosts: [...profile.hosts].sort(),
+        hosts: profile.hosts.toSorted(),
         auth: {
           oauth: {
             type: "oauth2",
@@ -723,17 +672,7 @@ for (const profile of matrix) {
     expect(Object.keys(requirement.definition.auth)).toEqual(["oauth"]);
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientId");
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientSecret");
-    expect(Object.keys(appRequirements)).toEqual(
-      profile.app === ads ? ["legacyDeveloperToken"] : [],
-    );
-    if (profile.app === ads)
-      expect(appRequirements.legacyDeveloperToken).toMatchObject({
-        cardinality: "many",
-        definition: {
-          hosts: ["googleads.googleapis.com"],
-          auth: { token: { type: "secrets" } },
-        },
-      });
+    expect(appRequirements).toEqual({});
     expect(profile.scopes.some((scope) => restricted.has(scope))).toBe(profile.track === "3");
     for (const path of ["index.ts", "package.json"]) {
       const code = await readFile(new URL(`${profile.id}/${path}`, sourceRoot), "utf8");
@@ -766,7 +705,7 @@ for (const profile of matrix) {
         brokerClients.filter((client) => client !== candidate),
       ),
     ).toBeUndefined();
-    expect(candidate.allowedScopes).toEqual(expect.arrayContaining([...(declared.scopes ?? [])]));
+    expect(candidate.allowedScopes).toEqual(declared.scopes);
     expect(candidate.placement.hosts).toEqual(expect.arrayContaining([...hosts]));
     expect(declared.authorizationParams).toMatchObject(
       registration.oauth.extraAuthorizeParams ?? {},
@@ -1038,7 +977,7 @@ test("Drive lists only the selected account's Picker IDs without contacting Goog
   vi.stubGlobal("fetch", fetch);
   const fileIds = ["fixture_file_a", "fixture_file_b"];
   const otherAccountId = "acc_google_without_selection";
-  const app = await bind(drive, undefined, [
+  const app = await bind(drive, [
     { id: accountId, fields: { access_token: token, picked_file_ids: fileIds } },
     { id: otherAccountId, fields: { access_token: token } },
   ]);
@@ -1145,13 +1084,6 @@ for (const profile of rest) {
               maxResults: 100,
             });
             expect(body).not.toHaveProperty("dryRun");
-          }
-          if (name === "search") {
-            expect(request.headers.get("login-customer-id")).toBe(input.loginCustomerId);
-            expect(await request.json()).toEqual({
-              query: input.query,
-              searchSettings: { returnTotalResultsCount: true },
-            });
           }
           if (name === "run_report")
             expect(await request.json()).toMatchObject({
@@ -1437,122 +1369,12 @@ test("Photos Picker refuses API redirects", async () => {
   expect(requests).toEqual(["https://photospicker.googleapis.com/v1/sessions/photo_session"]);
 });
 
-test("Google Ads validates its customer IDs and page inputs before making a request", async () => {
-  const query = "SELECT campaign.id FROM campaign";
-  const calls: Request[] = [];
-  mockRest((request) => {
-    calls.push(request);
-    return Response.json({});
-  });
-  const app = await bind(ads);
-  const customerId = "1234567890";
-  expect((await app.call("search", { query })).ok).toBe(false);
-  expect((await app.call("search", { query, customerId, loginCustomerId: "../1" })).ok).toBe(false);
-  for (const pageSize of [0, 1.5, 101])
-    expect((await app.call("search", { query, customerId, pageSize })).ok).toBe(false);
-  expect((await app.call("search", { query, customerId, pageToken: "invalid" })).ok).toBe(false);
-  expect(calls).toHaveLength(0);
-  expect(await app.call("search", { query, customerId })).toMatchObject({
-    ok: true,
-    value: { results: [], totalResultsCount: "0" },
-  });
-  expect(calls[0]?.headers.has("login-customer-id")).toBe(false);
-  expect(calls[0]?.headers.has("developer-token")).toBe(false);
-});
-
-test("Google Ads sends the linked legacy token on customer discovery and reports", async () => {
-  const calls: Request[] = [];
-  mockRest((request) => {
-    calls.push(request);
-    return Response.json({});
-  });
-  const app = await bind(ads, "legacy-fixture-token");
-  expect(await app.health()).toMatchObject({ ok: true });
-  expect((await app.call("list_accessible_customers", {})).ok).toBe(true);
-  expect(
-    (
-      await app.call("search", {
-        query: "SELECT campaign.id FROM campaign",
-        customerId: "1234567890",
-      })
-    ).ok,
-  ).toBe(true);
-  expect(calls.map((request) => request.headers.get("developer-token"))).toEqual([
-    null,
-    "legacy-fixture-token",
-    "legacy-fixture-token",
-  ]);
-});
-
-test("Google Ads returns all rows across bounded tool pages and forwards Google's page token", async () => {
-  const query = "SELECT campaign.id FROM campaign";
-  const results = Array.from({ length: 152 }, (_, id) => ({ campaign: { id: String(id) } }));
-  const requests: unknown[] = [];
-  mockRest(async (request) => {
-    const body = await request.json();
-    requests.push(body);
-    return Response.json(
-      body.pageToken === undefined
-        ? {
-            results: results.slice(0, 151),
-            nextPageToken: "provider:next",
-            totalResultsCount: "152",
-          }
-        : { results: results.slice(151), totalResultsCount: "152" },
-    );
-  });
-  const app = await bind(ads);
-  const input = { customerId: "1234567890", query };
-  const first = await app.call("search", input);
-  const second = await app.call("search", {
-    ...input,
-    pageSize: 100,
-    pageToken: first.value.nextPageToken,
-  });
-  const third = await app.call("search", { ...input, pageToken: second.value.nextPageToken });
-  const fourth = await app.call("search", { ...input, pageToken: third.value.nextPageToken });
-  expect([first, second, third, fourth].map(({ value }) => value.results.length)).toEqual([
-    50, 100, 1, 1,
-  ]);
-  expect([first, second, third, fourth].flatMap(({ value }) => value.results)).toEqual(results);
-  expect(fourth).toEqual({
-    ok: true,
-    value: { results: results.slice(151), totalResultsCount: "152" },
-  });
-  const body = { query, searchSettings: { returnTotalResultsCount: true } };
-  expect(requests).toEqual([body, body, body, { ...body, pageToken: "provider:next" }]);
-});
-
-test("Google Ads stops reading an oversized provider page", async () => {
-  const cancel = vi.fn();
-  const chunk = new Uint8Array(1024 * 1024);
-  mockRest(
-    () =>
-      new Response(
-        new ReadableStream({
-          pull(controller) {
-            controller.enqueue(chunk);
-          },
-          cancel,
-        }),
-      ),
-  );
-  const result = await (
-    await bind(ads)
-  ).call("search", {
-    query: "SELECT campaign.id FROM campaign",
-    customerId: "1234567890",
-  });
-  expect(result.ok).toBe(false);
-  expect(cancel).toHaveBeenCalledOnce();
-});
-
-test("catalog exports all 18 independent two-file sources with matching manifests and hashes", async () => {
+test("catalog exports all 16 independent two-file sources with matching manifests and hashes", async () => {
   const temp = await mkdtemp(join(tmpdir(), "google-catalog-"));
   try {
     const out = join(temp, "all");
     const { entries } = await exportCatalogEntries({ out, track: "all" });
-    expect(entries.map(({ id }) => id).sort()).toEqual(matrix.map(({ id }) => id).sort());
+    expect(entries.map(({ id }) => id).toSorted()).toEqual(matrix.map(({ id }) => id).toSorted());
     const feed = Schema.decodeUnknownSync(Schema.fromJsonString(CatalogFeed))(
       await readFile(join(out, "index.json"), "utf8"),
     );
@@ -1604,11 +1426,11 @@ test("catalog exports add one verified track to a baseline and refuse collisions
     for (const track of ["2a", "2b", "3"] as const) {
       const out = join(temp, track);
       const result = await exportCatalogEntries({ out, track, baseIndex });
-      expect(result.entries.map(({ id }) => id).sort()).toEqual(
+      expect(result.entries.map(({ id }) => id).toSorted()).toEqual(
         matrix
-          .filter((row) => row.track === track && row.id !== "google-ads-rest")
+          .filter((row) => row.track === track)
           .map(({ id }) => id)
-          .sort(),
+          .toSorted(),
       );
       const index = JSON.parse(await readFile(join(out, "index.json"), "utf8"));
       expect(index.apps).toEqual([baseline, ...result.entries]);

@@ -93,7 +93,7 @@ describe("hosted Google Workspace MCP metadata", () => {
         applications.map(({ provider }) => provider),
       );
       const providers = OAuthBrokerPublicMetadataSchema.parse(v5.json()).pluginProviders;
-      expect(Object.keys(providers)).toHaveLength(21);
+      expect(Object.keys(providers)).toHaveLength(applications.length + rollout.length);
       for (const entry of rollout) {
         expect(providers[entry.provider]).toMatchObject({
           placement: entry.placement,
@@ -193,8 +193,8 @@ describe("hosted Google Workspace MCP metadata", () => {
 describe("hosted BigQuery REST OAuth", () => {
   const app = rollout.find(({ provider }) => provider === "google-bigquery-rest")!;
 
-  it.each(["bigquery.readonly", "bigquery"])("authorizes the requested %s scope", async (scope) => {
-    const requestedScope = `https://www.googleapis.com/auth/${scope}`;
+  it("authorizes the BigQuery scope required for query jobs", async () => {
+    const requestedScope = "https://www.googleapis.com/auth/bigquery";
     const scenario = providerScenario(app, vi.fn(), [requestedScope]);
     const { url } = await scenario.begin();
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
@@ -202,6 +202,13 @@ describe("hosted BigQuery REST OAuth", () => {
       scope: requestedScope,
       include_granted_scopes: "false",
     });
+  });
+
+  it("rejects the unused BigQuery read scope", async () => {
+    const scenario = providerScenario(app, vi.fn(), [
+      "https://www.googleapis.com/auth/bigquery.readonly",
+    ]);
+    await expect(scenario.begin()).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 

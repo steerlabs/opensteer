@@ -47,7 +47,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-mcp",
       hosts: ["docsmcp.googleapis.com"],
-      scopes: ["documents.readonly", "documents"],
+      scopes: ["documents"],
     },
   ],
   [
@@ -55,7 +55,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-mcp",
       hosts: ["sheetsmcp.googleapis.com"],
-      scopes: ["spreadsheets.readonly", "spreadsheets"],
+      scopes: ["spreadsheets"],
     },
   ],
   [
@@ -63,19 +63,16 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-mcp",
       hosts: ["slidesmcp.googleapis.com"],
-      scopes: ["presentations.readonly", "presentations"],
+      scopes: ["presentations"],
     },
   ],
-  [
-    "google-tasks-mcp",
-    { tier: "apps-mcp", hosts: ["tasksmcp.googleapis.com"], scopes: ["tasks.readonly", "tasks"] },
-  ],
+  ["google-tasks-mcp", { tier: "apps-mcp", hosts: ["tasksmcp.googleapis.com"], scopes: ["tasks"] }],
   [
     "google-people-mcp",
     {
       tier: "apps-mcp",
       hosts: ["people.googleapis.com"],
-      scopes: ["contacts.readonly", "directory.readonly", "userinfo.profile"],
+      scopes: ["contacts.readonly"],
     },
   ],
   [
@@ -83,7 +80,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-mcp",
       hosts: ["chatmcp.googleapis.com"],
-      scopes: ["chat.spaces.readonly", "chat.messages.create", "chat.memberships.readonly"],
+      scopes: ["chat.spaces.readonly"],
     },
   ],
   [
@@ -99,7 +96,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-rest",
       hosts: ["www.googleapis.com", "searchconsole.googleapis.com"],
-      scopes: ["webmasters.readonly", "webmasters"],
+      scopes: ["webmasters.readonly"],
     },
   ],
   [
@@ -116,31 +113,7 @@ const googleProviderPolicies = new Map<
       tier: "apps-rest",
       hosts: ["bigquery.googleapis.com"],
       // jobs.insert requires the full BigQuery scope even for dry runs.
-      scopes: ["bigquery.readonly", "bigquery"],
-    },
-  ],
-  [
-    "google-ads-rest",
-    { tier: "apps-rest", hosts: ["googleads.googleapis.com"], scopes: ["adwords"] },
-  ],
-  [
-    "google-youtube-rest",
-    {
-      tier: "apps-rest",
-      hosts: ["youtube.googleapis.com"],
-      scopes: ["youtube.readonly", "youtube"],
-    },
-  ],
-  [
-    "google-photos-library",
-    {
-      tier: "apps-rest",
-      hosts: ["photoslibrary.googleapis.com"],
-      scopes: [
-        "photoslibrary.appendonly",
-        "photoslibrary.readonly.appcreateddata",
-        "photoslibrary.edit.appcreateddata",
-      ],
+      scopes: ["bigquery"],
     },
   ],
   [
@@ -148,7 +121,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "workspace-restricted",
       hosts: ["gmailmcp.googleapis.com"],
-      scopes: ["gmail.readonly", "gmail.modify", "gmail.settings.basic"],
+      scopes: ["gmail.modify"],
     },
   ],
   [
