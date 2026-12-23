@@ -84,7 +84,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget,
   },
-  arrow: { alignItems: "center", height: 17, justifyContent: "center", width: 17 },
+  // Borders swap sides right to left, which would break a glyph drawn with them.
+  arrow: {
+    direction: "ltr",
+    alignItems: "center",
+    height: 17,
+    justifyContent: "center",
+    width: 17,
+  },
   arrowHead: {
     borderLeftColor: color.inkOnEmber,
     borderTopColor: color.inkOnEmber,
