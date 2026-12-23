@@ -28,13 +28,12 @@ const status = (change: Partial<MenuBarStatus> = {}): MenuBarStatus => ({
   homes: [],
   moreHomes: null,
   noHome: "This Mac isn’t added to Opensteer yet.",
-  needsYou: null,
   rightNow: [],
   thisMac: null,
   thisMacNote: null,
   stop: { phase: "running", stoppedAt: null, offline: null, problem: null, confirmed: null },
   openAtLogin: { on: true, available: true },
-  icon: { attention: false, unreachable: false, stopped: false },
+  icon: { unreachable: false, stopped: false },
   ...change,
 });
 
@@ -103,7 +102,6 @@ function fixture(
     setOpenAtLogin: vi.fn(async () => undefined),
     openApp: vi.fn(async () => undefined),
     openRow: vi.fn(async () => undefined),
-    openNeedsYou: vi.fn(async () => undefined),
     openSettings: vi.fn(async () => undefined),
     quitCompletely: vi.fn(async () => undefined),
   };
@@ -169,9 +167,9 @@ it("redraws the status item from main's own snapshot, reading no full status whi
   const { contents, menuBar, service, set, tray } = fixture();
   menuBar.start();
   expect(tray.setImage).not.toHaveBeenCalled();
-  set(status({ icon: { attention: false, unreachable: false, stopped: true } }));
+  set(status({ icon: { unreachable: false, stopped: true } }));
   expect(tray.setImage).toHaveBeenCalledTimes(1);
-  set(status({ icon: { attention: false, unreachable: false, stopped: true } }));
+  set(status({ icon: { unreachable: false, stopped: true } }));
   expect(tray.setImage).toHaveBeenCalledTimes(1);
   expect(service.status).not.toHaveBeenCalled();
   expect(contents.send).not.toHaveBeenCalled();
@@ -190,7 +188,7 @@ it("pushes the Stop result on reopen even if the popover immediately blurs", asy
       problem: "Couldn’t confirm everything stopped",
       confirmed: null,
     },
-    icon: { attention: false, unreachable: false, stopped: true },
+    icon: { unreachable: false, stopped: true },
   });
   try {
     menuBar.start();
@@ -228,7 +226,7 @@ it("advances the popover Stop state when a Stop fails after blur hides the popov
       problem: "Couldn’t confirm everything stopped",
       confirmed: null,
     },
-    icon: { attention: false, unreachable: false, stopped: true },
+    icon: { unreachable: false, stopped: true },
   });
   try {
     menuBar.start();
@@ -276,7 +274,7 @@ it("pushes each change to the open popover, one full status at a time, folding t
     await held.promise;
     return await base();
   });
-  const next = status({ icon: { attention: true, unreachable: false, stopped: false } });
+  const next = status({ icon: { unreachable: true, stopped: false } });
   set(next);
   await vi.waitFor(() => expect(service.status).toHaveBeenCalledTimes(2));
   set(next);
@@ -305,15 +303,13 @@ it("logs a status that could not be worked out instead of rejecting", async () =
   );
 });
 
-it("routes the popover's asks to the task, the first question waiting and Settings, from its own frame only", async () => {
+it("routes the popover's asks to the task and Settings, from its own frame only", async () => {
   const { actions, call, menuBar } = fixture();
   menuBar.start();
   await menuBar.open();
   const target = { deploymentId: "dep_home", threadId: "thr_test" };
   await call(menuBarChannels.openRow, target);
   expect(actions.openRow).toHaveBeenCalledWith(target);
-  await call(menuBarChannels.openNeedsYou, "dep_home");
-  expect(actions.openNeedsYou).toHaveBeenCalledWith("dep_home");
   await call(menuBarChannels.openSettings);
   expect(actions.openSettings).toHaveBeenCalledOnce();
   await expect(call(menuBarChannels.openRow, target, { url: menuBarPopoverUrl })).rejects.toThrow(
@@ -325,10 +321,9 @@ it("opens the app's own routes in place, through its router", () => {
   expect(appRouteScript(appRoutes.settings)).toBe(
     'history.pushState(null, "", "/settings"); dispatchEvent(new PopStateEvent("popstate"));',
   );
-  expect(appRoutes.needsYou).toBe("/?needs-you");
 });
 
-it("refreshes attention while the popover is open and stops when the popover hides", async () => {
+it("refreshes while the popover is open and stops when the popover hides", async () => {
   vi.useFakeTimers();
   const { menuBar, service } = fixture();
   try {
@@ -483,7 +478,7 @@ it("destroys the hidden popover renderer after idle time and cancels destruction
     expect(popover.destroy).toHaveBeenCalledOnce();
     contents.send.mockClear();
     const statusCallsBefore = service.status.mock.calls.length;
-    set(status({ icon: { attention: true, unreachable: false, stopped: false } }));
+    set(status({ icon: { unreachable: true, stopped: false } }));
     await Promise.resolve();
     expect(service.status.mock.calls.length).toBe(statusCallsBefore);
     expect(contents.send).not.toHaveBeenCalled();
@@ -669,26 +664,19 @@ describe("on Linux", () => {
     expect(tray.destroy).toHaveBeenCalledOnce();
   });
 
-  it("rebuilds the menu as the status changes: waiting questions, Stop and Resume, login", async () => {
+  it("rebuilds the menu as the status changes: Stop and Resume, login", async () => {
     const { menuBar, menus, set, tray } = fixture({ platform: "linux" });
     menuBar.start();
     await vi.waitFor(() => expect(tray.setContextMenu).toHaveBeenCalledOnce());
     set(
       status({
-        needsYou: { line: "1 waiting for your answer", deploymentId: "dep_home", partial: false },
         stop: { phase: "stopped", stoppedAt: null, offline: null, problem: null, confirmed: null },
         openAtLogin: { on: false, available: false },
-        icon: { attention: true, unreachable: false, stopped: true },
+        icon: { unreachable: false, stopped: true },
       }),
     );
     await vi.waitFor(() =>
-      expect(labels(menus.at(-1)!)).toEqual([
-        "1 waiting for your answer",
-        "Resume",
-        "Open Opensteer",
-        "Settings…",
-        "Quit",
-      ]),
+      expect(labels(menus.at(-1)!)).toEqual(["Resume", "Open Opensteer", "Settings…", "Quit"]),
     );
     expect(tray.setImage).toHaveBeenCalled();
     set(

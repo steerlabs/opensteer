@@ -2,13 +2,16 @@ export function latestThreadNewsAt(
   thread:
     | {
         readonly latestRunCompletedAt?: string | null | undefined;
+        readonly markedUnreadAt?: string | null | undefined;
         readonly latestDirectMessageAt?: string | null | undefined;
       }
     | null
     | undefined,
 ): string | null {
   const completion = thread?.latestRunCompletedAt ?? null;
-  const direct = thread?.latestDirectMessageAt ?? null;
+  const mark = thread?.markedUnreadAt;
+  const message = thread?.latestDirectMessageAt;
+  const direct = mark && (!message || mark > message) ? mark : (message ?? null);
   if (completion === null) return direct;
   if (direct === null) return completion;
   return direct > completion ? direct : completion;
@@ -18,6 +21,7 @@ export function isThreadUnread(
   thread:
     | {
         readonly latestRunCompletedAt?: string | null | undefined;
+        readonly markedUnreadAt?: string | null | undefined;
         readonly latestDirectMessageAt?: string | null | undefined;
         readonly lastVisitedAt?: string | null | undefined;
       }

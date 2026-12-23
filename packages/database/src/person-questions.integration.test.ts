@@ -1,6 +1,5 @@
 import { createId, type RequestPresentation } from "@opensteer/core";
 import { expect } from "vitest";
-import { needsYouPage } from "./needs-you-store.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import {
   describeStore,
@@ -129,10 +128,8 @@ describeStore("person questions", (it) => {
     expect((await ask(f, run, "other", "Archive the thread?")).request.id).not.toBe(
       first.request.id,
     );
-    const page = await needsYouPage(f.database, { userId: run.userId });
-    expect(page.entries.map((entry) => entry.kind === "request" && entry.request.id)).toContain(
-      first.request.id,
-    );
+    const page = await f.store.requests.waitingOnUserPage({ userId: run.userId, limit: 100 });
+    expect(page.requests.map(({ request }) => request.id)).toContain(first.request.id);
   });
 
   it("takes only the asked person's answer, only once, and wakes the task with it", async ({

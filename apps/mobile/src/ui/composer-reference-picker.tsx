@@ -1,18 +1,28 @@
 import {
+  commandQuery,
   composerReferenceCandidates,
+  fileMention,
+  fileSearchTrouble,
+  foundFileFolder,
+  foundFileName,
+  searchCommands,
   type ComposerLinkCandidate,
+  type FileSearchPlace,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
 } from "@opensteer/client/host";
+import { useFileSearch } from "@opensteer/client/react";
 import {
   collectComposerTokens,
+  fileIcon,
   referenceIcon,
   type ComposerEditorHandle,
 } from "@opensteer/client/references";
 import { classifyHref } from "@opensteer/core";
-import type { ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import type { HarnessCommand } from "@opensteer/protocol";
+import type { ReactNode, RefObject } from "react";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { AppText } from "./primitives.js";
@@ -20,7 +30,7 @@ import { referenceSymbols } from "./reference-symbols.js";
 import { Symbol, type SFSymbolName } from "./symbol.js";
 
 /**
- * One row an `@` offers: a link it writes into the words, or a place it puts
+ * One row an `@` or a `/` offers: a link or a command it writes into the words, or a place it puts
  * on the message beside them.
  */
 export type ReferenceRow =
@@ -30,6 +40,14 @@ export type ReferenceRow =
       readonly label: string;
       readonly markdown: string;
       readonly icon: SFSymbolName;
+      /** The folder a file is in. */
+      readonly detail?: string;
+    }
+  | {
+      readonly kind: "command";
+      readonly key: string;
+      readonly label: string;
+      readonly command: HarnessCommand;
     }
   | {
       readonly kind: "place";
@@ -41,10 +59,14 @@ export type ReferenceRow =
 export interface ReferenceSection {
   readonly title: string;
   readonly rows: readonly ReferenceRow[];
+  /** How many of its rows are listed; a few when not said, as others follow them. */
+  readonly shown?: number;
 }
 
-/** The picker stays a few rows above the keyboard; typing narrows it. */
-const shownRows = 5;
+/** The picker stays a few rows above the keyboard and scrolls; typing narrows it. */
+const visibleRows = 5;
+const sectionRows = 3;
+const listedRows = 40;
 
 /** The word typed after an `@` at the caret, and where its `@` starts; null with none open. */
 export function activeReferenceQuery(
@@ -113,25 +135,124 @@ function candidateHref(candidate: ComposerLinkCandidate): string {
 }
 
 /**
- * What an `@` offers, right above the composer and so above the keyboard: a few
- * rows in named groups, narrowed by what is typed after it. A place goes on the
- * message; anything else is written into the words as its link.
+ * What is offered for the word at the caret in one message box: after `@`, places, tasks,
+ * automations, computers and files of the task's folder; after a `/` that opens the message, the
+ * engine's own commands and skills.
+ */
+export function ComposerPicker({
+  caret,
+  commands,
+  editor,
+  files,
+  hostClient,
+  onPlace,
+  placeSection,
+  text,
+  threadId,
+}: {
+  /** The field's words and caret; null text while it takes none. */
+  readonly text: string | null;
+  readonly caret: number;
+  /** What the engine that will read the message runs. */
+  readonly commands: readonly HarnessCommand[] | undefined;
+  readonly editor: RefObject<ComposerEditorHandle | null>;
+  readonly files: { readonly computer: string | null; readonly place: FileSearchPlace } | null;
+  readonly hostClient: HostClient;
+  readonly onPlace: (place: PlaceItem) => void;
+  readonly placeSection: (query: string) => ReferenceSection;
+  readonly threadId: string | null;
+}): ReactNode {
+  const command = text === null ? null : commandQuery(text.slice(0, caret));
+  const reference = text === null ? null : activeReferenceQuery(text, caret);
+  const found = useFileSearch(hostClient, files?.place ?? null, reference?.query ?? null);
+  const query = command === null ? reference?.query : command;
+  if (query === undefined) return null;
+  const open = { start: caret - query.length - 1 };
+  // Read when the picker opens and as the query narrows; nothing subscribes while it is closed.
+  const sections: readonly ReferenceSection[] =
+    command === null
+      ? [
+          placeSection(query),
+          ...personalReferenceSections(hostClient.getSnapshot(), query, threadId),
+          {
+            rows: found.entries.map((file) => ({
+              detail: foundFileFolder(file.path),
+              icon: referenceSymbols[file.kind === "directory" ? "folder" : fileIcon(file.path)],
+              key: `file:${file.path}`,
+              kind: "link",
+              label: foundFileName(file.path),
+              markdown: fileMention(file),
+            })),
+            shown: listedRows,
+            title: "Files",
+          },
+        ]
+      : [
+          {
+            rows: searchCommands(commands ?? [], query).map((item) => ({
+              command: item,
+              key: `command:${item.name}`,
+              kind: "command",
+              label: `/${item.name}`,
+            })),
+            shown: listedRows,
+            title: "Commands",
+          },
+        ];
+  return (
+    <ComposerReferencePicker
+      hostClient={hostClient}
+      note={
+        found.trouble
+          ? fileSearchTrouble(found.trouble, files?.computer ?? null)
+          : found.searching
+            ? "Searching files…"
+            : null
+      }
+      onPick={(row) => {
+        if (row.kind === "place") {
+          clearReference(editor.current, open, caret);
+          onPlace(row.place);
+        } else
+          insertReference(
+            editor.current,
+            open,
+            caret,
+            row.kind === "command" ? `/${row.command.name}` : row.markdown,
+          );
+      }}
+      sections={sections}
+    />
+  );
+}
+
+/**
+ * What the word at the caret offers, right above the composer and so above the keyboard: rows in
+ * named groups, narrowed by what is typed. A place goes on the message; anything else is written
+ * into the words.
  */
 export function ComposerReferencePicker(props: {
   /** Reads a place's own icon; without it a place shows its kind's glyph. */
   readonly hostClient?: HostClient | null;
+  /** Said under the rows: files on their way, or why there are none. */
+  readonly note?: string | null;
   readonly sections: readonly ReferenceSection[];
   readonly onPick: (row: ReferenceRow) => void;
 }): ReactNode {
-  let room = shownRows;
   const shown = props.sections.flatMap((section) => {
-    const rows = section.rows.slice(0, Math.max(0, Math.min(room, Math.ceil(shownRows / 2))));
-    room -= rows.length;
+    const rows = section.rows.slice(0, section.shown ?? sectionRows);
     return rows.length === 0 ? [] : [{ ...section, rows }];
   });
-  if (shown.length === 0) return null;
+  const note = props.note ?? null;
+  if (shown.length === 0 && note === null) return null;
   return (
-    <View accessibilityLabel="References" accessibilityRole="menu" style={styles.list}>
+    <ScrollView
+      accessibilityLabel={shown[0]?.rows[0]?.kind === "command" ? "Commands" : "References"}
+      accessibilityRole="menu"
+      // A tap picks a row while the keyboard stays where it is.
+      keyboardShouldPersistTaps="always"
+      style={styles.list}
+    >
       {shown.map((section, index) => (
         <View key={section.title} style={index > 0 && styles.separated}>
           <AppText
@@ -147,9 +268,11 @@ export function ComposerReferencePicker(props: {
               accessibilityHint={
                 row.kind === "place"
                   ? "Includes it with your message"
-                  : "Puts a link to it in your message"
+                  : row.kind === "command"
+                    ? "Writes it in your message"
+                    : "Puts a link to it in your message"
               }
-              accessibilityLabel={row.label}
+              accessibilityLabel={[row.label, rowDetail(row)].filter(Boolean).join(", ")}
               accessibilityRole="menuitem"
               key={row.key}
               onPress={() => props.onPick(row)}
@@ -163,30 +286,72 @@ export function ComposerReferencePicker(props: {
                     size={16}
                   />
                 ) : (
-                  <Symbol name={row.icon} size={15} tint={color.textSoft} />
+                  <Symbol
+                    name={
+                      row.kind === "link"
+                        ? row.icon
+                        : row.command.kind === "skill"
+                          ? "sparkles"
+                          : "terminal"
+                    }
+                    size={15}
+                    tint={color.textSoft}
+                  />
                 )}
               </View>
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                numberOfLines={1}
-                role="secondaryMedium"
-                style={styles.label}
-              >
-                {row.label}
-              </AppText>
+              <View style={styles.label}>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="secondaryMedium"
+                >
+                  {row.label}
+                </AppText>
+                {rowDetail(row) ? (
+                  <AppText
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    numberOfLines={1}
+                    role="caption"
+                    tone="muted"
+                  >
+                    {rowDetail(row)}
+                  </AppText>
+                ) : null}
+              </View>
             </Pressable>
           ))}
         </View>
       ))}
-    </View>
+      {note === null ? null : (
+        <View accessibilityLiveRegion="polite" style={styles.note}>
+          <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
+            {note}
+          </AppText>
+        </View>
+      )}
+    </ScrollView>
   );
+}
+
+/** The second line of a row: a file's folder, or what a command takes and does. */
+function rowDetail(row: ReferenceRow): string {
+  if (row.kind === "link") return row.detail ?? "";
+  if (row.kind === "place") return "";
+  return [row.command.argumentHint, row.command.description].filter(Boolean).join(" · ");
 }
 
 const styles = StyleSheet.create({
   heading: { paddingHorizontal: space[14], paddingTop: space[8] },
   label: { flex: 1, minWidth: 0 },
-  list: { ...material.float, borderRadius: radius.lg, overflow: "hidden", paddingBottom: space[4] },
+  list: {
+    ...material.float,
+    borderRadius: radius.lg,
+    flexGrow: 0,
+    maxHeight: (visibleRows + 0.5) * touchTarget,
+    overflow: "hidden",
+  },
   mark: { alignItems: "center", width: 22 },
+  note: { paddingHorizontal: space[14], paddingVertical: space[8] },
   pressed: { backgroundColor: color.surfacePressed },
   row: {
     alignItems: "center",

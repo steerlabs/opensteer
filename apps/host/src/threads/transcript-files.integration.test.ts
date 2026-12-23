@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createId, HarnessIdSchema, MessageContentSchema } from "@opensteer/core";
+import { createId, HarnessIdSchema, MessageContentSchema, OpensteerError } from "@opensteer/core";
 import { AttachmentStore } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -18,6 +18,7 @@ import {
   machineAccessPolicyDefault,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
+  type FileSearchInput,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
 import sharp from "sharp";
@@ -32,6 +33,7 @@ import {
 } from "./home-files.test-support.js";
 import {
   TranscriptFileAccess,
+  taskFolderRoot,
   transcriptTaskRoot,
   transcriptRelativeToAgentHome,
 } from "./transcript-file-access.js";
@@ -72,6 +74,7 @@ async function fixture() {
       outputImageStore,
       admit: (c) => admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
       taskRoot: (context, runId) => transcriptTaskRoot(f.database, context, runId),
+      taskFolder: (userId, place) => taskFolderRoot(f.database, userId, place),
       relativeToAgentHome: (c) => transcriptRelativeToAgentHome(f.database, c),
       outputImages: (i) => resolveThreadOutputImages(f.database, i),
       outputImage: (i) => readThreadOutputImage(f.database, i),
@@ -143,6 +146,47 @@ it("admits the personal owner and any supplied thread before touching file stora
     ).rejects.toMatchObject({ code: "not_found" });
     await writeFile(p, "changed");
     await expect(f.files.content(input, f.actor)).rejects.toMatchObject({ code: "not_found" });
+  } finally {
+    await f.close();
+  }
+});
+it("searches the folder a task works in, or a new one would, for its owner alone", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(join(f.homePath, "project/src"), { recursive: true });
+    await writeFile(join(f.homePath, "note.txt"), "");
+    await writeFile(join(f.homePath, "project/src/note.ts"), "");
+    const threadId = f.task.thread.id;
+    const signal = new AbortController().signal;
+    const search = (place: FileSearchInput["place"], actor = f.actor) =>
+      f.files.search({ place, query: "note" }, actor, signal);
+    const paths = async (place: FileSearchInput["place"]) => {
+      const answer = await search(place);
+      return answer.status === "ok" ? answer.entries.map(({ path }) => path) : answer.status;
+    };
+    expect(await paths({ threadId })).toEqual(["note.txt", "project/src/note.ts"]);
+    const { environmentId } = f.task;
+    expect(await paths({ environmentId, folder: "project" })).toEqual(["src/note.ts"]);
+    expect(await paths({ environmentId, folder: "not-made-yet" })).toBe("unavailable");
+    await f.database
+      .updateTable("threads")
+      .set({ folder: "project" })
+      .where("id", "=", threadId)
+      .execute();
+    expect(await paths({ threadId })).toEqual(["src/note.ts"]);
+    const stranger = { ...f.actor, userId: createId("user") };
+    await expect(search({ threadId }, stranger)).resolves.toEqual({ status: "unavailable" });
+    await expect(search({ environmentId }, stranger)).resolves.toEqual({ status: "unavailable" });
+    // Away, asleep or too old to search: each is said, never an empty folder.
+    const asked = vi.spyOn(f.home, "search");
+    for (const [error, status] of [
+      [{ code: "runner_offline", message: "Offline" }, "offline"],
+      [{ code: "runner_offline", reason: "device-asleep", message: "Asleep" }, "asleep"],
+      [{ code: "conflict", reason: "unsupported-runner", message: "Update" }, "update-required"],
+    ] as const) {
+      asked.mockRejectedValueOnce(new OpensteerError(error));
+      await expect(search({ threadId })).resolves.toEqual({ status });
+    }
   } finally {
     await f.close();
   }

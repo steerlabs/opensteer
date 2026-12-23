@@ -345,16 +345,6 @@
   gap: var(--space-8);
 }
 
-/* The product has exactly two shapes for an error. A banner above the thing
-   that failed is `.notice.notice--error`. An error belonging to one form sits
-   inline beside its own actions — this — and both speak in --red-text. */
-.form-actions__error {
-  flex: 1;
-  font-size: var(--text-md);
-  line-height: 1.4;
-  color: var(--red-text);
-}
-
 /* Settings layout, navigation and content measure live in settings.css. */
 
 .settings-section__header {
@@ -2396,21 +2386,13 @@ span.ai-bar__checked {
   font-variant-numeric: tabular-nums;
 }
 
-.model-settings__error {
-  grid-column: 1 / -1;
-  color: var(--amber);
-  font-size: var(--text-sm);
-  text-align: right;
-}
-
 @media (max-width: 560px) {
   .model-settings__row {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .model-settings__value,
-  .model-settings__form,
-  .model-settings__error {
+  .model-settings__form {
     justify-content: flex-start;
     text-align: left;
   }
@@ -3637,10 +3619,6 @@ span.ai-bar__checked {
 
 .computer-use__session-text > a {
   color: var(--text-soft);
-}
-
-.computer-use__session-text > .form-actions__error {
-  display: block;
 }
 
 /* Approved apps: quiet rows, the icon the Mac drew, the access in words. */

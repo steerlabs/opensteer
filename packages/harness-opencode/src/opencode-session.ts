@@ -10,6 +10,8 @@ import {
 } from "@opensteer/core";
 import {
   boundedDenialNote,
+  resolvedInputParts,
+  slashInput,
   createProviderProtocolLogger,
   formatRetryBudgetMessage,
   HarnessSteerDeliveryUnknownError,
@@ -97,7 +99,11 @@ import {
   type OpencodeServerLease,
   type OpencodeServerPool,
 } from "./server-owner.js";
-import { opencodeCompatibleProviderId, opencodeCompatibleSourceId } from "./sources.js";
+import {
+  opencodeCompatibleProviderId,
+  opencodeCompatibleSourceId,
+  opencodeLocalSourceId,
+} from "./sources.js";
 import { opencodeApprovalDescriptor } from "./tools.js";
 import { OpencodeTurn, type TurnOutcome } from "./turn.js";
 
@@ -152,6 +158,17 @@ export class OpencodeHarnessSession implements HarnessSession {
   #detachStderrLogger: (() => void) | undefined;
   #connection: AbortController | undefined;
   #follower: OpencodeEventFollower | undefined;
+  readonly #shells = new Map<
+    string,
+    {
+      callId: string;
+      label: string;
+      cursor: number;
+      output: string;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
+  readonly #shellExits = new Map<string, number | null | undefined>();
   #reference = "";
   #turn: OpencodeTurn | undefined;
   #nativeWorkMaybeActive = false;
@@ -227,7 +244,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     log?: HarnessLog,
   ): Promise<OpencodeHarnessSession> {
     context.signal.throwIfAborted();
-    if (context.providerState.kind !== "isolated") {
+    if ((context.providerState.kind === "ambient") !== (sourceId === opencodeLocalSourceId)) {
       throw new OpensteerError({ code: "forbidden", message: opencodeIsolatedProfileDetail });
     }
     const session = new OpencodeHarnessSession(
@@ -310,7 +327,8 @@ export class OpencodeHarnessSession implements HarnessSession {
         }
       : undefined;
 
-    this.#skillsDirectory = await materializeOpencodeSkills(context);
+    if (context.providerState.kind === "isolated")
+      this.#skillsDirectory = await materializeOpencodeSkills(context);
     const toolIds = opencodeOpensteerToolIds(context.agentTools.tools, this.#mcpServerName);
     this.#renderedSessionInstructions = await writeOpencodeInstructionsFile(
       opencodeInstructionsFile(context),
@@ -319,6 +337,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       this.#mcpServerName,
     );
 
+    if (context.providerState.kind === "ambient") return false;
     const { changed, document } = await this.#syncProfileConfig();
     const previous = this.#writtenProfileConfig;
     this.#writtenProfileConfig = document;
@@ -346,6 +365,7 @@ export class OpencodeHarnessSession implements HarnessSession {
 
   #buildServerOptions(staticRunConfiguration?: string): OpencodeServerOptions {
     const context = this.context;
+    const local = context.providerState.kind === "ambient";
     const shared = context.sharedEngine;
     const environment = Object.fromEntries(
       Object.entries(context.environment)
@@ -357,6 +377,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     );
     return {
       ...(this.dependencies.arguments ? { args: this.dependencies.arguments } : {}),
+      ambient: local,
       cacheHome: opencodeCacheHome(context.providerState),
       configHome: opencodeProfileConfigHome(context.providerState),
       dataHome: opencodeDataHome(context.providerState),
@@ -365,7 +386,18 @@ export class OpencodeHarnessSession implements HarnessSession {
       diagnosticSecrets: [context.agentTools.token],
       executable: this.dependencies.executable,
       mode: "run",
-      ...(staticRunConfiguration !== undefined ? { runConfiguration: staticRunConfiguration } : {}),
+      ...(local
+        ? {
+            runConfiguration: JSON.stringify({
+              ...(staticRunConfiguration ? JSON.parse(staticRunConfiguration) : {}),
+              policies: [{ action: "experimental.permission.save", resource: "*", effect: "deny" }],
+              // Tasks are never shared from here, whatever the person set for their own sessions.
+              share: "disabled",
+            }),
+          }
+        : staticRunConfiguration !== undefined
+          ? { runConfiguration: staticRunConfiguration }
+          : {}),
       stateHome: opencodeStateHome(context.providerState),
       transport: this.dependencies.transport,
       workingDirectory: shared?.workingDirectory ?? context.workspacePath,
@@ -563,7 +595,8 @@ export class OpencodeHarnessSession implements HarnessSession {
 
     await syncCredentials(api, context.providerState, (secret) => this.#addSecret(secret));
     const model = await this.#validatedModel(api, signal);
-    for (const saved of await api.savedPermissions()) await api.deleteSavedPermission(saved.id);
+    if (context.providerState.kind === "isolated")
+      for (const saved of await api.savedPermissions()) await api.deleteSavedPermission(saved.id);
     const session =
       mode.type === "resume"
         ? await api.session(mode.reference)
@@ -613,6 +646,8 @@ export class OpencodeHarnessSession implements HarnessSession {
   }
 
   async #doRecoverServer(signal: AbortSignal): Promise<RunningOpencodeServer> {
+    for (const id of this.#shells.keys())
+      this.#endShell(id, "failed", "OpenCode exited before reporting command completion.");
     this.#detachStderrLogger?.();
     this.#detachStderrLogger = undefined;
     await this.#lease?.release().catch(() => undefined);
@@ -677,7 +712,8 @@ export class OpencodeHarnessSession implements HarnessSession {
         error instanceof OpencodeHttpError &&
         (error.status === 413 || error.status === 404 || error.status === 405)
       ) {
-        // Entry exceeded size limit or server doesn't accept this entry: fall back to file config.
+        if (this.context.providerState.kind === "ambient") throw error;
+        // A private profile can supply large instructions through its own config file.
         this.#fallbackInstructionsFile = opencodeInstructionsFile(this.context);
         await this.#syncProfileConfig();
         return;
@@ -852,7 +888,10 @@ export class OpencodeHarnessSession implements HarnessSession {
       api.activeSessions(),
       api.jobs(this.#reference, undefined, true),
     ]);
-    return !active[this.#reference] && !jobs.some((job) => job.status === "running");
+    return (
+      !active[this.#reference] &&
+      !jobs.some((job) => job.status === "running" && !this.#shells.has(job.id))
+    );
   }
 
   async #interruptStrayExecution(api: OpencodeApi, root: string, signal: AbortSignal) {
@@ -866,7 +905,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       bounded.activeSessions(),
       bounded.jobs(root, undefined, true),
     ]);
-    const running = jobs.filter((job) => job.status === "running");
+    const running = jobs.filter((job) => job.status === "running" && !this.#shells.has(job.id));
     if (!before[root] && !running.length) return;
     if (before[root]) await bounded.interrupt(root);
     const children = new Set(running.flatMap((job) => job.childSessionID ?? []));
@@ -950,16 +989,40 @@ export class OpencodeHarnessSession implements HarnessSession {
       if (turn.terminal || turn.interruptRequested) return;
       turn.sending = true;
       this.#nativeWorkMaybeActive = true;
+      let nativeCommand = false;
       const sentAt = Date.now();
       try {
-        await api.prompt(turn.root, {
-          ...input,
-          id: turn.promptId,
-          text: initial ? `${initial}\n\n${input.text}` : input.text,
-        });
+        const first = run.inputs[0];
+        const slash =
+          first && slashInput(first) && run.inputs.length === 1 && !run.attachments?.size
+            ? /^\/(\S+)(?:\s+([\s\S]*))?$/u.exec(
+                resolvedInputParts(first, run.attachments).body.trim(),
+              )
+            : null;
+        if (slash?.[1] === "compact" && !slash[2]) {
+          await api.compact(turn.root, turn.promptId);
+        } else if (
+          slash &&
+          (await api.commands().catch(() => [])).some((entry) => entry.name === slash[1])
+        ) {
+          // A command has no caller-supplied inbox ID. Its HTTP reply can wait on a live approval.
+          nativeCommand = true;
+          this.#promptDelivered(turn, sentAt);
+          await api.command(turn.root, slash[1]!, slash[2] ?? "");
+          turn.outcome ??= { status: "completed" };
+        } else {
+          await api.prompt(turn.root, {
+            ...input,
+            id: turn.promptId,
+            text: initial
+              ? (slashInput(first) ? [input.text, initial] : [initial, input.text]).join("\n\n")
+              : input.text,
+          });
+        }
         turn.admitted = true;
         this.#started(turn);
       } catch (error) {
+        if (nativeCommand) throw error;
         if (definiteRefusal(error)) {
           this.#nativeWorkMaybeActive = false;
           throw error;
@@ -1102,7 +1165,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       this.#finish(turn, { status: "interrupted" });
       return;
     }
-    if (!turn.sending) await this.#interrupt(turn);
+    if (!turn.sending || turn.delivered) await this.#interrupt(turn);
   }
 
   #interrupt(turn: OpencodeTurn): Promise<void> {
@@ -1117,6 +1180,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     await this.#cancelSteers(turn);
     if (!turn.delivered) await api.cancelInbox(turn.root, turn.promptId).catch(ignoreSettledError);
     await api.interrupt(turn.root);
+    await this.#stopShells(api);
     const running = (await api.jobs(turn.root, undefined, true)).filter(
       (job) => job.status === "running",
     );
@@ -1218,7 +1282,96 @@ export class OpencodeHarnessSession implements HarnessSession {
     });
   }
 
+  #endShell(id: string, outcome: "failed" | "completed" | "cancelled", reason?: string) {
+    const shell = this.#shells.get(id);
+    if (!shell) return;
+    clearTimeout(shell.timer);
+    this.#shells.delete(id);
+    this.#shellExits.delete(id);
+    this.context.onBackgroundWork?.({
+      type: "ended",
+      id,
+      outcome,
+      output: shell.output,
+      ...(reason && !this.#turn?.interruptRequested && !this.#life.signal.aborted
+        ? { wake: reason + " " + shell.label + "\n" + shell.output }
+        : {}),
+    });
+  }
+
+  async #stopShells(api: OpencodeApi) {
+    await Promise.all(
+      [...this.#shells.keys()].map(async (id) => {
+        await api.removeShell(id).catch(ignoreSettledError);
+        this.#endShell(id, "cancelled");
+      }),
+    );
+  }
+
+  async #readShell(id: string) {
+    const shell = this.#shells.get(id);
+    if (!shell || this.#life.signal.aborted) return;
+    try {
+      const page = await this.#api().shellOutput(id, shell.cursor);
+      if (this.#shells.get(id) !== shell || this.#life.signal.aborted) return;
+      if (page.cursor > shell.cursor) {
+        shell.cursor = page.cursor;
+        shell.output = (shell.output + page.output).slice(-4096);
+        this.#reportShell(id);
+        if (page.cursor < page.size && this.#shellExits.has(id)) {
+          void this.#readShell(id);
+          return;
+        }
+      }
+    } catch {
+      // The shell can be removed between an exit event and the output read.
+    }
+    if (this.#life.signal.aborted || this.#shells.get(id) !== shell) return;
+    if (this.#shellExits.has(id)) {
+      const code = this.#shellExits.get(id);
+      if (code === null) this.#endShell(id, "cancelled");
+      else {
+        const outcome = code === 0 ? "completed" : "failed";
+        this.#endShell(
+          id,
+          outcome,
+          "Background command " +
+            outcome +
+            (code === undefined ? "" : " (exit " + code + ")") +
+            ":",
+        );
+      }
+    } else {
+      shell.timer = setTimeout(() => void this.#readShell(id), 1000);
+      shell.timer.unref();
+    }
+  }
+
+  #reportShell(id: string) {
+    const shell = this.#shells.get(id);
+    if (shell)
+      this.context.onBackgroundWork?.({
+        type: "running",
+        kind: "command",
+        id,
+        callId: shell.callId,
+        label: shell.label,
+        output: shell.output,
+      });
+  }
+
   #event(event: OpencodeEvent): void {
+    if (event.type === "shell.exited" || event.type === "shell.deleted") {
+      if (this.#shells.has(event.data.id) || this.#turn) {
+        this.#shellExits.set(
+          event.data.id,
+          event.type === "shell.deleted" || event.data.status === "killed" ? null : event.data.exit,
+        );
+        if (this.#shellExits.size > 128)
+          this.#shellExits.delete(this.#shellExits.keys().next().value!);
+      }
+      return;
+    }
     const turn = this.#turn;
     if (!turn || turn.terminal) return;
     if (event.type === "experimental.job.updated") {
@@ -1252,8 +1405,8 @@ export class OpencodeHarnessSession implements HarnessSession {
     if (!turn.delivered) {
       if (
         root &&
-        event.type === "session.inbox.delivered" &&
-        event.data.inboxID === turn.promptId &&
+        ((event.type === "session.inbox.delivered" && event.data.inboxID === turn.promptId) ||
+          (event.type === "session.compaction.started" && event.data.inputID === turn.promptId)) &&
         (turn.sending || turn.admitted)
       ) {
         turn.executionOpen = true;
@@ -1390,9 +1543,33 @@ export class OpencodeHarnessSession implements HarnessSession {
         if (child) this.#addChild(turn, child, data.sessionID);
         return;
       }
-      case "session.tool.success":
-        turn.finishTool(event.data.id, event.data.content, event.data.metadata);
+      case "session.tool.success": {
+        const { id, metadata, content } = event.data;
+        const call = turn.calls.get(id);
+        const shell = metadata?.shellID;
+        if (
+          call?.name === "shell" &&
+          typeof shell === "string" &&
+          metadata?.exit === undefined &&
+          metadata?.signal === undefined &&
+          metadata?.timeout !== true &&
+          this.#server?.capabilities.shellApi &&
+          this.context.onBackgroundWork &&
+          !turn.interruptRequested &&
+          !this.#shells.has(shell)
+        ) {
+          this.#shells.set(shell, {
+            callId: id,
+            cursor: 0,
+            output: "",
+            label: typeof call.input?.command === "string" ? call.input.command : "Shell command",
+          });
+          this.#reportShell(shell);
+          void this.#readShell(shell);
+        }
+        turn.finishTool(id, content, metadata);
         return;
+      }
       case "session.tool.failed":
         turn.finishTool(event.data.id, [], event.data.metadata, event.data.error);
         return;
@@ -1808,7 +1985,11 @@ export class OpencodeHarnessSession implements HarnessSession {
 
   async #stop(notify: boolean): Promise<void> {
     const turn = this.#turn;
-    const needsNativeStop = this.#nativeWorkMaybeActive || (turn !== undefined && !turn.terminal);
+    for (const shell of this.#shells.values()) clearTimeout(shell.timer);
+    const needsNativeStop =
+      this.#shells.size > 0 ||
+      this.#nativeWorkMaybeActive ||
+      (turn !== undefined && !turn.terminal);
     this.#life.abort();
     this.context.signal.removeEventListener("abort", this.#stopForAbort);
     if (turn) this.#finish(turn, { status: "interrupted" });
@@ -1882,6 +2063,7 @@ export class OpencodeHarnessSession implements HarnessSession {
         [...inboxIds].map((id) => api.cancelInbox(root, id).catch(ignoreSettledError)),
       );
       await api.interrupt(root);
+      await this.#stopShells(api);
       const initialJobs = await api.jobs(root, undefined, true).catch(() => []);
       const runningJobs = initialJobs.filter((job) => job.status === "running");
       const children = new Set<string>([

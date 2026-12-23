@@ -125,7 +125,7 @@ function VoiceBar(props: {
           </Pressable>
         ) : null}
         <Pressable
-          accessibilityLabel="Dismiss"
+          accessibilityLabel="Close"
           accessibilityRole="button"
           onPress={() => controller.dismissNotice()}
           style={styles.control}

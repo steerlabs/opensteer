@@ -18,6 +18,8 @@ import { uiBuildMaximumBytes } from "./ui-builds.js";
 import { RunFileTransferSchema } from "./run-files.js";
 import { RunnerConnectionFenceSchema } from "./runner-identity.js";
 
+export const interfaceUpdateTimeoutMs = 15 * 60_000;
+export const interfaceUpdateCapability = "interface-update-v1" as const;
 export const agentHomeFilesCapability = "agent-home-files-v1" as const;
 export const homeFilesMaxBytes = 32 * 1_024 * 1_024;
 export const homeFilesExportMaxBytes = 24 * 1_024 * 1_024;
@@ -44,6 +46,8 @@ export const HomeDirectoryIdentitySchema = z.strictObject({
 export type HomeDirectoryIdentity = z.infer<typeof HomeDirectoryIdentitySchema>;
 
 export const taskFilesCapability = "task-files-v1" as const;
+/** Answers `host.home-files.search`. */
+export const fileSearchCapability = "file-search-v1" as const;
 // Only the Host chooses a task root, from the authorized Run. Clients send no root paths.
 const TaskFileRootSchema = z.strictObject({
   kind: z.literal("task"),
@@ -51,10 +55,30 @@ const TaskFileRootSchema = z.strictObject({
   folder: ThreadFolderSchema.optional(),
 });
 export const HomeFileRootKindSchema = z.union([
-  z.enum(["agent-home", "output-images"]),
+  // `interface-update`: what the main Runner built last for `host.home-files.interface`, in its own
+  // folder, where no task writes.
+  z.enum(["agent-home", "output-images", "interface-update"]),
   TaskFileRootSchema,
 ]);
 export type HomeFileRootKind = z.infer<typeof HomeFileRootKindSchema>;
+
+export const fileSearchQueryMax = 256;
+/** Files and folders of a task's folder that a name search found, best first. */
+export const FileSearchResultSchema = z.object({
+  entries: z
+    .array(
+      z.object({
+        kind: z.enum(["directory", "file"]),
+        /** From the task's folder, with `/` on every platform. */
+        path: z.string().min(1).max(4_096),
+      }),
+    )
+    .max(50),
+  /** The folder holds more than was looked through. */
+  incomplete: z.boolean(),
+});
+export type FileSearchResult = z.infer<typeof FileSearchResultSchema>;
+export type FoundFile = FileSearchResult["entries"][number];
 
 export const HomeFileErrorCodeSchema = z.enum([
   "not_found",
@@ -120,11 +144,18 @@ const base = { ...RunnerConnectionFenceSchema.shape, requestId: z.uuid() };
 export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...base,
+    type: z.literal("host.home-files.interface"),
+    custom: z.string().regex(/^[0-9a-f]{40}$/u),
+    release: z.string().regex(/^[0-9a-f]{40}$/u),
+  }),
+  z.strictObject({
+    ...base,
     expectedDirectoryRevision: LocalFileRevisionSchema.optional(),
     expectedRootScope: LocalFileRevisionSchema.optional(),
     limit: z.number().int().min(1).max(localFilesMaximumPageEntries),
     offset: z.number().int().min(0).max(localFilesMaximumDirectoryOffset),
     pathSegmentsBase64: z.array(LocalPathSegmentBase64Schema).max(256),
+    root: HomeFileRootKindSchema.optional(),
     type: z.literal("host.home-files.list"),
   }),
   z.strictObject({
@@ -144,6 +175,13 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     allowTilde: z.boolean().optional(),
     path: z.string().min(1).max(4_096),
     type: z.literal("host.home-files.resolve"),
+  }),
+  z.strictObject({
+    ...base,
+    query: z.string().max(fileSearchQueryMax),
+    /** Agent home without one. */
+    root: TaskFileRootSchema.optional(),
+    type: z.literal("host.home-files.search"),
   }),
   z.strictObject({
     ...base,
@@ -192,6 +230,19 @@ export type HostHomeFileRequest = z.infer<typeof HostHomeFileRequestSchema>;
 
 export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
   z.strictObject({
+    kind: z.literal("interface"),
+    merged: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/u)
+      .optional(),
+    /** The build's folder under `interface-update`, there until the next one. */
+    path: z
+      .string()
+      .regex(/^[A-Za-z0-9]+\/build$/u)
+      .optional(),
+    reason: z.string().max(240).optional(),
+  }),
+  z.strictObject({
     kind: z.literal("list"),
     listing: LocalDirectoryListingSchema,
     rootScope: LocalFileRevisionSchema,
@@ -216,6 +267,7 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     name: z.string().min(1).max(1_024),
     rootScope: LocalFileRevisionSchema,
   }),
+  z.strictObject({ ...FileSearchResultSchema.shape, kind: z.literal("search") }),
   z.strictObject({
     kind: z.literal("download"),
     length: z.number().int().nonnegative().max(uiBuildMaximumBytes),

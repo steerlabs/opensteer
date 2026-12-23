@@ -389,7 +389,7 @@ describe("the shelf on a phone", () => {
     expect(staged.remove).toHaveBeenCalledExactlyOnceWith("file:///private/beach.jpg.draft");
   });
 
-  it("keeps one status line: waiting, then a failure with Retry, then a notice to dismiss", async () => {
+  it("keeps one status line: waiting, then a failure to try again, then a notice to dismiss", async () => {
     const { client } = await host();
     const waiting = stagedFiles([attachment("notes.pdf", { status: "uploading" })], {
       waiting: true,
@@ -412,7 +412,7 @@ describe("the shelf on a phone", () => {
     const notice = stagedFiles([], { notice: "A message holds at most 10 files." });
     view.render(<Shelf hostClient={client} places={null} staged={notice} />);
     expect(view.container.textContent).toContain("A message holds at most 10 files.");
-    act(() => labelled(view.container, "Dismiss")!.click());
+    act(() => labelled(view.container, "Close")!.click());
     expect(notice.dismissNotice).toHaveBeenCalledOnce();
   });
 

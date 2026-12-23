@@ -82,7 +82,7 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
         detail: missed ? `Update ${missed} didn't install.` : "The download didn't finish.",
       };
     return {
-      primary: { label: "Check again", command: "check", busy: false },
+      primary: { label: "Try again", command: "check", busy: false },
       fallback: null,
       detail: state.follows.reachable
         ? `Getting ${name}'s version…`
@@ -204,7 +204,7 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
         };
       }
       return {
-        primary: { label: "Check again", command: "install", busy: false },
+        primary: { label: "Try again", command: "install", busy: false },
         fallback: downloadFallback,
         detail: error ?? "No newer Beta release was found yet.",
       };

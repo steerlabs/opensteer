@@ -23,6 +23,7 @@ export const usageLimitContinuationCause = "usage-limit-recovery";
  */
 export const recoveryNoteCauses: ReadonlySet<string> = new Set([
   "run-recovery",
+  "manual-continuation",
   usageLimitContinuationCause,
 ]);
 

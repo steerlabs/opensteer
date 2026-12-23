@@ -15,6 +15,7 @@ import {
   createId,
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
+  usageLimitContinuationCause,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type {
@@ -292,7 +293,11 @@ async function buildContext(
   };
 }
 
-async function runTurn(session: HarnessSession, text: string): Promise<void> {
+async function runTurn(
+  session: HarnessSession,
+  text: string,
+  overrides: Partial<HarnessInput> = {},
+): Promise<void> {
   await session.execute({
     context: {
       assignment: null,
@@ -300,7 +305,7 @@ async function runTurn(session: HarnessSession, text: string): Promise<void> {
       threadState: { previousAssignment: null, previousRun: null },
     },
     environment: {},
-    inputs: [humanInput(text)],
+    inputs: [{ ...humanInput(text), ...overrides }],
     reports: { messages: [], omittedCount: 0, throughSequence: null },
     requestedBy: createId("user"),
     runId: createId("run"),
@@ -691,90 +696,106 @@ describe("Claude harness T3 parity overhaul", () => {
   });
 
   describe("4. Resume rewind, interrupted turn flag, binary realpath & transcript invalidation", () => {
-    it("rewinds resumeSessionAt past interrupted tool stubs and sets CLAUDE_CODE_RESUME_INTERRUPTED_TURN", async () => {
-      const reference = randomUUID();
-      const seenOptions: Options[] = [];
-      const history: SessionMessage[] = [
-        {
-          type: "user",
-          uuid: "u1",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: { role: "user", content: "Run tests" },
-        },
-        {
-          type: "assistant",
-          uuid: "a1",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: {
-            role: "assistant",
-            model: "claude-sonnet-4-6",
-            content: [
-              { type: "tool_use", id: "t1", name: "Bash", input: { command: "pnpm test" } },
-            ],
+    it.each([
+      ["run-recovery", true],
+      [usageLimitContinuationCause, true],
+      ["assignment-result", false],
+      // A person's own message after Stop is a new message, whatever the history ends on.
+      [null, false],
+    ])(
+      "goes on with an interrupted turn only for a continuation (%s)",
+      async (cause, continues) => {
+        const reference = randomUUID();
+        const seenOptions: Options[] = [];
+        const history: SessionMessage[] = [
+          {
+            type: "user",
+            uuid: "u1",
+            session_id: reference,
+            parent_tool_use_id: null,
+            parent_agent_id: null,
+            message: { role: "user", content: "Run tests" },
           },
-        },
-        {
-          type: "user",
-          uuid: "stub-tool-result",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: "t1",
-                is_error: true,
-                content: "The user doesn't want to proceed with this tool use.",
-              },
-            ],
+          {
+            type: "assistant",
+            uuid: "a1",
+            session_id: reference,
+            parent_tool_use_id: null,
+            parent_agent_id: null,
+            message: {
+              role: "assistant",
+              model: "claude-sonnet-4-6",
+              content: [
+                { type: "tool_use", id: "t1", name: "Bash", input: { command: "pnpm test" } },
+              ],
+            },
           },
-        },
-        {
-          type: "user",
-          uuid: "stub-interrupt",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: {
-            role: "user",
-            content: [{ type: "text", text: "[Request interrupted by user for tool use]" }],
+          {
+            type: "user",
+            uuid: "stub-tool-result",
+            session_id: reference,
+            parent_tool_use_id: null,
+            parent_agent_id: null,
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "t1",
+                  is_error: true,
+                  content: "The user doesn't want to proceed with this tool use.",
+                },
+              ],
+            },
           },
-        },
-      ];
+          {
+            type: "user",
+            uuid: "stub-interrupt",
+            session_id: reference,
+            parent_tool_use_id: null,
+            parent_agent_id: null,
+            message: {
+              role: "user",
+              content: [{ type: "text", text: "[Request interrupted by user for tool use]" }],
+            },
+          },
+        ];
 
-      expect(claudeResumeSessionAt(history)).toBe("a1");
-      expect(claudeHistoryEndsOnFailedRequest(history)).toBe(false);
+        expect(claudeResumeSessionAt(history)).toBe("a1");
+        expect(claudeHistoryEndsOnFailedRequest(history)).toBe(false);
 
-      const sdk: ClaudeAgentSdk = {
-        getSessionMessages: async () => history,
-        query: ({ options }) => {
-          seenOptions.push(options);
-          return scriptedHandle([
-            initFrame(reference),
-            successFrame(reference, "Resumed cleanly."),
-          ]);
-        },
-      };
+        const sdk: ClaudeAgentSdk = {
+          getSessionMessages: async () => history,
+          query: ({ options }) => {
+            seenOptions.push(options);
+            return scriptedHandle([
+              initFrame(reference),
+              successFrame(reference, "Resumed cleanly."),
+            ]);
+          },
+        };
 
-      const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
-      const observer = observe(session.events);
-      await runTurn(session, "Continue");
-      await session.stop();
-      await observer.done;
-      await adapter.close();
+        const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
+        const observer = observe(session.events);
+        await runTurn(
+          session,
+          "Continue",
+          cause === null ? {} : { author: { cause, kind: "platform" }, kind: "continuation" },
+        );
+        await session.stop();
+        await observer.done;
+        await adapter.close();
 
-      expect(seenOptions[0]?.resume).toBe(reference);
-      expect(seenOptions[0]?.resumeSessionAt).toBe("a1");
-      expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBe("1");
-      expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_REASON).toBe("user_resume");
-      expect(seenOptions[0]?.settings).toMatchObject({ precomputeCompactionEnabled: false });
-    });
+        expect(seenOptions[0]?.resume).toBe(reference);
+        expect(seenOptions[0]?.resumeSessionAt).toBe(continues ? "a1" : undefined);
+        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBe(
+          continues ? "1" : undefined,
+        );
+        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_REASON).toBe(
+          continues ? "user_resume" : undefined,
+        );
+      },
+    );
 
     it("does not set CLAUDE_CODE_RESUME_INTERRUPTED_TURN when history ends on a <synthetic> failed request", async () => {
       const reference = randomUUID();
@@ -813,7 +834,10 @@ describe("Claude harness T3 parity overhaul", () => {
 
       const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
       const observer = observe(session.events);
-      await runTurn(session, "Try again");
+      await runTurn(session, "Go on", {
+        author: { cause: "run-recovery", kind: "platform" },
+        kind: "continuation",
+      });
       await session.stop();
       await observer.done;
       await adapter.close();
@@ -1119,11 +1143,20 @@ describe("Claude harness T3 parity overhaul", () => {
       expect(failed.data.message).toContain("Supervised");
     });
 
-    it("proactively downgrades bypassPermissions to default with user notice when settings disable it", async () => {
+    it.each([
+      { disabled: {}, mode: "auto", says: "runs in Auto" },
+      {
+        disabled: { disableAutoMode: "disable" },
+        mode: "default",
+        says: "asks before each action",
+      },
+    ])("runs Full access as $mode when settings disable it", async ({ disabled, mode, says }) => {
       const configDir = await makeTempDir("claude-bypass-disabled-");
       await writeFile(
         join(configDir, "settings.json"),
-        JSON.stringify({ permissions: { disableBypassPermissionsMode: "disable" } }),
+        JSON.stringify({
+          permissions: { disableBypassPermissionsMode: "disable", ...disabled },
+        }),
       );
       const seenModes: Array<{ mode: unknown; allowSkip: unknown }> = [];
       const sdk: ClaudeAgentSdk = {
@@ -1133,7 +1166,10 @@ describe("Claude harness T3 parity overhaul", () => {
             allowSkip: options.allowDangerouslySkipPermissions,
           });
           const id = providerSessionIdOf(options);
-          return scriptedHandle([initFrame(id), successFrame(id, "Ran in default mode.")]);
+          return scriptedHandle([
+            initFrame(id, { permissionMode: options.permissionMode }),
+            successFrame(id, "Done."),
+          ]);
         },
       };
 
@@ -1147,7 +1183,7 @@ describe("Claude harness T3 parity overhaul", () => {
       await observer.done;
       await adapter.close();
 
-      expect(seenModes).toEqual([{ mode: "default", allowSkip: undefined }]);
+      expect(seenModes).toEqual([{ mode, allowSkip: undefined }]);
       const notices = observer.events.filter(
         (e) => e.type === "assistant.message" && e.data.phase === "commentary",
       );
@@ -1156,10 +1192,10 @@ describe("Claude harness T3 parity overhaul", () => {
         notices[0]?.type === "assistant.message" &&
           notices[0].data.content[0]?.type === "text" &&
           notices[0].data.content[0].text,
-      ).toContain("approval checks");
+      ).toContain(says);
     });
 
-    it("reactively downgrades bypassPermissions to default and retries when startup refuses bypassPermissions", async () => {
+    it("retries in Auto when startup refuses bypassPermissions", async () => {
       const seenModes: (string | undefined)[] = [];
       const sdk: ClaudeAgentSdk = {
         query: ({ options }) => {
@@ -1173,7 +1209,10 @@ describe("Claude harness T3 parity overhaul", () => {
               throw new Error("Claude Code exited with code 1");
             });
           }
-          return scriptedHandle([initFrame(id), successFrame(id, "Recovered in default mode.")]);
+          return scriptedHandle([
+            initFrame(id, { permissionMode: "auto" }),
+            successFrame(id, "Recovered."),
+          ]);
         },
       };
 
@@ -1184,13 +1223,13 @@ describe("Claude harness T3 parity overhaul", () => {
       await observer.done;
       await adapter.close();
 
-      expect(seenModes).toEqual(["bypassPermissions", "default"]);
+      expect(seenModes).toEqual(["bypassPermissions", "auto"]);
       expect(observer.events.some((e) => e.type === "run.failed")).toBe(false);
       const texts = observer.events
         .filter((e) => e.type === "assistant.message")
         .map((e) => (e.data.content[0]?.type === "text" ? e.data.content[0].text : ""));
-      expect(texts.some((t) => t.includes("refused Full access"))).toBe(true);
-      expect(texts).toContain("Recovered in default mode.");
+      expect(texts.some((t) => t.includes("turn Full access off"))).toBe(true);
+      expect(texts).toContain("Recovered.");
     });
 
     it("wires onUserDialog (resume_return) and onElicitation (form & choice) through Opensteer requests", async () => {

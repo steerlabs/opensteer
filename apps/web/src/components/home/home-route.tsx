@@ -2,11 +2,19 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
-  accessModeConflict,
   accountGettingReady,
+  assertMessageLogin,
+  enqueueDraft,
+  localRow,
+  placementForSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useClientConnection, useHomeSuggestions, useWorkspaceWake } from "@opensteer/client/react";
+import {
+  useClientConnection,
+  useHomeSuggestions,
+  useTaskStarts,
+  useWorkspaceWake,
+} from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
 import {
@@ -14,7 +22,10 @@ import {
   composerDrafts,
   holdsContent,
   homeDraftId,
+  useDraftPick,
 } from "../composer-drafts.js";
+import { HeldStarts } from "../agent-activity.js";
+import { startTaskCommand, storageUnavailable } from "../../host/message-outbox.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
 import { ExecutionControls, useModelPickerActions } from "../execution-controls.js";
@@ -23,19 +34,19 @@ import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
 import { hostMessageOutbox } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { act, ActionNotDone, failureWords } from "../use-action.js";
+import { ActionNotDone } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
 import { homeChoice } from "../workspace/navigation.js";
 import { SheetHandle } from "../workspace/sheet-handle.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
-import { HomeAsks, useHomeAsks } from "./home-asks.js";
+import { HomeAsks, useHomeAsks } from "../asks-in-place.js";
 import { AddDeviceCards } from "./add-device-cards.js";
 import { TaskPlace } from "./task-place.js";
 import { TasksHome } from "./tasks-home.js";
-import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
+import { ComposerNoticeArea, ComposerNotice } from "../composer-notices.js";
 
 type ComposerSuggestion = { readonly key: number; readonly text: string; readonly home?: boolean };
 
@@ -55,10 +66,11 @@ export function HomeRoute() {
   // A group deleted since the address was made is no group.
   const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
   const sheet = useHomeSheet();
-  const setParam = (name: "folder" | "group", value: string | null) => {
+  const place: HomeDraftProps["onPlace"] = (change) => {
     const next = new URLSearchParams(params);
-    if (value === null) next.delete(name);
-    else next.set(name, value);
+    for (const [name, value] of Object.entries(change))
+      if (value === null) next.delete(name);
+      else next.set(name, value);
     // The same entry, so the page beside Home keeps what it saved there.
     setParams(next, { replace: true, state });
   };
@@ -68,8 +80,7 @@ export function HomeRoute() {
       folder={initialFolder}
       group={group}
       key={draftKey ?? draftId}
-      onClearFolder={() => setParam("folder", null)}
-      onGroup={(id) => setParam("group", id)}
+      onPlace={place}
       sheet={sheet}
     />
   );
@@ -93,10 +104,11 @@ interface HomeDraftProps {
   readonly folder: string | null;
   /** The group of the person's the task starts in. */
   readonly group: TaskGroupView | null;
-  /** Starts it in Agent home instead. */
-  readonly onClearFolder: () => void;
-  /** Starts it in another group of the person's, or in none. */
-  readonly onGroup: (groupId: string | null) => void;
+  /** Starts it in another folder (null: Agent home) or another group of the person's (null: none). */
+  readonly onPlace: (place: {
+    readonly folder?: string | null;
+    readonly group?: string | null;
+  }) => void;
   readonly sheet: ReturnType<typeof useHomeSheet>;
 }
 
@@ -104,7 +116,12 @@ function HomeDraft(props: HomeDraftProps) {
   const { hostClient, snapshot } = useShell();
   const navigate = useNavigate();
   const { draftKey, sheet } = props;
-  const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
+  const { state } = useLocation();
+  const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(() =>
+    typeof state?.interfaceTask === "string"
+      ? { key: 0, text: state.interfaceTask, home: true }
+      : null,
+  );
   const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
     const draft = draftKey && composerDrafts.read(draftKey);
     return Boolean(draft && holdsContent(draft));
@@ -118,7 +135,7 @@ function HomeDraft(props: HomeDraftProps) {
   return (
     <TasksHome
       composer={
-        <>
+        <ComposerNoticeArea>
           <HomeAsks />
           <MainComputerHeldNotice />
           <NewTaskComposer
@@ -128,7 +145,7 @@ function HomeDraft(props: HomeDraftProps) {
             }
             suggestion={suggestion}
           />
-        </>
+        </ComposerNoticeArea>
       }
       firstRun={firstRun}
       header={
@@ -138,7 +155,7 @@ function HomeDraft(props: HomeDraftProps) {
             onToggle={sheet.setOpen}
             open={sheet.open}
             title="New task"
-            tone={asked ? "needs-you" : null}
+            tone={asked ? "asking" : null}
           />
         ) : (
           <AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />
@@ -180,8 +197,7 @@ function NewTaskComposer({
   draftKey,
   folder,
   group,
-  onClearFolder,
-  onGroup,
+  onPlace,
   onSuggestionApplied,
   suggestion,
 }: HomeDraftProps & {
@@ -190,97 +206,50 @@ function NewTaskComposer({
 }) {
   const { nav } = useWorkspace();
   const shell = useShell();
-  const { createThreadAndSend, hostClient, snapshot } = shell;
+  const { hostClient, snapshot } = shell;
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
   const { scope } = useClientConnection(hostClient.connection);
   const scopeKey = clientScopeKey(scope);
-  const generation = useSyncExternalStore(composerDrafts.subscribe, () => {
-    const draft = draftKey && composerDrafts.read(draftKey);
-    return draft && draft.startPending !== false ? (draft.startGeneration ?? null) : null;
-  });
+  const outbox = hostMessageOutbox(hostClient);
+  const starts = useTaskStarts(outbox);
   const draft = draftKey ? composerDrafts.read(draftKey) : null;
-  const legacyStart = draft?.start !== undefined;
-  const [journal, setJournal] = useState<{
-    scope: string;
-    generation: string;
-    previousLogin: boolean;
-    resume: boolean;
-  } | null>(null);
-  const [discardError, setDiscardError] = useState<string | null>(null);
+  const pick = useDraftPick(draftKey);
   const [editorVersion, setEditorVersion] = useState(0);
-  const activeJournal =
-    journal?.scope === scopeKey && journal.generation === generation ? journal : null;
-  const previousLogin =
-    Boolean(scopeKey && draft?.startScope && draft.startScope !== scopeKey) ||
-    activeJournal?.previousLogin === true;
-  const resume = !previousLogin && (legacyStart || activeJournal?.resume === true);
-  const startOwnerBound = draft?.startScope !== undefined;
-  useEffect(() => {
-    if (!scopeKey || !draftKey || !generation) return;
-    let active = true;
-    void Promise.all([
-      heldTaskStart(scopeKey, draftKey, generation),
-      startOwnerBound ? false : belongsToPreviousLogin(scopeKey, draftKey, generation),
-    ]).then(
-      ([resume, previousLogin]) => {
-        if (active) setJournal({ scope: scopeKey, generation, resume, previousLogin });
-      },
-      () => {},
-    );
-    return () => {
-      active = false;
-    };
-  }, [scopeKey, draftKey, generation, startOwnerBound]);
   const context = useComposerContext({ auto: true, draftKey, hostClient });
   const placeContext = useMemo(() => ({ context, hostClient }), [context, hostClient]);
   const canCreate = snapshot.can?.createTasks === true;
   const agentHome = snapshot.personalSettings?.agentHome ?? null;
   const {
-    accessMode,
     // Named in the line under the composer, not among its settings.
     controls: { computer, ...settings },
     execution,
-    selectComputer,
+    pickComputer,
     chosenEnvironmentId,
     target,
     releaseWorkspace,
-  } = useNewTaskExecution(shell, folder ? null : agentHome, {
+  } = useNewTaskExecution(shell, pick, folder ? null : agentHome, {
     scope: scopeKey,
     target: draft?.workspaceTarget,
   });
-  const pickerActions = useModelPickerActions(hostClient, shell.reportActionError);
+  const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
     blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
-    selectedPlacement,
     selection,
   } = execution;
   const activeComputer = execution.computers.selected;
-  const wake = useWorkspaceWake(
-    hostClient,
-    resume ? null : activeComputer,
-    chosenEnvironmentId,
-    scopeKey,
-    !resume
-      ? {
-          target,
-          home: execution.computers.options.find((item) => item.home),
-          select: selectComputer,
-        }
-      : undefined,
-  );
+  const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
+    target,
+    home: execution.computers.options.find((item) => item.home),
+    select: pickComputer,
+  });
   const startingSelection = wake && !wake.sends ? null : selection;
-  const canCreateThread = resume || (canCreate && startingSelection !== null);
+  const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
-  const accessConflict = selectedPlacement
-    ? accessModeConflict(accessMode, selectedPlacement)
-    : null;
-  const sendBlocked = hostMessageOutbox(hostClient)
-    ? resume
-      ? null
-      : accessConflict
+  const sendBlocked = outbox
+    ? execution.accessReason
     : presentClientIssue({ code: "storage-unavailable" }).title;
   const attachmentTarget =
     draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
@@ -290,7 +259,7 @@ function NewTaskComposer({
     if (suggestion.home) {
       const homeComputer = execution.computers.options.find((computer) => computer.home);
       if (homeComputer && activeEnvironmentId !== homeComputer.environmentId)
-        selectComputer(homeComputer.environmentId);
+        pickComputer(homeComputer.environmentId);
     }
     // The editor reads its initial text on mount. Reload it after saving the suggestion.
     setEditorVersion((version) => version + 1);
@@ -317,165 +286,145 @@ function NewTaskComposer({
     };
   }, [draftKey, suggestion]);
 
-  // Not started offline or refused: the composer keeps the draft and says why.
+  // The task just sent opens once the Home has made it, unless the person is writing another.
+  const [sentKey, setSentKey] = useState<string | null>(null);
+  const startedId = sentKey === null ? undefined : starts.started.get(sentKey)?.threadId;
+  const openStarted = useEffectEvent((threadId: string) => {
+    setSentKey(null);
+    const written = draftKey ? composerDrafts.read(draftKey) : null;
+    if (!written || !holdsContent(written)) nav.openConversation(nav.threadPath(threadId));
+  });
+  useEffect(() => {
+    if (startedId !== undefined) openStarted(startedId);
+  }, [startedId]);
+
+  // The whole new task goes to this device's outbox, its AI included, and leaves the draft there.
   const startThread = async (
     body: string,
-    {
-      attachments,
-      places,
-      idempotencyKey,
-      draftRevision,
-      quotedMessageId,
-      scope: submittingScope,
-    }: Pick<
-      ComposerSubmission,
-      "attachments" | "places" | "idempotencyKey" | "quotedMessageId" | "draftRevision" | "scope"
-    >,
+    { draftRevision, pick: sentPick, scope: submittingScope, ...submission }: ComposerSubmission,
   ) => {
     if (
-      !canCreateThread ||
-      previousLogin ||
-      (!resume &&
-        target &&
+      !canCreate ||
+      startingSelection === null ||
+      (target &&
         (target.scope !== clientScopeKey(submittingScope) ||
-          target.environmentId !== startingSelection?.environmentId))
+          target.environmentId !== startingSelection.environmentId))
     )
       throw new ActionNotDone({ kind: "not-sent", issue: null });
-    const message = {
-      attachments,
-      body,
-      ...(places.length > 0 ? { places } : {}),
-      idempotencyKey,
-      ...(quotedMessageId ? { quotedMessageId } : {}),
-    };
-    const expected = draftKey && composerDrafts.read(draftKey)?.startGeneration;
-    const login = clientScopeKey(submittingScope);
-    try {
-      const thread = await act(
-        hostClient,
-        { label: "start this task", done: "started", happened: "this task started" },
-        () =>
-          createThreadAndSend(message, canCreate ? startingSelection : null, accessMode, {
-            draftKey,
-            confirmLegacy: legacyStart,
-            draftRevision,
-            ...(folder ? { folder } : {}),
-            ...(group ? { groupId: group.id } : {}),
-            scope: submittingScope,
-          }),
-      );
-      if (!thread.preserveDraft) nav.openConversation(nav.threadPath(thread.id));
-      return thread;
-    } catch (error) {
-      const reason = failureWords(error);
-      if (
-        reason &&
-        draftKey &&
-        expected &&
-        login === clientScopeKey(hostClient.connection.getSnapshot().scope)
-      ) {
-        const held = composerDrafts.read(draftKey);
-        if (held?.startGeneration === expected && held.startScope === login && held.editId)
-          void composerDrafts
-            .handBack(draftKey, { edit: (text) => text, reason }, held.editId)
-            .catch(() => {});
-      }
-      throw error;
+    if (!outbox || !draftKey || !draftRevision || !submittingScope) throw storageUnavailable();
+    const assertLogin = () =>
+      assertMessageLogin(submittingScope, hostClient.connection.getSnapshot().scope);
+    const key = await enqueueDraft(
+      outbox,
+      submittingScope,
+      startTaskCommand(
+        { ...submission, body },
+        {
+          accessMode: execution.accessMode,
+          folder,
+          groupId: group?.id,
+          selection: startingSelection,
+        },
+      ),
+      {
+        target: draftKey,
+        revision: draftRevision,
+        draftKey,
+        assertCurrent: () => {
+          assertLogin();
+          composerDrafts.bindSend(draftKey, clientScopeKey(submittingScope)!, draftRevision);
+        },
+      },
+    );
+    const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
+    if (cleared) {
+      setSentKey(key);
+      releaseWorkspace();
+      void outbox.forgetHandoff(submittingScope, key).catch(() => {});
     }
+    return cleared;
   };
+  const startEntries = useMemo(
+    () => (userId ? starts.rows.map((row) => localRow(row, userId)) : []),
+    [starts.rows, userId],
+  );
   return (
     <>
-      {previousLogin ? (
-        <p role="status">This draft belongs to your previous sign-in.</p>
-      ) : (
-        <>
-          {!resume && wake ? (
-            <div className="task-wake" role="status">
-              <span>{wake.message}</span>
-              {wake.action ? (
-                <button type="button" className="btn btn--small" onClick={wake.action.run}>
-                  {wake.action.label}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          <TaskPlace
-            computer={computer}
-            // A start being finished already has its place.
-            fixed={resume}
-            folder={folder}
-            group={group}
-            groups={snapshot.taskGroups}
-            hostClient={hostClient}
-            onClearFolder={() => {
-              onClearFolder();
-              // Its name and its menu go with the folder: the person goes back to the words.
-              inputRef.current?.focus();
-            }}
-            onGroup={onGroup}
-            startingEnvironmentIds={settings.startingEnvironmentIds}
-          >
-            <Composer
-              attachments={attachmentTarget}
-              autoFocus
-              dictationScope={`${deploymentId}/${userId}/new-task`}
-              disabled={!canCreateThread}
-              draftKey={draftKey}
-              workspaceTarget={target}
-              footerExtras={<ExecutionControls {...settings} {...pickerActions} />}
-              inputRef={inputRef}
-              key={editorVersion}
-              onReloadDraft={() => {
-                releaseWorkspace();
-                if (draftKey) setAsideStagedFiles(draftKey).forget();
-                context.reset();
-                const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
-                if (saved) context.restore(saved);
-                setEditorVersion((version) => version + 1);
-              }}
-              connection={hostClient.connection}
-              onSend={startThread}
-              placeContext={placeContext}
-              placeholder={
-                resume
-                  ? "Finish starting this task…"
-                  : wake
-                    ? "Write a task…"
-                    : placeholderFor(selection !== null, blockedPlacement, canCreate)
-              }
-              references={(query) => personalReferenceCandidates(hostClient, query)}
-              sendBlocked={sendBlocked}
-              sendLabel={resume ? "Resume task" : "Start task"}
-            />
-          </TaskPlace>
-        </>
-      )}
-      {draftKey && (generation || legacyStart) ? (
-        <button
-          className="btn btn--ghost btn--small"
-          onClick={() => {
-            void composerDrafts.discard(draftKey, draft?.revision).then((outcome) => {
-              if (outcome !== "discarded") {
-                setDiscardError(
-                  outcome === "queued"
-                    ? "This draft has already entered the send queue."
-                    : "Couldn't discard this draft. Try again.",
-                );
-                return;
-              }
-              setDiscardError(null);
-              releaseWorkspace();
-              setAsideStagedFiles(draftKey).forget();
-              context.reset();
-              setEditorVersion((version) => version + 1);
-            });
+      {userId ? (
+        <HeldStarts
+          client={hostClient}
+          entries={startEntries}
+          onRestored={(key) => {
+            const command = starts.rows.find(({ localId }) => localId === key)?.command;
+            if (command?.type === "thread.start")
+              onPlace({ folder: command.folder ?? null, group: command.groupId ?? null });
           }}
-          type="button"
-        >
-          Discard draft
-        </button>
+          viewerUserId={userId}
+        />
       ) : null}
-      {discardError ? <p role="status">{discardError}</p> : null}
+      {wake ? (
+        <ComposerNotice about="computer" action={wake.action} title={wake.message} tone="waiting" />
+      ) : null}
+      <TaskPlace
+        computer={computer}
+        folder={folder}
+        group={group}
+        groups={snapshot.taskGroups}
+        hostClient={hostClient}
+        onClearFolder={() => {
+          onPlace({ folder: null });
+          // Its name and its menu go with the folder: the person goes back to the words.
+          inputRef.current?.focus();
+        }}
+        onGroup={(id) => onPlace({ group: id })}
+        startingEnvironmentIds={settings.startingEnvironmentIds}
+      >
+        <Composer
+          attachments={attachmentTarget}
+          autoFocus
+          dictationScope={`${deploymentId}/${userId}/new-task`}
+          disabled={!canCreateThread}
+          draftKey={draftKey}
+          workspaceTarget={target}
+          footerExtras={<ExecutionControls {...settings} {...pickerActions} />}
+          inputRef={inputRef}
+          key={editorVersion}
+          onReloadDraft={() => {
+            releaseWorkspace();
+            if (draftKey) setAsideStagedFiles(draftKey).forget();
+            context.reset();
+            const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
+            if (saved) context.restore(saved);
+            setEditorVersion((version) => version + 1);
+          }}
+          connection={hostClient.connection}
+          onSend={startThread}
+          placeContext={placeContext}
+          placeholder={
+            wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)
+          }
+          references={(query) => personalReferenceCandidates(hostClient, query)}
+          commands={
+            startingSelection
+              ? placementForSelection(environmentPlacements, startingSelection)?.commands
+              : undefined
+          }
+          files={
+            activeEnvironmentId
+              ? {
+                  client: hostClient,
+                  computer: activeComputer?.name ?? null,
+                  place: {
+                    environmentId: activeEnvironmentId,
+                    ...(folder ? { folder } : {}),
+                  },
+                }
+              : null
+          }
+          sendBlocked={sendBlocked}
+          sendLabel="Start task"
+        />
+      </TaskPlace>
       <UsageNotice
         placements={environmentPlacements}
         returnFocusTo={inputRef}

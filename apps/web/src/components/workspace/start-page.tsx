@@ -74,7 +74,7 @@ import { browserHere, hereMachine, useBrowserHere, useHereId } from "../computer
 import { Icon, type IconName } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SiteMark } from "../site-mark.js";
-import { useToastToolbar } from "../toast.js";
+import { usePopUpToolbar } from "../pop-up.js";
 import { TaskMark, WorkingRing } from "./task-mark.js";
 import { ProfileAvatar } from "./identity.js";
 import {
@@ -265,7 +265,7 @@ export const StartPage = memo(function StartPage({
   const { nav, startPage } = useWorkspace();
   const pins = useStartPagePins(hostClient);
   const hereId = useHereId();
-  const toolbarRef = useToastToolbar();
+  const toolbarRef = usePopUpToolbar();
   const navigate = useNavigate();
   const arrived = useRef(false);
   const snapshot = useHostSelector(hostClient, selectStart, sameStart);

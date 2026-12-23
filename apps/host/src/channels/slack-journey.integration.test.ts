@@ -22,7 +22,7 @@
  *  4. Delivery failures: a rate limit is retried after the delay Slack names; a timeout and a
  *     5xx are unknown and never posted again; Disconnect cancels the parts not sent and leaves
  *     the one in flight uncertain.
- *  5. A Request raised in a chat task posts only "This task needs you: <link>", and a "yes" in
+ *  5. A Request raised in a chat task posts only "Waiting for an answer: <link>", and a "yes" in
  *     the chat is ordinary input, never an answer to it.
  */
 import { randomBytes } from "node:crypto";
@@ -466,11 +466,11 @@ describe("Slack on bridges, end to end", () => {
       },
     });
     const line = await vi.waitFor(() => {
-      const posted = slack.posted.find(({ text }) => text.startsWith("This task needs you:"));
+      const posted = slack.posted.find(({ text }) => text.startsWith("Waiting for an answer:"));
       if (!posted) throw new Error("The chat was not told the task needs the person");
       return posted;
     }, 20_000);
-    expect(line.text).toMatch(/^This task needs you: \S+$/u);
+    expect(line.text).toMatch(/^Waiting for an answer: \S+$/u);
     expect(line.text).toContain(run.threadId);
     expect(line).toMatchObject({ channel: dmChannelId, threadTs: null });
     // A "yes" in the chat is a message to the task, never an answer to what it asked.

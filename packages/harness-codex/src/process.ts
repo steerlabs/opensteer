@@ -167,7 +167,7 @@ export class CodexStdioClient {
         "--stdio",
       ],
       cwd: options.cwd,
-      environment: options.environment,
+      environment: { ...options.environment, CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Opensteer" },
       executable: options.launch.executable,
     };
     // The wrapper runs last so the Runner's containment sees the complete
@@ -217,7 +217,7 @@ export class CodexStdioClient {
             new OpensteerError({
               code: "harness_error",
               details: { code, signal, ...(stderr ? { stderr } : {}) },
-              message: `Codex app-server exited unexpectedly (${formatExit(code, signal)})`,
+              message: `Codex app-server exited unexpectedly (${formatExit(code, signal)}).`,
             }),
           );
         });

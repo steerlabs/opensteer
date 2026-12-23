@@ -34,7 +34,7 @@ vi.mock("@opensteer/client/host", async (load) => ({
   ),
 }));
 
-const { resetAnswerFilesForTests, useAnswerFiles } = await import("./answer-files.js");
+const { resetAnswerFilesForTests, useAnswerFiles, useEditFiles } = await import("./answer-files.js");
 type Files = ReturnType<typeof useAnswerFiles>;
 
 const discardAttachment = vi.fn(async () => undefined);
@@ -76,7 +76,7 @@ afterEach(async () => {
 describe("answer files", () => {
   it("keeps its copies apart from the task's message draft, and clears copies no answer holds", async () => {
     await render(true);
-    expect(platform.removeAnswerDraftFiles).toHaveBeenCalledOnce();
+    expect(platform.removeHeldDraftFiles).toHaveBeenCalledOnce();
     await pickPassport();
     expect(platform.importAttachment).toHaveBeenCalledWith(
       { deploymentId: "dep_1", kind: "answer", requestId, userId: "usr_1" },
@@ -123,6 +123,26 @@ describe("answer files", () => {
       ["visa", "Pasted.png"],
     ]);
     expect(current!.notice).toBe("A pasted image could not be read.");
+  });
+
+  it("adds to a waiting message being edited the same way, and calls it a message", async () => {
+    const messageId = "msg_00000000-0000-4000-8000-000000000001";
+    function Edit() {
+      current = useEditFiles(client, messageId);
+      return null;
+    }
+    root = createRoot(document.createElement("div"));
+    await act(async () => root!.render(<Edit />));
+    platform.chooseFiles.mockResolvedValueOnce(
+      Array.from({ length: 11 }, (_, index) => platform.chosenFile(`page-${index}.jpg`)),
+    );
+    await act(async () => current!.pick("message", "files"));
+    expect(platform.importAttachment).toHaveBeenCalledWith(
+      { deploymentId: "dep_1", kind: "edit", messageId, userId: "usr_1" },
+      expect.objectContaining({ name: "page-0.jpg" }),
+    );
+    expect(current!.items).toHaveLength(10);
+    expect(current!.notice).toBe("A message holds at most 10 files.");
   });
 
   it("sets the files aside once the question closes, wherever it was closed", async () => {

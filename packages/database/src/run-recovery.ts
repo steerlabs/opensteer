@@ -701,6 +701,7 @@ export async function recoverPreStartBrokenSessionTransaction(
       ? await computeFreshSessionInitialContext(tx, {
           threadId: run.threadId,
           seedSequence: seed.seedSequence,
+          runOrdinal: run.runOrdinal,
           boundary: await freshContextBoundary(tx, run),
         })
       : null;
@@ -735,7 +736,7 @@ export async function recoverPreStartBrokenSessionTransaction(
       continuationIdentity:
         session.continuationIdentity === null ? null : jsonValue(session.continuationIdentity),
       createdAt: now,
-      harnessInstanceId: session.harnessInstanceId,
+      harnessInstanceId: run.harnessInstanceId,
       id: replacementSessionId,
       leaseExpiresAt: null,
       leaseTokenHash: null,
@@ -758,6 +759,15 @@ export async function recoverPreStartBrokenSessionTransaction(
       initialContext: initialContext ? jsonValue(initialContext) : null,
       providerRetry: null,
       providerSessionId: replacementSessionId,
+      reportContext: jsonValue({
+        // A change this Run already started with is still what happened to the task.
+        executionChange: {
+          kind: "handoff" as const,
+          from: session.continuationIdentity?.driverKind ?? null,
+          to: session.continuationIdentity?.driverKind ?? null,
+        },
+        ...run.reportContext!,
+      }),
       status: "queued",
     })
     .where("id", "=", run.id)

@@ -28,7 +28,7 @@ const tasksList = (page: Page) => page.getByRole("list", { name: "Tasks", exact:
 const doneList = (page: Page) => page.getByRole("list", { name: "Done", exact: true });
 const doneLine = (page: Page) => page.getByRole("button", { name: /^Done, \d+ tasks?$/u });
 const groupRow = (page: Page, group: string, id: string) => {
-  const working = ":is(.side-task--working, .side-task--waiting, .side-task--needs-you)";
+  const working = ":is(.side-task--working, .side-task--waiting, .side-task--asking)";
   if (group === "done")
     return doneList(page).locator(`.side-task[data-thread-id="${id}"] .side-task__main`);
   const selector = `.side-task${group === "working" ? working : `:not(${working})`}`;
@@ -211,15 +211,14 @@ try {
   await step(page, "07-done-composer-says-sending-reopens", async () => {
     await groupRow(page, "done", unread).click();
     const composer = page.locator(".input-surface");
-    await composer.locator(".input-surface__done").waitFor();
-    const text = (await composer.locator(".input-surface__done").innerText())
-      .replace(/\s+/gu, " ")
-      .trim();
+    const done = page.locator(".composer-notice", { hasText: "Done." });
+    await done.waitFor();
+    const text = (await done.innerText()).replace(/\s+/gu, "");
     const inputs = await composer.getByRole("textbox", { name: "Message", exact: true }).count();
     const reopen = await composer.getByRole("button", { name: "Reopen", exact: true }).count();
     expectThat(
       { text, inputs, reopen },
-      text === "Done · Sending reopens it" && inputs === 1 && reopen === 0,
+      text === "Done.Sendingreopensit." && inputs === 1 && reopen === 0,
       "Done composer text, its message input or its lack of a Reopen button is wrong",
     );
     return { text, inputs, reopen };
@@ -230,7 +229,7 @@ try {
       .getByRole("group", { name: "This task", exact: true })
       .getByRole("button", { name: "Reopen", exact: true })
       .click();
-    await page.locator(".input-surface__done").waitFor({ state: "hidden" });
+    await page.locator(".composer-notice", { hasText: "Done." }).waitFor({ state: "hidden" });
     await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
     await capture(page, "08-reopened-composer");
     const observed = await state(page, unread);

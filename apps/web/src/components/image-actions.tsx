@@ -5,7 +5,7 @@ import type { ThreadId } from "@opensteer/core";
 import type { FileResource, FileSource } from "@opensteer/protocol";
 import { canCopyImages, copyImage, saveFile } from "./file-actions.js";
 import { Popover } from "./popover.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 
 /** Reads an image's original, only once an action asks for it. */
 export type ImageRead = () => Promise<File>;
@@ -75,18 +75,18 @@ export interface ImageActions {
  * viewer's own buttons. Each acts on the original, not the preview on screen.
  */
 export function useImageActions(read: ImageRead | null): ImageActions {
-  const toast = useToast();
+  const popUps = usePopUps();
   const [menu, setMenu] = useState<{
     readonly anchor: HTMLElement;
     readonly at: { readonly x: number; readonly y: number };
   } | null>(null);
   const failed = (fallback: string) => (error: unknown) =>
-    toast.error(error instanceof ImageUnavailableError ? error.message : fallback);
+    popUps.failed(error instanceof ImageUnavailableError ? error.message : fallback);
   const copy =
     read && canCopyImages()
       ? () => {
           void copyImage(read).then(
-            () => toast.success("Image copied"),
+            () => popUps.done("Image copied"),
             failed("Couldn't copy this image."),
           );
         }

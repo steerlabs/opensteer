@@ -2,6 +2,7 @@ import {
   attachmentMaxBytes,
   detectImageMediaType,
   DeploymentIdSchema,
+  MessageIdSchema,
   RequestIdSchema,
   ThreadIdSchema,
   UserIdSchema,
@@ -15,14 +16,10 @@ import { shareFileBytes } from "./share-file-bytes.js";
 import type { HostClient } from "@opensteer/client/host";
 import { discardPastedImage } from "../../modules/composer-editor/files.js";
 
-import type {
-  AttachmentDraftScope,
-  FirstMessageAttachmentDraftScope,
-  LocalAttachmentDraftScope,
-} from "./attachment-draft-scope.js";
+import type { LocalAttachmentDraftScope } from "./attachment-draft-scope.js";
 
 export type {
-  AnswerAttachmentDraftScope,
+  HeldAttachmentDraftScope,
   AttachmentDraftScope,
   FirstMessageAttachmentDraftScope,
   LocalAttachmentDraftScope,
@@ -61,22 +58,22 @@ function draftDirectory(scope: LocalAttachmentDraftScope): Directory {
   return new Directory(userDraftDirectory(scope), draftLeaf(scope));
 }
 
-const answerLeafPrefix = "answer-";
+const heldLeaf = /^(?:answer|edit)-(.+)$/u;
 
 /**
- * Deletes this person's answer copies that no open answer holds. An answer's
- * files live only while the app holds it, so after a restart, or once a
- * question closed elsewhere, nothing else would ever remove them.
+ * Deletes this person's copies for answers and edits that are no longer open. Those files live
+ * only while the app holds what they are for, so after a restart, or once it closed elsewhere,
+ * nothing else would ever remove them.
  */
-export function removeAnswerDraftFiles(
+export function removeHeldDraftFiles(
   scope: { readonly deploymentId: string; readonly userId: string },
   keep: ReadonlySet<string>,
 ): void {
   const directory = userDraftDirectory(scope);
   if (!directory.exists) return;
   for (const entry of directory.list()) {
-    if (!(entry instanceof Directory) || !entry.name.startsWith(answerLeafPrefix)) continue;
-    if (keep.has(entry.name.slice(answerLeafPrefix.length))) continue;
+    const held = entry instanceof Directory ? heldLeaf.exec(entry.name)?.[1] : undefined;
+    if (held === undefined || keep.has(held)) continue;
     try {
       entry.delete();
     } catch {
@@ -93,7 +90,9 @@ function draftLeaf(scope: LocalAttachmentDraftScope): string {
     case "home-intro":
       return "home-intro";
     case "answer":
-      return `${answerLeafPrefix}${RequestIdSchema.parse(scope.requestId)}`;
+      return `answer-${RequestIdSchema.parse(scope.requestId)}`;
+    case "edit":
+      return `edit-${MessageIdSchema.parse(scope.messageId)}`;
     case "new-task":
       return /^[\w-]{1,200}$/u.test(scope.draftId)
         ? `new-task-${scope.draftId}`
@@ -252,62 +251,6 @@ export function openChatDraftFile(scope: LocalAttachmentDraftScope, localUri: st
 export function removeChatDraftFile(scope: LocalAttachmentDraftScope, localUri: string): void {
   const file = scopedChatDraftFile(scope, localUri);
   if (file.exists) file.delete();
-}
-
-/**
- * Copy a first message's private file into the scope of the Thread it started.
- * The same source always names the same destination. The caller keeps the
- * first message's source until the Thread's pending command has been saved and
- * the first message's own pending record has been cleared successfully.
- */
-export async function copyFirstMessageDraftFileToThread(
-  intro: FirstMessageAttachmentDraftScope,
-  thread: AttachmentDraftScope,
-  localUri: string,
-): Promise<string | null> {
-  const source = scopedChatDraftFile(intro, localUri);
-  const directory = draftDirectory(thread);
-  if (intro.deploymentId !== thread.deploymentId || intro.userId !== thread.userId) {
-    throw new Error("This draft file cannot move to another account or Home.");
-  }
-  // The pending command already holds an uploaded attachment reference.
-  if (!source.exists) return null;
-  if (source.size > attachmentMaxBytes) {
-    throw new Error("This draft file is no longer on this phone. Pick it again.");
-  }
-  const destination = new File(directory, source.name);
-  if (destination.exists) {
-    if (sameDraftBytes(source, destination)) return destination.uri;
-    // An interrupted copy may leave a shorter file at this stable URI.
-    // A same-size disagreement is not safe to overwrite as a retry.
-    if (destination.size >= source.size) {
-      throw new Error("The draft copy differs from the selected file. Pick it again.");
-    }
-    destination.delete();
-  }
-  directory.create({ idempotent: true, intermediates: true });
-  try {
-    await source.copy(destination);
-  } catch (error) {
-    if (destination.exists && !sameDraftBytes(source, destination)) destination.delete();
-    throw error;
-  }
-  if (!sameDraftBytes(source, destination)) {
-    if (destination.exists) destination.delete();
-    throw new Error("The selected file changed while it was being copied. Pick it again.");
-  }
-  return destination.uri;
-}
-
-function sameDraftBytes(source: File, destination: File): boolean {
-  const digest = source.md5;
-  return (
-    source.exists &&
-    destination.exists &&
-    destination.size === source.size &&
-    digest !== null &&
-    digest === destination.md5
-  );
 }
 
 /** Native share sheet for a Host original; the temporary copy is app-owned. */

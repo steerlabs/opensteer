@@ -151,7 +151,7 @@ vi.mock("../voice/use-voice-value.js", () => ({
   useVoiceOn: () => false,
   useVoiceValue: () => false,
 }));
-vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
+vi.mock("../thread/first-messages.js", () => ({ FirstMessages: () => null }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
@@ -207,7 +207,7 @@ vi.mock("../ui/ai-sharing.js", () => ({
   authorizeAiSharing: async () => true,
   useAiSharing: () => null,
 }));
-vi.mock("../navigation-header.js", () => ({ useMenuAttention: () => 0 }));
+vi.mock("../navigation-header.js", () => ({ useAsking: () => false }));
 vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   ...(await actual<typeof import("../ui/mobile-client-context.js")>()),
   useMobileClient: () => ({

@@ -1,12 +1,15 @@
 import { MenuView, type MenuAction, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   waitingMessageRows,
+  waitingMove,
+  waitingSwitches,
   type HostClient,
   type MessageEntry,
+  type ThreadPlacementOption,
   type TranscriptEntry,
   type WaitingInput,
 } from "@opensteer/client/host";
-import type { ContentPart } from "@opensteer/core";
+import { attachmentMaxBytes, type ContentPart } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -36,7 +39,9 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { EditedMark } from "./edited-mark.js";
 import type { LinkAction } from "./link-context.js";
 import { Message } from "./transcript.js";
-import type { WaitingEdit, WaitingEditController } from "./waiting-edit.js";
+import { AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AttachMenu } from "./attach-menu.js";
+import { editField, type WaitingEdit, type WaitingEditController } from "./waiting-edit.js";
 import { failureWords } from "../ui/client-feedback.js";
 
 /**
@@ -59,10 +64,13 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
    * sends what is held, and the list says so. Its rows say Held either way.
    */
   readonly resumable?: boolean;
+  /** The task's own choice of AI, which a waiting message can switch from. */
+  readonly choice: Parameters<typeof waitingSwitches>[1];
+  readonly placements: readonly ThreadPlacementOption[];
   readonly threadId: string;
   readonly viewerUserId: string | null;
 }): ReactNode {
-  const { editing, hostClient, items, threadId } = props;
+  const { choice, editing, hostClient, items, placements, threadId } = props;
   const [busyId, setBusyId] = useState<string | null>(null);
   const busy = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -73,6 +81,18 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
   const rows = useMemo(
     () => waitingMessageRows(items, props.local, props.transcript),
     [items, props.local, props.transcript],
+  );
+  const switches = useMemo(
+    () =>
+      waitingSwitches(
+        rows.map(({ entry, input, key }) => ({
+          key,
+          execution: input?.execution ?? entry.execution ?? null,
+        })),
+        choice,
+        placements,
+      ),
+    [choice, placements, rows],
   );
   const localKeys = useRef(new Set<string>());
   localKeys.current = new Set(
@@ -107,7 +127,15 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
         () => hostClient.steerThreadInput(threadId, item.messageId),
         "That message could not be steered into the current run.",
       );
-    else if (id === "remove" && item.kind === "message" && item.canCancel)
+    else if ((id === "earlier" || id === "later") && item.canMove) {
+      const before = waitingMove(items, item.messageId, id);
+      if (before !== undefined)
+        void act(
+          item.messageId,
+          () => hostClient.moveThreadInput(threadId, item.messageId, before),
+          "That message could not be moved.",
+        );
+    } else if (id === "remove" && item.kind === "message" && item.canCancel)
       void act(
         item.messageId,
         () => hostClient.cancelThreadInput(threadId, item.messageId),
@@ -157,7 +185,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
       ) : null}
       {shown.map(({ input: item, entry, key }) => {
         const index = item ? items.indexOf(item) : -1;
-        const actions = item ? menuActions(item, editable(item)) : [];
+        const actions = item ? menuActions(items, item, editable(item)) : [];
         const row = (
           <Animated.View
             key={key}
@@ -166,7 +194,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
             layout={LinearTransition.duration(duration.enter)}
           >
             {edit && edit.messageId === item?.messageId ? (
-              <WaitingEditor edit={edit} editing={editing} />
+              <WaitingEditor edit={edit} editing={editing} hostClient={hostClient} />
             ) : (
               <>
                 <WaitingBubble
@@ -188,6 +216,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
                         held={props.paused}
                         index={index}
                         item={item}
+                        switchesTo={switches.get(key)}
                       />
                     )}
                     {item.edit === null ? null : <EditedMark messageId={item.messageId} />}
@@ -214,6 +243,10 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
                       />
                     ) : null}
                   </View>
+                ) : switches.has(key) ? (
+                  <AppText role="caption" style={styles.localSwitch} tone="muted">
+                    {switches.get(key)}
+                  </AppText>
                 ) : null}
               </>
             )}
@@ -224,7 +257,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
       {fold}
       {orphan && edit !== null ? (
         <Animated.View entering={enter} exiting={exit}>
-          <WaitingEditor edit={edit} editing={editing} />
+          <WaitingEditor edit={edit} editing={editing} hostClient={hostClient} />
         </Animated.View>
       ) : null}
       {failure === null ? null : (
@@ -238,7 +271,9 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
   );
 });
 
-type WaitingAction = LinkAction & { readonly image: "pencil" | "arrow.turn.down.right" | "trash" };
+type WaitingAction = LinkAction & {
+  readonly image: "pencil" | "arrow.turn.down.right" | "arrow.up" | "arrow.down" | "trash";
+};
 
 /** A queued message's actions, in the platform's menu under its ellipsis. */
 function MessageActions(props: {
@@ -286,11 +321,23 @@ function MessageActions(props: {
 }
 
 /** What a hold or the ellipsis offers: only what the Host will take from this reader. */
-function menuActions(item: WaitingInput, editable: boolean): WaitingAction[] {
+function menuActions(
+  items: readonly WaitingInput[],
+  item: WaitingInput,
+  editable: boolean,
+): WaitingAction[] {
+  const moves = (direction: "earlier" | "later"): boolean =>
+    item.canMove && waitingMove(items, item.messageId, direction) !== undefined;
   return [
     ...(editable ? [{ group: 0, id: "edit", image: "pencil" as const, title: "Edit" }] : []),
     ...(item.canSteer && item.lease.kind !== "other"
       ? [{ group: 0, id: "steer", image: "arrow.turn.down.right" as const, title: "Steer" }]
+      : []),
+    ...(moves("earlier")
+      ? [{ group: 0, id: "earlier", image: "arrow.up" as const, title: "Move up" }]
+      : []),
+    ...(moves("later")
+      ? [{ group: 0, id: "later", image: "arrow.down" as const, title: "Move down" }]
       : []),
     ...(item.canCancel
       ? [{ group: 1, id: "remove", image: "trash" as const, title: "Remove" }]
@@ -329,15 +376,20 @@ function WaitingBubble(props: {
 
 const ignoreAction = () => {};
 
-/** Where the item stands: next, queued, or held on another device. */
+/** Where the item stands and the AI it switches to, or who holds it on another device. */
 function WaitingStatus(props: {
   readonly count: number;
   /** Waiting behind a Stop rather than its turn. */
   readonly held: boolean;
   readonly index: number;
   readonly item: WaitingInput;
+  readonly switchesTo: string | undefined;
 }): ReactNode {
-  const { item } = props;
+  const { item, switchesTo } = props;
+  const about = [
+    switchesTo,
+    item.waitsForBackgroundWork ? "after background work ends" : null,
+  ].filter(Boolean);
   if (item.lease.kind === "other")
     return (
       <AppText role="caption" style={styles.status} tone="muted">
@@ -350,11 +402,12 @@ function WaitingStatus(props: {
     <AppText
       accessibilityLabel={`${props.held ? "Held" : "Queued"} message ${props.index + 1} of ${
         props.count
-      }${item.next ? ", up next" : ""}`}
+      }${item.next ? ", up next" : ""}${about.map((words) => `, ${words}`).join("")}`}
       role="caption"
+      style={styles.status}
       tone="muted"
     >
-      {props.held ? "Held" : item.next ? "Up next" : "Queued"}
+      {[props.held ? "Held" : item.next ? "Up next" : "Queued", ...about].join(" · ")}
     </AppText>
   );
 }
@@ -367,9 +420,12 @@ function WaitingStatus(props: {
 function WaitingEditor(props: {
   readonly edit: WaitingEdit;
   readonly editing: WaitingEditController;
+  readonly hostClient: HostClient;
 }): ReactNode {
   const { edit, editing } = props;
   const { draft } = edit;
+  const { files } = editing;
+  const shelf = useAnswerShelf(files.items, files.notice, edit.phase === "saving");
   const input = editing.field;
   const locked = edit.phase === "saving" || edit.draft.loading;
   const notice = editNotice(edit);
@@ -394,14 +450,21 @@ function WaitingEditor(props: {
           ))}
         </View>
       )}
+      <AnswerFileShelf
+        files={files}
+        hostClient={props.hostClient}
+        sending={edit.phase === "saving"}
+        shelf={shelf}
+      />
       <View style={[styles.editBubble, locked && styles.editBubbleLocked]}>
-        {/* No image paste: a waiting message can lose parts in an edit, never gain them. */}
         <ComposerEditor
           accessibilityLabel="Edit message"
           autoFocus={Platform.OS === "ios"}
           editable={!locked}
           maxHeight={editMaxHeight}
           onChangeText={editing.change}
+          maxImageBytes={attachmentMaxBytes}
+          onPasteImages={(pasted) => void files.paste(editField, pasted)}
           paddingVertical={editPadding}
           style={styles.editInput}
           placeholder={draft.parts.length > 0 ? "No words, just what’s attached" : "Message"}
@@ -410,6 +473,18 @@ function WaitingEditor(props: {
         />
       </View>
       <View style={styles.editFoot}>
+        <AttachMenu
+          blocked={locked ? "Your message is on its way." : null}
+          held={files.items.length}
+          holder="message"
+          onPick={(from) => void files.pick(editField, from)}
+          onTake={(photo) => void files.take(editField, photo)}
+          tabs={null}
+        >
+          <View style={styles.menu}>
+            <Symbol name="paperclip" size={15} tint={color.muted} />
+          </View>
+        </AttachMenu>
         {notice === null ? (
           <AppText role="caption" tone="muted">
             {edit.phase === "opening" || edit.phase === "away"
@@ -584,6 +659,7 @@ const styles = StyleSheet.create({
   editBubbleLocked: { borderColor: color.emberLine },
   editInput: { marginHorizontal: space[16] - 1.5 },
   editFoot: { alignItems: "center", flexDirection: "row", gap: space[12], minHeight: touchTarget },
+  localSwitch: { textAlign: "right" },
   notice: { flexShrink: 1 },
   parts: {
     flexDirection: "row",

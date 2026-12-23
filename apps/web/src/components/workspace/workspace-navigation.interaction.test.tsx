@@ -670,20 +670,17 @@ describe("focus never lands on the body", () => {
 });
 
 describe("a task asking something", () => {
-  it("comes first, says what it asks on its own row, and opens on the question beside the place", async () => {
+  it("says so with one dot on its own row, and opens on the question beside the place", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     const snapshot = client.getSnapshot();
-    const asking = taskList(snapshot).open.find((row) => row.tone === "needs-you");
+    const asking = taskList(snapshot).open.find((row) => row.tone === "asking");
     const ask = taskAttention(snapshot).find(({ threadId }) => threadId === asking?.threadId);
     if (!asking || !ask) throw new Error("The mock lists no task asking something");
     const tasks = element(".side-section--tasks");
     const row = element(`.side-task[data-thread-id="${asking.threadId}"]`);
-    expect(tasks.querySelector(".side-task[data-thread-id]")?.className).toContain(
-      "side-task--needs-you",
-    );
-    expect(row.querySelector(".side-task__ask")?.textContent).toBe(ask.title);
-    expect(row.querySelector(".task-state--needs-you")).not.toBeNull();
+    expect(row.querySelectorAll(".task-state--asking")).toHaveLength(1);
+    expect(row.textContent).not.toContain(ask.title);
     const open = row.querySelector<HTMLAnchorElement>(".side-task__main")!;
     expect(open.getAttribute("aria-label")).toBe(`${asking.title} — asking: ${ask.title}`);
     expect(tasks.textContent).not.toMatch(/needs? you/iu);
@@ -868,12 +865,12 @@ describe("sidebar Tasks until Done", () => {
 });
 
 describe("narrow screens", () => {
-  it("≤ 900px: the drawer's button carries how many questions are waiting", async () => {
+  it("≤ 900px: the drawer's button only opens the drawer, however much waits", async () => {
     await mount("/", { width: 820 });
     const button = element<HTMLButtonElement>(".conv-header .drawer-btn");
-    const waiting = taskAttention(client.getSnapshot()).length;
-    expect(waiting).toBeGreaterThan(0);
-    expect(button.getAttribute("aria-label")).toMatch(/^Open sidebar, \d+ /u);
+    expect(taskAttention(client.getSnapshot()).length).toBeGreaterThan(0);
+    expect(button.getAttribute("aria-label")).toBe("Open sidebar");
+    expect(button.textContent).toBe("");
   });
 
   it("≤ 700px: a place opens full screen with the conversation as a sheet", async () => {

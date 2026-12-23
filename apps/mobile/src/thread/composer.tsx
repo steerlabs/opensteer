@@ -5,22 +5,16 @@ import {
   type ThreadTranscriptSnapshot,
 } from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
-import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
+import { assertMessageLogin, enqueueDraft, hostMessageOutbox } from "@opensteer/client/host";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { clientIssue } from "@opensteer/client/feedback";
+import { clientIssue, feedbackActions } from "@opensteer/client/feedback";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { AttachMenu } from "./attach-menu.js";
 import { ComposerField, useComposerRoom } from "./composer-field.js";
-import {
-  activeReferenceQuery,
-  clearReference,
-  ComposerReferencePicker,
-  insertReference,
-  personalReferenceSections,
-} from "../ui/composer-reference-picker.js";
+import { ComposerPicker } from "../ui/composer-reference-picker.js";
 import { useCompactionOffer } from "@opensteer/client/react";
 import {
   commandRequestView,
@@ -28,18 +22,31 @@ import {
   compactionOfferText,
 } from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { EngineMark } from "./settings/engine-mark.js";
-import { useHostSelector, useMainComputerAway, useThreadHandoff } from "@opensteer/client/react";
+import { useDraftPick } from "./use-draft-pick.js";
+import {
+  useHostSelector,
+  useMainComputerAway,
+  useModelName,
+  useTaskExecution,
+} from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import {
+  accessModeLabel,
+  conversationMeter,
   deriveSurface,
+  findRoute,
+  isPlacementPending,
   mutationIdempotencyKey,
+  placementForSelection,
   runStopRequested,
+  threadComposerPlaceholder,
   type HostClient,
   type HostSnapshot,
+  type ThreadPlacementOption,
+  type ThreadSummary,
   type UsageLimitNotice,
 } from "@opensteer/client/host";
 import {
@@ -47,10 +54,7 @@ import {
   type AuthenticatedUser,
   type BrowserPageContentPart,
   type Request,
-  type ModelSelection,
-  type ThreadAccessMode,
 } from "@opensteer/core";
-import type { HarnessModelDescriptor } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -60,8 +64,8 @@ import {
   type ThreadDraftQuote,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import { controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
-import { enter, exit } from "../ui/motion.js";
+import { space, touchTarget, type } from "../theme.js";
+import { enter } from "../ui/motion.js";
 import { useReduceMotion } from "../ui/reduce-motion.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
@@ -70,6 +74,7 @@ import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./compos
 import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
+import { ContextMeter } from "./context-meter.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -86,6 +91,7 @@ import { RequestCard } from "./request-card.js";
 import type { ThreadMutationClaim, ThreadMutationGate } from "./thread-mutation-gate.js";
 import { UsageNotice } from "./usage-notice.js";
 import { setTaskDone, useTaskDoneLine } from "../threads/task-row.js";
+import { ComposerOutcome, ComposerNotice } from "./composer-notice.js";
 
 /**
  * The one surface at the bottom of a Thread: the composer, and whatever
@@ -102,10 +108,27 @@ export const Composer = memo(function Composer(props: {
   readonly menu: ComposerMenu;
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
-  /** What this Thread may do without asking, named in AI settings. */
-  readonly accessMode: ThreadAccessMode;
-  /** The modes this Thread's engine can enforce, or null while it has not said. */
-  readonly accessModes: readonly ThreadAccessMode[] | null;
+  readonly variant?: "conversation" | "work";
+  /** What the task runs on now, which the draft's pick stands over. */
+  readonly choice: Pick<
+    ThreadSummary,
+    | "accessMode"
+    | "context"
+    | "environmentId"
+    | "harnessInstanceId"
+    | "id"
+    | "modelLabel"
+    | "modelSelection"
+    | "nextExecution"
+    | "runnerLabel"
+  >;
+  readonly placements: readonly ThreadPlacementOption[];
+  /** Whether the computer's AIs are read yet; until then a missing one is only on its way. */
+  readonly resources: {
+    readonly loaded: boolean;
+    readonly unreadable: boolean;
+    readonly reconnecting: boolean;
+  };
   /**
    * False while the Host is unreachable. A decision is never queued: its
    * controls stay usable and a tap says it didn't go out.
@@ -117,17 +140,8 @@ export const Composer = memo(function Composer(props: {
   /** An archived Thread keeps its transcript; its bar keeps only a sentence. */
   readonly readOnly?: boolean;
   readonly drafts: ThreadDraftStore;
-  /** The engine's product name, so a refused access mode says which one refuses it. */
-  readonly engineName: string;
-  readonly driverKind?: string | undefined;
-  readonly executionBlockedReason?: string | null;
-  readonly executionPending?: boolean | undefined;
   readonly highlightRequestId: string | null;
   readonly hostClient: HostClient;
-  /** What the next message will run on, in the words the settings sheet uses. */
-  readonly modelLabel: string;
-  readonly model: HarnessModelDescriptor | null;
-  readonly modelOptions: ModelSelection["options"];
   readonly mutationGate: ThreadMutationGate;
   /**
    * The page the person is looking at, included with the next message unless
@@ -146,10 +160,8 @@ export const Composer = memo(function Composer(props: {
   /** Focus after a quote or an edit has been saved in this draft. */
   readonly focusDraft?: number;
   readonly running: boolean;
-  /** A Stop holds messages: the empty bar's circle is Resume, which sends them on. */
-  readonly resumable?: boolean;
-  readonly waitingCount?: number;
-  readonly stoppedByLimit?: boolean;
+  /** What Resume goes on with after a stop or a failure: the empty bar's circle. Null for nothing. */
+  readonly resume?: { readonly runId?: string } | null;
   readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
@@ -172,21 +184,50 @@ export const Composer = memo(function Composer(props: {
   const notifications = useMobileNotifications();
   const { deploymentId, drafts, hostClient, threadId } = props;
   const userId = props.user.id;
-  const handoff = useThreadHandoff(hostClient, threadId, {
-    waiting: props.waitingCount,
-    stopped: props.stoppedByLimit,
-    running: props.running,
-  });
   useDraftVersion(drafts, deploymentId, userId, threadId);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
-  // The caret, as state only so an `@` it follows opens the reference picker.
+  // The caret, as state only so an `@` or `/` it follows opens the picker.
   const [caret, setCaret] = useState(text.length);
   const inView = usePaneInView();
   const quote = draft?.quote ?? null;
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
+  const draftPick = useDraftPick(drafts, deploymentId, userId, threadId);
+  const { choice, placements, resources } = props;
+  const reportPick = useCallback((error: unknown) => {
+    const issue = clientIssue(error, { operation: "action", label: "change this" });
+    if (issue !== null) setFailure(issueLine(issue, `pick:${Date.now()}`));
+  }, []);
+  const execution = useTaskExecution({
+    client: hostClient,
+    draft: draftPick,
+    onError: reportPick,
+    outbox,
+    placements,
+    thread: choice,
+  });
+  const placement = placementForSelection(placements, execution.selection);
+  const route = findRoute(placements, execution.selection);
+  const modelName = useModelName(
+    execution.selection.modelSelection.modelId,
+    route?.model.displayName,
+  );
+  const executionPending = isPlacementPending({
+    placement,
+    reconnecting: resources.reconnecting,
+    resourcesLoaded: resources.loaded,
+    resourcesUnreadable: resources.unreadable,
+    selectionEnvironmentId: choice.environmentId,
+  });
+  const executionBlockedReason = executionPending
+    ? null
+    : placement === null
+      ? "This AI account is no longer here."
+      : placement.available
+        ? null
+        : placement.detail;
   const stopAction = useScreenAction<string | null, void>(
     props.hostClient,
     props.replyStopRunId ? `run-stop:${threadId}:${props.replyStopRunId}` : `task-stop:${threadId}`,
@@ -218,7 +259,7 @@ export const Composer = memo(function Composer(props: {
     label: "resume the task",
     done: "resumed",
     execute: async () => {
-      await hostClient.resumeThreadInputQueue(threadId);
+      await hostClient.resumeThreadInputQueue(threadId, props.resume?.runId);
     },
   });
   // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
@@ -353,7 +394,7 @@ export const Composer = memo(function Composer(props: {
     presenting: room.compact ? inUse : menuHeld,
     quote: quote !== null,
     readOnly,
-    resumable: props.resumable === true && !props.executionBlockedReason && !props.executionPending,
+    resumable: props.resume != null && !executionBlockedReason && !executionPending,
     running: props.running,
     sending,
     text: displayedText,
@@ -365,21 +406,12 @@ export const Composer = memo(function Composer(props: {
   const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
   // A narrow reply lane gives up the microphone before Stop or Send.
   const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
-  const canSend =
-    !handoff.blocked && (view.canSend || (dictating && !disabled && !sending && attachmentsReady));
-  // A typed `@` offers references to put in the words, until the caret leaves it.
-  const referenceQuery =
-    focused && !dictating && !disabled && !textHidden && !answering
-      ? activeReferenceQuery(displayedText, caret)
-      : null;
-  // Read when the picker opens and as the query narrows; nothing subscribes while it is closed.
-  const referenceSections =
-    referenceQuery === null
-      ? []
-      : [
-          placeReferenceSection(places, referenceQuery.query),
-          ...personalReferenceSections(hostClient.getSnapshot(), referenceQuery.query, threadId),
-        ];
+  const canSend = view.canSend || (dictating && !disabled && !sending && attachmentsReady);
+  // While the agent works a message reaches it at once; a held Send waits for its reply to end.
+  const canQueue = props.running && props.variant !== "conversation" && holdsDraft;
+  const queue = canQueue
+    ? { longPress: { label: "Queue message", onPress: () => void send("queue") } }
+    : {};
   const changeText = (next: string): void => {
     draftText.current = next;
     speech.syncDraftText(next);
@@ -426,8 +458,13 @@ export const Composer = memo(function Composer(props: {
     `${deploymentId}/${userId}/${threadId}`,
     useMobileClient().usageNotices,
   );
-  const summarize = compactionOffer.visible && !handoff.notice;
-  const sendMessage = async (scope: ClientScope, sourceText: string): Promise<void> => {
+  const { freshContext } = execution;
+  const summarize = compactionOffer.visible && !freshContext && !execution.execution;
+  const sendMessage = async (
+    scope: ClientScope,
+    sourceText: string,
+    delivery: "auto" | "queue",
+  ): Promise<void> => {
     if (
       !canSend ||
       inFlight.current ||
@@ -472,11 +509,7 @@ export const Composer = memo(function Composer(props: {
       // the Host has them.
       const assertCurrent = () =>
         assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
-      if (handoff.notice) {
-        assertCurrent();
-        await handoff.commit();
-      }
-      const id = await enqueueDraftReply(
+      const id = await enqueueDraft(
         outbox,
         scope,
         {
@@ -487,26 +520,27 @@ export const Composer = memo(function Composer(props: {
             ...carriedPlaces,
             ...attachments,
           ],
-          delivery: "queue",
+          delivery,
+          ...(execution.execution ? { execution: execution.execution } : {}),
           idempotencyKey: mutationIdempotencyKey("message"),
-          ...(handoff.freshContext
-            ? { freshContext: true }
+          ...(freshContext
+            ? { freshContext }
             : summarize
               ? { compaction: "compactFirst" as const }
               : {}),
           ...(quote ? { quotedMessageId: quote.messageId } : {}),
         },
         {
+          target: threadId,
           revision,
           assertCurrent,
-          bindDraft: () => drafts.bindReply(scope, threadId, revision),
+          bindDraft: () => drafts.bindSend(scope, threadId, revision),
           localAttachmentUris: carried.map((item) => item.localUri),
         },
       );
-      if (handoff.freshContext) handoff.cancel();
       void notifications.registration.afterSuccessfulSend();
       const cleared = await drafts
-        .consumeReply(deploymentId, userId, threadId, revision)
+        .consume(deploymentId, userId, threadId, revision, source.pick)
         .catch(() => false);
       if (!cleared) return;
       void outbox.forgetHandoff(scope, id).catch(() => {});
@@ -540,7 +574,7 @@ export const Composer = memo(function Composer(props: {
   const latestSend = useRef({ canSend, sendMessage });
   latestSend.current = { canSend, sendMessage };
   const finishingSend = useRef(false);
-  const send = async (): Promise<void> => {
+  const send = async (delivery: "auto" | "queue" = "auto"): Promise<void> => {
     if (finishingSend.current) return;
     const scope = hostClient.connection.getSnapshot().scope;
     if (!scope) {
@@ -561,7 +595,7 @@ export const Composer = memo(function Composer(props: {
         words = flushed.text;
       }
       if (!mounted.current || !speech.visible.current || !latestSend.current.canSend) return;
-      await latestSend.current.sendMessage(scope, words);
+      await latestSend.current.sendMessage(scope, words, delivery);
     } finally {
       finishingSend.current = false;
     }
@@ -598,6 +632,8 @@ export const Composer = memo(function Composer(props: {
       : null;
 
   const reduceMotion = useReduceMotion();
+  // Writing past an open approval answers it: the Home declines it and gives the agent the words.
+  const approvalOpen = surface?.request.kind === "harness.approval";
   const firstPlace = view.readOnly ? undefined : places.shown[0];
   if (done === "closed")
     return (
@@ -618,21 +654,55 @@ export const Composer = memo(function Composer(props: {
         {reopenLine === null ? null : <ActionLine line={reopenLine} />}
       </ComposerDockRow>
     );
+  const meter = conversationMeter({
+    context: choice.context,
+    model: execution.selection.modelSelection,
+    moving: execution.selection.harnessInstanceId !== choice.harnessInstanceId,
+    placement,
+  });
+  /** Asks the engine to summarize the conversation, once it is done with any reply. */
+  const compact = (): void => {
+    outbox
+      ?.enqueue({
+        type: "thread.sendMessage",
+        threadId,
+        content: [{ type: "text", text: "/compact" }],
+        delivery: "queue",
+        idempotencyKey: mutationIdempotencyKey("message"),
+      })
+      .catch(reportPick);
+  };
   const pills = (
-    <ComposerPills
-      accessMode={props.accessMode}
-      accessModes={props.accessModes}
-      disabledReason={props.settingsDisabledReason}
-      blockedReason={props.executionBlockedReason}
-      pending={props.executionPending}
-      driverKind={props.driverKind}
-      engineName={props.engineName}
-      modelLabel={handoff.model ?? props.modelLabel}
-      model={props.model}
-      modelOptions={props.modelOptions}
-      onOpenModel={() => props.onChangeModel()}
-      onPresent={hold}
-    />
+    <View style={styles.pills}>
+      <View style={styles.model}>
+        <ComposerPills
+          accessMode={execution.accessMode}
+          accessModes={placement?.accessModes ?? null}
+          disabledReason={props.settingsDisabledReason}
+          blockedReason={executionBlockedReason}
+          pending={executionPending}
+          driverKind={placement?.driverKind}
+          engineName={placement?.engineName ?? "AI"}
+          modelLabel={[
+            route?.model.displayName ??
+              (execution.execution ? modelName : choice.modelLabel.trim() || "Choose model"),
+            // An engine that cannot keep the task's mode says the one it will use.
+            execution.accessMode === execution.keptAccessMode
+              ? null
+              : accessModeLabel(execution.accessMode),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          model={route?.model ?? null}
+          modelOptions={execution.selection.modelSelection.options}
+          onOpenModel={() => props.onChangeModel()}
+          onPresent={hold}
+        />
+      </View>
+      {meter ? (
+        <ContextMeter meter={meter} onCompact={compact} onPresent={hold} onSettle={settle} />
+      ) : null}
+    </View>
   );
   // Only a full-width bar can cover the tray's foot. Beside the switch the tray stands alone.
   const tray =
@@ -691,27 +761,31 @@ export const Composer = memo(function Composer(props: {
           <AppText role="caption">Show more requests</AppText>
         </Pressable>
       ) : null}
-      {failure === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine line={failure} onDismiss={() => setFailure(null)} />
-        </View>
+      {view.readOnly ? null : (
+        <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
       )}
+      {done === "reopens" ? (
+        <ComposerNotice icon="checkmark.circle">Done · Sending reopens it</ComposerNotice>
+      ) : null}
+      {(freshContext || summarize) && !answering ? (
+        <ComposerNotice
+          action={
+            freshContext
+              ? { label: feedbackActions.undo, onPress: () => execution.setFreshContext(false) }
+              : { label: compactionKeepLabel, onPress: compactionOffer.dismiss }
+          }
+          icon="sparkles"
+        >
+          {freshContext
+            ? "Your next message starts without earlier messages. The transcript stays here."
+            : compactionOfferText}
+        </ComposerNotice>
+      ) : null}
       {stopAction.line === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine line={stopAction.line} onDismiss={stopAction.dismiss} />
-        </View>
+        <ComposerOutcome line={stopAction.line} onClose={stopAction.dismiss} />
       )}
       {resumeAction.line === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine line={resumeAction.line} onDismiss={resumeAction.dismiss} />
-        </View>
-      )}
-      {draftNotice === null ? null : (
-        <Animated.View entering={enter} exiting={exit} style={styles.failure}>
-          <AppText role="secondary" tone="danger">
-            {draftNotice}
-          </AppText>
-        </Animated.View>
+        <ComposerOutcome line={resumeAction.line} onClose={resumeAction.dismiss} />
       )}
       <DictationRecovery
         deploymentId={deploymentId}
@@ -720,63 +794,23 @@ export const Composer = memo(function Composer(props: {
         onError={setDraftFailure}
         userId={userId}
       />
-      {done === "reopens" ? (
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="caption"
-          style={styles.doneHint}
-          tone="muted"
-        >
-          Done · Sending reopens it
-        </AppText>
-      ) : null}
-      {(handoff.notice || summarize) && !answering ? (
-        <Animated.View entering={enter} exiting={exit} style={styles.compaction}>
-          {handoff.route ? (
-            <>
-              <EngineMark driverKind={handoff.route.fromDriver} />
-              <AppText role="caption" tone="muted">
-                →
-              </AppText>
-              <EngineMark driverKind={handoff.route.toDriver} />
-            </>
-          ) : null}
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={handoff.notice ? 0 : 2}
-            role="caption"
-            style={styles.compactionText}
-            tone="muted"
-          >
-            {handoff.notice ?? compactionOfferText}
-          </AppText>
-          <Pressable
-            accessibilityRole="button"
-            onPress={handoff.notice ? handoff.cancel : compactionOffer.dismiss}
-            style={styles.compactionKeep}
-          >
-            <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption">
-              {handoff.notice ? "Undo" : compactionKeepLabel}
-            </AppText>
-          </Pressable>
-        </Animated.View>
-      ) : null}
-      {view.readOnly ? null : (
-        <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
+      {draftNotice === null ? null : <ComposerNotice tone="failed">{draftNotice}</ComposerNotice>}
+      {failure === null ? null : (
+        <ComposerOutcome line={failure} onClose={() => setFailure(null)} />
       )}
-      {referenceQuery === null ? null : (
-        <ComposerReferencePicker
-          hostClient={hostClient}
-          onPick={(row) => {
-            if (row.kind === "place") {
-              clearReference(input.current, referenceQuery, caret);
-              places.add([row.place]);
-            } else insertReference(input.current, referenceQuery, caret, row.markdown);
-          }}
-          sections={referenceSections}
-        />
-      )}
+      <ComposerPicker
+        caret={caret}
+        commands={placement?.commands}
+        editor={input}
+        files={{ computer: choice.runnerLabel, place: { threadId } }}
+        hostClient={hostClient}
+        onPlace={(place) => places.add([place])}
+        placeSection={(query) => placeReferenceSection(places, query)}
+        text={
+          focused && !dictating && !disabled && !textHidden && !answering ? displayedText : null
+        }
+        threadId={threadId}
+      />
       <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
       <View style={room.compact ? styles.dock : undefined}>
@@ -867,7 +901,11 @@ export const Composer = memo(function Composer(props: {
                       setCaret(next.start);
                     }}
                     placeholder={
-                      firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
+                      approvalOpen
+                        ? threadComposerPlaceholder(false, true)
+                        : firstPlace === undefined
+                          ? props.placeholder
+                          : askAbout(firstPlace.kind)
                     }
                     inputRef={input}
                     value={text}
@@ -937,6 +975,7 @@ export const Composer = memo(function Composer(props: {
                                       ? "Summarize and send"
                                       : "Send message"
                                 }
+                                {...queue}
                                 onPress={() => void send()}
                               />
                             )}
@@ -949,6 +988,7 @@ export const Composer = memo(function Composer(props: {
                 ? {
                     accessory: (
                       <DictationBar
+                        {...queue}
                         canSend={canSend}
                         controller={speech.controller}
                         onSend={() => void send()}
@@ -970,16 +1010,6 @@ export const Composer = memo(function Composer(props: {
 
 const styles = StyleSheet.create({
   done: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[16] },
-  doneHint: { paddingHorizontal: space[16] },
-  compaction: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    paddingLeft: space[16],
-    paddingRight: space[8],
-  },
-  compactionText: { flex: 1, minWidth: 0 },
-  compactionKeep: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
   reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },
   archived: {
     flex: 1,
@@ -988,6 +1018,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[6],
   },
   dock: { gap: space[8] },
-  failure: { paddingHorizontal: space[12] },
   controlsLane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight, minWidth: 0 },
+  // The model gives way to the meter beside it, never the other way round.
+  model: { flexShrink: 1, minWidth: 0 },
+  pills: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
 });

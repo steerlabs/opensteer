@@ -50,6 +50,7 @@ export function createHostApiHandlers(
     HostApiHandlers,
     | "personal.shell.get"
     | "personal.readiness.get"
+    | "tasks.search"
     | "tasks.page"
     | "thread.snapshot.get"
     | "thread.items.page"
@@ -74,6 +75,7 @@ export function createHostApiHandlers(
     | "browser.hosted.hint"
     | "browser.history.get"
     | "browser.history.icons.get"
+    | "thread.backgroundWork.get"
     | "thread.browserUsage.get"
     | "attachment.get"
     | "attachment.upload"
@@ -97,6 +99,7 @@ export function createHostApiHandlers(
     | "tasks.list"
     | "asset.urls"
     | "file.open"
+    | "file.search"
     | "file.content"
     | "thread.messages.list"
     | "thread.inputQueue.get"
@@ -172,10 +175,10 @@ export function createHostApiHandlers(
       : {}),
   };
   return {
-    "ui.get": async (input, context) => {
+    "ui.get": async (_input, context) => {
       if (!ui)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      return rpcSuccess(await ui.get(requireSession(context).user.id, input.previewBuildId));
+      return rpcSuccess(await ui.get(requireSession(context).user.id));
     },
     ...pluginOAuthHandlers(pluginOAuth),
     "plugins.overview.get": async (_input, context) => {

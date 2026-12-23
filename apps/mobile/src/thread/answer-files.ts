@@ -5,9 +5,9 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import {
   openChatDraftFile,
-  removeAnswerDraftFiles,
-  type AnswerAttachmentDraftScope,
+  removeHeldDraftFiles,
   type AttachmentSource,
+  type HeldAttachmentDraftScope,
   type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
@@ -19,7 +19,7 @@ import {
   type AttachmentTarget,
 } from "./attach.js";
 
-/** One file attached to one question's answer. */
+/** One file attached to one question's answer, or added to a waiting message being edited. */
 export interface AnswerFile {
   /** This phone's private copy, which names the file on the tray. */
   readonly key: string;
@@ -81,18 +81,18 @@ const attachWords = { label: "attach this file", done: "attached" } as const;
 const noState: TrayState = { items: [], notice: null };
 
 /**
- * The files a person is attaching to one Request's answers. It outlives the
- * card and the composer that show it, as the Request's session does, so an
- * upload goes on while the person moves between questions or screens.
+ * The files a person is attaching to one Request's answers, or to one message they edit. It
+ * outlives the card and the composer that show it, as the Request's session does, so an upload
+ * goes on while the person moves between questions or screens.
  */
 class AnswerFileTray {
   readonly #client: HostClient;
-  readonly #scope: AnswerAttachmentDraftScope;
+  readonly #scope: HeldAttachmentDraftScope;
   readonly #records = new Map<string, FileRecord>();
   readonly #listeners = new Set<() => void>();
   #state: TrayState = noState;
 
-  constructor(client: HostClient, scope: AnswerAttachmentDraftScope) {
+  constructor(client: HostClient, scope: HeldAttachmentDraftScope) {
     this.#client = client;
     this.#scope = scope;
   }
@@ -105,8 +105,8 @@ class AnswerFileTray {
     return this.#state.items.length > 0;
   }
 
-  get requestId(): string {
-    return this.#scope.requestId;
+  get id(): string {
+    return this.#scope.kind === "answer" ? this.#scope.requestId : this.#scope.messageId;
   }
 
   readonly snapshot = (): TrayState => this.#state;
@@ -136,7 +136,7 @@ class AnswerFileTray {
     this.dismissNotice();
     const notice = await add({
       held: () => this.#state.items,
-      holder: "answer",
+      holder: this.#scope.kind === "answer" ? "answer" : "message",
       keep: async (picked, refuses) => {
         if (refuses(this.#state.items)) return false;
         this.#keep(fieldId, picked);
@@ -300,7 +300,7 @@ const swept = new Set<string>();
 function answerFileTray(
   key: string,
   client: HostClient,
-  scope: AnswerAttachmentDraftScope,
+  scope: HeldAttachmentDraftScope,
 ): AnswerFileTray {
   const existing = trays.get(key);
   if (existing !== undefined && existing.client === client) return existing;
@@ -308,9 +308,9 @@ function answerFileTray(
   const person = JSON.stringify([scope.deploymentId, scope.userId]);
   if (!swept.has(person)) {
     swept.add(person);
-    // No tray outlives the app, so copies no tray holds belong to answers already closed.
+    // No tray outlives the app, so copies no tray holds belong to what is already closed.
     try {
-      removeAnswerDraftFiles(scope, new Set([...trays.values()].map((tray) => tray.requestId)));
+      removeHeldDraftFiles(scope, new Set([...trays.values()].map((tray) => tray.id)));
     } catch {
       // Tried again next launch.
     }
@@ -357,16 +357,28 @@ export function useAnswerFiles(input: {
   /** The question is still waiting on an answer. */
   readonly open: boolean;
 }): AnswerFiles {
-  const { hostClient, open, requestId } = input;
+  const { requestId } = input;
+  return useHeldFiles(input.hostClient, { kind: "answer", requestId }, input.open);
+}
+
+/** The files added to the waiting message being edited, and none while none is. */
+export function useEditFiles(hostClient: HostClient, messageId: string | null): AnswerFiles {
+  return useHeldFiles(hostClient, messageId === null ? null : { kind: "edit", messageId }, true);
+}
+
+function useHeldFiles(
+  hostClient: HostClient,
+  held: { kind: "answer"; requestId: string } | { kind: "edit"; messageId: string } | null,
+  open: boolean,
+): AnswerFiles {
   const { deploymentId, user } = hostClient.getSnapshot();
   const userId = user?.id ?? null;
   const tray =
-    deploymentId !== null && userId !== null
-      ? answerFileTray(JSON.stringify([deploymentId, userId, requestId]), hostClient, {
+    held !== null && deploymentId !== null && userId !== null
+      ? answerFileTray(JSON.stringify([deploymentId, userId, held]), hostClient, {
           deploymentId,
-          kind: "answer",
-          requestId,
           userId,
+          ...held,
         })
       : null;
   const state = useSyncExternalStore(

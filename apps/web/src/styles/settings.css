@@ -368,17 +368,6 @@
   }
 }
 
-/* The AI page's lines hold an engine, its account and its usage, so it takes the
-   width the pane has; everything else keeps a reading measure. Never put
-   `container-type` on `.settings-content`: it traps `position: fixed` nested
-   dialogs and their window drag bands inside the settings pane. */
-@media (min-width: 901px) {
-  .settings-layout:has(.ai-bar, .ai-detail) {
-    --settings-measure: 48rem;
-    --settings-gutter-start: var(--space-32);
-  }
-}
-
 /* One serif title per screen; everything under it speaks in the chrome face. */
 .settings-layout .settings-section__title,
 .settings-layout .page__title {
@@ -535,18 +524,6 @@
   box-shadow:
     var(--edge-mark),
     0 1px 2px var(--scrim-light);
-}
-
-.settings-layout .settings-group--plain {
-  gap: var(--space-2);
-}
-
-.settings-layout .settings-preferences > .card__row {
-  padding: var(--space-12) 0;
-}
-
-.settings-preferences .settings-switch-target {
-  justify-content: flex-end;
 }
 
 .settings-select {
@@ -945,12 +922,6 @@
 .settings-item__confirm-actions {
   display: flex;
   gap: var(--space-8);
-}
-
-.settings-item__error {
-  margin: 0 var(--space-16) var(--space-12);
-  color: var(--red-text);
-  font-size: var(--text-md);
 }
 
 @media (max-width: 560px) {
@@ -1611,12 +1582,6 @@ label.agent-grant__row {
 .agent-grant__empty .card__row-body {
   flex: 1;
 }
-.agent-grant__warning {
-  color: var(--red-text);
-}
-.agent-grant__caution {
-  color: var(--amber-text);
-}
 
 .agent-grant__device-line--under {
   display: none;
@@ -1706,12 +1671,6 @@ a.connected-agents__row:focus-visible {
   vertical-align: middle;
   color: var(--muted);
 }
-.connected-agent__status {
-  align-items: flex-start;
-}
-.connected-agent__status > .status-dot {
-  margin-top: var(--space-6);
-}
 .connected-agent__status-label {
   display: block;
   color: var(--text);
@@ -1753,14 +1712,6 @@ a.connected-agents__row:focus-visible {
 }
 .connected-agent__steps li[data-state="current"] > span {
   border-color: var(--ember);
-}
-.connected-agent__uncertain {
-  border-color: var(--amber-line);
-  background-color: var(--amber-wash);
-  color: var(--amber-text);
-}
-.connected-agent__uncertain strong {
-  color: var(--amber);
 }
 .connected-agent__end {
   margin-top: var(--space-10);
@@ -2240,23 +2191,7 @@ a.connected-agents__row:focus-visible {
   font-size: var(--text-sm);
 }
 
-.agent-who__notice {
-  display: grid;
-  gap: var(--space-6);
-  justify-items: start;
-}
-
-.agent-who__notice p {
-  margin: 0;
-}
-
 .agent-who__notice-title {
-  font-weight: 600;
-}
-
-.agent-consent__warning {
-  margin: 0;
-  color: var(--text);
   font-weight: 600;
 }
 

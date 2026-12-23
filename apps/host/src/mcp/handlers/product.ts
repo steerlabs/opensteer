@@ -56,7 +56,7 @@ import { activityItem, messageItem, taskItem, boundedThreadItems } from "../thre
 import { productToolOutput } from "../tool-output.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { isDeepStrictEqual } from "node:util";
-import { ThreadService } from "../../threads/thread-service.js";
+import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-service.js";
 import { ThreadWaitService } from "../../threads/thread-wait.js";
 import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
@@ -75,6 +75,7 @@ import {
 import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import {
+  AgentThreadStartSchema,
   WorkspaceTargetSchema,
   type HostApiCommand,
   type PersonShowMessage,
@@ -167,12 +168,6 @@ import {
 export interface AgentExecution {
   /** The Home's own environment: a connection's new task runs there. */
   homeEnvironmentFor(ownerId: UserId): Promise<EnvironmentId>;
-}
-
-/** A task started on its own: no parent and no Assignment, so nothing returns. */
-interface StandaloneTask {
-  readonly thread: Thread;
-  readonly expectedHarnessRevision?: number;
 }
 
 const unknownEnvironment = "Selected execution environment does not exist";
@@ -1733,7 +1728,7 @@ export class ProductToolHandlers {
     caller: AgentCaller,
     input: DelegationCall["input"],
     operationKey: string,
-  ): Promise<StandaloneTask | null> {
+  ): Promise<Command<"thread.start"> | null> {
     if (input.taskId) return null;
     const requestId = operationId(
       caller,
@@ -1748,7 +1743,11 @@ export class ProductToolHandlers {
       .where("idempotencyKey", "=", key)
       .executeTakeFirst();
     if (!prior) return null;
-    const requested = prior.payload as Readonly<Record<string, unknown>>;
+    const start = AgentThreadStartSchema.safeParse({
+      ...(typeof prior.payload === "object" ? prior.payload : {}),
+      content: [{ type: "text", text: input.message }],
+    });
+    const requested: Record<string, unknown> = { ...start.data, ...start.data?.execution };
     const requestedEnvironmentId =
       input.computerId === undefined
         ? undefined
@@ -1758,11 +1757,13 @@ export class ProductToolHandlers {
       ...(input.aiAccountId === undefined ? {} : { harnessInstanceId: input.aiAccountId }),
       ...(input.model === undefined ? {} : { modelSelection: input.model }),
       ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.folder === undefined ? {} : { folder: input.folder }),
       ...(input.accessMode === undefined ? {} : { accessMode: input.accessMode }),
       ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
     };
     if (
-      prior.type !== "thread.create" ||
+      prior.type !== "thread.start" ||
+      !start.success ||
       !prior.threadId ||
       Object.entries(asked).some(([field, value]) => !isDeepStrictEqual(requested[field], value))
     )
@@ -1771,106 +1772,79 @@ export class ProductToolHandlers {
         message: "The idempotency key was already used for a different command",
         next: "Use a new operationKey only for a distinct creation.",
       });
-    const { expectedHarnessRevision } = requested;
-    return {
-      thread: await this.#threads.assertTarget(caller, prior.threadId),
-      ...(typeof expectedHarnessRevision === "number" ? { expectedHarnessRevision } : {}),
-    };
+    await this.#threads.assertTarget(caller, prior.threadId);
+    return start.data;
   }
-  async #createConnectionTask(
+  async #continueStandaloneTask(
     caller: Extract<AgentCaller, { kind: "connection" }>,
     input: DelegationCall["input"],
     requestId: string,
-  ): Promise<StandaloneTask> {
-    const { existing, environmentId, harnessInstanceId, modelSelection } =
-      await this.#prepareConnectionDelegation(caller, input);
-    if (existing) return { thread: existing };
-    const normalizedFolder =
-      input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
-    if (input.folder !== undefined && !normalizedFolder) {
-      throw badRequest("Folder must be a valid relative subfolder or absolute path");
-    }
-    if (
-      normalizedFolder &&
-      isAbsoluteThreadFolder(normalizedFolder) &&
-      caller.accessMode !== "full-access"
-    ) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Folders outside Agent home require full access",
-      });
-    }
-    const create = {
-      type: "thread.create" as const,
-      environmentId,
-      harnessInstanceId,
-      modelSelection,
-      accessMode: delegatedAccessMode(caller, input.accessMode),
-      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
-      ...(input.groupId ? { groupId: input.groupId } : {}),
-      title: input.title ?? provisionalThreadTitle(input.message),
-      ...(!input.title ? { generateTitle: true as const } : {}),
-      idempotencyKey: idempotencyKey(caller, requestId, "create"),
+  ) {
+    const { existing: thread } = await this.#prepareConnectionDelegation(caller, input);
+    if (!thread) throw hiddenTarget("Task is unavailable");
+    const send: Command<"thread.sendMessage"> = {
+      type: "thread.sendMessage",
+      delivery: "queue",
+      threadId: thread.id,
+      content: [{ type: "text", text: input.message }],
+      idempotencyKey: idempotencyKey(caller, requestId, "message"),
     };
-    const { thread } = await this.#through(caller, create, (door) =>
-      this.#threads.create(caller, create, {}, door),
+    const result = await this.#through(caller, send, (door) =>
+      this.#threads.sendInput(
+        caller,
+        {
+          threadId: thread.id,
+          requestedBy: caller.userId,
+          content: send.content,
+          policy: "queue",
+          requireUnassigned: true,
+          source: messageSource(caller, requestId),
+          idempotencyKey: send.idempotencyKey,
+        },
+        undefined,
+        door,
+      ),
     );
-    return { thread };
+    return { ...result, thread };
   }
-  /** A Run or program's standalone task, placed as its own delegation would be. */
-  async #createRunStandaloneTask(call: DelegationCall, requestId: string): Promise<StandaloneTask> {
+  async #startStandaloneTask(call: DelegationCall, requestId: string) {
     const { caller, input } = call;
-    const { environment, placement } = await this.prepareDelegation(call);
-    const expected =
-      placement.harnessRevision === undefined
-        ? {}
-        : { expectedHarnessRevision: placement.harnessRevision };
-    const normalizedFolder =
-      input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
-    if (input.folder !== undefined && !normalizedFolder) {
-      throw badRequest("Folder must be a valid relative subfolder or absolute path");
-    }
-    if (
-      normalizedFolder &&
-      isAbsoluteThreadFolder(normalizedFolder) &&
-      caller.accessMode !== "full-access"
-    ) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Folders outside Agent home require full access",
-      });
-    }
-    if (
-      normalizedFolder &&
-      !isAbsoluteThreadFolder(normalizedFolder) &&
-      environment.kind !== "main"
-    ) {
-      throw badRequest("A folder given by a relative path works only on the main computer");
-    }
-    const create = {
-      type: "thread.create" as const,
-      environmentId: environment.id,
-      harnessInstanceId: placement.harnessInstanceId,
-      modelSelection: placement.modelSelection,
-      accessMode: delegatedAccessMode(caller, input.accessMode),
-      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
+    const prior = await this.#priorStandaloneTask(caller, input, call.operationKey);
+    if (prior)
+      return this.#through(caller, prior, (door) =>
+        this.#threads.start(caller, prior, undefined, door),
+      );
+    const placement =
+      caller.kind === "connection"
+        ? await this.#prepareConnectionDelegation(caller, input)
+        : await this.prepareDelegation(call).then(({ environment, placement }) => ({
+            ...placement,
+            environmentId: environment.id,
+          }));
+    const { environmentId, harnessInstanceId, modelSelection } = placement;
+    const accessMode = delegatedAccessMode(caller, input.accessMode);
+    // Use the same field order as a replay parsed from the saved receipt. Input fingerprints include it.
+    const start = AgentThreadStartSchema.parse({
+      type: "thread.start",
+      content: [{ type: "text", text: input.message }],
+      environmentId,
+      execution: { harnessInstanceId, modelSelection, accessMode },
+      ...(input.folder ? { folder: input.folder } : {}),
       ...(input.groupId ? { groupId: input.groupId } : {}),
-      title: input.title ?? provisionalThreadTitle(input.message),
-      ...(!input.title ? { generateTitle: true as const } : {}),
+      ...(input.title ? { title: input.title } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
-    };
-    const { thread } = await this.#through(caller, create, (door) =>
-      this.#threads.create(caller, create, { ...expected, placed: true }, door),
+    });
+    const revision = "harnessRevision" in placement ? placement.harnessRevision : undefined;
+    return this.#through(caller, start, (door) =>
+      this.#threads.start(caller, start, undefined, door, undefined, {
+        ...(caller.kind !== "connection" ? { carried: true } : {}),
+        ...(revision !== undefined ? { expectedHarnessRevision: revision } : {}),
+      }),
     );
-    return { thread, ...expected };
   }
   async opensteer_task_delegate(call: DelegationCall) {
     const task = await this.#delegate(call);
-    if (
-      call.input.mode !== "wait" ||
-      ("disposition" in task &&
-        (task.disposition === "unconfirmed" || task.disposition === "cancelled"))
-    )
+    if (call.input.mode !== "wait" || ("disposition" in task && task.disposition === "cancelled"))
       return task;
     try {
       const wait = await this.opensteer_task_wait({
@@ -1899,57 +1873,11 @@ export class ProductToolHandlers {
         operationKey,
         input.create ? "opensteer_task_create" : "opensteer_task_delegate",
       );
-      // The receipt first: a retry keeps the task and placement it already has.
-      const prior = await this.#priorStandaloneTask(caller, input, operationKey);
-      const { thread: created, expectedHarnessRevision } =
-        prior ??
-        (caller.kind === "connection"
-          ? await this.#createConnectionTask(caller, input, requestId)
-          : await this.#createRunStandaloneTask(call, requestId));
-      const seedKey = idempotencyKey(caller, requestId, "message");
-      const send = () =>
-        this.#through(
-          caller,
-          {
-            type: "thread.sendMessage",
-            threadId: created.id,
-            content: [{ type: "text", text: input.message }],
-            delivery: "queue",
-            idempotencyKey: seedKey,
-          },
-          (door) =>
-            this.#threads.sendInput(
-              caller,
-              {
-                ...(expectedHarnessRevision === undefined ? {} : { expectedHarnessRevision }),
-                threadId: created.id,
-                requestedBy: caller.userId,
-                content: [{ type: "text", text: input.message }],
-                policy: "queue",
-                requireUnassigned: true,
-                source: messageSource(caller, requestId),
-                idempotencyKey: seedKey,
-              },
-              caller.kind === "connection"
-                ? undefined
-                : mutationAdmission(caller, "opensteer_task_send", input, requestId, [created.id]),
-              door,
-            ),
-        );
-      let delivered: Awaited<ReturnType<typeof send>> | undefined;
-      let decision;
-      try {
-        delivered = await send();
-      } catch (error) {
-        if (
-          // A chat bridge marks the incoming message delivered on success. Keep its retry path.
-          (caller.kind === "connection" && caller.chat) ||
-          !canReportPartial(error) ||
-          (prior && error instanceof OpensteerError && error.code === "conflict" && !error.reason)
-        )
-          throw error;
-        decision = taskChangeReceipt(error);
-      }
+      const delivered =
+        caller.kind === "connection" && input.taskId
+          ? await this.#continueStandaloneTask(caller, input, requestId)
+          : await this.#startStandaloneTask(call, requestId);
+      const created = delivered.thread;
       const connectionAuthority = connectionAuthorityForLineage(caller);
       const thread = await this.#store
         .readTask(
@@ -1966,32 +1894,18 @@ export class ProductToolHandlers {
         });
       if (!thread) throw hiddenTarget("Task is unavailable");
       return {
-        ...(delivered
-          ? {
-              initialMessageId: delivered.message.id,
-              disposition: delivered.disposition,
-              ...(delivered.disposition === "cancelled"
-                ? { next: "Task created. The initial message was cancelled and will not run." }
-                : {}),
-            }
-          : {
-              disposition: "unconfirmed" as const,
-              ...(decision
-                ? {
-                    requestId: decision.requestId,
-                    requestLink: decision.link,
-                    waitingFor: decision.waitingFor,
-                    next: "Task created. The initial message is pending. " + decision.next,
-                  }
-                : {
-                    next: "Task created. Initial message delivery is unconfirmed. Check the task before creating another. Reuse the original operationKey for a retry.",
-                  }),
-            }),
+        initialMessageId: delivered.message.id,
+        disposition:
+          delivered.input.state === "cancelled"
+            ? ("cancelled" as const)
+            : delivered.run?.status === "queued"
+              ? ("run-queued" as const)
+              : ("pending" as const),
         assignmentId: null,
         link: formatReferenceLink(thread.id, thread.title),
         threadId: thread.id,
-        runId: delivered?.run?.id ?? null,
-        runStatus: delivered?.run?.status ?? null,
+        runId: delivered.run?.id ?? null,
+        runStatus: delivered.run?.status ?? null,
         status: "open" as const,
         title: thread.title,
         objective: null,
@@ -2028,16 +1942,7 @@ export class ProductToolHandlers {
         if (input.folder !== undefined && !normalizedFolder) {
           throw badRequest("Folder must be a valid relative subfolder or absolute path");
         }
-        if (
-          normalizedFolder &&
-          isAbsoluteThreadFolder(normalizedFolder) &&
-          caller.accessMode !== "full-access"
-        ) {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Folders outside Agent home require full access",
-          });
-        }
+        assertTaskFolderAccess(caller, normalizedFolder ?? undefined);
         if (
           normalizedFolder &&
           !existingThread &&
@@ -2444,7 +2349,6 @@ export class ProductToolHandlers {
       threadId: target.id,
       harnessInstanceId: input.aiAccountId ?? target.harnessInstanceId,
       modelSelection: input.modelSelection ?? target.modelSelection,
-      ...(input.continuation ? { continuation: input.continuation } : {}),
       idempotencyKey: idempotencyKey(
         caller,
         operationId(caller, operationKey, "opensteer_task_configure"),

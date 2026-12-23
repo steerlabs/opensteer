@@ -28,7 +28,7 @@ import type { TabsHoldProps } from "../tabs/pins.js";
  */
 
 const harness = vi.hoisted(() => ({
-  asking: 0,
+  asking: false,
   insets: { bottom: 34, left: 0, right: 0, top: 59 },
   keyboard: false,
   metrics: null as NativeLayoutMetrics | null,
@@ -89,7 +89,7 @@ vi.mock("../ui/symbol.js", () => ({
     <i data-symbol={props.name} data-tint={props.tint} />
   ),
 }));
-vi.mock("../navigation-header.js", () => ({ useMenuAttention: () => harness.asking }));
+vi.mock("../navigation-header.js", () => ({ useAsking: () => harness.asking }));
 vi.mock("../ui/mobile-client-context.js", () => ({ useSelectedHostClient: () => ({}) }));
 vi.mock("../tabs/use-tabs-at-work.js", () => ({
   useTabsGlance: () => ({ open: 3, working: harness.working }),
@@ -129,7 +129,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   Object.assign(harness, {
-    asking: 0,
+    asking: false,
     insets: { bottom: 34, left: 0, right: 0, top: 59 },
     keyboard: false,
     metrics: null,
@@ -426,23 +426,21 @@ describe("the tab dock", () => {
   });
 
   it("marks only the place not in front: what asks on Home from Tabs, an agent at work in Tabs from Home", () => {
-    harness.asking = 2;
+    harness.asking = true;
     harness.working = 1;
     const container = mount({ current: "Tabs" });
     expect(tab(container, "home").getAttribute("aria-label")).toBe(
-      "New task, 2 waiting for your answer",
+      "New task, a question is waiting",
     );
     expect(tab(container, "tabs").getAttribute("aria-label")).toBe("Tabs, an agent is working");
     expect(container.querySelector('[data-testid="tab-dock-home-mark"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="tab-dock-tabs-mark"]')).toBeNull();
     const onHome = mount({ current: "NewTask" });
     // Still said to a screen reader, never drawn on the place in front.
-    expect(tab(onHome, "home").getAttribute("aria-label")).toBe(
-      "New task, 2 waiting for your answer",
-    );
+    expect(tab(onHome, "home").getAttribute("aria-label")).toBe("New task, a question is waiting");
     expect(onHome.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();
     expect(onHome.querySelector('[data-testid="tab-dock-tabs-mark"]')).not.toBeNull();
-    harness.asking = 0;
+    harness.asking = false;
     harness.working = 0;
     const quiet = mount({ current: "Tabs" });
     expect(quiet.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();

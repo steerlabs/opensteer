@@ -3325,6 +3325,59 @@ describe("Runner connection registry", () => {
         await registry.close();
       }
     });
+    it("keeps left-running work of a Runner that reports it, and answers what the Home asks", async () => {
+      const kept = [false, true];
+      const registry = new RunnerRegistry({
+        hooks: {
+          authorize: async () => undefined,
+          onEvent: commitThrough,
+          onBackgroundWork: async () => undefined,
+          onBackgroundReport: async () => kept.shift()!,
+        },
+      });
+      const environmentId = createId("environment");
+      const peer = new MemoryRunnerPeer("left-running");
+      const threadId = createId("thread");
+      const signal = new AbortController().signal;
+      const sent = (type: string) => peer.messages.filter((message) => message.type === type);
+      try {
+        await registerAttached(registry, hello(createId("runner"), environmentId, "boot-1"), peer);
+
+        const report = {
+          ...fenceOf(peer),
+          type: "runner.background-report",
+          reportId: "5b1f0f0e-6a53-4d0c-9c0e-0e2d9d1c1a11",
+          threadId,
+          runId: createId("run"),
+          text: "The build finished.",
+          wakes: true,
+        } as const;
+        await registry.handle(peer, report);
+        expect(sent("host.background-report.ack")).toEqual([]);
+        await registry.handle(peer, report);
+        expect(sent("host.background-report.ack")).toMatchObject([{ reportId: report.reportId }]);
+
+        for (const id of [environmentId, createId("environment")])
+          await registry.stopBackgroundWork(id, threadId, 3);
+        expect(sent("host.background-work.stop")).toMatchObject([{ threadId, through: 3 }]);
+
+        const read = registry.readBackgroundWork(environmentId, threadId, signal);
+        await waitFor(() => sent("host.background-work.read").length === 1);
+        const [asked] = sent("host.background-work.read");
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          type: "runner.background-work.output",
+          requestId: CorrelationIdSchema.parse((asked as { requestId: string }).requestId),
+          output: [{ id: "one", text: "ready" }],
+        });
+        await expect(read).resolves.toEqual([{ id: "one", text: "ready" }]);
+        await expect(
+          registry.readBackgroundWork(createId("environment"), threadId, signal),
+        ).rejects.toMatchObject({ code: "runner_offline" });
+      } finally {
+        await registry.close();
+      }
+    });
     it("acknowledges messagePhaseEvents on host.welcome only when the Runner advertises message-phase-v1", async () => {
       const registry = new RunnerRegistry({
         hooks: { authorize: async () => undefined, onEvent: commitThrough },

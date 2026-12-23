@@ -47,4 +47,4 @@ export const composerMenu = {
     return props.children ?? null;
   },
 };
-export const removeAnswerDraftFiles = vi.fn();
+export const removeHeldDraftFiles = vi.fn();

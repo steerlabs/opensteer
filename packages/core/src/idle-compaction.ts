@@ -10,6 +10,8 @@ export const defaultIdleCompactionPolicy: IdleCompactionPolicy = { mode: "onRetu
 const milliseconds = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ProviderContextMeasurementSchema = z.strictObject({
   usedTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  /** The most the model can hold, when the engine says. */
+  windowTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   measuredAt: milliseconds,
   requestStartedAt: milliseconds.nullable(),
   promptCacheTtlMs: z.union([z.literal(300_000), z.literal(3_600_000)]).nullable(),
@@ -42,6 +44,9 @@ export type CompactionReturnHint = z.infer<typeof CompactionReturnHintSchema>;
 export const NativeCompactionActivitySchema = z.strictObject({
   status: z.enum(["running", "created", "failed", "stopped"]),
   reason: z.enum(["idle", "before-send", "manual", "automatic"]),
+  /** With `created`, when the engine states them: the context's size before and after. */
+  beforeTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  afterTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 export type NativeCompactionActivity = z.infer<typeof NativeCompactionActivitySchema>;

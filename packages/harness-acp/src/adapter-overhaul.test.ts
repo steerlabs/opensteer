@@ -188,7 +188,7 @@ describe("ACP adapter runtime hardening", () => {
           executable: "unused",
         }),
         policy: {
-          cancel: { behavior: "wait-for-prompt", timeoutMs: 40 },
+          cancel: { timeoutMs: 40 },
           clientCapabilities: { elicitation: false, fileSystem: "none", terminal: false },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,
@@ -283,7 +283,6 @@ describe("ACP adapter runtime hardening", () => {
             executable: "unused",
           }),
           policy: {
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: false, fileSystem: "none", terminal: false },
             clientInfo: { name: "opensteer", version: "1.0.0" },
             eagerAuthentication: false,
@@ -370,7 +369,6 @@ describe("ACP adapter runtime hardening", () => {
             executable: "unused",
           }),
           policy: {
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: false, fileSystem: "none", terminal: false },
             clientInfo: { name: "opensteer", version: "1.0.0" },
             eagerAuthentication: false,
@@ -456,7 +454,6 @@ describe("ACP adapter runtime hardening", () => {
           executable: "unused",
         }),
         policy: {
-          cancel: { behavior: "cancel-and-kill" },
           clientCapabilities: { elicitation: false, fileSystem: "none", terminal: false },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,
@@ -626,7 +623,6 @@ describe("ACP adapter runtime hardening", () => {
           executable: "unused",
         }),
         policy: {
-          cancel: { behavior: "cancel-and-kill" },
           clientCapabilities: { elicitation: false, fileSystem: "none", terminal: false },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,
@@ -786,7 +782,6 @@ describe("ACP adapter runtime hardening", () => {
           executable: "unused",
         }),
         policy: {
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "none", terminal: false },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,
@@ -937,7 +932,6 @@ describe("ACP adapter runtime hardening", () => {
           executable: "/fake/acp-agent",
         }),
         policy: {
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: false, fileSystem: "none", terminal: true },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,

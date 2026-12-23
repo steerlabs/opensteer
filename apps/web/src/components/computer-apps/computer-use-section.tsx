@@ -74,6 +74,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
+import { InlineFailure } from "../notice.js";
 
 /**
  * One app the Add app picker lists: a Mac's, or — from its v12 driver's `apps.installed` — a
@@ -431,11 +432,7 @@ export function ComputerUseBlock({
                         <span className="computer-use__in-use">In use</span>
                       ) : null}
                     </span>
-                    {rowError ? (
-                      <span className="form-actions__error" role="alert">
-                        {rowError}
-                      </span>
-                    ) : null}
+                    {rowError ? <InlineFailure>{rowError}</InlineFailure> : null}
                   </span>
                   {owned ? (
                     row.blocked ? (
@@ -504,11 +501,7 @@ export function ComputerUseBlock({
                         </span>
                       </span>
                     ) : null}
-                    {error ? (
-                      <span className="form-actions__error" role="alert">
-                        {error}
-                      </span>
-                    ) : null}
+                    {error ? <InlineFailure>{error}</InlineFailure> : null}
                   </span>
                   {owned ? (
                     <button
@@ -527,11 +520,7 @@ export function ComputerUseBlock({
           </ul>
         ) : null}
 
-        {blockFailure ? (
-          <p className="notice notice--error" role="alert">
-            {blockFailure}
-          </p>
-        ) : null}
+        {blockFailure ? <InlineFailure>{blockFailure}</InlineFailure> : null}
       </div>
 
       {adding ? (
@@ -885,7 +874,7 @@ function AddAppDialog({
         </label>
         {listing === null ? (
           loadError ? (
-            <p className="notice notice--error" role="alert">
+            <InlineFailure>
               {loadError}{" "}
               <button
                 className="btn btn--small"
@@ -895,7 +884,7 @@ function AddAppDialog({
               >
                 Try again
               </button>
-            </p>
+            </InlineFailure>
           ) : (
             <p className="computer-use__fine">Asking {machine.name} for its apps…</p>
           )
@@ -928,11 +917,7 @@ function AddAppDialog({
                           : pickerDetail(app.identity)}
                       </span>
                     ) : null}
-                    {error ? (
-                      <span className="form-actions__error" role="alert">
-                        {error}
-                      </span>
-                    ) : null}
+                    {error ? <InlineFailure>{error}</InlineFailure> : null}
                   </span>
                   {row ? null : (
                     <span
@@ -960,11 +945,7 @@ function AddAppDialog({
             })}
           </ul>
         )}
-        {listing && loadError ? (
-          <p className="form-actions__error" role="alert">
-            {loadError}
-          </p>
-        ) : null}
+        {listing && loadError ? <InlineFailure>{loadError}</InlineFailure> : null}
         {listing && apps.length < listing.total ? (
           <button
             className="btn btn--ghost btn--small computer-use__more"
@@ -1007,11 +988,7 @@ export function ComputerUseSessionRow({
         <strong>{computerUseSessionTitle(session)}</strong>
         <span aria-hidden> · </span>
         <SessionOwnerLink hostClient={hostClient} session={session} />
-        {stop?.phase === "failed" ? (
-          <span className="form-actions__error" role="alert">
-            {stop.message}
-          </span>
-        ) : null}
+        {stop?.phase === "failed" ? <InlineFailure>{stop.message}</InlineFailure> : null}
       </span>
       {owned ? (
         <button

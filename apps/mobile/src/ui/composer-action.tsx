@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, material, radius, touchTarget } from "../theme.js";
+import { useArrivalGuard } from "./arrival-guard.js";
 import type { ComposerActionProps } from "./composer-action.types.js";
 
 /**
@@ -12,17 +13,47 @@ import type { ComposerActionProps } from "./composer-action.types.js";
  * switch-control or a pointer lands on is the view's own bounds.
  */
 export function ComposerAction(props: ComposerActionProps): ReactNode {
+  const { kind } = props;
+  // Stop takes Send's place in this same button as the box empties: neither the end of a press
+  // that began on Send (held to queue) nor the second tap of a double one is a press on it.
+  const settled = useArrivalGuard(kind);
+  const pressed = useRef<ComposerActionProps["kind"] | null>(null);
   return (
     <Pressable
       accessibilityLabel={props.label}
       accessibilityRole="button"
       accessibilityState={{ busy: props.busy, disabled: props.disabled || props.busy }}
       disabled={props.disabled || props.busy}
-      onPress={props.onPress}
+      {...(props.longPress
+        ? {
+            accessibilityActions: [
+              { label: props.label, name: "activate" },
+              { label: props.longPress.label, name: "alternate" },
+            ],
+            accessibilityHint: `Hold to ${props.longPress.label.toLowerCase()}`,
+            onAccessibilityAction: ({ nativeEvent }) =>
+              (nativeEvent.actionName === "alternate"
+                ? props.longPress?.onPress
+                : props.onPress)?.(),
+            onLongPress: props.longPress.onPress,
+          }
+        : {})}
+      onPress={() => {
+        // An assistive tap has no beginning of its own.
+        const began = pressed.current ?? kind;
+        pressed.current = null;
+        if (began === kind && (kind !== "stop" || settled())) props.onPress();
+      }}
+      onPressIn={() => {
+        pressed.current = kind;
+      }}
       style={styles.target}
     >
       {({ pressed }) => (
+        // The touch is the button's, never the glyph's: a glyph that goes while a finger is on it
+        // takes that touch's end with it, and the next tap is lost.
         <View
+          pointerEvents="none"
           style={[
             styles.button,
             props.kind === "stop" && styles.stop,

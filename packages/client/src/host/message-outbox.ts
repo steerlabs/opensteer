@@ -1,6 +1,7 @@
 import type { ThreadViewSource } from "./scoped-thread-reader.js";
 /*
- * One durable FIFO per task and login. Enqueue appends waiting. Browser drafts
+ * One durable FIFO per task and login. A new task is one entry too: the whole start, its AI
+ * choice included, under the key the Home knows it by. Enqueue appends waiting. Browser drafts
  * record the consumed revision in the same commit, so discard and send have
  * one winner.
  * A dispatcher claims the head with an expiring lease before sending the frozen
@@ -17,14 +18,19 @@ import type { ThreadViewSource } from "./scoped-thread-reader.js";
  * A failed write leaves the prior owner in place, and local settlement is retried.
  * Login changes stop new dispatches and hide old rows. API 62 checks a bound
  * browser credential at admission. Late results settle their own scope.
- * Reply handoffs bind the revision to its login and keep a receipt through draft cleanup.
+ * Draft handoffs bind the revision to its login and keep a receipt through draft cleanup.
  */
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
-import { messageDraftParts } from "./pending-send.js";
+import {
+  isOutboxCommand,
+  messageDraftParts,
+  outboxLane,
+  type OutboxCommand,
+  type StoredCommand,
+} from "./pending-send.js";
 import type { UserId } from "@opensteer/core";
 import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
-import type { PendingSendCommand } from "./pending-send.js";
 import {
   clientScopeKey,
   type ClientScope,
@@ -40,7 +46,7 @@ import { threadStartsRunForMessage } from "./thread-activity.js";
 
 export interface StoredMessage {
   readonly localId: string;
-  readonly command: PendingSendCommand;
+  readonly command: StoredCommand;
   readonly createdAt: string;
   readonly order: number;
   readonly attempted: boolean;
@@ -54,7 +60,7 @@ export interface StoredMessage {
 }
 export interface MessageOutboxWrite {
   readonly migrated?: boolean;
-  readonly handoff?: boolean | "resume";
+  readonly handoff?: boolean;
   readonly append?: boolean;
   readonly sourceExists?: () => boolean;
   readonly assertCurrent?: () => void;
@@ -91,19 +97,13 @@ export interface MessageOutboxStorage {
     settle(outcome: "not-started" | "uncertain" | ClientIssue): Promise<void>;
   } | null>;
   forgetMigrations?(scope: ClientScope, sourceExists: (id: string) => boolean): Promise<void>;
-  hasHandoff?(
-    scope: ClientScope,
-    id: string,
-    expected?: PendingSendCommand | "legacy",
-  ): Promise<boolean>;
   forgetHandoff?(scope: ClientScope, id: string): Promise<void>;
-  forgetLegacyHandoffs?(scope: ClientScope, referenced: ReadonlySet<string>): Promise<void>;
   remove(scope: ClientScope, localId: string): Promise<void>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
 }
 /**
- * Puts a taken-back message in its thread's durable draft, above any words
+ * Puts a taken-back message in the durable draft it was written in, above any words
  * already there. "occupied" means the draft cannot hold both, so nothing changed.
  */
 export interface MessageDraftRecovery {
@@ -120,15 +120,22 @@ export interface MessageOutboxSnapshot {
   readonly issue: ClientIssue | null;
   readonly messages: readonly StoredMessage[];
   readonly acknowledged: ReadonlyMap<string, string>;
+  /** The task the Home made for a start, by the start's key, for the view that sent it. */
+  readonly started: ReadonlyMap<string, StartedTask>;
+}
+export interface StartedTask {
+  readonly threadId: string;
+  /** What started it, for the task to show until its own transcript arrives. */
+  readonly row: StoredMessage;
 }
 export interface MessageOutbox {
   getSnapshot(): MessageOutboxSnapshot;
   subscribe(listener: () => void): () => void;
   enqueue(
-    command: PendingSendCommand,
+    command: OutboxCommand,
     options?: {
       readonly localAttachmentUris?: readonly (string | null)[];
-      readonly handoff?: boolean | "resume";
+      readonly handoff?: boolean;
       readonly expectedLogin?: ClientScope;
       readonly assertCurrent?: () => void;
       readonly consumedDraft?: ConsumedDraftRevision;
@@ -140,11 +147,6 @@ export interface MessageOutbox {
     messages: readonly { readonly id: string; readonly clientSendKey?: string | undefined }[],
   ): void;
   retry(localId: string): Promise<"retried" | "settled">;
-  hasHandoff(
-    scope: ClientScope,
-    id: string,
-    expected?: PendingSendCommand | "legacy",
-  ): Promise<boolean>;
   forgetHandoff(scope: ClientScope, id: string): Promise<void>;
   /** Edit: disable delivery durably before handing the message back to the draft. */
   restoreDraft(localId: string): Promise<MessageTakeBack>;
@@ -176,7 +178,7 @@ export interface MessageOutboxOptions {
       readonly (
         | StoredMessage
         | {
-            readonly command: PendingSendCommand;
+            readonly command: StoredCommand;
             readonly localAttachmentUris?: readonly (string | null)[];
           }
       )[]
@@ -187,15 +189,16 @@ export interface MessageOutboxOptions {
   /** Housekeeping only: replay must never open permission or consent UI. */
   readonly onConfirmed?: (scope: ClientScope, entry: StoredMessage) => void | Promise<void>;
   readonly onDiscarded?: (scope: ClientScope, entry: StoredMessage) => void | Promise<void>;
-  readonly prepare?: (command: PendingSendCommand) => PendingSendCommand;
+  readonly prepare?: (command: OutboxCommand) => OutboxCommand;
   readonly startsRun?: (threadId: string) => boolean;
   readonly session: ClientSession;
   readonly storage: MessageOutboxStorage;
   readonly drafts: MessageDraftRecovery;
-  readonly dispatch: (
-    command: PendingSendCommand,
-    login: ClientScope,
-  ) => Promise<{ readonly messageId: string }>;
+  readonly dispatch: (command: OutboxCommand, login: ClientScope) => Promise<OutboxAcknowledgement>;
+}
+export interface OutboxAcknowledgement {
+  readonly messageId: string;
+  readonly threadId: string;
 }
 /** A refusal, or a message never tried: nothing of it can be on the computer. */
 function takeable(entry: StoredMessage): boolean {
@@ -261,6 +264,7 @@ class SessionMessageOutbox implements MessageOutbox {
     issue: null,
     messages: [],
     acknowledged: new Map(),
+    started: new Map(),
   };
   #scope: ClientScope | null = null;
   #generation = 0;
@@ -340,6 +344,7 @@ class SessionMessageOutbox implements MessageOutbox {
       this.#publish({
         messages: [],
         acknowledged: new Map(),
+        started: new Map(),
         issue: null,
         loading: state.scope !== null,
       });
@@ -389,7 +394,7 @@ class SessionMessageOutbox implements MessageOutbox {
             const { command, localAttachmentUris } = source;
             if (!this.#current(scope, generation)) return;
             const localId = command.idempotencyKey;
-            if (legacyBlocked.has(command.threadId)) continue;
+            if (legacyBlocked.has(outboxLane(command))) continue;
             const entry: StoredMessage =
               "localId" in source
                 ? { ...source, migrated: true }
@@ -410,7 +415,7 @@ class SessionMessageOutbox implements MessageOutbox {
                 ...(legacy.has ? { sourceExists: () => legacy.has!(scope, localId) } : {}),
               });
             } catch {
-              legacyBlocked.set(command.threadId, entry);
+              legacyBlocked.set(outboxLane(command), entry);
               remaining = true;
               continue;
             }
@@ -455,7 +460,7 @@ class SessionMessageOutbox implements MessageOutbox {
     const previous = new Map(this.#state.messages.map((entry) => [entry.localId, entry]));
     const messages = entries
       .map((entry) => {
-        const owned = this.#sending.get(entry.command.threadId)?.id === entry.lease?.id;
+        const owned = this.#sending.get(outboxLane(entry.command))?.id === entry.lease?.id;
         const row =
           entry.phase === "sending" && !owned ? { ...entry, phase: "waiting" as const } : entry;
         const held = previous.get(entry.localId);
@@ -474,7 +479,7 @@ class SessionMessageOutbox implements MessageOutbox {
     const parsed = hostApi["commands.dispatch"].payload.parse(
       this.#options.prepare?.(command) ?? command,
     );
-    if (parsed.type !== "thread.sendMessage") throw storageFailure();
+    if (!isOutboxCommand(parsed)) throw storageFailure();
     await this.#loaded;
     if (this.#state.issue?.code === "storage-unavailable") {
       await this.#reload();
@@ -488,7 +493,7 @@ class SessionMessageOutbox implements MessageOutbox {
         order: 0,
         attempted: false,
         phase: "waiting",
-        ...(this.#options.startsRun?.(parsed.threadId) ? { inTranscript: true } : {}),
+        ...(this.#startsRun(parsed) ? { inTranscript: true } : {}),
         ...(options?.localAttachmentUris
           ? { localAttachmentUris: options.localAttachmentUris }
           : {}),
@@ -549,12 +554,6 @@ class SessionMessageOutbox implements MessageOutbox {
     this.#publish({ acknowledged });
     this.#drain();
   };
-  hasHandoff = (
-    scope: ClientScope,
-    id: string,
-    expected?: PendingSendCommand | "legacy",
-  ): Promise<boolean> =>
-    this.#options.storage.hasHandoff?.(scope, id, expected) ?? Promise.resolve(false);
   forgetHandoff = (scope: ClientScope, id: string): Promise<void> =>
     this.#options.storage.forgetHandoff?.(scope, id) ?? Promise.resolve();
 
@@ -607,7 +606,7 @@ class SessionMessageOutbox implements MessageOutbox {
           this.#state.messages.some(
             (row) =>
               row.localId !== localId &&
-              row.command.threadId === entry.command.threadId &&
+              outboxLane(row.command) === outboxLane(entry.command) &&
               row.phase === "restoring",
           )
         )
@@ -685,20 +684,21 @@ class SessionMessageOutbox implements MessageOutbox {
           true,
         );
       }
-      if (!heads.has(entry.command.threadId)) heads.set(entry.command.threadId, entry);
+      const lane = outboxLane(entry.command);
+      if (!heads.has(lane)) heads.set(lane, entry);
     }
     let wakeAt = Infinity;
     const now = Date.now();
-    for (const [threadId, entry] of heads) {
+    for (const [lane, entry] of heads) {
       if (this.#sending.size >= 4) break;
-      const predecessor = this.#legacyBlocked.get(threadId);
+      const predecessor = this.#legacyBlocked.get(lane);
       if (
         (predecessor && compareOutboxOrder(predecessor, entry) <= 0) ||
         this.#confirmed.has(entry.localId) ||
         this.#takingBack.has(entry.localId) ||
         entry.phase === "restoring" ||
         entry.phase === "rejected" ||
-        this.#sending.has(threadId) ||
+        this.#sending.has(lane) ||
         this.#retries.has(entry.localId)
       )
         continue;
@@ -708,13 +708,13 @@ class SessionMessageOutbox implements MessageOutbox {
         continue;
       }
       const delivery = { key: entry.localId, id: globalThis.crypto.randomUUID() };
-      this.#sending.set(threadId, delivery);
+      this.#sending.set(lane, delivery);
       void this.#deliver(scope, generation, entry, delivery)
         .catch(() => {
           if (this.#current(scope, generation)) this.#storageFailed();
         })
         .finally(() => {
-          if (this.#sending.get(threadId) === delivery) this.#sending.delete(threadId);
+          if (this.#sending.get(lane) === delivery) this.#sending.delete(lane);
           this.#drain();
         });
     }
@@ -741,7 +741,7 @@ class SessionMessageOutbox implements MessageOutbox {
         entry,
         delivery.id,
         dispatchLeaseMs,
-        this.#options.startsRun?.(entry.command.threadId) ? true : undefined,
+        this.#startsRun(entry.command) ? true : undefined,
         canStart,
       );
       if (!claim) return null;
@@ -787,7 +787,7 @@ class SessionMessageOutbox implements MessageOutbox {
     entry: StoredMessage,
     settle: NonNullable<Awaited<ReturnType<MessageOutboxStorage["claim"]>>>["settle"],
   ): Promise<void> {
-    let acknowledgement: { readonly messageId: string };
+    let acknowledgement: OutboxAcknowledgement;
     try {
       acknowledgement = await this.#options.dispatch(entry.command, scope);
     } catch (error) {
@@ -814,7 +814,16 @@ class SessionMessageOutbox implements MessageOutbox {
       const acknowledged = new Map(this.#state.acknowledged);
       acknowledged.set(acknowledgement.messageId, entry.localId);
       if (acknowledged.size > 256) acknowledged.delete(acknowledged.keys().next().value!);
-      this.#publish({ acknowledged });
+      let { started } = this.#state;
+      if (entry.command.type === "thread.start") {
+        const next = new Map(started).set(entry.localId, {
+          row: entry,
+          threadId: acknowledgement.threadId,
+        });
+        if (next.size > 256) next.delete(next.keys().next().value!);
+        started = next;
+      }
+      this.#publish({ acknowledged, started });
     }
     await this.#settle(
       scope,
@@ -846,7 +855,7 @@ class SessionMessageOutbox implements MessageOutbox {
         this.#clearRetry(entry.localId);
         this.#attempts.delete(entry.localId);
         this.#confirmed.delete(entry.localId);
-        const active = this.#sending.get(entry.command.threadId);
+        const active = this.#sending.get(outboxLane(entry.command));
         if (active?.key === entry.localId) active.wake?.();
         this.#publishRows(this.#state.messages.filter((row) => row.localId !== entry.localId));
       }
@@ -882,6 +891,12 @@ class SessionMessageOutbox implements MessageOutbox {
         this.#storageFailed();
       }
     });
+  }
+
+  #startsRun(command: OutboxCommand): boolean {
+    return (
+      command.type === "thread.sendMessage" && this.#options.startsRun?.(command.threadId) === true
+    );
   }
 
   #storageFailed(): void {
@@ -976,14 +991,14 @@ export function initializeMessageOutbox(
     },
     dispatch: async (command, expectedLogin) => {
       const result = await client.dispatch(command, { preserveOrigin: true, expectedLogin });
-      if (result.type !== "thread.sendMessage")
+      if (result.type !== command.type || !("message" in result))
         throw new ClientOperationError("Message acknowledgement was invalid.", "blocked", {
           kind: "protocol",
           provenance: "protocol",
           reason: "invalid-response",
           retryable: false,
         });
-      return { messageId: result.message.id };
+      return { messageId: result.message.id, threadId: result.message.threadId };
     },
   });
   const watched = new Map<string, { source: ThreadViewSource; release: () => void }>();
@@ -1015,7 +1030,13 @@ export function initializeMessageOutbox(
     );
   };
   const watch = () => {
-    const targets = new Set(outbox.getSnapshot().messages.map(({ command }) => command.threadId));
+    const targets = new Set<string>(
+      outbox
+        .getSnapshot()
+        .messages.flatMap(({ command }) =>
+          command.type === "thread.sendMessage" ? [command.threadId] : [],
+        ),
+    );
     for (const [id, { release, source }] of watched) {
       if (targets.has(id) && client.getThreadTranscript(id) === source) continue;
       release();
@@ -1044,6 +1065,33 @@ export function initializeMessageOutbox(
 export function hostMessageOutbox(client: HostClient): MessageOutbox | null {
   return hostOutboxes.get(client) ?? null;
 }
+
+/**
+ * The task a start this device sent became, once the Home has it. Null once it has to wait or
+ * was refused; the outbox still holds it then, for the person to see on Home.
+ */
+export function startedTask(
+  outbox: MessageOutbox,
+  connection: ClientSession["connection"],
+  key: string,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const settle = () => {
+      const { messages, started } = outbox.getSnapshot();
+      const row = messages.find(({ localId }) => localId === key);
+      const threadId = started.get(key)?.threadId ?? null;
+      const underWay =
+        connection.getSnapshot().phase === "ready" &&
+        (row?.phase === "sending" || (row?.phase === "waiting" && !row.uncertain));
+      if (threadId === null && underWay) return;
+      release.forEach((stop) => stop());
+      resolve(threadId);
+    };
+    const release = [outbox.subscribe(settle), connection.subscribe(settle)];
+    settle();
+  });
+}
+
 export function disposeMessageOutbox(client: HostClient): void {
   hostOutboxes.get(client)?.dispose();
   hostOutboxes.delete(client);
@@ -1052,10 +1100,12 @@ export function disposeMessageOutbox(client: HostClient): void {
 export function projectMessageOutbox(
   state: MessageOutboxSnapshot,
   threadId: string,
-  entries: readonly TranscriptEntry[],
+  saved: readonly TranscriptEntry[],
   viewerId: UserId,
 ): readonly TranscriptEntry[] {
-  const local = state.messages.filter((entry) => entry.command.threadId === threadId);
+  // A task just started shows what started it until its own transcript is read back.
+  const entries = saved.length === 0 ? startedEntries(state, threadId, viewerId) : saved;
+  const local = state.messages.filter(({ command }) => outboxLane(command) === threadId);
   const aliased = (entry: TranscriptEntry): string | undefined =>
     entry.kind === "message" ? state.acknowledged.get(entry.id) : undefined;
   // Another task's queue moving changes nothing here: the same array comes back.
@@ -1089,7 +1139,8 @@ export function projectMessageOutbox(
 // Cache the projection of unchanged durable rows.
 const aliasRows = new WeakMap<TranscriptEntry, MessageEntry>();
 const localRows = new WeakMap<StoredMessage, MessageEntry>();
-function localRow(entry: StoredMessage, viewerId: UserId): MessageEntry {
+/** A message still on this device, drawn as the one the Home will hold. */
+export function localRow(entry: StoredMessage, viewerId: UserId): MessageEntry {
   const held = localRows.get(entry);
   if (held?.author.kind === "human" && held.author.userId === viewerId) return held;
   const parts = messageDraftParts(entry.command.content);
@@ -1100,12 +1151,16 @@ function localRow(entry: StoredMessage, viewerId: UserId): MessageEntry {
     createdAt: entry.createdAt,
     messageKind: "input",
     runId: null,
-    policy: entry.command.delivery ?? "queue",
+    policy:
+      entry.command.type === "thread.sendMessage" && entry.command.delivery === "steer"
+        ? "steer"
+        : "queue",
     body: parts.body,
     attachments: parts.attachments,
     pages: parts.places.filter((part) => part.type === "browser-page"),
     places: parts.places.filter((part) => part.type === "computer-app" || part.type === "phone"),
     author: { kind: "human", userId: viewerId, principalId: viewerId, displayName: "You" },
+    ...(entry.command.execution ? { execution: entry.command.execution } : {}),
     localDelivery: {
       phase: entry.phase,
       attempted: entry.attempted,
@@ -1115,6 +1170,24 @@ function localRow(entry: StoredMessage, viewerId: UserId): MessageEntry {
   };
   localRows.set(entry, row);
   return row;
+}
+
+const noEntries: readonly TranscriptEntry[] = [];
+const startedRows = new WeakMap<MessageEntry, readonly TranscriptEntry[]>();
+function startedEntries(
+  { started }: MessageOutboxSnapshot,
+  threadId: string,
+  viewerId: UserId,
+): readonly TranscriptEntry[] {
+  for (const task of started.values()) {
+    if (task.threadId !== threadId) continue;
+    const sent = localRow(task.row, viewerId);
+    const { localDelivery: _delivered, ...row } = sent;
+    const held = startedRows.get(sent) ?? [row];
+    startedRows.set(sent, held);
+    return held;
+  }
+  return noEntries;
 }
 
 /**

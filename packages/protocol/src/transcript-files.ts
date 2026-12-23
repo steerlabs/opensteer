@@ -1,6 +1,7 @@
-import { ThreadIdSchema } from "@opensteer/core";
+import { EnvironmentIdSchema, ThreadFolderSchema, ThreadIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ImageUrlSchema } from "./assets.js";
+import { FileSearchResultSchema, fileSearchQueryMax } from "./home-files.js";
 import {
   FileSourceSchema,
   FileResourceSchema,
@@ -14,6 +15,24 @@ export const TranscriptFileOpenInputSchema = z.strictObject({
   threadId: ThreadIdSchema.nullable(),
   source: FileSourceSchema,
 });
+/** Files of a task's folder by name, or of the folder a task not started yet would work in. */
+export const FileSearchInputSchema = z.strictObject({
+  place: z.union([
+    z.strictObject({ threadId: ThreadIdSchema }),
+    z.strictObject({ environmentId: EnvironmentIdSchema, folder: ThreadFolderSchema.optional() }),
+  ]),
+  query: z.string().max(fileSearchQueryMax),
+});
+export type FileSearchInput = z.infer<typeof FileSearchInputSchema>;
+export const FileSearchAnswerSchema = z.discriminatedUnion("status", [
+  z.object({ ...FileSearchResultSchema.shape, status: z.literal("ok") }),
+  /** The computer the folder is on is away, asleep, or runs an Opensteer that cannot search. */
+  z.object({ status: z.enum(["offline", "asleep", "update-required"]) }),
+  /** There is no such folder there. */
+  z.object({ status: z.literal("unavailable") }),
+]);
+export type FileSearchAnswer = z.infer<typeof FileSearchAnswerSchema>;
+
 const fileOpen = <T extends z.ZodType>(resource: T) =>
   z.discriminatedUnion("status", [
     z.object({ status: z.literal("unavailable"), offline: z.boolean().optional() }),

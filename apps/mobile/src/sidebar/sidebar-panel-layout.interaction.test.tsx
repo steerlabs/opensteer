@@ -43,6 +43,7 @@ const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
 }));
 
+vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const native = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
@@ -149,7 +150,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
 });
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
-  useConnectedAgentsNow: () => [{ state: "needs-you" }],
+  useConnectedAgentsNow: () => [{ state: "asking" }],
   useAgentSignIns: () => [],
   useTabStrip: () => ({ ordered: ["tab_a", "tab_b", "tab_c"] }),
   useTabsSyncing: () => false,

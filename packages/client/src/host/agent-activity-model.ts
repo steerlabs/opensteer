@@ -17,6 +17,7 @@ import {
   type ToolStep,
 } from "@opensteer/protocol";
 import type { TranscriptDeferredWork } from "@opensteer/protocol/transcript";
+import { fileDiffs, type FileDiff } from "./file-diff.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
   AssignmentEntry,
@@ -350,12 +351,14 @@ function computeGroupTranscriptEntries(
       }
       continue;
     }
-    if (entry.kind === "message" && (entry.messageKind === "input" || entry.runId === null)) {
+    // What the agent was told, by anyone, stands apart from what it said. Opensteer's own notes
+    // (`continuation`) are among it: one that carries a Run on belongs to that Run too.
+    const told = entry.kind === "message" && entry.messageKind !== "assistant";
+    if (entry.kind === "message" && (told || entry.runId === null)) {
       open = null;
       // A Run's first entry follows the message that seeds it, so a Run already
       // drawn above is one this message joined while it ran.
-      const joinedRun =
-        entry.messageKind === "input" && entry.runId !== null && runsDrawn.has(entry.runId);
+      const joinedRun = told && entry.runId !== null && runsDrawn.has(entry.runId);
       slots.push({
         group: {
           entry,
@@ -368,7 +371,7 @@ function computeGroupTranscriptEntries(
       // A message a Run took — its seed, or one that joined it while it ran —
       // is answered by what that Run does next, so the Run carries on after
       // it even before it has done anything more.
-      if (entry.messageKind === "input" && entry.runId !== null) {
+      if (told && entry.runId !== null) {
         open = {
           after: entry.id,
           entries: [],
@@ -438,9 +441,8 @@ function computeGroupTranscriptEntries(
     if (slot.kind === "group") {
       const group = slot.group;
       if (group.kind === "message") {
-        if (group.entry.messageKind === "input") finishUnkeyed();
-        else if (group.entry.messageKind === "assistant" && !group.entry.direct)
-          unkeyed = groups.length;
+        if (group.entry.messageKind !== "assistant") finishUnkeyed();
+        else if (!group.entry.direct) unkeyed = groups.length;
       }
       groups.push(group);
       continue;
@@ -570,12 +572,7 @@ function turnFrom(
   const settled = run !== null ? isTerminalRunEntryStatus(run.status) : !work.some(isProducing);
   const anchor =
     reply ?? work.findLast((entry): entry is MessageEntry => entry.kind === "message") ?? null;
-  const answers =
-    settled && anchor !== null
-      ? retainedTurnAnswers(work, anchor.id, {
-          allowThinHeuristic: reply !== null && run?.status === "completed",
-        })
-      : [];
+  const answers = settled && anchor !== null ? retainedTurnAnswers(work, anchor.id) : [];
   return {
     assignments,
     ...(answers.length > 0 ? { answers } : {}),
@@ -3314,6 +3311,8 @@ export interface ToolBody {
    */
   collapsed: boolean;
   command: string | null;
+  /** What an edit changed, file by file, in place of its input. */
+  files: readonly FileDiff[];
   output: string;
   outputLabel: string;
   /**
@@ -3335,11 +3334,26 @@ export function toolBody(tool: ToolEntry): ToolBody {
       argumentsText: "",
       collapsed: false,
       command: null,
+      files: [],
       output: task,
       outputLabel: "Task",
       summary: "",
     };
   }
+  const output = toolOutputText(tool);
+  const files =
+    tool.step.kind === "edit" ? fileDiffs(tool.tool?.name ?? "", tool.arguments, output) : null;
+  if (files)
+    return {
+      argumentsText: "",
+      collapsed: false,
+      command: null,
+      files,
+      // What came back says the edit was made, which the change itself shows.
+      output: tool.state === "done" ? "" : output,
+      outputLabel: outputLabel(tool),
+      summary: "",
+    };
   // The body holds the whole command; the step keeps a line of it.
   const command =
     presentation.command === null ? null : (commandFrom(tool.arguments) ?? presentation.command);
@@ -3352,7 +3366,8 @@ export function toolBody(tool: ToolEntry): ToolBody {
       tool.step.kind === "tools" ||
       tool.step.kind === "computer",
     command,
-    output: toolOutputText(tool),
+    files: [],
+    output,
     outputLabel: outputLabel(tool),
     summary: "",
   };
@@ -3368,7 +3383,12 @@ export function toolBody(tool: ToolEntry): ToolBody {
 function computerBody(tool: ToolEntry): ToolBody {
   const text = toolOutputText(tool);
   const headline = computerUseHeadline(tool);
-  const base = { argumentsText: toolArgumentsText(tool), collapsed: true, command: null };
+  const base = {
+    argumentsText: toolArgumentsText(tool),
+    collapsed: true,
+    command: null,
+    files: [],
+  };
   if (tool.tool?.name.startsWith("computer."))
     return {
       ...base,

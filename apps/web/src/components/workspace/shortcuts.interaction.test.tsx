@@ -250,7 +250,7 @@ it("copies the exact live page link once and leaves selected text and non-HTTP p
   const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   await forwarded("C", { shift: true });
   expect(writeText).toHaveBeenCalledExactlyOnceWith(url);
-  expect(element(".toast__message").textContent).toBe("Link copied");
+  expect(element(".pop-up__title").textContent).toBe("Link copied");
 
   const selection = document.getSelection()!;
   const range = document.createRange();
@@ -292,7 +292,7 @@ it("shows the desktop aliases in shortcut help and reports a blocked clipboard",
   await mount((source) => `/${tabSearch(pageTab(source))}`);
   writeText.mockRejectedValueOnce(new Error("Clipboard blocked"));
   await forwarded("C", { shift: true });
-  expect(element(".toast--error .toast__message").textContent).toContain("Copy was blocked");
+  expect(element(".pop-up--failed .pop-up__title").textContent).toContain("Copy was blocked");
   await press("?", { metaKey: false, shiftKey: true });
   const help = element('[aria-labelledby="shortcuts-title"]');
   expect(help.textContent).toContain("⌘S");

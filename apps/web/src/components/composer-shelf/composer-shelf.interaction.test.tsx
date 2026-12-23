@@ -218,7 +218,7 @@ describe("the composer's shelf", () => {
 
     update({ chips: [], items: [], notice: "A message holds at most 10 files." });
     expect(node.querySelectorAll(".composer-shelf__status")).toHaveLength(1);
-    act(() => button("Dismiss").click());
+    act(() => button("Close").click());
     expect(calls.dismiss).toHaveBeenCalledOnce();
   });
 
@@ -235,7 +235,7 @@ describe("the composer's shelf", () => {
         staged("ready", { mediaType: "image/jpeg", name: "beach.jpg", previewUrl: "blob:beach" }),
       ],
     });
-    act(() => button("Retry uploading failed.png").click());
+    act(() => button("Try uploading failed.png again").click());
     expect(calls.retry).toHaveBeenCalledExactlyOnceWith(["failed"]);
     act(() => button("Preview beach.jpg").click());
     const preview = document.querySelector(".shelf-preview")!;

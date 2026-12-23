@@ -1,4 +1,4 @@
-import { useModelAccess, useUnreadableResources } from "@opensteer/client/react";
+import { useDefaultModel, useModelAccess, useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import {
@@ -52,7 +52,7 @@ import { useShell } from "../../app-shell.js";
 import { useHereId } from "../../computers/here.js";
 import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
-import { useToast } from "../../toast.js";
+import { usePopUps } from "../../pop-up.js";
 import {
   SectionHeader,
   SettingsError,
@@ -82,6 +82,7 @@ import {
   useModelServers,
   type ModelServerConnection,
 } from "./model-servers-card.js";
+import { Notice } from "../../notice.js";
 
 type HarnessCatalog = EnvironmentSummary["harnessCatalogs"][number];
 
@@ -97,7 +98,7 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
     snapshot,
     startingEnvironmentIds,
   } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   const hereId = useHereId();
   const background = useSettingsRead(() => getAutomaticModels(hostClient), "automatic-models");
   const accountsRead = useUnreadableResources(hostClient, accountKinds);
@@ -135,14 +136,37 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
       machines={snapshot.machines}
       onAddAccount={addHarnessAccount}
       onAuthenticate={openHarnessAuthentication}
-      onError={(message) => toast.error(message)}
+      onError={(message) => popUps.failed(message)}
       placements={placements}
       preferences={snapshot.executionPreferences}
       startingEnvironmentIds={startingEnvironmentIds}
       updatesAvailable={snapshot.harnessUpdateAvailable === true}
     >
+      <DefaultModelSettings client={hostClient} />
       <ModelAccessSettings client={hostClient} />
     </AiEngineSettings>
+  );
+}
+
+export function DefaultModelSettings({ client }: { readonly client: HostClient }) {
+  const setting = useDefaultModel(client);
+  if (!setting) return null;
+  return (
+    <SettingsGroup heading={null} headingId="default-model" note={setting.note}>
+      <SettingsRow
+        title={setting.title}
+        action={
+          <SettingsSelect
+            disabled={setting.saving}
+            label={setting.title}
+            onChange={setting.choose}
+            options={setting.choices}
+            value={setting.value}
+          />
+        }
+      />
+      <SettingsError message={setting.error} />
+    </SettingsGroup>
   );
 }
 
@@ -978,7 +1002,7 @@ export function AiEngineSettings({
         />
       ) : null}
       {signInAfterCreate ? (
-        <div className="notice" role="status">
+        <Notice live>
           <span>Connecting {signInAfterCreate.name}…</span>{" "}
           <button
             className="btn btn--ghost btn--small"
@@ -987,7 +1011,7 @@ export function AiEngineSettings({
           >
             Hide
           </button>
-        </div>
+        </Notice>
       ) : null}
     </>
   );

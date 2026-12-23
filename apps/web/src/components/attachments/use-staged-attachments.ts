@@ -27,10 +27,10 @@ export interface AttachmentTarget {
   readonly scope: string;
   readonly deploymentId: string;
   /**
-   * What the files go out with. A message's are saved with its composer draft;
-   * an answer's belong to no draft and are kept for this window only.
+   * What the files go out with. A message's are saved with its composer draft; an answer's, or
+   * an edit's of a waiting message, belong to no draft and are kept for this window only.
    */
-  readonly holder?: "answer" | "message";
+  readonly holder?: "answer" | "edit" | "message";
 }
 
 export interface StagedAttachment {
@@ -118,7 +118,7 @@ class StagedFiles {
   readonly client: HostClient;
   readonly #scope: string;
   readonly #deploymentId: string;
-  readonly #holder: "answer" | "message";
+  readonly #holder: "answer" | "edit" | "message";
   #draftEditId: string | undefined;
   #state: State = noState;
   #unchecked: string[] = [];

@@ -90,10 +90,16 @@ export function runStartedEvent(): HarnessEvent {
 
 export function runEndedEvent(
   status: "completed" | "interrupted",
-  options?: { readonly cause?: RunnerInterruptedCause },
+  options?: { readonly cause?: RunnerInterruptedCause; readonly nativeTurnId?: string | undefined },
 ): HarnessEvent {
   return status === "completed"
-    ? { data: { status: "completed" }, type: "run.completed" }
+    ? {
+        data: {
+          status: "completed",
+          ...(options?.nativeTurnId ? { nativeTurnId: options.nativeTurnId } : {}),
+        },
+        type: "run.completed",
+      }
     : {
         data: { status: "interrupted", ...(options?.cause ? { cause: options.cause } : {}) },
         type: "run.interrupted",

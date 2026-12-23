@@ -1,3 +1,4 @@
+import { InlineFailure } from "./notice.js";
 import { classifyClientFailure, type ClientScope } from "@opensteer/client/connections";
 import { hostMessageOutbox } from "@opensteer/client/host";
 import {
@@ -12,6 +13,7 @@ import {
 } from "react";
 import type { ContentPart } from "@opensteer/core";
 import {
+  addWaitingDraftFiles,
   followWaitingDraft,
   hydrateWaitingDraft,
   messageAuthorName,
@@ -24,7 +26,11 @@ import {
   waitingDraftAwaits,
   waitingDraftSave,
   waitingMessageRows,
+  waitingMove,
+  waitingSwitches,
   type MessageEntry,
+  type ThreadPlacementOption,
+  type ThreadSummary,
   type TranscriptEntry,
   type HostClient,
   type WaitingDraft,
@@ -32,6 +38,7 @@ import {
   type WaitingMessageEditor,
 } from "@opensteer/client/host";
 import { TranscriptMessage } from "./agent-activity.js";
+import { useStagedAttachments } from "./attachments/use-staged-attachments.js";
 import { ComposerEditor, type ComposerEditorControl } from "./composer-editor.js";
 import { personalReferenceCandidates, useReferencePicker } from "./composer-reference-picker.js";
 import { Icon, type IconName } from "./icon.js";
@@ -58,6 +65,8 @@ export const WaitingInputs = memo(function WaitingInputs({
   inputs,
   local = noLocalMessages,
   transcript,
+  thread,
+  placements,
   onError,
   paused,
   resumable = false,
@@ -69,6 +78,12 @@ export const WaitingInputs = memo(function WaitingInputs({
   readonly inputs: readonly WaitingInput[];
   readonly local?: readonly MessageEntry[];
   readonly transcript?: readonly TranscriptEntry[];
+  /** What the task runs on now, which a message's own pick is told apart from. */
+  readonly thread: Pick<
+    ThreadSummary,
+    "accessMode" | "environmentId" | "harnessInstanceId" | "modelSelection"
+  >;
+  readonly placements: readonly ThreadPlacementOption[];
   readonly onError: (error: unknown) => void;
   /** A Stop (or a retired engine) holds what waits, until the person goes on. */
   readonly paused: boolean;
@@ -107,6 +122,18 @@ export const WaitingInputs = memo(function WaitingInputs({
       ...waitingMessageRows(inputs, local, transcript).map((row) => ({ ...row, gone: false })),
     ];
   }, [editing, inputs, local, transcript]);
+  const switches = useMemo(
+    () =>
+      waitingSwitches(
+        rows.map(({ entry, input, key }) => ({
+          key,
+          execution: input?.execution ?? entry.execution ?? null,
+        })),
+        thread,
+        placements,
+      ),
+    [placements, rows, thread],
+  );
   const localKeys = useRef(new Set<string>());
   localKeys.current = new Set(
     rows.flatMap((row) => (row.input === null || localKeys.current.has(row.key) ? [row.key] : [])),
@@ -160,6 +187,8 @@ export const WaitingInputs = memo(function WaitingInputs({
               gone={gone}
               input={input}
               message={entry}
+              inputs={inputs}
+              switchesTo={switches.get(key) ?? null}
               key={key}
               onOpenChange={(open) => {
                 if (input) setOpen(input.messageId, open);
@@ -230,6 +259,13 @@ function useInPlaceEdit(
 ) {
   const [kept, setKept] = useState<WaitingDraft | null>(null);
   const [saving, setSaving] = useState(false);
+  const deploymentId = client.getSnapshot().deploymentId;
+  const added = useStagedAttachments(
+    kept && input && deploymentId
+      ? { client, deploymentId, holder: "edit", scope: `waiting-edit:${input.messageId}` }
+      : null,
+  );
+  const uploading = added.items.some((item) => item.part === null);
   const [notice, setNotice] = useState<Exclude<EditNotice, "taken"> | null>(null);
   const session = useRef<EditSession | null>(null);
   const field = useRef<ComposerEditorControl | null>(null);
@@ -325,6 +361,9 @@ function useInPlaceEdit(
     if (!held || held.saving || session.current !== held) return;
     session.current = null;
     held.closed = true;
+    // Saved, the message carries them; closed, nothing does.
+    if (keepLease || held.sending) added.release(added.items.map((item) => item.localId));
+    else for (const item of added.items) added.remove(item.localId);
     if (!keepLease) release(held);
     // Focus left inside the editor goes back to what opened it.
     returnFocus.current = row.current?.contains(document.activeElement) ?? false;
@@ -344,7 +383,10 @@ function useInPlaceEdit(
     if (!draft || !editor) return draft;
     const now = await editor.flushPendingInput(editor.readSnapshot().generation).catch(() => null);
     if (now?.composing) return null;
-    return now && now.text !== draft.text ? setWaitingDraftText(draft, now.text) : draft;
+    return addWaitingDraftFiles(
+      now && now.text !== draft.text ? setWaitingDraftText(draft, now.text) : draft,
+      added.items.flatMap((item) => (item.part ? [item.part] : [])),
+    );
   };
 
   /** Saves the edit in place; an unchanged one just ends. Resolves to the version now waiting. */
@@ -363,7 +405,7 @@ function useInPlaceEdit(
     held.saving = true;
     const current = await typed();
     held.saving = false;
-    if (!current || session.current !== held) return null;
+    if (!current || uploading || session.current !== held) return null;
     const plan = waitingDraftSave(current);
     if (plan === null) return null;
     if (plan.kind === "unchanged") {
@@ -421,10 +463,14 @@ function useInPlaceEdit(
       };
       held.sending = submission;
     }
-    await outbox.enqueue(sendMessageCommand(input.threadId, submission), {
-      expectedLogin: held.scope,
-    });
-    held.sending = null;
+    await outbox.enqueue(
+      sendMessageCommand(input.threadId, {
+        ...submission,
+        delivery: "queue",
+        execution: input.execution ?? undefined,
+      }),
+      { expectedLogin: held.scope },
+    );
     finish(held);
   };
 
@@ -432,6 +478,14 @@ function useInPlaceEdit(
     notice === "unconfirmed" ? notice : gone ? "taken" : draft?.conflict ? "changed" : notice;
 
   return {
+    added,
+    addFiles: (files: readonly File[]) => {
+      added.add(files);
+      void session.current?.opening.then(
+        (opened) => opened.touch(),
+        () => undefined,
+      );
+    },
     close,
     draft,
     field,
@@ -454,6 +508,7 @@ function useInPlaceEdit(
     row,
     save,
     saving,
+    uploading,
     sendAsNew,
     setText: (text: string) => {
       if (!draft) return;
@@ -479,9 +534,11 @@ function WaitingRow({
   gone,
   held,
   input,
+  inputs,
   message,
   onOpenChange,
   position,
+  switchesTo,
   viewerUserId,
 }: {
   readonly act: (messageId: string, run: () => Promise<void>) => void;
@@ -494,6 +551,10 @@ function WaitingRow({
   /** Waiting behind a Stop rather than its turn. */
   readonly held: boolean;
   readonly input: WaitingInput | null;
+  /** The whole line at the Home, for moving this one in it. */
+  readonly inputs: readonly WaitingInput[];
+  /** The AI this message switches the task to; null when it changes nothing. */
+  readonly switchesTo: string | null;
   readonly message: MessageEntry;
   readonly onOpenChange: (open: boolean) => void;
   readonly position: string;
@@ -562,6 +623,8 @@ function WaitingRow({
           draft={edit.draft}
           field={edit.field}
           locked={edit.saving || edit.notice === "unconfirmed" || edit.draft.loading}
+          added={edit.added}
+          onAdd={edit.addFiles}
           onCancel={edit.close}
           onRemovePart={edit.removePart}
           onSave={() => void edit.save()}
@@ -581,12 +644,19 @@ function WaitingRow({
           canSendAsNew={waitingDraftOutgoing(edit.draft) !== null}
           disabled={blocked}
           notice={edit.notice}
+          onAdd={edit.addFiles}
           onCancel={edit.close}
           onReload={edit.reload}
           onSave={() => void edit.save()}
           onSendAsNew={() => act(id, edit.sendAsNew)}
           saving={edit.saving}
+          uploading={edit.uploading}
         />
+      ) : null}
+      {input === null && switchesTo ? (
+        <div className="queued__row">
+          <span className="queued__status">{switchesTo}</span>
+        </div>
       ) : null}
       {input === null || edit.draft ? null : (
         <div className={otherDevice ? "queued__row" : "queued__row queued__row--reveal"}>
@@ -613,6 +683,26 @@ function WaitingRow({
                   Steer
                 </button>
               ) : null}
+              {input.canMove
+                ? (["earlier", "later"] as const).map((direction) => {
+                    const before = waitingMove(inputs, id, direction);
+                    return before === undefined ? null : (
+                      <button
+                        aria-label={`Send this message ${direction}`}
+                        className="queued__action queued__action--icon"
+                        disabled={blocked}
+                        key={direction}
+                        onClick={() =>
+                          act(id, () => client.moveThreadInput(input.threadId, id, before))
+                        }
+                        title={direction === "earlier" ? "Move up" : "Move down"}
+                        type="button"
+                      >
+                        <Icon name={direction === "earlier" ? "chevron-up" : "chevron-down"} />
+                      </button>
+                    );
+                  })
+                : null}
               {input.canEdit ? editButton("Edit this message") : null}
               {input.canCancel ? (
                 <button
@@ -627,7 +717,13 @@ function WaitingRow({
                 </button>
               ) : null}
               <span className="queued__status">
-                {held ? "Held" : input.next ? "Up next" : "Queued"}
+                {[
+                  held ? "Held" : input.next ? "Up next" : "Queued",
+                  switchesTo,
+                  input.waitsForBackgroundWork ? "after background work ends" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </span>
               {input.edit ? (
                 <>
@@ -678,16 +774,21 @@ function ReleaseAction({
  * stay as chips that can be taken off.
  */
 function InPlaceEditor({
+  added,
   asker,
   client,
   draft,
   field,
   locked,
+  onAdd,
   onCancel,
   onRemovePart,
   onSave,
   onText,
 }: {
+  /** Files added in this edit, uploading or ready. */
+  readonly added: ReturnType<typeof useStagedAttachments>;
+  readonly onAdd: (files: readonly File[]) => void;
   /** Someone else's words are edited inside their card, under their name. */
   readonly asker: string | null;
   readonly client: HostClient;
@@ -702,7 +803,7 @@ function InPlaceEditor({
 }) {
   const hint = useId();
   const fieldElement = useRef<HTMLElement | null>(null);
-  // A link is words: `@` offers references, never places or files, which an edit cannot add.
+  // A link is words: `@` offers references, never places, which an edit cannot add.
   const picker = useReferencePicker({
     editor: field,
     field: fieldElement,
@@ -723,9 +824,15 @@ function InPlaceEditor({
     }
     return false;
   };
+  const onPaste = (event: ClipboardEvent): boolean => {
+    const files = [...(event.clipboardData?.files ?? [])];
+    if (files.length === 0) return false;
+    if (!locked) onAdd(files);
+    return true;
+  };
   const body = (
     <>
-      {draft.parts.length > 0 ? (
+      {draft.parts.length + added.items.length > 0 ? (
         <div aria-label="Included with this message" className="waiting-edit__parts" role="group">
           {draft.parts.map((part, index) => {
             const name = partName(part);
@@ -746,8 +853,33 @@ function InPlaceEditor({
               </span>
             );
           })}
+          {added.items.map((item) => (
+            <span
+              className="waiting-edit__part"
+              data-status={item.status}
+              key={item.localId}
+              title={item.error ?? item.name}
+            >
+              <Icon name={item.status === "failed" ? "alert-circle" : "paperclip"} />
+              <span className="waiting-edit__part-name">{item.name}</span>
+              {item.status === "uploading" ? (
+                <span aria-label="Uploading" className="spinner spinner--tiny" role="img" />
+              ) : null}
+              <button
+                aria-label={`Don’t include ${item.name}`}
+                className="waiting-edit__part-remove"
+                disabled={locked}
+                onClick={() => added.remove(item.localId)}
+                title="Don’t include"
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </span>
+          ))}
         </div>
       ) : null}
+      <InlineFailure>{added.notice}</InlineFailure>
       <div className="waiting-edit__entry">
         {picker.list}
         <ComposerEditor
@@ -765,6 +897,7 @@ function InPlaceEditor({
           onBlur={picker.close}
           onChange={onText}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           onSelectionChange={picker.read}
           readOnly={locked}
           ref={field}
@@ -832,23 +965,29 @@ function EditStatus({
   canSendAsNew,
   disabled,
   notice,
+  onAdd,
   onCancel,
   onReload,
   onSave,
   onSendAsNew,
   saving,
+  uploading,
 }: {
   /** A newer version came in under the words; it can replace them. */
   readonly canReload: boolean;
   readonly canSendAsNew: boolean;
   readonly disabled: boolean;
   readonly notice: EditNotice | null;
+  readonly onAdd: (files: readonly File[]) => void;
   readonly onCancel: () => void;
   readonly onReload: () => void;
   readonly onSave: () => void;
   readonly onSendAsNew: () => void;
   readonly saving: boolean;
+  /** A file added here is still on its way; saving waits for it. */
+  readonly uploading: boolean;
 }) {
+  const fileInput = useRef<HTMLInputElement | null>(null);
   if (notice)
     return (
       <div className="queued__row waiting-edit__notice" role="alert">
@@ -900,7 +1039,29 @@ function EditStatus({
     );
   return (
     <div className="queued__row waiting-edit__hint">
-      <span>{saving ? "Saving…" : "Waits while you edit"}</span>
+      <button
+        aria-label="Attach files"
+        className="queued__action queued__action--icon"
+        disabled={saving}
+        onClick={() => fileInput.current?.click()}
+        title="Attach files"
+        type="button"
+      >
+        <Icon name="paperclip" />
+      </button>
+      <input
+        aria-hidden
+        hidden
+        multiple
+        onChange={(event) => {
+          onAdd([...(event.target.files ?? [])]);
+          event.target.value = "";
+        }}
+        ref={fileInput}
+        tabIndex={-1}
+        type="file"
+      />
+      <span>{saving ? "Saving…" : uploading ? "Uploading files…" : "Waits while you edit"}</span>
       <span aria-hidden className="waiting-edit__keys">
         <kbd className="kbd">esc</kbd>
         <kbd className="kbd">↵</kbd>
@@ -909,7 +1070,12 @@ function EditStatus({
         <button className="queued__action" disabled={saving} onClick={onCancel} type="button">
           Cancel
         </button>
-        <button className="queued__action" disabled={saving} onClick={onSave} type="button">
+        <button
+          className="queued__action"
+          disabled={saving || uploading}
+          onClick={onSave}
+          type="button"
+        >
           Save
         </button>
       </span>

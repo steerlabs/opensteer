@@ -4,7 +4,7 @@ import type { AccountNotificationKind } from "@opensteer/control-plane-protocol"
 import {
   buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
-  buildMobileNeedsYouDeepLink,
+  buildMobileAskDeepLink,
   DeploymentIdSchema,
   MessageIdSchema,
   RequestIdSchema,
@@ -34,7 +34,7 @@ const notificationPhrases: Readonly<Record<AccountNotificationKind, Notification
   "reply-published": { anchor: "message", body: "Opensteer replied", title: "Opensteer" },
   "request-opened": {
     anchor: "request",
-    body: "Opensteer needs you",
+    body: "Input needed",
     title: "Opensteer",
   },
   "run-failed": { anchor: "thread", body: "Opensteer couldn't finish", title: "Opensteer" },
@@ -99,7 +99,7 @@ export function notificationMessage(input: {
         input.kind === "device-connected"
           ? buildMobileDevicesDeepLink(deploymentId)
           : threadId === null
-            ? buildMobileNeedsYouDeepLink(deploymentId, requestId)
+            ? buildMobileAskDeepLink(deploymentId, requestId)
             : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
       deploymentId,
       ...(input.preview

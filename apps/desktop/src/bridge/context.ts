@@ -211,9 +211,6 @@ export interface DesktopBridgeOptions {
   readonly notifications: {
     /** This app's page in the system's notification settings, where the system has one. */
     readonly openSettings: () => Promise<void>;
-    /** The window's live count of questions waiting for the Home it shows, as it badges the app. */
-    /** The Home the count came from, when the window says. */
-    readonly badgeCount?: (count: number, deploymentId?: string) => void;
     /** Shared process-wide notification presenter for dedupe and thread replacement. */
     readonly presenter?: import("../app/desktop-notifications.js").DesktopNotificationPresenter;
     /** Opens/recreates the window and delivers a clicked notification target. */
@@ -294,14 +291,6 @@ export function assertAuthorizedRenderer(
   const caller = admittedDesktopUi(frame.url, context.options.homeUi?.admits);
   if (caller === null) {
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
-  }
-  if (caller.kind === "home") {
-    // Any admitted bridge call shows the Home's own UI started running.
-    if (typeof envelope.documentToken === "string" && envelope.documentToken.length > 0) {
-      context.options.homeUi?.booted(caller.origin, envelope.documentToken);
-    } else {
-      context.options.homeUi?.booted(caller.origin);
-    }
   }
   return caller;
 }

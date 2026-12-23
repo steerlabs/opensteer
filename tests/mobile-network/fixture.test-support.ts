@@ -200,22 +200,20 @@ export async function seedPersonal(
   const caller = await host.connectHostingCaller();
   cleanup.push(() => caller.close());
   const createThread = async (key: string) => {
-    const result = await host.api["commands.dispatch"]({
-      type: "thread.create",
-      environmentId: caller.environmentId,
-      harnessInstanceId: caller.harnessInstanceId,
-      idempotencyKey: `benchmark:${key}`,
-      title: `Benchmark task ${key}`,
-      modelSelection: ModelSelectionSchema.parse({
-        modelId: "gpt-5.6-sol",
-        providerId: "openai",
-        options: { effort: "low" },
-      }),
-    });
-    if (!result.ok) throw new Error(result.error.message);
-    if (result.data.type !== "thread.create")
-      throw new Error("Benchmark task creation result mismatch.");
-    return result.data.thread.id;
+    return (
+      await host.store.createThread({
+        createdBy: host.ownerId,
+        environmentId: caller.environmentId,
+        harnessInstanceId: caller.harnessInstanceId,
+        idempotencyKey: `benchmark:${key}`,
+        title: `Benchmark task ${key}`,
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "gpt-5.6-sol",
+          providerId: "openai",
+          options: { effort: "low" },
+        }),
+      })
+    ).thread.id;
   };
   const historyThreadId = await createThread("history");
   const historyRun = await caller.startRun({

@@ -23,11 +23,31 @@ export interface RunningRow {
   /** The subagent or workflow that started it, when that is not the conversation. */
   readonly within: string | null;
 }
-/** A command the agent left running in the background. */
+/** A command, monitor or wake-up the agent left running in the background. */
 export interface RunningCommand {
   readonly key: string;
   readonly command: string;
-  readonly startedAt: string;
+  /** Unknown for what outlived its reply. */
+  readonly startedAt: string | null;
+  /** Set for what outlived its reply, which the person can look into and stop. */
+  readonly left?: {
+    readonly id: string;
+    readonly kind: "command" | "scheduled" | "monitor";
+    readonly stopping: boolean;
+  };
+}
+/** What a row says of one: "Command", "Monitor", "Scheduled", and what it is doing. */
+export function runningCommandWords({ left }: RunningCommand) {
+  const name =
+    left?.kind === "scheduled" ? "Scheduled" : left?.kind === "monitor" ? "Monitor" : "Command";
+  return {
+    name,
+    state: left?.stopping
+      ? "Stopping"
+      : left?.kind === "scheduled"
+        ? "Starts by itself"
+        : "Running in the background",
+  };
 }
 export interface RunningNow {
   readonly rows: readonly RunningRow[];
@@ -78,15 +98,8 @@ export function runningNow(
     const card = nodeSubagentCard(node, threadId, nodes, reader, cache);
     return card ? [card] : [];
   });
-  // Whoever needs the person comes first; a nested one stays under its parent.
-  const needs = (card: AgentCard): boolean =>
-    card.tone === "needs-you" ||
-    card.children.some(needs) ||
-    (card.workflow?.phases.some((phase) => phase.members.some(needs)) ?? false);
-  for (const card of [...tops].sort(
-    (left, right) =>
-      Number(needs(right)) - Number(needs(left)) || left.startedAt.localeCompare(right.startedAt),
-  ))
+  // In the order they started, whatever each does: a row never moves by itself.
+  for (const card of [...tops].sort((left, right) => left.startedAt.localeCompare(right.startedAt)))
     walk(card, 0, null);
   const assignments = new Map(Object.entries(reader.assignments));
   for (const entry of entries)
@@ -102,18 +115,27 @@ export function runningNow(
       ? [{ key: node.id, command: node.title, startedAt: node.createdAt }]
       : [],
   );
-  return summarizeRunningNow(rows, commands);
+  const left = reader.threads.find(({ id }) => id === threadId)?.backgroundWork;
+  for (const { id, kind, label } of left?.items ?? [])
+    commands.push({
+      key: `left:${id}`,
+      command: label,
+      startedAt: null,
+      left: { id, kind, stopping: left?.stopping === true },
+    });
+  return summarizeRunningNow(rows, commands, reader.connection === "offline");
 }
 
 /**
- * What the Running now line says of these rows and commands: how many of each, who needs the
- * person, who is working and who the person paused, the newest progress line and the card whose
- * mark leads. A paused task is listed and said to be paused, never working. Null when there is
- * nothing, which is when the line leaves.
+ * What the Running now line says of these rows and commands: how many of each, who is working and
+ * who the person paused, the newest progress line and the card whose mark leads. One that asks is
+ * neither: its question is right below, above the message box. A paused task is listed and said to
+ * be paused, never working. Null when there is nothing, which is when the line leaves.
  */
 export function summarizeRunningNow(
   rows: readonly RunningRow[],
   commands: readonly RunningCommand[],
+  outOfReach = false,
 ): RunningNow | null {
   if (rows.length === 0 && commands.length === 0) return null;
   const subagents = rows.filter((row) => row.card.origin === "subagent").length;
@@ -122,38 +144,31 @@ export function summarizeRunningNow(
     ...(subagents ? [plural(subagents, "subagent")] : []),
     ...(tasks ? [plural(tasks, "task")] : []),
   ].join(", ");
-  const asking = rows.filter((row) => row.card.tone === "needs-you").length;
+  const asking = rows.filter((row) => row.card.tone === "asking").length;
   const paused = rows.filter((row) => row.card.tone === "stopped").length;
   const offline = rows.some((row) => row.card.lastKnown);
   const working = rows.length - asking - paused;
   const pausedPhrase: AgentPhrase[] = paused ? [{ text: `${paused} paused`, tone: "quiet" }] : [];
-  const commandPhrase: AgentPhrase[] = commands.length
-    ? [{ text: plural(commands.length, "command"), tone: "quiet" }]
-    : [];
+  const scheduled = commands.filter(({ left }) => left?.kind === "scheduled").length;
+  const programs = commands.length - scheduled;
+  const things = [
+    ...(programs ? [plural(programs, "command")] : []),
+    ...(scheduled ? [plural(scheduled, "wake-up")] : []),
+  ];
+  const commandPhrase = things.map((text): AgentPhrase => ({ text, tone: "quiet" }));
   const count =
-    rows.length === 0
-      ? plural(commands.length, "command")
-      : offline || asking || paused
-        ? who
-        : `${who} working`;
+    rows.length === 0 ? things.join(", ") : offline || asking || paused ? who : `${who} working`;
   const workingPhrase: AgentPhrase[] = working
     ? [{ text: `${working} working`, tone: "quiet" }]
     : [];
   const detail: AgentPhrase[] =
     rows.length === 0
-      ? [{ text: "running", tone: "quiet" }]
+      ? [{ text: outOfReach ? "last known" : programs ? "running" : "scheduled", tone: "quiet" }]
       : offline
         ? [{ text: "last known", tone: "quiet" }, ...commandPhrase]
-        : asking
-          ? [
-              { text: `${asking} asking`, tone: "attention" },
-              ...workingPhrase,
-              ...pausedPhrase,
-              ...commandPhrase,
-            ]
-          : paused
-            ? [...workingPhrase, ...pausedPhrase, ...commandPhrase]
-            : commandPhrase;
+        : asking || paused
+          ? [...workingPhrase, ...pausedPhrase, ...commandPhrase]
+          : commandPhrase;
   // The newest line a subagent itself reported, never its prompt or a status of ours.
   const newest = offline
     ? null
@@ -161,11 +176,7 @@ export function summarizeRunningNow(
         .filter((row) => row.card.moving && row.card.detail[0]?.tone === "live")
         .sort((left, right) => right.card.startedAt.localeCompare(left.card.startedAt))
         .map((row) => ({ key: row.card.key, text: row.card.detail[0]!.text }))[0] ?? null);
-  const lead =
-    rows.find((row) => row.card.tone === "needs-you")?.card ??
-    rows.find((row) => row.card.key === newest?.key)?.card ??
-    rows[0]?.card ??
-    null;
+  const lead = rows.find((row) => row.card.key === newest?.key)?.card ?? rows[0]?.card ?? null;
   return {
     rows,
     commands,
@@ -192,7 +203,14 @@ export function sameRunningNow(left: RunningNow | null, right: RunningNow | null
     left.newest?.key === right.newest?.key &&
     left.lead === right.lead &&
     left.commands.length === right.commands.length &&
-    left.commands.every((command, index) => command.key === right.commands[index]?.key) &&
+    left.commands.every((command, index) => {
+      const other = right.commands[index];
+      return (
+        command.key === other?.key &&
+        command.command === other.command &&
+        command.left?.stopping === other.left?.stopping
+      );
+    }) &&
     left.rows.length === right.rows.length &&
     left.rows.every(
       (row, index) =>

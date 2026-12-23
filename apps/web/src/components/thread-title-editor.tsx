@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { HostClient } from "@opensteer/client/host";
 import { threadTitleMaxLength } from "@opensteer/core";
 import { act, failureWords } from "./use-action.js";
+import { InlineFailure } from "./notice.js";
 
 export function ThreadTitleEditor(props: {
   readonly hostClient: HostClient;
@@ -69,11 +70,7 @@ export function ThreadTitleEditor(props: {
         ref={input}
         value={value}
       />
-      {error ? (
-        <span className="thread-title-editor__error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </span>
   );
 }

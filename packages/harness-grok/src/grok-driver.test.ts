@@ -5,15 +5,10 @@ import {
   harnessUsageLimitFailureCode,
 } from "@opensteer/core";
 import { readFile } from "node:fs/promises";
-import type {
-  HarnessModelDescriptor,
-  HarnessSessionContext,
-  SupervisedProcess,
-} from "@opensteer/harness";
-import { describe, expect, it, vi } from "vitest";
+import type { HarnessModelDescriptor, HarnessSessionContext } from "@opensteer/harness";
+import { describe, expect, it } from "vitest";
 import {
   createGrokUpdateNormalizer,
-  defaultGrokCancelGraceMs,
   grokAcpError,
   grokAuthenticationMethod,
   grokLaunchArguments,
@@ -24,7 +19,6 @@ import {
   resolveGrokEffortFromLiveSession,
   grokToolIdentity,
   rewriteGrokSkillInvocation,
-  withGrokCancelGrace,
   withResolvedGrokEffort,
 } from "./grok-driver.js";
 import {
@@ -522,26 +516,5 @@ describe("Grok catalog merge, effort resolution, auth, device login & subagent c
     expect(grokPermissionDisposition(request, { accessMode: "full-access" })).toBe("allow");
     expect(grokPermissionDisposition(request, { accessMode: "auto" })).toBe("ask");
     expect(grokPermissionDisposition(request, { accessMode: "approval-required" })).toBe("ask");
-  });
-
-  it("enforces a minimum grace period on cancel-and-kill terminate(0)", async () => {
-    const terminate = vi.fn(async (_graceMs?: number) => undefined);
-    const wrapped = withGrokCancelGrace({
-      child: {} as SupervisedProcess["child"],
-      exited: Promise.resolve({ code: 0, signal: null }),
-      stderr: (async function* () {})(),
-      stdout: (async function* () {})(),
-      terminate,
-    });
-    await wrapped.terminate(0);
-    await wrapped.terminate(500);
-    await wrapped.terminate(5_000);
-    await wrapped.terminate();
-    expect(terminate.mock.calls).toEqual([
-      [defaultGrokCancelGraceMs],
-      [defaultGrokCancelGraceMs],
-      [5_000],
-      [undefined],
-    ]);
   });
 });

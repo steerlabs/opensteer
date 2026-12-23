@@ -9,6 +9,7 @@ import {
   HarnessInstanceIdSchema,
   IconNameSchema,
   MarkColorSchema,
+  MessageExecutionViewSchema,
   MessageIdSchema,
   RequestIdSchema,
   RunAttemptIdSchema,
@@ -36,6 +37,7 @@ import {
   PersonalSessionSurfaceSchema,
 } from "./bootstrap.js";
 import { WaitingInputViewSchema } from "./personal-input-queue.js";
+import { TaskListSchema } from "./task-list.js";
 import {
   InstalledResourceRevisionsSchema,
   PersonalResourceInterestsSchema,
@@ -244,6 +246,8 @@ export const PersonalShellTaskSchema = z.object({
   usageLimitResetAt: z.iso.datetime().nullable().optional(),
   limitRecovery: ThreadLimitRecoveryViewSchema.nullable().optional().catch(null),
   latestRunCompletedAt: z.iso.datetime().nullable(),
+  markedUnreadAt: z.iso.datetime().nullable().optional(),
+  snoozedUntil: z.iso.datetime().nullable().optional(),
   latestDirectMessageAt: z.iso.datetime().nullable().optional(),
   /** Where it runs and on which account: a task list says when that account is getting ready. */
   environmentId: EnvironmentIdSchema,
@@ -268,12 +272,45 @@ export const PersonalDetailThreadSchema = PersonalShellTaskSchema.extend({
   thread: ThreadViewSchema,
   /** The chat or connected agent that started this task has ended, so it takes no new messages. */
   endedOrigin: z.enum(["chat", "agent"]).nullable().optional(),
+  /**
+   * What a message sent now without a pick would run on, when that is not the task's own choice:
+   * the last pick waiting ahead of it, one whose Run has not started included.
+   */
+  nextExecution: MessageExecutionViewSchema.nullable().optional(),
+  forkedFrom: z.object({ threadId: ThreadIdSchema, title: z.string() }).optional(),
+  /** What the task left running after its replies. Absent when nothing runs. */
+  backgroundWork: z
+    .object({
+      items: z.array(
+        z.object({
+          id: z.string(),
+          kind: z.enum(["command", "scheduled", "monitor"]).catch("command"),
+          label: z.string(),
+        }),
+      ),
+      /** The person or Done ordered an end, which its computer has not confirmed. */
+      stopping: z.boolean().optional(),
+    })
+    .optional()
+    .catch(undefined),
+  /** The agent's own to-do list as it stands; the newest one it wrote. */
+  taskList: TaskListSchema.optional().catch(undefined),
+  /** How full the conversation its engine holds is, as last measured. Absent until measured. */
+  context: z
+    .object({
+      usedTokens: z.number().int().nonnegative(),
+      /** The most it can hold, when the engine says. */
+      windowTokens: z.number().int().positive().optional(),
+    })
+    .optional()
+    .catch(undefined),
 });
 const visit = z.object({
   threadId: ThreadIdSchema,
   lastVisitedAt: z.iso.datetime(),
   revision: PersonalRevisionSchema,
 });
+/** A row of the Needs you list, which no app draws any more. Kept for how released apps read a shell. */
 const attention = z.object({
   id: z.string().min(1).max(600),
   kind: z.literal("request"),
@@ -350,6 +387,7 @@ const counts = z.object({
    * `pendingRequestsRevision` of a `requests.list` page read at or after that commit.
    */
   pendingRequestsRevision: PersonalRevisionSchema,
+  /** `pendingRequestCount` by the name released apps read. */
   needsYouCount: z.int().nonnegative(),
   unreadTaskCount: z.int().nonnegative(),
 });
@@ -410,7 +448,7 @@ export const PersonalShellSnapshotSchema = z.object({
   epoch: z.uuid(),
   tasks: z.array(PersonalShellTaskSchema).max(personalShellMaxTasks),
   visits: z.array(visit).max(256),
-  /** Every pending attention row unless `attentionHasMore`. */
+  /** Always empty. */
   attention: z.array(attention).max(200),
   attentionHasMore: z.boolean(),
   counts,
@@ -622,7 +660,7 @@ export const ScopedHostMessageSchema = z
         const ids = new Set(snapshot.tasks.map(({ id }) => id));
         return (
           [...snapshot.recentTaskIds, ...snapshot.activeTaskIds].every((id) => ids.has(id)) &&
-          [...snapshot.tasks, ...snapshot.visits, ...snapshot.attention].every(({ revision }) =>
+          [...snapshot.tasks, ...snapshot.visits].every(({ revision }) =>
             withinCut(revision, frame.throughSequence),
           )
         );
@@ -789,7 +827,6 @@ export function personalChangeFitsScope(
       case "visit":
         return row.entityId === row.value.threadId && withinCut(row.value.revision, through);
       case "attention":
-        return row.entityId === row.value.id && withinCut(row.value.revision, through);
       case "main-computer":
         return true;
       default:

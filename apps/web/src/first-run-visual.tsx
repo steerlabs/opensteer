@@ -21,7 +21,7 @@ import { ShellContext } from "./components/app-shell.js";
 import { DesktopPersonalSetup } from "./components/desktop-onboarding.js";
 import { SetupOpening } from "./components/first-run/setup-opening.js";
 import { SetupPage } from "./components/first-run/setup-page.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 
 /**
  * Visual QA for first-run setup: every state a person meets between opening
@@ -131,7 +131,7 @@ function personal(overrides: Partial<DesktopPersonalDeploymentStatus>) {
 function render(node: React.ReactNode) {
   const container = document.getElementById("root");
   if (!container) throw new Error("Missing root");
-  createRoot(container).render(<ToastProvider>{node}</ToastProvider>);
+  createRoot(container).render(<PopUpProvider>{node}</PopUpProvider>);
 }
 
 if (scenario.kind !== "setup") {

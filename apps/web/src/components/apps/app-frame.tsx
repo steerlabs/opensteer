@@ -126,7 +126,7 @@ export function AppLoadFailure({
     <p role="alert">
       Could not load this app.{" "}
       <button className="btn btn--small" type="button" onClick={retry}>
-        Retry
+        Try again
       </button>{" "}
       {outside}
     </p>
@@ -436,7 +436,7 @@ export function AppFrame({
               onClick={() => setRuntimeError(null)}
               type="button"
             >
-              Dismiss
+              Close
             </button>
           </span>
         </div>

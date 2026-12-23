@@ -72,6 +72,8 @@ export function deriveSurface(
 }
 
 /** Connection and execution state belong outside the editable message field. */
-export function threadComposerPlaceholder(empty: boolean): string {
+export function threadComposerPlaceholder(empty: boolean, approvalOpen = false): string {
+  // Writing past an open approval answers it: the Home declines it and gives the agent the words.
+  if (approvalOpen) return "Decline, and say what to do instead…";
   return empty ? "Message…" : "Reply…";
 }

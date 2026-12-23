@@ -162,7 +162,7 @@ vi.mock("../voice/use-voice-value.js", () => ({
   useVoiceValue: () => false,
 }));
 // Nothing is sent here: the started task's view is not drawn.
-vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
+vi.mock("../thread/first-messages.js", () => ({ FirstMessages: () => null }));
 vi.mock("../thread/settings/engine-mark.js", () => ({
   EngineMark: () => <View style={{ height: 14, width: 14 }} />,
 }));
@@ -643,7 +643,7 @@ describe("Home's composer", () => {
       });
     });
     const loaded = await layout(container, phone.window);
-    const dismiss = container.querySelector('[aria-label="Dismiss usage notice"]');
+    const dismiss = container.querySelector('[aria-label="Close"]');
     expect(dismiss).not.toBeNull();
     expect(loaded.frame(bar)).toEqual(frames.frame(bar));
     expect(loaded.frame(starters)).toEqual(frames.frame(starters));
@@ -860,11 +860,14 @@ describe("Home's composer", () => {
         root: true,
         text: "Check disk space",
       });
-      const { firstMessageExecution } = await import("../thread/first-message.js");
+      const { newTaskExecution } = await import("@opensteer/client/host");
       const host = liveClient!;
       const snapshot = host.getSnapshot();
       const other = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
-      const selection = firstMessageExecution(snapshot, null, other.id).selection!;
+      const selection = newTaskExecution(
+        { ...snapshot, chosenEnvironmentId: other.id },
+        undefined,
+      ).selection!;
       await act(async () => {
         await host.rememberExecution({ selection });
         container.querySelector("textarea")!.focus();

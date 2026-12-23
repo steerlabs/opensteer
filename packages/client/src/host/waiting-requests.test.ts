@@ -29,7 +29,6 @@ async function harness() {
   const host = { pending: all as HostSnapshot["waitingRequests"] };
   vi.spyOn(seed, "getSnapshot").mockImplementation(() => ({
     ...original(),
-    needsYou: null,
     waitingRequests: host.pending,
   }));
   const personal = new MockPersonalHost(seed);

@@ -68,10 +68,6 @@
   white-space: nowrap;
 }
 
-.plugin-row__error {
-  padding: 0 var(--space-16) var(--space-12);
-}
-
 @media (max-width: 680px) {
   .plugin-row__where,
   .plugin-row__places {
@@ -109,17 +105,6 @@
 }
 .plugins-back:hover {
   color: var(--text);
-}
-.plugin-engine-notice {
-  align-items: center;
-}
-.plugin-engine-notice__dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: var(--ember);
-  animation: breathe 1.6s ease-in-out infinite;
 }
 .plugins-installed-list {
   margin: 0;
@@ -756,18 +741,6 @@
 }
 .plugins-area > .btn {
   align-self: flex-start;
-}
-.plugin-engine-notice__detail {
-  display: block;
-  margin-top: var(--space-4);
-  color: var(--text-soft);
-  font-size: var(--text-sm);
-}
-.plugin-runs-failure {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
 }
 
 .plugin-sharing {

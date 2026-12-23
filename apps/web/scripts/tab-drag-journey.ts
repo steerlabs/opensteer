@@ -853,19 +853,21 @@ try {
           ),
       });
       const now = await keys(page);
-      const toasts = await page.locator(".toast__message").allTextContents();
+      const popUps = await page.locator(".pop-up__title").allTextContents();
       expectThat(
-        { before, now, toasts },
+        { before, now, popUps },
         !now.includes(after!.key) &&
           JSON.stringify(now) === JSON.stringify(before.filter((key) => key !== after!.key)) &&
-          toasts.length === 1,
+          popUps.length === 1,
         "the drop did not refuse the closed anchor plainly",
       );
-      return { toasts };
+      return { popUps };
     } finally {
-      // Whatever this check found, its toast goes before the next checks count toasts.
-      for (const toast of await page.locator(".toast").all())
-        await toast.waitFor({ state: "detached", timeout: 15_000 });
+      // Whatever this check found, its pop-up goes before the next checks count pop-ups. A failure
+      // stays until it is closed.
+      const popUps = page.locator(".pop-up");
+      while (await popUps.count())
+        await popUps.first().getByRole("button", { name: "Close", exact: true }).click();
       await tallTabs(false);
     }
   });
@@ -888,10 +890,10 @@ try {
       .waitFor({ state: "detached" });
     await settle(page);
     const row = (await listRows(page)).find((entry) => entry.key === tab!.key);
-    const toasts = await page.locator(".toast").allTextContents();
+    const popUps = await page.locator(".pop-up").allTextContents();
     expectThat(
-      { row, toasts },
-      row?.kind === "tab" && !row.grouped && toasts.length === 0,
+      { row, popUps },
+      row?.kind === "tab" && !row.grouped && popUps.length === 0,
       "the tab did not leave its group cleanly",
     );
     // The group goes from the Host's layout and from the list: no header of it is left, empty.
@@ -906,7 +908,7 @@ try {
       solo.length === 0 && !headers.some((label) => label?.startsWith("Solo,")),
       "the empty group stayed",
     );
-    return { row, toasts };
+    return { row, popUps };
   });
 
   await check(

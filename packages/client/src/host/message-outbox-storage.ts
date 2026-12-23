@@ -4,6 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { z } from "zod";
 import { hostApi } from "@opensteer/protocol";
 import { clientScopeKey, type ClientScope } from "../connections/connection-controller.js";
+import { isOutboxCommand, outboxLane, type OutboxCommand } from "./pending-send.js";
 import {
   compareOutboxOrder,
   sameStoredMessage,
@@ -17,10 +18,7 @@ import {
 const entrySchema = z
   .object({
     localId: z.string().min(1).max(255),
-    command: hostApi["commands.dispatch"].payload.refine(
-      (command): command is Extract<typeof command, { type: "thread.sendMessage" }> =>
-        command.type === "thread.sendMessage",
-    ),
+    command: hostApi["commands.dispatch"].payload.refine(isOutboxCommand),
     createdAt: z.string().min(1).max(40),
     order: z.number().int().safe(),
     attempted: z.boolean(),
@@ -48,11 +46,14 @@ const recordSchema = z.object({
   entries: z.array(entrySchema).max(96),
   takenBack: z.array(z.string().length(64)).optional(),
   migrated: z.array(z.string().min(1).max(255)).optional(),
+  // Earlier versions kept a hash of the payload beside the key.
   handoffs: z
     .array(
       z.union([
         z.string().min(1).max(255),
-        z.tuple([z.string().min(1).max(255), z.string().length(64)]),
+        z
+          .tuple([z.string().min(1).max(255), z.string().length(64)])
+          .transform(([localId]) => localId),
       ]),
     )
     .optional(),
@@ -81,9 +82,9 @@ export function changedTaskDraft(
   });
 }
 
-export function assertDraftReplyLogin(owner: string | undefined, login: string): void {
+export function assertDraftLogin(owner: string | undefined, login: string): void {
   if (owner !== undefined && owner !== login)
-    throw new ClientOperationError("This saved reply belongs to another sign-in.", "blocked", {
+    throw new ClientOperationError("This saved draft belongs to another sign-in.", "blocked", {
       kind: "local",
       reason: "draft-previous-login",
       retryable: false,
@@ -94,19 +95,20 @@ export function messageStorageFingerprint(value: string): string {
   return bytesToHex(sha256(new TextEncoder().encode(value)));
 }
 
-export function draftReplySendKey(scope: ClientScope, threadId: string, revision: string): string {
-  const key = messageStorageFingerprint(
-    JSON.stringify([clientScopeKey(scope), threadId, revision]),
-  );
+/** The key of what one saved draft revision sends: a reply by its task, a new task by its draft. */
+export function draftSendKey(scope: ClientScope, target: string, revision: string): string {
+  const key = messageStorageFingerprint(JSON.stringify([clientScopeKey(scope), target, revision]));
   return `message:draft:${key}`;
 }
 
 /** A saved revision is the send intent. Its receipt survives until the editor consumes it. */
-export function enqueueDraftReply(
+export function enqueueDraft(
   outbox: MessageOutbox,
   scope: ClientScope,
-  command: StoredMessage["command"],
+  command: OutboxCommand,
   draft: {
+    /** What the revision was written in: the task's id, or a new task's draft. */
+    readonly target: string;
     readonly revision: string;
     readonly assertCurrent: () => void;
     readonly draftKey?: string;
@@ -115,9 +117,9 @@ export function enqueueDraftReply(
   },
 ): Promise<string> {
   return outbox.enqueue(
-    { ...command, idempotencyKey: draftReplySendKey(scope, command.threadId, draft.revision) },
+    { ...command, idempotencyKey: draftSendKey(scope, draft.target, draft.revision) },
     {
-      handoff: "resume",
+      handoff: true,
       expectedLogin: scope,
       assertCurrent: draft.assertCurrent,
       ...(draft.draftKey
@@ -132,18 +134,6 @@ export function enqueueDraftReply(
 export function createMessageOutboxStorage(records: MessageRecordStorage): MessageOutboxStorage {
   const key = (scope: ClientScope) =>
     `message-outbox-v1-${messageStorageFingerprint(clientScopeKey(scope)!)}`;
-  const handoffId = (held: NonNullable<z.infer<typeof recordSchema>["handoffs"]>[number]) =>
-    typeof held === "string" ? held : held[0];
-  const payloadHash = ({
-    content,
-    threadId,
-    delivery,
-    quotedMessageId,
-    compaction,
-  }: StoredMessage["command"]) =>
-    messageStorageFingerprint(
-      JSON.stringify([content, threadId, delivery, quotedMessageId, compaction]),
-    );
   const maxBytes = 10 * 1024 * 1024;
   const exceeds = (value: string, limit: number) =>
     new TextEncoder().encode(value).byteLength > limit;
@@ -151,20 +141,8 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
   type Record = {
     entries: StoredMessage[];
     migrated?: string[] | undefined;
-    handoffs?: z.infer<typeof recordSchema>["handoffs"];
+    handoffs?: string[] | undefined;
     takenBack?: string[] | undefined;
-  };
-  const checkHandoff = (
-    record: Record,
-    id: string,
-    expected?: StoredMessage["command"] | "legacy",
-  ): boolean => {
-    const held = record.handoffs?.find((receipt) => handoffId(receipt) === id);
-    if (expected === "legacy") return typeof held === "string";
-    if (!held) return false;
-    if (expected && (typeof held === "string" || held[1] !== payloadHash(expected)))
-      throw changedTaskDraft();
-    return true;
   };
   const parse = (scope: ClientScope, raw: string | null): Record => {
     if (raw === null) return { entries: [] };
@@ -249,15 +227,7 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
         options?.assertCurrent?.();
         if (options?.sourceExists?.() === false) return false;
         if (options?.migrated && record.migrated?.includes(entry.localId)) return false;
-        if (
-          options?.handoff &&
-          checkHandoff(
-            record,
-            entry.localId,
-            options.handoff === "resume" ? undefined : entry.command,
-          )
-        )
-          return false;
+        if (options?.handoff && record.handoffs?.includes(entry.localId)) return false;
         if (record.takenBack?.includes(messageStorageFingerprint(entry.localId))) {
           if (options?.append) throw new Error("This message was removed.");
           return false;
@@ -267,7 +237,8 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
         if (
           !existing &&
           (lane.length >= 48 ||
-            lane.filter((row) => row.command.threadId === entry.command.threadId).length >= 20)
+            lane.filter((row) => outboxLane(row.command) === outboxLane(entry.command)).length >=
+              20)
         )
           throw new ClientOperationError("Too many messages waiting.", "blocked", {
             kind: "local",
@@ -284,7 +255,9 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
           ? (existing ?? {
               ...entry,
               order: Math.max(0, ...entries.map((row) => row.order)) + 1,
-              inTranscript: entries.some((row) => row.command.threadId === entry.command.threadId)
+              inTranscript: entries.some(
+                (row) => outboxLane(row.command) === outboxLane(entry.command),
+              )
                 ? undefined
                 : entry.inTranscript,
             })
@@ -303,8 +276,7 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
             throw new Error("Message storage exceeds its bound.");
         }
         if (options?.migrated) (record.migrated ??= []).push(entry.localId);
-        if (options?.handoff)
-          (record.handoffs ??= []).push([entry.localId, payloadHash(entry.command)]);
+        if (options?.handoff) (record.handoffs ??= []).push(entry.localId);
         return saved !== existing || options?.migrated === true || Boolean(options?.handoff);
       },
       options?.consumedDraft,
@@ -314,23 +286,10 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
   return {
     load,
     put,
-    async hasHandoff(scope, id, expected) {
-      return checkHandoff(parse(scope, await records.read(key(scope))), id, expected);
-    },
     forgetHandoff: (scope, id) =>
       update(scope, (record) => {
-        if (!record.handoffs?.some((held) => handoffId(held) === id)) return false;
-        record.handoffs = record.handoffs.filter((held) => handoffId(held) !== id);
-        return true;
-      }),
-    forgetLegacyHandoffs: (scope, referenced) =>
-      update(scope, (record) => {
-        const receipts = record.handoffs ?? [];
-        const kept = receipts.filter(
-          (receipt) => typeof receipt !== "string" || referenced.has(receipt),
-        );
-        if (kept.length === receipts.length) return false;
-        record.handoffs = kept;
+        if (!record.handoffs?.includes(id)) return false;
+        record.handoffs = record.handoffs.filter((held) => held !== id);
         return true;
       }),
     forgetMigrations: (scope, sourceExists) =>
@@ -346,7 +305,7 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
       let before: StoredMessage | undefined;
       await update(scope, (record) => {
         const index = record.entries.findIndex(
-          (row) => row.command.threadId === candidate.command.threadId,
+          (row) => outboxLane(row.command) === outboxLane(candidate.command),
         );
         const head = record.entries[index];
         const now = Date.now();
@@ -412,7 +371,7 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
             record.entries.some(
               (row) =>
                 row.localId !== held.localId &&
-                row.command.threadId === held.command.threadId &&
+                outboxLane(row.command) === outboxLane(held.command) &&
                 row.phase === "restoring",
             ))
         )

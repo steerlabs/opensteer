@@ -474,32 +474,38 @@ describe("the personal stack from source", () => {
     );
 
     // One task, full access so its agent may serve an app from Agent home.
+    const start = windows
+      ? `set "GREETING=hello from cmd" && node server.cjs`
+      : `export GREETING="hello from cmd" && node server.cjs`;
+    const { devices } = await rpc("devices.overview.get", {});
+    const targetDeviceId = devices.find(({ drivers }) =>
+      drivers?.some((driver) => driver.runnerId === runnerId),
+    )?.id;
+    if (!targetDeviceId) throw new Error(`No computer is driven by Runner ${runnerId}`);
     const created = await dispatch({
-      accessMode: "full-access",
       environmentId: stack.environmentId,
-      harnessInstanceId: HarnessInstanceIdSchema.parse(engines.account.id),
       idempotencyKey: randomUUID(),
-      modelSelection: {
-        modelId: engines.model.modelId,
-        options: {},
-        providerId: engines.model.providerId,
-      },
       title: "Windows acceptance",
-      type: "thread.create",
+      type: "thread.start" as const,
+      execution: {
+        accessMode: "full-access",
+        harnessInstanceId: HarnessInstanceIdSchema.parse(engines.account.id),
+        modelSelection: {
+          modelId: engines.model.modelId,
+          options: {},
+          providerId: engines.model.providerId,
+        },
+      },
+      content: [
+        {
+          type: "text",
+          text: `${toolCall("opensteer_plugin_publish", { name: "Greeting", parts: { server: { kind: "start", targetDeviceId, source: "server app", start, page: true } } })} [[reply Published.]]`,
+        },
+      ],
     });
-    if (created.type !== "thread.create") throw new Error("thread.create returned another receipt");
+    if (created.type !== "thread.start") throw new Error("thread.start returned another receipt");
     const threadId = created.thread.id;
-    const turn = async (text: string, reply: string) => {
-      const sent = await dispatch({
-        content: [{ text, type: "text" }],
-        delivery: "queue",
-        idempotencyKey: randomUUID(),
-        threadId,
-        type: "thread.sendMessage",
-      });
-      if (sent.type !== "thread.sendMessage" || !sent.run)
-        throw new Error("thread.sendMessage did not start a Run");
-      const runId = sent.run.id;
+    const checkTurn = async (runId: NonNullable<typeof created.run>["id"], reply: string) => {
       const outcome = await vi.waitFor(
         async () => {
           const { attempts } = await rpc("run.attempts.list", { runId });
@@ -515,23 +521,20 @@ describe("the personal stack from source", () => {
         `The turn ended ${outcome} before answering "${reply}": ${JSON.stringify(messages.map(textOf))}`,
       ).toBe(true);
     };
-    const start = windows
-      ? `set "GREETING=hello from cmd" && node server.cjs`
-      : `export GREETING="hello from cmd" && node server.cjs`;
-    const { devices } = await rpc("devices.overview.get", {});
-    const targetDeviceId = devices.find(({ drivers }) =>
-      drivers?.some((driver) => driver.runnerId === runnerId),
-    )?.id;
-    if (!targetDeviceId) throw new Error(`No computer is driven by Runner ${runnerId}`);
-    await turn(
-      `${toolCall("opensteer_plugin_publish", {
-        name: "Greeting",
-        parts: {
-          server: { kind: "start", targetDeviceId, source: "server app", start, page: true },
-        },
-      })} [[reply Published.]]`,
-      "Published.",
-    );
+    if (!created.run) throw new Error("Task did not start a Run");
+    await checkTurn(created.run.id, "Published.");
+    const turn = async (text: string, reply: string) => {
+      const sent = await dispatch({
+        content: [{ text, type: "text" }],
+        delivery: "queue",
+        idempotencyKey: randomUUID(),
+        threadId,
+        type: "thread.sendMessage",
+      });
+      if (sent.type !== "thread.sendMessage" || !sent.run)
+        throw new Error("thread.sendMessage did not start a Run");
+      await checkTurn(sent.run.id, reply);
+    };
     const page = await rpc("thread.items.page", { threadId });
     const published =
       page.kind === "page" ? page.items.find((item) => item.kind === "plugin") : null;

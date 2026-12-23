@@ -34,6 +34,7 @@ import { Icon, type IconName } from "../../icon.js";
 import { LoadingRows } from "../../loading-rows.js";
 import { useDesktopPasswordsStatus } from "../../use-desktop-passwords-status.js";
 import { SettingsError, SettingsRow } from "../primitives.js";
+import { Notice } from "../../notice.js";
 
 type PasswordsBridge = Pick<
   OpensteerDesktopBridge,
@@ -156,10 +157,9 @@ function PasswordsOnThisMac({
   return (
     <>
       {"development" in state && state.development ? (
-        <p className="notice notice--warn" role="note">
-          <Icon name="code" />
+        <Notice live tone="caution">
           <span>{passwordsDevelopmentBanner}</span>
-        </p>
+        </Notice>
       ) : null}
       <StateBody
         busy={busy}
@@ -335,12 +335,11 @@ function Unreachable({
   readonly onRetry: () => void;
 }) {
   return (
-    <div className="notice notice--warn" role="status">
-      <Icon name="alert-circle" />
+    <Notice live tone="caution">
       <div>{message}</div>
       <button className="btn btn--small" onClick={onRetry} type="button">
         Try again
       </button>
-    </div>
+    </Notice>
   );
 }

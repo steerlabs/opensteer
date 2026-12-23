@@ -114,7 +114,7 @@ async function draw(phone: (typeof layoutPhones)[number], fontScale: number) {
     latencyMs: 0,
     connections: mockConnectedAgents("seeded").connections,
   });
-  host.mockAgentWork({ livePanel: "needs-you" });
+  host.mockAgentWork({ livePanel: "asking" });
   state.host = host;
   const container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);

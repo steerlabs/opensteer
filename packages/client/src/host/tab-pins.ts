@@ -12,7 +12,6 @@ import {
 } from "@opensteer/core";
 import type { PlaceOccupant, TabOrganizeInput } from "@opensteer/protocol";
 import type { HostClient } from "./client.js";
-import type { TaskTone } from "./task-list.js";
 
 type PinHost = { readonly tabPinsAvailable?: boolean | undefined };
 
@@ -95,17 +94,7 @@ export function keepPinnedTab(
   return true;
 }
 
-/** What a pin says of the agents in it, having no room to name them. */
-export type PinState = "needs-you" | "working" | null;
-
-/** One of them waiting for the person comes first; otherwise, whether one is at work there. */
-export function pinState(
-  occupants: readonly PlaceOccupant[],
-  toneOf: (threadId: string) => TaskTone | undefined,
-): PinState {
-  if (
-    occupants.some(({ owner }) => owner.kind === "task" && toneOf(owner.threadId) === "needs-you")
-  )
-    return "needs-you";
-  return occupants.some(({ acting }) => acting) ? "working" : null;
+/** Whether an agent is at work in a pin, which has no room to name it. */
+export function pinWorking(occupants: readonly PlaceOccupant[]): boolean {
+  return occupants.some(({ acting }) => acting);
 }

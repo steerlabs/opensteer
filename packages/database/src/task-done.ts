@@ -1,3 +1,4 @@
+import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -390,6 +391,7 @@ export async function setThreadDone(
                 .updateTable("threads")
                 .set({
                   doneAt: row.doneAt ?? now,
+                  snoozedUntil: null,
                   doneReason: row.doneAt ? row.doneReason : input.quiet ? "quiet" : null,
                   doneBy: row.doneAt ? row.doneBy : doneBy,
                   // Done takes a task out of the list, Pinned and any pending limit schedule too.
@@ -426,6 +428,9 @@ export async function setThreadDone(
             }
           }
           if (input.done) {
+            // These rows are already locked. Skip the stop write when no task left work running.
+            if (threads.some((row) => row.backgroundWork?.items.length))
+              await stopBackgroundWorkInTransaction(transaction, scope.threadIds);
             for (const trigger of triggers) {
               await pauseTriggerInTransaction(transaction, trigger, {
                 pauseReason: "Paused because its task was marked done.",

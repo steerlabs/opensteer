@@ -8,7 +8,7 @@ import {
 import type { PersonFillRole } from "@opensteer/protocol";
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Icon } from "../icon.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import "./autofill-chooser.css";
 
 export interface AutofillChooserAccount {
@@ -155,7 +155,7 @@ export function AutofillChooser({
  * Read from the store itself: a withdrawal may follow the result at once.
  */
 export function useAutofillResultNotice(target: BrowserEditingTarget | null): void {
-  const toast = useToast();
+  const popUps = usePopUps();
   useEffect(() => {
     if (!target) return;
     let previous = target.get().autofill;
@@ -166,7 +166,7 @@ export function useAutofillResultNotice(target: BrowserEditingTarget | null): vo
       if (!before?.pending || !next || next.pending || next.offer.offerId !== before.offer.offerId)
         return;
       const message = autofillResultMessage(next.result);
-      if (message) toast.error(message);
+      if (message) popUps.failed(message);
     });
-  }, [target, toast]);
+  }, [target, popUps]);
 }

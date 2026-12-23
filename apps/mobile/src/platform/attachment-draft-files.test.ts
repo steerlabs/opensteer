@@ -4,7 +4,6 @@ import type { HostClient } from "@opensteer/client/host";
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
-  copyFailure: null as null | "before" | "partial",
   ordinal: 0,
   writeGate: null as Promise<void> | null,
   sharedBytes: [] as (Uint8Array | undefined)[],
@@ -50,11 +49,7 @@ vi.mock("expo-file-system", () => {
     async copy(destination: File): Promise<void> {
       const bytes = disk.files.get(this.uri);
       if (!bytes) throw new Error("Source disappeared");
-      const failure = disk.copyFailure;
-      disk.copyFailure = null;
-      if (failure === "before") throw new Error("Copy failed before writing");
-      disk.files.set(destination.uri, failure === "partial" ? bytes.slice(0, 2) : bytes.slice());
-      if (failure === "partial") throw new Error("Copy failed after partial write");
+      disk.files.set(destination.uri, bytes.slice());
     }
     delete(): void {
       disk.files.delete(this.uri);
@@ -115,9 +110,7 @@ const otherDeploymentId = "dep_0192f4a1-9999-4000-8000-000000000009";
 const userId = "usr_0192f4a1-aaaa-4000-8000-00000000000a";
 const otherUserId = "usr_0192f4a1-bbbb-4000-8000-00000000000b";
 const threadId = "thr_0192f4a1-2222-4000-8000-000000000002";
-const otherThreadId = "thr_0192f4a1-3333-4000-8000-000000000003";
 const intro = { kind: "home-intro" as const, deploymentId, userId };
-const target = { deploymentId, userId, threadId };
 const sourceBytes = new Uint8Array([11, 22, 33, 44, 55]);
 
 /** The one file picked, copied for `scope` as a message or answer copies it. */
@@ -128,7 +121,6 @@ async function pickChatFile(scope: Parameters<typeof draftFiles.importAttachment
 
 beforeEach(() => {
   disk.files.clear();
-  disk.copyFailure = null;
   disk.ordinal = 0;
   disk.writeGate = null;
   disk.sharedBytes = [];
@@ -248,29 +240,7 @@ describe("Home-intro attachment drafts", () => {
     ).toThrow();
   });
 
-  it("copies into the real Home Thread idempotently and keeps intro ownership until explicit cleanup", async () => {
-    const picked = await pickChatFile(intro);
-    const localUri = picked!.localUri;
-    const copied = await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri);
-    if (copied === null) throw new Error("The picked file was not copied.");
-    expect(copied).toContain(`/${threadId}/`);
-    expect(draftFiles.openChatDraftFile(target, copied).size).toBe(sourceBytes.length);
-    expect(await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri)).toBe(
-      copied,
-    );
-    expect(draftFiles.openChatDraftFile(intro, localUri).size).toBe(sourceBytes.length);
-    expect(() => draftFiles.openChatDraftFile(intro, copied)).toThrow();
-    expect(() => draftFiles.openChatDraftFile(target, localUri)).toThrow();
-
-    draftFiles.removeChatDraftFile(intro, localUri);
-    await expect(
-      draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri),
-    ).resolves.toBeNull();
-    expect(() => draftFiles.openChatDraftFile(intro, localUri)).toThrow();
-    expect(draftFiles.openChatDraftFile(target, copied).size).toBe(sourceBytes.length);
-  });
-
-  it("rejects cross-deployment, cross-account and cross-Thread reads and transfers", async () => {
+  it("rejects cross-deployment and cross-account reads", async () => {
     const picked = await pickChatFile(intro);
     const localUri = picked!.localUri;
     expect(() =>
@@ -279,36 +249,5 @@ describe("Home-intro attachment drafts", () => {
     expect(() =>
       draftFiles.openChatDraftFile({ ...intro, userId: otherUserId }, localUri),
     ).toThrow();
-    await expect(
-      draftFiles.copyFirstMessageDraftFileToThread(
-        intro,
-        { ...target, userId: otherUserId },
-        localUri,
-      ),
-    ).rejects.toThrow();
-    const copied = await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri);
-    if (copied === null) throw new Error("The picked file was not copied.");
-    expect(() =>
-      draftFiles.openChatDraftFile({ ...target, threadId: otherThreadId }, copied),
-    ).toThrow();
   });
-
-  it.each(["before", "partial"] as const)(
-    "retains the intro source after a %s-copy failure and returns one stable destination on retry",
-    async (failure) => {
-      const picked = await pickChatFile(intro);
-      const localUri = picked!.localUri;
-      disk.copyFailure = failure;
-      await expect(
-        draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri),
-      ).rejects.toThrow();
-      expect(draftFiles.openChatDraftFile(intro, localUri).size).toBe(sourceBytes.length);
-      const copied = await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri);
-      if (copied === null) throw new Error("The picked file was not copied on retry.");
-      expect(draftFiles.openChatDraftFile(target, copied).size).toBe(sourceBytes.length);
-      expect(await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri)).toBe(
-        copied,
-      );
-    },
-  );
 });

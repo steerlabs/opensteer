@@ -320,23 +320,7 @@ export class AttachmentStore {
   }): Promise<AttachmentRow[]> {
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
       throw conflict("Invalid attachment page size");
-    let query = this.database
-      .selectFrom("attachments")
-      .innerJoin("threadInputs", "threadInputs.messageId", "attachments.messageId")
-      .selectAll("attachments")
-      .where("attachments.threadId", "=", input.threadId)
-      .where("attachments.state", "=", "ready")
-      .where((eb) =>
-        eb.or([
-          eb("threadInputs.state", "=", "delivered"),
-          eb.and([
-            eb("threadInputs.runId", "=", input.runId),
-            eb("threadInputs.state", "in", ["claimed", "unknown"]),
-          ]),
-        ]),
-      )
-      .orderBy("attachments.id")
-      .limit(input.limit);
+    let query = this.#runFiles(input).orderBy("attachments.id").limit(input.limit);
     if (input.after) query = query.where("attachments.id", ">", input.after);
     return query.execute();
   }
@@ -345,25 +329,33 @@ export class AttachmentStore {
     readonly runId: RunId;
     readonly threadId: ThreadId;
   }): Promise<AttachmentRow> {
-    const row = await this.database
-      .selectFrom("attachments")
-      .innerJoin("threadInputs", "threadInputs.messageId", "attachments.messageId")
-      .selectAll("attachments")
+    const row = await this.#runFiles(input)
       .where("attachments.id", "=", input.attachmentId)
-      .where("attachments.threadId", "=", input.threadId)
-      .where("attachments.state", "=", "ready")
-      .where((eb) =>
-        eb.or([
-          eb("threadInputs.state", "=", "delivered"),
-          eb.and([
-            eb("threadInputs.runId", "=", input.runId),
-            eb("threadInputs.state", "in", ["claimed", "unknown"]),
-          ]),
-        ]),
-      )
       .executeTakeFirst();
     if (!row) throw missing();
     return row;
+  }
+  /**
+   * The files of the messages a Run can read: what the task's published messages own, and what
+   * the person named in one. A file sent again, or in a copied task, stays its first message's.
+   */
+  #runFiles(input: { readonly runId: RunId; readonly threadId: ThreadId }) {
+    return this.database
+      .selectFrom("attachments")
+      .selectAll("attachments")
+      .where("attachments.state", "=", "ready").where(sql<boolean>`attachments.id in (
+        with readable as (
+          select messages.id, messages.content, messages.author from messages
+          left join thread_inputs sent on sent.message_id = messages.id
+          where messages.thread_id = ${input.threadId}
+            and ((messages.published and (sent.message_id is null or sent.state = 'delivered'))
+              or (sent.run_id = ${input.runId} and sent.state in ('claimed', 'unknown')))
+        )
+        select file.id from attachments file join readable on readable.id = file.message_id
+        union
+        select part->>'artifactId' from readable
+        cross join lateral jsonb_array_elements(readable.content) part
+        where readable.author->>'kind' = 'human' and part->>'type' = 'artifact')`);
   }
 }
 /**
@@ -419,13 +411,7 @@ export async function claimMessageAttachments(
       threadId: input.threadId,
     });
   } else {
-    await assertHumanAttachments(transaction, {
-      parts,
-      rows,
-      byId,
-      requestedBy: input.requestedBy,
-      threadId: input.threadId,
-    });
+    assertHumanAttachments(parts, byId, input.requestedBy);
   }
   if (rows.reduce((total, row) => total + row.sizeBytes, 0) > attachmentMessageMaxBytes)
     throw conflict("Message attachments exceed the size limit");
@@ -436,68 +422,27 @@ export async function claimMessageAttachments(
       threadId: input.threadId,
     })
     .where("id", "in", ids)
+    .where("messageId", "is", null)
     .execute();
 }
 
 /** The cause of the continuation that hands an agent what became of its Requests. */
 export const requestResolvedCause = "request-resolved";
 
-async function assertHumanAttachments(
-  transaction: Transaction<DatabaseSchema>,
-  input: {
-    readonly parts: readonly ArtifactContentPart[];
-    readonly rows: readonly AttachmentRow[];
-    readonly byId: ReadonlyMap<string, AttachmentRow>;
-    readonly requestedBy: UserId;
-    readonly threadId: ThreadId;
-  },
-): Promise<void> {
-  const previousMessageIds = input.rows.flatMap((row) => (row.messageId ? [row.messageId] : []));
-  const previousInputs = previousMessageIds.length
-    ? await transaction
-        .selectFrom("threadInputs")
-        .select([
-          "messageId",
-          "threadId",
-          "requestedBy",
-          "policy",
-          "state",
-          "cancelReason",
-          "deliveredAt",
-          "runId",
-          "steerCommandId",
-        ])
-        .where("messageId", "in", previousMessageIds)
-        .orderBy("messageId")
-        .forNoKeyUpdate()
-        .execute()
-    : [];
-  const previousByMessage = new Map(previousInputs.map((row) => [row.messageId, row]));
-  for (const part of input.parts) {
-    const row = input.byId.get(part.artifactId);
-    if (!row || row.uploaderId !== input.requestedBy)
+/** The person can send any file of their own, also one they sent before. */
+function assertHumanAttachments(
+  parts: readonly ArtifactContentPart[],
+  rows: ReadonlyMap<string, AttachmentRow>,
+  requestedBy: UserId,
+): void {
+  for (const part of parts) {
+    const row = rows.get(part.artifactId);
+    if (!row || row.uploaderId !== requestedBy)
       throw conflict("Attachment is not available for this send");
     if (row.state !== "ready") throw conflict("Attachment is not ready for this send");
     if (row.requestId) throw conflict("Attachment belongs to an answered question");
-    if (row.messageId) {
-      const previous = previousByMessage.get(row.messageId);
-      if (
-        row.threadId !== input.threadId ||
-        !previous ||
-        previous.threadId !== input.threadId ||
-        previous.requestedBy !== input.requestedBy ||
-        previous.policy !== "queue" ||
-        previous.state !== "cancelled" ||
-        previous.cancelReason !== "withdrawn" ||
-        previous.deliveredAt !== null ||
-        previous.runId !== null ||
-        previous.steerCommandId !== null
-      ) {
-        throw conflict("Attachment belongs to an accepted message");
-      }
-    } else if (row.expiresAt <= new Date()) {
+    if (!row.messageId && row.expiresAt <= new Date())
       throw conflict("Attachment reservation expired");
-    }
     assertSameMetadata(row, part);
   }
 }

@@ -32,8 +32,11 @@ export function ComposerField({
   readonly onPress: () => void;
   readonly onTouchStart?: () => void;
 }): ReactNode {
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, height } = useWindowDimensions();
   const lineHeight = type.body.lineHeight * Math.min(fontScale, controlFontScaleLimit);
+  // Six lines, or fewer where they would take over a small screen: past a fifth of it, a long
+  // draft over the keyboard pushes what the task asks up under the bar.
+  const lines = open ? Math.min(6, Math.max(2, Math.floor(height / 5 / lineHeight))) : 1;
   const words = useMemo(() => (open ? "" : firstLine(editor.value)), [open, editor.value]);
   // At rest one line says it all: the draft's first, or the invitation, whole or cut short, where
   // the editor would wrap either out of the line at a large text size.
@@ -65,7 +68,7 @@ export function ComposerField({
       <ComposerEditor
         {...editor}
         ref={inputRef}
-        maxHeight={lineHeight * (open ? 6 : 1) + space[6] * 2}
+        maxHeight={lineHeight * lines + space[6] * 2}
         paddingVertical={space[6]}
         {...(restLine === "" ? {} : { style: styles.fieldUnder })}
       />

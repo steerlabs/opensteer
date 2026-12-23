@@ -26,6 +26,7 @@ import { ErrorNotice } from "../onboarding-card.js";
 import { finishSetupLine } from "./device-setup.js";
 import { useHomeKind } from "./home-facts.js";
 import { homeAllows, homeDefaults, type ThisDevice } from "./this-device.js";
+import { useStandingPopUp } from "../pop-up.js";
 
 const progress = { journey: "join", step: 1 } as const;
 
@@ -313,41 +314,34 @@ function draftPlatform(platform: ThisDevice["platform"]): DevicePlatform {
 }
 
 /** Setup that couldn't finish never blocks work: the workspace opens under this bar. */
-export function FinishSetupBar({ device }: { readonly device: ThisDevice }) {
+export function FinishSetup({ device }: { readonly device: ThisDevice }) {
   const [pending, setPending] = useState(false);
-  if (!device.cause || device.step !== null) return null;
-  const cause = device.cause;
-  const line = finishSetupLine(cause);
-  const act = () => {
-    if (cause.kind === "bind" || cause.kind === "runner-offline") {
-      setPending(true);
-      void device
-        .retryConnection()
-        .catch(() => undefined)
-        .finally(() => setPending(false));
-      return;
-    }
-    device.openSetup();
-  };
-  return (
-    <div className="device-finish-bar" role="status">
-      <Icon name="alert-circle" />
-      <span
-        className="device-finish-bar__text"
-        title={cause.kind === "use-from-anywhere" || !cause.detail ? undefined : cause.detail}
-      >
-        {line.text}
-      </span>
-      <span className="device-finish-bar__actions">
-        <button
-          className="btn btn--small btn--primary"
-          disabled={pending}
-          onClick={act}
-          type="button"
-        >
-          {pending ? "Trying…" : line.action}
-        </button>
-      </span>
-    </div>
+  const cause = device.step === null ? device.cause : null;
+  const line = cause && finishSetupLine(cause);
+  useStandingPopUp(
+    "finish-setup",
+    cause && line
+      ? {
+          title: line.text,
+          detail: cause.kind === "use-from-anywhere" ? null : cause.detail,
+          tone: "failed",
+          action: {
+            busy: pending,
+            label: pending ? "Trying…" : line.action,
+            run: () => {
+              if (cause.kind !== "bind" && cause.kind !== "runner-offline") {
+                device.openSetup();
+                return;
+              }
+              setPending(true);
+              void device
+                .retryConnection()
+                .catch(() => undefined)
+                .finally(() => setPending(false));
+            },
+          },
+        }
+      : null,
   );
+  return null;
 }

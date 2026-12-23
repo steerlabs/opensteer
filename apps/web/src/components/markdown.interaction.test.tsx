@@ -34,7 +34,6 @@ function render(text: string, workspace = true): HTMLElement {
       workspace ? (
         <MemoryRouter>
           <WorkspaceProvider
-            attention={0}
             nav={{ showLauncher } as unknown as WorkspaceNavigation}
             openDrawer={() => undefined}
           >

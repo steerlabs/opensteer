@@ -78,7 +78,7 @@ describe("a phone's screen control", () => {
       tone: "good",
     });
     expect(screenControlView(both, "read")?.status.label).toBe("Agents can see this screen");
-    expect(screenControlView(both, undefined)?.status.label).toBe("Ready");
+    expect(screenControlView(both, undefined)?.status.label).toBe("Awake");
     expect(screenControlView(both, null)?.status).toMatchObject({
       label: "Screen sharing is off",
       tone: "neutral",

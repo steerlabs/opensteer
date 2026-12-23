@@ -213,7 +213,7 @@ export function deviceScreenRow(
       ...base,
       detail,
       tone: "online",
-      online: { label: deviceWords("devices.status.online"), uses: detail },
+      online: { label: deviceWords("devices.status.awake"), uses: detail },
     };
   }
   // A phone with its own screen controller says what that controller is doing.
@@ -228,7 +228,7 @@ export function deviceScreenRow(
   if (isDeviceAsleep(machine))
     return { ...base, detail: computerStatus(machine, options.now).label, tone: "asleep" };
   if (machine.status === "online") {
-    // "Awake", or "On" for a server, as the footer and Change… say it; a phone is "Online".
+    // "Awake", or "On" for a server, as the footer and Change… say it.
     const label = computerStatus(machine, options.now).label;
     const uses = machine.capabilities ? deviceCapabilitiesView(machine).summary : null;
     return {

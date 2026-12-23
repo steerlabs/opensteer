@@ -7,7 +7,7 @@ import type { NodeEntry } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AppShell } from "./app-shell.js";
 import { ThreadRoute } from "./thread-view.js";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -75,7 +75,7 @@ it("holds one node watch while a subagent is open and releases it on leaving", a
   const path = (nodeId: string) => `/tasks/${thread.id}?subagent=${nodeId}`;
   await act(async () =>
     root.render(
-      <ToastProvider>
+      <PopUpProvider>
         <MemoryRouter initialEntries={[path(first!.nodeId)]}>
           <Navigator />
           <Routes>
@@ -84,7 +84,7 @@ it("holds one node watch while a subagent is open and releases it on leaving", a
             </Route>
           </Routes>
         </MemoryRouter>
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   await vi.waitFor(
@@ -147,7 +147,7 @@ it("draws one live line for a subagent at work with steps", async () => {
   roots.push(root);
   await act(async () =>
     root.render(
-      <ToastProvider>
+      <PopUpProvider>
         <MemoryRouter initialEntries={[`/tasks/${thread.id}?subagent=${working.nodeId}`]}>
           <Routes>
             <Route element={<AppShell hostClient={client} />}>
@@ -155,7 +155,7 @@ it("draws one live line for a subagent at work with steps", async () => {
             </Route>
           </Routes>
         </MemoryRouter>
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   const steps = () => node.querySelector('.subagent-pane section[aria-label="Steps"]');

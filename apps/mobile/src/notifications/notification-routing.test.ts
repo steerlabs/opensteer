@@ -1,6 +1,6 @@
 import {
   buildMobileThreadDeepLink,
-  buildMobileNeedsYouDeepLink,
+  buildMobileAskDeepLink,
   DeploymentIdSchema,
   ThreadIdSchema,
 } from "@opensteer/core";
@@ -41,14 +41,14 @@ const agent: VisibleView = {
         : null,
 };
 const agentAsk = (id = requestId, deployment = deploymentId) =>
-  push({ deepLink: buildMobileNeedsYouDeepLink(deployment, id) });
+  push({ deepLink: buildMobileAskDeepLink(deployment, id) });
 
 const push = (data: unknown) => ({ data });
 
 describe("notificationThread", () => {
-  it("opens a Needs you link in Needs you, never in a task", async () => {
+  it("reads no task from a link to an ask that has none", async () => {
     const payload = push({
-      deepLink: buildMobileNeedsYouDeepLink(deploymentId),
+      deepLink: buildMobileAskDeepLink(deploymentId),
       threadId,
       deploymentId: otherDeploymentId,
     });
@@ -132,10 +132,10 @@ describe("shouldPresentNotification", () => {
     expect(shouldPresentNotification(agentAsk(requestId, otherDeploymentId), agent, true)).toBe(
       true,
     );
-    // Needs you's link with no ask named, and a task's alert, are news of no agent.
+    // A link with no ask named, and a task's alert, are news of no agent.
     expect(
       shouldPresentNotification(
-        push({ deepLink: buildMobileNeedsYouDeepLink(deploymentId) }),
+        push({ deepLink: buildMobileAskDeepLink(deploymentId) }),
         agent,
         true,
       ),
@@ -193,7 +193,7 @@ describe("dismissViewNotifications", () => {
         { identifier: "task", payload: push({ deepLink }) },
         {
           identifier: "ask",
-          payload: push({ deepLink: buildMobileNeedsYouDeepLink(deploymentId) }),
+          payload: push({ deepLink: buildMobileAskDeepLink(deploymentId) }),
         },
       ],
       visible: agent,

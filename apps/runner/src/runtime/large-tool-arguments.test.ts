@@ -245,7 +245,7 @@ it("records a successful Codex command with large inline arguments without faili
         data: {
           callId: "large-command-arguments-1",
           isError: false,
-          output: { text: "Saved alaska-daytime.jpg\n" },
+          output: { text: "Saved alaska-daytime.jpg\n", exitCode: 0 },
         },
         type: "tool.completed",
       }),

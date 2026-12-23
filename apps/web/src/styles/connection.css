@@ -42,6 +42,18 @@
   }
 }
 
+/* A phone's width goes to the words, so they are read whole beside Try again. */
+@media (max-width: 480px) {
+  .connection-pill {
+    max-width: calc(100% - var(--space-16));
+  }
+}
+
+/* An open sheet's own title is the strip to keep clear of. */
+.app-shell__main:has(.thread--sheet-open) .connection-pill {
+  top: calc(64px + 56px + env(safe-area-inset-top, 0px) + var(--space-8));
+}
+
 .connection-pill-host {
   display: contents;
 }

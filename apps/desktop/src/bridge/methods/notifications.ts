@@ -134,7 +134,6 @@ export const handleSetBadgeCount =
   (event, envelope) => {
     const caller = assertAuthorizedRenderer(context, event, envelope);
     const parsed = DesktopBadgeCountInputSchema.parse(envelope.input);
-    const deploymentId = bindHomeDeployment(caller, parsed.deploymentId);
+    bindHomeDeployment(caller, parsed.deploymentId);
     app.setBadgeCount(parsed.count);
-    context.options.notifications.badgeCount?.(parsed.count, deploymentId);
   };
