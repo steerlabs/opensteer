@@ -233,7 +233,7 @@ describe("Opensteer held while moving onto this computer", () => {
 });
 
 describe("what happens to the computer Opensteer leaves", () => {
-  it("warns to copy Linux projects and results before leaving a Cloud Computer", () => {
+  it("says how long a Cloud Computer is kept once Opensteer leaves it", () => {
     expect(
       mainComputerChangeConsequences({
         from: "Cloud Computer",
@@ -241,7 +241,7 @@ describe("what happens to the computer Opensteer leaves", () => {
         to: "Studio Mac",
       })[1],
     ).toBe(
-      "Your Cloud Computer is deleted and its subscription ends. If you have a Linux workspace, its files, installed software and workers are deleted too. Save any work you need to another computer first.",
+      "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
     );
   });
 });

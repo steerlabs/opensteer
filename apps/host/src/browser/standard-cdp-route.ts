@@ -28,12 +28,7 @@ import {
   standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
   type BrowserService,
 } from "./browser-service.js";
-import {
-  standardCdpConnectPrefix,
-  type StandardCdpTicketClaims,
-  type StandardCdpUpgrade,
-  type StandardCdpPoolReservation,
-} from "./standard-cdp-tickets.js";
+import { standardCdpConnectPrefix, type StandardCdpTicketClaims } from "./standard-cdp-tickets.js";
 import {
   RawCdpRequestSchema,
   standardCdpAdmissionMs,
@@ -72,7 +67,7 @@ export function registerStandardCdpRoute(
    */
   admitSend?: () => (() => void) | undefined,
 ): void {
-  const upgrades = new WeakMap<object, { upgrade: StandardCdpUpgrade; transferred?: () => void }>();
+  const upgrades = new WeakMap<object, StandardCdpTicketClaims>();
   const liveByBinding = new Map<string, number>();
   app.get(
     `${standardCdpConnectPrefix}:ticket`,
@@ -85,48 +80,29 @@ export function registerStandardCdpRoute(
           return;
         }
         const params = ticketParams.safeParse(request.params);
-        const upgrade = params.success
-          ? browser.standardCdpTickets?.consumeForUpgrade(params.data.ticket)
+        const claims = params.success
+          ? browser.standardCdpTickets?.consume(params.data.ticket)
           : undefined;
-        if (!upgrade) {
+        if (!claims) {
           void reply
             .code(401)
             .send({ error: "This browser connection link is invalid or expired." });
           return;
         }
-        const entry: { upgrade: StandardCdpUpgrade; transferred?: () => void } = { upgrade };
-        if (upgrade.pool) {
-          const { pool } = upgrade;
-          const end = () => {
-            upgrades.delete(request);
-            entry.transferred?.();
-            pool.release();
-          };
-          const socket = request.raw.socket;
-          socket.once("close", end);
-          reply.raw.once("finish", end);
-          entry.transferred = () => {
-            socket.off("close", end);
-            reply.raw.off("finish", end);
-          };
-        }
-        upgrades.set(request, entry);
+        upgrades.set(request, claims);
         done();
       },
     },
     (socket, request) => {
-      const entry = upgrades.get(request);
+      const claims = upgrades.get(request);
       upgrades.delete(request);
-      if (!entry) {
+      if (!claims) {
         closeStandardSocket(socket, 1008, "Browser attachment refused");
         return;
       }
-      entry.transferred?.();
-      const { claims, pool } = entry.upgrade;
       const binding = claims.authority.agentBindingId;
       const live = liveByBinding.get(binding) ?? 0;
       if (live >= standardCdpMaxLivePerBinding) {
-        pool?.release();
         closeStandardSocket(socket, 1013, "Too many live browser connections for this task.");
         return;
       }
@@ -136,7 +112,7 @@ export function registerStandardCdpRoute(
         if (remaining) liveByBinding.set(binding, remaining);
         else liveByBinding.delete(binding);
       });
-      relayStandardCdp(socket, claims, browser, pool, liveWork, admitSend);
+      relayStandardCdp(socket, claims, browser, liveWork, admitSend);
     },
   );
 }
@@ -145,7 +121,6 @@ function relayStandardCdp(
   socket: WebSocket,
   claims: StandardCdpTicketClaims,
   browser: StandardCdpBrowser,
-  pool?: StandardCdpPoolReservation,
   liveWork?: StandardCdpLiveWork,
   admitSend?: () => (() => void) | undefined,
 ): void {
@@ -244,9 +219,8 @@ function relayStandardCdp(
     return checking;
   };
   const initial = new AbortController();
-  const opening = pool
-    ? browser.attachStandardCdpForAgent(claims, stopping.signal, initial.signal, pool)
-    : browser.attachStandardCdpForAgent(claims, stopping.signal, initial.signal);
+  const opening = browser.attachStandardCdpForAgent(claims, stopping.signal, initial.signal);
+
   void opening.then(
     (attached) => {
       if (initial.signal.aborted || stopping.signal.aborted) attached.close();

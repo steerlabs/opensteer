@@ -7,7 +7,8 @@ import {
   type MachineAccessWireHost,
 } from "./machine-access-protocol.test-support.js";
 import { initializePersonalState } from "./personal-state.js";
-import { describe } from "vitest";
+import { describe, onTestFinished } from "vitest";
+import { HostedAccount } from "../browser/hosted-home.js";
 import { sealOAuthBrokerPayload } from "@opensteer/control-plane-protocol/broker-sealing";
 
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
@@ -771,7 +772,11 @@ integration("Host vertical slice", () => {
     ).toMatchObject([{ id: witness.connectionId, state: "stopped", lastActionUncertain: true }]);
   });
 
-  it("restarts Host and local Runner identity without the enrollment token", async () => {
+  it("restarts Host and local Runner without the enrollment token or any Account browser probe", async () => {
+    const probes = vi.spyOn(HostedAccount.prototype, "placement");
+    onTestFinished(() => {
+      probes.mockRestore();
+    });
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-runner-token-removal-"));
     const firstPort = await freePort();
     runtime = await createHostRuntime(
@@ -852,6 +857,7 @@ integration("Host vertical slice", () => {
       (message) => message.type === "host.welcome",
     );
     expect(welcome).toMatchObject({ connectionGeneration: 2, runnerId, type: "host.welcome" });
+    expect(probes).toHaveBeenCalledTimes(0);
   });
 
   it("refreshes a catalog after Runner invalidation's first recapture fails", async () => {

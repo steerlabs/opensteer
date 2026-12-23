@@ -1,7 +1,6 @@
 import type { PersonFillVersion } from "@opensteer/protocol";
 import {
   BrowserAttachTicketClaimsSchema,
-  PooledBrowserAttachTicketClaimsSchema,
   type RuntimeBrowserAttachTicketClaims,
   type BrowserAttachTicketIdentity,
   type BrowserHomeAddresses,
@@ -29,7 +28,7 @@ interface IssueBrowserAttachTicketInput {
   readonly navigationVersion?: 1;
   readonly initialNavigation?: RuntimeBrowserAttachTicketClaims["initialNavigation"];
   readonly reattach?: true;
-  readonly pool?: RuntimeBrowserAttachTicketClaims["pool"];
+
   readonly navigationAttributionVersion?: 1;
   readonly popupFollowVersion?: 1;
   readonly editingVersion?: 1 | 2;
@@ -94,12 +93,9 @@ export class BrowserAttachTicketSigner {
 
   issue(input: IssueBrowserAttachTicketInput): string {
     const issuedAt = this.#clock();
-    const schema = input.pool
-      ? PooledBrowserAttachTicketClaimsSchema
-      : BrowserAttachTicketClaimsSchema;
     const home = input.homeAddresses === true ? this.#homeAddresses?.() : undefined;
     const wire = home && homeAddressesOnWire(home);
-    const claims: RuntimeBrowserAttachTicketClaims = schema.parse({
+    const claims: RuntimeBrowserAttachTicketClaims = BrowserAttachTicketClaimsSchema.parse({
       access: input.access,
       ...(input.standardCdp ? { standardCdp: input.standardCdp } : {}),
       ...(input.standardCdpAttempt ? { standardCdpAttempt: input.standardCdpAttempt } : {}),
@@ -125,7 +121,6 @@ export class BrowserAttachTicketSigner {
           }
         : {}),
       ...(input.reattach ? { reattach: true } : {}),
-      ...(input.pool ? { pool: input.pool } : {}),
       ...(input.navigationAttributionVersion === 1 ? { navigationAttributionVersion: 1 } : {}),
       ...(input.popupFollowVersion === 1 ? { popupFollowVersion: 1 } : {}),
       ...(input.tabRestoreVersion

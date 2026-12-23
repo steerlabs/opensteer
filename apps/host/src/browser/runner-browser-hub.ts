@@ -102,7 +102,7 @@ export class RunnerBrowserHub implements RunnerBrowserRegistry {
   /**
    * Lets go of a Runner's stream only when its `auxiliaryStreamId` matches, so
    * a rejected or expired Runner auxiliary stream can never tear down an
-   * in-process managed pool peer for the same Runner.
+   * a newer stream for the same Runner.
    */
   detachStream(
     runnerId: RunnerId,

@@ -285,11 +285,6 @@ const HostEnvironmentSchema = z.object({
       .optional(),
   ),
   OPENSTEER_MANAGED_HOME_GENERATION: optionalPositiveInteger,
-  /** `browserPool: true` in the Cloud Computer's boot answer, and nothing else, sets it. */
-  OPENSTEER_MANAGED_HOME_BROWSER_POOL: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.literal("true").optional(),
-  ),
   OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: z.literal("true").optional(),
   OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: optionalUrl,
   OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: z.preprocess(
@@ -434,11 +429,6 @@ export interface HostConfig {
     readonly cloudComputerId: string;
     readonly generation: number;
     readonly oidc: { readonly clientId: string; readonly clientSecret: string };
-    /**
-     * Its browser runs on a pool host: from `browserPool: true` in its boot answer only, never
-     * from a missing egress or anything a page or a connected agent can reach.
-     */
-    readonly browserPool?: true;
     /** One personal Linux system hosts the main Runner over authenticated HTTPS. */
     readonly personalLinux?: true;
   };
@@ -526,13 +516,8 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     if (!networkedPersonal) throw new Error("A managed Home is a networked Personal Host");
     if (config.identity.localPasswordEnabled || config.identity.oidcConfigPath !== undefined)
       throw new Error("A managed Home signs its owner in with the Opensteer Account only");
-    if (
-      config.managedHome.personalLinux &&
-      (config.initialMainRunnerEnrollmentToken !== undefined || !config.managedHome.browserPool)
-    )
-      throw new Error(
-        "A separate personal Linux main requires the browser pool and an Account enrollment",
-      );
+    if (config.managedHome.personalLinux && config.initialMainRunnerEnrollmentToken !== undefined)
+      throw new Error("A separate personal Linux main requires an Account enrollment");
     assertPublicHttpsOrigin(config.managedHome.accountOrigin, "Managed Home Account origin");
     if (config.personalAccountIssuer?.origin !== config.managedHome.accountOrigin.origin)
       throw new Error("A managed Home links to the Opensteer Account it was booted by");
@@ -828,7 +813,6 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
 }
 
 function parseManagedHome(parsed: {
-  readonly OPENSTEER_MANAGED_HOME_BROWSER_POOL?: "true" | undefined;
   readonly OPENSTEER_MANAGED_HOME_PERSONAL_LINUX?: "true" | undefined;
   readonly OPENSTEER_MANAGED_HOME_ID?: string | undefined;
   readonly OPENSTEER_MANAGED_HOME_GENERATION?: number | undefined;
@@ -847,8 +831,6 @@ function parseManagedHome(parsed: {
   if (configured === 0) {
     if (parsed.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX)
       throw new Error("Only a managed Home can use personal Linux enrollment");
-    if (parsed.OPENSTEER_MANAGED_HOME_BROWSER_POOL)
-      throw new Error("OPENSTEER_MANAGED_HOME_BROWSER_POOL is only for a Cloud Computer's Home");
     return undefined;
   }
   if (configured !== values.length)
@@ -866,7 +848,6 @@ function parseManagedHome(parsed: {
       clientId: parsed.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID!,
       clientSecret: parsed.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET!,
     },
-    ...(parsed.OPENSTEER_MANAGED_HOME_BROWSER_POOL ? { browserPool: true as const } : {}),
     ...(parsed.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX ? { personalLinux: true as const } : {}),
   };
 }

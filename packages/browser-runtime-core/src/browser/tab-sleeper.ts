@@ -25,7 +25,7 @@ const budgetReleaseShare = 0.85;
  * against `memory.max`, or bare-Linux `MemTotal - MemAvailable` against `MemTotal`).
  * Run 2 on 4 GiB Linux hit 3,247 MiB (79.3%) peak and 2,650 MiB (64.7%) settled across 70
  * live tabs; starting at 70% and stopping at 60% leaves headroom for a sudden 500 MiB spike
- * and scales down cleanly to 2 GiB pooled guests without premature sleeping.
+ * and scales down cleanly to 2 GiB machines without premature sleeping.
  */
 export const linuxMemorySleepStartRatio = 0.7;
 export const linuxMemorySleepStopRatio = 0.6;
@@ -336,9 +336,7 @@ export class TabSleeper {
     if (session) session.hostState = null;
     this.poke();
   }
-  poolState(id: string): BrowserSessionState | null {
-    return this.sessions.get(id)?.hostState ?? null;
-  }
+
   setSessionState(id: string, state: BrowserSessionState): void {
     const session = this.sessions.get(id);
     if (!session) return;

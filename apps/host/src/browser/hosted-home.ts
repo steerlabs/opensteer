@@ -1,5 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { OpensteerError, TabIdSchema, type AuthSessionId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  TabIdSchema,
+  type RunnerId,
+  type AuthSessionId,
+  type UserId,
+} from "@opensteer/core";
 import {
   HostedOpenResultSchema,
   hostedBrowserIdSchema,
@@ -44,11 +50,11 @@ export class HostedAccount {
     if (!link?.hostCredential) {
       if (action === "open" || action.startsWith("device") || action.startsWith("exit/"))
         throw unavailable();
-      return null;
+      return action === "placement" ? undefined : null;
     }
     // Placement runs before the Home can listen. It has a saved-profile
     // fallback, unlike calls that may need to start a browser.
-    const timeout = AbortSignal.timeout(action === "placement" ? 2_000 : 12_000);
+    const timeout = AbortSignal.timeout(action === "placement" && !signal ? 2_000 : 12_000);
     const response = await this.#fetch(
       new URL("/v1/cloud-computers/browser/" + action, this.#origin),
       {
@@ -62,19 +68,35 @@ export class HostedAccount {
         body: JSON.stringify(body),
       },
     );
-    if (action === "placement" && response.status === 404) return null;
     if (!response.ok) throw unavailable();
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  async placement() {
-    const answer = await this.call("placement", {});
-    if (!answer) return null;
-    this.deviceExit =
-      z.object({ deviceExit: z.boolean().optional() }).parse(answer).deviceExit === true;
-    return z
-      .object({ hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable() })
-      .parse(answer).hosted;
+  async placement(runnerId: RunnerId, signal?: AbortSignal) {
+    const answer = await this.call("placement", {}, signal).catch(() => undefined);
+    const parsed = z
+      .object({
+        hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
+        deviceExit: z.boolean().optional(),
+      })
+      .safeParse(answer);
+    if (parsed.success && parsed.data.hosted) {
+      this.deviceExit = parsed.data.deviceExit === true;
+      return { browserId: parsed.data.hosted.browserId, confirmed: true };
+    }
+    if (signal?.aborted) return;
+    // A saved catalog is usable while Account is unavailable. Opening it still
+    // goes through Account, and only a fresh assignment ends the retry loop.
+    const saved = await this.#store.database
+      .selectFrom("browserProfiles")
+      .select("hostedBrowserId")
+      .where("homeRunnerId", "=", runnerId)
+      .where("hostedBrowserId", "is not", null)
+      .where("archivedAt", "is", null)
+      .executeTakeFirst();
+    return saved?.hostedBrowserId
+      ? { browserId: saved.hostedBrowserId, confirmed: false }
+      : undefined;
   }
 }
 export class HostedHome {
@@ -126,12 +148,20 @@ export class HostedHome {
     const session = await db.transaction().execute(async (tx) => {
       const current = await tx
         .selectFrom("authSessions")
-        .select(["expiresAt", "absoluteExpiresAt", "grantId"])
-        .where("id", "=", sessionId)
-        .where("userId", "=", ownerId)
-        .where("expiresAt", ">", new Date())
-        .where("absoluteExpiresAt", ">", new Date())
-        .forShare()
+        // A website's sign-in has its Account grant here too, also from before this Home moved.
+        .leftJoin("personalRemoteSessions as remote", "remote.authSessionId", "authSessions.id")
+        .select([
+          "authSessions.createdAt",
+          "authSessions.expiresAt",
+          "authSessions.absoluteExpiresAt",
+          "authSessions.grantId",
+          "remote.accountGrantId",
+        ])
+        .where("authSessions.id", "=", sessionId)
+        .where("authSessions.userId", "=", ownerId)
+        .where("authSessions.expiresAt", ">", new Date())
+        .where("authSessions.absoluteExpiresAt", ">", new Date())
+        .forShare("authSessions")
         .executeTakeFirst();
       if (!current) return;
       const expiresAt = new Date(Math.min(+current.expiresAt, +current.absoluteExpiresAt));
@@ -149,8 +179,9 @@ export class HostedHome {
       if (!saved) return;
       return {
         deviceSessionId: sessionId,
+        signedInAt: current.createdAt.toISOString(),
         expiresAt: expiresAt.toISOString(),
-        grantId: current.grantId,
+        grantId: current.grantId ?? current.accountGrantId,
       };
     });
     if (!session) return { signedOut: true } as const;

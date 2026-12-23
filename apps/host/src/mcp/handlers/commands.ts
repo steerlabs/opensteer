@@ -4,6 +4,7 @@ import {
   commandInputSources,
   commandListed,
   directSendRefusal,
+  unsupportedCommand,
 } from "../command-input.js";
 import { agentRequest } from "../request-result.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
@@ -101,13 +102,6 @@ const areaRefusal = (area: string, connection: boolean) =>
     reason: "selected-grant",
     message: `${connection ? "This connection's" : "This task's"} access doesn't include the ${area} area.`,
   });
-const unsupportedCommand = () =>
-  new OpensteerError({
-    code: "forbidden",
-    reason: "command-not-offered",
-    message: "This Home doesn't offer that command.",
-  });
-
 type ListedCommand = {
   type: CommandType;
   family: string;

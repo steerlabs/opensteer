@@ -6,7 +6,8 @@ export async function resetManagedCloudTables(database: Kysely<ControlPlaneDatab
   await resetAccountSigningKeys(database);
   await sql`
     truncate table
-      cloud_computer_health,
+      cloud_browser_exit_devices, cloud_browser_sign_ins, cloud_browser_grants, cloud_computer_browsers,
+      cloud_computer_invitations, cloud_computer_health,
       cloud_computer_egress_endpoints, cloud_computer_backup_namespaces,
       cloud_computer_backup_targets, cloud_computer_provisioner_lease,
       browser_pool_slots, browser_pool_hosts,
