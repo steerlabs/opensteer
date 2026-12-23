@@ -13,6 +13,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   reissue-bootstrap <id>
   egress-list | egress-import <restricted-json-file> | egress-remove <exit-id>
   egress-assign <computer-id> <exit-id>
+    Changing the browser's proxy restarts it on the next open. Unsaved page changes can be lost.
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
   lease-show | lease-release <holder>

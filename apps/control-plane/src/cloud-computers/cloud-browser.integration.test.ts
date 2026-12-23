@@ -279,6 +279,31 @@ integration("Cloud browser lifetime", () => {
     await cloud.fleetEgress.assign(other, input.endpointId);
     await expect(cloud.fleetEgress.remove(chosen)).rejects.toThrow();
   });
+  it("restarts a held browser on the operator's new exit at the next open", async () => {
+    const { id, open, browserId } = await prepare();
+    expect(await open()).toHaveProperty("url");
+    expect(bodyOf("/exit", controller.mock.calls[0]?.[0])).not.toHaveProperty("applyNow");
+    const endpointId = await addExit();
+    await cloud.fleetEgress.assign(id, endpointId);
+    controller.mockClear();
+    controller
+      .mockImplementationOnce(async (call) => {
+        const body = bodyOf("/exit", call);
+        if (!body.applyNow) throw new Error("browser is held");
+        return { exit: body.exit, version: 2, applies: "next-start" };
+      })
+      .mockResolvedValueOnce({ waiting: "switching exit" });
+    expect(await open()).toEqual({ waiting: "opening" });
+    expect(bodyOf("/exit", controller.mock.calls[0]?.[0])).toEqual({
+      browser: browserId,
+      exit: { kind: "proxy", endpointId, country: "US" },
+      ifVersion: 1,
+      applyNow: true,
+    });
+    expect(await open()).toHaveProperty("url");
+    expect(paths()).toEqual(["/exit", "/open", "/open"]);
+    expect(bodyOf("/open", controller.mock.calls[2]?.[0]).login?.proxy).toBe(endpointId);
+  });
   it("gives two first opens of one computer the same exit", async () => {
     const { id, open } = await prepare(false);
     const exits = [await addExit(), await addExit()];
