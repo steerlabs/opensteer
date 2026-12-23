@@ -2986,7 +2986,7 @@ describe("the page's bar", () => {
   it("asks in Home's new task with the page on its one draft, this reader's alone", async () => {
     await openPage([]);
     const page = {
-      sessionId,
+      sessionId: noBrowserSessionId,
       tabId: "page-1",
       title: "Page",
       type: "browser-page",
@@ -5434,10 +5434,11 @@ describe("a page this phone draws itself", () => {
     await openLocal();
     act(() => askMenu().click());
     const [page] = state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places ?? [];
+    // The address is the one on the phone's screen, not the one last listed.
     expect(page).toMatchObject({
       sessionId: noBrowserSessionId,
       tabId: listedPage.id,
-      url: listedPage.url,
+      url: "https://local.example/read",
     });
   });
 

@@ -87,6 +87,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type ThreadExecutionBinding,
+  type TabId,
   type ThreadId,
   type TriggerId,
   type UserId,
@@ -989,11 +990,25 @@ export class OpensteerStore {
       options,
     );
   }
-  findIncludedPage(
-    page: Parameters<typeof browserSessionStore.findIncludedPage>[1],
+  includedPageSession(
+    page: Parameters<typeof browserSessionStore.includedPageSession>[1],
     ownerId: UserId,
-  ): Promise<browserSessionStore.IncludedPageRecord | null> {
-    return browserSessionStore.findIncludedPage(this.#database, page, ownerId);
+  ): Promise<BrowserSessionRecord | null> {
+    return browserSessionStore.includedPageSession(this.#database, page, ownerId);
+  }
+  /** Which of these are the owner's page tabs, open or closed, of a profile they still have. */
+  async ownedPageTabs(ownerId: UserId, tabIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (tabIds.length === 0) return new Set();
+    const rows = await this.#database
+      .selectFrom("personalTabs")
+      .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
+      .select("personalTabs.id")
+      .where("personalTabs.ownerId", "=", ownerId)
+      .where("personalTabs.kind", "=", "page")
+      .where("personalTabs.id", "in", [...new Set(tabIds)] as TabId[])
+      .where("browserProfiles.archivedAt", "is", null)
+      .execute();
+    return new Set(rows.map(({ id }) => id));
   }
   async listBrowserSessions(
     ownerId: UserId,

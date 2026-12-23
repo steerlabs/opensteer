@@ -5,6 +5,7 @@ import {
   macAppIdentityOf,
   parseStoredDesktopAppIdentity,
   isPhoneDisplayDefinitionId,
+  noBrowserSessionId,
   type AgentGrant,
   type AgentGrantTarget,
   type ResourceAccessLevel,
@@ -125,18 +126,18 @@ async function placeGranted(
 ): Promise<boolean> {
   if (part.type === "browser-page") {
     const page = part as unknown as { readonly sessionId: string; readonly tabId: string };
-    const row =
-      (await database
-        .selectFrom("browserSessions")
-        .select("profileId")
-        .where("id", "=", page.sessionId as never)
-        .executeTakeFirst()) ??
-      (await database
-        .selectFrom("personalTabs")
-        .select("profileId")
-        .where("id", "=", page.tabId as never)
-        .where("kind", "=", "page")
-        .executeTakeFirst());
+    const row = await (
+      page.sessionId === noBrowserSessionId
+        ? database
+            .selectFrom("personalTabs")
+            .select("profileId")
+            .where("kind", "=", "page")
+            .where("id", "=", page.tabId as never)
+        : database
+            .selectFrom("browserSessions")
+            .select("profileId")
+            .where("id", "=", page.sessionId as never)
+    ).executeTakeFirst();
     return Boolean(
       row?.profileId &&
       agentGrantAccess(grant, { kind: "browser-profile", profileId: row.profileId }),

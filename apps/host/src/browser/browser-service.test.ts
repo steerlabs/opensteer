@@ -31,7 +31,9 @@ import {
   type BrowserViewerSurface,
 } from "@opensteer/protocol/browser";
 import {
+  BrowserPageContentPartSchema,
   createId,
+  noBrowserSessionId,
   OpensteerError,
   RunIdSchema,
   SequenceSchema,
@@ -6674,6 +6676,15 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     return this.#ownsSession(session, ownerId) ? session : null;
   }
 
+  /** Pages named by their tab alone are the tab store's own test. */
+  async includedPageSession(page: { readonly sessionId: BrowserSessionId }, ownerId: UserId) {
+    return this.getBrowserSessionForOwner(page.sessionId, ownerId);
+  }
+
+  async ownedPageTabs(): Promise<ReadonlySet<string>> {
+    return new Set();
+  }
+
   /** Fresh sessions belong to the personal owner; archived profiles' sessions are excluded as in Postgres. */
   #ownsSession(session: BrowserSessionRecord, ownerId: UserId): boolean {
     if (session.profileId === null) return ownerId === this.#ownerId;
@@ -10428,6 +10439,51 @@ describe("a connected agent's selected grant admits the exact profile before any
     return { ownerId, kept, withdrawn, service, runtime, create, nothingStarted, repository };
   }
   const refusal = { code: "forbidden", reason: "target-unavailable" };
+
+  it("is told of a page no browser holds only when its tab is in a profile the agent is given", async () => {
+    const ownerId = createId("user");
+    const repository = new SelectedGrantRepository(ownerId);
+    const kept = createId("browserProfile");
+    repository.granted = [kept];
+    const tabs = new Map<string, BrowserProfileId | null>([
+      ["tab_kept", kept],
+      ["tab_other", createId("browserProfile")],
+      ["tab_guest", null],
+    ]);
+    const keys = generateKeyPairSync("ed25519");
+    const service = freshService({
+      keys,
+      runtime: await startFakeRuntime(keys.publicKey, "host-primary"),
+      repository,
+      tabs: {
+        get: async (_owner: UserId, tabId: string) =>
+          tabs.has(tabId) ? { profileId: tabs.get(tabId) } : null,
+      } as unknown as TabStore,
+    });
+    cleanups.push(async () => service.close());
+    const include = (tabId: string) =>
+      service.assertPagesIncludable({
+        ownerId,
+        threadId: createId("thread"),
+        pages: [
+          BrowserPageContentPartSchema.parse({
+            type: "browser-page",
+            sessionId: noBrowserSessionId,
+            tabId,
+            title: "Cart",
+            url: "https://shop.example/cart",
+          }),
+        ],
+      });
+    await include("tab_kept");
+    for (const tabId of ["tab_other", "tab_guest", "tab_unknown"])
+      await expect(include(tabId), tabId).rejects.toMatchObject({ code: "forbidden" });
+    // The person's own task is told of any page they name.
+    vi.spyOn(repository, "resolveResourceAccess").mockImplementation(() =>
+      new MemoryBrowserRepository(ownerId).resolveResourceAccess(),
+    );
+    for (const tabId of ["tab_other", "tab_guest", "tab_unknown"]) await include(tabId);
+  });
 
   it("refuses direct browser connections to a runtime without page lineage", async () => {
     const { ownerId, kept, service } = await setup();

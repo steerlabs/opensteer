@@ -10,23 +10,20 @@ describe("pageSite", () => {
 });
 
 describe("viewedPage", () => {
-  const session = "bsn_00000000-0000-4000-8000-000000000001";
   const tab = { active: true, id: "page-1", title: "Example", url: "https://example.com/" };
 
-  it("includes a page the person can see, and not one that failed to load", () => {
-    expect(viewedPage(session, tab as never)).toMatchObject({
-      sessionId: session,
-      url: "https://example.com/",
-    });
-    expect(viewedPage(session, { ...tab, navigationFailed: true } as never)).toBeNull();
-  });
-
-  it("names a page this phone shows by itself by its tab, as it has no session at the Home", () => {
-    expect(viewedPage(null, tab as never)).toMatchObject({
+  it("names a page the person can see by its tab, and not one that failed to load", () => {
+    expect(viewedPage(tab as never)).toMatchObject({
       sessionId: noBrowserSessionId,
       tabId: "page-1",
       url: "https://example.com/",
     });
+    expect(viewedPage({ ...tab, navigationFailed: true } as never)).toBeNull();
+  });
+
+  it("tells an older Home the session too", () => {
+    const sessionId = "bsn_00000000-0000-4000-8000-000000000001";
+    expect(viewedPage(tab as never, sessionId)).toMatchObject({ sessionId, tabId: "page-1" });
   });
 });
 
