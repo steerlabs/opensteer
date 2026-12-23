@@ -195,6 +195,7 @@ function homeUiItems(homeUi: HomeUiActions): MenuItemConstructorOptions[] {
  * page first refusal.
  */
 export function createDesktopApplicationMenu(options: {
+  readonly exit?: { visible: boolean; forget: () => void };
   readonly displayName?: string;
   readonly updates?: {
     readonly check: () => void;
@@ -268,13 +269,23 @@ export function createDesktopApplicationMenu(options: {
           {
             role: "appMenu" as const,
             label: name,
-            ...(options.updates || options.quit
+            ...(options.updates || options.quit || options.exit
               ? {
                   submenu: [
                     {
                       role: "about" as const,
                       label: `About ${name}`,
                     },
+                    ...(options.exit
+                      ? [
+                          {
+                            id: "forget-browser-exit",
+                            label: "Remove Browser Exit from This Mac",
+                            visible: options.exit.visible,
+                            click: options.exit.forget,
+                          },
+                        ]
+                      : []),
                     ...(options.updates ? updateItems(options.updates) : []),
                     { type: "separator" as const },
                     { role: "services" as const },

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { pathToFileURL } from "node:url";
 import { verifyNativeImageDecoder } from "@opensteer/harness";
 import { inspectClaudeExecutable } from "@opensteer/harness-claude";
+import { startedDirectly } from "@opensteer/shared/processControl";
 import { parseAgentExecutionConfig } from "./app-config.js";
 import {
   harnessRuntimeVersionMismatches,
@@ -48,8 +48,7 @@ async function main(): Promise<void> {
   if (mismatches.length > 0) process.exitCode = 1;
 }
 
-const entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(entry).href) {
+if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
     process.stderr.write(
       `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,

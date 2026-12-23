@@ -68,6 +68,12 @@ async function verifyPackagedDesktopContents(context) {
   verifyChromeNativeHostBinary(resources, context.electronPlatformName, personalArchitecture);
   if (context.electronPlatformName === "linux") finishLinuxPackage(context);
   if (context.electronPlatformName === "darwin") {
+    require("./home-exit-release.cjs").homeExitRelease(
+      join(resources, ".."),
+      true,
+      isDesktopRelease(),
+      { architecture: personalArchitecture },
+    );
     require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
       join(resources, "iphone-bridge"),
       {

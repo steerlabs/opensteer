@@ -136,7 +136,9 @@ function ConnectBody({
                       ? "key"
                       : line.key === "trust"
                         ? "shield"
-                        : "code"
+                        : line.key === "ai"
+                          ? "brain"
+                          : "code"
                 }
               />
               <span>

@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { supervisedExitCode, windowsSupervisorDrained } from "./processControl.js";
+import { startedDirectly, supervisedExitCode, windowsSupervisorDrained } from "./processControl.js";
 
 const drained = (status: number) => 0x2f53_0000 + status;
 
@@ -25,4 +29,34 @@ describe("a Windows supervisor's exit code", () => {
     expect(supervisedExitCode(drained(3), "darwin")).toBe(drained(3));
     expect(supervisedExitCode(3, "linux")).toBe(3);
   });
+});
+
+describe("startedDirectly", () => {
+  it.skipIf(process.platform === "win32")(
+    "matches the file directly and through a file symlink or symlinked directory",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "opensteer-started-directly-"));
+      try {
+        const target = join(root, "entry.mjs");
+        const other = join(root, "other.mjs");
+        writeFileSync(target, "");
+        writeFileSync(other, "");
+        const fileLink = join(root, "entry-link.mjs");
+        const dirLink = join(root, "dir-link");
+        symlinkSync(target, fileLink);
+        symlinkSync(root, dirLink);
+
+        const targetUrl = pathToFileURL(target).href;
+        expect(startedDirectly(targetUrl, target)).toBe(true);
+        expect(startedDirectly(targetUrl, fileLink)).toBe(true);
+        expect(startedDirectly(targetUrl, join(dirLink, "entry.mjs"))).toBe(true);
+        expect(startedDirectly(pathToFileURL(fileLink).href, target)).toBe(true);
+        expect(startedDirectly(targetUrl, other)).toBe(false);
+        expect(startedDirectly(targetUrl, join(root, "missing.mjs"))).toBe(false);
+        expect(startedDirectly(targetUrl, undefined)).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

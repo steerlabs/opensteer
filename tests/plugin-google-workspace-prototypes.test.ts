@@ -274,11 +274,11 @@ for (const prototype of prototypes) {
               tokenEndpointAuthMethod: "client_secret_post",
               scopes: [prototype.scope],
               authorizationParams: { access_type: "offline", prompt: "consent" },
-              revocationUrl: "https://oauth2.googleapis.com/revoke",
             },
           },
         },
       });
+      expect(requirement.definition.auth.oauth).not.toHaveProperty("revocationUrl");
       expect(Object.keys(requirement.definition.auth)).toEqual(["oauth"]);
     });
 

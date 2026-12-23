@@ -6309,7 +6309,7 @@ it("closes a failed provider bootstrap without retrying an initial domain enable
   }
 });
 
-it("updates provider header policy disabled, enabled, disabled on the same Session", async () => {
+it("hides native WebAuthn with and without a provider, and updates its header policy on the same Session", async () => {
   const { session } = await import("electron");
   const accept = vi.fn();
   const launcher = new ElectronBrowserLauncher({
@@ -6352,6 +6352,10 @@ it("updates provider header policy disabled, enabled, disabled on the same Sessi
             observed.push(!JSON.stringify(value.responseHeaders).includes("publickey-credentials")),
         );
         expect(observed.at(-1)).toBe(provider);
+        // A page that finds WebAuthn offers a passkey the browser would refuse.
+        expect(electron.views.at(-1)!.options.webPreferences).toMatchObject({
+          disableBlinkFeatures: "WebAuth",
+        });
         expect(profile.registerPreloadScript).toHaveBeenCalledTimes(1);
         expect(profile.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
       } finally {
@@ -6418,10 +6422,6 @@ it("keeps default human pages debugger-free, disables Runtime on release, and au
   debug.detach.mockClear();
   debug.sendCommand.mockClear();
   try {
-    expect(
-      (view.options.webPreferences as { disableBlinkFeatures?: string } | undefined)
-        ?.disableBlinkFeatures,
-    ).toBeUndefined();
     const page = browser.context.pages()[0]!;
     const platform = await page.cdp();
     expect(attached).toBe(false);
