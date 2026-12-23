@@ -7,6 +7,7 @@ import {
   UserIdSchema,
 } from "@opensteer/core";
 import { randomUUID } from "expo-crypto";
+import { getDocumentAsync } from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { photoAsJpeg } from "./photo-file.js";
@@ -177,10 +178,11 @@ async function copyAsJpeg(
 
 /** The system's Files, several at once. */
 export async function chooseFiles(): Promise<readonly AttachmentSource[]> {
-  const picked = await File.pickFileAsync({ multipleFiles: true });
+  // Not copied by the picker, so a file too large to attach is refused before it is copied.
+  const picked = await getDocumentAsync({ copyToCacheDirectory: false, multiple: true });
   if (picked.canceled) return [];
-  return picked.result.map((file) => ({
-    mediaType: file.type.includes("/") ? file.type : "application/octet-stream",
+  return picked.assets.map((file) => ({
+    mediaType: file.mimeType?.includes("/") ? file.mimeType : "application/octet-stream",
     name: file.name,
     // On Android this is the document itself, never a copy to delete.
     temporary: false,

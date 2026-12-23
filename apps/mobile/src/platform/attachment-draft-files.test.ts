@@ -8,7 +8,8 @@ const disk = vi.hoisted(() => ({
   ordinal: 0,
   writeGate: null as Promise<void> | null,
   sharedBytes: [] as (Uint8Array | undefined)[],
-  picked: ["source.txt"],
+  /** What the picker hands over: a name, and an address that need not contain it. */
+  picked: [{ name: "source.txt", uri: "file:///picker/source.txt" }],
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -79,15 +80,15 @@ vi.mock("expo-file-system", () => {
         },
       };
     }
-    static async pickFileAsync() {
-      return {
-        canceled: false,
-        result: disk.picked.map((name) => new File(`file:///picker/${name}`)),
-      };
-    }
   }
   return { Directory, File, Paths: { document: "file:///documents", cache: "file:///cache" } };
 });
+vi.mock("expo-document-picker", () => ({
+  getDocumentAsync: async () => ({
+    canceled: false,
+    assets: disk.picked.map((file) => ({ mimeType: "text/plain", ...file })),
+  }),
+}));
 vi.mock("expo-image-picker", () => ({
   UIImagePickerPreferredAssetRepresentationMode: { Compatible: "compatible" },
   launchImageLibraryAsync: async () => ({ canceled: true, assets: [] }),
@@ -132,6 +133,7 @@ beforeEach(() => {
   disk.writeGate = null;
   disk.sharedBytes = [];
   disk.files.set("file:///picker/source.txt", sourceBytes);
+  disk.picked = [{ name: "source.txt", uri: "file:///picker/source.txt" }];
 });
 
 describe("sharing a Host attachment", () => {
@@ -166,6 +168,13 @@ describe("sharing a Host attachment", () => {
 describe("a chosen file's private copy", () => {
   const draft = { deploymentId, threadId, userId };
   const source = { mediaType: "image/heic", name: "IMG_4.HEIC", temporary: true };
+
+  it("is named as the person knows the file, not by where Android keeps it", async () => {
+    const uri = "content://com.android.providers.media.documents/document/document%3A25";
+    disk.files.set(uri, sourceBytes);
+    disk.picked = [{ name: "Museum hours.txt", uri }];
+    expect((await pickChatFile(draft)).name).toBe("Museum hours.txt");
+  });
 
   it("turns a HEIC photo into a JPEG, and leaves nothing else behind", async () => {
     disk.files.set("file:///cache/picked", heic(1));
