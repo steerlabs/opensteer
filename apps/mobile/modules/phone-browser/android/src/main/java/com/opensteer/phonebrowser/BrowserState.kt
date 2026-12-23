@@ -79,7 +79,18 @@ internal data class BrowserQualification(val browser: Boolean, val sharedControl
       return BrowserQualification(browser, shared, browser && receipts["native staging"] == true,
         shared && release && disabled && receipts["passed"] == true && receipts["clipboard denial"] == true)
     }
+    val full = BrowserQualification(true, true, true, true)
   }
+}
+
+/**
+ * Remembers that the self-test passed. What it proves belongs to this app, this WebView and this Android
+ * (`subject`), so it is not run again until one of them changes. Only a full pass is kept.
+ */
+internal class SelfTestProof(private val file: java.io.File, private val subject: String) {
+  /** As this process started: a pass from now on is for the next one. */
+  val holds = try { file.readText() == subject } catch (_: java.io.IOException) { false }
+  fun keep() { try { file.parentFile?.mkdirs(); file.writeText(subject) } catch (_: java.io.IOException) { } }
 }
 
 internal data class PoolFencePlan(

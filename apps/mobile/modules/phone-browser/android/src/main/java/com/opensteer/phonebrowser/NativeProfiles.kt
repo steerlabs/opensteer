@@ -190,16 +190,21 @@ internal object BrowserStartup {
   var providerVersion: String? = null
   var reason: String? = "not-initialized"
   var profiles: NativeProfiles? = null
+  var proof: SelfTestProof? = null
   var firstViewCreated = false
   fun start(context: Context) {
     BrowserDebugging.configure(context)
     try {
-      providerVersion = WebViewCompat.getCurrentWebViewPackage(context)?.versionName
+      val provider = WebViewCompat.getCurrentWebViewPackage(context)
+      providerVersion = provider?.versionName
       if (Build.VERSION.SDK_INT < 26 || (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) < 133 || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
         reason = "unsupported-webview"
         return
       }
       profiles = NativeProfiles(context)
+      val app = context.packageManager.getPackageInfo(context.packageName, 0)
+      proof = SelfTestProof(java.io.File(context.noBackupFilesDir, "phone-browser/self-test"),
+        listOf(app.lastUpdateTime, provider?.packageName, providerVersion, provider?.lastUpdateTime, Build.FINGERPRINT).joinToString("\n"))
       val abandoned = java.io.File(context.noBackupFilesDir,"phone-browser/files")
       if (abandoned.exists() && !abandoned.deleteRecursively()) throw BrowserFailure("file-cleanup-failed")
       reason = null

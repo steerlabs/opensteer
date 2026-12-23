@@ -154,8 +154,9 @@ internal class PhoneBrowserRuntime(
     events.filter { it["epoch"] == gate.epoch }.forEach(emit)
   }
   /**
-   * Starts the browser for the person's own pages. Only the part of the self-test that needs WebView's
-   * debugger comes first: the debugger covers the whole process, so no page of theirs may be open.
+   * Starts the browser for the person's own pages. Where the self-test is still to be passed, only the
+   * part that needs WebView's debugger comes first: the debugger covers the whole process, so no page of
+   * theirs may be open.
    */
   fun initialize(input: InitializeRecord): Map<String, Any?> {
     return synchronized(this) {
@@ -172,23 +173,30 @@ internal class PhoneBrowserRuntime(
       if (BrowserStartup.profiles != null) downloads.bind(input.deploymentId)
       val profiles = BrowserStartup.profiles
       if (!initialized && profiles != null && foreground) {
-        probe.run(profiles, input.deploymentId, input.runnerId)
-        probe.receipts["debugger shutdown"] = try { cdp.awaitDisabled(); true } catch (_: Exception) { false }
-        gate.check(input.epoch)
+        if (!proven) {
+          probe.run(profiles, input.deploymentId, input.runnerId)
+          probe.receipts["debugger shutdown"] = try { cdp.awaitDisabled(); true } catch (_: Exception) { false }
+          gate.check(input.epoch)
+        }
         initialized = true
       }
       report()
     }
   }
+  private val proven get() = BrowserDebugging.release && BrowserStartup.proof?.holds == true
   /** Proves the rest behind the person's pages, and only then lets the Home and its agents in. */
   fun qualify(input: InitializeRecord): Map<String, Any?> {
     val result = synchronized(this) {
       requireReady(input.epoch)
       if (deploymentId != input.deploymentId || runnerId != input.runnerId) throw BrowserFailure("forbidden")
       if (!abilities.sharedControl) {
-        probe.runNative(profiles(), input.deploymentId, input.runnerId)
-        gate.check(input.epoch)
-        abilities = BrowserQualification.from(probe.receipts, BrowserDebugging.release, probe.receipts["debugger shutdown"] == true)
+        if (proven) abilities = BrowserQualification.full
+        else {
+          probe.runNative(profiles(), input.deploymentId, input.runnerId)
+          gate.check(input.epoch)
+          abilities = BrowserQualification.from(probe.receipts, BrowserDebugging.release, probe.receipts["debugger shutdown"] == true)
+          if (abilities == BrowserQualification.full) BrowserStartup.proof?.keep()
+        }
         cdp.qualified = abilities.cdpBoundary
       }
       report()
@@ -204,7 +212,7 @@ internal class PhoneBrowserRuntime(
       "epoch" to gate.epoch, "browser" to (usable && abilities.browser), "sharedControl" to (usable && abilities.sharedControl), "agentActions" to false,
       "cdpBoundary" to cdp.qualified, "fileStaging" to abilities.fileStaging).also { qualified = it }
   }
-  fun qualificationEvidence(): Map<String, Any?> = mapOf("providerVersion" to BrowserStartup.providerVersion, "reason" to BrowserStartup.reason, "commands" to probe.receipts.toMap(), "release" to BrowserDebugging.release)
+  fun qualificationEvidence(): Map<String, Any?> = mapOf("providerVersion" to BrowserStartup.providerVersion, "reason" to BrowserStartup.reason, "proven" to proven, "commands" to probe.receipts.toMap(), "release" to BrowserDebugging.release)
   fun attachAgent(input: AgentRecord) {
     requireReady(input.epoch)
     if (input.backend != "cdp") throw BrowserFailure("unsupported-operation")
