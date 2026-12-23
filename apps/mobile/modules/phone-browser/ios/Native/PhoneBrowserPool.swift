@@ -673,7 +673,7 @@ import WebKit
     guard host.window != nil else { throw BrowserRefusal.hostNotReady }
     guard input.presentationGeneration >= tab.presentationGeneration,
       let view = tab.webView else { throw BrowserRefusal.notActionable }
-    if view.bounds.size != host.bounds.size { preserveScroll(tab) }
+    if view.bounds.size != host.pageFrame.size { preserveScroll(tab) }
     try gate.perform(input.epoch) {
       guard input.presentationGeneration >= tab.presentationGeneration else { throw BrowserRefusal.notActionable }
       if let current = state.visible, current != tab.id { throw BrowserRefusal.targetSuspended }
@@ -693,7 +693,7 @@ import WebKit
         host.tabId = tab.id
       }
       tab.mountedHostId = input.hostId
-      view.frame = host.bounds
+      view.frame = host.pageFrame
       view.isUserInteractionEnabled = input.interactive
       host.layoutIfNeeded()
       revive(tab)

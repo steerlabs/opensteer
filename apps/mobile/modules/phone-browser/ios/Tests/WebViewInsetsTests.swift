@@ -6,8 +6,11 @@ import XCTest
 @MainActor final class WebViewInsetsTests: XCTestCase {
   private let bars = UIEdgeInsets(top: 82, left: 0, bottom: 20, right: 0)
 
-  private func makePage() -> WKWebView {
-    let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 669, height: 951))
+  private let room = CGRect(x: 0, y: 0, width: 669, height: 951)
+
+  private func makePage(clearOf bars: UIEdgeInsets? = nil) -> WKWebView {
+    let bars = bars ?? self.bars
+    let web = WKWebView(frame: WKWebView.pageFrame(in: room, clearOf: bars))
     web.scrollView.contentInsetAdjustmentBehavior = .never
     web.setBrowserInsets(bars, refreshing: false)
     return web
@@ -28,12 +31,8 @@ import XCTest
     let scroll = web.scrollView
     XCTAssertEqual(scroll.adjustedContentInset, bars)
     XCTAssertEqual(scroll.contentOffset.y, -bars.top)
-    if #available(iOS 26, *) {
-      XCTAssertEqual(web.obscuredContentInsets, bars)
-      XCTAssertEqual(scroll.verticalScrollIndicatorInsets, .zero)
-    } else {
-      XCTAssertEqual(scroll.verticalScrollIndicatorInsets, bars)
-    }
+    if #available(iOS 26, *) { XCTAssertEqual(web.obscuredContentInsets, bars) }
+    XCTAssertEqual(scroll.verticalScrollIndicatorInsets, .zero)
 
     let height = web.bounds.height - bars.top - bars.bottom
     scroll.contentSize = CGSize(width: web.bounds.width, height: height)
@@ -63,10 +62,23 @@ import XCTest
   /// point of the page, and a part read from the page is that part of the picture, wherever the page
   /// is scrolled, zoomed in, or laid out wider than the phone.
   func testThePictureOfAPageIsItsOwnViewport() async throws {
+    try await expectViewport()
+  }
+
+  /// As before iOS 26, where the view stands between the bars instead.
+  func testThePictureOfAPageThatStandsBetweenTheBarsIsItsOwnViewport() async throws {
+    let runs = WKWebView.runsUnderBars
+    WKWebView.runsUnderBars = false
+    defer { WKWebView.runsUnderBars = runs }
+    try await expectViewport()
+  }
+
+  private func expectViewport() async throws {
+    let bars = UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0)
+    let between = room.inset(by: bars)
     for layout in ["width=device-width", "width=980"] {
-      let web = makePage()
-      web.setBrowserInsets(UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0), refreshing: false)
-      let window = UIWindow(frame: web.bounds)
+      let web = makePage(clearOf: bars)
+      let window = UIWindow(frame: room)
       window.addSubview(web)
       window.isHidden = false
       let loaded = expectation(description: "the page is drawn")
@@ -77,11 +89,15 @@ import XCTest
           + "<i style='position:absolute;left:60px;top:500px;width:90px;height:40px;background:#00f'></i>", baseURL: nil)
       await fulfillment(of: [loaded], timeout: 10)
 
-      XCTAssertEqual(web.pageBounds, CGRect(x: 84, y: 82, width: 669 - 84, height: 951 - 82 - 20))
-      XCTAssertEqual(web.cardBounds, CGRect(x: 84, y: 0, width: 669 - 84, height: 951))
+      XCTAssertEqual(web.convert(web.pageBounds, to: window), between)
+      if WKWebView.runsUnderBars {
+        XCTAssertEqual(web.cardBounds, CGRect(x: 84, y: 0, width: between.width, height: 951))
+      } else {
+        XCTAssertEqual(web.cardBounds, web.bounds)
+      }
       try await expectPicture(of: web, "\(layout) at rest")
       let scroll = web.scrollView
-      scroll.setContentOffset(CGPoint(x: -84, y: 90), animated: false)
+      scroll.setContentOffset(CGPoint(x: -scroll.adjustedContentInset.left, y: 90), animated: false)
       try await expectPicture(of: web, "\(layout) scrolled")
       scroll.setZoomScale(scroll.zoomScale * 1.5, animated: false)
       scroll.setContentOffset(CGPoint(x: -60, y: 400 * scroll.zoomScale), animated: false)

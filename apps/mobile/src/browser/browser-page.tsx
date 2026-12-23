@@ -151,6 +151,7 @@ import { tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
 import type { PhoneBrowserManager, PhoneTabPresentation } from "../phone-browser/manager.js";
+import { pageRunsUnderBars } from "../phone-browser/page-place.js";
 import { sameChromePresentation, usePhoneTabSelector } from "../phone-browser/presentation.js";
 
 const identityPresentation = (
@@ -441,14 +442,17 @@ export function BrowserPage(props: {
   const cardZoom = useTabZoom();
   const [arrivalId] = useState(() => cardZoom?.activeId?.(tabId) ?? null);
   const stage = useRef<HostInstance>(null);
-  // A card grows into the page itself, not the strips of its colour beside it.
+  // A card grows into the page itself, not the strips of its colour around it.
   const { left, right } = useContentInsets();
+  const strips = useRef({ bottom: 0, top: 0 });
   const reportStage = useCallback(() => {
     if (!props.presence.shown || !cardZoom?.stage) return;
     stage.current?.measureInWindow?.((x, y, width, height) => {
-      const page = local ? width - left - right : width;
-      if (page > 0 && height > 0)
-        cardZoom.stage(tabId, { x: local ? x + left : x, y, width: page, height });
+      const { bottom, top } = strips.current;
+      const page = local
+        ? { height: height - top - bottom, width: width - left - right, x: x + left, y: y + top }
+        : { height, width, x, y };
+      if (page.width > 0 && page.height > 0) cardZoom.stage(tabId, page);
     });
   }, [cardZoom, left, local, props.presence.shown, right, tabId]);
   const [reportedAspect, setReportedAspect] = useState<number | null>(null);
@@ -1288,6 +1292,12 @@ export function BrowserPage(props: {
       top,
     ],
   );
+  const stripTop = pageRunsUnderBars ? 0 : (chrome?.barInsets.top ?? 0);
+  const stripBottom = pageRunsUnderBars ? 0 : (chrome?.barInsets.bottom ?? 0);
+  useLayoutEffect(() => {
+    strips.current = { bottom: stripBottom, top: stripTop };
+    if (stripBottom + stripTop > 0) reportStage();
+  }, [reportStage, stripBottom, stripTop]);
   const barWidth =
     width > 0
       ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))

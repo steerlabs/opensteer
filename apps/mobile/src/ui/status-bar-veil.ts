@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import { useLayoutEffect, useRef } from "react";
-import { Platform } from "react-native";
+import { pageRunsUnderBars } from "../phone-browser/page-place.js";
 
 /**
  * Hides this screen's status bar declaratively through react-native-screens
@@ -33,8 +33,7 @@ export function useStatusBarVeil(veil: boolean): void {
  */
 export function usePageStatusBar(scheme: "dark" | "light"): void {
   const navigation = useNavigation();
-  const reads = Platform.OS === "ios" && Number.parseInt(String(Platform.Version), 10) >= 26;
-  const style = reads ? "auto" : scheme === "light" ? "dark" : "light";
+  const style = pageRunsUnderBars ? "auto" : scheme === "light" ? "dark" : "light";
   useLayoutEffect(() => {
     navigation.setOptions({ statusBarStyle: style });
     return () => navigation.setOptions({ statusBarStyle: "light" });

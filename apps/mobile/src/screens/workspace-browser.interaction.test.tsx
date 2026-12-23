@@ -72,7 +72,10 @@ const state = vi.hoisted(() => ({
     readonly arrived: (id?: number) => void;
     readonly cancel: (id?: number) => void;
     readonly open: () => void;
+    readonly stage?: (tabId: string, bounds: object) => void;
   } | null,
+  /** iOS 26 and later: a page on this phone runs under the bars over it. */
+  runsUnderBars: true,
   refresh: vi.fn(async () => {}),
   realAppView: false,
   hostClient: {} as Record<string, unknown>,
@@ -480,6 +483,12 @@ vi.mock("react-native", () => ({
               _parent: unknown,
               done: (x: number, y: number, w: number, h: number) => void,
             ) => done(0, 24, state.window.width, state.window.height - 100),
+            ...(state.zoom?.stage === undefined
+              ? {}
+              : {
+                  measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) =>
+                    done(0, 0, state.window.width, state.window.height),
+                }),
           };
         }
         if (node && onLayout && state.layout)
@@ -721,6 +730,11 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
 // No shell draws a zoom by default; individual tests can supply a mock TabZoom to exercise arrival.
+vi.mock("../phone-browser/page-place.js", () => ({
+  get pageRunsUnderBars() {
+    return state.runsUnderBars;
+  },
+}));
 vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => state.zoom }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p data-gate="deployment">Deployment gate</p>,
@@ -6041,6 +6055,39 @@ describe("a page this phone draws itself", () => {
       expect(JSON.parse(leftRail.dataset["style"]!)).toHaveProperty("start");
       expect(JSON.parse(leftRail.dataset["style"]!)).not.toHaveProperty("end");
     });
+
+    it.each([true, false])(
+      "grows a card into the page where it stands, under its bars or between them: %s",
+      async (runsUnderBars) => {
+        state.runsUnderBars = runsUnderBars;
+        state.window = { height: 678, width: 466 };
+        state.pair = { height: 678, width: 466 };
+        state.safeArea = { bottom: 20, left: 0, right: 84, top: 30 };
+        state.layout = { height: 60, width: 466 };
+        const stage = vi.fn();
+        state.zoom = {
+          activeId: () => null,
+          arrived: vi.fn(),
+          cancel: vi.fn(),
+          open: vi.fn(),
+          stage,
+        };
+        try {
+          await openLocal();
+          const bars = state.lastChrome!.barInsets;
+          expect(bars.top + bars.bottom).toBeGreaterThan(0);
+          const [top, bottom] = runsUnderBars ? [0, 0] : [bars.top, bars.bottom];
+          expect(stage.mock.lastCall?.[1]).toEqual({
+            height: 678 - top - bottom,
+            width: 382,
+            x: 0,
+            y: top,
+          });
+        } finally {
+          state.runsUnderBars = true;
+        }
+      },
+    );
 
     it("veils the status bar only in Duo unfolded top band on scroll, and restores on scroll-up, dialog, blur, or unmount", async () => {
       const scrollDown = () => {
