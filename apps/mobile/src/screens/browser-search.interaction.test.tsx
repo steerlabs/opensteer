@@ -1245,11 +1245,12 @@ describe("a page's own address", () => {
     expect(state.goBack).toHaveBeenCalledOnce();
   });
 
-  it("opens a Favorite in that tab though the profile it was kept in is gone", async () => {
-    const host = new MockHostClient({ latencyMs: 0 });
-    const gone = BrowserProfileIdSchema.parse(createId("browserProfile"));
-    host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", gone)];
-    await onAddress(null, { host });
+  it("opens a Favorite in that tab though its own profile's computer is offline", async () => {
+    const { host, snapshot } = await onAddress(null);
+    const travel = snapshot.browserProfiles.find(({ name }) => name === "Travel")!;
+    await act(async () => {
+      host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", travel.id)];
+    });
     expect(tile("news.example").disabled).toBe(false);
     await act(async () => tile("news.example").click());
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
