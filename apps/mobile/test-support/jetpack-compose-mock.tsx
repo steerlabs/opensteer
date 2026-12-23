@@ -78,7 +78,14 @@ export const compose = {
     TrailingContent: slot,
     OverlineContent: slot,
   }),
-  ModalBottomSheet: view,
+  ModalBottomSheet: (props: {
+    readonly children?: ReactNode;
+    readonly skipPartiallyExpanded?: boolean;
+  }) => (
+    <div data-sheet={props.skipPartiallyExpanded === true ? "whole" : "part-way"}>
+      {props.children}
+    </div>
+  ),
   OutlinedTextField: Object.assign(
     ({
       value,

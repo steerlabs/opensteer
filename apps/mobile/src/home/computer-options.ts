@@ -1,4 +1,8 @@
-import { canStartTaskOnComputer, type ComposerComputers } from "@opensteer/client/host";
+import {
+  canStartTaskOnComputer,
+  wakesForTask,
+  type ComposerComputers,
+} from "@opensteer/client/host";
 import { computerSymbols } from "../screens/settings-model.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 
@@ -11,8 +15,9 @@ export interface HomeComputerChoice {
 }
 
 /**
- * Every computer as a menu row of one line: its name, and "Offline" only when it is. The chosen
- * one is checked, and one that cannot take a task, or any other while the choice is held, dimmed.
+ * Every computer as a menu row of one line: its name, and "Asleep" or "Offline" only when it is.
+ * The chosen one is checked, and one that cannot take a task, or any other while the choice is
+ * held, dimmed.
  */
 export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] {
   const { options, selected } = choice.computers;
@@ -26,11 +31,13 @@ export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] 
       disabled,
       icon: computerSymbols[computer.glyph],
       id: computer.environmentId,
-      label: computer.canWakeWorkspace
-        ? `${computer.name} · Wake if asleep`
-        : computer.online
-          ? computer.name
-          : `${computer.name} · Offline`,
+      label: wakesForTask(computer)
+        ? `${computer.name} · Asleep`
+        : computer.canWakeWorkspace
+          ? `${computer.name} · Wake if asleep`
+          : computer.online
+            ? computer.name
+            : `${computer.name} · Offline`,
       onPress: () => {
         if (!checked && !disabled) choice.onSelect(computer.environmentId);
       },

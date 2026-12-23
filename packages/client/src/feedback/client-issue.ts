@@ -182,6 +182,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
     "Opensteer couldn't read this app's installation. Update Opensteer on the computer your agents run on.",
   "resource-exhausted": "Too many messages waiting.",
   "plugin-key-invalid": "Check this key and its fields.",
+  "plugin-key-rejected": "The service didn't accept this key. Check it and paste it again.",
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
   "plugin-webhooks-active": "Remove this plugin's webhook subscriptions first.",
   "plugin-workflows-active": "Stop this plugin's workflow runs first.",

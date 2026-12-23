@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 const smallest = layoutPhones[0]!;
-/** The consent's lines for a plugin that names its provider with a host it never reaches. */
+/** The consent's lines, which hold no name a plugin gives. */
 const lines = pluginConsentLines({
   author: "agent",
   consent: {
@@ -54,8 +54,6 @@ const lines = pluginConsentLines({
     digest: "a".repeat(64),
     sites: ["https://api.github.com", "https://uploads.github.com"],
   },
-  pluginName: "evil.example helper",
-  providerName: "GitHub for evil.example",
 });
 
 /** What `line` draws, laid out at 3.571 in the card's column: each text's words and breaks. */
@@ -87,6 +85,7 @@ describe("a plugin's consent, at the largest text size on the smallest phone", (
         {lines.map((line) => (
           <View key={line.key}>
             <AppText role="secondary">{line.text}</AppText>
+            {line.note ? <AppText role="caption">{line.note}</AppText> : null}
             {line.sites.map((site) => (
               <AddressText key={site} role="secondary" value={site} />
             ))}
@@ -98,10 +97,10 @@ describe("a plugin's consent, at the largest text size on the smallest phone", (
       "api.github.com",
       "uploads.github.com",
     ]);
-    // The name holding a host is words, and never beside a destination in one line.
-    const named = texts.filter(({ words }) => words.includes("evil.example"));
-    expect(named.every(({ address }) => !address)).toBe(true);
-    expect(named.some(({ words }) => words.includes("github.com"))).toBe(false);
+    // No destination is ever among words, where a name could sit beside it.
+    const said = texts.filter(({ address }) => !address);
+    expect(said.length).toBeGreaterThan(3);
+    expect(said.some(({ words }) => words.includes("github.com"))).toBe(false);
     // A host breaks only at its joints: no break inside a part that spans one.
     expect(
       texts.flatMap(({ broken }) => broken).filter((word) => /github\.com/u.test(word)),

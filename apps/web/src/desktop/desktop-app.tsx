@@ -966,6 +966,14 @@ export function chooserNotice(
     };
   }
   if (!place) return null;
+  if (place.source === "account" && !account.available && account.status === "error") {
+    return {
+      action: { label: "Try again", run: () => bridge.signIn() },
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      signIn: true,
+      title: "Couldn’t read your sign-in",
+    };
+  }
   if (place.source === "account" && account.status !== "signed-in") {
     // Selecting first is what lets the sign-in reopen this place by itself.
     const signIn = async () => {

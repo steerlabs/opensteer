@@ -166,6 +166,7 @@ import {
   AccountSignInDialog,
   type AddHarnessAccount,
 } from "./account-sign-in-dialog.js";
+import { PluginConnectWindow, type PluginConnectInput } from "./plugins/plugin-connect.js";
 import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
@@ -226,6 +227,8 @@ export interface ShellContext {
   leaveSettings: () => void;
   openMobileNavigation: () => void;
   openInterfaceReview: (selection: InterfaceSelection) => void;
+  /** Opens the window that connects an account to a plugin, over whatever is showing. */
+  openPluginConnect: (input: PluginConnectInput) => void;
   addHarnessAccount: ((input: AddHarnessAccount) => void) | null;
   openHarnessAuthentication:
     | ((
@@ -1115,6 +1118,7 @@ export function AppShell({
 
   // The request can settle and disappear while the window is still switching.
   const [interfaceReview, openInterfaceReview] = useState<InterfaceSelection | null>(null);
+  const [pluginConnect, openPluginConnect] = useState<PluginConnectInput | null>(null);
   // The one shell for everything AppShell draws, routed or not.
   const shell = useMemo<ShellContext>(
     () => ({
@@ -1132,6 +1136,7 @@ export function AppShell({
       leaveSettings: nav.leaveSettings,
       openMobileNavigation,
       openInterfaceReview,
+      openPluginConnect,
       addHarnessAccount: harnessAuthenticationEnvironmentIds.size > 0 ? addHarnessAccount : null,
       openHarnessAuthentication:
         harnessAuthenticationEnvironmentIds.size > 0 ? openHarnessAuthentication : null,
@@ -1374,6 +1379,12 @@ export function AppShell({
                     onClose={() => openInterfaceReview(null)}
                   />
                 )}
+                {pluginConnect ? (
+                  <PluginConnectWindow
+                    input={pluginConnect}
+                    onClose={() => openPluginConnect(null)}
+                  />
+                ) : null}
                 {accountSignIn && !accountSignInAside ? (
                   <AccountSignInDialog
                     continued={accountSignIn.continued}

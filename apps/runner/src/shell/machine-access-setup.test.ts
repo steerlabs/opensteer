@@ -785,7 +785,7 @@ describe("machine access notice", () => {
       renderMachineAccessNotice({ ...inventory, machines: [...inventory.machines].reverse() }),
     );
   });
-  it("renders online, offline, shares and omitted machines", () => {
+  it("renders online, asleep, offline, shares and omitted machines", () => {
     const context = machineContext();
     const notice = renderMachineAccessNotice({
       callerMachineName: "cloud-1",
@@ -799,10 +799,12 @@ describe("machine access notice", () => {
           shares: [{ mode: "read", path: "/srv/data" }],
           status: "offline",
         },
+        { ...machine("cloud", "Cloud Computer"), platform: "linux", status: "asleep" },
       ],
       omittedMachines: 3,
     });
     expect(notice).toContain("alpha (macOS, online)");
+    expect(notice).toContain("cloud (Linux, asleep, connecting wakes it)");
     expect(notice).toContain("build-box (macOS, offline)");
     expect(notice).toContain("/srv/data (read-only); commands off; port forwarding off.");
     expect(notice).toContain("commands allowed; port forwarding allowed.");

@@ -1,4 +1,5 @@
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
+import { electronSmokeBanner } from "./electron-smoke-banner.js";
 import { signingBuildPlugin } from "./signing-build-plugin.js";
 import { build, defineConfig } from "tsup";
 import path from "node:path";
@@ -41,9 +42,7 @@ export const smokeConfig = {
     "scripts/electron-system-ca-smoke.ts",
   ],
   external: ["electron"],
-  banner: {
-    js: "import { createRequire as __smokeCreateRequire } from 'node:module'; const require = __smokeCreateRequire(import.meta.url);",
-  },
+  banner: electronSmokeBanner,
   format: ["esm"],
   noExternal: [/^@opensteer\//],
   // Prefix-only builtins (node:sqlite) stop resolving if tsup removes node:.
