@@ -26,6 +26,10 @@ export interface DesktopAppUpdateRemedy {
   readonly detail: string | null;
 }
 
+/** While a restart prepares the update, with the app still open. */
+export const preparingUpdateLabel = "Preparing update…";
+export const preparingUpdateDetail = "Opensteer will close and reopen by itself.";
+
 const downloadFallback = {
   label: "Download Opensteer",
   command: "open-download",
@@ -118,11 +122,11 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
         detail: null,
       };
     case "downloaded":
-      if (pending === "install") {
+      if (pending === "install" || state.preparing) {
         return {
-          primary: { label: "Restarting to update…", command: null, busy: true },
+          primary: { label: preparingUpdateLabel, command: null, busy: true },
           fallback: null,
-          detail: null,
+          detail: preparingUpdateDetail,
         };
       }
       return {
@@ -244,6 +248,7 @@ export function notAppliedUpdate(state: DesktopUpdateState): string | null {
 export function desktopUpdateSummary({ state, error, pending }: DesktopUpdateActivity) {
   if (!state) return null;
   if (state.reservedBy === "remote") return { label: "Updating remotely", attention: true };
+  if (state.preparing) return { label: preparingUpdateLabel, attention: true };
   const follows = state.follows;
   if (follows && !follows.reachable) return { label: "Waiting to reconnect", attention: false };
   if (error || state.status === "error" || notAppliedUpdate(state))
@@ -290,11 +295,14 @@ export function desktopUpdateMessage(state: DesktopUpdateState): string {
   if (state.reservedBy === "remote") {
     return "Another device is updating Opensteer on this computer.";
   }
+  if (state.preparing) return `${preparingUpdateLabel} ${preparingUpdateDetail}`;
   const follows = state.follows;
   if (follows && !follows.reachable)
     return `Can't reach ${follows.name} right now. Updates resume when it's back.`;
   const missed = notAppliedUpdate(state);
   if (missed) return `Update ${missed} didn't install. Try again.`;
+  if (state.status === "downloaded" && state.notAppliedVersion === state.availableVersion)
+    return `Update ${state.availableVersion} didn't install. Restart to try again.`;
   if (follows && state.status !== "error" && state.status !== "unavailable") {
     const { name, version, relation } = follows;
     const target = version ?? state.availableVersion ?? "the update";

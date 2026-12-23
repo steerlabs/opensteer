@@ -202,6 +202,26 @@ describe("background update", () => {
     expect(installed).toHaveBeenCalledTimes(1);
   });
 
+  it("does not prepare again at once when its own preparing changed the state", async () => {
+    vi.useFakeTimers();
+    const attempts = vi.fn();
+    const { background, publish, restart } = fixture({ idle: [true, false, true, false] });
+    restart.mockImplementation(async (install: () => Promise<void>) => {
+      attempts();
+      publish({ preparing: true });
+      await install().finally(() => publish({ preparing: false }));
+    });
+    background.start(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(attempts).toHaveBeenCalledOnce();
+    // Whatever else asks for a look meanwhile: unpacking the update again is not cheap.
+    background.evaluate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toHaveBeenCalledTimes(2);
+  });
+
   it("stops looking once the app is shutting down", async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

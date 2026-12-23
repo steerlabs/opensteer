@@ -23,7 +23,7 @@ import {
  * and 6.7-inch phone and over iPhone Duo's screen beside its vertical bar, and docked as a column
  * at its narrowest and widest, at the default and the largest text size. What can go wrong: New
  * task or a place's large label is cut or breaks inside a word; Close covers New task or a place;
- * New task's glyph, the places' glyphs, "Recent" and the rows start on different lines; Close and
+ * New task's glyph, the places' glyphs, "Tasks" and the rows start on different lines; Close and
  * the capsule end on different lines; New task sits below Tabs or overlaps it; controls shrink
  * below a touch target or sit in the home indicator's zone; beside the vertical bar the floating
  * controls leave its column or the list runs into it.
@@ -514,11 +514,11 @@ describe("the drawer's layout", () => {
           expect(row.x, place.textContent ?? "").toBeCloseTo(taskRow.x, 0);
           expect(row.width, place.textContent ?? "").toBeCloseTo(taskRow.width, 0);
         }
-        // One leading edge: New task's glyph, the places' glyphs, "Recent" and where a row's own
+        // One leading edge: New task's glyph, the places' glyphs, "Tasks" and where a row's own
         // content starts.
         const edge = lead(frames.frame(glyph(places[0]!)));
         for (const place of places) expect(lead(frames.frame(glyph(place)))).toBeCloseTo(edge, 0);
-        expect(lead(frames.frame(textElement(container, "Recent")))).toBeCloseTo(edge, 0);
+        expect(lead(frames.frame(textElement(container, "Tasks")))).toBeCloseTo(edge, 0);
         const firstTask = frames.frame(tasks[0]!);
         expect(
           rtl

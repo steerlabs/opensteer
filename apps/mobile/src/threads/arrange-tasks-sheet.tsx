@@ -155,7 +155,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const [dragging, setDragging] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
-  // Recent holds what this client has read of it; the rest comes a page at a time, as in the list.
+  // Tasks holds what this client has read of it; the rest comes a page at a time, as in the list.
   const loadEarlier = useCallback(() => {
     if (loadingEarlier) return;
     setLoadingEarlier(true);

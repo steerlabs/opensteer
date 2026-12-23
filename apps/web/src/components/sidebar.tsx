@@ -162,6 +162,7 @@ import {
 import {
   draftRowKey,
   groupOver,
+  tasksHeadKey,
   taskSortPlan,
   taskSortRows,
   type TaskMove,
@@ -351,12 +352,9 @@ export function Sidebar({
   const doneShelf = useRef<HTMLLIElement | null>(null);
   // Tasks shows what is under way, what is scheduled, or what is done: one list, its rows changing.
   const [view, chooseView] = useState<TaskView>(() => rememberedTaskView(hostClient));
-  // The list fades only when the person switches it, never as the sidebar first draws.
-  const viewSwitched = useRef(false);
   const setView = useCallback(
     (next: TaskView) => {
       rememberTaskView(hostClient, next);
-      viewSwitched.current = true;
       chooseView(next);
     },
     [hostClient],
@@ -450,16 +448,31 @@ export function Sidebar({
   const writing = newTaskAt({ pathname, search: query });
   const writingIn = list.groups.find(({ id }) => id === writing?.groupId)?.id ?? null;
   const draftShown = writing !== null && !arranging;
+  // A group keeps a Done task while it is unread, or open here; once Done lists it, it is there.
+  const inDone = useMemo(
+    () => (doneView ? new Set(doneRows.map((row) => row.threadId)) : null),
+    [doneRows, doneView],
+  );
   const taskRows = useMemo(
     () =>
       taskSortRows(list, {
         collapsed: collapsedGroups,
         draft: draftShown ? { groupId: writingIn } : null,
         groupsPinnable,
+        omit: inDone,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [arranging, collapsedGroups, draftShown, groupsPinnable, list, openRowThreadId, writingIn],
+    [
+      arranging,
+      collapsedGroups,
+      draftShown,
+      groupsPinnable,
+      inDone,
+      list,
+      openRowThreadId,
+      writingIn,
+    ],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -807,7 +820,13 @@ export function Sidebar({
   const scheduled = automations.summaries
     ? scheduledAutomations(automations.summaries, Date.now())
     : null;
-  const rowKeys =
+  // Pinned stands above the Tasks heading whatever the view; what is under the heading changes.
+  const headAt = shownTasks.findIndex(({ kind }) => kind === "head");
+  const pinnedRows = shownTasks.slice(0, headAt);
+  const activeRows = view === "active" ? shownTasks.slice(headAt + 1) : [];
+  // Snoozed tasks hold no place to arrange, so they are out of the way while arranging.
+  const snoozed = arranging ? [] : list.snoozed;
+  const viewKeys =
     view === "scheduled"
       ? [
           "scheduled:new",
@@ -819,27 +838,29 @@ export function Sidebar({
       : doneView
         ? [
             ...days.flatMap((day) => [`day:${day.id}`, ...day.rows.map((row) => row.threadId)]),
-            ...(doneMore ? ["show-more"] : []),
+            ...(doneMore ? ["done:more"] : []),
           ]
         : [
-            ...shownTasks.map((row) => row.key),
+            ...activeRows.map((row) => row.key),
+            ...(snoozed.length > 0 ? ["snoozed", ...snoozed.map((row) => row.threadId)] : []),
             ...(list.hasMore ? ["show-more"] : []),
             ...(doneLine ? ["done-shelf"] : []),
           ];
+  const rowKeys = [...pinnedRows.map((row) => row.key), ...viewKeys];
   // What the list slides on: its order, and which group each task stands in. A task joining or
   // leaving a group at its foot keeps its place in the order and moves by the group's indent and
   // the space below a group alone, so it slides there in the render that moves it.
   const taskSignature = [
-    ...rowKeys,
-    ...(view === "scheduled" || doneView
-      ? []
-      : shownTasks.flatMap((row) => {
-          const group = groupOver(row);
-          return row.kind !== "empty" && group !== null ? [`${row.key}@${group}`] : [];
-        })),
+    ...pinnedRows.map((row) => row.key),
+    tasksHeadKey,
+    ...viewKeys,
+    ...[...pinnedRows, ...activeRows].flatMap((row) => {
+      const group = groupOver(row);
+      return row.kind !== "empty" && group !== null ? [`${row.key}@${group}`] : [];
+    }),
   ].join(",");
-  const showMore = (
-    <li data-motion-key="show-more" key="show-more">
+  const showMore = (key: string) => (
+    <li data-motion-key={key} key={key}>
       <button
         className="sidebar__more"
         disabled={loadingEarlier}
@@ -901,19 +922,57 @@ export function Sidebar({
         return taskRow(row.task, row.section);
       case "heading":
         return (
-          <li className="side-day side-pinned" data-motion-key={row.key} key={row.key}>
-            <h3 className="side-day__title">Pinned</h3>
+          <li className="side-head side-pinned" data-motion-key={row.key} key={row.key}>
+            <h2 className="side-head__title">Pinned</h2>
           </li>
         );
-      case "rule":
-        // Where Pinned ends and the rest of the list begins.
+      case "head":
+        // Among the rows, so Pinned scrolls away above it; it stays in view at whichever edge its
+        // own rows are past, so New task and the views are always in reach.
         return (
           <li
-            className={arranging ? "side-day" : "side-rule"}
+            className="side-head side-tasks-head"
+            data-list-head=""
             data-motion-key={row.key}
             key={row.key}
           >
-            <h3 className={arranging ? "side-day__title" : "visually-hidden"}>Recent</h3>
+            <h2 className="side-head__title" id="sidebar-tasks">
+              Tasks
+            </h2>
+            {arranging ? (
+              <button
+                aria-label="Done arranging tasks"
+                autoFocus
+                className="side-arrange-done"
+                onClick={finishArrange}
+                type="button"
+              >
+                Done
+              </button>
+            ) : (
+              <>
+                <TaskViewSwitch
+                  onArrange={onArrange}
+                  counts={{
+                    active: activeCount,
+                    done: doneCount,
+                    ...(scheduled ? { scheduled: scheduled.length } : {}),
+                  }}
+                  onChange={showView}
+                  onNewGroup={groupsAvailable ? newGroup : null}
+                  view={view}
+                />
+                <button
+                  aria-label="New task"
+                  className="icon-btn icon-btn--small side-head__action"
+                  onClick={newTask}
+                  title="New task · ⌘N"
+                  type="button"
+                >
+                  <Icon name="plus" />
+                </button>
+              </>
+            )}
           </li>
         );
       case "group":
@@ -935,6 +994,7 @@ export function Sidebar({
             onNewTask={newTaskIn}
             pinnable={row.pinnable}
             pinned={row.pinned}
+            quiet={row.quiet}
             sort={taskSort.handle}
           />
         );
@@ -1068,121 +1128,92 @@ export function Sidebar({
           }}
           style={sectionFloor(rowKeys.length + 1)}
         >
-          <div className="side-head">
-            <h2 className="side-head__title" id="sidebar-tasks">
-              {arranging ? "Arrange tasks" : "Tasks"}
-            </h2>
-            {arranging ? (
-              <button className="side-arrange-done" type="button" autoFocus onClick={finishArrange}>
-                Done
-              </button>
-            ) : (
-              <>
-                <TaskViewSwitch
-                  onArrange={onArrange}
-                  counts={{
-                    active: activeCount,
-                    done: doneCount,
-                    ...(scheduled ? { scheduled: scheduled.length } : {}),
-                  }}
-                  onChange={showView}
-                  onNewGroup={groupsAvailable ? newGroup : null}
-                  view={view}
-                />
-                <button
-                  aria-label="New task"
-                  className="icon-btn icon-btn--small side-head__action"
-                  onClick={newTask}
-                  title="New task · ⌘N"
-                  type="button"
-                >
-                  <Icon name="plus" />
-                </button>
-              </>
-            )}
-          </div>
-          {/* A view of its own list: switching fades the new rows in where the last ones stood. */}
+          {/* One list: switching the view fades its rows in under the Tasks heading, where the last
+              ones stood, and leaves Pinned as it is. */}
           <SideList
-            fade={viewSwitched.current}
-            key={view}
-            label={view === "active" ? undefined : taskViewLabel(view)}
-            labelledBy={view === "active" ? "sidebar-tasks" : undefined}
+            label={`${pinnedRows.length > 0 ? "Pinned and " : ""}${view === "active" ? "Tasks" : taskViewLabel(view)}`}
             listRef={tasksList}
           >
             <RowMotion
               lifted={taskSort.lift !== null}
               list={tasksList}
               ref={taskMotion}
+              showing={view}
               signature={taskSignature}
               snap={false}
             >
               {/* One keyed run, so a row that moves keeps its element and focus,
                     and slides to its new place. */}
-              {view === "scheduled" ? (
-                <ScheduledRows
-                  automations={automations}
-                  nav={nav}
-                  onNavigate={onCloseMobile}
-                  onNewAutomation={newTask}
-                  openPath={pathname}
-                  snapshot={directory.snapshot}
-                />
-              ) : doneView ? (
-                [
-                  ...days.flatMap((day) => [
-                    <li
-                      className="side-day"
-                      data-motion-key={`day:${day.id}`}
-                      key={`day:${day.id}`}
-                    >
-                      <h3 className="side-day__title">{day.title}</h3>
-                    </li>,
-                    ...day.rows.map((row) => taskRow(row)),
-                  ]),
-                  ...(days.length === 0 && !doneMore
+              {[
+                ...pinnedRows.map(listedRow),
+                listedRow({ kind: "head", key: tasksHeadKey }),
+                ...(view === "scheduled"
+                  ? [
+                      <ScheduledRows
+                        automations={automations}
+                        key="scheduled"
+                        nav={nav}
+                        onNavigate={onCloseMobile}
+                        onNewAutomation={newTask}
+                        openPath={pathname}
+                        snapshot={directory.snapshot}
+                      />,
+                    ]
+                  : doneView
                     ? [
-                        <li
-                          className="sidebar__empty"
-                          data-motion-key="done-empty"
-                          key="done-empty"
-                        >
-                          Nothing in Done yet.
-                        </li>,
+                        ...days.flatMap((day) => [
+                          <li
+                            className="side-day"
+                            data-motion-key={`day:${day.id}`}
+                            key={`day:${day.id}`}
+                          >
+                            <h3 className="side-day__title">{day.title}</h3>
+                          </li>,
+                          ...day.rows.map((row) => taskRow(row)),
+                        ]),
+                        ...(days.length === 0 && !doneMore
+                          ? [
+                              <li
+                                className="sidebar__empty"
+                                data-motion-key="done-empty"
+                                key="done-empty"
+                              >
+                                Nothing in Done yet.
+                              </li>,
+                            ]
+                          : []),
+                        ...(doneMore ? [showMore("done:more")] : []),
                       ]
-                    : []),
-                  ...(doneMore ? [showMore] : []),
-                ]
-              ) : (
-                [
-                  ...shownTasks.map(listedRow),
-                  ...(list.snoozed.length && !arranging
-                    ? [
-                        <li key="snoozed" className="side-day">
-                          <h3 className="side-day__title">Snoozed</h3>
-                        </li>,
-                        ...list.snoozed.map((row) => taskRow(row)),
-                      ]
-                    : []),
-                  ...(list.hasMore ? [showMore] : []),
-                  ...(doneLine
-                    ? [
-                        <DoneLine
-                          active={doneActive}
-                          count={doneCount}
-                          hostClient={hostClient}
-                          key="done-shelf"
-                          lineRef={doneShelf}
-                          moved={moved}
-                          onOpen={() => showView("done")}
-                          onOpenTask={openTask}
-                          onSeen={markQuietSeen}
-                          origins={origins}
-                          quietTaskDays={directory.snapshot.quietTaskDays}
-                        />,
-                      ]
-                    : []),
-                ]
-              )}
+                    : [
+                        ...activeRows.map(listedRow),
+                        ...(snoozed.length > 0
+                          ? [
+                              <li className="side-day" data-motion-key="snoozed" key="snoozed">
+                                <h3 className="side-day__title">Snoozed</h3>
+                              </li>,
+                              ...snoozed.map((row) => taskRow(row)),
+                            ]
+                          : []),
+                        ...(list.hasMore ? [showMore("show-more")] : []),
+                        ...(doneLine
+                          ? [
+                              <DoneLine
+                                active={doneActive}
+                                count={doneCount}
+                                hostClient={hostClient}
+                                key="done-shelf"
+                                lineRef={doneShelf}
+                                moved={moved}
+                                onOpen={() => showView("done")}
+                                onOpenTask={openTask}
+                                onSeen={markQuietSeen}
+                                origins={origins}
+                                quietTaskDays={directory.snapshot.quietTaskDays}
+                              />,
+                            ]
+                          : []),
+                      ]),
+              ]}
             </RowMotion>
           </SideList>
           {view === "active" && namedDrafts.length > 0 ? (
@@ -1404,14 +1435,11 @@ function sectionFloor(rows: number): CSSProperties {
  */
 function SideList({
   children,
-  fade = false,
   label,
   labelledBy,
   listRef,
 }: {
   readonly children: ReactNode;
-  /** Shown in place of another list: its rows fade in. */
-  readonly fade?: boolean;
   /** Its name, where no heading names it. */
   readonly label?: string | undefined;
   readonly labelledBy?: string | undefined;
@@ -1424,7 +1452,7 @@ function SideList({
     <ul
       aria-label={label}
       aria-labelledby={labelledBy}
-      className={fade ? "side-list side-list--fade" : "side-list"}
+      className="side-list"
       data-scroll-edges=""
       ref={ref}
     >

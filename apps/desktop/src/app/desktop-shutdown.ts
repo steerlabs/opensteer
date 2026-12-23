@@ -2,14 +2,28 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { App, PowerMonitor } from "electron";
 
 export const desktopShutdownTimeoutMs = 30_000;
-/** Separate budget for Squirrel.Mac to unpack, verify, and exit after clean shutdown. */
+/** Separate budget for the updater to start its installer and exit after clean shutdown. */
 export const desktopUpdateHandoffTimeoutMs = 90_000;
 
 export interface DesktopUpdateHandoffControls {
-  /** Called once Squirrel.Mac accepted the bundle and armed ShipIt; relaunching after this races ShipIt. */
+  /** Called once the installer has started; relaunching after this races it. */
   markArmed(): void;
   /** Extends the handoff deadline for slower system package installs (such as Linux `.deb` polkit/dpkg). */
   extendHandoff?(timeoutMs: number): void;
+}
+/**
+ * An installer that already waits for this app to exit, as Squirrel.Mac's does once the update is
+ * prepared: every exit installs it, whether or not the shutdown got as far as the handoff.
+ */
+export interface DesktopWaitingInstaller {
+  /** Takes the update back: the system is ending the session. Runs right before the exit. */
+  cancel(): void;
+  /**
+   * Has the app come back once this process and the installer are gone. The updater's own quit
+   * asks the installer for that too, but not every exit is one and not every install succeeds.
+   * Asked again, it changes nothing.
+   */
+  reopen(): void;
 }
 export type ShutdownLog = (
   event: string,
@@ -105,11 +119,12 @@ export class DesktopShutdown {
 
   requestUpdate(
     install: (controls: DesktopUpdateHandoffControls) => void | Promise<void>,
+    waiting?: DesktopWaitingInstaller,
   ): Promise<void> {
     if (this.#stopping) return Promise.reject(new Error("The desktop is already shutting down."));
     return new Promise<void>((_resolve, reject) => {
       this.#updateRejected = reject;
-      this.#begin("restart-to-update", install);
+      this.#begin("restart-to-update", install, waiting);
     });
   }
 
@@ -143,6 +158,7 @@ export class DesktopShutdown {
   #begin(
     reason: string,
     install: ((controls: DesktopUpdateHandoffControls) => void | Promise<void>) | undefined,
+    waiting?: DesktopWaitingInstaller,
   ): void {
     if (this.#stopping) {
       this.#log("desktop.shutdown.request-repeated", { reason });
@@ -150,7 +166,7 @@ export class DesktopShutdown {
     }
     this.#stopping = true;
     const started = performance.now();
-    let armed = false;
+    let armed = waiting !== undefined;
     let exited = false;
     this.#log("desktop.shutdown.started", { reason, timeoutMs: desktopShutdownTimeoutMs });
     // app.exit bypasses window beforeunload handlers, including hidden pages.
@@ -164,11 +180,16 @@ export class DesktopShutdown {
       if (exited) return;
       this.#updateRejected?.(new Error("The desktop update handoff failed."));
       this.#updateRejected = undefined;
-      // Relaunch restores the stopped Personal stack only before Squirrel arms
-      // ShipIt; relaunching once ShipIt is armed races the installer.
-      if (this.#recoverUpdate && !this.#systemTerminating && !armed) {
+      // Relaunch restores the stopped Personal stack only before an installer is
+      // armed; relaunching after that races it, so the app opens once it is done.
+      const recover = this.#systemTerminating
+        ? () => waiting?.cancel()
+        : armed
+          ? () => waiting?.reopen()
+          : this.#recoverUpdate;
+      if (recover) {
         try {
-          this.#recoverUpdate();
+          recover();
         } catch {
           this.#log("desktop.shutdown.update-recovery-failed", {});
         }
@@ -230,6 +251,7 @@ export class DesktopShutdown {
         this.#log("desktop.shutdown.update-skipped", {});
         this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
         this.#updateRejected = undefined;
+        waiting?.cancel();
       } else if (install) {
         clearTimeout(watchdog);
         // A step that had to be forced does not cancel the update: the person asked
@@ -249,12 +271,13 @@ export class DesktopShutdown {
         };
         let handoffWatchdog = setTimeout(onHandoffDeadline, desktopUpdateHandoffTimeoutMs);
         this.#cancelUnarmedHandoff = () => {
-          if (armed) return;
+          if (armed && !waiting) return;
           this.#cancelUnarmedHandoff = undefined;
           clearTimeout(handoffWatchdog);
           this.#log("desktop.shutdown.update-skipped", {});
           this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
           this.#updateRejected = undefined;
+          waiting?.cancel();
           exit(0);
         };
         const failHandoff = () => {
@@ -264,6 +287,7 @@ export class DesktopShutdown {
           exitFailed();
         };
         try {
+          waiting?.reopen();
           const handoff = install({
             markArmed: () => {
               armed = true;
