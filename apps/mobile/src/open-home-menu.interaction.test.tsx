@@ -726,7 +726,6 @@ describe("opening a Home from Your Opensteers", () => {
       kind: "computer",
       computer: {
         address: "https://cloud.opensteer.example",
-        browserAddress: null,
         browserIp: { detail: "Dedicated", label: "Dedicated" },
         canDelete: false,
         canResume: false,

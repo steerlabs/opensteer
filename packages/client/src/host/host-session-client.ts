@@ -212,7 +212,7 @@ import { listRowId, TaskGroupChanges, type TaskGroupChange } from "./task-groups
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
-import { BrowserRestartUnavailable } from "./browser-sleep.js";
+
 import { ThreadStateProjection, type CompactThreadFields } from "./thread-state.js";
 
 type HostCapability = AuthorityHostCapability;
@@ -1430,71 +1430,6 @@ export class HttpHostClient {
   /** Writes saved personal state now, for a page about to be hidden or unloaded. */
   flushSavedState() {
     this.#stream.flushCheckpoints();
-  }
-
-  /**
-   * Sent only to a Home that reports this pooled browser; any other is refused here, and a
-   * Home's own refusal reads as the same fixed refusal. Nothing changed in either case.
-   */
-  async restartPooledBrowser(computerId: string): Promise<void> {
-    if (!this.#snapshot.browserPools?.some((pool) => pool.runnerId === computerId))
-      throw new BrowserRestartUnavailable();
-    try {
-      await this.dispatch({
-        type: "browser.pool.restart",
-        runnerId: computerId,
-        idempotencyKey: globalThis.crypto.randomUUID(),
-      });
-    } catch (error) {
-      const { code } = classifyClientFailure(error);
-      if (code === "not_found" || code === "forbidden") throw new BrowserRestartUnavailable();
-      throw error;
-    }
-  }
-
-  /**
-   * The person was shown a pooled browser's note: the Home is told, so it leaves the report for
-   * every client. Sent only for a note this Home's report carries; nothing otherwise.
-   */
-  async browserNoticeSeen(computerId: string, tabId: string, noticeId: string): Promise<void> {
-    const carried = this.#snapshot.browserPools?.some(
-      (pool) =>
-        pool.runnerId === computerId &&
-        pool.pages?.some((page) => page.surfaceId === tabId && page.noticeId === noticeId),
-    );
-    if (!carried) return;
-    await this.dispatch({
-      type: "browser.pool.notice.seen",
-      surfaceId: tabId,
-      noticeId,
-      idempotencyKey: globalThis.crypto.randomUUID(),
-    });
-  }
-
-  /**
-   * W15: removes an unconfirmed-closing replaced-browser session from the person's list without
-   * changing its closing state on the Home.
-   */
-  async dismissBrowserSession(sessionId: string): Promise<void> {
-    await this.dispatch({
-      type: "browser.session.dismiss",
-      sessionId,
-      idempotencyKey: globalThis.crypto.randomUUID(),
-    });
-    const browserSessions = this.#snapshot.browserSessions.filter(
-      (session) => session.id !== sessionId,
-    );
-    const browserPools = this.#snapshot.browserPools?.map((pool) => {
-      if (!pool.unconfirmedClosings?.some((entry) => entry.sessionId === sessionId)) return pool;
-      const remaining = pool.unconfirmedClosings.filter((entry) => entry.sessionId !== sessionId);
-      const { unconfirmedClosings: _dropped, ...rest } = pool;
-      return remaining.length ? { ...rest, unconfirmedClosings: remaining } : rest;
-    });
-    this.#update({
-      ...this.#snapshot,
-      browserSessions,
-      ...(browserPools ? { browserPools } : {}),
-    });
   }
 
   async dispatch(
@@ -3185,18 +3120,6 @@ export class HttpHostClient {
             data.placements,
             (row) => row.runnerId,
           ),
-          // A pooled browser's report, copied unchanged; absent from every other Home.
-          ...(data.pools
-            ? {
-                browserPools: mergeResourceRows(
-                  append ? (snapshot.browserPools ?? []) : [],
-                  data.pools,
-                  (row) => row.runnerId,
-                ),
-              }
-            : append
-              ? {}
-              : { browserPools: undefined }),
         };
       case "browser-home":
         return {

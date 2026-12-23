@@ -8,7 +8,7 @@ import {
   type DeviceElsewhere,
 } from "../computers/computers.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
-import { browserSleepFromHome } from "./browser-sleep.js";
+
 import { placeList, type PlaceListSource } from "./places.js";
 import { browserIdentity, type PlaceBrowserIdentity } from "./start-page-model.js";
 
@@ -167,7 +167,7 @@ export function browserProfileDeleteConsequence(row: BrowserProfileSettingsRow):
 }
 
 export function browserProfileDeletionRows(
-  snapshot: Pick<HostSnapshot, "browserProfileDeletions" | "browserPools" | "machines">,
+  snapshot: Pick<HostSnapshot, "browserProfileDeletions" | "machines">,
 ): { readonly profileId: string; readonly status: string }[] {
   return (snapshot.browserProfileDeletions ?? []).map((deletion) => {
     const machine = snapshot.machines.find(
@@ -179,12 +179,6 @@ export function browserProfileDeletionRows(
       status = `Will be erased when ${name} is back online`;
     } else if (deletion.state === "pending-restart") {
       status = `Erased after Opensteer restarts on ${name}`;
-    } else if (
-      !["awake", "not-pooled"].includes(
-        browserSleepFromHome(snapshot.browserPools, deletion.computerId, null).browser.kind,
-      )
-    ) {
-      status = "Will be erased when the browser next starts";
     } else {
       status = "Not erased yet";
     }

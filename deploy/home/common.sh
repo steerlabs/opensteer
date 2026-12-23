@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.egress-pending.yaml managed-egress.sh compose.apparmor.yaml compose.ipv6.yaml compose.browser-pool.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -31,15 +31,15 @@ compose() {
     args+=(-f "$release_dir/compose.apparmor.yaml")
   fi
   if [[ -f "$home_dir/ipv6.enabled" ]]; then args+=(-f "$release_dir/compose.ipv6.yaml"); fi
-  # A Cloud Computer whose boot answer said browserPool: its browser runs on a pool host, and
-  # its services' limits come from the machine it is on.
+  # A Cloud Computer runs no browser of its own, and its services' limits come from the machine it
+  # is on.
   local limits=() sized line
-  if [[ -f "$home_dir/browser-pool" ]]; then args+=(-f "$release_dir/compose.browser-pool.yaml"); fi
+  if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml"); fi
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
   fi
-  if [[ -f "$home_dir/browser-pool" ]]; then
+  if [[ -f "$home_dir/managed" ]]; then
     # Only what creates or starts containers needs this machine's limits: an operator can stop,
     # inspect, back up or uninstall a Home on any machine, so the rest gets placeholders that
     # are never applied.
@@ -51,11 +51,8 @@ compose() {
     fi
     while IFS= read -r line; do limits+=("$line"); done <<< "$sized"
   fi
-  if [[ -s "$home_dir/secrets/egress_url" ]]; then
+  if [[ ! -f "$home_dir/managed" && -s "$home_dir/secrets/egress_url" ]]; then
     args+=(-f "$release_dir/compose.egress.yaml")
-  elif [[ -f "$home_dir/managed" && ! -f "$home_dir/browser-pool" ]]; then
-    # A pooled Cloud Computer's browser leaves through its own address on the pool host.
-    args+=(-f "$release_dir/compose.egress-pending.yaml")
   fi
   if [[ -s "$home_dir/secrets/oidc_client_secret" ]]; then
     oidc_path=/run/secrets/oidc_client_secret
@@ -72,13 +69,13 @@ compose() {
     "${limits[@]}" docker compose "${args[@]}" "$@"
 }
 
-# The services that run on this Home, one per line. On a Cloud Computer the browser runs in the
-# browser pool, so neither the Browser Runtime nor its egress proxy runs here
-# (compose.browser-pool.yaml scales both to zero); every Home still selects all six images.
+# The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
+# browser service, so neither the Browser Runtime nor its egress proxy runs here
+# (compose.managed.yaml scales both to zero); every Home still selects all six images.
 running_services() {
   local service
   for service in "${services[@]}"; do
-    if [[ -f "$home_dir/browser-pool" && ( $service == browser-runtime || $service == browser-egress ) ]]; then
+    if [[ -f "$home_dir/managed" && ( $service == browser-runtime || $service == browser-egress ) ]]; then
       continue
     fi
     printf '%s\n' "$service"
@@ -94,7 +91,7 @@ machine_size() {
 clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else echo "$1"; fi; }
 
 # home_limits <memory MiB> <cpus>: the CPU and memory limit of each service that runs on a Cloud
-# Computer's Home, whose browser runs in the browser pool (no Browser Runtime or egress proxy
+# Computer's Home (no Browser Runtime or egress proxy
 # runs here). The rule: the machine keeps an eighth of itself, at least 768 MiB, for the kernel,
 # Docker, the system and the page cache, and every part's ordinary peak must fit beside that, the
 # plugin engine's and one Run's at the same time included. On a machine short of that, the
@@ -224,27 +221,6 @@ save_secret() {
     rm -f -- "$tmp"
     return 1
   fi
-}
-
-valid_managed_egress() {
-  jq -e '
-    def credential: type == "string" and length <= 255 and test("[^[:space:]]") and (test("[[:cntrl:]]") | not);
-    .egress | type == "object" and keys == ["password", "url", "username"] and
-    (.url | type == "string" and length <= 2048 and
-      test("^https://(\\[[a-fA-F0-9:.]+\\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?/?\\z") and
-      ((rtrimstr("/") | capture(":(?<port>[0-9]+)$").port | tonumber) // 443 | . > 0 and . <= 65535)) and
-    (.username | credential and (contains(":") | not)) and (.password | credential)
-  ' "$1" >/dev/null 2>&1
-}
-
-save_managed_egress() {
-  local upstream name
-  upstream=$(jq -er '.egress.url | rtrimstr("/")' "$1") || return
-  if [[ ! $upstream =~ :[0-9]+$ ]]; then upstream+=:443; fi
-  for name in username password; do
-    jq -er ".egress.$name" "$1" | save_secret "$home_dir/secrets/egress_$name" || return
-  done
-  printf '%s\n' "$upstream" | save_secret "$home_dir/secrets/egress_url"
 }
 
 digest() { openssl dgst -sha256 -r | cut -d ' ' -f 1; }
@@ -796,56 +772,23 @@ pod_healthy() {
   ((count == expected))
 }
 
-# The pool network (CIDR, then agent,relay ports) a Cloud Computer's firewall lets it reach.
-# The pool network (CIDR, then agent,relay ports) a Cloud Computer's firewall lets its Host reach:
-# read only on a Home whose boot answer said browserPool, so a file left behind opens nothing.
-pool_network_args() {
-  local cidr ports
-  [[ -f "$home_dir/browser-pool" && -f "$home_dir/pool-network" ]] || return 0
-  read -r cidr ports < "$home_dir/pool-network" || return
-  printf '%s\n' "$cidr" "$ports"
-}
-
 firewall() {
-  local pid=$1 action=$2 ipv6=false pool=() line listed
+  local pid=$1 action=$2 ipv6=false
   if [[ -f "$home_dir/ipv6.enabled" ]]; then ipv6=true; fi
-  listed=$(pool_network_args) || return
-  if [[ -n $listed ]]; then while IFS= read -r line; do pool+=("$line"); done <<< "$listed"; fi
-  "$release_dir/firewall.sh" "$pid" "$action" "$ipv6" "${pool[@]}"
+  "$release_dir/firewall.sh" "$pid" "$action" "$ipv6"
 }
 
 apply_firewall() { firewall "$1" apply; }
 
 check_firewall() { firewall "$1" check; }
 
-# Whether firewall.sh (beside this file) accepts this pool network: one check for every source.
-valid_pool_network() {
-  bash "$(dirname -- "${BASH_SOURCE[0]}")/firewall.sh" validate-pool "$1" "$2"
-}
-
-# The pool network in a JSON answer's browserPoolNetwork, as "CIDR AGENT,RELAY", when valid.
-pool_network_from() {
-  local network cidr ports
-  network=$(jq -er '.browserPoolNetwork |
-    select((.cidr | type) == "string" and (.agentPort | type) == "number" and
-      (.relayPort | type) == "number" and .agentPort == (.agentPort | floor) and
-      .relayPort == (.relayPort | floor)) |
-    "\(.cidr) \(.agentPort),\(.relayPort)"' "$1" 2>/dev/null) || return
-  [[ $network =~ ^([0-9./]+)\ ([0-9]+,[0-9]+)$ ]] || return
-  cidr=${BASH_REMATCH[1]} ports=${BASH_REMATCH[2]}
-  valid_pool_network "$cidr" "$ports" || return
-  printf '%s\n' "$network"
-}
-
 # Whether a saved boot answer may be used again: a JSON object holding what install.sh reads
-# from it next (the release and the credentials), and for a pooled Home a valid pool network (one
-# saved by an install before this release may not). A file that does not parse is not usable.
+# from it next (the release and the credentials). A file that does not parse is not usable.
 usable_boot_answer() {
-  local pooled
-  pooled=$(jq -r 'def text: type == "string" and length > 0;
+  jq -e 'def text: type == "string" and length > 0;
     select(type == "object" and (.release | type) == "object" and (.setupCodeDigest | text) and
       (if .storage == "disk-snapshots" then
-        (.managedHome != null and .browserPool == true and
+        (.managedHome != null and
           (has("backup") or has("restoreSnapshot") or has("egress") | not))
        else
         (has("storage") | not) and
@@ -854,48 +797,7 @@ usable_boot_answer() {
       (.managedHome == null or ((.accountOrigin | text) and (.managedHome.cloudComputerId | text) and
         (.managedHome.generation | type) == "number" and
         (.managedHome.oidc.clientId | text) and (.managedHome.oidc.clientSecret | text)))) |
-    .browserPool == true' "$1" 2>/dev/null) || return 1
-  case $pooled in false) ;; true) pool_network_from "$1" >/dev/null ;; *) return 1 ;; esac
-}
-
-# Keeps a pooled Cloud Computer's pool network from its boot answer for its firewall. A pooled
-# Home without one, or with one firewall.sh refuses, would have no path to its browser: refused.
-save_pool_network() {
-  local result=$1 network
-  jq -e '.browserPool == true' "$result" >/dev/null || return 0
-  network=$(pool_network_from "$result") ||
-    fail 'The boot answer has no valid pool network: this Cloud Computer could not reach its browser.'
-  printf '%s\n' "$network" > "$home_dir/pool-network"
-}
-
-# A pooled Home asks its Opensteer account for its pool network after each start (start_pod
-# forgets the last ask) and then at most once every five minutes: it changes only when an
-# operator moves the pool. Succeeds only when it changed and was saved (the caller re-applies the
-# firewall); a network that fails the checks, or no answer, keeps the one it has, and says so.
-refresh_pool_network() {
-  local answer network current='' asked="$home_dir/pool-network-asked"
-  [[ -f "$home_dir/managed" && -f "$home_dir/browser-pool" ]] || return 1
-  if [[ -f $asked && -z $(find "$asked" -mmin +5 2>/dev/null) ]]; then return 1; fi
-  touch "$asked" || return 1
-  answer=$(mktemp "$home_dir/pool-network.XXXXXX") || return 1
-  if ! ask_account pool-network "$answer"; then
-    rm -f -- "$answer"
-    echo "The Opensteer account did not answer for its pool network; keeping this Home's own." >&2
-    return 1
-  fi
-  if ! network=$(pool_network_from "$answer"); then
-    rm -f -- "$answer"
-    echo "The Opensteer account's pool network failed the checks; keeping this Home's own." >&2
-    return 1
-  fi
-  [[ -f "$home_dir/pool-network" ]] && current=$(cat "$home_dir/pool-network")
-  if [[ $network == "$current" ]]; then
-    rm -f -- "$answer"
-    return 1
-  fi
-  printf '%s\n' "$network" > "$answer"
-  publish_file "$answer" "$home_dir/pool-network" || return 1
-  echo "This Home now reaches the pool network its Opensteer account gives: $network" >&2
+    true' "$1" >/dev/null 2>&1
 }
 
 # host_container: the id of the Host's container, while one exists; fails when none does.
@@ -928,8 +830,6 @@ stranded_services() {
 # the firewall; a Host that stayed leaves every other container as it is.
 start_pod() {
   local pid namespace host stranded joined=()
-  # The next maintenance pass asks for the pool network again.
-  rm -f -- "$home_dir/pool-network-asked"
   write_caddyfile || return
   prepare_runner_apparmor || return
   if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
@@ -1013,7 +913,7 @@ claimed_state() {
 fetch_release_images() {
   local selector=$1 local=$2 config service image missing=()
   if [[ $local != true ]]; then
-    if [[ -f "$home_dir/browser-pool" ]]; then
+    if [[ -f "$home_dir/managed" ]]; then
       # A Cloud Computer never runs the two browser images: they are not pulled.
       # shellcheck disable=SC2046 # one service per word.
       release_env="$selector" compose pull --quiet postgres $(running_services)
@@ -1067,8 +967,8 @@ compose_down_home() {
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
-  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,egress.pending,host.pid,managed,superseded,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.
@@ -1222,8 +1122,8 @@ plan_inventory() {
   sync -- "$release_dir/images.ids"
 }
 
-# Measured image footprint in MiB (unpacked + compressed: ~4.6 GiB pooled, ~9.9 GiB with browser).
-release_image_mib() { if [[ -f "$home_dir/browser-pool" ]]; then echo 4600; else echo 9900; fi; }
+# Measured image footprint in MiB, unpacked plus compressed.
+release_image_mib() { if [[ -f "$home_dir/managed" ]]; then echo 4600; else echo 9900; fi; }
 
 # room_for_release [images]: room for one more release before anything of it is fetched: its images
 # where Docker keeps them (with `images`), and the database's dump beside the Home.

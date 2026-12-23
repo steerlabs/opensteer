@@ -468,19 +468,14 @@ export class MediaUplink {
 }
 
 /**
- * Keeps a Browser Runtime's `/v1/media` pipe open for whoever carries its pictures (a Runner's
- * `MediaUplink`, or a Home's `MediaHub` for a pool guest): opened now, and again with bounded
- * backoff whenever it closes or cannot be opened, until `close`. `onPipe` hears each pipe as it
- * opens and `null` once it is gone. While `ready` says no (a parked pool guest), nothing is
- * opened and no backoff is spent. `reopen` ends the current pipe as if it had closed, so a
- * carrier that ends one connection (a record it could not read) gets a fresh one.
+ * Keep a Runner’s runtime media pipe open with bounded backoff until closed.
+ * Report null to the uplink whenever the current pipe ends.
  */
 export function keepRuntimeMediaPipe(input: {
   readonly bridge: Pick<LocalBrowserRuntimeBridge, "openMediaPipe">;
   readonly onPipe: (pipe: RuntimeMediaPipe | null) => void;
   readonly onRecord: (record: Uint8Array) => void;
-  readonly ready?: () => boolean;
-}): { close(): void; reopen(): void } {
+}): { close(): void } {
   let closed = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -498,10 +493,7 @@ export function keepRuntimeMediaPipe(input: {
     openAfter(Math.min(runtimePipeRetryMaxMs, runtimePipeRetryMs * 2 ** Math.min(failures++, 4)));
   const open = () => {
     if (closed) return;
-    if (input.ready && !input.ready()) {
-      openAfter(runtimePipeRetryMs);
-      return;
-    }
+
     let pipe: RuntimeMediaPipe | undefined;
     void input.bridge
       .openMediaPipe({
@@ -538,14 +530,6 @@ export function keepRuntimeMediaPipe(input: {
       if (!pipe) return;
       input.onPipe(null);
       pipe.close();
-    },
-    reopen: () => {
-      const pipe = current;
-      if (closed || !pipe) return;
-      current = undefined;
-      input.onPipe(null);
-      pipe.close();
-      retry();
     },
   };
 }

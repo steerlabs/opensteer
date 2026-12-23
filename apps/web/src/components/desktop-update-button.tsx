@@ -1,7 +1,11 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { updateEverythingPlan, type UpdateEverythingRow } from "@opensteer/client/settings";
 import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
-import { notAppliedUpdate } from "../desktop/app-update-model.js";
+import {
+  notAppliedUpdate,
+  preparingUpdateDetail,
+  preparingUpdateLabel,
+} from "../desktop/app-update-model.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import {
@@ -64,6 +68,15 @@ export function desktopUpdateButton(state: DesktopUpdateState): {
       };
     }
     case "downloaded":
+      if (state.preparing) {
+        return {
+          label: `${preparingUpdateLabel} ${preparingUpdateDetail}`,
+          action: null,
+          tone: "quiet",
+          icon: "arrow-up",
+          progress: null,
+        };
+      }
       return {
         label: `Restart to update${version}`,
         action: "install",

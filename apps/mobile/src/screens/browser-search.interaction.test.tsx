@@ -969,37 +969,25 @@ it.each(["computer-view-limit", "locked-screen"])(
   },
 );
 
-it.each([
-  ["browser-tab-open-failed", "Couldn’t open this page. Try again."],
-  [
-    "browser-pool-refused",
-    "Your Cloud Computer’s browser can’t start right now. Your tabs and sign-ins are kept.",
-  ],
-  [
-    "browser-pool-start-refused",
-    "Your Cloud Computer’s browser can’t start right now. Try again in a moment.",
-  ],
-  ["browser-pool-setting-up", "Setting up your browser… This can take a few minutes."],
-  [
-    "browser-pool-unreachable",
-    "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
-  ],
-])("shows the browser refusal (%s) when opening a site fails", async (reason, expectedText) => {
-  const w = await setup();
-  w.open.mockRejectedValue(
-    new HostClientRequestError({
-      code: "conflict",
-      message: expectedText,
-      reason,
-      status: 409,
-    }),
-  );
-  await w.render();
-  await type("example.com");
-  await submit();
-  expect(container.textContent).toContain(expectedText);
-  expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
-});
+it.each([["browser-tab-open-failed", "Couldn’t open this page. Try again."]])(
+  "shows the browser refusal (%s) when opening a site fails",
+  async (reason, expectedText) => {
+    const w = await setup();
+    w.open.mockRejectedValue(
+      new HostClientRequestError({
+        code: "conflict",
+        message: expectedText,
+        reason,
+        status: 409,
+      }),
+    );
+    await w.render();
+    await type("example.com");
+    await submit();
+    expect(container.textContent).toContain(expectedText);
+    expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
+  },
+);
 
 it("asks where to open Guest only when the Host needs a choice, preserving the address and opening once", async () => {
   const w = await setup({ guest: true });

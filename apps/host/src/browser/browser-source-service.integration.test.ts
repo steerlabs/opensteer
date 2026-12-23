@@ -20,6 +20,7 @@ import {
 import {
   BrowserSourceStore,
   createDatabase,
+  databaseShutdownDetails,
   migrateToLatest,
   OpensteerStore,
   TabStore,
@@ -694,6 +695,12 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await passwordDeadlines?.close();
     await passwords?.close();
     await browser?.close();
+    // A socket's close handler writes lastSeenAt. Let that write finish before the
+    // next test takes exclusive table locks with TRUNCATE.
+    await vi.waitFor(() => {
+      expect(server.clients.size).toBe(0);
+      expect(databaseShutdownDetails(database)).toBe("");
+    });
     expect(v4Violations, "The Host sent a wire-4 extension a frame it refuses").toEqual([]);
   });
   afterAll(async () => {

@@ -262,7 +262,7 @@ describe("integration-test launcher", () => {
         integration: Record<string, number>;
       }
     ).integration;
-    const file = "tests/browser-pool-direct-work-bounds.integration.test.ts";
+    const file = "apps/host/src/agents/run-recovery.integration.test.ts";
     // Three times the file's recorded time locally, plus two minutes.
     expect(integrationSuiteBudgetMs({ vitestArguments: [`./${file}`] }, {}, root)).toBe(
       3 * durations[file]! + 120_000,
@@ -278,7 +278,7 @@ describe("integration-test launcher", () => {
     );
     // Fewer workers than the config's take longer: one at a time is the sum of the files.
     expect(integrationConfig.test?.maxWorkers).toBe(integrationWorkers);
-    const pair = [file, "tests/browser-pool-direct-work-narrowing.integration.test.ts"];
+    const pair = [file, "packages/database/src/plugin-unification-migration.integration.test.ts"];
     const serial = 3 * pair.reduce((sum, name) => sum + durations[name]!, 0) + 120_000;
     for (const flag of [["--maxWorkers=1"], ["--maxWorkers", "1"], ["--no-file-parallelism"]])
       expect(integrationSuiteBudgetMs({ vitestArguments: [...pair, ...flag] }, {}, root)).toBe(

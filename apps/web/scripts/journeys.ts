@@ -19,7 +19,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "agent-cursors", seconds: 5 },
   { name: "browser-downloads", seconds: 12 },
   { name: "browser-navigation", seconds: 2 },
-  { name: "browser-sleep", seconds: 65 },
+
   { name: "computer-windows", seconds: 2 },
   { name: "connection-consent-scroll", seconds: 8 },
   { name: "large-transcript", seconds: 5 },
@@ -39,7 +39,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "tab-groups", seconds: 4 },
   { name: "tab-profile-filter", seconds: 9 },
   { name: "tab-reopen", seconds: 2 },
-  { name: "task-arrange", seconds: 20 },
+  { name: "task-arrange", seconds: 28 },
   { name: "task-done", seconds: 5 },
   { name: "task-features", seconds: 60 },
   { name: "task-groups", seconds: 30 },

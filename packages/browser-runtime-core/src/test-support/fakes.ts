@@ -117,7 +117,7 @@ export class FakePage implements BrowserPage {
   captureRestore?: () => Promise<unknown | null>;
   capturePreview?: NonNullable<BrowserPage["capturePreview"]>;
   keepAwake: NonNullable<BrowserPage["keepAwake"]> = () => null;
-  activeTransfers?: NonNullable<BrowserPage["activeTransfers"]>;
+
   hasOpenerAccess(): boolean {
     return this.openerPage !== null;
   }

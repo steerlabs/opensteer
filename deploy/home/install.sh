@@ -204,7 +204,7 @@ if [[ -n $managed ]]; then
   else
     if $resume_managed; then result="$home_dir/boot/result.json"; else result="$staging/result.json"; fi
     # A saved answer is used again only while nothing was installed from it and it still holds
-    # what this Home needs (a pooled one's pool network); otherwise the boot is asked again.
+    # the release and credentials this Home needs.
     if [[ -s $result && ! -f "$home_dir/config.env" ]]; then
       usable_boot_answer "$result" || rm -f -- "$result"
     fi
@@ -281,12 +281,6 @@ else
   if [[ -n $managed ]]; then
     if jq -e '.ipv6Enabled' "$result" >/dev/null; then touch "$home_dir/ipv6.enabled"; fi
     touch "$home_dir/managed"
-    # Pooled only by the boot answer's own flag: never inferred from a missing egress.
-    if jq -e '.browserPool == true' "$result" >/dev/null; then touch "$home_dir/browser-pool"; fi
-    save_pool_network "$result"
-    if valid_managed_egress "$result"; then
-      save_managed_egress "$result"
-    fi
     # Provider snapshots cover the whole computer. Only a legacy restore needs restic credentials.
     if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
       for item in repository password accessKeyId secretAccessKey; do

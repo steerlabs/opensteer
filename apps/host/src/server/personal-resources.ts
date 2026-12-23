@@ -195,11 +195,9 @@ export class PersonalResources {
           }));
         const ids = rows.slice(0, resourcePageMaxRows).map(({ id }) => id);
         const placements = this.#dependencies.browser.resourcePlacements(ids);
-        // Only a Home with a pooled browser reports one; every other Home sends nothing new.
-        const pools = await this.#dependencies.browser.resourcePools(ids);
+
         const byId = new Map(placements.map((placement) => [placement.runnerId, placement]));
         return page(rows, (selected) => {
-          const shown = poolReportsForPage(pools, selected);
           const hosted = this.#dependencies.browser.hosted;
           const exit =
             hosted?.exits?.view && selected.some((s) => s.id === hosted.catalog.runnerId)
@@ -212,7 +210,6 @@ export class PersonalResources {
               const placement = byId.get(id);
               return placement ? [placement] : [];
             }),
-            ...(shown.length ? { pools: shown } : {}),
           };
         });
       }
@@ -468,12 +465,4 @@ export class PersonalResources {
         return { kind, available: await this.#browserAvailable(tx, ownerId) };
     }
   }
-}
-
-/** A pooled browser's report rides only the placement page that carries its Runner. */
-export function poolReportsForPage<Report extends { readonly runnerId: string }>(
-  pools: readonly Report[],
-  selected: readonly { readonly id: string }[],
-): Report[] {
-  return pools.filter((pool) => selected.some(({ id }) => id === pool.runnerId));
 }

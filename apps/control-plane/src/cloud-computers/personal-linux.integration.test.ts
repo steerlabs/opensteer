@@ -42,7 +42,7 @@ integration("shared service and a personal Linux main computer", () => {
       method: "POST",
       url: cloudComputerLeasePath,
       headers: f.leaseHeaders(),
-      payload: { holder: f.lease, poolNetwork: "10.40.0.0/20", sharedReady },
+      payload: { holder: f.lease, sharedReady },
     });
     expect(reply.statusCode).toBe(200);
   }
@@ -67,7 +67,7 @@ integration("shared service and a personal Linux main computer", () => {
     const buyer = await f.createAccount();
     const order = f.purchase(buyer.id);
     f.now = new Date(f.now.getTime() + 121_000);
-    expect(await f.cloud.lease(f.lease, true, "10.40.0.0/20")).toBe(true);
+    expect(await f.cloud.lease(f.lease, true)).toBe(true);
     // A cached offer or normal VM lease renewal must not create a paid order.
     expect(
       (
@@ -82,7 +82,7 @@ integration("shared service and a personal Linux main computer", () => {
     await f.cloud.checkOffer();
     expect(f.cloud.offer?.personalLinux).toBe(true);
     await f.cloud.giveBackLease(f.lease);
-    expect(await f.cloud.lease(randomUUID(), true, "10.40.0.0/20")).toBe(true);
+    expect(await f.cloud.lease(randomUUID(), true)).toBe(true);
     await f.cloud.checkOffer();
     expect(f.cloud.offer).toBeNull();
   });

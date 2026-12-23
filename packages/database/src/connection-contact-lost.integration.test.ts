@@ -75,7 +75,7 @@ describeStore("a Runner that goes away mid-work", (it) => {
     expect(marked.map((row) => row.contactLostAt !== null)).toEqual([true, true]);
   });
 
-  it("marks every standard CDP attempt a restart cut off contact-lost, rows taken in order", async ({
+  it("marks standard CDP attempts on both sessions contact-lost at startup", async ({
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
@@ -119,6 +119,7 @@ describeStore("a Runner that goes away mid-work", (it) => {
       .select("standardCdpAttempts")
       .where("id", "in", sessions as never)
       .execute();
+    expect(rows).toHaveLength(2);
     for (const row of rows)
       for (const witness of Object.values(row.standardCdpAttempts as Record<string, object>))
         expect(witness).toHaveProperty("contactLostAt");

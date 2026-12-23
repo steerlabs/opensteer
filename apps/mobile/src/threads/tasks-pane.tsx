@@ -219,7 +219,7 @@ export function TasksPane(props: {
     // Pinned and the rest are alike: tasks and groups in the person's order.
     for (const [title, entries] of [
       ["Pinned", pinned],
-      ["Recent", rest],
+      ["Tasks", rest],
     ] as const) {
       if (entries.length === 0) continue;
       rows.push({ key: `section:${title}`, kind: "section", title });

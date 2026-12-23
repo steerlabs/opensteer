@@ -49,8 +49,7 @@ export async function finishDeviceRemoval(
     }
     for (const sessionId of removed.closedBrowserSessions)
       dependencies.browser.abandonSession(sessionId);
-    for (const runnerId of removed.revokedRunnerIds)
-      await dependencies.browser.poolDeviceRemoved?.(runnerId, removed.closedBrowserSessions);
+
     await dependencies.browser.profilesRemoved(removed.deletedBrowserProfiles);
     if (removed.revokedBrowserSources?.length) {
       dependencies.browserSources.disconnectSources?.(removed.revokedBrowserSources);

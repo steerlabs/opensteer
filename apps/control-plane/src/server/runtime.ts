@@ -380,6 +380,19 @@ export async function startControlPlane(
     billingTimer?.unref();
     runBilling();
 
+    let browserPass: Promise<void> | undefined;
+    const browserTimer = cloudComputers?.workspaces?.browserController
+      ? setInterval(() => {
+          const report = () => server.log.error("Browser erasure or sign-out pending");
+          browserPass ??= cloudComputers.browsers
+            .poll(report)
+            .catch(report)
+            .finally(() => {
+              browserPass = undefined;
+            });
+        }, 1000)
+      : undefined;
+    browserTimer?.unref();
     let backupPass: Promise<void> | undefined;
     const backupError = () =>
       logAccountEvent(
@@ -467,6 +480,9 @@ export async function startControlPlane(
         closePromise ??= (async () => {
           clearInterval(cleanup);
           clearInterval(billingTimer);
+          clearInterval(browserTimer);
+          await browserPass;
+          await cloudComputers?.browsers.shutdown();
           clearInterval(backupTimer);
           clearInterval(transferTimer);
           await billingPass;

@@ -94,8 +94,7 @@ import {
   agentConnectionVerificationChangedMessage,
 } from "@opensteer/protocol";
 import { clearRunPageViews } from "../host/run-page-memory.js";
-import { BrowserRestartUnavailable, type BrowserPoolReport } from "../host/browser-sleep.js";
-import { mockBrowserPoolReport, type BrowserSleepScene } from "./browser-sleep-fixtures.js";
+
 import { clearRunPlacePictures } from "../host/run-place-picture.js";
 import { localReference } from "../references/local.js";
 import type { IdReference } from "../references/links.js";
@@ -4157,9 +4156,7 @@ async function executeMockCommand(
     case "browser.session.close":
       await client.closeBrowser(command.sessionId);
       return unsupportedMockRpc();
-    case "browser.session.dismiss":
-      await client.dismissBrowserSession(command.sessionId);
-      return rpcSuccess(hostApi["commands.dispatch"].success.parse({ type: command.type }));
+
     case "trigger.create":
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
@@ -4444,7 +4441,6 @@ function mockBootstrap(
       profiles: snapshot.browserProfiles,
       profileHomes: snapshot.browserProfileHomes,
       profileDeletions: snapshot.browserProfileDeletions,
-      ...(snapshot.browserPools ? { pools: snapshot.browserPools } : {}),
     },
     environments: snapshot.environments,
     harnesses: snapshot.harnesses.map((harness) => mockHarnessRecord(harness, sourceConfigs)),
@@ -5074,34 +5070,6 @@ export class MockHostClient implements HostClient {
       searchSuggestionsAvailable: available,
     });
   }
-
-  /**
-   * For journeys and tests: what each Cloud Computer's pooled browser reports, as a Home will
-   * once it can. While a browser waits to wake or start, its pictures stop as they would.
-   */
-  setBrowserPools(reports: readonly BrowserPoolReport[] | undefined): void {
-    const snapshot = this.#state.getSnapshot();
-    const { browserPools: _held, ...rest } = snapshot;
-    this.#state.updatePlaces(reports ? { ...rest, browserPools: reports } : rest);
-  }
-
-  /** For journeys: one of `browserSleepScenes` for the browser holding this page tab. */
-  showBrowserSleepScene(tabId: string, scene: BrowserSleepScene | null): void {
-    const tab = this.getSnapshot().tabs.get(tabId as TabId);
-    if (tab?.kind !== "page") throw new Error("That is not a page tab.");
-    this.setBrowserPools(
-      scene ? [mockBrowserPoolReport(scene, tab.computer.computerId, tabId)] : undefined,
-    );
-  }
-
-  /** The preview Home has no pooled browser to restart: refused, and nothing changes. */
-  readonly restartPooledBrowser = (_computerId: string): Promise<void> =>
-    Promise.reject(new BrowserRestartUnavailable());
-
-  /** W15: removes an unconfirmed-closing session from the preview snapshot. */
-  readonly dismissBrowserSession = async (sessionId: string): Promise<void> => {
-    await this.#state.dismissBrowserSession(sessionId);
-  };
 
   /** A navigation can stay loading after the restored page has painted. */
   setBrowserLoading(tabId: string, loading: boolean): void {
@@ -9410,19 +9378,11 @@ class MockHostState {
     // The row naming the agent's tab reaches this client a moment after load.
     const late = seed.lateTab;
     if (late) setTimeout(() => this.mockAgentTakesTab(late.tabId, late.connectionId), 3_000);
-    // The agent's tab is in the pooled browser of the computer the Home runs on, running.
-    const cloudTab = browserSessions.find((session) =>
-      session.catalog?.tabs.some(({ id }) => id === "mock-tab-1-0"),
-    );
-    const pooled =
-      options.livePanel === "cloud-tab" && cloudTab?.placement.kind === "runner"
-        ? [mockBrowserPoolReport("awake", cloudTab.placement.runnerId, "mock-tab-1-0")]
-        : undefined;
+
     this.update({
       ...this.snapshot,
       browserSessions,
       agentLive,
-      ...(pooled ? { browserPools: pooled } : {}),
     });
     for (const listener of this.connectionsListeners) listener();
   }
@@ -14372,20 +14332,6 @@ class MockHostState {
             }
           : session,
       ),
-    });
-  }
-
-  async dismissBrowserSession(sessionId: string): Promise<void> {
-    const browserPools = this.snapshot.browserPools?.map((pool) => {
-      if (!pool.unconfirmedClosings?.some((entry) => entry.sessionId === sessionId)) return pool;
-      const remaining = pool.unconfirmedClosings.filter((entry) => entry.sessionId !== sessionId);
-      const { unconfirmedClosings: _dropped, ...rest } = pool;
-      return remaining.length ? { ...rest, unconfirmedClosings: remaining } : rest;
-    });
-    this.update({
-      ...this.snapshot,
-      browserSessions: this.snapshot.browserSessions.filter((session) => session.id !== sessionId),
-      ...(browserPools ? { browserPools } : {}),
     });
   }
 

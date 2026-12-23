@@ -19,15 +19,16 @@ Markdown load only when you choose to load them.
 
 **Change main computer** transfers your Home. Keep both computers online until it
 finishes. Agents pause, running tasks stop and earlier tasks remain as history.
-The previous Mac stays connected as a device. Moving off a Cloud Computer deletes
-it and ends its subscription.
+The previous Mac stays connected as a device. Moving off a Cloud Computer turns it
+off and ends its subscription. Its browser and its Linux disk are kept for 30 days,
+in case you move back, and are then deleted.
 
 **Start new on this Mac** creates an empty Home. Your previous tasks, automations
 and files do not transfer, and the account loses access to the previous Home.
 
 If your Account offers a [Linux workspace](linux-workspace.md), its programs and
-files live on a separate disk. Save changes before moving off a Cloud Computer.
-Deleting it also deletes Linux.
+files live on a separate disk. Moving off a Cloud Computer keeps that disk for 30
+days. Deleting the Cloud Computer deletes that disk too.
 
 An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
 shell and the Cloud Browser, and cannot control desktop apps on it.

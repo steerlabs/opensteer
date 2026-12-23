@@ -14,7 +14,7 @@ import {
   selectedGrantOf,
   type OpensteerStore,
 } from "@opensteer/database";
-import type { PooledBrowserSend } from "../agent-work/agent-work-service.js";
+
 import type { BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
 import type { BrowserBindingTabActor } from "../tabs/ports.js";
@@ -36,7 +36,7 @@ type Services = {
     | "tabOccupants"
     | "browserBindingEnded"
   > &
-    Partial<Pick<BrowserService, "pooledScriptPageWitness" | "closedByPerson" | "tabTakenUp">>;
+    Partial<Pick<BrowserService, "closedByPerson" | "tabTakenUp">>;
   store: Pick<OpensteerStore, "admitExecution">;
   tabs: Pick<TabService, "browserScriptPages" | "bindBrowserScript" | "open">;
   workerEntry?: URL;
@@ -51,7 +51,7 @@ function tabAccess(
   { browser, store, tabs }: Services,
   authority: CdpAuthority,
 ): BrowserUseTabAccess {
-  const actorFor = async (signal: AbortSignal, browserSend?: PooledBrowserSend) => {
+  const actorFor = async (signal: AbortSignal) => {
     signal.throwIfAborted();
     if (authority.expiresAt !== undefined && authority.expiresAt <= Date.now())
       throw refused("forbidden", "Browser authority expired.");
@@ -71,7 +71,6 @@ function tabAccess(
         authority,
         owner,
         signal,
-        ...(browserSend ? { browserSend } : {}),
       } satisfies BrowserBindingTabActor,
     };
   };
@@ -81,7 +80,7 @@ function tabAccess(
   });
   return {
     async *pages(call) {
-      const { actor, execution } = await actorFor(call.signal, call.browserSend);
+      const { actor, execution } = await actorFor(call.signal);
       await browser.flushPendingTabDescriptors();
       for await (const row of tabs.browserScriptPages(actor)) {
         if (!row.url || (execution.agentConnection && !row.profileId)) continue;
@@ -100,8 +99,8 @@ function tabAccess(
         };
       }
     },
-    async bind(tabId, signal, browserSend) {
-      const { actor, execution } = await actorFor(signal, browserSend);
+    async bind(tabId, signal) {
+      const { actor, execution } = await actorFor(signal);
       await browser.flushPendingTabDescriptors();
       return {
         binding: await tabs.bindBrowserScript(actor, TabIdSchema.parse(tabId), {
@@ -110,8 +109,8 @@ function tabAccess(
         owner: actor.owner,
       };
     },
-    async open(input, key, signal, browserSend) {
-      const { execution, actor } = await actorFor(signal, browserSend);
+    async open(input, key, signal) {
+      const { execution, actor } = await actorFor(signal);
       const grant = selectedGrantOf(execution);
       const requested = BrowserProfileIdSchema.safeParse(input.profileId).data;
       if (input.profileId !== undefined && !requested)
@@ -196,11 +195,6 @@ export class BrowserScriptService {
           if (!working(call, target.tabId)) call.signal.throwIfAborted();
           return target.port.command(target, method, params, sessionId, call);
         },
-        rebind: (target, call) => {
-          byContext(call.contextKey);
-          if (!target.port.rebind) throw refused("conflict", "This browser page is stale.");
-          return target.port.rebind(target, call);
-        },
         release: (target) => target.port.release?.(target),
         subscribe: (target, onEvent, onEnd, budget) =>
           target.port.subscribe(target, onEvent, onEnd, budget),
@@ -214,14 +208,12 @@ export class BrowserScriptService {
     code,
     signal,
     recheck,
-    browserSend,
   }: {
     authority: CdpAuthority;
     contextKey: string;
     code: string;
     signal?: AbortSignal;
     recheck?: () => Promise<void>;
-    browserSend?: PooledBrowserSend;
   }) {
     signal?.throwIfAborted();
     if (this.#closed) throw refused("conflict", "The browser script service has closed.");
@@ -293,7 +285,6 @@ export class BrowserScriptService {
       callSignal ? AbortSignal.any([callSignal, binding.lifetime.signal]) : binding.lifetime.signal,
       JSON.stringify([ownerId, agentBindingId]),
       recheck,
-      browserSend,
     );
   }
 
