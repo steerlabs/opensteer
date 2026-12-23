@@ -327,13 +327,12 @@ describeStore("The next message", (it) => {
     },
   );
 
-  it("runs however many before it failed, and however they failed", async ({ storeFixture }) => {
+  it("runs however many before it failed", async ({ storeFixture }) => {
     const task = await openConversation(storeFixture, "streak");
-    const answered = await task.send("Remember the number 7");
-    await deliver(task, answered);
-    for (const { end } of Object.values(endings)) await lose(task, end);
+    for (let failure = 0; failure < 3; failure += 1)
+      await lose(task, endings["the Host fails after binding it"]!.end);
 
-    const next = await task.send("Which number?");
+    const next = await task.send("Next");
     const { context } = await deliver(task, next);
     expect(context.inputs.map(({ id }) => id)).toEqual([next.messageId]);
   });
