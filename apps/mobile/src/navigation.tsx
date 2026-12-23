@@ -211,15 +211,21 @@ function sheet(
   };
 }
 
-function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "done") {
+/** `close` leaves a flow that has its own Cancel or Done among its steps. */
+function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "close" | "done") {
   return ({
     navigation,
   }: {
     readonly navigation: { readonly goBack: () => void };
   }): NativeStackNavigationOptions => ({
     ...headerActions(
-      way === "cancel"
-        ? { left: { label: "Cancel", onPress: () => navigation.goBack() } }
+      way !== "done"
+        ? {
+            left: {
+              label: way === "cancel" ? "Cancel" : "Close",
+              onPress: () => navigation.goBack(),
+            },
+          }
         : { right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" } },
     ),
     presentation: screenPresentations[name],
@@ -831,7 +837,11 @@ const RootStack = createNativeStackNavigator({
           (require("./screens/plugin-connect.js") as typeof import("./screens/plugin-connect.js"))
             .PluginConnectScreen,
       ),
-      options: flow("PluginConnect", "Connect an account", "done"),
+      // The screen says what it is as its own title, which changes as it goes.
+      options: (props) => ({
+        ...flow("PluginConnect", "Connect an account", "close")(props),
+        headerTitle: "",
+      }),
     },
     // One device, titled with its name once it loads, wherever it is opened from: the Home's
     // page, Devices, a tab on it, a reference in a conversation.
@@ -1061,6 +1071,8 @@ type OpensteerRootParamList = {
     readonly pluginId: string;
     readonly requirement: string;
     readonly scope: "app" | "user";
+    readonly purpose?: "connect" | "own-app";
+    readonly installed?: boolean;
   };
   readonly SettingsDeviceDetail: { readonly deploymentId: string; readonly machineId: string };
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };

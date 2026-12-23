@@ -7,7 +7,6 @@ import { RequestExtrasSlot } from "./request-extras.js";
 import { ConnectChrome } from "./chrome/connect-chrome.js";
 import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
 import { WebhookSetup } from "./plugins/plugin-page.js";
-import { PluginConnectDialog } from "./plugins/plugin-connect.js";
 import {
   chatLinkAction,
   commandApproval,
@@ -486,28 +485,29 @@ function PluginAction({
   goal,
   disabled,
 }: ActionProps<"plugins.account.link" | "plugins.webhook.setup.complete">) {
+  const { openPluginConnect } = useShell();
   const [open, setOpen] = useState(false);
-  const close = () => setOpen(false);
   return (
     <>
       <button
         className="btn btn--primary"
         type="button"
         disabled={disabled}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (goal.type !== "plugins.account.link") return setOpen(true);
+          const { pluginId, requirement, scope } = goal;
+          openPluginConnect({ target: { pluginId, requirement, scope } });
+        }}
       >
-        {goal.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
+        {goal.type === "plugins.account.link" ? "Connect" : "Set up webhook"}
       </button>
-      {open &&
-        (goal.type === "plugins.account.link" ? (
-          <PluginConnectDialog
-            target={{ pluginId: goal.pluginId, requirement: goal.requirement, scope: goal.scope }}
-            onClose={close}
-            onLinked={close}
-          />
-        ) : (
-          <WebhookSetup pluginId={goal.pluginId} webhookId={goal.webhookId} onClose={close} />
-        ))}
+      {open && goal.type !== "plugins.account.link" ? (
+        <WebhookSetup
+          pluginId={goal.pluginId}
+          webhookId={goal.webhookId}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
     </>
   );
 }

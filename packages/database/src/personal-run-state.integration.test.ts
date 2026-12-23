@@ -145,7 +145,6 @@ test("a finishing Run resumes its bounded work and only acknowledges an exact te
               .set({
                 status: intent.outcome,
                 completedAt: new Date(intent.completedAt),
-                runnerSafetyTerminal: true,
               })
               .where("id", "=", run.runId)
               .execute();

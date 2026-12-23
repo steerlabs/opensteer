@@ -45,6 +45,7 @@ import {
   threadPlacementOptions,
   threadComposerPlaceholder,
   threadStartHold,
+  wakesForTask,
   threadRequester,
   threadStartsRunForMessage,
   threadStopTarget,
@@ -710,7 +711,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond && environment?.status === "disconnected" && !computerPending
-          ? `${taskComputer?.name ?? environment.name} offline`
+          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? "asleep" : "offline"}`
           : null;
 
   const entries = threadDetail.entries;

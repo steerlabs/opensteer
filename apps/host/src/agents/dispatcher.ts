@@ -61,6 +61,7 @@ import {
 } from "@opensteer/orchestration";
 import {
   attemptStopStateCapability,
+  machineAccessAsleepCapability,
   CorrelationIdSchema,
   ProtocolErrorSchema,
   HarnessInputSchema,
@@ -815,6 +816,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         agentHome: context.agentHome,
         callerMachineName: identity.name,
         callerRunnerId: identity.runnerId,
+        callerTakesAsleep: identity.capabilities.includes(machineAccessAsleepCapability),
         execution: authority.agentConnection
           ? authority
           : { actor: "native", agentConnection: null },

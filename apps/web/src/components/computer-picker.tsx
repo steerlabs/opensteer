@@ -139,7 +139,9 @@ export function ComputerMenu({
               <span className="picker__label-stack">
                 <span className="picker__label">{computer.name}</span>
                 <span className="picker__detail">
-                  {wakeable ? "Offline · Wake if asleep" : computer.detail}
+                  {wakeable && !canStartTaskOnComputer(computer)
+                    ? "Offline · Wake if asleep"
+                    : computer.detail}
                 </span>
               </span>
             </button>

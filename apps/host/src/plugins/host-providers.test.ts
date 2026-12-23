@@ -123,6 +123,23 @@ it.each(["start", "launch", "attach"] as const)(
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({ server: generation, name: "read", effect: "read" }),
     );
+    // A restart between reading the tools and finding the process cannot use the old catalogue.
+    generation.generation++;
+    await expect(
+      providers.providerCall(
+        { ...context, execution: "stale", plugin: provider!.id, tool: "read", input: {} },
+        AbortSignal.timeout(5_000),
+        async () => ({ action: "decline" }),
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(call).toHaveBeenCalledOnce();
+    placer.generation = generation.generation;
+    other.generation = generation.generation;
+    read.generation = generation.generation;
+    expect((await providers.providers(context))[0]?.version).toBe(provider!.version);
+    read.annotations.readOnlyHint = false;
+    expect((await providers.providers(context))[0]?.version).not.toBe(provider!.version);
+    read.annotations.readOnlyHint = true;
     if (kind !== "start") {
       await providers.providerCall(
         {
@@ -141,9 +158,9 @@ it.each(["start", "launch", "attach"] as const)(
         }),
       );
       onlyOther = true;
-      expect((await providers.providers(context)).map((p) => p.id)).toEqual([
-        `app_server_${transportId}`,
-      ]);
+      const moved = await providers.providers(context);
+      expect(moved.map((p) => p.id)).toEqual([provider!.id]);
+      expect(moved[0]!.version).not.toBe(provider!.version);
       await providers.providerCall(
         { ...context, execution: "sole", plugin: provider!.id, tool: "read", input: {} },
         AbortSignal.timeout(5000),

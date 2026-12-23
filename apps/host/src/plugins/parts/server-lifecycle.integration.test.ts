@@ -32,6 +32,8 @@ import {
   RunnerConnectionIdSchema,
   pluginServersPhoneReason,
   pluginServersUpdateReason,
+  withDeviceCapability,
+  type MachineAccessPolicy,
   type PluginCommand,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -41,6 +43,7 @@ import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
 import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
+import { ComputerWakes, type ComputerWakesOptions } from "../../identity/computer-wakes.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
 import { HostProviders } from "../host-providers.js";
 import { PluginAuthority } from "../plugin-authority.js";
@@ -2422,6 +2425,142 @@ it("finds and calls a server's tools by its exact provider ID behind more plugin
     ),
   ).resolves.toEqual({ kind: "value", value: "found" });
   expect(read).toHaveBeenCalledOnce();
+});
+
+it("wakes a sleeping computer for a call to its server, only once nothing else refuses it", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const { runnerId } = f.home;
+  const tools = [
+    {
+      id: createIntegrationId("tool"),
+      connectionId: null,
+      name: "read",
+      title: "Read",
+      description: "",
+      annotations: { readOnlyHint: true },
+      status: "active" as const,
+      inputSchema: { type: "object" },
+      outputSchema: null,
+    },
+  ];
+  const { pluginId, generation: before } = await f.first(undefined, tools);
+  // The server says again what it offers each time it starts.
+  const offered = vi
+    .spyOn(f.part.mcp, "catalogue")
+    .mockResolvedValue({ tools, definitions: {} } as never);
+  test.onTestFinished(() => offered.mockRestore());
+  const awake = f.connection.signal;
+  let answer: "accepted" | "refused" = "accepted";
+  let sleeps = false;
+  const sleep = async () => {
+    sleeps = true;
+    f.connection.signal = AbortSignal.abort();
+    await f.part.onRunnerDisconnected(runnerId, f.connection.connectionId);
+  };
+  const ask = vi.fn<ComputerWakesOptions["ask"]>(async (_runner, _owner, until) => {
+    if (answer === "refused") return answer;
+    // It connects, and only then starts what should run there.
+    sleeps = false;
+    f.connection.signal = awake;
+    f.reconnectRunner();
+    void f.part.reconcile(runnerId);
+    await new Promise((resolve) => until.addEventListener("abort", resolve, { once: true }));
+    return answer;
+  });
+  const run = { kind: "run", userId: owner, key: "sleeping-run" };
+  const authorize = vi.fn(async () => ({ allowed: true }));
+  const make = (wakes?: ComputerWakes) =>
+    new HostProviders({
+      // No device's own apps: only this plugin's server is listed and called.
+      store: {
+        pausedDevicePlugins: async () => [],
+        listDiscoveryInventory: async () => [],
+        listCallableTools: async () => [],
+      } as unknown as IntegrationPlatformStore,
+      devices: {
+        withAvailability: async (entries) => [...entries],
+        callTool: async () => {
+          throw new Error("This is a server tool");
+        },
+        localDeviceAccessBlocked: async () => undefined,
+        deviceLink: () => undefined,
+        localDiscoveryFacts: () => ({
+          connectionFor: async () => null,
+          localServers: async () => [],
+        }),
+      },
+      servers: f.part,
+      serverStore: f.store,
+      plugins: f.plugins,
+      authority: {
+        caller: () => run,
+        session: () => undefined,
+        authorize,
+      } as unknown as PluginAuthority,
+      ...(wakes ? { wakes } : {}),
+    });
+  const providers = make(
+    new ComputerWakes({
+      runners: { wakesForWork: () => sleeps },
+      ask,
+      name: async () => "Ubuntu",
+    }),
+  );
+  const served = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
+    expect(call.server.generation).toBeGreaterThan(before);
+    expect(f.part.settled(call.server)).toBe(true);
+    return { content: [{ type: "text" as const, text: "found" }] };
+  });
+  test.onTestFinished(() => served.mockRestore());
+  const context = { caller: run.key, mode: "automatic" } as const;
+  const provider = `app_server_${pluginId}`;
+  const call = (from = providers) =>
+    from.call(
+      { ...context, execution: "sleeping", plugin: provider, tool: "read", input: {} },
+      AbortSignal.timeout(20_000),
+      async () => ({ action: "decline" }),
+    );
+  const blocked = (code: string, message: unknown) => ({
+    kind: "blocked",
+    blocked: expect.objectContaining({ code, message }),
+  });
+  await sleep();
+
+  // Where the Home wakes nothing, the computer is offline as before.
+  expect(await call(make())).toEqual(blocked("computer_offline", expect.any(String)));
+  // Looking wakes nothing, and the tool reads as one that can be called.
+  const [listed] = await providers.providers(context);
+  expect(listed).toMatchObject({ id: provider, tools: [{ name: "read" }] });
+  expect(listed).not.toHaveProperty("blocked");
+  // Nor does a call the agent may not make, or one the person's switch keeps off.
+  authorize.mockResolvedValueOnce({ allowed: false });
+  await expect(call()).rejects.toMatchObject({ code: "not_found" });
+  const device = f.database.selectFrom("devices").where("id", "=", f.deviceId);
+  const { accessPolicy } = await device.select("accessPolicy").executeTakeFirstOrThrow();
+  const switches = (policy: unknown) =>
+    f.database
+      .updateTable("devices")
+      .set({ accessPolicy: sql`${JSON.stringify(policy)}::jsonb` })
+      .where("id", "=", f.deviceId)
+      .execute();
+  await switches(withDeviceCapability(accessPolicy as MachineAccessPolicy, "agents", false));
+  expect(await call()).toMatchObject({ kind: "blocked" });
+  await switches(accessPolicy);
+  expect(ask).not.toHaveBeenCalled();
+
+  // The person shut it down: it stays off, and the agent is told so.
+  answer = "refused";
+  expect(await call()).toEqual(
+    blocked("computer_offline", "Ubuntu was shut down. Only the person can start it."),
+  );
+  expect(served).not.toHaveBeenCalled();
+
+  answer = "accepted";
+  expect(await call()).toEqual({ kind: "value", value: "found" });
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(ask).toHaveBeenLastCalledWith(runnerId, owner, expect.any(AbortSignal));
+  expect(served).toHaveBeenCalledOnce();
 });
 
 it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {
