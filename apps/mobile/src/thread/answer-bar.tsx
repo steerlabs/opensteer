@@ -58,7 +58,7 @@ export function AnswerBar(props: {
   const placeholder = !typing
     ? "Choose an answer above"
     : question.takesFiles
-      ? "Type or attach your answer…"
+      ? "Type or attach…"
       : (field.choices?.length ?? 0) === 0
         ? "Type your answer…"
         : "Type your own answer…";
@@ -101,9 +101,8 @@ export function AnswerBar(props: {
               onBlur={focus.onBlur}
               onChangeText={write}
               onPasteImages={(pasted) => void files.paste(field.id, pasted)}
-              paddingVertical={space[8]}
+              paddingVertical={space[6]}
               placeholder={placeholder}
-              style={styles.editor}
               value={draft.typed}
             />
           ) : (
@@ -154,7 +153,6 @@ export function AnswerBar(props: {
 }
 
 const styles = StyleSheet.create({
-  editor: { flex: 1 },
   input: {
     color: color.text,
     fontSize: type.body.fontSize,
