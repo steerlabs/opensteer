@@ -10,7 +10,7 @@ import type {
 } from "@opensteer/protocol/desktop";
 import { DesktopUpdateButton, DesktopUpdateFeedback } from "./desktop-update-button.js";
 import { DesktopUpdatesRow } from "./settings/sections/desktop-updates.js";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -59,11 +59,11 @@ it("offers stage, progress, install, and settings actions through the unified up
   const render = (sidebar: boolean) =>
     act(async () =>
       root.render(
-        <ToastProvider>
+        <PopUpProvider>
           <DesktopUpdateFeedback />
           <DesktopUpdatesRow />
           {sidebar ? <DesktopUpdateButton /> : null}
-        </ToastProvider>,
+        </PopUpProvider>,
       ),
     );
   await render(true);
@@ -101,7 +101,7 @@ it("offers stage, progress, install, and settings actions through the unified up
   await render(true);
   expect(button().getAttribute("aria-label")).toBe("Restart to update 0.1.397");
   expect(settingsAction().textContent).toBe("Restart to update");
-  // A toast, drawn after the app at the end of the document.
+  // A popUps, drawn after the app at the end of the document.
   expect(document.querySelector('[role="status"]')?.textContent).toBe(
     "Update downloaded. Restart to install it.",
   );

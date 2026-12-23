@@ -26,7 +26,7 @@
     "./settings": "./src/settings/index.ts",
     "./ai-sharing": "./src/ai-sharing/index.ts",
     "./references": "./src/references/index.ts",
-    "./feedback": "./src/feedback/client-issue.ts",
+    "./feedback": "./src/feedback/index.ts",
     "./failure-text": "./src/host/failure-text.ts",
     "./reads": "./src/reads/client-read.ts",
     "./actions": "./src/actions/client-action.ts"

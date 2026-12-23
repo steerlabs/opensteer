@@ -34,7 +34,6 @@ export const phoneElementTypes = [
   "Section",
   "Row",
   "Tabs",
-  "NeedsYou",
   "Tasks",
   "Done",
   "Task",
@@ -149,7 +148,7 @@ export const phoneIconNames = [
 ] as const;
 export type PhoneIconName = (typeof phoneIconNames)[number];
 
-export const phoneRowStatuses = ["working", "needs-you", "ready", "failed", "done"] as const;
+export const phoneRowStatuses = ["working", "asking", "ready", "failed", "done"] as const;
 export type PhoneRowStatus = (typeof phoneRowStatuses)[number];
 
 /** The most a tree may hold, about its JSON size in characters; a larger one is not read. */
@@ -262,12 +261,9 @@ export interface PhoneRow {
   readonly onPress?: PhoneAction;
   readonly menu?: readonly PhoneMenuItem[];
 }
-/** The phone's own Tabs row, Needs you strip and Done line. */
+/** The phone's own Tabs row and Done line. */
 export interface PhoneTabs {
   readonly type: "Tabs";
-}
-export interface PhoneNeedsYou {
-  readonly type: "NeedsYou";
 }
 export interface PhoneDone {
   readonly type: "Done";
@@ -293,7 +289,6 @@ export type PhoneNode =
   | PhoneSection
   | PhoneRow
   | PhoneTabs
-  | PhoneNeedsYou
   | PhoneTasks
   | PhoneDone
   | PhoneTask;
@@ -323,6 +318,11 @@ const text = (max: number) =>
   leaf(z.string().trim().min(1).max(max), `a string of 1–${max} characters`);
 const oneOf = <const T extends readonly [string, ...string[]]>(values: T) =>
   leaf(z.enum(values), `one of ${values.join(", ")}`);
+/** `needs-you` is what layouts already in use call `asking`. */
+const rowStatus: Leaf<PhoneRowStatus> = leaf(
+  z.preprocess((value) => (value === "needs-you" ? "asking" : value), z.enum(phoneRowStatuses)),
+  `one of ${phoneRowStatuses.join(", ")}`,
+);
 const number = (min: number, max: number) =>
   leaf(z.number().min(min).max(max), `a number from ${min} to ${max}`);
 const whole = (min: number, max: number) =>
@@ -609,7 +609,7 @@ const elements: Readonly<
     props: {
       title: fromLeaf(text(200), true),
       subtitle: fromLeaf(text(300)),
-      status: fromLeaf(oneOf(phoneRowStatuses)),
+      status: fromLeaf(rowStatus),
       badge: fromLeaf(text(12)),
       time: fromLeaf(leaf(IsoDateTimeSchema, "an ISO date-time such as 2026-12-09T10:00:00Z")),
       icon: fromLeaf(iconLeaf),
@@ -618,7 +618,6 @@ const elements: Readonly<
     },
   },
   Tabs: { props: {} },
-  NeedsYou: { props: {} },
   Tasks: { props: { exclude: { read: (value, name, drop) => readExclude(value, name, drop) } } },
   Done: { props: {} },
   Task: {
@@ -743,6 +742,8 @@ class TreeReader {
     }
     if (!this.#count(path)) return undefined;
     const type = own(value, "type");
+    // A strip the phone no longer has, which layouts already in use still name: nothing is there.
+    if (type === "NeedsYou") return undefined;
     if (typeof type !== "string" || !Object.hasOwn(elements, type)) {
       this.drop(
         path,

@@ -1,12 +1,16 @@
+import { failureLine } from "../ui/client-feedback.js";
 import { type HostClient, type RunningNow } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { useBackgroundOutput, useHostSelector } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useCallback, useEffect, type ReactNode } from "react";
-import { FlatList, StyleSheet } from "react-native";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { FlatList, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
+import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { Symbol } from "../ui/symbol.js";
+import { AnswerPill } from "../thread/answer-pill.js";
 import { RunningCommandView, RunningRowView, useRunningHere } from "../thread/running-now.js";
 import { AgentEngine, threadEngine } from "../thread/agent-mark.js";
 import { AgentGround } from "../thread/agent-ground.js";
@@ -72,6 +76,9 @@ function RunningList(props: {
   useEffect(() => {
     if (empty && navigation.isFocused()) navigation.goBack();
   }, [empty, navigation]);
+  const [shown, setShown] = useState<string | null>(null);
+  const output = useBackgroundOutput(hostClient, reachable && shown !== null ? threadId : null);
+  const left = model?.commands.flatMap((command) => (command.left ? [command.left] : [])) ?? [];
   const items: readonly Item[] =
     model === null
       ? []
@@ -126,9 +133,36 @@ function RunningList(props: {
                   row={item.row}
                 />
               ) : (
-                <RunningCommandView command={item.command} />
+                <RunningCommandView
+                  command={item.command}
+                  onPress={
+                    item.command.left && item.command.left.kind !== "scheduled"
+                      ? () => setShown(shown === item.command.key ? null : item.command.key)
+                      : undefined
+                  }
+                  output={
+                    shown !== item.command.key || !item.command.left
+                      ? undefined
+                      : reachable
+                        ? output?.get(item.command.left.id)?.trimEnd() || "No output yet"
+                        : "Its output shows when this computer is back."
+                  }
+                />
               )
             }
+            extraData={[shown, output, reachable]}
+            {...(left.length
+              ? {
+                  ListFooterComponent: (
+                    <StopLeft
+                      count={left.length}
+                      hostClient={hostClient}
+                      stopping={left[0]!.stopping}
+                      threadId={threadId}
+                    />
+                  ),
+                }
+              : {})}
             stickyHeaderIndices={[0]}
             style={styles.sheet}
           />
@@ -138,6 +172,42 @@ function RunningList(props: {
   );
 }
 
+/** Ends everything that outlived a reply: it runs in one AI session, which ends whole. */
+function StopLeft(props: {
+  readonly count: number;
+  readonly hostClient: HostClient;
+  readonly stopping: boolean;
+  readonly threadId: string;
+}): ReactNode {
+  const [asked, setAsked] = useState(false);
+  const [line, setLine] = useState<ActionLineValue | null>(null);
+  const busy = asked || props.stopping;
+  return (
+    <View style={styles.stop}>
+      <AnswerPill
+        busy={busy}
+        icon={<Symbol name="stop.fill" size={10} tint={color.textSoft} />}
+        label={props.count === 1 ? "Stop" : `Stop all ${props.count}`}
+        onPress={() => {
+          setAsked(true);
+          setLine(null);
+          void props.hostClient
+            .stopBackgroundWork(props.threadId)
+            .catch((error: unknown) =>
+              setLine(
+                failureLine(error, { label: "stop what this task left running" }, "stop-left"),
+              ),
+            )
+            .finally(() => setAsked(false));
+        }}
+        tone="secondary"
+      />
+      {line ? <ActionLine line={line} /> : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  stop: { alignItems: "flex-start", gap: space[8], paddingTop: space[12] },
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

@@ -108,8 +108,8 @@ describe("the In this tab sheet", () => {
   it("lists the tab's agents in its ranking, then Ask about this page", () => {
     state.ranked = {
       agents: [
-        standing("thread-trip", "Tokyo trip", "needs-you"),
-        standing("thread-agent", "Compare hotels", "acting"),
+        standing("thread-trip", "Tokyo trip", "acting"),
+        standing("thread-agent", "Compare hotels", "holding"),
       ],
       unnamedActing: false,
     };
@@ -117,8 +117,8 @@ describe("the In this tab sheet", () => {
     expect(container.querySelector("h1")?.textContent).toBe("In this tab");
     expect([...container.querySelectorAll("button")].map((each) => each.textContent)).toEqual([
       "",
-      "Tokyo trip · needs-you",
-      "Compare hotels · acting",
+      "Tokyo trip · acting",
+      "Compare hotels · holding",
       "Ask about this page",
     ]);
   });
@@ -143,11 +143,11 @@ describe("the In this tab sheet", () => {
   it("closes, and hands the tab under it the connected agent whose view to open", () => {
     const grok = "mcn_00000000-0000-4000-8000-000000000001";
     state.ranked = {
-      agents: [standingConnectedAgent(grok, "Grok", "needs-you")],
+      agents: [standingConnectedAgent(grok, "Grok", "acting")],
       unnamedActing: false,
     };
     const container = render();
-    press(container, "Grok · needs-you");
+    press(container, "Grok · acting");
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       payload: {
         params: { chosen: { kind: "agent", owner: { kind: "agent", connectionId: grok } } },

@@ -133,8 +133,6 @@ export interface DesktopAppRoutes {
    * is still running of them reaches no Host.
    */
   readonly homeUi?: (deploymentId: DeploymentId) => DesktopHomeUiFiles | null;
-  /** Called on the first admitted `/host/` request from a Home's own UI origin. */
-  readonly onHomeUiBooted?: (origin: string) => void;
 }
 
 /** One cached Home UI build's files, by their path in the build. */
@@ -205,8 +203,6 @@ export function createDesktopAppProtocolHandler(
       if (!allowed) return response(403, "Forbidden");
       if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
         return routes.media ? routes.media(request) : response(404, "Not Found");
-      if (caller?.kind === "home" && !request.signal.aborted && !request.keepalive)
-        routes.onHomeUiBooted?.(caller.origin);
       return routes.host ? routes.host(request) : response(404, "Not Found");
     }
     if (request.method !== "GET" && request.method !== "HEAD")

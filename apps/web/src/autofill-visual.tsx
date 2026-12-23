@@ -21,7 +21,7 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { StreamedAutofill, type AutofillFieldBox } from "./components/browser/streamed-autofill.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 
 /**
  * Visual QA for the autofill chooser over a streamed page, on the real client
@@ -291,7 +291,7 @@ document.head.append(style);
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing root");
 createRoot(container).render(
-  <ToastProvider>
+  <PopUpProvider>
     <App />
-  </ToastProvider>,
+  </PopUpProvider>,
 );

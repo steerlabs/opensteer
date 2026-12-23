@@ -76,7 +76,6 @@ export function menuBarGlyph(pixels: number, icon: MenuBarIcon): Buffer {
   const inner = icon.stopped ? outer - pixels * 0.12 : -1;
   const stroke = pixels * 0.07;
   const gap = pixels * 0.07;
-  const dot = { x: pixels * 0.8, y: pixels * 0.8, radius: pixels * 0.15 };
   const clamp = (value: number) => Math.max(0, Math.min(1, value));
   for (let y = 0; y < pixels; y += 1)
     for (let x = 0; x < pixels; x += 1) {
@@ -92,13 +91,6 @@ export function menuBarGlyph(pixels: number, icon: MenuBarIcon): Buffer {
         const within = Math.abs(px - py) / Math.SQRT2 <= outer + stroke;
         const line = within ? clamp(stroke / 2 + 0.5 - fromLine) : 0;
         coverage = Math.max(Math.min(coverage, clamp(fromLine - stroke / 2 - gap + 0.5)), line);
-      }
-      if (icon.attention) {
-        const fromDot = Math.hypot(px - dot.x, py - dot.y);
-        coverage = Math.max(
-          Math.min(coverage, clamp(fromDot - dot.radius - gap + 0.5)),
-          clamp(dot.radius + 0.5 - fromDot),
-        );
       }
       bitmap[(y * pixels + x) * 4 + 3] = Math.round(coverage * 255);
     }
@@ -201,18 +193,9 @@ export function trayMenuTemplate(
 ): MenuItemConstructorOptions[] {
   const runThenRefresh = (action: () => Promise<void>) => run(() => action().finally(refresh));
   const separator: MenuItemConstructorOptions = { type: "separator" };
-  const { needsYou, openAtLogin } = status;
+  const { openAtLogin } = status;
   const phase = status.stop.phase;
   return [
-    ...(needsYou
-      ? [
-          {
-            label: needsYou.line,
-            click: () => run(() => actions.openNeedsYou(needsYou.deploymentId)),
-          },
-          separator,
-        ]
-      : []),
     phase === "stopping"
       ? { label: menuBarWords("menubar.stopping", {}, platform), enabled: false }
       : phase === "stopped"
@@ -253,7 +236,6 @@ export interface DesktopMenuBarOptions {
     setOpenAtLogin(on: boolean): Promise<void>;
     openApp(): Promise<void>;
     openRow(target: MenuBarRowTarget): Promise<void>;
-    openNeedsYou(deploymentId: string): Promise<void>;
     openSettings(): Promise<void>;
     quitCompletely(): Promise<void>;
   };
@@ -301,9 +283,7 @@ export class DesktopMenuBar {
 
   start(): void {
     if (this.#tray) return;
-    const tray = this.#options.createTray(
-      this.#image({ attention: false, unreachable: false, stopped: false }),
-    );
+    const tray = this.#options.createTray(this.#image({ unreachable: false, stopped: false }));
     tray.setToolTip("Opensteer");
     this.#tray = tray;
     if (this.#options.platform === "linux") {
@@ -618,10 +598,6 @@ export class DesktopMenuBar {
     handle(menuBarChannels.openApp, async () => {
       this.#popover?.hide();
       await actions.openApp();
-    });
-    handle(menuBarChannels.openNeedsYou, async (input) => {
-      this.#popover?.hide();
-      await actions.openNeedsYou(z.string().min(1).max(255).parse(input));
     });
     handle(menuBarChannels.openSettings, async () => {
       this.#popover?.hide();

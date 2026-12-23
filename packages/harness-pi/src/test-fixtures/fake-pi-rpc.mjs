@@ -286,6 +286,16 @@ function dispatch(message) {
         scenario === "thinking-clamped" || message.level === "xhigh" ? "high" : message.level;
       respond(message);
       break;
+    case "get_commands":
+      respond(message, {
+        data: {
+          commands: [
+            { name: "skill:review", source: "skill" },
+            { name: "check", source: "extension" },
+          ],
+        },
+      });
+      break;
     case "get_available_models":
       respond(message, { data: { models: availableModels() } });
       break;
@@ -527,6 +537,58 @@ async function runTurn(prompt) {
     type: "message_start",
   });
 
+  if (scenario === "native-child") {
+    send({ type: "tool_execution_start", toolName: "subagent", toolCallId: "launch", args: {} });
+    send({
+      type: "tool_execution_end",
+      toolName: "subagent",
+      toolCallId: "launch",
+      result: { content: [], details: { asyncId: "child" } },
+    });
+  }
+  if (scenario === "dialogs") {
+    for (const method of ["select", "confirm", "input"]) {
+      await new Promise((resolve) => {
+        pendingUi.set(method, resolve);
+        send({
+          type: "extension_ui_request",
+          method,
+          id: method,
+          title: "Choose",
+          options: ["One", "Two"],
+        });
+      });
+    }
+    for (const toolCallId of ["a", "b"])
+      send({
+        type: "tool_execution_start",
+        toolName: toolCallId === "a" ? "bash" : "powershell",
+        toolCallId,
+        args: {},
+      });
+    for (const [toolCallId, text] of [
+      ["a", "one"],
+      ["b", "2"],
+      ["a", "one!"],
+    ])
+      send({
+        type: "tool_execution_update",
+        toolName: toolCallId === "a" ? "bash" : "powershell",
+        toolCallId,
+        partialResult: { content: [{ type: "text", text }] },
+      });
+    for (const toolCallId of ["a", "b"])
+      send({
+        type: "tool_execution_end",
+        toolName: toolCallId === "a" ? "bash" : "powershell",
+        toolCallId,
+        result: {
+          content: [],
+          details: { exitCode: 0 },
+          ...(toolCallId === "b" ? { structuredContent: { exit_code: 3 } } : {}),
+        },
+      });
+  }
   if (scenario === "non-json-stdout") {
     process.stdout.write("non-json stdout line mid-turn\n");
   }
@@ -1007,6 +1069,30 @@ async function runTurn(prompt) {
   streaming = false;
   writeSessionFile();
   send({ type: "agent_settled" });
+  if (scenario === "native-child" || scenario === "native-wake") {
+    setTimeout(() => {
+      if (scenario === "native-child")
+        send({
+          type: "extension_ui_request",
+          method: "setWidget",
+          widgetKey: "subagent-async",
+          widgetLines: [
+            "PI_SUBAGENT_ASYNC_JSON:" +
+              JSON.stringify({ runs: [{ id: "child", state: "complete" }] }),
+          ],
+        });
+      send({ type: "agent_start" });
+      send({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Follow-up" }],
+          stopReason: "stop",
+        },
+      });
+      send({ type: "agent_settled" });
+    }, 150);
+  }
   if (pendingAbort) {
     respond(pendingAbort);
     pendingAbort = undefined;

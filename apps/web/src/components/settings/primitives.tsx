@@ -12,6 +12,7 @@ import type { DeploymentDisplayKind } from "@opensteer/core";
 import type { DesktopDeploymentSummary } from "@opensteer/protocol/desktop";
 import { Icon, type IconName } from "../icon.js";
 import type { SettingsFacts } from "./copy.js";
+import { InlineFailure } from "../notice.js";
 
 /**
  * Everything every section of Settings needs to know about the place it is
@@ -106,7 +107,7 @@ export function SettingsRow({
   );
 }
 
-/** Preferences live on the page. Collections of related items share a single surface. */
+/** One card of rows, under its heading: the one shape everything in Settings has. */
 export function SettingsGroup({
   action,
   children,
@@ -114,7 +115,6 @@ export function SettingsGroup({
   heading,
   headingId,
   note = null,
-  plain = false,
 }: {
   /** The one control that decides what the whole card shows. */
   readonly action?: ReactNode;
@@ -124,7 +124,6 @@ export function SettingsGroup({
   /** Null when the card's only row already names the group. */
   readonly heading: string | null;
   readonly headingId: string;
-  readonly plain?: boolean;
   /** The sentence under the card: what turning this off would take with it. */
   readonly note?: ReactNode;
 }) {
@@ -138,7 +137,7 @@ export function SettingsGroup({
       {...useSettingsTarget(headingId)}
       aria-labelledby={heading ? headingId : undefined}
       id={heading ? undefined : headingId}
-      className={plain ? "settings-group settings-group--plain" : "settings-group"}
+      className="settings-group"
     >
       {action || detail ? (
         <header className="settings-group__head">
@@ -151,7 +150,7 @@ export function SettingsGroup({
       ) : (
         title
       )}
-      <div className={plain ? "settings-preferences" : "card"}>{children}</div>
+      <div className="card">{children}</div>
       {note ? <p className="settings-footnote">{note}</p> : null}
     </section>
   );
@@ -289,10 +288,9 @@ export function SettingsSearchField({
 export function SettingsError({ message }: { readonly message: string | null }) {
   if (!message) return null;
   return (
-    <p aria-live="assertive" className="notice notice--error" role="alert">
-      <Icon name="alert-circle" />
+    <InlineFailure>
       <span>{message}</span>
-    </p>
+    </InlineFailure>
   );
 }
 

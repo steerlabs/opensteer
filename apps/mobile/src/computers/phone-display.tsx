@@ -32,7 +32,7 @@ import {
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated from "react-native-reanimated";
 import { useAppForeground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
@@ -42,7 +42,7 @@ import { ToolbarLeave, useNativeBarAway } from "../browser/place-bar.js";
 import { ToolbarDock, useChatChoices } from "../browser/place-dock.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
-import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
+import { PlaceVoiceDock } from "../browser/place-foot.js";
 import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
 import { keyboardFits } from "../browser/toolbar-model.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
@@ -95,7 +95,7 @@ export interface ComputerBar {
   readonly menu: NativeMenuSection;
   /** The keyboard is up for the display, and its pane should make room. */
   readonly onTyping: (typing: boolean) => void;
-  /** The tab shown, whose agents the bar names and whose questions its banner says. */
+  /** The tab shown, whose agents the bar names. */
   readonly tabId: string;
   readonly title: string;
 }
@@ -142,9 +142,6 @@ export function ComputerDisplay({
     | undefined;
 }) {
   useNativeBarAway(bar !== undefined);
-  // The picture and its touch layer ease into the room the banner leaves; the
-  // stage keeps its size, so the picture it asks for does not change.
-  const banner = usePlaceBanner(hostClient, bar?.tabId ?? null, false);
   const foot = useStandsAtFoot(bar?.tabId ?? null);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
   // A phone's Keyboard stands with its keys, under its screen; a window's in its bar, or in More.
@@ -153,8 +150,6 @@ export function ComputerDisplay({
   const here = useRankedPlaceAgents(hostClient, bar?.tabId ?? null);
   const chatChoices = useChatChoices(here, `Ask about this ${phone ? "phone" : "app"}`);
   const voice = useVoiceAction();
-  const { reserve } = banner;
-  const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
   const selectPhoneDisplay = useCallback(
     (snapshot: HostSnapshot) => {
       const machine = snapshot.machines.find(({ id }) => id === machineId);
@@ -626,7 +621,7 @@ export function ComputerDisplay({
       : null;
   const stage = (
     <View accessibilityLabel={label} style={styles.stage}>
-      <Animated.View style={[StyleSheet.absoluteFill, lift]}>
+      <View style={StyleSheet.absoluteFill}>
         {phone ? (
           <NativeDisplay
             ref={decoder}
@@ -734,7 +729,7 @@ export function ComputerDisplay({
             </AppText>
             {!phone && mediaView.retry ? (
               <SecondaryButton
-                label="Retry"
+                label="Try again"
                 onPress={() => setMediaAttempt((attempt) => attempt + 1)}
               />
             ) : null}
@@ -752,8 +747,7 @@ export function ComputerDisplay({
             ) : null}
           </View>
         ) : null}
-      </Animated.View>
-      {banner.row}
+      </View>
     </View>
   );
   if (bar === undefined) return stage;

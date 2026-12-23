@@ -7,6 +7,8 @@ import {
   transcriptFileContentMaxBytes,
   transcriptFilePreviewMaxBytes,
   type HostApiServerContext,
+  type FileSearchAnswer,
+  type FileSearchInput,
   type TranscriptFileOpenInput,
   type TranscriptFileOpen,
   type TranscriptFileContentInput,
@@ -74,6 +76,25 @@ export class TranscriptFiles {
       throw e;
     }
   }
+  async search(
+    input: FileSearchInput,
+    actor: FileActor,
+    signal: AbortSignal,
+  ): Promise<FileSearchAnswer> {
+    try {
+      const found = await this.access.search(input, actor.userId, signal);
+      return found ? { status: "ok", ...found } : { status: "unavailable" };
+    } catch (e) {
+      signal.throwIfAborted();
+      if (!(e instanceof OpensteerError)) throw e;
+      if (e.code === "runner_offline")
+        return { status: e.reason === "device-asleep" ? "asleep" : "offline" };
+      if (e.reason === "unsupported-runner") return { status: "update-required" };
+      if (e.code === "not_found" || e.code === "folder_unavailable")
+        return { status: "unavailable" };
+      throw e;
+    }
+  }
   async content(input: TranscriptFileContentInput, actor: FileActor, signal?: AbortSignal) {
     const result = await this.access.read(
       input.resource,
@@ -95,6 +116,13 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
       if (!files) throw fileUnavailable();
       return rpcSuccess(
         await files.open(input, { userId: s.user.id, sessionId: s.id }, context.signal),
+      );
+    },
+    "file.search": async (input: FileSearchInput, context: HostApiServerContext) => {
+      const s = requireSession(context);
+      if (!files) throw fileUnavailable();
+      return rpcSuccess(
+        await files.search(input, { userId: s.user.id, sessionId: s.id }, context.signal),
       );
     },
     "file.content": async (input: TranscriptFileContentInput, context: HostApiServerContext) => {

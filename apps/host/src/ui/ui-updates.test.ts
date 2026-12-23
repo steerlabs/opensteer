@@ -1,12 +1,6 @@
 import type { PhoneLayout } from "@opensteer/protocol";
 import { expect, it } from "vitest";
-import {
-  behind,
-  served,
-  updateTaskMessage,
-  updateTaskTitle,
-  type UiRelease,
-} from "./ui-updates.js";
+import { behind, served, type UiRelease } from "./ui-updates.js";
 
 const release: UiRelease = {
   hostApiVersion: 80,
@@ -55,22 +49,4 @@ it("serves a phone layout of a version this Home reads, whatever Opensteer took 
   };
   expect(served({ ...phone, layout: first }, release)).toBe(false);
   expect(served({ ...phone, layout: null }, release)).toBe(false);
-});
-
-it("preserves the owner request and requires a copy and approval", () => {
-  const text = updateTaskMessage({
-    build: { ...build, review: { replaces: null, customRevision: "f".repeat(40) } },
-    release,
-    request: "Keep my inbox",
-  });
-  expect(text).toContain("Keep my inbox");
-  expect(text).toContain("f".repeat(40));
-  expect(text).toContain("separate copy");
-  expect(text).toContain("activate: false");
-  expect(text).toContain("ask_person");
-  expect(text).toContain("Never activate");
-  expect(updateTaskTitle).toBe("Update the web interface");
-  expect(
-    updateTaskMessage({ build: { ...build, epoch: 1, review: null }, release, request: null }),
-  ).toContain("Standard is active");
 });

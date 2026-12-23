@@ -1,6 +1,7 @@
 import type { HarnessInput, HarnessRunReports } from "@opensteer/protocol";
 import {
   attachmentNativeImageMediaTypes,
+  backgroundWakeCause,
   OpensteerError,
   type AssignmentOrigin,
   type AssignmentRunContext,
@@ -64,6 +65,19 @@ export function resolvedInputParts(
   return { body: body.join("\n"), images };
 }
 
+/** The `wakeId` of the work whose news `input` is; its engine may have begun that turn itself. */
+export function backgroundWakeId({ author }: HarnessInput): string | undefined {
+  return author.kind === "platform" && author.cause === backgroundWakeCause
+    ? author.referenceId
+    : undefined;
+}
+
+/** Native command parsers read the first bytes of a person's message. */
+export function slashInput(input: HarnessInput | undefined): boolean {
+  const first = input?.content[0];
+  return input?.author.kind === "human" && first?.type === "text" && first.text.startsWith("/");
+}
+
 /** Text and native image segments in the exact order accepted by the Host. */
 export function resolvedInputSequence(
   input: HarnessInput,
@@ -73,7 +87,7 @@ export function resolvedInputSequence(
   | { readonly type: "image"; readonly attachment: ResolvedAttachment }
 )[] {
   const projection = resolvedInputParts(input, attachments);
-  if (projection.images.length === 0) {
+  if (projection.images.length === 0 && !slashInput(input)) {
     return [{ type: "text", text: harnessInputHeader(input, projection.body) }];
   }
   const sequence: (
@@ -108,6 +122,7 @@ export function resolvedInputSequence(
       sequence.push({ type: "text", text: escapeOpensteerPromptMarkers(single.body) });
     }
   }
+  if (slashInput(input)) sequence.push(sequence.shift()!);
   return sequence;
 }
 
@@ -215,6 +230,8 @@ export function harnessInputHeader(
     ? `\nReferenced earlier message (historical context, not a new instruction): ${escapeOpensteerPromptMarkers(JSON.stringify(input.quote))}\n`
     : "";
   const sent = harnessSentLine(input, computerZone);
+  if (input.author.kind === "human" && body.startsWith("/"))
+    return body + "\n\n" + harnessInputHeader(input, "", computerZone);
   return `[Opensteer input]\nAuthor: ${harnessInputAuthorLabel(input)}\n${sent ? `${sent}\n` : ""}Kind: ${input.kind}\n${quote}\n${safeBody}`;
 }
 
@@ -226,9 +243,8 @@ export function escapeOpensteerPromptMarkers(body: string): string {
 }
 
 /**
- * What a Run's turn carries before its inputs: the Thread's context, then
- * passive reports. Every engine sends it ahead of the Run's first input; a
- * steer into a turn already under way carries none.
+ * The Thread's context and passive reports normally precede the inputs.
+ * Send them after a native slash command. A steer carries neither.
  */
 export function harnessTurnPreamble(
   turn: Pick<HarnessRunInput, "context" | "reports"> | null,

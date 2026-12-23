@@ -8,7 +8,8 @@ import { commandResultReceipts, runCommandEffect, type CommandAttempts } from ".
 // These commands complete when they return their typed receipt. The status describes a
 // separate resource, authentication flow, or approved command with its own outcome.
 const completedOnReply: Partial<Record<CommandType, string>> = {
-  "thread.create": "The task was created. The returned status is the task's lifecycle.",
+  "thread.start": "The task and its first message were accepted.",
+  "thread.create": "The task was opened. Its status is its lifecycle.",
   "thread.rename": "The task was renamed. Its lifecycle is independent of the rename.",
   "thread.icon.set": "The icon was saved. The returned status is the task's lifecycle.",
   "thread.group.set": "The task's group was saved. The returned status is the task's lifecycle.",

@@ -51,7 +51,7 @@ export function AgentViewRoute() {
 /** How near the end the reader must be for new work to keep the view at the end. */
 const followSlack = 80;
 
-/** The request a notification or Needs you sent the person to, carried in the entry's state. */
+/** The request a notification or a pop-up sent the person to, carried in the entry's state. */
 export function focusedRequest(state: unknown): string | null {
   return typeof state === "object" &&
     state !== null &&
@@ -144,12 +144,7 @@ function AgentView({
   const distinction =
     connectedAgentDistinctions(agents.connections ?? []).get(connectionId) ?? null;
   const settingsPath = `/settings/external-agents/${encodeURIComponent(connectionId)}`;
-  const headerState =
-    dock.state === "asking"
-      ? "Asking"
-      : dock.state === "stopped"
-        ? agentWords("agent.status.stopped")
-        : null;
+  const headerState = dock.state === "stopped" ? agentWords("agent.status.stopped") : null;
   const earlier = history.more ? (
     <EarlierButton
       className="agent-view__earlier"

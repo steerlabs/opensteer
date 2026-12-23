@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { StyleSheet, View, type HostInstance, type LayoutRectangle } from "react-native";
-import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { TabPicture } from "../screens/tab-picture.js";
 import { color, space } from "../theme.js";
 import { physicalSide } from "../ui/physical-edges.js";
@@ -163,13 +163,11 @@ export function TabSwipeStage({
   swipe,
   children,
   restingHeight,
-  bannerInset,
   sides = noSides,
 }: {
   swipe: TabSwipe;
   children: ReactNode;
   restingHeight?: number;
-  bannerInset?: SharedValue<number>;
   /** What stands over the page's sides, which its neighbour keeps clear of as the page does. */
   sides?: { readonly left: number; readonly right: number };
 }) {
@@ -182,7 +180,6 @@ export function TabSwipeStage({
     [handoff, sides, swipe],
   );
   const position = useAnimatedStyle(() => ({
-    paddingBottom: bannerInset?.value ?? 0,
     transform: [{ translateX: offset.value }],
   }));
   return (

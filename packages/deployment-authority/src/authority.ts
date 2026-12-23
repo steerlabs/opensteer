@@ -82,6 +82,8 @@ export const minimumHostApiVersion = 80;
  * literal.
  */
 export const interfaceEpoch = 1;
+/** Raise when apps/web starts requiring a new desktop bridge feature. */
+export const desktopBridgeVersion = 1;
 export const hostApiVersions: ServedApiVersions = {
   minimum: minimumHostApiVersion,
   current: hostApiVersion,
@@ -215,12 +217,6 @@ export const HostCapabilitySchema = z.enum([
   "thread-titles-v1",
   /** `thread.sendMessage` and `voice.start` accept the sender's `origin`. */
   "message-origin-v1",
-  /**
-   * `thread.sendMessage` accepts `taskModel`. Only 0.1.942 apps write it; later Hosts accept and
-   * ignore it, so a message one of them saved still sends. A client strips it otherwise.
-   */
-  "task-message-model-v1",
-
   "task-marks-v1",
   /**
    * A conversation's family can be read without its history: `triggers.list`
@@ -274,7 +270,7 @@ export const HostCapabilitySchema = z.enum([
   /**
    * A person sorts their open tasks into named groups: the `settings` resource lists them in
    * order, each task carries `groupId`, `task.group.*` and `thread.group.set` change them,
-   * and `thread.place` and `thread.create` take `groupId`.
+   * and `thread.place` and `thread.start` take `groupId`.
    */
   "task-groups-v1",
   /**
@@ -294,6 +290,14 @@ export const HostCapabilitySchema = z.enum([
    */
   "usage-limit-recovery-v1",
   "restore-resume-v1",
+  /**
+   * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it
+   * (`execution`) and `delivery: "auto"`. With it come `thread.fork`, `thread.rewind`,
+   * `thread.reminder`, `thread.markUnread`, `thread.backgroundWork.*`, `tasks.search`,
+   * `file.search`, `harness.extraModels.set`, `defaultModel` in the execution preferences and
+   * `runId` on `thread.inputQueue.resume`.
+   */
+  "message-execution-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

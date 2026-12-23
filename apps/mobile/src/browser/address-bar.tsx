@@ -52,7 +52,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly reload: ReactNode;
   readonly site: string | null;
   /** The agent leading the tab, for the dot the shrunk capsule keeps beside its site. */
-  readonly standing: "acting" | "needs-you" | null;
+  readonly standing: "acting" | null;
   readonly swipe: TabSwipe;
 }): ReactNode {
   const { gesture: swipe, moved, enabled: canSwitch } = useAddressSwipe(props.swipe);

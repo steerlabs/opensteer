@@ -1,6 +1,6 @@
 import type { ClientConnection, ClientConnectionState } from "@opensteer/client/connections";
 import {
-  clientIssueActions,
+  feedbackActions,
   presentConnectionGate,
   type ClientIssue,
   type ClientIssuePresentation,
@@ -86,7 +86,7 @@ export function ConnectionRouteGate(props: {
     (asleep || missing !== undefined) && connection !== null
       ? {
           busy: state.trying,
-          label: clientIssueActions.tryAgain,
+          label: feedbackActions.tryAgain,
           onPress: () => retryConnection(connection),
         }
       : null;
@@ -140,7 +140,7 @@ function primaryButton(
   if ((action === "retry" || issue.code === "update-server") && connection !== null)
     return {
       busy: trying,
-      label: clientIssueActions.tryAgain,
+      label: feedbackActions.tryAgain,
       onPress: () => retryConnection(connection),
     };
   return null;

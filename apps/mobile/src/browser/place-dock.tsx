@@ -32,7 +32,6 @@ function whoIsHere(here: RankedPlaceAgents): string | null {
 const standingWord: Readonly<Record<PlaceStanding, string>> = {
   acting: "Working",
   holding: "Agent",
-  "needs-you": "Asking",
 };
 
 /**

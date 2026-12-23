@@ -17,7 +17,7 @@ import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { TaskLineState } from "../task-line.js";
 import { AreaLink } from "./area-link.js";
-import { TaskMark } from "./task-mark.js";
+import { TaskMark, TaskState } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
 export function TaskFamilyButton({
@@ -31,13 +31,13 @@ export function TaskFamilyButton({
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const { running, automations, earlier, needsYou } = glance;
+  const { running, automations, earlier, asking } = glance;
   const earlierOnly = running === 0 && automations === 0;
   const label = earlierOnly
     ? `${earlier} earlier`
     : [
         `${running} task${running === 1 ? "" : "s"} running`,
-        ...(needsYou ? ["one is asking"] : []),
+        ...(asking ? ["one is asking"] : []),
         ...(automations ? [`${automations} automation${automations === 1 ? "" : "s"}`] : []),
       ].join(", ");
   return (
@@ -65,7 +65,6 @@ export function TaskFamilyButton({
                 <span>{running}</span>
               </>
             ) : null}
-            {needsYou ? <span aria-hidden className="task-family-button__attention" /> : null}
             {automations > 0 ? (
               <span
                 className={`task-family-button__automations${running > 0 ? " task-family-button__automations--separated" : ""}`}
@@ -122,7 +121,7 @@ function FamilyPanel({
       type="button"
       className="task-family__row picker__row"
       key={task.threadId}
-      aria-label={`${task.title}, ${task.needsYou ? "Asking" : task.word}`}
+      aria-label={`${task.title}, ${task.asking ? "asking" : task.word}`}
       onClick={() => open(task.threadId)}
     >
       <TaskMark size={20} mark={task.mark} />
@@ -138,8 +137,12 @@ function FamilyPanel({
         ) : null}
       </span>
       {settled ? null : (
-        <span className="task-family__state" data-needs-you={task.needsYou || undefined}>
-          <TaskLineState tone={task.tone} word={task.needsYou ? "Asking" : task.word} />
+        <span className="task-family__state">
+          {task.asking ? (
+            <TaskState state="asking" />
+          ) : (
+            <TaskLineState tone={task.tone} word={task.word} />
+          )}
         </span>
       )}
     </button>

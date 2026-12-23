@@ -268,6 +268,13 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0233_main_computer_status_feed",
         restorePauseMigrationName,
         "0235_run_start_proof_contract",
+        "0250_message_execution_contract",
+        "0251_extra_models",
+        "0252_waiting_count_contract",
+        "0253_ui_selection_contract",
+        "0254_background_work",
+        "0255_task_list",
+        "0256_task_history",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -310,7 +317,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
           deploymentShape: { kind: "personal" },
         });
         const sync = await sql`select deployment_id, epoch, ready, sequence,
-          pruned_through_sequence, retained_change_count, pending_request_count, needs_you_count,
+          pruned_through_sequence, retained_change_count, pending_request_count,
           unread_task_count, last_commit_at from client_sync_state where deployment_id = ${fresh.id}`.execute(
           database,
         );
@@ -323,7 +330,6 @@ test.each(["empty", "personal", "personal-0035"] as const)(
             prunedThroughSequence: "0",
             retainedChangeCount: 0,
             pendingRequestCount: 0,
-            needsYouCount: 0,
             unreadTaskCount: 0,
             lastCommitAt: expect.any(Date),
           },

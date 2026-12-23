@@ -5,6 +5,7 @@ import {
   draftFromGrant,
   connectionGrant,
 } from "@opensteer/client/access";
+import { requestOrigin } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -24,6 +25,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useAgentSignIns,
+  useAsksWithoutRow,
   useConnectedAgentRoster,
   useConnectedAgents,
   useMinuteClock,
@@ -34,6 +36,7 @@ import { selectedDeploymentFrom } from "../../../desktop/desktop-deployment-sele
 import { ReadGate } from "../../read-gate.js";
 import { useShell, type ShellContext } from "../../app-shell.js";
 import { AgentConsent } from "../../mcp-authorization.js";
+import { useShowsAsks } from "../../asks-in-view.js";
 import { Icon } from "../../icon.js";
 import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
 import {
@@ -69,7 +72,17 @@ export function ExternalAgentsSection({
 /** A waiting sign-in's consent, opened from the list or the setup it was expected by. */
 function WaitingSignInRoute({ client }: { readonly client: HostClient }) {
   const { requestId } = useParams();
+  const { desktopBridge } = useShell();
+  const custom =
+    !!document.documentElement.dataset.customInterface ||
+    window.location.hostname.startsWith("home-ui-");
+  useEffect(() => {
+    if (!custom) return;
+    if (desktopBridge) void desktopBridge.openStandardUi?.(window.location.pathname);
+    else window.location.reload();
+  }, [custom, desktopBridge]);
   const navigate = useNavigate();
+  if (custom) return null;
   return (
     <>
       <Link className="settings-link connected-agent__back" to="..">
@@ -196,6 +209,19 @@ function ConnectedAgentsList({
   const agents = useConnectedAgents(client);
   const roster = useConnectedAgentRoster(client);
   const signIns = useAgentSignIns(client);
+  const asks = useAsksWithoutRow(client);
+  // A row says what its agent asks and leads to it, so no pop-up lies over the list to say it too.
+  useShowsAsks(
+    asks
+      .filter(({ request }) => {
+        const origin = requestOrigin(request);
+        return (
+          origin.kind === "agent" &&
+          roster?.some(({ connectionId }) => connectionId === origin.connectionId)
+        );
+      })
+      .map(({ request }) => request.id),
+  );
   // A sign-in the person just chose to connect opens straight into its consent; one already
   // waiting when the page opened stays a row. While Connect is open, it owns arrivals.
   const seenSignIns = useRef<ReadonlySet<string> | null>(null);

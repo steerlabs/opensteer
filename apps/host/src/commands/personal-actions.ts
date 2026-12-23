@@ -12,7 +12,7 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import {
-  interfaceReviewChoice,
+  interfaceChoice,
   type UiState,
   type PluginWebhookView,
   type HarnessInstanceCatalog,
@@ -83,7 +83,7 @@ export class PersonalActions {
       if (
         !state ||
         expectedActiveBuildId === undefined ||
-        !interfaceReviewChoice(state, { platform, buildId, expectedActiveBuildId })
+        !interfaceChoice(state, { platform, buildId, expectedActiveBuildId })
       )
         throw new OpensteerError({
           code: "conflict",
@@ -233,7 +233,7 @@ export class PersonalActions {
           const { platform, buildId, expectedActiveBuildId } = goal;
           const active = state.platforms[platform].active;
           if ((active?.buildId ?? null) === buildId && active?.compatible !== false) return "done";
-          return interfaceReviewChoice(state, { platform, buildId, expectedActiveBuildId })
+          return interfaceChoice(state, { platform, buildId, expectedActiveBuildId })
             ? "pending"
             : "obsolete";
         },

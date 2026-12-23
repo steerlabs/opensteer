@@ -66,7 +66,8 @@ export function SheetHandle({
         <span className="thread__sheet-name" data-yield-name>
           {title}
         </span>
-        {tone === null ? null : (
+        {/* A question is in the conversation under this row, which opens on it. */}
+        {tone === null || tone === "asking" ? null : (
           <span className="conv-header__yield" data-yield={3}>
             <TaskState state={tone} />
           </span>

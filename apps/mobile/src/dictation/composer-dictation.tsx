@@ -4,7 +4,7 @@ import {
   type DictationController,
   type DictationSnapshot,
 } from "@opensteer/client/dictation";
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { presentClientIssue, failureSentence } from "@opensteer/client/feedback";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { useFocusEffect } from "@react-navigation/native";
 import { setStringAsync } from "expo-clipboard";
@@ -18,15 +18,12 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
+import { AccessibilityInfo } from "react-native";
 import type { ThreadDraftStore } from "../client/thread-drafts.js";
-import { space } from "../theme.js";
-import { ActionLine } from "../ui/action-line.js";
-import { issueLine } from "../ui/client-feedback.js";
 import { usePaneInView } from "../ui/pane.js";
-import { AppText } from "../ui/primitives.js";
 import { useVoiceOn } from "../voice/use-voice-value.js";
 import { useDictation } from "./context.js";
+import { ComposerNotice } from "../thread/composer-notice.js";
 
 export interface UseComposerDictationInput {
   readonly deploymentId: string;
@@ -249,44 +246,32 @@ export function DictationRecovery(props: {
   const dictated = drafts.readDictatedText(deploymentId, userId, draftKey);
   if (dictated === null) return null;
   return (
-    <View style={styles.recovery}>
-      <ActionLine
-        line={{
-          ...issueLine(
-            { code: "dictation-recovered", ...(dictated.unsaved ? { reason: "unsaved" } : {}) },
-            `dictation:${draftKey}`,
-          ),
-          link: {
-            label: "Copy",
-            accessibilityLabel: "Copy dictated text",
-            onPress: () => {
-              onError(null);
-              void setStringAsync(dictated.text).catch(() =>
-                onError(
-                  presentClientIssue({ code: "rejected", action: "copy dictated text" }).title,
-                ),
-              );
-            },
-          },
-        }}
-      />
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => {
+    <ComposerNotice
+      action={{
+        label: "Copy",
+        accessibilityLabel: "Copy dictated text",
+        onPress: () => {
           onError(null);
-          void drafts
-            .discardDictatedText(deploymentId, userId, draftKey)
-            .catch(() => onError(presentClientIssue({ code: "draft-unsaved" }).title));
-        }}
-      >
-        <AppText role="caption" tone="soft">
-          Discard dictated text
-        </AppText>
-      </Pressable>
-    </View>
+          void setStringAsync(dictated.text).catch(() =>
+            onError(presentClientIssue({ code: "rejected", action: "copy dictated text" }).title),
+          );
+        },
+      }}
+      closeLabel="Discard dictated text"
+      onClose={() => {
+        onError(null);
+        void drafts
+          .discardDictatedText(deploymentId, userId, draftKey)
+          .catch(() => onError(presentClientIssue({ code: "draft-unsaved" }).title));
+      }}
+      tone="waiting"
+    >
+      {failureSentence(
+        presentClientIssue({
+          code: "dictation-recovered",
+          ...(dictated.unsaved ? { reason: "unsaved" } : {}),
+        }),
+      )}
+    </ComposerNotice>
   );
 }
-
-const styles = StyleSheet.create({
-  recovery: { gap: space[4], paddingHorizontal: space[6] },
-});

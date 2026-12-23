@@ -1,4 +1,4 @@
-import { getHarnessCatalog } from "./harness-store.js";
+import { getAllowedModels, getHarnessCatalog } from "./harness-store.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -151,7 +151,11 @@ async function ensureVoiceThread(
       .executeTakeFirstOrThrow();
     if (execution && thread.harnessInstanceId === input.harnessInstanceId) {
       checkMode(thread.accessMode);
-      if (matchModelSelection(execution.models, thread.modelSelection, "carry").kind !== "offered")
+      const allowed = await getAllowedModels(tx);
+      if (
+        matchModelSelection(execution.models, thread.modelSelection, "saved", allowed).kind ===
+        "model-unavailable"
+      )
         throw new OpensteerError({
           code: "conflict",
           reason: "voice-configuration-unavailable",

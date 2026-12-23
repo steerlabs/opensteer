@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+
+import { act, useEffect } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PopUpProvider, usePopUps, useStandingPopUp, type PopUp, type PopUps } from "./pop-up.js";
+
+/*
+ * What can go wrong: a pop-up leaves while somebody is reading it or while the window is behind
+ * another; a failure leaves by itself; the keyboard has no way in, or loses its place on the way
+ * out; a screen reader is not told; what stands for a question stays once it is answered.
+ */
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let root: Root | null = null;
+let popUps: PopUps;
+let visible = true;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  visible = true;
+  vi.spyOn(document, "hasFocus").mockImplementation(() => visible);
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
+    visible ? "visible" : "hidden",
+  );
+});
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function Holder({ standing }: { readonly standing: PopUp | null }) {
+  const held = usePopUps();
+  useEffect(() => {
+    popUps = held;
+  }, [held]);
+  useStandingPopUp("question", standing);
+  return <button id="work">Work</button>;
+}
+function render(standing: PopUp | null = null) {
+  if (!root) root = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    root!.render(
+      <PopUpProvider>
+        <Holder standing={standing} />
+      </PopUpProvider>,
+    ),
+  );
+}
+const cards = () => [...document.querySelectorAll<HTMLElement>(".pop-up")];
+const titles = () => cards().map((card) => card.querySelector(".pop-up__title")?.textContent);
+const wait = (ms: number) =>
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+const key = (target: EventTarget, name: string) =>
+  act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+  });
+
+it("leaves by itself, but never while it is hovered, focused or behind another window", () => {
+  render();
+  act(() => popUps.done("Saved"));
+  act(() => {
+    cards()[0]!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+  });
+  wait(60_000);
+  expect(titles()).toEqual(["Saved"]);
+  act(() => {
+    cards()[0]!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+  });
+
+  act(() => {
+    cards()[0]!.querySelector("button")!.focus();
+  });
+  wait(60_000);
+  expect(titles()).toEqual(["Saved"]);
+  act(() => {
+    document.querySelector<HTMLElement>("#work")!.focus();
+  });
+
+  visible = false;
+  act(() => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  wait(60_000);
+  expect(titles()).toEqual(["Saved"]);
+  visible = true;
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  wait(5_000);
+  expect(titles()).toEqual([]);
+});
+
+it("keeps a failure until it is closed, says why, and announces it at once", () => {
+  render();
+  act(() =>
+    popUps.failed({
+      title: "Couldn’t close this tab.",
+      detail: "The computer is unavailable right now.",
+      action: { label: "Try again", run: () => undefined },
+    }),
+  );
+  wait(600_000);
+  const [card] = cards();
+  expect(card!.getAttribute("role")).toBe("alert");
+  expect(card!.textContent).toContain("The computer is unavailable right now.");
+  expect([...card!.querySelectorAll("button")].map((each) => each.textContent)).toEqual([
+    "Try again",
+    "",
+  ]);
+  act(() => card!.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+  expect(titles()).toEqual([]);
+});
+
+it("is reached with F6 and gives the focus back when it is closed with Escape", async () => {
+  render();
+  act(() => popUps.failed("Couldn’t save."));
+  const work = document.querySelector<HTMLElement>("#work")!;
+  act(() => work.focus());
+  await key(work, "F6");
+  expect(cards()[0]!.contains(document.activeElement)).toBe(true);
+  await key(document.activeElement!, "F6");
+  expect(document.activeElement).toBe(work);
+  await key(work, "F6");
+  await key(document.activeElement!, "Escape");
+  expect(titles()).toEqual([]);
+  expect(document.activeElement).toBe(work);
+});
+
+it("stands for a question until it is answered, and closed, stays away until it says more", () => {
+  const ask: PopUp = { title: "Send the reply?", detail: "Claude", tone: "asking" };
+  render(ask);
+  wait(600_000);
+  expect(titles()).toEqual(["Send the reply?"]);
+  act(() => {
+    cards()[0]!.querySelector<HTMLElement>('[aria-label="Close"]')!.click();
+  });
+  render({ ...ask });
+  expect(titles()).toEqual([]);
+  render({ ...ask, title: "Send the reply to Ana?" });
+  expect(titles()).toEqual(["Send the reply to Ana?"]);
+  render(null);
+  expect(titles()).toEqual([]);
+});

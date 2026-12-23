@@ -38,7 +38,7 @@ export const darkTone: PageTone = {
   muted: color.muted,
   rim: color.lineStrong,
   scheme: "dark",
-  standing: { acting: color.green, holding: color.muted, "needs-you": color.amber },
+  standing: { acting: color.green, holding: color.muted },
 };
 
 export const lightTone: PageTone = {
@@ -50,7 +50,7 @@ export const lightTone: PageTone = {
   muted: "#66625e",
   rim: "rgba(0, 0, 0, 0.1)",
   scheme: "light",
-  standing: { acting: "#1d8461", holding: "#76716c", "needs-you": "#a5690b" },
+  standing: { acting: "#1d8461", holding: "#76716c" },
 };
 
 /** The tone over a page of this colour (`#rrggbb`): whichever marks stand out more against it. */

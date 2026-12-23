@@ -7,7 +7,8 @@ import {
   workerEligibility,
 } from "@opensteer/harness";
 import { toolOutputWithImages } from "@opensteer/harness";
-import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
 import { tmpdir } from "node:os";
@@ -60,6 +61,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { hostCommandPlatform, resolveCommand } from "@opensteer/shared/command";
 import {
+  utf8Tail,
   attachmentMaxBytes,
   attachmentImageMaxPixels,
   attachmentNativeImageMediaTypes,
@@ -119,6 +121,7 @@ import {
   harnessSentLine,
   harnessThreadContextPrompt,
   harnessTurnPreamble,
+  slashInput,
   nativeImageBase64Budget,
   nativeImageNeedsPreparation,
   prepareNativeImage,
@@ -141,6 +144,7 @@ import {
   spawnSupervised,
   titleCase,
   toHarnessError,
+  engineCommands,
   type HarnessAdapter,
   type HarnessCapabilities,
   type HarnessAuthenticationContext,
@@ -274,7 +278,25 @@ function hasChildWork(active: ActiveTurn): boolean {
   );
 }
 
+interface RunningCommand {
+  readonly itemId: string;
+  readonly threadId: string;
+  readonly label: string;
+  output: string;
+  readonly processId?: string | undefined;
+  readonly nodeId?: ExecutionNodeId | undefined;
+}
+
 interface ActiveTurn {
+  readonly manualCompact: boolean;
+  compacting?: boolean;
+  capacityRetries: number;
+  lateRetries: number;
+  promptRecorded: boolean;
+  modelOutput: boolean;
+  retryPending?: boolean;
+  childResults: string[];
+  stopReason?: string;
   /**
    * The root gave what Codex marks as its final answer in this turn. When the
    * turn goes on anyway, a message steered in has opened a turn of its own.
@@ -325,15 +347,7 @@ interface ActiveTurn {
   /** True while a failed turn queries `account/rateLimits/read` before publishing. */
   resolvingFailure?: boolean;
   /** Running `commandExecution` items that have started and not yet completed. */
-  readonly runningCommands: Map<
-    string,
-    {
-      readonly itemId: string;
-      readonly threadId: string;
-      readonly processId?: string | undefined;
-      readonly nodeId?: ExecutionNodeId | undefined;
-    }
-  >;
+  readonly runningCommands: Map<string, RunningCommand>;
   readonly runId: HarnessRunInput["runId"];
   started: boolean;
   terminal: boolean;
@@ -991,7 +1005,7 @@ async function authenticateCodexHarness(
     });
     await initializeCodexClient(client, {
       capabilities: { experimentalApi: true },
-      clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+      clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
     });
     // Codex still reports an account after OpenAI refuses it, so whether one is there says nothing
     // about this request: the person asked to sign in. Codex keeps the old sign-in until the new
@@ -1273,7 +1287,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
             client,
             {
               capabilities: { experimentalApi: true },
-              clientInfo: { name: "opensteer_titles", version: "0.0.0" },
+              clientInfo: { name: "Opensteer", version: "0.0.0" },
             },
             { log: this.#log, verifyVersion: false },
           );
@@ -1575,7 +1589,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   #loadedThreadState:
     { readonly configDigest: string; readonly threadIdentity: string } | undefined;
   #needsWarmConfigCheck = false;
-  readonly #reconciledBackgroundTerminals = new Set<string>();
   /**
    * An answer that holds for the rest of the thread's runtime — Codex's
    * `acceptForSession` — was given; only this Run may rely on it.
@@ -1598,6 +1611,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly #childParents = new Map<string, { parentKey: string | null; title: string | null }>();
   readonly #abortListener: () => void;
   #activeTurn: ActiveTurn | undefined;
+  readonly #background = new Map<string, RunningCommand>();
+  readonly #mcpFailures = new Map<string, string>();
+  #summary = "auto";
   #server: CodexAppServer | undefined;
   #closed = false;
   #codexThreadId: string | undefined;
@@ -1759,14 +1775,23 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       await this.#reloadIfConfigDrifted();
     }
     const initialContext = initialContinuationContextPrompt(this.#context);
-    const overrides = turnOverrides(this.#context);
+    const overrides = turnOverrides(this.#context, this.#summary);
+    const first = run.inputs[0];
+    const manualCompact =
+      run.inputs.length === 1 &&
+      first?.author.kind === "human" &&
+      first.content.length === 1 &&
+      first.content[0]?.type === "text" &&
+      first.content[0].text.trim().toLowerCase() === "/compact";
     const additionalContext = await this.#buildAdditionalContext();
     // The one request both measured for image budgeting and sent.
     const turnStart = (input: readonly JsonObject[]): JsonObject => ({
       ...overrides,
       ...(additionalContext ? { additionalContext } : {}),
       input: initialContext
-        ? [{ text: initialContext, text_elements: [], type: "text" }, ...input]
+        ? slashInput(first)
+          ? [...input, { text: initialContext, text_elements: [], type: "text" }]
+          : [{ text: initialContext, text_elements: [], type: "text" }, ...input]
         : [...input],
       threadId: this.#requireCodexThreadId(),
     });
@@ -1774,10 +1799,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       ? []
       : await inputsToCodexInput(run.inputs, run, run.attachments, {
           transport: this.#transport,
+          skills: this.#skills,
           method: "turn/start",
           params: turnStart,
         });
     const active: ActiveTurn = {
+      manualCompact,
+      capacityRetries: 0,
+      lateRetries: 0,
+      promptRecorded: false,
+      modelOutput: false,
+      childResults: [],
       answered: false,
       imageGenerations: new Map(),
       finishedImageGenerations: new Set(),
@@ -1829,6 +1861,15 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         await this.#executeVoice(active, run);
         return;
       }
+      if (manualCompact) {
+        this.#ensureRunStarted(active);
+        this.#compaction(active, "running");
+        await this.#requireClient().request("thread/compact/start", {
+          threadId: this.#requireCodexThreadId(),
+        });
+        await active.completion.promise;
+        return;
+      }
       active.turnStartInFlight = true;
       let result: JsonObject;
       try {
@@ -1860,6 +1901,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       if (this.#activeTurn === active) this.#activeTurn = undefined;
     }
   }
+
+  readonly #skills = () => codexSkills(this.#requireClient(), this.#context.workspacePath);
 
   /** Voice calls carry their instructions in startup developer instructions instead. */
   async #buildAdditionalContext(): Promise<JsonObject | undefined> {
@@ -2111,7 +2154,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       await Promise.race([active.idReady.promise, active.completion.promise]);
     // A message arriving while the root starts a turn joins that turn once it has.
     if (active.root === "starting") await active.rootStart?.promise;
+    if (active.manualCompact) throw steerConflict();
     if (this.#closed || active.terminal || active.interruptRequested) throw steerConflict();
+    if (active.retryPending) throw steerConflict();
     if (active.root === "idle") {
       await this.#startFollowUpTurn(active, input);
       return;
@@ -2127,6 +2172,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     // Preparing images sends nothing, so a failure here is a definite refusal.
     const steered = await inputsToCodexInput([input.input], null, input.attachments, {
       transport: this.#transport,
+      skills: this.#skills,
       method: "turn/steer",
       params: turnSteer,
     });
@@ -2143,25 +2189,43 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * A message steered in while the root is between turns and its children run
    * on: the root takes it as a new turn of the same Run.
    */
-  async #startFollowUpTurn(active: ActiveTurn, input: HarnessSteerInput): Promise<void> {
+  async #startFollowUpTurn(
+    active: ActiveTurn,
+    input: HarnessSteerInput | readonly JsonObject[],
+  ): Promise<void> {
     await this.#contextRestore;
     const additionalContext = await this.#buildAdditionalContext();
     const threadId = this.#requireCodexThreadId();
     const turnStart = (steered: readonly JsonObject[]): JsonObject => ({
-      ...turnOverrides(this.#context),
+      ...turnOverrides(this.#context, this.#summary),
       ...(additionalContext ? { additionalContext } : {}),
       input: [...steered],
       threadId,
     });
-    const steered = await inputsToCodexInput([input.input], null, input.attachments, {
-      transport: this.#transport,
-      method: "turn/start",
-      params: turnStart,
-    });
+    const steered = !("input" in input)
+      ? input
+      : await inputsToCodexInput([input.input], null, input.attachments, {
+          transport: this.#transport,
+          skills: this.#skills,
+          method: "turn/start",
+          params: turnStart,
+        });
     if (this.#closed || active.terminal || active.interruptRequested || active.root !== "idle") {
       throw steerConflict();
     }
     active.root = "starting";
+    delete active.retryPending;
+    active.childResults = [];
+    delete active.latestError;
+    delete active.discoveryFlushed;
+    delete active.terminalsReconciled;
+    delete active.stopReason;
+    if (steered.length) {
+      active.promptRecorded = false;
+      active.modelOutput = false;
+      active.capacityRetries = 0;
+      active.lateRetries = 0;
+    }
     const started = new Deferred<void>();
     active.rootStart = started;
     try {
@@ -2175,9 +2239,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       // No turn started: the Run is where it was, and may have finished meanwhile.
       if (active.root === "starting") {
         active.root = "idle";
-        this.#settleIfDone(active);
+        if ("input" in input) this.#settleIfDone(active);
       }
-      throw toSteerError(error);
+      throw "input" in input ? toSteerError(error) : error;
     } finally {
       started.resolve();
     }
@@ -2206,6 +2270,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       active.terminal ||
       active.resolvingFailure ||
       active.root !== "idle" ||
+      active.retryPending ||
       active.awaitingDiscovery ||
       active.reconcilingTerminals ||
       hasChildWork(active) ||
@@ -2220,6 +2285,13 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           this.#server?.backgroundTerminalsListSupported))
     ) {
       this.#finalizeCompletedTurn(active);
+      return;
+    }
+    if (active.childResults.length && !active.interruptRequested) {
+      const text =
+        "The subagents you left running have finished. Report their results to the user.\n" +
+        active.childResults.join("\n").slice(-16000);
+      this.#continueRoot(active, [{ type: "text", text, text_elements: [] }]);
       return;
     }
     this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
@@ -2242,30 +2314,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#needsWarmConfigCheck = true;
   }
 
-  /**
-   * Keeps nothing of the last Run: the background terminals of its thread and
-   * of every subagent thread it used end, and a session that granted an
-   * answer for the rest of the thread's runtime is not kept, since Codex
-   * cannot take one back.
-   */
   async releaseForReuse(): Promise<boolean> {
-    if (this.#closed || this.#publisher.unusable || this.#activeTurn) return false;
-    if (this.#sessionApprovalGranted || this.#pendingRequests.size > 0 || this.#openTurns.size > 0)
-      return false;
-    if (!this.#server?.usable) return false;
     try {
       await this.#contextRestore;
-      const client = this.#requireClient();
-      for (const threadId of [this.#requireCodexThreadId(), ...this.#childThreads]) {
-        await client.request("thread/backgroundTerminals/clean", { threadId });
-      }
     } catch {
       return false;
     }
-    // A child can announce a turn while terminal cleanup is in flight.
-    if (this.#openTurns.size > 0) return false;
     this.#childThreads.clear();
-    return true;
+    return (
+      !this.#closed &&
+      !this.#publisher.unusable &&
+      !this.#activeTurn &&
+      !this.#sessionApprovalGranted &&
+      !this.#pendingRequests.size &&
+      !this.#openTurns.size &&
+      this.#server?.usable === true
+    );
   }
 
   async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
@@ -2339,9 +2403,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const client = server.client;
     const {
       config: runtimeConfig,
+      summary,
       configDigest,
       developerInstructions,
     } = await codexThreadRuntimeConfig(client, this.#context, this.#transport.startupTimeoutMs);
+    this.#summary = summary;
     this.#assertOpening();
     const resume = mode.type === "resume";
     const prior = resume ? validateProviderReference(mode.reference) : undefined;
@@ -2393,10 +2459,39 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (prior) server.claim(prior, this);
     // A stopped session waited for its conversation to close, or ended the
     // process: this load takes this Run's configuration.
+    const fork = !resume && this.#context.nativeFork;
+    let forked;
+    if (fork) {
+      const answer = await client
+        .request("thread/fork", {
+          ...params,
+          threadId: fork.reference,
+          lastTurnId: fork.turnId,
+          excludeTurns: false,
+        })
+        .catch(() => undefined);
+      // Older servers can silently ignore lastTurnId. Never start a turn on an unverified copy.
+      if (
+        isRecord(answer) &&
+        isRecord(answer.thread) &&
+        typeof answer.thread.id === "string" &&
+        answer.thread.id !== fork.reference
+      ) {
+        const turns = answer.thread.turns;
+        const last = Array.isArray(turns) ? turns.at(-1) : undefined;
+        if (isRecord(last) && last.id === fork.turnId) {
+          forked = answer;
+          this.#context = { ...this.#context, initialContext: null };
+        } else {
+          await client.request("thread/unsubscribe", { threadId: answer.thread.id });
+        }
+      }
+      this.#assertOpening();
+    }
     const rawResult =
       resume && prior
         ? await this.#resumeNativeThread(server, client, prior, params)
-        : await client.request("thread/start", params);
+        : (forked ?? (await client.request("thread/start", params)));
     const result = requireObject(rawResult, `${method} result`);
     const thread = requireObject(result.thread, `${method} result.thread`);
     const reference = validateProviderReference(
@@ -2409,7 +2504,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
     server.clearUnloadWaiter(reference);
     this.#codexThreadId = reference;
-    this.#resumedConversation = resume;
+    this.#resumedConversation = resume || !!forked;
     if (this.#closed) {
       // Stopped while Codex was loading it: wait for any in-flight stop, then
       // ensure nothing this load brought in stays loaded.
@@ -2563,6 +2658,16 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         retryable: true,
       });
     }
+    for (const [id, command] of this.#background) {
+      if (command.threadId !== threadId) continue;
+      this.#background.delete(id);
+      this.#context.onBackgroundWork?.({
+        type: "ended",
+        id,
+        outcome: "failed",
+        output: "Codex reloaded this conversation after its configuration changed.",
+      });
+    }
     await this.#loadThread(server, { reference: threadId, type: "resume" });
   }
 
@@ -2577,10 +2682,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#log,
     );
     if (terminals === undefined) return;
-    this.#reconciledBackgroundTerminals.clear();
-    for (const terminal of terminals) {
-      this.#reconciledBackgroundTerminals.add(terminal.processId);
-    }
     if (terminals.length > 0) {
       this.protocolLogger.logMeta("background_terminals_reconciled", {
         count: terminals.length,
@@ -2955,8 +3056,214 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#handleNotification(message);
   }
 
+  #continueRoot(active: ActiveTurn, input: JsonObject[], after = 0): void {
+    active.root = "idle";
+    active.retryPending = true;
+    void delay(after, undefined, { signal: active.toolLifetime.signal })
+      .then(async () => {
+        if (active.terminal || active.interruptRequested || this.#closed) return;
+        await this.#startFollowUpTurn(active, input);
+      })
+      .catch((error: unknown) => {
+        if (active.terminal || active.interruptRequested || this.#closed || active.root !== "idle")
+          return;
+        this.#resolveAndPublishFailure(
+          active,
+          toHarnessError(error, "Codex could not continue this reply"),
+        );
+      });
+  }
+
+  #retryFailure(active: ActiveTurn, code: string | undefined, message: string): boolean {
+    if (active.manualCompact || active.interruptRequested || this.#closed) return false;
+    const capacity = code === "serverOverloaded";
+    if (!capacity) {
+      if (
+        code !== "other" ||
+        !active.promptRecorded ||
+        (active.lateRetries > 0 && !active.modelOutput)
+      )
+        return false;
+      let body: unknown;
+      try {
+        body = JSON.parse(message);
+      } catch {
+        return false;
+      }
+      if (
+        !isRecord(body) ||
+        body.type !== "error" ||
+        body.status !== 400 ||
+        !isRecord(body.error) ||
+        body.error.type !== "invalid_request_error" ||
+        body.error.message !== "no active upstream websocket for response.interrupt"
+      )
+        return false;
+    }
+    const attempt = capacity ? ++active.capacityRetries : ++active.lateRetries;
+    const maxAttempts = capacity ? 5 : 2;
+    const retryDelayMs = Math.min(2000 * 2 ** (attempt - 1), 30000);
+    if (attempt > maxAttempts || retryDelayMs >= active.retry.budgetMs) return false;
+    if (!capacity) active.modelOutput = false;
+    active.retry.noteRetry({ attempt, maxAttempts, code, message, retryDelayMs });
+    this.#continueRoot(active, [], retryDelayMs);
+    return true;
+  }
+
+  #reportCommand(command: RunningCommand): void {
+    this.#context.onBackgroundWork?.({
+      type: "running",
+      kind: "command",
+      id: command.itemId,
+      callId: command.itemId,
+      label: command.label,
+      output: command.output,
+    });
+  }
+
+  #backgroundFrame(method: string, params: JsonObject): boolean {
+    if (!this.#background.size) return false;
+    const item = isRecord(params.item) ? params.item : undefined;
+    const id = optionalString(item?.id) ?? optionalString(params.itemId);
+    const command = id ? this.#background.get(id) : undefined;
+    if (!command || command.threadId !== params.threadId) return false;
+    if (method === "item/commandExecution/outputDelta" && typeof params.delta === "string") {
+      command.output = utf8Tail(command.output + params.delta, 4096);
+      this.#reportCommand(command);
+      return true;
+    }
+    if (method !== "item/completed" || item?.type !== "commandExecution") return false;
+    this.#background.delete(command.itemId);
+    const outcome =
+      item.status === "declined" || item.status === "interrupted"
+        ? "cancelled"
+        : toolItemFailed(item) || (typeof item.exitCode === "number" && item.exitCode !== 0)
+          ? "failed"
+          : "completed";
+    const output = utf8Tail(optionalString(item.aggregatedOutput) || command.output, 4096);
+    const exit = typeof item.exitCode === "number" ? " (exit " + item.exitCode + ")" : "";
+    this.#context.onBackgroundWork?.({
+      type: "ended",
+      id: command.itemId,
+      outcome,
+      output,
+      ...(outcome !== "cancelled" && !this.#closed && !this.#activeTurn?.interruptRequested
+        ? { wake: "Background command " + outcome + exit + ": " + command.label + "\n" + output }
+        : {}),
+    });
+    return true;
+  }
+
+  #compaction(active: ActiveTurn, status: "running" | "created" | "failed" | "stopped") {
+    if (status === "running" && active.compacting) return;
+    active.compacting = status === "running";
+    this.#publish({
+      type: "run.compaction",
+      data: { status, reason: active.manualCompact ? "manual" : "automatic" },
+    });
+  }
+
+  #notice(name: string, text: string, isError = false, args: unknown = {}) {
+    const callId = randomUUID();
+    this.#publish({
+      type: "tool.started",
+      data: { callId, tool: { name, namespace: "codex" }, arguments: args },
+    });
+    this.#publish({
+      type: "tool.completed",
+      data: { callId, isError, output: normalizeToolOutput(text) },
+    });
+  }
+
+  #transcriptFrame(method: string, params: JsonObject): boolean {
+    const active = this.#activeTurn;
+    if (method === "mcpServer/startupStatus/updated") {
+      const name = optionalString(params.name);
+      if (!name || codexMcpTools(this.#context.agentTools.tools).has(name)) return true;
+      if (params.status === "failed") {
+        const failure =
+          "MCP server " +
+          name +
+          " failed to start. " +
+          (optionalString(params.error) ?? "Check its configuration and sign-in.");
+        if (active?.started && !active.terminal) this.#notice("mcp_startup", failure, true);
+        else this.#mcpFailures.set(name, failure);
+      } else this.#mcpFailures.delete(name);
+      return true;
+    }
+    if (
+      !active ||
+      active.terminal ||
+      active.retryPending ||
+      !params.turnId ||
+      (active.providerTurnId && active.providerTurnId !== params.turnId)
+    )
+      return false;
+    if (method === "item/started" || method === "item/completed") {
+      const item = isRecord(params.item) ? params.item : undefined;
+      if (item?.type === "userMessage") active.promptRecorded = true;
+      if (item?.type === "agentMessage" || item?.type === "reasoning") active.modelOutput = true;
+      if (item?.type === "contextCompaction") {
+        this.#ensureRunStarted(active);
+        if (method === "item/completed") this.#contextCompacted = true;
+        this.#compaction(active, method === "item/started" ? "running" : "created");
+        return true;
+      }
+    }
+    if (method === "turn/plan/updated" && Array.isArray(params.plan)) {
+      const steps = params.plan
+        .filter(isRecord)
+        .flatMap((entry) =>
+          typeof entry.step === "string"
+            ? [{ step: entry.step, status: optionalString(entry.status) ?? "pending" }]
+            : [],
+        );
+      if (steps.length)
+        this.#notice(
+          "update_plan",
+          [
+            optionalString(params.explanation),
+            ...steps.map((entry) => entry.status + " — " + entry.step),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          false,
+          { plan: steps },
+        );
+      return true;
+    }
+    if (method === "hook/completed" && isRecord(params.run) && Array.isArray(params.run.entries)) {
+      const hook = params.run;
+      for (const entry of params.run.entries) {
+        if (!isRecord(entry) || typeof entry.text !== "string" || !entry.text.trim()) continue;
+        const stopped = entry.kind === "stop" && hook.status === "stopped";
+        if (!stopped && entry.kind !== "warning") continue;
+        const text = (optionalString(hook.eventName) ?? "Codex") + " hook: " + entry.text.trim();
+        if (stopped) active.stopReason = text;
+        this.#notice("hook", text, stopped);
+      }
+      return true;
+    }
+    if (
+      method === "item/autoApprovalReview/completed" &&
+      isRecord(params.review) &&
+      params.review.status === "denied" &&
+      typeof params.review.rationale === "string"
+    ) {
+      this.#notice(
+        "auto_review",
+        "Auto-review denied this command: " + params.review.rationale,
+        true,
+        { targetItemId: params.targetItemId },
+      );
+      return true;
+    }
+    return false;
+  }
+
   #handleNotification(message: CodexMethodMessage): void {
     const params = requireObject(message.params ?? {}, `${message.method} params`);
+    if (this.#backgroundFrame(message.method, params)) return;
     if (message.method === "serverRequest/resolved") {
       const providerId = params.requestId;
       if (typeof providerId === "string" || typeof providerId === "number") {
@@ -2988,6 +3295,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       return;
     }
 
+    if (this.#transcriptFrame(message.method, params)) return;
     if (this.#context.voiceCall && message.method.startsWith("thread/realtime/")) {
       if (message.method === "thread/realtime/sdp") {
         const sdp = VoiceSdpSchema.safeParse(params.sdp);
@@ -3135,8 +3443,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           ) {
             this.#activeTurn?.retry.recover();
           }
-          if (isRecord(params.item) && params.item.type === "contextCompaction")
-            this.#contextCompacted = true;
+
           if (!isRecord(params.item) || params.item.type !== "imageGeneration")
             this.#continueAnsweredTurn();
           this.#noteSubagentActivity(params.item, this.#requireCodexThreadId());
@@ -3610,12 +3917,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         delete context.stopRequested;
         if (this.#openTurns.get(childThreadId) === nativeTurn)
           this.#openTurns.delete(childThreadId);
+        const result = active.nodes.state(childThreadId)?.result;
         const closed = active.nodes.complete(
           childThreadId,
           status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed",
           { usage: this.#takeNodeUsage(active, childThreadId) },
         );
-        if (closed) context.lastEnd = closed;
+        if (closed) {
+          context.lastEnd = closed;
+          if (
+            active.root === "idle" &&
+            !active.retryPending &&
+            context.parentKey === null &&
+            status !== "interrupted"
+          )
+            active.childResults.push(result ?? status ?? "completed");
+        }
         if (nativeTurn) context.completedTurns.set(nativeTurn, closed);
         if (context.pending.length === 0) this.#settleIfDone(active);
         break;
@@ -3674,37 +3991,19 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         if (!descriptor) return;
         if (type === "imageGeneration") {
           const nodeId = active.imageGenerations.get(descriptor.callId) ?? ensure(invocation);
-          if (method === "item/started") this.#publishToolStarted(item, nodeId);
+          if (method === "item/started") this.#publishToolStarted(item, nodeId, childThreadId);
           else this.#publishItemCompleted(item, nodeId);
           break;
         }
         const nodeId = ensure(invocation);
         if (method === "item/started") {
-          if (type === "commandExecution" && !codexItemIsTerminal(item)) {
-            active.runningCommands.set(descriptor.callId, {
-              itemId: descriptor.callId,
-              nodeId,
-              ...(optionalString(item.processId)
-                ? { processId: optionalString(item.processId) }
-                : {}),
-              threadId: childThreadId,
-            });
-          }
           active.nodes.progress(
             childThreadId,
             typeof item.command === "string"
               ? `Running ${item.command}`
               : `Using ${descriptor.tool.name}`,
           );
-          this.#publish({
-            data: {
-              arguments: descriptor.arguments,
-              callId: descriptor.callId,
-              nodeId,
-              tool: descriptor.tool,
-            },
-            type: "tool.started",
-          });
+          this.#publishToolStarted(item, nodeId, childThreadId);
         } else {
           if (type === "commandExecution") active.runningCommands.delete(descriptor.callId);
           this.#publish({
@@ -3713,10 +4012,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
               isError: toolItemFailed(item),
               ...toolItemOutcome(item),
               nodeId,
-              output:
-                item.type === "mcpToolCall"
-                  ? toolOutputWithImages(codexToolOutput(item), this.#context.imageStore)
-                  : normalizeToolOutput(codexToolOutput(item)),
+              output: codexToolOutput(item, this.#context.imageStore),
             },
             type: "tool.completed",
           });
@@ -3804,9 +4100,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         break;
       }
       case "item/tool/requestUserInput": {
-        if (params.autoResolutionMs !== undefined && params.autoResolutionMs !== null) {
-          throw protocolError("Codex input Requests cannot expire or auto-resolve");
-        }
         const questions = parseInputQuestions(params.questions);
         const callId = requireString(params.itemId, "item/tool/requestUserInput params.itemId");
         const requestId = createId("request");
@@ -4080,7 +4373,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#openTurns.delete(this.#codexThreadId);
     }
     this.#restoreAdditionalContext();
-    if (active.resolvingFailure) return;
+    if (active.compacting)
+      this.#compaction(
+        active,
+        status === "completed" ? "created" : status === "interrupted" ? "stopped" : "failed",
+      );
+    if (active.resolvingFailure || active.retryPending) return;
     if (this.#context.voiceCall) {
       // A failed turn is one request that didn't go through, not the end of the call.
       // Clear any retry timer scoped to this settled turn so it cannot fire later.
@@ -4107,8 +4405,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       active.root = "idle";
       return;
     }
-    // The root answered while children it started still run: the Run waits
-    // for them in the background. Codex never wakes the root on their own.
+    // Children keep their Run so their final steps and the root’s report stay together.
     if (status === "completed" && hasChildWork(active)) {
       active.retry.recover();
       active.root = "idle";
@@ -4142,11 +4439,13 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         codexErrorInfo !== undefined ? { ...error, codexErrorInfo } : error;
       const turnMessage = optionalString(error.message)?.trim();
       const message =
+        active.stopReason ||
         optionalString(error.additionalDetails)?.trim() ||
         (turnMessage && turnMessage !== "Turn failed" ? turnMessage : undefined) ||
         active.latestError?.message ||
         turnMessage ||
         "Codex turn failed";
+      if (this.#retryFailure(active, codexErrorVariant(codexErrorInfo), message)) return;
       // On a worker, a sign-in the computer could not supply is said in
       // Opensteer's words, not the engine's advice to sign out and in there.
       const signIn = this.#server?.accountFailure;
@@ -4265,16 +4564,21 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
   }
 
-  #publishToolStarted(value: unknown, nodeId?: ExecutionNodeId): void {
+  #publishToolStarted(
+    value: unknown,
+    nodeId?: ExecutionNodeId,
+    threadId = this.#codexThreadId,
+  ): void {
     const item = requireObject(value, "item/started params.item");
     const descriptor = toolDescriptor(item);
     if (!descriptor) return;
     if (item.type === "commandExecution" && !codexItemIsTerminal(item)) {
       const active = this.#activeTurn;
-      const threadId = this.#codexThreadId;
       if (active && threadId) {
         active.runningCommands.set(descriptor.callId, {
           itemId: descriptor.callId,
+          label: optionalString(item.command) ?? "Command",
+          output: "",
           ...(nodeId ? { nodeId } : {}),
           ...(optionalString(item.processId) ? { processId: optionalString(item.processId) } : {}),
           threadId,
@@ -4400,10 +4704,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         callId: descriptor.callId,
         isError: toolItemFailed(item),
         ...toolItemOutcome(item),
-        output:
-          item.type === "mcpToolCall"
-            ? toolOutputWithImages(codexToolOutput(item), this.#context.imageStore)
-            : normalizeToolOutput(codexToolOutput(item)),
+        output: codexToolOutput(item, this.#context.imageStore),
       },
       type: "tool.completed",
     });
@@ -4411,6 +4712,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   #publishToolDelta(callId: unknown, delta: unknown): void {
     if (typeof callId !== "string" || typeof delta !== "string") return;
+    const command = this.#activeTurn?.runningCommands.get(callId);
+    if (command) command.output = utf8Tail(command.output + delta, 4096);
     this.#publish({ data: { callId, text: normalizeToolOutput(delta).text }, type: "tool.delta" });
   }
 
@@ -4420,7 +4723,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   #isActiveTurn(params: JsonObject): boolean {
     const active = this.#activeTurn;
-    if (!active) return false;
+    if (!active || active.terminal || active.retryPending) return false;
     const turnId = params.turnId;
     if (typeof turnId !== "string") return false;
     if (active.providerTurnId && active.providerTurnId !== turnId) return false;
@@ -4491,6 +4794,19 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     // the root thread is a late statement arriving while subagent discovery or
     // terminal reconciliation finishes; update the ledger baseline only.
     if (threadId === this.#codexThreadId && !active.providerTurnOpen) return;
+    if (threadId === this.#codexThreadId) {
+      this.#ensureRunStarted(active);
+      this.#publish({
+        type: "run.context-measured",
+        data: {
+          usedTokens: update.last.totalTokens,
+          ...(update.contextWindow ? { windowTokens: update.contextWindow } : {}),
+          measuredAt: Date.now(),
+          requestStartedAt: null,
+          promptCacheTtlMs: null,
+        },
+      });
+    }
     active.tokens = addTokenCounts(active.tokens, added);
     if (active.childTurns.get(threadId) === turnId && active.nodes.nodeId(threadId)) {
       active.nodeTokens.set(threadId, addTokenCounts(active.nodeTokens.get(threadId), added));
@@ -4522,6 +4838,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (active.started) return;
     active.started = true;
     this.#publish(runStartedEvent());
+    for (const failure of this.#mcpFailures.values()) this.#notice("mcp_startup", failure, true);
+    this.#mcpFailures.clear();
   }
 
   #cancelImageGenerations(active: ActiveTurn): void {
@@ -4601,13 +4919,21 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     active.retry.dispose();
     this.#cancelImageGenerations(active);
     if (!this.#publisher.claimTerminal(active)) return;
+    if (active.compacting)
+      this.#compaction(active, status === "interrupted" ? "stopped" : "created");
+    if (status === "completed" && this.#context.onBackgroundWork) {
+      for (const command of active.runningCommands.values()) {
+        this.#background.set(command.itemId, command);
+        this.#reportCommand(command);
+      }
+    }
     void this.#trackCancellation(this.#drainPendingRequests("run-ended"));
     active.toolLifetime.abort(new Error(`Codex turn ${status}`));
     try {
       if (status === "completed") this.#ensureRunStarted(active);
       this.#endNodes(active);
       this.#publishUsage(active);
-      this.#publish(runEndedEvent(status, options));
+      this.#publish(runEndedEvent(status, { ...options, nativeTurnId: active.providerTurnId }));
     } finally {
       active.rootStart?.resolve();
       active.completion.resolve();
@@ -4736,6 +5062,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     },
   ): void {
     active.retry.dispose();
+    if (active.compacting) this.#compaction(active, "failed");
     this.#cancelImageGenerations(active);
     if (!this.#publisher.claimTerminal(active)) return;
     void this.#trackCancellation(this.#drainPendingRequests("run-ended"));
@@ -4768,6 +5095,20 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           code,
           message,
           ...(providerCode ? { providerCode } : {}),
+          ...(code !== harnessUsageLimitFailureCode &&
+          code !== harnessSessionBrokenFailureCode &&
+          code !== "unauthorized" &&
+          code !== "forbidden"
+            ? {
+                ownerMessage:
+                  "Codex could not finish this reply. " +
+                  message +
+                  " " +
+                  (error.retryable
+                    ? "Try again in a moment."
+                    : "Check the last action before trying again."),
+              }
+            : {}),
           retryable: error.retryable,
           ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
         }),
@@ -4790,6 +5131,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   ): void {
     if (!this.#publisher.unusable) {
       this.#publisher.latchUnusable(error);
+      for (const command of this.#background.values())
+        this.#context.onBackgroundWork?.({
+          type: "ended",
+          id: command.itemId,
+          outcome: "failed",
+          output: error.message,
+        });
+      this.#background.clear();
       const active = this.#activeTurn;
       if (active) {
         try {
@@ -4978,6 +5327,7 @@ async function inspectCodexHarness(
       codexSourceSelection(config, context.sourceId),
       { ...context, launch, transport },
     );
+    const spawnedAt = Date.now();
     client = await CodexStdioClient.start({
       appServerArgs: codexProcessArgs(context.providerState),
       transport,
@@ -4990,7 +5340,7 @@ async function inspectCodexHarness(
     });
     await initializeCodexClient(client, {
       capabilities: { experimentalApi: true },
-      clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+      clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
     });
     const account = requireObject(
       await client.request("account/read", { refreshToken: false }),
@@ -5012,7 +5362,15 @@ async function inspectCodexHarness(
         status: "authentication-required",
       };
     }
-    const [rawModels, usage] = await Promise.all([listCodexModels(client), readCodexUsage(client)]);
+    const home =
+      isRecord(account.account) && account.account.type === "chatgpt"
+        ? codexAmbientHome(processEnvironment)
+        : undefined;
+    const [rawModels, usage, commands] = await Promise.all([
+      refreshedModels(client, home, spawnedAt, context.signal),
+      readCodexUsage(client),
+      codexCommands(client, context.workingDirectory),
+    ]);
     const parsed = codexCatalogModels(rawModels, context.sourceId);
     if (parsed.length === 0) {
       return { detail: "Codex did not report any available models", status: "unavailable" };
@@ -5021,6 +5379,7 @@ async function inspectCodexHarness(
     return {
       connections: [connection],
       detail: "Codex is signed in and ready",
+      commands,
       models: parsed,
       lightModel: resolveLightModel(parsed, codexLightModels),
       setupMethods: codexSetupMethods(context.providerState),
@@ -5042,6 +5401,66 @@ async function inspectCodexHarness(
     lifetime.abort(new Error("Codex inspection completed"));
     await client?.close().catch(() => undefined);
   }
+}
+
+async function refreshedModels(
+  client: CodexStdioClient,
+  home: string | undefined,
+  spawnedAt: number,
+  signal: AbortSignal,
+) {
+  const cached = await listCodexModels(client);
+  if (!home) return cached;
+  const until = Date.now() + 3000;
+  do {
+    signal.throwIfAborted();
+    const stamp = await readFile(join(home, "models_cache.json"), "utf8")
+      .then((text) => {
+        const value: unknown = JSON.parse(text);
+        return isRecord(value) && typeof value.fetched_at === "string"
+          ? Date.parse(value.fetched_at)
+          : NaN;
+      })
+      .catch(() => NaN);
+    if (stamp >= spawnedAt) return listCodexModels(client).catch(() => cached);
+    await delay(100, undefined, { signal });
+  } while (Date.now() < until);
+  return cached;
+}
+
+async function codexCommands(client: CodexStdioClient, cwd: string) {
+  const skills = await codexSkills(client, cwd).catch(() => []);
+  return engineCommands([
+    { name: "compact", description: "Summarize this conversation to free context." },
+    // Read for no task, so a skill of whatever project this folder is in is not one to offer.
+    ...skills
+      .filter(({ scope }) => scope !== "repo")
+      .map(({ description, name }) => ({ description, kind: "skill", name })),
+  ]);
+}
+
+/** The enabled skills Codex finds for a folder. */
+async function codexSkills(client: CodexStdioClient, cwd: string): Promise<readonly JsonObject[]> {
+  const result = await client.request("skills/list", { cwds: [cwd] });
+  if (!isRecord(result) || !Array.isArray(result.data)) return [];
+  return result.data
+    .flatMap((group) => (isRecord(group) && Array.isArray(group.skills) ? group.skills : []))
+    .filter((skill): skill is JsonObject => isRecord(skill) && skill.enabled !== false);
+}
+
+/** Codex runs a skill it reads as `$name`; a person opens with `/name`, as in every engine. */
+async function withCodexSkillMention(
+  inputs: readonly HarnessInput[],
+  skills: () => Promise<readonly JsonObject[]>,
+): Promise<readonly HarnessInput[]> {
+  const [first, ...rest] = inputs;
+  const opening = first?.content[0];
+  if (!first || !slashInput(first) || opening?.type !== "text") return inputs;
+  const name = /^\/([^\s/]+)(?=\s|$)/u.exec(opening.text)?.[1];
+  if (!name || !(await skills().catch(() => [])).some((skill) => skill.name === name))
+    return inputs;
+  const mention = { ...opening, text: `$${opening.text.slice(1)}` };
+  return [{ ...first, content: [mention, ...first.content.slice(1)] }, ...rest];
 }
 
 const codexEffortOptionId = "effort";
@@ -5660,7 +6079,7 @@ async function initializeCodexHome(
       client,
       {
         capabilities: { experimentalApi: true },
-        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+        clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
       },
       { timeoutMs: null },
     );
@@ -6232,7 +6651,7 @@ export async function renewCodexSignIn(input: CodexRenewalInput): Promise<void> 
       client,
       {
         capabilities: { experimentalApi: true },
-        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+        clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
       },
       { verifyVersion: false },
     );
@@ -6359,6 +6778,7 @@ async function codexThreadRuntimeConfig(
 ): Promise<{
   readonly config: JsonObject;
   readonly configDigest: string;
+  readonly summary: string;
   readonly developerInstructions: string | undefined;
 }> {
   const configRead = requireObject(
@@ -6416,6 +6836,7 @@ async function codexThreadRuntimeConfig(
   return {
     config: runtimeConfig,
     configDigest: codexConfigDriftDigest(effectiveConfig),
+    summary: optionalString(effectiveConfig.model_reasoning_summary) ?? "auto",
     developerInstructions:
       typeof effectiveConfig.developer_instructions === "string"
         ? effectiveConfig.developer_instructions
@@ -6631,12 +7052,14 @@ function turnOverrides(
     HarnessSessionContext,
     "accessMode" | "modelSelection" | "workspacePath" | "writableRoots"
   >,
+  summary: string,
 ): JsonObject {
   const { options } = context.modelSelection;
   const reasoningEffort = options[codexEffortOptionId];
   const serviceTier = options[codexSpeedOptionId];
   const access = codexAccessModeConfiguration(context.accessMode, context.writableRoots);
   return {
+    summary,
     approvalPolicy: access.approvalPolicy,
     approvalsReviewer: access.approvalsReviewer,
     cwd: context.workspacePath,
@@ -6737,7 +7160,7 @@ const codexOriginalImageLimits = {
 } as const;
 
 async function inputsToCodexInput(
-  inputs: readonly HarnessInput[],
+  written: readonly HarnessInput[],
   turn: Pick<HarnessRunInput, "context" | "reports"> | null,
   attachments: ReadonlyMap<string, ResolvedAttachment> | undefined,
   request: {
@@ -6745,8 +7168,10 @@ async function inputsToCodexInput(
     readonly method: string;
     /** The request's parameters around a given `input`. */
     readonly params: (input: readonly JsonObject[]) => JsonObject;
+    readonly skills: () => Promise<readonly JsonObject[]>;
   },
 ): Promise<JsonObject[]> {
+  const inputs = await withCodexSkillMention(written, request.skills);
   if (inputs.length === 0) {
     throw new OpensteerError({
       code: "bad_request",
@@ -6756,9 +7181,10 @@ async function inputsToCodexInput(
   const reportPrompt = harnessTurnPreamble(turn, (input) =>
     codexInputBody(input, attachments, false),
   );
-  const parts: JsonObject[] = reportPrompt
-    ? [{ text: reportPrompt, text_elements: [], type: "text" }]
-    : [];
+  const parts: JsonObject[] =
+    reportPrompt && !slashInput(inputs[0])
+      ? [{ text: reportPrompt, text_elements: [], type: "text" }]
+      : [];
   const copies: { readonly index: number; readonly image: ResolvedAttachment }[] = [];
   for (const input of inputs) {
     for (const part of resolvedInputSequence(input, attachments)) {
@@ -6772,6 +7198,8 @@ async function inputsToCodexInput(
       }
     }
   }
+  if (reportPrompt && slashInput(inputs[0]))
+    parts.push({ text: reportPrompt, text_elements: [], type: "text" });
   if (copies.length === 0) return parts;
   // The request is one protocol line, and Codex echoes its input back as one:
   // the copies share what the line and write buffer leave after exactly what
@@ -7256,18 +7684,20 @@ function codexImageOutput(item: JsonObject): ReturnType<typeof createToolOutput>
 }
 
 /** Select only the semantic result from Codex's provider-native item envelope. */
-function codexToolOutput(item: JsonObject): unknown {
-  switch (optionalString(item.type)) {
-    case "imageGeneration":
-      return codexImageOutput(item);
-    case "commandExecution":
-      return item.aggregatedOutput ?? "";
+function codexToolOutput(item: JsonObject, imageStore: HarnessSessionContext["imageStore"]) {
+  switch (item.type) {
+    case "commandExecution": {
+      const output = normalizeToolOutput(item.aggregatedOutput ?? "");
+      return typeof item.exitCode === "number" && Number.isSafeInteger(item.exitCode)
+        ? { ...output, exitCode: item.exitCode }
+        : output;
+    }
     case "mcpToolCall":
-      return item.result ?? item.error ?? "";
+      return toolOutputWithImages(item.result ?? item.error ?? "", imageStore);
     case "collabAgentToolCall":
-      return item.agentsStates ?? "";
+      return normalizeToolOutput(item.agentsStates ?? "");
     default:
-      return "";
+      return normalizeToolOutput("");
   }
 }
 

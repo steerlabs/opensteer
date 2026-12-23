@@ -26,6 +26,7 @@ import { NativeBrowserOverlay } from "../native-browser-overlays.js";
 import { WindowLayer } from "../window-layer.js";
 import { referenceGlyphs } from "./reference-glyphs.js";
 import { Unavailable } from "./unavailable.js";
+import { InlineFailure } from "../notice.js";
 
 /** Each line's height in the text view; lines are drawn only near the screen. */
 export const fileLineHeight = 20;
@@ -336,7 +337,7 @@ function RetryButton({ retry }: { readonly retry: () => void }) {
   return (
     <button className="btn btn--small" onClick={retry} type="button">
       <Icon name="reload" />
-      Retry
+      Try again
     </button>
   );
 }
@@ -535,11 +536,7 @@ function DownloadButton({
   };
   return (
     <>
-      {error ? (
-        <span className="form-actions__error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
       <button
         aria-busy={pending}
         aria-label={labelled ? undefined : "Download"}

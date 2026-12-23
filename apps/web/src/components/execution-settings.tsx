@@ -7,6 +7,11 @@ export interface ExecutionAccess {
   /** Null while no engine is chosen: nothing is ruled out yet. */
   readonly engine: AccessModeEngine | null;
   readonly mode: ThreadAccessMode;
+  /**
+   * The mode without the pick, which every engine is measured against. While `mode` differs, the
+   * picked engine cannot keep it, and the picker says the one it will use.
+   */
+  readonly kept?: ThreadAccessMode | undefined;
   readonly onApply: (mode: ThreadAccessMode) => Promise<void> | void;
   readonly startedByOther?: boolean | undefined;
 }

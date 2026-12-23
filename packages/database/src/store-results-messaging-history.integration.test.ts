@@ -587,7 +587,7 @@ describeStore("PostgreSQL store", (it) => {
         .execute(),
     ).rejects.toThrow(/delegations_result_message_thread_fk/u);
   });
-  it("queues a completed Assignment's return behind the parent's running turn", async ({
+  it("requeues a claimed Assignment result if the parent finishes before steering is sent", async ({
     storeFixture,
   }) => {
     const { startRunFixture, store, runDelegatedTurn, database } = storeFixture;
@@ -620,14 +620,15 @@ describeStore("PostgreSQL store", (it) => {
     await store.drainAssignmentReturn(delegated.assignment.id);
     const steered = await database
       .selectFrom("threadInputs")
-      .select(["messageId", "policy", "state", "steerCommandId"])
+      .select(["messageId", "policy", "state", "steerCommandId", "runId"])
       .where("threadId", "=", fixture.thread.id)
       .where("idempotencyKey", "=", `assignment-return:${delegated.assignment.id}`)
       .executeTakeFirstOrThrow();
     expect(steered).toMatchObject({
       policy: "queue",
-      state: "pending",
-      steerCommandId: null,
+      state: "claimed",
+      runId: fixture.run.id,
+      steerCommandId: expect.any(String),
     });
     const terminal = await store.commitRunnerEvent({
       environmentId: fixture.environmentId,
@@ -760,19 +761,18 @@ describeStore("PostgreSQL store", (it) => {
           policy: "queue",
         });
       } else {
-        // A person stopped this Run, not the task; a later Run continues it.
-        expect(
-          await database
-            .selectFrom("threadInputs")
-            .select("messageId")
-            .where("idempotencyKey", "=", `assignment-return:${delegated.assignment.id}`)
-            .executeTakeFirst(),
-        ).toBeUndefined();
         expect(assignment).toEqual({
-          resultStatus: "pending",
-          resultText: null,
-          status: "open",
+          resultStatus: "delivered",
+          resultText: "The task was stopped.",
+          status: "cancelled",
         });
+        await expect(
+          database
+            .selectFrom("threadInputs")
+            .select("policy")
+            .where("idempotencyKey", "=", `assignment-return:${delegated.assignment.id}`)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({ policy: "queue" });
       }
       await expect(store.drainAssignmentReturn(delegated.assignment.id)).resolves.toBe("settled");
     },

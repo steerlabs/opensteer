@@ -1,4 +1,3 @@
-import type { WorkOwner } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { BrowserExit } from "../top-level.js";
@@ -15,11 +14,6 @@ export interface PlaceChat {
 
 interface PlaceBar {
   readonly chat: PlaceChat | null;
-  /**
-   * Goes where the person answers what the task or connected agent in the tab asks: a task's
-   * conversation, an agent's own view. The banner's Answer.
-   */
-  readonly onAnswer: ((owner: WorkOwner) => void) | null;
   readonly tabs: ReactNode;
   /** The system's vertical bar holds the native Back, so the place's own bar leaves it out. */
   readonly verticalBar: boolean;
@@ -27,17 +21,13 @@ interface PlaceBar {
 
 const PlaceBarContext = createContext<PlaceBar>({
   chat: null,
-  onAnswer: null,
   tabs: null,
   verticalBar: false,
 });
 
 export function PlaceBarProvider(props: PlaceBar & { readonly children: ReactNode }): ReactNode {
-  const { chat, children, onAnswer, tabs, verticalBar } = props;
-  const value = useMemo(
-    () => ({ chat, onAnswer, tabs, verticalBar }),
-    [chat, onAnswer, tabs, verticalBar],
-  );
+  const { chat, children, tabs, verticalBar } = props;
+  const value = useMemo(() => ({ chat, tabs, verticalBar }), [chat, tabs, verticalBar]);
   return <PlaceBarContext.Provider value={value}>{children}</PlaceBarContext.Provider>;
 }
 
@@ -83,9 +73,4 @@ export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
 /** What a place's bar ends with (`ToolbarDock`): its chat and its Tabs button. */
 export function usePlaceDock(): Pick<PlaceBar, "chat" | "tabs"> {
   return useContext(PlaceBarContext);
-}
-
-/** Where the banner's Answer goes, or null outside a place. */
-export function usePlaceAnswer(): ((owner: WorkOwner) => void) | null {
-  return useContext(PlaceBarContext).onAnswer;
 }

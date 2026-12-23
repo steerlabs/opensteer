@@ -3966,8 +3966,6 @@ describe("the tab's own agents", () => {
 
   const chat = (container: HTMLElement) =>
     container.querySelector<HTMLElement>('[data-testid="place-chat"]');
-  const banner = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-testid="place-banner"]');
   const announced = () =>
     vi.mocked(AccessibilityInfo.announceForAccessibility).mock.calls.map(([words]) => words);
 
@@ -3983,8 +3981,6 @@ describe("the tab's own agents", () => {
       "Tokyo trip, Working here. In this tab",
     );
     expect(container.textContent).not.toContain("Compare hotels");
-    // No row of the page is taken while nobody waits on the person.
-    expect(banner(container)).toBeNull();
   });
 
   it.each([
@@ -3996,11 +3992,11 @@ describe("the tab's own agents", () => {
       accessible: "Tokyo trip, Working here. In this tab",
     },
     {
-      name: "waiting on the person, first whoever else acts",
+      name: "acting here, with another that waits on the person in its own task",
       occupants: [{ acting: true, threadId: "thread-agent" }, { threadId: "thread-trip" }],
       waiting: ["thread-trip"],
-      standing: "needs-you",
-      accessible: "Tokyo trip, Asking, and 1 more. In this tab",
+      standing: "acting",
+      accessible: "Compare hotels, Working here, and 1 more. In this tab",
     },
     {
       name: "only holding the tab",
@@ -4042,45 +4038,19 @@ describe("the tab's own agents", () => {
     await opened.render();
     expect(announced()).toEqual(["Tokyo trip is working here"]);
     // Another agent leading is said once more.
-    const base = withAgents([
-      occupied(sessionId, [{ threadId: "thread-trip" }, { threadId: "thread-agent" }]),
+    state.snapshot = withAgents([
+      occupied(sessionId, [
+        { threadId: "thread-trip" },
+        { acting: true, threadId: "thread-agent" },
+      ]),
     ]);
-    state.snapshot = {
-      ...base,
-      waitingRequests: [
-        { assignments: [], request: { id: "request-a", originatingThreadId: "thread-agent" } },
-      ],
-    } as unknown as HostSnapshot;
     await opened.render();
-    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels is asking"]);
-    expect(chat(opened.container)?.dataset["standing"]).toBe("needs-you");
+    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels is working here"]);
   });
 
   it("still announces to a screen reader with Reduce Motion on", async () => {
     await openHeld([{ acting: true, threadId: "thread-trip" }]);
     expect(announced()).toEqual(["Tokyo trip is working here"]);
-  });
-
-  it("stands a banner at the foot only while an agent waits, and Answer goes to its task", async () => {
-    const quiet = await openHeld([{ acting: true, threadId: "thread-trip" }]);
-    expect(banner(quiet.container)).toBeNull();
-    for (const root of roots.splice(0)) act(() => root.unmount());
-    const { container } = await openHeld([{ threadId: "thread-trip" }], undefined, ["thread-trip"]);
-    expect(banner(container)?.textContent).toContain("Tokyo trip is asking");
-    press(banner(container)!, "Answer");
-    expect(state.dispatch).toHaveBeenLastCalledWith({
-      name: "Thread",
-      params: { deploymentId: "deployment-a", threadId: "thread-trip" },
-      type: "PUSH",
-    });
-    // With that task under the page, Answer goes back to it.
-    state.dispatch.mockClear();
-    state.routes = [
-      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
-      { key: "page", name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
-    ];
-    press(banner(container)!, "Answer");
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP", count: 1 });
   });
 
   /** A browser with three pages: this one, one the conversation uses, and one nobody does. */
@@ -5159,7 +5129,7 @@ describe("a Cloud Computer's browser", () => {
     expect(container.textContent).toContain(
       "Your browser restarted, so text you hadn’t sent may be gone.",
     );
-    await pressAsync(container, "Dismiss");
+    await pressAsync(container, "Close");
     expect(container.textContent).not.toContain("This page reloaded");
   });
 
@@ -5172,7 +5142,7 @@ describe("a Cloud Computer's browser", () => {
     expect(container.textContent).toContain(
       "It was closed to free memory and opened again from its address.",
     );
-    await pressAsync(container, "Dismiss");
+    await pressAsync(container, "Close");
     expect(container.textContent).not.toContain("This page reloaded");
   });
 

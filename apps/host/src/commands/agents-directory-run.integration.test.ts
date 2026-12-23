@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { ThreadAccessMode, ThreadId } from "@opensteer/core";
+import { ModelSelectionSchema, type ThreadAccessMode } from "@opensteer/core";
 import { TriggerStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import type { HostToRunnerMessage } from "@opensteer/protocol";
@@ -15,7 +15,6 @@ import {
   waitForMessage,
 } from "../runtime/private-machine-host.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
-import { testRpcData } from "../server/test-host-api-request.js";
 
 async function directoryHome(test: TestContext) {
   const database = await cloneTestDatabase("host");
@@ -38,24 +37,19 @@ async function directoryTask(test: TestContext, mode: ThreadAccessMode) {
     automations: true,
   });
   close.unshift(() => machine.close());
-  const { thread } = (await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      environmentId: machine.environmentId,
-      harnessInstanceId: machine.harnessInstanceId,
-      idempotencyKey: randomUUID(),
-      modelSelection: {
-        modelId: "gpt-5.6-sol",
-        options: { effort: "low" },
-        providerId: "openai",
-      },
-      title: "Directory",
-      accessMode: mode,
-      type: "thread.create",
-    } as never,
-    { headers: host.ownerHeaders },
-  )) as { thread: { id: ThreadId } };
+  const { thread } = await host.store.createThread({
+    createdBy: host.ownerId,
+    environmentId: machine.environmentId,
+    harnessInstanceId: machine.harnessInstanceId,
+    idempotencyKey: randomUUID(),
+    modelSelection: ModelSelectionSchema.parse({
+      modelId: "gpt-5.6-sol",
+      options: { effort: "low" },
+      providerId: "openai",
+    }),
+    title: "Directory",
+    accessMode: mode,
+  });
   const readAs = async (token: string) => {
     const client = new Client({ name: "agents-directory-run", version: "1" });
     close.unshift(() => client.close());

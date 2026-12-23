@@ -1015,21 +1015,16 @@ function Focused(
   );
   const onAsk = paired ? askBeside : askAway;
   // A task opens its conversation (beside the page while paired); a connected agent its own view.
-  const openOwner = useCallback(
-    (owner: WorkOwner, beside: boolean) => {
-      if (owner.kind === "task") (beside ? showBeside : openThread)(owner.threadId);
+  const onOpenAgent = useCallback(
+    (owner: WorkOwner) => {
+      if (owner.kind === "task") (paired ? showBeside : openThread)(owner.threadId);
       else
         navigation.dispatch(
           StackActions.push("AgentView", { deploymentId, connectionId: owner.connectionId }),
         );
     },
-    [deploymentId, navigation, openThread, showBeside],
+    [deploymentId, navigation, openThread, paired, showBeside],
   );
-  const onOpenAgent = useCallback(
-    (owner: WorkOwner) => openOwner(owner, paired),
-    [openOwner, paired],
-  );
-  const onAnswer = useCallback((owner: WorkOwner) => openOwner(owner, false), [openOwner]);
   // A choice made in a sheet over this tab, handed back as it closed: done as the bar does it.
   const handed = route.chosen ?? null;
   const latestChoice = useRef({ navigation, onAsk, onOpenAgent });
@@ -1271,7 +1266,6 @@ function Focused(
   return (
     <PlaceBarProvider
       chat={chat}
-      onAnswer={onAnswer}
       tabs={tabsButton}
       // A web page's own controls stand where the vertical bar's native Back would.
       verticalBar={verticalBar && viewer.kind !== "page"}

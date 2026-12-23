@@ -15,7 +15,7 @@ import {
   isTabPinned,
   keepPinnedTab,
   pinRefusal,
-  pinState,
+  pinWorking,
   pinTabInput,
   tabTakesPin,
   unpinTabInput,
@@ -108,14 +108,11 @@ describe("what is sent", () => {
 describe("what a pin says of the agents in it", () => {
   const inIt = (threadId: string, acting = false) =>
     ({ acting, owner: { kind: "task", threadId } }) as unknown as PlaceOccupant;
-  const tone = (asking: string) => (threadId: string) =>
-    threadId === asking ? ("needs-you" as const) : undefined;
 
-  it("puts the one waiting for the person before any at work", () => {
-    expect(pinState([], () => undefined)).toBeNull();
-    expect(pinState([inIt("a")], () => undefined)).toBeNull();
-    expect(pinState([inIt("a"), inIt("b", true)], () => undefined)).toBe("working");
-    expect(pinState([inIt("a"), inIt("b", true)], tone("a"))).toBe("needs-you");
+  it("says only whether one is at work", () => {
+    expect(pinWorking([])).toBe(false);
+    expect(pinWorking([inIt("a")])).toBe(false);
+    expect(pinWorking([inIt("a"), inIt("b", true)])).toBe(true);
   });
 });
 

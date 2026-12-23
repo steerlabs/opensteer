@@ -212,7 +212,7 @@ export const FilePiece = memo(function FilePiece({
           className="shelf-piece__action shelf-piece__action--retry"
           disabled={disabled}
           onClick={() => onRetry([piece.key])}
-          title="Retry"
+          title="Try again"
           type="button"
         >
           <Icon name="reload" />

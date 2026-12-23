@@ -13,7 +13,6 @@ import type { Kysely } from "kysely";
 import { runHoldsCompletion } from "./work-predicates.js";
 import "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
-import { publishedMessagePredicate } from "./message-visibility.js";
 import { messagesFromRows } from "./thread-row-mappers.js";
 import { readPendingConnectionRequest } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
@@ -47,9 +46,8 @@ export function readThreadWaitSnapshot(
         });
       const visible = tx
         .selectFrom("messages")
-        .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
         .where("messages.threadId", "=", input.threadId)
-        .where(publishedMessagePredicate("threadInputs"));
+        .where("messages.published", "=", true);
       let after = input.afterSequence;
       if (input.afterMessageId) {
         const anchor = await visible

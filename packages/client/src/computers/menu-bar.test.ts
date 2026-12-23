@@ -49,7 +49,7 @@ const base: MenuBarInput = {
   deviceHomes: [],
   stop: { phase: "running", stoppedAt: null, problem: null },
   thisMac: null,
-  needsYou: new Map(),
+  answered: new Set(),
   local: { apps: [], tabs: [] },
   homeWork: null,
   openAtLogin: { on: true, available: true },
@@ -70,7 +70,7 @@ describe("menu bar header", () => {
     expect(status.title).toBe("Opensteer");
     expect(status.homes).toEqual([]);
     expect(status.noHome).toBe("This Mac isn’t added to Opensteer yet.");
-    expect(status.icon).toEqual({ attention: false, unreachable: false, stopped: false });
+    expect(status.icon).toEqual({ unreachable: false, stopped: false });
     expect(status.thisMacNote).toBeNull();
   });
 
@@ -127,7 +127,7 @@ describe("menu bar header", () => {
         ...base,
         deviceHomes: [{ ...office(), kind }],
         stop: { phase: "stopped", stoppedAt: null, problem: null },
-        needsYou: new Map([["dep_office", null]]),
+        answered: new Set(),
       });
       expect([stopped.homes[0]?.status, stopped.stop.offline]).toEqual([away, offline]);
     },
@@ -179,84 +179,6 @@ describe("menu bar header", () => {
 
   it("draws the slash only when no Home can be reached", () => {
     expect(menuBarStatus({ ...base, deviceHomes: [office("failed")] }).icon.unreachable).toBe(true);
-  });
-});
-
-describe("questions waiting", () => {
-  const homes = (...ids: string[]) =>
-    ids.map((id) => ({ ...office(), deploymentId: id, name: id.slice(4) }));
-
-  it("adds up the Homes that answered and opens the first that has any", () => {
-    const status = menuBarStatus({
-      ...base,
-      deviceHomes: homes("dep_home", "dep_office", "dep_lab"),
-      needsYou: new Map([
-        ["dep_home", 0],
-        ["dep_office", 2],
-        ["dep_lab", 1],
-      ]),
-    });
-    expect(status.needsYou).toEqual({
-      line: "3 waiting for your answer",
-      deploymentId: "dep_office",
-      partial: false,
-    });
-    expect(status.icon.attention).toBe(true);
-    expect(
-      menuBarStatus({
-        ...base,
-        deviceHomes: homes("dep_home"),
-        needsYou: new Map([["dep_home", 1]]),
-      }).needsYou?.line,
-    ).toBe("1 waiting for your answer");
-  });
-
-  it("says a count is partial while another Home has not answered or could not be read", () => {
-    const deviceHomes = homes("dep_office", "dep_lab");
-    expect(
-      menuBarStatus({ ...base, deviceHomes, needsYou: new Map([["dep_office", 2]]) }).needsYou,
-    ).toEqual({
-      line: "At least 2 waiting for your answer",
-      deploymentId: "dep_office",
-      partial: true,
-    });
-    expect(
-      menuBarStatus({
-        ...base,
-        deviceHomes,
-        needsYou: new Map([
-          ["dep_office", 2],
-          ["dep_lab", null],
-        ]),
-      }).needsYou?.line,
-    ).toBe("At least 2 waiting for your answer");
-  });
-
-  it("never turns a Home it could not read into a zero, and is silent when all answered none", () => {
-    const deviceHomes = homes("dep_office", "dep_lab");
-    const unread = menuBarStatus({
-      ...base,
-      deviceHomes,
-      needsYou: new Map([
-        ["dep_office", 0],
-        ["dep_lab", null],
-      ]),
-    });
-    expect(unread.needsYou).toEqual({
-      line: "Couldn’t check lab for questions waiting",
-      deploymentId: "dep_lab",
-      partial: true,
-    });
-    const clear = menuBarStatus({
-      ...base,
-      deviceHomes,
-      needsYou: new Map([
-        ["dep_office", 0],
-        ["dep_lab", 0],
-      ]),
-    });
-    expect(clear.needsYou).toBeNull();
-    expect(clear.icon.attention).toBe(false);
   });
 });
 
@@ -537,7 +459,7 @@ describe("This Mac and Stop everything", () => {
     const status = menuBarStatus({
       ...base,
       deviceHomes: [office("disabled")],
-      needsYou: new Map([["dep_office", 0]]),
+      answered: new Set(["dep_office"]),
       stop: { phase: "stopped", stoppedAt: "2026-11-20T10:42:00.000Z", problem: null },
     });
     expect(status.stop).toEqual({
@@ -548,7 +470,7 @@ describe("This Mac and Stop everything", () => {
       confirmed: null,
     });
     expect(status.homes[0]?.status).toBe("Stopped on this Mac");
-    expect(status.icon).toEqual({ attention: false, unreachable: false, stopped: true });
+    expect(status.icon).toEqual({ unreachable: false, stopped: true });
   });
 
   it("says the Home shows this Mac as stopped too, once its row for this Mac does", () => {
@@ -586,7 +508,7 @@ describe("This Mac and Stop everything", () => {
       const status = menuBarStatus({
         ...base,
         deviceHomes: [home],
-        needsYou: new Map([["dep_office", null]]),
+        answered: new Set(),
         stop: { phase: "stopped", stoppedAt: "2026-11-20T10:42:00.000Z", problem: null },
       });
       expect(status.homes[0]?.reachable).toBe(false);

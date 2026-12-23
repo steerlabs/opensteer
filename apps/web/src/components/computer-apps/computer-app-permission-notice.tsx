@@ -4,7 +4,7 @@ import {
 } from "@opensteer/client/integrations";
 import type { MachineSummary } from "@opensteer/protocol";
 import { Link } from "react-router";
-import { Icon } from "../icon.js";
+import { Notice } from "../notice.js";
 
 /**
  * A computer app's setup blocker, kept separate from its configured access.
@@ -37,8 +37,7 @@ export function ComputerAppPermissionNotice({
   });
 
   return (
-    <div className="computer-apps__permission notice notice--warn" role="status">
-      <Icon name="alert-circle" />
+    <Notice live tone="caution">
       <div className="computer-apps__permission-copy">
         <strong>{notice ? notice.title : `${appName} needs setup on ${machineName}`}</strong>
         {notice ? (
@@ -55,6 +54,6 @@ export function ComputerAppPermissionNotice({
           Review setup
         </Link>
       ) : null}
-    </div>
+    </Notice>
   );
 }

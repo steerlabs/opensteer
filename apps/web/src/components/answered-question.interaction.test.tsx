@@ -235,7 +235,7 @@ it("keeps the preview on a failed read and retries in place", async () => {
     .mockResolvedValue(answered());
   const { node, toggle } = render(read);
   toggle();
-  await vi.waitFor(() => expect(node.textContent).toContain("Retry"), { timeout: 3000 });
+  await vi.waitFor(() => expect(node.textContent).toContain("Try again"), { timeout: 3000 });
   expect(node.textContent).toContain(typed.slice(0, 400));
   const retry = node.querySelector<HTMLButtonElement>('[role="status"] button')!;
   await act(async () => retry.click());

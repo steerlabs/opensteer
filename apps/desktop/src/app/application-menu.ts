@@ -169,13 +169,13 @@ function homeUiItems(homeUi: HomeUiActions): MenuItemConstructorOptions[] {
   return [
     {
       id: "standard-opensteer",
-      label: "Use Standard Interface…",
+      label: "Use Standard…",
       visible: false,
       click: homeUi.useStandard,
     },
     {
       id: "restore-opensteer",
-      label: "Restore Custom Interface…",
+      label: "Use Custom",
       visible: false,
       click: () => homeUi.settings(true),
     },

@@ -1,9 +1,11 @@
 /** What can be done with a message, in the menu's order, and how it is grouped. */
 export interface MessageAction {
   readonly group: number;
-  readonly id: "activity" | "copy" | "copy-whole" | "reply" | "report" | "select" | "share";
+  readonly id:
+    "activity" | "copy" | "copy-whole" | "fork" | "reply" | "report" | "select" | "share";
   /** The system's own symbol for each; iOS draws SF Symbols by name. */
   readonly image:
+    | "arrow.triangle.branch"
     | "arrowshape.turn.up.left"
     | "doc.on.clipboard"
     | "doc.on.doc"
@@ -19,6 +21,8 @@ export interface MessageActionOptions {
   readonly code?: boolean | undefined;
   /** Given, Run details opens what the reply did on the way. */
   readonly onActivity?: (() => void) | undefined;
+  /** Given, Fork from here copies the task up to this message. */
+  readonly onFork?: (() => void) | undefined;
   /** Given, Reply quotes the message into this conversation's composer. */
   readonly onReply?: (() => void) | undefined;
   /** What an agent wrote can be reported, by the message's id; a person's own words can't. */
@@ -37,6 +41,16 @@ export function messageActions(options: MessageActionOptions): readonly MessageA
     ...(options.onReply === undefined
       ? []
       : [{ group: 0, id: "reply", image: "arrowshape.turn.up.left", title: "Reply" } as const]),
+    ...(options.onFork === undefined
+      ? []
+      : [
+          {
+            group: 0,
+            id: "fork",
+            image: "arrow.triangle.branch",
+            title: "Fork from here",
+          } as const,
+        ]),
     ...(wordless
       ? []
       : [

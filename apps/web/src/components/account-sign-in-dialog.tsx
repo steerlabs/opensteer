@@ -10,6 +10,8 @@ import { copyText } from "@opensteer/shared/clipboard";
 import { Dialog } from "./dialog.js";
 import { ExternalLink } from "./external-link.js";
 import { Icon, type IconName } from "./icon.js";
+import { InlineFailure, Notice } from "./notice.js";
+import { useStandingPopUp } from "./pop-up.js";
 
 const copiedDwellMs = 2_000;
 
@@ -221,9 +223,9 @@ export function AccountSignInDialog({
       </>
     );
     body = (
-      <div className="notice notice--warn" role="status">
+      <Notice live tone="caution">
         {state.accountLabel} is already added. Your browser may have used that account.
-      </div>
+      </Notice>
     );
   } else if (state.kind === "failed") {
     footer = (
@@ -234,11 +236,7 @@ export function AccountSignInDialog({
         </button>
       </>
     );
-    body = (
-      <div className="notice notice--error" role="alert">
-        {state.message}
-      </div>
-    );
+    body = <InlineFailure>{state.message}</InlineFailure>;
   } else if (failure !== null && !pending) {
     footer = (
       <>
@@ -249,16 +247,12 @@ export function AccountSignInDialog({
         </button>
       </>
     );
-    body = (
-      <div className="notice notice--error" role="alert">
-        {failure}
-      </div>
-    );
+    body = <InlineFailure>{failure}</InlineFailure>;
   } else if (view?.kind === "disconnected") {
     body = (
-      <div className="notice notice--warn" role="status">
+      <Notice live tone="caution">
         {whereLabel} is offline. Sign-in continues when it’s back.
-      </div>
+      </Notice>
     );
   } else if (method?.kind === "secret-input") {
     const placeholder = method.inputPlaceholder;
@@ -285,11 +279,7 @@ export function AccountSignInDialog({
           submit();
         }}
       >
-        {failure !== null ? (
-          <div className="notice notice--error" role="alert">
-            {failure}
-          </div>
-        ) : null}
+        {failure !== null ? <InlineFailure>{failure}</InlineFailure> : null}
         <div className="field">
           <label className="field__label" htmlFor="account-sign-in-secret">
             {pending?.inputPrompt ?? method.inputLabel}
@@ -400,9 +390,7 @@ export function AccountSignInDialog({
           Sign in on the page that opens. Opensteer will finish automatically when you’re done.
         </p>
         {failure !== null || relay.error !== null ? (
-          <div className="notice notice--error" role="alert">
-            {failure ?? relay.error}
-          </div>
+          <InlineFailure>{failure ?? relay.error}</InlineFailure>
         ) : null}
         {relay.status === "submitting" && failure === null ? (
           <Status>Finishing sign-in…</Status>
@@ -462,9 +450,7 @@ export function AccountSignInDialog({
           and the tab closes when you’re done.
         </p>
         {failure !== null || homeBrowser.error !== null ? (
-          <div className="notice notice--error" role="alert">
-            {failure ?? homeBrowser.error}
-          </div>
+          <InlineFailure>{failure ?? homeBrowser.error}</InlineFailure>
         ) : null}
         {copyLink(() => setHere(true))}
       </div>
@@ -490,9 +476,7 @@ export function AccountSignInDialog({
           Sign in on the page that opens. Opensteer will finish automatically.
         </p>
         {failure !== null || openError !== null ? (
-          <div className="notice notice--error" role="alert">
-            {failure ?? openError}
-          </div>
+          <InlineFailure>{failure ?? openError}</InlineFailure>
         ) : null}
         {opened && failure === null ? (
           <Status>Waiting for you to finish in your browser…</Status>
@@ -547,9 +531,7 @@ export function AccountSignInDialog({
       >
         <p className="account-sign-in__lead">Sign in on the page that opens.</p>
         {failure !== null || openError !== null ? (
-          <div className="notice notice--error" role="alert">
-            {failure ?? openError}
-          </div>
+          <InlineFailure>{failure ?? openError}</InlineFailure>
         ) : null}
         {copyLink(() => setOpened(true))}
         <label className="field">
@@ -657,7 +639,7 @@ function CopyLink({
       </span>
       {copy === "failed" ? (
         <label className="field" role="alert">
-          <span className="account-sign-in__warning">Couldn’t copy. Copy it from here.</span>
+          <span>Couldn’t copy. Copy it from here.</span>
           <input
             aria-label="Sign-in link"
             className="text-input"
@@ -709,19 +691,15 @@ function DeviceCode({
         </button>
       </div>
       {copy === "failed" ? (
-        <p className="account-sign-in__warning" role="alert">
-          Couldn’t copy. Select the code and copy it yourself.
-        </p>
+        <InlineFailure>Couldn’t copy. Select the code and copy it yourself.</InlineFailure>
       ) : null}
       {view.codeReplaced ? (
-        <div className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           You have a new code. Use this one.
-        </div>
+        </Notice>
       ) : null}
       {failure !== null || openError !== null ? (
-        <div className="notice notice--error" role="alert">
-          {failure ?? openError}
-        </div>
+        <InlineFailure>{failure ?? openError}</InlineFailure>
       ) : null}
       {link}
       {opened && failure === null ? (
@@ -765,19 +743,13 @@ export function AccountSignInAside({
       onReturn();
     }
   }, [onDone, onReturn, state]);
-  return (
-    <div className="notice notice--accent account-sign-in-aside" role="status">
-      <div>
-        {state.kind === "finishing"
-          ? "Signed in. Finishing up…"
-          : `${title}: finish signing in in the browser tab.`}
-      </div>
-      <button className="btn btn--small" onClick={onReturn} type="button">
-        Back to sign-in
-      </button>
-      <button className="btn btn--small btn--ghost" onClick={onCancel} type="button">
-        Cancel
-      </button>
-    </div>
-  );
+  useStandingPopUp("account-sign-in", {
+    action: { label: "Back to sign-in", run: onReturn },
+    detail: state.kind === "finishing" ? "Finishing up…" : "Finish signing in in the browser tab.",
+    icon: "key",
+    onClose: onCancel,
+    title: state.kind === "finishing" ? "Signed in" : title,
+    tone: "asking",
+  });
+  return null;
 }

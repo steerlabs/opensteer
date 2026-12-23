@@ -21,9 +21,9 @@ function localUpdateAction(
     return { label: update.follows ? "Restart now" : "Restart to update", mode: "install" };
   const downloadFailed = update.status === "error" && update.failed === "download";
   if (update.follows) {
-    if (!update.follows.reachable) return { label: "Check again", mode: "check" };
+    if (!update.follows.reachable) return { label: "Try again", mode: "check" };
     if (downloadFailed || notAppliedUpdate(update)) return { label: "Try again", mode: "stage" };
-    if (update.status === "error" || error) return { label: "Check again", mode: "check" };
+    if (update.status === "error" || error) return { label: "Try again", mode: "check" };
     return null;
   }
   if (update.status === "available" || downloadFailed)

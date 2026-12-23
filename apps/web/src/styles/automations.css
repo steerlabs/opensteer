@@ -429,11 +429,6 @@
   gap: var(--space-8);
 }
 
-.automation-time .form-actions__error {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-
 .automation-problem__body {
   display: flex;
   flex: 1;
@@ -461,20 +456,6 @@
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.automation-problem__error {
-  max-height: 7.5em;
-  margin: 0;
-  padding: var(--space-8) var(--space-10);
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--surface-code);
-  color: var(--text-soft);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .automation-facts {
@@ -593,15 +574,6 @@
   gap: var(--space-2) var(--space-8);
   color: var(--text-soft);
   font-size: var(--text-md);
-}
-
-.automation-run__error {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  color: var(--red-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .automation-run__output {

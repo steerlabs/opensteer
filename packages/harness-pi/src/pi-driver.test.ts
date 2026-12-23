@@ -14,6 +14,7 @@ import {
   harnessUsageLimitFailureCode,
   type HarnessInstanceId,
   type Message,
+  backgroundWakeCause,
 } from "@opensteer/core";
 import {
   threadTitlePrompt,
@@ -148,6 +149,7 @@ describe("Pi model catalog", () => {
       ["anthropic", "claude-opus-4-8", "claude-opus-4-8"],
       ["anthropic", "claude-haiku-4-5", "claude-haiku-4-5"],
     ]);
+    expect(result.commands?.map((c) => c.name)).toEqual(["compact", "skill:review", "check"]);
     // Only the source's own provider is offered; a catalog carries many.
     expect(result.models.every((model) => model.providerId === "anthropic")).toBe(true);
     // Pi's registry states each model's input modalities, so the descriptors
@@ -650,6 +652,89 @@ describe("Pi credentials", () => {
 });
 
 describe("Pi sessions", () => {
+  it.each(["native-child", "native-wake"])(
+    "adopts %s without submitting a duplicate prompt",
+    async (scenario) => {
+      const f = await setup({ scenario });
+      const wake = Promise.withResolvers<string>();
+      const session = await f.adapter.startSession({
+        ...f.context,
+        onBackgroundWork: (event) => {
+          if (event.type === "ended" && event.wakeId) wake.resolve(event.wakeId);
+        },
+      });
+      const observer = observe(session.events);
+      try {
+        await session.execute(f.turn("hello"));
+        if (scenario === "native-wake") {
+          const wakeId = await wake.promise;
+          const follow = f.turn("wake");
+          await session.execute({
+            ...follow,
+            inputs: [
+              {
+                ...follow.inputs[0]!,
+                author: { kind: "platform", cause: backgroundWakeCause, referenceId: wakeId },
+                kind: "continuation",
+              },
+            ],
+          });
+        } else {
+          expect(observer.events).toContainEqual({
+            type: "run.phase",
+            data: { phase: "background", holdsCompletion: true },
+          });
+        }
+        expect(observer.events.filter((e) => e.type === "run.completed")).toHaveLength(
+          scenario === "native-child" ? 1 : 2,
+        );
+        expect(JSON.stringify(observer.events)).toContain("Follow-up");
+        expect((await f.capture()).filter((event) => event.type === "prompt")).toHaveLength(1);
+      } finally {
+        await f.adapter.close();
+        await observer.done;
+      }
+    },
+  );
+
+  it("answers native dialogs, separates command tails and sends compact through RPC", async () => {
+    const f = await setup({ scenario: "dialogs" });
+    const session = await f.adapter.startSession(f.context);
+    const observer = observe(session.events);
+    try {
+      const running = session.execute(f.turn("/check"));
+      let n = 0;
+      for (const value of ["Two", "no", "Tim"]) {
+        const opened = await waitForOccurrence(observer, "request.opened", ++n);
+        expect(opened.data.request.kind).toBe("harness.input");
+        await session.resolveRequest(opened.data.request.id, {
+          kind: "form",
+          answers: { answer: [value] },
+        });
+      }
+      await running;
+      await session.execute(f.turn("/compact keep tests"));
+      const messages = await f.capture();
+      expect(messages).toContainEqual(
+        expect.objectContaining({ type: "compact", customInstructions: "keep tests" }),
+      );
+      expect(messages).toContainEqual(expect.objectContaining({ id: "confirm", confirmed: false }));
+      expect(messages).toContainEqual(expect.objectContaining({ id: "select", value: "Two" }));
+      expect(messages).toContainEqual(expect.objectContaining({ id: "input", value: "Tim" }));
+      expect(
+        observer.events.filter((e) => e.type === "tool.delta").map((e) => e.data.text),
+      ).toEqual(["one", "2", "!"]);
+      expect(
+        observer.events.filter((e) => e.type === "tool.completed").map((e) => e.data),
+      ).toMatchObject([
+        { callId: "a", isError: false, output: { exitCode: 0 } },
+        { callId: "b", isError: true, output: { exitCode: 3 } },
+      ]);
+    } finally {
+      await f.adapter.close();
+      await observer.done;
+    }
+  });
   it("starts the process the Runner's way and proves the extension loaded", async () => {
     const fixture = await setup();
     const session = await fixture.adapter.startSession(fixture.context);
@@ -693,6 +778,7 @@ describe("Pi sessions", () => {
     expect(normalizedTypes(observer.events)).toEqual([
       "run.started",
       "assistant.delta",
+      "run.context-measured",
       "assistant.message",
       "run.usage",
       "run.completed",
@@ -1369,6 +1455,7 @@ describe("Pi sessions", () => {
     expect(normalizedTypes(observer.events)).toEqual([
       "run.started",
       "assistant.delta",
+      "run.context-measured",
       "run.usage",
       "run.failed",
     ]);
@@ -1473,6 +1560,7 @@ describe("Pi sessions", () => {
       "reasoning.delta",
       "reasoning.completed",
       "assistant.delta",
+      "run.context-measured",
       "assistant.message",
       "run.usage",
       "run.completed",

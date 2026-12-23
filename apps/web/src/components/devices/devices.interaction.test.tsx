@@ -24,7 +24,8 @@ import { PhoneSection } from "../computers/phone-section.js";
 import { turnOnDeviceAccess } from "../thread-device-access-action.js";
 import { DeviceAccessNotice, useAccessSwitch } from "./device-access-switches.js";
 import { DeviceRemovedScreen } from "./device-removed.js";
-import { FinishSetupBar, SetUpThisMac } from "./set-up-this-mac.js";
+import { PopUpProvider } from "../pop-up.js";
+import { FinishSetup, SetUpThisMac } from "./set-up-this-mac.js";
 import { useThisDeviceLifecycle, type ThisDevice } from "./this-device.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -155,15 +156,15 @@ function Shell({ setup }: { readonly setup: Awaited<ReturnType<typeof attach>> }
       </ShellContext>
     );
   return (
-    <div>
-      <FinishSetupBar device={device} />
+    <PopUpProvider>
+      <FinishSetup device={device} />
       <p data-testid="membership">{device.membership.state}</p>
       <p data-testid="cause">{device.cause?.kind ?? "none"}</p>
       <p>{device.cause && "detail" in device.cause ? device.cause.detail : null}</p>
       <button onClick={() => void device.leave()} type="button">
         Sign out and remove this computer
       </button>
-    </div>
+    </PopUpProvider>
   );
 }
 
@@ -182,7 +183,7 @@ async function render(setup: Awaited<ReturnType<typeof attach>>) {
 async function waitForText(text: string | RegExp, what: string) {
   await vi.waitFor(
     () => {
-      const content = container().textContent ?? "";
+      const content = document.body.textContent ?? "";
       if (typeof text === "string" ? !content.includes(text) : !text.test(content))
         throw new Error(`Never showed ${what}: ${content}`);
     },
@@ -191,7 +192,7 @@ async function waitForText(text: string | RegExp, what: string) {
 }
 
 function button(name: string): HTMLButtonElement {
-  const found = [...container().querySelectorAll("button, a")].find(
+  const found = [...document.querySelectorAll<HTMLElement>("button, a")].find(
     (element) => element.textContent?.trim() === name,
   );
   if (!found) throw new Error(`No ${name} control`);

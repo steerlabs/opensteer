@@ -2,7 +2,7 @@ import {
   ChannelOwnerLinkSchema,
   ChromePairingSchema,
   HarnessSignInProposalSchema,
-  InterfaceReviewProposalSchema,
+  InterfaceChoiceSchema,
   IphoneScreenAttachProposalSchema,
   PluginLinkProposalSchema,
   PluginWebhookProposalSchema,
@@ -59,7 +59,7 @@ export interface CommandRequestRow extends CommandReviewRow {
 
 const pairingGoal = IphoneScreenAttachProposalSchema.omit({ idempotencyKey: true });
 const signInGoal = HarnessSignInProposalSchema.omit({ idempotencyKey: true });
-const reviewGoal = InterfaceReviewProposalSchema.omit({ idempotencyKey: true });
+const interfaceGoal = InterfaceChoiceSchema.omit({ idempotencyKey: true });
 const webhookGoal = PluginWebhookProposalSchema.omit({ idempotencyKey: true });
 const pluginGoal = PluginLinkProposalSchema.omit({ idempotencyKey: true });
 const chromeGoal = ChromePairingSchema.omit({ idempotencyKey: true });
@@ -130,10 +130,10 @@ function personalAction(part: CommandRequestPart) {
     }
     case "ui.activate":
       return {
-        action: reviewGoal.safeParse(part.command).data,
-        needs: "Your review",
+        action: interfaceGoal.safeParse(part.command).data,
+        needs: "Your choice",
         heading: "Requested interface",
-        line: "Review the interface before switching. Only you can apply this change.",
+        line: "Only you can switch interfaces.",
         continues: "Switching interfaces continues the task.",
       };
     default:

@@ -1,15 +1,22 @@
+import {
+  sealRequestResponse,
+  type RequestResponseVault,
+} from "../identity/request-response-vault.js";
+import { newTaskSelection } from "../agents/new-task-selection.js";
 import type { AuthSessionId } from "@opensteer/core";
 import {
   threadAccessModeAtMost,
+  createId,
   DEFAULT_THREAD_ACCESS_MODE,
+  provisionalThreadTitle,
   isAbsoluteThreadFolder,
   isPlaceContentPart,
-  normalizeThreadFolder,
   OpensteerError,
   type UserId,
   type EnvironmentId,
   type HarnessId,
   type ThreadAccessMode,
+  type AllowedModels,
   type ModelSelection,
   type ThreadId,
   harnessDriverLabel,
@@ -23,7 +30,7 @@ import type {
 } from "@opensteer/database";
 import { earlierBootProvenContained, personTaskReader } from "@opensteer/database";
 import type { CommandService, RunnerRegistry } from "@opensteer/orchestration";
-import type { HarnessInstanceCatalog, HarnessModelDescriptor } from "@opensteer/protocol";
+import type { BackgroundWorkOutput, HarnessInstanceCatalog } from "@opensteer/protocol";
 import {
   matchModelSelection,
   modelOptionUnavailableMessage,
@@ -42,6 +49,19 @@ type ThreadActor =
       readonly userId: UserId;
     }
   | AgentCaller;
+export function assertTaskFolderAccess(actor: ThreadActor, folder: string | undefined) {
+  if (
+    folder &&
+    actor.kind !== "person" &&
+    isAbsoluteThreadFolder(folder) &&
+    actor.accessMode !== "full-access"
+  )
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "Folders outside Agent home require full access",
+    });
+}
+
 /** The person reads as the person; an agent reads a task as its caller. */
 function actorReader(actor: ThreadActor): TaskReader {
   return actor.kind === "person" ? personTaskReader : callerReader(actor);
@@ -61,13 +81,20 @@ export type ThreadServiceStore = Pick<
   OpensteerStore,
   | "clearThreadStartHold"
   | "confirmThreadUnconfirmedStop"
-  | "findThreadCreationByIdempotency"
+  | "getAllowedModels"
   | "getEnvironment"
+  | "findThreadCreationByIdempotency"
+  | "getAgentHomeSettings"
+  | "getExecutionPreferences"
+  | "listHarnessInstances"
+  | "listHarnessCatalogs"
+  | "listEnvironments"
   | "getHarnessCatalog"
   | "getHarnessInstance"
   | "hasAcceptedThreadInput"
   | "readTask"
   | "readThreadUnconfirmedStop"
+  | "stopBackgroundWork"
 > & {
   readonly requests?: Pick<
     OpensteerStore["requests"],
@@ -77,6 +104,7 @@ export type ThreadServiceStore = Pick<
 export class ThreadService {
   readonly options: {
     readonly store: ThreadServiceStore;
+    readonly requestResponseVault?: RequestResponseVault;
     readonly commands: CommandService;
     readonly runners: Pick<
       RunnerRegistry,
@@ -86,9 +114,9 @@ export class ThreadService {
       | "identityForEnvironment"
       | "attachmentInputFailure"
     > &
-      Partial<Pick<RunnerRegistry, "recheckThreadStop">>;
+      Partial<Pick<RunnerRegistry, "recheckThreadStop" | "readBackgroundWork">>;
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
-    readonly browser: Pick<BrowserService, "announceUsage">;
+    readonly browser: Pick<BrowserService, "announceUsage" | "assertPagesUsable">;
     readonly onIntegrationContinuation?: () => void;
   };
   constructor(options: ThreadService["options"]) {
@@ -104,155 +132,250 @@ export class ThreadService {
     if (actor.kind !== "person") assertThreadAccess(actor, [thread]);
     return thread;
   }
-  async create(
+  async start(
     actor: ThreadActor,
-    command: Command<"thread.create">,
-    {
-      placed,
-      ...selection
-    }: {
-      readonly expectedHarnessRevision?: number;
-      /** Placement a delegation already resolved; its model is carried as stored, not re-offered. */
-      readonly placed?: true;
-    } = {},
+    command: Command<"thread.start">,
+    clientSessionId?: string,
     door?: CommandAuthority,
+    platform?: Extract<EnqueueThreadInputRequest["source"], { kind: "platform" }>,
+    placement?: { readonly expectedHarnessRevision?: number; readonly carried?: true },
   ) {
-    if (
-      actor.kind !== "person" &&
-      command.accessMode &&
-      !threadAccessModeAtMost(command.accessMode, actor.accessMode)
-    )
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "New work must not exceed the caller’s approved access mode",
-      });
-    const parent = command.parentThreadId
-      ? await this.options.store.readTask(actorReader(actor), command.parentThreadId, actor.userId)
-      : null;
-    if (command.parentThreadId && !parent) {
-      throw new OpensteerError({
-        code: "not_found",
-        message: "Parent task not found",
-      });
-    }
-    const normalizedFolder =
-      command.folder !== undefined ? normalizeThreadFolder(command.folder) : null;
-    if (command.folder !== undefined && !normalizedFolder) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Folder must be a valid relative subfolder or absolute path",
-      });
-    }
-    if (
-      normalizedFolder &&
-      actor.kind !== "person" &&
-      isAbsoluteThreadFolder(normalizedFolder) &&
-      actor.accessMode !== "full-access"
-    ) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Folders outside Agent home require full access",
-      });
-    }
-    const input = {
-      ...selection,
-      ...(actor.kind === "person"
-        ? {}
-        : {
-            authority: doorAuthority(actor, door),
-          }),
-      accessMode:
-        command.accessMode ??
-        (actor.kind === "person"
-          ? (parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE)
-          : actor.accessMode),
-      createdBy: actor.userId,
-      environmentId: command.environmentId,
-      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
-      ...(command.groupId ? { groupId: command.groupId } : {}),
-      harnessInstanceId: command.harnessInstanceId,
-      idempotencyKey: command.idempotencyKey,
-      modelSelection: command.modelSelection,
-      ...(command.parentThreadId
-        ? {
-            parentThreadId: command.parentThreadId,
-          }
-        : {}),
-      ...(command.generateTitle
-        ? {
-            generateTitle: true as const,
-          }
-        : {}),
-      title: command.title,
-    } as const;
-    const existing = await this.options.store.findThreadCreationByIdempotency(input);
-    if (existing) {
-      if (actor.kind !== "person") await this.options.commands.createThread(input);
-      return {
-        ...existing,
-        type: command.type,
+    const { store, commands, runners } = this.options;
+    return commands.withInputAdmission(actor.userId, command.idempotencyKey, async () => {
+      const { content, origin, execution, ...fields } = command;
+      const { nativeModelId: _nativeId, ...requestedModel } = execution?.modelSelection ?? {};
+      const payload = {
+        ...fields,
+        ...(execution ? { execution: { ...execution, modelSelection: requestedModel } } : {}),
       };
-    }
-    const harness = await this.options.store.getHarnessInstance(command.harnessInstanceId);
-    if (!harness?.enabled || harness.environmentId !== command.environmentId) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "The selected AI engine is not available",
+      const source =
+        actor.kind === "person"
+          ? (platform ?? {
+              kind: "human" as const,
+              ...(clientSessionId ? { clientSessionId } : {}),
+              ...(origin ? { origin } : {}),
+            })
+          : messageSource(actor, command.idempotencyKey);
+      const authority = actor.kind === "person" ? undefined : doorAuthority(actor, door);
+      const request = {
+        createdBy: actor.userId,
+        idempotencyKey: command.idempotencyKey,
+        payload,
+        ...(authority ? { authority } : {}),
+        message: {
+          source,
+          content,
+          ...(execution
+            ? {
+                execution,
+                validateExecution: await this.executionCheck(
+                  execution.modelSelection,
+                  placement?.carried,
+                ),
+              }
+            : {}),
+          validateNewAttachmentInput: this.attachmentCheck(content),
+        },
+      };
+      let creation: Parameters<OpensteerStore["createThread"]>[0] | undefined;
+      if (!(await store.hasAcceptedThreadInput(actor.userId, command.idempotencyKey))) {
+        const id = createId("thread");
+        const { environmentId, selection, accessMode, account } = await this.placeNewTask(
+          actor,
+          command,
+        );
+        if (!request.message.validateExecution)
+          assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
+        const devices = content.filter(
+          (part) => part.type === "computer-app" || part.type === "phone",
+        );
+        if (devices.length)
+          await this.options.placeContext.assertIncludable({
+            ownerId: actor.userId,
+            threadId: id,
+            parts: devices,
+          });
+        creation = {
+          ...(placement?.expectedHarnessRevision !== undefined
+            ? { expectedHarnessRevision: placement.expectedHarnessRevision }
+            : {}),
+          createdBy: actor.userId,
+          id,
+          idempotencyKey: command.idempotencyKey,
+          ...(authority ? { authority } : {}),
+          environmentId,
+          accessMode,
+          harnessInstanceId: account.id,
+          modelSelection: request.message.validateExecution
+            ? request.message.validateExecution(
+                environmentId,
+                account.driverKind,
+                accessMode,
+                await store.getHarnessCatalog(environmentId, account.id),
+              ).modelSelection
+            : selection.modelSelection,
+          ...(command.folder ? { folder: command.folder } : {}),
+          ...(command.groupId ? { groupId: command.groupId } : {}),
+          ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
+          title:
+            command.title ??
+            provisionalThreadTitle(
+              content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n"),
+            ),
+          ...(!command.title ? { generateTitle: true } : {}),
+        };
+      }
+      const pages = content.filter((part) => part.type === "browser-page");
+      const result = await commands.startThread({
+        ...request,
+        ...(creation ? { creation } : {}),
+        ...(pages.length
+          ? {
+              validatePages: (transaction, threadId) =>
+                this.options.browser.assertPagesUsable(
+                  { ownerId: actor.userId, threadId, pages },
+                  transaction,
+                ),
+            }
+          : {}),
       });
-    }
-    const environment = await this.options.store.getEnvironment(command.environmentId);
-    if (!environment) {
+      if (result.browserUsage) this.options.browser.announceUsage(result.browserUsage);
+      const { thread, asOfSequence, input, message, run, wasDuplicate } = result;
+      return { type: command.type, thread, asOfSequence, input, message, run, wasDuplicate };
+    });
+  }
+  /** Where a new task runs, on what and in which mode, refused where it could not. */
+  private async placeNewTask(
+    actor: ThreadActor,
+    command: Pick<
+      Command<"thread.start">,
+      "environmentId" | "execution" | "folder" | "parentThreadId"
+    >,
+  ) {
+    const { store, runners } = this.options;
+    const parent = command.parentThreadId
+      ? await this.assertTarget(actor, command.parentThreadId)
+      : null;
+    const harness = command.execution
+      ? await store.getHarnessInstance(command.execution.harnessInstanceId)
+      : null;
+    const environmentId =
+      command.environmentId ??
+      harness?.environmentId ??
+      parent?.environmentId ??
+      (await store.listEnvironments()).find((e) => e.kind === "main")?.id;
+    if (!environmentId)
       throw new OpensteerError({
         code: "not_found",
         message: "The computer chosen for this work no longer exists",
       });
-    }
+    const selection =
+      command.execution ?? (await newTaskSelection(store, actor.userId, environmentId));
+    if (!selection)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "No AI account can run a task on this computer yet.",
+      });
+    const accessMode =
+      command.execution?.accessMode ??
+      (actor.kind === "person"
+        ? (parent?.accessMode ??
+          selection.accessMode ??
+          (await store.getExecutionPreferences(actor.userId)).accessMode)
+        : actor.accessMode);
+    if (actor.kind !== "person" && !threadAccessModeAtMost(accessMode, actor.accessMode))
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "New work must not exceed the caller’s approved access mode",
+      });
+    assertTaskFolderAccess(actor, command.folder);
+    const account = harness ?? (await store.getHarnessInstance(selection.harnessInstanceId));
+    if (!account?.enabled || account.environmentId !== environmentId)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "AI engine is unavailable on this computer",
+      });
     if (
-      normalizedFolder &&
-      !isAbsoluteThreadFolder(normalizedFolder) &&
-      environment.kind !== "main"
-    ) {
+      command.folder &&
+      !isAbsoluteThreadFolder(command.folder) &&
+      (await store.getEnvironment(environmentId))?.kind !== "main"
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: "A folder given by a relative path works only on the main computer",
       });
-    }
-    if (!this.options.runners.takesWork(command.environmentId)) {
+    if (!runners.takesWork(environmentId))
       throw new OpensteerError({
         code: "conflict",
         message: "The computer chosen for this work isn’t connected",
         retryable: true,
       });
-    }
-    if (!this.options.runners.canRunHarness(command.environmentId, harness.driverKind)) {
+    if (!runners.canRunHarness(environmentId, account.driverKind))
       throw new OpensteerError({
         code: "conflict",
         message: "The selected AI engine is not available where this work will run",
       });
-    }
-    assertAccessModeEnforceable(
-      this.options.runners,
-      command.environmentId,
-      harness.driverKind,
-      input.accessMode,
-    );
-    const created = await this.options.commands.createThread({
-      ...input,
-      modelSelection: placed
-        ? command.modelSelection
-        : storedModelSelection(
-            command.modelSelection,
-            assertModelSelectionAvailable(
-              (await this.options.store.getHarnessCatalog(environment.id, harness.id)) ?? undefined,
-              command.modelSelection,
-            ).model,
-          ),
+    return { environmentId, selection, accessMode, account };
+  }
+  /** Opens a task with no message yet, as released apps do before they send the first one. */
+  async create(userId: UserId, command: Command<"thread.create">) {
+    const { store, commands, runners } = this.options;
+    const actor = { kind: "person", userId } as const;
+    const parent = command.parentThreadId
+      ? await this.assertTarget(actor, command.parentThreadId)
+      : null;
+    const accessMode = command.accessMode ?? parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
+    const { harnessInstanceId, modelSelection } = command;
+    const input = {
+      accessMode,
+      createdBy: userId,
+      environmentId: command.environmentId,
+      harnessInstanceId,
+      idempotencyKey: command.idempotencyKey,
+      modelSelection,
+      title: command.title,
+      ...(command.folder ? { folder: command.folder } : {}),
+      ...(command.generateTitle ? { generateTitle: true as const } : {}),
+      ...(command.groupId ? { groupId: command.groupId } : {}),
+      ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
+    };
+    const existing = await store.findThreadCreationByIdempotency(input);
+    if (existing) return { ...existing, type: command.type };
+    const { environmentId, account } = await this.placeNewTask(actor, {
+      environmentId: command.environmentId,
+      execution: { accessMode, harnessInstanceId, modelSelection },
+      ...(command.folder ? { folder: command.folder } : {}),
+      ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
     });
-    return {
-      asOfSequence: created.asOfSequence,
-      thread: created.thread,
-      type: command.type,
-      wasDuplicate: created.wasDuplicate,
+    assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
+    const created = await commands.createThread({
+      ...input,
+      modelSelection: assertModelSelectionAvailable(
+        (await store.getHarnessCatalog(environmentId, account.id)) ?? undefined,
+        modelSelection,
+        await store.getAllowedModels(),
+      ).modelSelection,
+    });
+    return { ...created, type: command.type };
+  }
+  private async executionCheck(
+    selection: ModelSelection,
+    carried = false,
+  ): Promise<NonNullable<EnqueueThreadInputRequest["validateExecution"]>> {
+    const allowed = await this.options.store.getAllowedModels();
+    return (environmentId, driver, mode, catalog) => ({
+      accessModes: assertAccessModeEnforceable(this.options.runners, environmentId, driver, mode),
+      modelSelection: carried
+        ? selection
+        : assertModelSelectionAvailable(catalog ?? undefined, selection, allowed).modelSelection,
+    });
+  }
+  private attachmentCheck(
+    content: Command<"thread.start">["content"],
+  ): NonNullable<EnqueueThreadInputRequest["validateNewAttachmentInput"]> {
+    return (selection) => {
+      const failure = this.options.runners.attachmentInputFailure({ content, ...selection });
+      if (failure) throw new OpensteerError({ code: "conflict", message: failure });
     };
   }
   async sendMessage(
@@ -296,8 +419,19 @@ export class ThreadService {
             ...(command.compaction ? { compaction: command.compaction } : {}),
             content: command.content,
             idempotencyKey: command.idempotencyKey,
-            policy: command.delivery ?? "queue",
-            ...(command.taskModel ? { taskModel: command.taskModel } : {}),
+            policy: command.delivery,
+            ...(this.options.requestResponseVault
+              ? {
+                  sealDecline: (response, binding) =>
+                    sealRequestResponse(this.options.requestResponseVault!, response, binding),
+                }
+              : {}),
+            ...(command.execution
+              ? {
+                  execution: command.execution,
+                  validateExecution: await this.executionCheck(command.execution.modelSelection),
+                }
+              : {}),
             ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
             requestedBy: actor.userId,
             source:
@@ -309,17 +443,7 @@ export class ThreadService {
                   }
                 : messageSource(actor, command.idempotencyKey),
             threadId: command.threadId,
-            validateNewAttachmentInput: (selection) => {
-              const failure = this.options.runners.attachmentInputFailure({
-                content: command.content,
-                ...selection,
-              });
-              if (failure)
-                throw new OpensteerError({
-                  code: "conflict",
-                  message: failure,
-                });
-            },
+            validateNewAttachmentInput: this.attachmentCheck(command.content),
           },
           undefined,
           door,
@@ -342,17 +466,6 @@ export class ThreadService {
     door?: CommandAuthority,
   ) {
     const thread = await this.assertTarget(actor, command.threadId);
-    if (
-      command.continuation &&
-      !this.options.runners
-        .identityForEnvironment(thread.environmentId)
-        ?.capabilities.includes("native-session-continuation-v1")
-    ) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Update Opensteer on that computer before changing this conversation’s AI engine",
-      });
-    }
     const harness = await this.options.store.getHarnessInstance(command.harnessInstanceId);
     if (!harness?.enabled || harness.environmentId !== thread.environmentId) {
       throw new OpensteerError({
@@ -371,6 +484,7 @@ export class ThreadService {
     const available = assertModelSelectionAvailable(
       (await this.options.store.getHarnessCatalog(thread.environmentId, harness.id)) ?? undefined,
       command.modelSelection,
+      await this.options.store.getAllowedModels(),
     );
     const updated = await this.options.commands.updateThreadExecutionSelection({
       ...(actor.kind === "person"
@@ -378,16 +492,12 @@ export class ThreadService {
         : {
             authority: doorAuthority(actor, door),
           }),
-      ...(command.continuation
-        ? {
-            continuation: command.continuation,
-          }
-        : {}),
       idempotencyKey: command.idempotencyKey,
       continuationIdentity: available.catalog.continuationIdentity,
       harnessInstanceId: command.harnessInstanceId,
-      modelSelection: storedModelSelection(command.modelSelection, available.model),
+      modelSelection: available.modelSelection,
       requestedBy: actor.userId,
+      ...(command.continuation ? { startsFresh: true as const } : {}),
       threadId: command.threadId,
     });
     if (
@@ -414,7 +524,10 @@ export class ThreadService {
     admission?: ThreadMutationAdmission,
     door?: CommandAuthority,
   ) {
-    if (actor.kind !== "person" && (actor.kind !== "connection" || input.policy !== "queue"))
+    if (
+      actor.kind !== "person" &&
+      (actor.kind !== "connection" || input.policy === "steer" || input.execution)
+    )
       await this.assertTarget(actor, input.threadId);
     const authority = actor.kind === "person" ? undefined : doorAuthority(actor, door);
     const request = {
@@ -447,6 +560,7 @@ export class ThreadService {
       });
     const result = await this.options.commands.editThreadInput({
       ...command,
+      validateNewAttachmentInput: this.attachmentCheck(command.content),
       requestedBy: actor.userId,
       sessionId: session.id,
       deviceLabel: session.deviceLabel,
@@ -536,6 +650,28 @@ export class ThreadService {
       asOfSequence: result.asOfSequence,
     };
   }
+  /** Ends what a task left running. Its computer is told now, or when it is back. */
+  async stopBackgroundWork(
+    actor: ThreadActor,
+    { threadId }: Command<"thread.backgroundWork.stop">,
+  ): Promise<void> {
+    await this.assertTarget(actor, threadId);
+    await this.options.store.stopBackgroundWork({ requestedBy: actor.userId, threadId });
+  }
+
+  /** The latest output of what a task left running, asked of its computer. */
+  async readBackgroundWork(
+    actor: ThreadActor,
+    threadId: ThreadId,
+    signal: AbortSignal,
+  ): Promise<BackgroundWorkOutput[]> {
+    const thread = await this.assertTarget(actor, threadId);
+    return (
+      (await this.options.runners.readBackgroundWork?.(thread.environmentId, thread.id, signal)) ??
+      []
+    );
+  }
+
   async recheckThreadStop(
     actor: ThreadActor,
     command: Command<"thread.stop.recheck">,
@@ -715,7 +851,8 @@ interface AvailableModelSelection {
       readonly status: "ready";
     }
   >;
-  readonly model: HarnessModelDescriptor;
+  /** The choice as the Host stores it. */
+  readonly modelSelection: ModelSelection;
 }
 
 /**
@@ -732,23 +869,23 @@ export function assertAccessModeEnforceable(
   environmentId: EnvironmentId,
   driverKind: HarnessId,
   accessMode: ThreadAccessMode,
-): void {
+): readonly ThreadAccessMode[] {
   const advertised = runners.harnessAccessModes(environmentId, driverKind);
-  if (!advertised || advertised.includes(accessMode)) return;
+  if (!advertised || advertised.includes(accessMode)) return advertised ?? [];
   throw new OpensteerError({
     code: "bad_request",
-    message: `${harnessDriverLabel(driverKind)} cannot enforce the ${accessMode} access mode`,
+    message: `${harnessDriverLabel(driverKind)} cannot enforce the ${accessMode} access mode. Available modes: ${advertised.join(", ")}`,
   });
 }
 
 /**
- * Proves a selection is one this account can actually run, and hands back the
- * catalog descriptor it matched — the only place that knows the native id the
- * account's endpoint answers to.
+ * Admits a choice just made against this account's catalog, and hands it back
+ * as the Host stores it: under the id and native id the catalog gives it.
  */
 export function assertModelSelectionAvailable(
   catalog: HarnessInstanceCatalog | undefined,
   selection: ModelSelection,
+  allowed: AllowedModels | undefined,
 ): AvailableModelSelection {
   if (!catalog) {
     throw new OpensteerError({
@@ -764,14 +901,9 @@ export function assertModelSelectionAvailable(
       retryable: isRetryableHarnessCatalogStatus(catalog.status),
     });
   }
-  const match = matchModelSelection(catalog.models, selection, "refuse");
-  if (match.kind === "model-unavailable") {
-    throw new OpensteerError({
-      code: "conflict",
-      message:
-        match.reason ?? "The selected model is not available in this AI engine on this Runner",
-    });
-  }
+  const match = matchModelSelection(catalog.models, selection, "new", allowed);
+  if (match.kind === "model-unavailable")
+    throw new OpensteerError({ code: "conflict", message: match.reason });
   if (match.kind === "option-unavailable") {
     throw new OpensteerError({
       code: "conflict",
@@ -780,7 +912,7 @@ export function assertModelSelectionAvailable(
   }
   return {
     catalog,
-    model: match.model,
+    modelSelection: storedModelSelection(match.selection, match.model),
   };
 }
 

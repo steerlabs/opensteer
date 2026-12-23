@@ -38,9 +38,10 @@ import { ReadGate } from "./read-gate.js";
 import { ExternalLink } from "./external-link.js";
 import { Icon } from "./icon.js";
 import { PageHeader, PageTopbar } from "./page-header.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 import { presentFailure } from "./use-action.js";
 import { SentenceText } from "../ui/address-text.js";
+import { InlineFailure, Notice } from "./notice.js";
 
 type View = "overview" | "providers" | "setup" | "computer-setup" | "repair" | "success";
 
@@ -76,7 +77,7 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [readFailed, setReadFailed] = useState(false);
-  const toast = useToast();
+  const popUps = usePopUps();
   const [created, setCreated] = useState<CreatedChannelConnection | null>(null);
   const [code, setCode] = useState<ShownCode | null>(null);
   const [repairing, setRepairing] = useState<{ connectionId: string; provider: string } | null>(
@@ -203,7 +204,7 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
       );
       await reload();
       if (inspection.ready) {
-        toast.success(plainSentence([{ name: displayName }, ": checked."]));
+        popUps.done(plainSentence([{ name: displayName }, ": checked."]));
         if (repairing) {
           setRepairing(null);
           setView("overview");
@@ -359,11 +360,7 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
               setDraft={setDraft}
             />
             <div className="form-actions">
-              {error ? (
-                <span aria-live="assertive" className="form-actions__error" role="alert">
-                  {error}
-                </span>
-              ) : null}
+              {error ? <InlineFailure>{error}</InlineFailure> : null}
               <button
                 className="btn"
                 disabled={pending}
@@ -392,11 +389,7 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
               setDraft={setDraft}
             />
             <div className="form-actions">
-              {error ? (
-                <span aria-live="assertive" className="form-actions__error" role="alert">
-                  {error}
-                </span>
-              ) : null}
+              {error ? <InlineFailure>{error}</InlineFailure> : null}
               <button
                 className="btn"
                 disabled={pending}
@@ -483,13 +476,12 @@ export function ChannelOverview({
   // A read that failed says so: it never shows accounts as connected or as gone.
   if (readFailed && !dashboard)
     return (
-      <p className="notice notice--error" role="alert">
-        <Icon name="alert-circle" />
+      <InlineFailure>
         <span>{agentWords("messaging.readFailed")}</span>{" "}
         <button className="btn btn--small" onClick={onRetry} type="button">
           {agentWords("common.tryAgain")}
         </button>
-      </p>
+      </InlineFailure>
     );
   if (!dashboard)
     return (
@@ -515,10 +507,9 @@ export function ChannelOverview({
       }}
     >
       {error ? (
-        <p aria-live="assertive" className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{error}</span>
-        </p>
+        </InlineFailure>
       ) : null}
       <div className="messaging-overview">
         {dashboard.connections.length === 0 ? (
@@ -967,11 +958,7 @@ export function AddChatForm({
       <p className="field__hint">{agentWords("messaging.chat.fixed")}</p>
       <p className="field__hint">{agentWords("messaging.chat.grant")}</p>
       <div className="form-actions">
-        {error ? (
-          <span aria-live="assertive" className="form-actions__error" role="alert">
-            {error}
-          </span>
-        ) : null}
+        {error ? <InlineFailure>{error}</InlineFailure> : null}
         <button className="btn" disabled={pending} onClick={onCancel} type="button">
           {agentWords("messaging.chat.cancel")}
         </button>
@@ -1127,7 +1114,7 @@ function ProviderCredentials({
             {field.help ? <span className="field__hint">{field.help}</span> : null}
           </label>
         ))}
-        <p className="notice">These tokens are stored encrypted and are never given to an agent.</p>
+        <Notice>These tokens are stored encrypted and are never given to an agent.</Notice>
       </div>
     </div>
   );
@@ -1145,18 +1132,16 @@ function ConnectionSuccess({
   return (
     <section className="section">
       {connection.status === "connected" ? (
-        <p className="notice notice--accent">
-          Opensteer checked the {providerLabel} account and is connected to it.
-        </p>
+        <Notice>Opensteer checked the {providerLabel} account and is connected to it.</Notice>
       ) : (
-        <p className="notice notice--warn">
+        <Notice tone="caution">
           {connection.status === "pending"
             ? "Connecting to the messaging service…"
             : "The connection needs attention."}
           {connection.statusDetail
             ? ` ${connection.statusDetail}`
             : " You can check its status from Messaging."}
-        </p>
+        </Notice>
       )}
       <div className="card">
         <div className="card__row">

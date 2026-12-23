@@ -24,7 +24,7 @@ import type { ComposerLinkCandidate } from "./components/composer-reference-pick
 import { ExecutionControls } from "./components/execution-controls.js";
 import { UsageNoticeLine } from "./components/usage-notice.js";
 import { Icon } from "./components/icon.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 import { VoiceStart } from "./components/voice.js";
 import { VoiceContext } from "@opensteer/client/react";
 import { idleVoiceSnapshot, type VoiceControls } from "@opensteer/client/voice";
@@ -309,8 +309,8 @@ function placement(
 
 createRoot(document.getElementById("root")!).render(
   <MemoryRouter>
-    <ToastProvider>
+    <PopUpProvider>
       <App />
-    </ToastProvider>
+    </PopUpProvider>
   </MemoryRouter>,
 );

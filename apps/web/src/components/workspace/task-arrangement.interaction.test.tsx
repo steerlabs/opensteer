@@ -145,7 +145,7 @@ describe("arranging tasks", () => {
     let fresh = "";
     await act(async () => {
       fresh = (
-        await client.createThread({
+        await client.seedTask({
           accessMode: source.accessMode,
           environmentId: source.environmentId,
           harnessInstanceId: source.harnessInstanceId,

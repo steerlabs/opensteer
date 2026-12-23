@@ -54,7 +54,7 @@
   position: absolute;
   right: var(--space-16);
   bottom: var(--space-10);
-  z-index: var(--layer-toast);
+  z-index: var(--layer-pop-up);
   width: min(var(--voice-ask-width), calc(100% - var(--space-32)));
   pointer-events: none;
 }
@@ -72,8 +72,9 @@
   align-items: flex-end;
   gap: var(--space-8);
 }
-.voice-float > :not(.voice-island, .voice-notice),
-.voice-dock > :not(.voice-island, .voice-notice) {
+
+.voice-float > :not(.voice-island),
+.voice-dock > :not(.voice-island) {
   width: min(100%, var(--voice-ask-width));
   transform-origin: bottom right;
 }
@@ -450,39 +451,10 @@ svg.voice-mark {
   color: var(--red-text);
 }
 
-.voice-notice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  max-width: min(100%, var(--voice-ask-width));
-  min-height: var(--voice-pill-height);
-  padding: var(--space-6) var(--space-6) var(--space-6) var(--space-16);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-full);
-  background: var(--sheen) var(--fill-float);
-  box-shadow: var(--edge-plate), var(--lift-float);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  animation: voice-island-in var(--duration-med) var(--ease-spring) both;
-}
-.voice-notice--docked {
-  box-shadow: var(--edge-plate);
-}
-.voice-notice > svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  color: var(--amber);
-}
-.voice-notice__text {
-  flex: 1;
-  min-width: 0;
-}
-
 /* The second cursor, over the whole app while it flies. */
 .voice-glide {
   position: fixed;
-  z-index: var(--layer-toast);
+  z-index: var(--layer-pop-up);
 }
 /* The arrow keeps the pill's exact ember; only its name needs the deeper one. */
 .voice-glide .acur__ptr {
@@ -503,7 +475,6 @@ svg.voice-mark {
 
 @media (prefers-reduced-motion: reduce) {
   .voice-island,
-  .voice-notice,
   .voice-island__caption,
   .voice-island__activity,
   .voice-island[data-phase] .voice-face {

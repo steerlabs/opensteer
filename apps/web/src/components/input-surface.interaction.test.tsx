@@ -47,7 +47,6 @@ const noPlaces = vi.hoisted(() => ({
 const shell = vi.hoisted(() => ({
   placements: [] as unknown[],
   openHarnessAuthentication: vi.fn(),
-  openInterfaceReview: vi.fn(),
   desktopBridge: null,
   desktopDeployment: null,
   hostClient: {
@@ -100,7 +99,7 @@ const shell = vi.hoisted(() => ({
     threads: [{ id: "thread" }],
     user: { id: "viewer" },
   },
-  reportActionError: vi.fn(),
+  reportFailure: vi.fn(),
   localExecutionStatus: null,
 }));
 Object.assign(noPlaces, { tabs: new TabStore(), browserProfiles: [] });
@@ -135,7 +134,6 @@ afterEach(async () => {
   document.body.replaceChildren();
   shell.hostClient.dispatch.mockClear();
   shell.openHarnessAuthentication.mockClear();
-  shell.openInterfaceReview.mockClear();
   noPlaces.waitingRequests = [];
 });
 
@@ -195,7 +193,7 @@ it("keeps a reply tapped before sign-in changed in the draft", async () => {
     await vi.waitFor(() =>
       expect(
         shell.hostClient.dispatch.mock.calls.length > 0 ||
-          node.querySelector(".composer__error") !== null,
+          node.querySelector(".composer-notice--failed") !== null,
       ).toBe(true),
     );
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
@@ -234,7 +232,7 @@ describe("a long conversation left idle", () => {
     );
     return node;
   }
-  const strip = (node: HTMLElement) => node.querySelector(".compaction-strip");
+  const strip = (node: HTMLElement) => node.querySelector('.composer-notice[data-about="next"]');
   const send = async (node: HTMLElement, words: string, label: string) => {
     await act(async () => rewrite(composerField(node), words));
     await act(async () =>
@@ -252,7 +250,6 @@ describe("a long conversation left idle", () => {
     expect(strip(node)?.textContent).toBe(
       "Idle a while · Next message summarizes first to save usageKeep full history",
     );
-    expect(node.querySelector(".composer__notice")).toBeNull();
     expect(await send(node, "Picking this back up", "Summarize and send")).toEqual(
       expect.objectContaining({ compaction: "compactFirst" }),
     );
@@ -464,7 +461,7 @@ describe("request surface connectivity", () => {
         ),
       );
       expect(node.querySelector("fieldset")?.disabled).toBe(true);
-      expect(node.querySelector(".input-surface__away")?.textContent).toBe(
+      expect(node.querySelector('.composer-notice[data-about="away"]')?.textContent).toBe(
         "Studio Mac is asleep. Wake it to use your agents.",
       );
       await act(async () => node.querySelector<HTMLButtonElement>(".action-rows button")!.click());
@@ -1362,18 +1359,18 @@ describe("a command an agent proposed", () => {
     ];
     try {
       const node = await mount(pausedTask(harnessInstanceId));
-      expect(pausedButtons(node)).toEqual(["Sign in", "Check again", "Dismiss"]);
+      expect(pausedButtons(node)).toEqual(["Sign in", "Try again", "Close"]);
       // The old workaround is gone: the buttons are the ways forward.
       expect(node.textContent).not.toContain("run a task with this account");
       await clickPaused(node, "Sign in");
       expect(shell.openHarnessAuthentication).toHaveBeenCalledWith(placement, {
         request: { useLocalSignIn: false },
       });
-      await clickPaused(node, "Check again");
+      await clickPaused(node, "Try again");
       expect(refresh).toHaveBeenCalledWith(placement);
       // A check that read nothing proves nothing.
       expect(node.querySelector(".unified-ask .action-note")).toBeNull();
-      await clickPaused(node, "Check again");
+      await clickPaused(node, "Try again");
       expect(refresh).toHaveBeenCalledTimes(2);
       expect(node.querySelector(".unified-ask .action-note")?.textContent).toBe(
         "Still signed out.",
@@ -1387,7 +1384,7 @@ describe("a command an agent proposed", () => {
       // Signing in is not allowed here: says why, and keeps the check.
       shell.placements = [{ ...placement, harnessAuthenticationAllowed: false }];
       await rerender(pausedTask(harnessInstanceId));
-      expect(pausedButtons(node)).toEqual(["Check again", "Dismiss"]);
+      expect(pausedButtons(node)).toEqual(["Try again", "Close"]);
       expect(node.textContent).toContain("Signing in to Muse Code isn’t allowed on This Mac.");
       expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     } finally {
@@ -1430,34 +1427,24 @@ describe("a command an agent proposed", () => {
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
   });
 
-  it("opens review only for the exact requested build and current selection", async () => {
+  it("sends the requested switch as the owner and refreshes after a stale choice", async () => {
     const type = "ui.activate";
     const buildId = "uib_00000000-0000-4000-8000-000000000001";
-    const build = { buildId, compatible: true, draft: false };
-    const web = { active: null, builds: [build], supportsReview: true };
-    const rpc = shell.hostClient.rpc["ui.get"];
-    rpc.mockResolvedValueOnce({
-      ok: true,
-      data: { platforms: { web: { ...web, active: build } } },
-    });
-    rpc.mockResolvedValueOnce({ ok: true, data: { platforms: { web } } });
-    const node = await mount(
-      proposal({
-        type,
-        command: { type, platform: "web", buildId, expectedActiveBuildId: null },
-      }),
-    );
+    const command = { type, platform: "web", buildId, expectedActiveBuildId: null };
+    const node = await mount(proposal({ type, command }));
     expect(button(node, "Allow")).toBeUndefined();
-    await click(node, "Review interface");
-    expect(node.textContent).toContain("selection has changed");
-    expect(shell.openInterfaceReview).not.toHaveBeenCalled();
-    await click(node, "Review interface");
-    expect(shell.openInterfaceReview).toHaveBeenCalledWith({
-      platform: "web",
-      expected: null,
-      build,
+    shell.hostClient.dispatch.mockRejectedValueOnce(new Error("The interface changed."));
+    shell.hostClient.rpc["ui.get"].mockResolvedValueOnce({
+      ok: true,
+      data: { platforms: { web: { active: null, builds: [] } } },
     });
-    expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+    await click(node, "Use this interface");
+    expect(shell.hostClient.dispatch).toHaveBeenCalledWith({
+      ...command,
+      idempotencyKey: expect.any(String),
+    });
+    expect(shell.hostClient.rpc["ui.get"]).toHaveBeenCalledWith({});
+    expect(node.textContent).toContain("changed");
   });
 
   it.each([true, false])(

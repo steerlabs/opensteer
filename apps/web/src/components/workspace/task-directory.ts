@@ -49,6 +49,7 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
     (left.running === right.running &&
       left.hasMore === right.hasMore &&
       sameRows(left.open, right.open) &&
+      sameRows(left.snoozed, right.snoozed) &&
       sameItems(left.pinned, right.pinned) &&
       sameItems(left.items, right.items) &&
       sameRows(left.done, right.done))
@@ -142,7 +143,7 @@ function taskDirectory(
 ): TaskDirectory {
   const list = taskList(snapshot, { openThreadId, previous });
   const rows = new Map<string, TaskRow>();
-  for (const row of [...list.open, ...list.done]) rows.set(row.threadId, row);
+  for (const row of [...list.open, ...list.snoozed, ...list.done]) rows.set(row.threadId, row);
   const order = list.open.map((row) => row.threadId);
   const asks = taskAttention(snapshot);
   const attentionByThread = new Map(asks.map((ask) => [ask.threadId, ask]));

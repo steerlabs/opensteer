@@ -1,0 +1,324 @@
+/* What the app tells the person, in its three places, and nothing else.
+
+   A pop-up: something that is not on the screen they are looking at.
+   Above the message box: what stands between them and their next message.
+   Beside the control: a failure in Settings, in a form or in a dialog.
+
+   What belongs to a task is said in the task (agent-activity.css), and what
+   the connection does is the one pill's (connection.css). */
+
+/* ---- Pop-ups ----
+   The layer sits above every other surface, so one is never hidden behind the
+   dialog that caused it, and lets the pointer through everywhere but on one. */
+
+.pop-ups {
+  position: fixed;
+  z-index: var(--layer-pop-up);
+  /* At the end of the column its message box is not at. The head: clear of its title and of the
+     connection's pill under that. The foot: clear of a floating voice pill. */
+  --pop-ups-top: calc(56px + 38px + env(safe-area-inset-top, 0px));
+  --pop-ups-bottom: calc(
+    max(var(--space-24), var(--voice-reserve, 0px)) + env(safe-area-inset-bottom, 0px)
+  );
+
+  inset: var(--pop-ups-top) env(safe-area-inset-right, 0px) auto env(safe-area-inset-left, 0px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-8);
+  padding: 0 var(--space-16);
+  pointer-events: none;
+}
+
+.pop-ups[hidden] {
+  display: none;
+}
+
+.pop-up {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  width: min(28rem, 100%);
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-14);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  backdrop-filter: var(--blur-glass);
+  box-shadow: var(--edge-plate), var(--lift-float);
+  color: var(--text);
+  font-size: var(--text-lg);
+  line-height: 1.4;
+  pointer-events: auto;
+  animation: pop-up-in var(--duration-med) var(--ease-out);
+}
+
+.pop-up > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: var(--space-6);
+  color: var(--ember);
+}
+
+.pop-up__words {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-4) 0;
+}
+
+.pop-up__title,
+.pop-up__detail {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.pop-up__title {
+  -webkit-line-clamp: 3;
+}
+
+.pop-up__detail {
+  -webkit-line-clamp: 2;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.pop-up__action {
+  flex: none;
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  color: var(--ember);
+  font-weight: var(--weight-strong);
+}
+
+.pop-up__action:hover:not(:disabled) {
+  color: var(--ember-bright);
+}
+
+.pop-up__action:disabled {
+  opacity: 0.5;
+}
+
+.pop-up__close {
+  flex: none;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.pop-up__close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pop-up--failed > svg {
+  color: var(--red);
+}
+
+.pop-up--asking > svg {
+  color: var(--amber);
+}
+
+@keyframes pop-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--space-10)));
+  }
+}
+
+/* Over a page's own bar, where a native page cannot cover it: one row high, and clear of the
+   button at the bar's start, which is the only way to the sidebar in a narrow window. */
+.pop-ups--toolbar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  height: var(--pop-up-row-height);
+  padding: 0 calc(var(--space-8) + var(--control-height));
+  overflow: hidden;
+}
+
+.pop-ups--toolbar > .pop-up {
+  width: fit-content;
+  align-items: center;
+  min-width: 0;
+  max-height: 32px;
+  padding-block: 0;
+}
+
+.pop-ups--toolbar .pop-up > svg {
+  margin-top: 0;
+}
+
+.pop-ups--toolbar .pop-up__words {
+  overflow: hidden;
+  padding: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pop-ups--toolbar :is(.pop-up__title, .pop-up__detail) {
+  display: inline;
+}
+
+.pop-ups--toolbar .pop-up__detail {
+  margin-left: var(--space-8);
+}
+
+/* ---- Above the message box ----
+   One card style, in the order composer-notices.tsx gives. */
+
+.composer-notices {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-6);
+  width: 100%;
+  max-width: var(--composer-max-width);
+  margin: 0 auto;
+}
+
+.composer-notices:not(:empty) {
+  padding-bottom: var(--space-8);
+}
+
+/* The transcript runs under the message box to its own gutter; its notices keep the box's. */
+.thread__body > .composer-notices:not(:empty) {
+  max-width: calc(var(--composer-max-width) + var(--space-20) * 2);
+  padding: var(--space-8) var(--space-20) 0;
+}
+
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--space-6) var(--space-8) var(--space-6) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  animation: rise-in var(--duration-med) var(--ease-out);
+}
+
+.composer-notice__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--muted);
+}
+
+.composer-notice__icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.composer-notice--waiting .composer-notice__icon {
+  color: var(--amber);
+}
+
+.composer-notice--failed .composer-notice__icon {
+  color: var(--red);
+}
+
+.composer-notice__words {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.composer-notice__detail {
+  margin-left: var(--space-6);
+  color: var(--muted);
+}
+
+.composer-notice > .btn {
+  flex: none;
+}
+
+.composer-notice__close {
+  flex: none;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.composer-notice__close svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ---- In Settings, a form or a dialog ---- */
+
+.notice,
+.inline-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  min-width: 0;
+  font-size: var(--text-md);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  padding: var(--space-10) var(--space-14);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  color: var(--text-soft);
+}
+
+:is(.notice, .inline-failure) > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+:is(.notice, .inline-failure) > :not(svg, .btn) {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+:is(.notice, .inline-failure) > .btn {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+}
+
+.notice--caution > svg {
+  color: var(--amber);
+}
+
+.inline-failure {
+  color: var(--red-text);
+}
+
+.inline-failure > svg {
+  color: var(--red);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pop-up,
+  .composer-notice {
+    animation: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .pop-up__action,
+  .pop-up__close,
+  .composer-notice__close {
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+  }
+}

@@ -1,5 +1,8 @@
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
-import { historicalPluginSchema } from "./migration-replay.test-support.js";
+import {
+  historicalPluginSchema,
+  initializePluginHistory,
+} from "./migration-replay.test-support.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { personTaskReader } from "./task-reader.js";
@@ -31,6 +34,7 @@ import { jsonValue } from "./store-primitives.js";
 import {
   appUnifiedHostedPublishingMigrationName,
   assignmentCancellationMigrationName,
+  pluginServerAdmissionMigrationName,
   tabPreviewsMigrationName,
   tabsAndAppsMigrationName,
   agentHomeSettingsMigrationName,
@@ -55,6 +59,7 @@ import {
   interruptedRunsNotNewsMigrationName,
   mainComputerStatusFeedMigrationName,
   runStartProofMigrationName,
+  waitingCountContractMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1663,7 +1668,7 @@ describe("fresh personal/team lineage", () => {
             table: string | null;
           }>`select to_regclass('public.ui_updates')::text as table`.execute(database)
         ).rows,
-      ).toEqual([{ table: "ui_updates" }]);
+      ).toEqual([{ table: null }]);
       // It was made in the first interface epoch, from a source revision nobody recorded, with no
       // connection behind it beyond its publisher and activator.
       expect(
@@ -1686,7 +1691,39 @@ describe("fresh personal/team lineage", () => {
       expect(upgradedSchema).toEqual(freshPublicSchema);
     },
   );
-  it("retires phone builds and their updates, and leaves web builds and updates as they were", async () => {
+  it("keeps the active build and stored proposals without screenshots", async () => {
+    await startBefore("0253_ui_selection_contract");
+    await sql`insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author, active, epoch, review)
+      values ('original','web',now(),77,'[]',0,'{"kind":"person"}',true,1,null),
+        ('next','web',now(),77,'[{"path":"opensteer-preview.png","sizeBytes":2}]',2,'{"kind":"run"}',false,1,
+          '{"replaces":"original","customRevision":"custom"}')`.execute(database);
+    await migrateToLatest(database);
+    expect(
+      (
+        await sql`select build_id, active, replaces, custom_revision, files, size_bytes from ui_builds order by active desc`.execute(
+          database,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        buildId: "original",
+        active: true,
+        replaces: null,
+        customRevision: null,
+        files: [],
+        sizeBytes: 0,
+      },
+      {
+        buildId: "next",
+        active: false,
+        replaces: "original",
+        customRevision: "custom",
+        files: [],
+        sizeBytes: 0,
+      },
+    ]);
+  });
+  it("retires phone builds and updates and keeps the web selection", async () => {
     await startBefore(phoneLayoutsMigrationName);
     // A Home that published an Expo export for the phone, and had an update of each platform.
     await sql`
@@ -1712,9 +1749,6 @@ describe("fresh personal/team lineage", () => {
         }>`select build_id, active, layout, screens from ui_builds`.execute(database)
       ).rows,
     ).toEqual([{ buildId: "uib_web", active: true, layout: null, screens: null }]);
-    expect((await sql<{ id: string }>`select id from ui_updates`.execute(database)).rows).toEqual([
-      { id: "uiu_web" },
-    ]);
     expect(
       (
         await sql<{ name: string }>`
@@ -1723,11 +1757,6 @@ describe("fresh personal/team lineage", () => {
         `.execute(database)
       ).rows,
     ).toEqual([]);
-    // Only web has updates now, and a phone build is a layout.
-    await expect(
-      sql`insert into ui_updates (id, platform, build_id, created_at)
-        values ('uiu_new', 'mobile', 'uib_web', now())`.execute(database),
-    ).rejects.toThrow(/ui_updates_platform_check/);
     await expect(
       sql`insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author, epoch)
         values ('uib_bare', 'mobile', now(), 78, '[]'::jsonb, 0, '{"kind":"person"}'::jsonb, 1)`.execute(
@@ -1737,8 +1766,8 @@ describe("fresh personal/team lineage", () => {
   });
   it("upgrades a thin database that already ran the server admission migration", async () => {
     await startBefore(tabPreviewsMigrationName);
-    // `thin/r4-fix-servers` (5e21c765b) registers thin's history and 0158 with none of main's
-    // five: a Home run from that commit holds exactly this ledger.
+    // Recreate thin through server admission (0158 on 5e21c765b, now 0194), without
+    // main's five migrations or any later migrations that depend on them.
     const all = await migrationProvider().getMigrations();
     const main = [
       tabPreviewsMigrationName,
@@ -1747,10 +1776,19 @@ describe("fresh personal/team lineage", () => {
       taskWorkMigrationName,
       assignmentCancellationMigrationName,
     ];
-    const thin = Object.fromEntries(Object.entries(all).filter(([name]) => !main.includes(name)));
+    const thin = Object.fromEntries(
+      Object.entries(all).filter(
+        ([name]) => name <= pluginServerAdmissionMigrationName && !main.includes(name),
+      ),
+    );
     await migrateToLatest(database, { getMigrations: async () => thin });
     const upgrade = await migrateToLatest(database);
-    expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual(main);
+    expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual([
+      ...main,
+      ...Object.keys(all)
+        .filter((name) => name > pluginServerAdmissionMigrationName)
+        .sort(),
+    ]);
   });
   it("accepts a newly registered earlier migration after the merged tip and converges", async () => {
     await useSnapshot(atLatest);
@@ -3927,7 +3965,8 @@ it("tells apps of the main computer in the shell's feed, and has each read its s
 });
 
 it("lets a task that an unproven start had locked take its next message (0235)", async () => {
-  await startBefore(runStartProofMigrationName);
+  await useSnapshot(emptySnapshot);
+  await initializePluginHistory(database, runStartProofMigrationName);
   const { runnerId, userId } = await seedPersonalFixture(
     database,
     "/tmp/opensteer-run-start-proof",
@@ -3977,4 +4016,24 @@ it("lets a task that an unproven start had locked take its next message (0235)",
   `.execute(database);
   expect(indexes.rows).toEqual([]);
   await expect(start("Next")).resolves.toBeDefined();
+});
+
+it("leaves one count of what waits, and has each app read its shell once more (0252)", async () => {
+  await startBefore(waitingCountContractMigrationName);
+  await seedPersonalFixture(database, "/tmp/opensteer-waiting-count");
+  await sql`update client_sync_state set pending_request_count = 2, needs_you_count = 5`.execute(
+    database,
+  );
+  const state = () =>
+    sql<Record<string, unknown>>`select * from client_sync_state`
+      .execute(database)
+      .then(({ rows }) => rows[0]!);
+  const before = await state();
+
+  await migrateToLatest(database);
+
+  const after = await state();
+  expect(after["epoch"]).not.toEqual(before["epoch"]);
+  expect(after["pendingRequestCount"]).toBe(2);
+  expect(after).not.toHaveProperty("needsYouCount");
 });

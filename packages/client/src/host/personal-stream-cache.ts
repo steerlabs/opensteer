@@ -11,9 +11,10 @@ import type { TranscriptState } from "./thread-transcript-store.js";
  * nested helper among them, and a resume replays only what changed after it. 72 puts the fence
  * in the mobile file header for bounded startup reads. 73 reloads shells that could have dropped
  * group IDs or whole task rows while keeping the cursor past their last change. 74: likewise, a
- * version that did not know the shell's `main-computer` row dropped it and kept an ended pause.
+ * version that did not know the shell's `main-computer` row dropped it and kept an ended pause. 75: a
+ * task's work counts the tasks that ask under another name.
  */
-export const personalCacheFormat = 74;
+export const personalCacheFormat = 75;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;

@@ -86,17 +86,6 @@ export const MenuBarStatusSchema = z.strictObject({
   homes: z.array(MenuBarHomeLineSchema).max(menuBarMaxHomes),
   moreHomes: z.string().min(1).max(40).nullable(),
   noHome: Text.nullable(),
-  /**
-   * What the Homes that answered have for the person, partial when one did
-   * not answer; a Home that could not be read is never counted as zero.
-   */
-  needsYou: z
-    .strictObject({
-      line: Text,
-      deploymentId: z.string().min(1).max(255),
-      partial: z.boolean(),
-    })
-    .nullable(),
   rightNow: z.array(MenuBarRowSchema).max(menuBarMaxRows),
   thisMac: z
     .strictObject({
@@ -125,7 +114,7 @@ export const MenuBarStatusSchema = z.strictObject({
   }),
   /** What macOS will do at login, and whether this Mac has anything to open for. */
   openAtLogin: z.strictObject({ on: z.boolean(), available: z.boolean() }),
-  icon: z.strictObject({ attention: z.boolean(), unreachable: z.boolean(), stopped: z.boolean() }),
+  icon: z.strictObject({ unreachable: z.boolean(), stopped: z.boolean() }),
 });
 export type MenuBarStatus = z.infer<typeof MenuBarStatusSchema>;
 
@@ -151,7 +140,6 @@ export interface OpensteerMenuBarBridge {
   resume(): Promise<void>;
   setOpenAtLogin(on: boolean): Promise<void>;
   openApp(): Promise<void>;
-  openNeedsYou(deploymentId: string): Promise<void>;
   openSettings(): Promise<void>;
   quitCompletely(): Promise<void>;
 }
@@ -198,11 +186,8 @@ export interface MenuBarInput {
   };
   /** This Mac's row in the Home the window shows, once that Home answered. */
   readonly thisMac: ({ readonly deploymentId: string } & MenuBarMachine) | null;
-  /**
-   * Each Home's count of questions waiting for the person once it answered; null where its last read
-   * failed. A Home with no entry has not answered yet.
-   */
-  readonly needsYou: ReadonlyMap<string, number | null>;
+  /** The Homes that answered their last read; one that failed it or has not yet is absent. */
+  readonly answered: ReadonlySet<string>;
   /**
    * What this Mac itself knows is using it. `task` (the Home and task the
    * record belongs to) and `agent` (an outside agent's connection) are
@@ -260,7 +245,6 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
   const unreachableName = unreachable
     ? (homeNames(input).get(unreachable.deploymentId) ?? null)
     : null;
-  const needsYou = menuBarNeedsYou(input);
   const thisMac = switchesFor(input.thisMac, input.platform);
   return MenuBarStatusSchema.parse({
     schemaVersion: 3,
@@ -271,7 +255,6 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
         ? menuBarWords("menubar.moreHomes", { count: homes.length - shown.length })
         : null,
     noHome: homes.length ? null : menuBarWords("menubar.noHome", {}, input.platform),
-    needsYou,
     rightNow: menuBarRightNow(input),
     thisMac,
     thisMacNote:
@@ -313,7 +296,6 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
     },
     openAtLogin: input.openAtLogin,
     icon: {
-      attention: needsYou !== null,
       unreachable: homes.length > 0 && homes.every((home) => !home.reachable),
       stopped,
     },
@@ -347,52 +329,12 @@ function homeLines(input: MenuBarInput): (MenuBarHomeLine & { readonly asleep: b
       ...deviceStatus(
         home,
         input.stop.phase !== "running",
-        input.needsYou.get(home.deploymentId),
+        input.answered.has(home.deploymentId),
         input.platform,
       ),
     });
   }
   return homes;
-}
-
-/**
- * The sum across the Homes that answered, said as partial while another has
- * not answered or could not be read; a Home that could not be read is never a
- * zero. Nothing when every Home answered with nothing.
- */
-export function menuBarNeedsYou(input: MenuBarInput): MenuBarStatus["needsYou"] {
-  const homes = homeNames(input);
-  let count = 0;
-  let first: string | null = null;
-  let unread: string | null = null;
-  let partial = false;
-  for (const [deploymentId] of homes) {
-    const value = input.needsYou.get(deploymentId);
-    if (value === undefined || value === null) {
-      partial = true;
-      if (value === null) unread ??= deploymentId;
-      continue;
-    }
-    if (!value) continue;
-    count += value;
-    first ??= deploymentId;
-  }
-  if (count && first)
-    return {
-      line: partial
-        ? menuBarWords("menubar.needsYouPartial", { count })
-        : count === 1
-          ? menuBarWords("menubar.needsYouOne")
-          : menuBarWords("menubar.needsYou", { count }),
-      deploymentId: first,
-      partial,
-    };
-  if (!unread) return null;
-  return {
-    line: menuBarWords("menubar.needsYouUnread", { home: homes.get(unread) ?? "your Opensteer" }),
-    deploymentId: unread,
-    partial: true,
-  };
 }
 
 function homeNames(input: MenuBarInput): Map<string, string> {
@@ -596,7 +538,7 @@ function hostedStatus(
 function deviceStatus(
   home: MenuBarInput["deviceHomes"][number],
   stopped: boolean,
-  read: number | null | undefined,
+  answered: boolean,
   platform = "darwin",
 ): Pick<MenuBarHomeLine, "reachable" | "status" | "tone"> & { readonly asleep: boolean } {
   // Awake or Asleep for a person's computer; On or Not responding for a Cloud Computer or a
@@ -616,14 +558,14 @@ function deviceStatus(
       status: menuBarWords("menubar.status.signedOut", { home: home.name }),
     };
   if (stopped)
-    return read == null
-      ? away
-      : {
+    return answered
+      ? {
           tone: "off",
           reachable: true,
           asleep: false,
           status: menuBarWords("menubar.status.paused", {}, platform),
-        };
+        }
+      : away;
   if (home.runner === "running")
     return {
       tone: "ok",

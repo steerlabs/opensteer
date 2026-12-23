@@ -170,7 +170,6 @@ function DuoCoverPage(): ReactNode {
       {rail ? (
         <PlaceBarProvider
           chat={{ exit: "conversation", onAsk: noop, onLeave: noop, onShowAgents: noop }}
-          onAnswer={null}
           tabs={<ToolbarButton label="Tabs, 4" onPress={noop} symbol="square.on.square" />}
           verticalBar={false}
         >

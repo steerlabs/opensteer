@@ -4,6 +4,7 @@ import { formatRelativeTime, messageAuthorName, type HostClient } from "@openste
 import { outcomeWords, runAction } from "./use-action.js";
 import { messageText } from "./attachments/attachment-parts.js";
 import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 /** The Host's cap on a query; a longer one is refused, so it is not sent. */
 const queryLimit = 256;
@@ -151,11 +152,7 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
           <Icon name="close" />
         </button>
       </div>
-      {error ? (
-        <p className="form-actions__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
       <div className="thread-find__results" ref={listRef}>
         {results === null ? (
           <p className="thread-find__hint">

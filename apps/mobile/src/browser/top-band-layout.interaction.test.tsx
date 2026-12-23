@@ -149,7 +149,6 @@ function StreamedDuoPage(): ReactNode {
           />
           <PlaceBarProvider
             chat={{ exit: "new-task", onAsk: noop, onLeave: noop, onShowAgents: noop }}
-            onAnswer={null}
             tabs={<ToolbarButton label="Tabs, 3" onPress={noop} symbol="square.on.square" />}
             verticalBar={false}
           >

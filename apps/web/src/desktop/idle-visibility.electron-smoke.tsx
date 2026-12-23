@@ -19,7 +19,7 @@ import { approvedAppTarget } from "@opensteer/client/host";
 import { WorkspaceProvider } from "../components/workspace/workspace-context.js";
 import { useWorkspaceNavigation } from "../components/workspace/navigation.js";
 import { TabCloserProvider } from "../components/workspace/tab-closer.js";
-import { ToastProvider } from "../components/toast.js";
+import { PopUpProvider } from "../components/pop-up.js";
 
 const events: string[] = [];
 const counts = {
@@ -187,7 +187,7 @@ const smoke = {
         userId: snapshot.user?.id ?? null,
       });
       return (
-        <WorkspaceProvider attention={0} nav={nav} openDrawer={() => undefined}>
+        <WorkspaceProvider nav={nav} openDrawer={() => undefined}>
           <TabCloserProvider hostClient={owner}>
             <Finder />
             <OwnerView
@@ -210,9 +210,9 @@ const smoke = {
     }
     root.render(
       <MemoryRouter>
-        <ToastProvider>
+        <PopUpProvider>
           <Owner />
-        </ToastProvider>
+        </PopUpProvider>
       </MemoryRouter>,
     );
     dispose = () => {

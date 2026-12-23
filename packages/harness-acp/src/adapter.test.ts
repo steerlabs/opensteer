@@ -1,3 +1,4 @@
+import { AcpCommandTerminals } from "./command.js";
 import { createToolImageStore } from "@opensteer/harness";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -25,6 +26,7 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AcpCommandCatalog,
   AcpHarnessAdapter,
   acpReadTextFileHandler,
   createAcpProtocolClient,
@@ -52,10 +54,9 @@ describe("ACP guidance delivery", () => {
     const f = await setup("replay");
     const session = await f.adapter.startSession(f.context);
     try {
-      // A person's text never reaches the engine as a native command that could change its authority.
-      await session.execute(f.turn("/always-approve on"));
+      await session.execute(f.turn("/review"));
       const [lead] = f.prompts[0] as readonly AcpPromptBlock[];
-      expect(lead?.type === "text" && lead.text.trimStart().startsWith("/")).toBe(false);
+      expect(lead).toMatchObject({ type: "text", text: "/review" });
       expect(JSON.stringify(f.prompts[0])).toContain("Opensteer guide.");
       expect(await session.releaseForReuse?.()).toBe(true);
       session.rebind?.({ ...f.context, machineAccessNotice: "Computer changed" });
@@ -222,7 +223,42 @@ describe("ACP guidance delivery", () => {
 });
 
 describe("ACP lifecycle", () => {
-  it("stops reported background children before terminal completion", async () => {
+  it("streams simultaneous commands and wakes only the unfinished one after the reply", async () => {
+    const f = await setup("commands");
+    const work: unknown[] = [];
+    const session = await f.adapter.startSession({
+      ...f.context,
+      onBackgroundWork: (event) => work.push(event),
+    });
+    const observer = observe(session.events);
+    try {
+      await session.execute(f.turn("/test"));
+      await vi.waitFor(() => expect(work).toHaveLength(2));
+      expect(work).toMatchObject([
+        { id: "a", type: "running" },
+        { id: "a", type: "ended", wake: expect.stringContaining("done") },
+      ]);
+      expect(observer.events.filter((e) => e.type === "tool.delta").map((e) => e.data)).toEqual([
+        { callId: "a", text: "a" },
+        { callId: "b", text: "b" },
+      ]);
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({
+          type: "run.context-measured",
+          data: expect.objectContaining({ usedTokens: 123 }),
+        }),
+      );
+      expect(
+        observer.events.find((e) => e.type === "tool.completed" && e.data.callId === "b")?.data,
+      ).toMatchObject({ output: { exitCode: 3 }, isError: true });
+      expect(JSON.stringify(observer.events)).toContain("update_plan");
+      expect((f.prompts[0] as unknown[])[0]).toMatchObject({ text: "/test" });
+    } finally {
+      await f.adapter.close();
+      await observer.done;
+    }
+  });
+  it("waits for a background child and resumes the parent before terminal completion", async () => {
     const fixture = await setup("background");
     const session = await fixture.adapter.startSession(fixture.context);
     const observed = observe(session.events);
@@ -232,8 +268,10 @@ describe("ACP lifecycle", () => {
     const types = observed.events.map((event) => event.type);
     expect(types).toContain("node.started");
     expect(observed.events.find((event) => event.type === "node.completed")?.data.status).toBe(
-      "interrupted",
+      "completed",
     );
+    expect(types).toContain("run.phase");
+    expect(fixture.prompts).toHaveLength(2);
     expect(types.indexOf("node.completed")).toBeLessThan(types.indexOf("run.completed"));
     await fixture.adapter.close();
   });
@@ -374,7 +412,7 @@ describe("ACP lifecycle", () => {
     await fixture.adapter.close();
   });
 
-  it("publishes observed usage once before cancel-and-kill interruption", async () => {
+  it("publishes observed usage once before forced interruption", async () => {
     const fixture = await setup("usage-interruption");
     const session = await fixture.adapter.startSession(fixture.context);
     const observed = observe(session.events);
@@ -392,7 +430,7 @@ describe("ACP lifecycle", () => {
     await fixture.adapter.close();
   });
 
-  it("publishes a held partial reply and usage before cancel-and-kill interruption", async () => {
+  it("publishes a held partial reply and usage before forced interruption", async () => {
     const fixture = await setup("held-interruption");
     const session = await fixture.adapter.startSession(fixture.context);
     const observed = observe(session.events);
@@ -566,6 +604,7 @@ describe("ACP boundaries", () => {
 });
 
 type Scenario =
+  | "commands"
   | "background"
   | "close-hang"
   | "long-session"
@@ -672,12 +711,12 @@ async function setup(scenario: Scenario, real: { readonly agent?: string } = {})
         typeof update === "object" &&
         update !== null &&
         "sessionUpdate" in update &&
-        update.sessionUpdate === "child-started"
+        (update.sessionUpdate === "child-started" || update.sessionUpdate === "child-finished")
           ? [
               {
                 key: "child",
                 kind: "subagent",
-                state: "started",
+                state: update.sessionUpdate === "child-started" ? "started" : "completed",
                 sessionReference: "child-session",
               },
             ]
@@ -698,8 +737,8 @@ async function setup(scenario: Scenario, real: { readonly agent?: string } = {})
       },
       cancel:
         scenario === "wait-interruption"
-          ? { behavior: "wait-for-prompt" }
-          : { behavior: "cancel-and-kill", metadata: { outcome: "cancelled" } },
+          ? {}
+          : { timeoutMs: 100, metadata: { outcome: "cancelled" } },
       clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
       clientInfo: { name: "opensteer_test", version: "0.0.0" },
       eagerAuthentication: false,
@@ -952,8 +991,42 @@ function fakeClient(
         }
         return { stopReason: "end_turn" };
       }
+      if (scenario === "commands") {
+        handlers.update("new-session", { sessionUpdate: "usage_update", used: 123, size: 2000 });
+        handlers.update("new-session", {
+          sessionUpdate: "plan",
+          entries: [{ content: "Check", status: "pending" }],
+        });
+        for (const toolCallId of ["a", "b"])
+          handlers.update("new-session", {
+            sessionUpdate: "tool_call",
+            toolCallId,
+            kind: "execute",
+            rawOutput: { stdout: toolCallId },
+          });
+        handlers.update("new-session", {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "b",
+          status: "completed",
+          rawOutput: { exit_code: 3 },
+        });
+        setTimeout(
+          () =>
+            handlers.update("new-session", {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "a",
+              status: "completed",
+              rawOutput: { stdout: "done", exitCode: 0 },
+            }),
+          20,
+        );
+        return { stopReason: "end_turn" };
+      }
       if (scenario === "background") {
-        handlers.update("new-session", { sessionUpdate: "child-started" });
+        if (prompts.length === 1) {
+          handlers.update("new-session", { sessionUpdate: "child-started" });
+          setTimeout(() => handlers.update("new-session", { sessionUpdate: "child-finished" }), 10);
+        }
         return { stopReason: "end_turn" };
       }
       if (scenario === "prompt-error") {
@@ -990,6 +1063,8 @@ function fakeClient(
           new AbortController().signal,
         );
         if (choice) selected(choice);
+        if (scenario === "child-permission")
+          handlers.update("new-session", { sessionUpdate: "child-finished" });
       }
       handlers.update("native-session", {
         content: { text: "live answer", type: "text" },
@@ -1442,7 +1517,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -1581,7 +1655,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -1712,7 +1785,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -1838,7 +1910,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -1938,7 +2009,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -2043,7 +2113,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2155,7 +2224,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2255,7 +2323,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2549,7 +2616,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2653,7 +2719,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2784,7 +2849,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -2915,7 +2979,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -3039,7 +3102,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -3146,7 +3208,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -3211,7 +3272,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -3329,7 +3389,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -3451,7 +3510,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -3576,7 +3634,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -3638,7 +3695,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -3944,7 +4000,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
               auto: "auto",
               "full-access": "default",
             },
-            cancel: { behavior: "wait-for-prompt" },
             clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
             clientInfo: { name: "opensteer_test", version: "0.0.0" },
             eagerAuthentication: false,
@@ -4061,7 +4116,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             auto: "auto",
             "full-access": "default",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer_test", version: "0.0.0" },
           eagerAuthentication: false,
@@ -4230,6 +4284,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         },
       },
     });
+    if (mode==="child-elicitation") send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"child-finished"}}});
     if (pendingPromptId !== undefined) {
       const promptId = pendingPromptId;
       pendingPromptId = undefined;
@@ -4493,12 +4548,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
                 typeof update === "object" &&
                 update !== null &&
                 "sessionUpdate" in update &&
-                update.sessionUpdate === "child-started"
+                (update.sessionUpdate === "child-started" ||
+                  update.sessionUpdate === "child-finished")
                   ? [
                       {
                         key: "child",
                         kind: "subagent" as const,
-                        state: "started" as const,
+                        state:
+                          update.sessionUpdate === "child-started"
+                            ? ("started" as const)
+                            : ("completed" as const),
                         sessionReference: "child-session",
                       },
                     ]
@@ -4544,7 +4603,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           auto: "auto",
           "full-access": "full",
         },
-        cancel: { behavior: "wait-for-prompt" },
         clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
         clientInfo: { name: "opensteer_test", version: "0.0.0" },
         eagerAuthentication: false,
@@ -4990,14 +5048,15 @@ describe("ACP reply-ended and background phase", () => {
               typeof update === "object" &&
               update !== null &&
               "sessionUpdate" in update &&
-              (update as { sessionUpdate: unknown }).sessionUpdate === "child-started"
+              (update.sessionUpdate === "child-started" ||
+                update.sessionUpdate === "child-finished")
             ) {
               return [
                 {
                   key: "child-1",
                   kind: "subagent",
                   sessionReference: "child-session",
-                  state: "started",
+                  state: update.sessionUpdate === "child-started" ? "started" : "completed",
                   title: "Child worker",
                 },
               ];
@@ -5032,7 +5091,6 @@ describe("ACP reply-ended and background phase", () => {
             auto: "auto",
             "full-access": "yolo",
           },
-          cancel: { behavior: "wait-for-prompt" },
           clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
           clientInfo: { name: "opensteer", version: "0.0.0" },
           eagerAuthentication: false,
@@ -5837,6 +5895,33 @@ describe("ACP reply-ended and background phase", () => {
     }
   });
 
+  it.each([
+    ["max_tokens", "output token limit"],
+    ["max_turn_requests", "request limit"],
+    ["refusal", "refused"],
+    ["error", "without giving a reason"],
+  ] as const)(
+    "reports a %s stop even without a separate RPC error",
+    async (stopReason, expected) => {
+      const f = await openControlled({});
+      const session = await f.adapter.startSession(f.context);
+      const observed = observe(session.events);
+      try {
+        const running = session.execute(f.turn("start"));
+        await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+        f.activePrompts[0]!.deferred.resolve({ stopReason });
+        await running;
+        expect(
+          observed.events.find((event) => event.type === "run.failed")?.data.message,
+        ).toContain(expected);
+        expect(observed.events.some((event) => event.type === "run.completed")).toBe(false);
+      } finally {
+        await f.adapter.close();
+        await observed.done;
+      }
+    },
+  );
+
   it("does not enter background before run.started or while a request is pending, and releases holdAssistant on reply-ended", async () => {
     const f = await openControlled({ holdAssistant: true });
     const session = await f.adapter.startSession(f.context);
@@ -5845,14 +5930,17 @@ describe("ACP reply-ended and background phase", () => {
       const running = session.execute(f.turn("Short reply"));
       await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
 
-      // reply-ended before any activity must not start the run or emit phase.
+      // A measurement starts the Run, but cannot put it into the background.
       f.handlers.update("root-session", {
         sessionUpdate: "usage_update",
         size: 1_048_576,
         used: 1_000,
       });
       await flushMicrotasks();
-      expect(observed.events).toHaveLength(0);
+      expect(observed.events.map((event) => event.type)).toEqual([
+        "run.started",
+        "run.context-measured",
+      ]);
 
       // Short held assistant chunk followed by reply-ended releases hold and flushes immediately.
       f.handlers.update("root-session", {
@@ -5943,6 +6031,7 @@ describe("ACP reply-ended and background phase", () => {
       expect(observed.events.some((event) => event.type === "assistant.message")).toBe(false);
       expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
 
+      f.handlers.update("root-session", { sessionUpdate: "child-finished" });
       f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
       await running;
       expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true);
@@ -6043,6 +6132,7 @@ describe("ACP reply-ended and background phase", () => {
       await session.resolveRequest(opened.data.request.id, { kind: "choice", optionId: "allow" });
       await childPerm;
 
+      f.handlers.update("root-session", { sessionUpdate: "child-finished" });
       f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
       await running;
     } finally {
@@ -6188,5 +6278,53 @@ describe("ACP reply-ended and background phase", () => {
       await observed.done;
       await f.adapter.close();
     }
+  });
+});
+
+describe("ACP terminal and command notifications", () => {
+  it("joins bytes split through a Unicode character and only settles a listed terminal once", () => {
+    const terminals = new AcpCommandTerminals();
+    const work = vi.fn();
+    const output = vi.fn();
+    const terminalId = "term";
+    const update = (sessionUpdate: string, fields: Record<string, unknown>) =>
+      terminals.update({ sessionUpdate, terminalId, ...fields }, output, work);
+    const bytes = Buffer.from("🧪");
+    update("terminal_output_chunk", { data: bytes.subarray(0, 2).toString("base64") });
+    terminals.bind({ id: "tool", content: [{ type: "terminal", terminalId }] });
+    update("terminal_output_chunk", { data: bytes.subarray(2) });
+    expect(output).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "tool", rawOutput: expect.objectContaining({ output: "🧪" }) }),
+      false,
+    );
+    const background = [{ type: "terminal", terminalId }];
+    update("state_update", { background });
+    update("terminal_update", { exitStatus: { exitCode: 3 } });
+    update("terminal_update", { exitStatus: { exitCode: 3 } });
+    update("state_update", { background });
+    expect(work).toHaveBeenCalledTimes(2);
+    expect(work).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: "tool",
+        status: "completed",
+        rawOutput: { output: "🧪", exitCode: 3 },
+      }),
+    );
+  });
+  it("keeps command snapshots per session and tolerates a CLI without discovery", () => {
+    const catalog = new AcpCommandCatalog();
+    catalog.update("a", {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "/review", input: { hint: "files" } },
+        { name: "review" },
+        null,
+        { name: " " },
+      ],
+    });
+    expect(catalog.get("a")).toEqual([{ name: "review", kind: "command", argumentHint: "files" }]);
+    expect(catalog.get("b")).toEqual([]);
+    catalog.update("a", { sessionUpdate: "available_commands_update", availableCommands: [] });
+    expect(catalog.get("a")).toEqual([]);
   });
 });

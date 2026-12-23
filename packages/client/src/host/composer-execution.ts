@@ -1,0 +1,247 @@
+import {
+  ExecutionSelectionSchema,
+  harnessDriverLabel,
+  ThreadAccessModeSchema,
+  type ExecutionPreferences,
+  type ThreadAccessMode,
+} from "@opensteer/core";
+import type { RunExecutionChange } from "@opensteer/protocol/transcript";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { z } from "zod";
+import { accessModeConflict, accessModeOptions } from "./access-modes.js";
+import type { HostClient, ThreadSummary } from "./client.js";
+import {
+  resolveComposerExecution,
+  type ComposerExecutionState,
+  type ResolveComposerExecutionInput,
+} from "./execution-computers.js";
+import type { ExecutionSelection, SentExecution } from "./execution-preferences.js";
+import type { StoredMessage } from "./message-outbox.js";
+import { placementForSelection, runsChosenExecution } from "./model-catalog.js";
+import { outboxLane } from "./pending-send.js";
+import type { ThreadPlacementOption } from "./thread-placement.js";
+
+/**
+ * What the person picked for the message they are writing. It is part of the draft: Send carries
+ * it, and until then it changes nothing anywhere else.
+ */
+export const DraftPickSchema = z.strictObject({
+  selection: ExecutionSelectionSchema.optional(),
+  accessMode: ThreadAccessModeSchema.optional(),
+  /** Leave the earlier messages out of the next one. */
+  freshContext: z.literal(true).optional(),
+});
+export interface DraftPick {
+  readonly selection?: ExecutionSelection | undefined;
+  readonly accessMode?: ThreadAccessMode | undefined;
+  readonly freshContext?: true | undefined;
+}
+
+/** The pick as it is kept: none at all once it says nothing. */
+export function keptPick(pick: DraftPick): DraftPick | undefined {
+  const { selection, accessMode, freshContext } = pick;
+  if (!selection && !accessMode && !freshContext) return undefined;
+  return {
+    ...(selection ? { selection } : {}),
+    ...(accessMode ? { accessMode } : {}),
+    ...(freshContext ? { freshContext } : {}),
+  };
+}
+
+/** Whether two drafts hold the same pick, however each was stored. */
+export function samePick(left: DraftPick | undefined, right: DraftPick | undefined): boolean {
+  return canonicalJson(left ?? null) === canonicalJson(right ?? null);
+}
+
+const strictness = accessModeOptions.map(({ mode }) => mode);
+
+/**
+ * The mode work would run in on this engine: the one in force when the engine enforces it, else
+ * the strictest one it has. Null when that would be wider, which nobody agreed to. An engine that
+ * has not said which modes it enforces rules nothing out.
+ */
+export function engineAccessMode(
+  mode: ThreadAccessMode,
+  engine: Pick<ThreadPlacementOption, "accessModes">,
+): ThreadAccessMode | null {
+  const { accessModes } = engine;
+  if (accessModes === null || accessModes.includes(mode)) return mode;
+  const strictest = strictness.find((candidate) => accessModes.includes(candidate));
+  return strictest !== undefined && strictness.indexOf(strictest) < strictness.indexOf(mode)
+    ? strictest
+    : null;
+}
+
+export function accessModeLabel(mode: ThreadAccessMode): string {
+  return accessModeOptions.find((option) => option.mode === mode)?.label ?? mode;
+}
+
+/** What work runs on, and how much it may do. */
+export interface ChosenExecution {
+  readonly selection: ExecutionSelection;
+  readonly accessMode: ThreadAccessMode;
+}
+
+/** The pick a task's last waiting message on this device carries, as the Home will read it. */
+export function lastOutboxExecution(
+  messages: readonly StoredMessage[],
+  threadId: string,
+): SentExecution | null {
+  return (
+    messages.findLast(
+      ({ command, phase }) =>
+        outboxLane(command) === threadId &&
+        command.execution !== undefined &&
+        phase !== "rejected" &&
+        phase !== "restoring",
+    )?.command.execution ?? null
+  );
+}
+
+/**
+ * What a message sent to this task without a pick runs on: the last pick still on this device,
+ * else the last one waiting at the Home, else the task's own choice.
+ */
+export function nextTaskExecution(
+  thread: Pick<
+    ThreadSummary,
+    "accessMode" | "environmentId" | "harnessInstanceId" | "modelSelection" | "nextExecution"
+  >,
+  onDevice: SentExecution | null = null,
+): ChosenExecution {
+  const next: SentExecution = onDevice ?? thread.nextExecution ?? thread;
+  return {
+    accessMode: next.accessMode ?? thread.accessMode,
+    selection: {
+      environmentId: thread.environmentId,
+      harnessInstanceId: next.harnessInstanceId,
+      modelSelection: next.modelSelection,
+    },
+  };
+}
+
+/** Whether two choices run the same work, read through the account's own catalog. */
+export function sameExecution(
+  left: ChosenExecution,
+  right: ChosenExecution,
+  placements: readonly ThreadPlacementOption[],
+): boolean {
+  return runsChosenExecution({ ...left.selection, accessMode: left.accessMode }, right, placements);
+}
+
+/** What the composer shows: the pick over what the next message would run on anyway. */
+export function pickedExecution(next: ChosenExecution, pick: DraftPick | undefined) {
+  return {
+    accessMode: pick?.accessMode ?? next.accessMode,
+    selection: pick?.selection ?? next.selection,
+  } satisfies ChosenExecution;
+}
+
+/**
+ * The draft after the person picks an AI for its next message. Picking what would run anyway
+ * leaves no pick. Null when the engine could only run with more access than the task has.
+ */
+export function pickExecution(
+  next: ChosenExecution,
+  pick: DraftPick | undefined,
+  selection: ExecutionSelection,
+  placements: readonly ThreadPlacementOption[],
+): DraftPick | null {
+  const placement = placementForSelection(placements, selection);
+  const accessMode = placement ? engineAccessMode(next.accessMode, placement) : next.accessMode;
+  if (accessMode === null) return null;
+  const chosen = { accessMode, selection };
+  return {
+    ...(pick?.freshContext ? { freshContext: true } : {}),
+    ...(sameExecution(next, chosen, placements)
+      ? {}
+      : { selection, ...(accessMode === next.accessMode ? {} : { accessMode }) }),
+  };
+}
+
+/** What Send carries of a pick, or nothing when the person made none. */
+export function messageExecution(pick: DraftPick | undefined): SentExecution | undefined {
+  if (!pick?.selection) return undefined;
+  const { harnessInstanceId, modelSelection } = pick.selection;
+  return {
+    harnessInstanceId,
+    modelSelection,
+    ...(pick.accessMode ? { accessMode: pick.accessMode } : {}),
+  };
+}
+
+/** What a new task would start on, and how much it may do. */
+export interface NewTaskExecution extends ComposerExecutionState {
+  /** The mode it would run in: the one asked for, or the strictest its engine has. */
+  readonly accessMode: ThreadAccessMode;
+  /** The mode asked for, which every engine is measured against. */
+  readonly keptAccessMode: ThreadAccessMode;
+  /** Why the engine cannot run it at all: it only offers more access. */
+  readonly accessReason: string | null;
+}
+
+/** The pick over what the person last chose, on the computer they chose for it. */
+export function newTaskExecution(
+  home: Omit<ResolveComposerExecutionInput, "chosen" | "executionPreferences"> & {
+    readonly executionPreferences: ExecutionPreferences;
+  },
+  pick: DraftPick | undefined,
+): NewTaskExecution {
+  const chosen = pick?.selection ?? null;
+  const resolved = resolveComposerExecution({
+    ...home,
+    chosen,
+    chosenEnvironmentId: home.chosenEnvironmentId ?? chosen?.environmentId ?? null,
+  });
+  const { selectedPlacement } = resolved;
+  const keptAccessMode = pick?.accessMode ?? home.executionPreferences.accessMode;
+  const enforced = selectedPlacement
+    ? engineAccessMode(keptAccessMode, selectedPlacement)
+    : keptAccessMode;
+  return {
+    ...resolved,
+    accessMode: enforced ?? keptAccessMode,
+    accessReason:
+      enforced === null && selectedPlacement
+        ? accessModeConflict(keptAccessMode, selectedPlacement)
+        : null,
+    keptAccessMode,
+  };
+}
+
+/**
+ * Makes a choice the task's own at once, where there is no message to carry it: Voice, and moving
+ * off an account whose usage ran out.
+ */
+export async function applyTaskExecution(
+  client: Pick<HostClient, "updateThreadAccess" | "updateThreadExecution">,
+  thread: Pick<ThreadSummary, "accessMode" | "id">,
+  selection: ExecutionSelection,
+  placements: readonly ThreadPlacementOption[],
+): Promise<void> {
+  const placement = placementForSelection(placements, selection);
+  const accessMode = placement ? engineAccessMode(thread.accessMode, placement) : thread.accessMode;
+  if (accessMode === null) throw new Error("This AI needs more access than the task has.");
+  // The mode only ever narrows here, so it can stand alone should the Home refuse the engine.
+  if (accessMode !== thread.accessMode) await client.updateThreadAccess(thread.id, accessMode);
+  await client.updateThreadExecution(thread.id, {
+    harnessInstanceId: selection.harnessInstanceId,
+    modelSelection: selection.modelSelection,
+  });
+}
+
+/** The transcript's one line where a reply ran on something else than the one before it. */
+export function executionChangeLabel(change: RunExecutionChange): string {
+  if (change.kind === "clear") return "Started without earlier messages";
+  if (change.kind === "model")
+    return [
+      change.model && `Model · ${change.model}`,
+      change.effort && `Reasoning · ${change.effort}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const { from, to } = change;
+  if (from && to && from !== to) return `${harnessDriverLabel(from)} to ${harnessDriverLabel(to)}`;
+  const engine = to ?? from;
+  return engine ? `New ${harnessDriverLabel(engine)} session` : "New session";
+}

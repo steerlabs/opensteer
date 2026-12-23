@@ -205,7 +205,7 @@ try {
         await page.locator(".browser-return-note").waitFor();
         const shot = await shoot(page, width, name);
         const said = await text(page, ".browser-return-note");
-        await page.locator('.browser-return-note [aria-label="Dismiss"]').click();
+        await page.locator('.browser-return-note [aria-label="Close"]').click();
         await page.locator(".browser-return-note").waitFor({ state: "detached" });
         await page.context().close();
         return { shot, said };

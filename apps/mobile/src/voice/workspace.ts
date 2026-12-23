@@ -33,7 +33,6 @@ function params(route: Route | undefined) {
 // Only app navigation belongs here. Native taps, forms and product mutations stay with their owner.
 const pages = {
   automations: "Schedules",
-  "needs-you": "NeedsYou",
   agents: "Agents",
   apps: "Apps",
   search: "TaskSearch",

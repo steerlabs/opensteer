@@ -8,7 +8,9 @@ import {
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
   uiBuildMaximumBytes,
+  type FileSearchResult,
   type FolderDirectoryPage,
+  type HomeFileRootKind,
   type RunnerHomeFileResult,
 } from "@opensteer/protocol";
 import { localFilesMaximumDirectoryOffset } from "@opensteer/shared/files/models";
@@ -21,6 +23,10 @@ import {
   rootedFileSegments,
   type HomeFilesTransport,
 } from "./rooted-file-reader.js";
+
+type TaskFileRoot = Extract<HomeFileRootKind, { kind: "task" }>;
+/** Agent home without one: what the hosting Runner built last to update the person's interface. */
+type BundleRoot = Extract<HomeFileRootKind, "interface-update">;
 
 const cursorSchema = z.strictObject({
   revision: z.string().length(43),
@@ -99,7 +105,13 @@ export class AgentHomeFiles {
   }
 
   async list(
-    input: { parentKey: string; limit: number; cursor?: string; expectedRootScope?: string },
+    input: {
+      parentKey: string;
+      limit: number;
+      cursor?: string;
+      expectedRootScope?: string;
+      root?: BundleRoot;
+    },
     signal = AbortSignal.timeout(15000),
   ): Promise<FolderDirectoryPage> {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
@@ -128,6 +140,7 @@ export class AgentHomeFiles {
         limit: input.limit,
         offset: cursor?.offset ?? 0,
         pathSegmentsBase64: segments,
+        ...(input.root ? { root: input.root } : {}),
         type: "host.home-files.list",
       },
       signal,
@@ -155,6 +168,21 @@ export class AgentHomeFiles {
         key: rootedFileKey([...segments, nameBase64]),
       })),
     });
+  }
+
+  /** Names that match in Agent home, or in the task folder `place` names. */
+  async search(
+    place: { readonly computerId: RunnerId; readonly root?: TaskFileRoot },
+    query: string,
+    signal: AbortSignal,
+  ): Promise<FileSearchResult> {
+    const result = await this.options.transport.requestHomeFile(
+      place.computerId,
+      { ...(place.root ? { root: place.root } : {}), query, type: "host.home-files.search" },
+      AbortSignal.any([signal, this.#lifetime.signal]),
+    );
+    if (!result.ok || result.data?.kind !== "search") throw mapHomeFileError(result);
+    return { entries: result.data.entries, incomplete: result.data.incomplete };
   }
 
   async preview(key: string, signal = AbortSignal.timeout(15000)) {
@@ -278,6 +306,7 @@ export class AgentHomeFiles {
     signal = AbortSignal.timeout(60000),
     purpose?: "app-html" | "ui-build",
     expectedRevision?: string,
+    root?: BundleRoot,
   ): Promise<Response> {
     const operation = new AbortController();
     signal = AbortSignal.any([signal, this.#lifetime.signal, operation.signal]);
@@ -308,6 +337,7 @@ export class AgentHomeFiles {
           ? { expectedRootScope: expected.rootScope, expectedFileRevision: expected.fileRevision }
           : {}),
         ...(purpose ? { purpose } : {}),
+        ...(root ? { root } : {}),
         transfer: transfer.upload,
         type: "host.home-files.download",
       },

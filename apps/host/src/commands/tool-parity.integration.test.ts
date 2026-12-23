@@ -4,7 +4,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { AgentGrant, ThreadAccessMode, ThreadId } from "@opensteer/core";
+import {
+  ModelSelectionSchema,
+  type AgentGrant,
+  type ThreadAccessMode,
+  type ThreadId,
+} from "@opensteer/core";
 import type { ShellSessionId } from "@opensteer/protocol";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -256,6 +261,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "harness.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.extraModels.set":
+    "only opensteer_command sets extra model IDs for an account. No legacy tool edits that list.",
   "harness.automaticUpdates.set":
     "only opensteer_command sends it: no tool changes a computer's automatic engine updates",
   "integration.computer.app.block":
@@ -444,25 +451,21 @@ async function setUpParity() {
       .where("id", "=", machine.runnerId)
       .execute();
     const task = async (title: string, accessMode: ThreadAccessMode = "full-access") => {
-      const created = await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
+      return (
+        await host.store.createThread({
+          createdBy: host.ownerId,
           environmentId: machine.environmentId,
           harnessInstanceId: machine.harnessInstanceId,
           idempotencyKey: randomUUID(),
-          modelSelection: {
+          modelSelection: ModelSelectionSchema.parse({
             modelId: "gpt-5.6-sol",
             options: { effort: "low" },
             providerId: "openai",
-          },
+          }),
           title,
           accessMode,
-          type: "thread.create",
-        } as never,
-        { headers: host.ownerHeaders },
-      );
-      return (created as { thread: { id: ThreadId } }).thread.id;
+        })
+      ).thread.id;
     };
     const runIn = async (accessMode: ThreadAccessMode, key: string): Promise<CallerRun> =>
       accepted(await task(key, accessMode), key);
@@ -1358,7 +1361,7 @@ export default defineApp({}, { tools: router({ tick }),
         }),
       },
       {
-        name: "thread.create",
+        name: "thread.start",
         tool: "opensteer_task_create",
         args: () => ({
           mode: "async",
@@ -1368,16 +1371,19 @@ export default defineApp({}, { tools: router({ tick }),
         }),
         // A task a tool creates stands alone, in the caller's engine and its mode.
         command: (c) => ({
-          type: "thread.create",
+          type: "thread.start",
+          content: [{ type: "text", text: "Start this" }],
           environmentId: machine.environmentId,
-          harnessInstanceId: machine.harnessInstanceId,
-          modelSelection: {
-            modelId: "gpt-5.6-sol",
-            options: { effort: "low" },
-            providerId: "openai",
+          execution: {
+            harnessInstanceId: machine.harnessInstanceId,
+            modelSelection: {
+              modelId: "gpt-5.6-sol",
+              options: { effort: "low" },
+              providerId: "openai",
+            },
+            accessMode: c === "own-supervised" ? "approval-required" : "full-access",
           },
           title: "Parity child",
-          accessMode: c === "own-supervised" ? "approval-required" : "full-access",
         }),
       },
       {
@@ -2003,22 +2009,6 @@ export default defineApp({}, { tools: router({ tick }),
             response: i.response,
           }
         : undefined;
-    });
-    intercept(CommandService.prototype, "createThread", ([input]) => {
-      const i = input as Record<string, unknown>;
-      return {
-        type: "thread.create",
-        ...Object.fromEntries(
-          [
-            "environmentId",
-            "harnessInstanceId",
-            "modelSelection",
-            "title",
-            "accessMode",
-            "parentThreadId",
-          ].flatMap((key) => (i[key] === undefined || i[key] === null ? [] : [[key, i[key]]])),
-        ),
-      };
     });
     intercept(ThreadService.prototype, "configure", ([, command]) => {
       const {

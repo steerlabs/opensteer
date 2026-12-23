@@ -1,3 +1,5 @@
+import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
+import { scheduleDelegatedRecovery } from "./usage-limit-recovery-store.js";
 import { deleteTerminalRunReceipts } from "./personal-runner-receipts.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { refreshRequestState } from "./request-persistence.js";
@@ -893,7 +895,13 @@ async function finalizeRunOutcome(
   }
   if (mutation) deleteTerminalRunReceipts(transaction, mutation, run.id);
   if (run.assignmentId) {
+    const recovering =
+      !offline &&
+      normalizedFailure?.code === harnessUsageLimitFailureCode &&
+      thread.harnessInstanceId === run.harnessInstanceId &&
+      (await scheduleDelegatedRecovery(transaction, thread, finalizedRun));
     await settleAssignmentAfterRun(transaction, {
+      recovering,
       assignmentId: run.assignmentId,
       failureSummary: input.status === "failed" ? failureSummary(input.failure) || null : null,
       finishedAt: input.completedAt,
@@ -951,12 +959,11 @@ async function finalizeRunOutcome(
         thread.doneBy = "agent";
         thread.inputQueuePaused = false;
         if (!offline) await publishThreadSummary(transaction, run.threadId);
+        if (!offline) await stopBackgroundWorkInTransaction(transaction, [run.threadId]);
       }
     }
   }
 
-  // A corrupt selection must not roll back an already accepted terminal event.
-  // Pending work remains queued until an explicit engine selection repairs it.
   if (!offline) {
     // When a shared engine had to retire under an innocent neighbour, or when a Run hit its
     // usage limit while follow-up messages are already queued, pause queued follow-ups rather
@@ -992,9 +999,7 @@ async function finalizeRunOutcome(
       thread.inputQueuePaused = true;
       await refreshInputQueue(transaction, run.threadId);
     }
-    await ensureQueuedRun(transaction, thread, {
-      onInvalidSelection: "defer",
-    });
+    await ensureQueuedRun(transaction, thread);
     await updateExecutionThread(transaction, run.threadId, input.completedAt);
     if (input.status === "failed" && input.failure?.code === harnessUsageLimitFailureCode)
       await recordExecutionRunChange(transaction, mutation, {

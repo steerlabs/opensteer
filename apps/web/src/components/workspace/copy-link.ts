@@ -1,8 +1,8 @@
 import { copyText } from "@opensteer/shared/clipboard";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
-import type { ToastApi } from "../toast.js";
+import type { PopUps } from "../pop-up.js";
 
-export async function copyLink(url: string, toast: ToastApi): Promise<void> {
+export async function copyLink(url: string, popUps: PopUps): Promise<void> {
   const clipboard = desktopBridge()?.clipboard;
   // The workspace document can be unfocused while a native page owns the keyboard.
   const copied = clipboard
@@ -11,6 +11,6 @@ export async function copyLink(url: string, toast: ToastApi): Promise<void> {
         () => false,
       )
     : await copyText(url);
-  if (copied) toast.success("Link copied");
-  else toast.error("Copy was blocked. Select the link to copy it.");
+  if (copied) popUps.done("Link copied");
+  else popUps.failed("Copy was blocked. Select the link to copy it.");
 }

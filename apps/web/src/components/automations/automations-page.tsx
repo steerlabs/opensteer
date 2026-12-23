@@ -26,6 +26,7 @@ import { AreaLink } from "../workspace/area-link.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useStartTask } from "../start-task.js";
 import { machineOf, useAutomations } from "./use-automations.js";
+import { InlineFailure } from "../notice.js";
 
 /** Requests a first-time reader can send as written, to see what an automation is. */
 const examples = [
@@ -60,13 +61,12 @@ export function AutomationsPage() {
         </header>
 
         {error ? (
-          <p aria-live="assertive" className="notice notice--error" role="alert">
-            <Icon name="alert-circle" />
+          <InlineFailure>
             <span>{error}</span>
             <button className="btn btn--small" onClick={retry} type="button">
               Try again
             </button>
-          </p>
+          </InlineFailure>
         ) : null}
 
         {summaries === null && !error ? (

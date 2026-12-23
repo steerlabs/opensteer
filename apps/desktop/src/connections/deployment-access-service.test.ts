@@ -1610,7 +1610,7 @@ describe("DeploymentAccessService", () => {
 
     expect(service.snapshot().directoryFailure).toEqual({
       code: "directory-rejected",
-      detail: "Couldn't complete this action.",
+      detail: "Couldn't read your account.",
       retryable: false,
     });
     service.dispose();

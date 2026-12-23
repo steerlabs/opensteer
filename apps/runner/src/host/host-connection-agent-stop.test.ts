@@ -198,6 +198,9 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
       .filter(([, allowed]) => allowed)
       .map(([kind]) => kind),
   ).toEqual([
+    "host.background-report.ack",
+    "host.background-work.read",
+    "host.background-work.stop",
     "host.discover-model-servers",
     "host.executions.acked",
     "host.executions.attached",
@@ -207,9 +210,11 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.home-files.download",
     "host.home-files.instructions",
     "host.home-files.list",
+    "host.home-files.interface",
     "host.home-files.pack",
     "host.home-files.read",
     "host.home-files.resolve",
+    "host.home-files.search",
     "host.inspect-harnesses",
     "host.reconcile-harnesses",
     "host.runs.revoked",

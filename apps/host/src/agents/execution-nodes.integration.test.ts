@@ -231,7 +231,7 @@ integration("Execution nodes", () => {
           const shown = screen(client, threadId);
           expect(
             shown.cards.find((card) => card.nodeId === request.originatingNodeId),
-          ).toMatchObject({ tone: "needs-you", requestId: request.id });
+          ).toMatchObject({ tone: "asking", requestId: request.id });
           expect(shown.requests.map(({ id }) => id)).toEqual([request.id]);
         },
         { timeout: 20_000, interval: 50 },

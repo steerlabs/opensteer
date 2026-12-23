@@ -1,0 +1,112 @@
+/* What an edit step changed, one file after another. */
+.file-diff {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+}
+
+.file-diff__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+}
+
+.file-diff__head > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.file-diff__name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-diff__folder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-diff__counts {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-diff__added {
+  color: color-mix(in srgb, var(--green) 70%, var(--text));
+}
+
+.file-diff__removed {
+  color: var(--red-text);
+}
+
+.file-diff__note {
+  margin: 0;
+  padding: 0 var(--space-10) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.file-diff__lines {
+  max-height: calc(2 * var(--trace-list-height));
+  padding-bottom: var(--space-6);
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+
+/* The sign hangs beside the text, so a wrapped line stays clear of it and a copied one is clean. */
+.file-diff__line {
+  display: block;
+  position: relative;
+  padding: 0 var(--space-10) 0 calc(var(--space-10) + 2ch);
+  color: var(--muted);
+  text-decoration: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-diff__line::before {
+  position: absolute;
+  left: var(--space-10);
+}
+
+.file-diff__line--added {
+  background: var(--green-wash);
+  color: var(--text-soft);
+}
+
+.file-diff__line--added::before {
+  color: color-mix(in srgb, var(--green) 70%, var(--text));
+  content: "+";
+}
+
+.file-diff__line--removed {
+  background: var(--red-wash);
+  color: var(--text-soft);
+}
+
+.file-diff__line--removed::before {
+  color: var(--red-text);
+  content: "−";
+}
+
+.file-diff__gap {
+  height: 1px;
+  margin: var(--space-6) var(--space-10);
+  background: var(--line);
+}

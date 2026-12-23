@@ -68,6 +68,8 @@ export const ToolOutputImageSchema = z.strictObject(toolOutputImageShape);
 export type ToolOutputImage = z.infer<typeof ToolOutputImageSchema>;
 
 const toolOutputShape = {
+  /** A command's exit code, where its engine reports one. Never part of `text`. */
+  exitCode: z.number().int().optional(),
   images: z.array(ToolOutputImageSchema).min(1).max(toolOutputImageMaxCount).optional(),
   text: z
     .string()

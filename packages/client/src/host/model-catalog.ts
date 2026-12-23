@@ -1,5 +1,9 @@
 import type { EnvironmentSummary } from "./client.js";
-import { catalogDefaultModelSelection, resolveExecutionSelection } from "@opensteer/core";
+import {
+  catalogDefaultModelSelection,
+  findModel,
+  resolveExecutionSelection,
+} from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   harnessDisplayRank,
@@ -9,11 +13,7 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { HarnessModelDescriptor } from "@opensteer/protocol";
-import {
-  describeConnectionUsage,
-  observedAccountConnection,
-  type UsageModelScope,
-} from "./connection-usage.js";
+import { observedAccountConnection } from "./connection-usage.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import { rankModelPickerSearch } from "./model-search.js";
 import { selectionForModel, type ThreadPlacementOption } from "./thread-placement.js";
@@ -203,22 +203,14 @@ export function placementAccountTitle(
   return connection?.accountLabel ?? placement.accountName;
 }
 
-/**
- * What is worth adding under the title: where the account talks to, how it is
- * paid for, and how much of the plan is left.
- */
+/** What is worth adding under the title: where the account talks to and how it is paid for. */
 export function placementAccountDetail(
   placement: Pick<ThreadPlacementOption, "accountName" | "observedConnections" | "source">,
-  now: number = Date.now(),
-  model?: UsageModelScope,
 ): string | null {
   const connection = observedAccountConnection(placement.observedConnections);
   const parts = [
     placement.source?.kind === "first-party" ? undefined : placement.source?.label,
     connection?.billingLabel,
-    connection && placement.source?.quota === "windows"
-      ? describeConnectionUsage(connection, now, model)
-      : undefined,
   ].filter((part): part is string => Boolean(part));
   return parts.length > 0 ? parts.join(" · ") : null;
 }
@@ -265,9 +257,7 @@ export function findRoute(
   if (!selection) return null;
   const placement = placementForSelection(placements, selection);
   if (!placement?.available) return null;
-  const model = placement.models.find((candidate) =>
-    sameModel(candidate, selection.modelSelection),
-  );
+  const model = findModel(placement.models, selection.modelSelection);
   return model ? { model, placement } : null;
 }
 
@@ -417,7 +407,7 @@ export function routeOnAccount(
 ): ExecutionRoute | null {
   if (!placement.available) return null;
   const offered = (wanted: Pick<ModelSelection, "modelId" | "providerId"> | undefined) =>
-    wanted ? placement.models.find((model) => sameModel(model, wanted)) : undefined;
+    wanted ? findModel(placement.models, wanted) : undefined;
   const model =
     offered(current?.modelSelection) ??
     offered(history.find((entry) => samePlacement(placement, entry))?.modelSelection) ??

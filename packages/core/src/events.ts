@@ -496,12 +496,14 @@ const runnerEventDataSchemas = {
     messageId: MessageIdSchema,
     phase: z.literal("final_answer"),
   }),
-  "run.completed": eventDataSchemas["run.completed"].omit({
-    replyMessageId: true,
-    startedAt: true,
-    personWaiting: true,
-    startedBy: true,
-  }),
+  "run.completed": eventDataSchemas["run.completed"]
+    .omit({
+      replyMessageId: true,
+      startedAt: true,
+      personWaiting: true,
+      startedBy: true,
+    })
+    .extend({ nativeTurnId: z.string().min(1).max(255).optional() }),
   "run.phase": eventDataSchemas["run.phase"].omit({
     replyMessageId: true,
     startedAt: true,

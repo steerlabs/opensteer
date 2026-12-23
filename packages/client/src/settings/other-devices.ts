@@ -12,15 +12,15 @@ export interface OtherDeviceLine {
 /**
  * The row for one device a plugin controls. While its setup task waits on the
  * person or its server is not running, the row leads to the task that set it
- * up; otherwise it leads to the device's own page. `taskNeedsYou` is whether
+ * up; otherwise it leads to the device's own page. `taskAsking` is whether
  * that task has a pending Request, which the caller reads from its threads.
  */
-export function otherDeviceLine(device: OtherDevice, taskNeedsYou: boolean): OtherDeviceLine {
+export function otherDeviceLine(device: OtherDevice, taskAsking: boolean): OtherDeviceLine {
   const plugin = { kind: "plugin", pluginId: device.pluginId } as const;
   const task = device.setupThreadId
     ? ({ kind: "task", threadId: device.setupThreadId } as const)
     : null;
-  if (taskNeedsYou && task) return { detail: "Asking", tone: "attention", opens: task };
+  if (taskAsking && task) return { detail: "Asking", tone: "attention", opens: task };
   if (device.computer && device.computer.status !== "online") {
     return { detail: `Waiting for ${device.computer.name}`, tone: "muted", opens: plugin };
   }

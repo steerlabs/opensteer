@@ -3,9 +3,9 @@ import { TabIdSchema } from "./ids.js";
 import { describe, expect, it } from "vitest";
 import {
   buildMobileDevicesDeepLink,
-  buildMobileNeedsYouDeepLink,
+  buildMobileAskDeepLink,
   parseMobileDevicesDeepLink,
-  parseMobileNeedsYouDeepLink,
+  parseMobileAskDeepLink,
   buildMobileThreadDeepLink,
   parseMobileOpenDeepLink,
   parseMobileSetupCode,
@@ -20,7 +20,7 @@ const requestId = createId("request");
 it("accepts the empty host iOS supplies for local navigation links", () => {
   const tabId = TabIdSchema.parse("demo/test");
   for (const [parse, link] of [
-    [parseMobileNeedsYouDeepLink, buildMobileNeedsYouDeepLink(deploymentId, requestId)],
+    [parseMobileAskDeepLink, buildMobileAskDeepLink(deploymentId, requestId)],
     [parseMobileDevicesDeepLink, buildMobileDevicesDeepLink(deploymentId)],
     [parseMobileThreadDeepLink, buildMobileThreadDeepLink({ deploymentId, requestId, threadId })],
     [parseMobileTabDeepLink, buildMobileTabDeepLink({ deploymentId, tabId })],
@@ -161,13 +161,13 @@ describe("codes scanned from a computer", () => {
   });
 });
 
-it("accepts only a taskless personal Needs you destination", () => {
-  const link = buildMobileNeedsYouDeepLink(deploymentId);
-  expect(parseMobileNeedsYouDeepLink(link)).toEqual({ deploymentId });
+it("accepts only a link to an ask of no task", () => {
+  const link = buildMobileAskDeepLink(deploymentId);
+  expect(parseMobileAskDeepLink(link)).toEqual({ deploymentId });
   const requestId = createId("request");
-  const asked = buildMobileNeedsYouDeepLink(deploymentId, requestId);
+  const asked = buildMobileAskDeepLink(deploymentId, requestId);
   expect(asked).toBe(`${link}?requestId=${requestId}`);
-  expect(parseMobileNeedsYouDeepLink(asked)).toEqual({ deploymentId, requestId });
+  expect(parseMobileAskDeepLink(asked)).toEqual({ deploymentId, requestId });
   for (const invalid of [
     `${link}?approve=true`,
     `${link}?requestId=not-a-request`,
@@ -179,7 +179,7 @@ it("accepts only a taskless personal Needs you destination", () => {
     link.replace(deploymentId, "unknown"),
     link.replace(":/", "://attacker.invalid/"),
   ])
-    expect(parseMobileNeedsYouDeepLink(invalid)).toBeNull();
+    expect(parseMobileAskDeepLink(invalid)).toBeNull();
 });
 
 it("accepts only a Devices destination", () => {
