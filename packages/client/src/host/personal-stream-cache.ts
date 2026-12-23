@@ -102,6 +102,8 @@ export interface PersonalStreamCache {
   remove(scope: PersonalCacheScope): Promise<void>;
   removeThread(identity: Identity, threadId: string): Promise<void>;
   removeViewer(identity: Viewer): Promise<void>;
+  /** What was saved of the Host's history for a viewer. Their tabs outlive it, and stay as saved. */
+  removeHistory(identity: Viewer): Promise<void>;
   removeDeployment(deploymentId: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -494,6 +496,13 @@ export function createPersonalStreamCache(
       clearWhere(
         (key) => key.deploymentId === identity.deploymentId && key.viewerId === identity.viewerId,
         { deploymentId: identity.deploymentId, viewerId: identity.viewerId },
+      ),
+    removeHistory: (identity) =>
+      removeWhere(
+        (key) =>
+          key.deploymentId === identity.deploymentId &&
+          key.viewerId === identity.viewerId &&
+          key.scopeKey !== "tabs",
       ),
     removeDeployment: (deploymentId) =>
       clearWhere((key) => key.deploymentId === deploymentId, { deploymentId }),

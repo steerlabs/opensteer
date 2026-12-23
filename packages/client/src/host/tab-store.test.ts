@@ -1188,11 +1188,13 @@ describe("a device's own copy of the tabs", () => {
   });
 
   it.each([
-    ["closed", []],
-    ["moved", ["a"]],
-  ])(
-    "takes in a tab %s in an earlier run, though the Home's list came before the disk",
-    (did, left) => {
+    ["closed", [], false],
+    ["moved", ["a"], false],
+    ["closed", [], true],
+    ["moved", ["a"], true],
+  ] as const)(
+    "takes in a tab %s in an earlier run, though the Home's list came before the disk (list %o, another history %s)",
+    (did, left, another) => {
       const before = makeStore();
       before.seed(list(4, page("a")));
       before.updateDeviceTabs((d) => {
@@ -1202,6 +1204,7 @@ describe("a device's own copy of the tabs", () => {
       const store = makeStore();
       store.useDeviceTabs({ runnerId: computer.computerId });
       store.seed(list(4, page("a")));
+      if (another) store.clear(true);
       store.restoreDeviceTabs(before.deviceTabs!.saved()!);
       expect(store.strip.ordered).toEqual(left);
       expect(store.get("a")?.url).toBe(did === "closed" ? undefined : here);

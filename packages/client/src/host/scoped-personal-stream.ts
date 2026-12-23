@@ -498,13 +498,20 @@ export class ScopedPersonalStream {
    * Clears a viewer's saved state, durably against any other writer. With no viewer known yet (a
    * refusal before the saved start was read), the whole Deployment's, or everything this storage
    * holds when the Deployment is not known either. The cache orders it before any later fence.
+   * `next` is who the Host names now: a device that keeps the tabs still has them for that viewer.
    */
-  #purge(identity: ScopedPersonalIdentity | undefined) {
+  #purge(identity: ScopedPersonalIdentity | undefined, next?: ScopedPersonalIdentity) {
     if (!this.cache) return;
     this.#fence = undefined;
     this.#fenced = false;
+    const same =
+      next !== undefined &&
+      next.deploymentId === identity?.deploymentId &&
+      next.viewerId === identity.viewerId;
+    // What was read is not read again: a tab that ended since would come back. It is only written.
+    this.#savedTabs = same && this.#savedTabs ? { value: undefined } : undefined;
     const cleared = identity
-      ? this.cache.removeViewer(identity)
+      ? this.cache[this.#tabs && same ? "removeHistory" : "removeViewer"](identity)
       : this.#cacheDeploymentId !== undefined
         ? this.cache.removeDeployment(this.#cacheDeploymentId)
         : this.cache.clear();
@@ -519,10 +526,7 @@ export class ScopedPersonalStream {
     if (this.#tabs && !this.#savedTabs) {
       const authority = this.#authority;
       void this.#readTabs(identity).then((read) => {
-        if (authority !== this.#authority) return;
-        this.#showTabs(read);
-        // A new history took the saved list with it. What is held of the tabs is saved at once.
-        this.#enqueue("tabs", () => this.#writeTabs());
+        if (authority === this.#authority) this.#showTabs(read);
       });
     }
   }
@@ -749,7 +753,7 @@ export class ScopedPersonalStream {
       previous.through !== null &&
       BigInt(frame.throughSequence) < BigInt(previous.through)
     ) {
-      this.#discardViewerCheckpoints();
+      this.#discardViewerCheckpoints(this.#identity, this.#identity);
       this.shell.resetHistory();
       for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
     }
@@ -764,7 +768,7 @@ export class ScopedPersonalStream {
           old.epoch !== epoch ||
           (this.#sessionId !== undefined && sessionId !== this.#sessionId))
       ) {
-        this.#discardViewerCheckpoints();
+        this.#discardViewerCheckpoints(old, frame.snapshot);
         for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
       }
       this.#confirm({ deploymentId, viewerId, epoch });
@@ -826,10 +830,10 @@ export class ScopedPersonalStream {
         // The incoming snapshot replaces the shell on its attach generation. Its identity
         // change lets the client forget the old viewer before publishing the replacement.
         if (this.#startup) {
-          this.#discardViewerCheckpoints(candidate.identity);
+          this.#discardViewerCheckpoints(candidate.identity, frame.snapshot);
           for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
         } else {
-          this.#purge(candidate.identity);
+          this.#purge(candidate.identity, frame.snapshot);
           for (const detail of this.#details.values()) delete detail.unconfirmed;
         }
         return;
@@ -854,11 +858,10 @@ export class ScopedPersonalStream {
     });
   }
 
-  #discardViewerCheckpoints(identity = this.#identity) {
+  #discardViewerCheckpoints(identity: Identity, next: Identity) {
     this.#authority++;
     this.#warmCheckpoint = undefined;
-    this.#savedTabs = undefined;
-    this.#purge(identity);
+    this.#purge(identity, next);
     this.#dirty.clear();
     this.#cancelFlush();
     this.#early.length = 0;

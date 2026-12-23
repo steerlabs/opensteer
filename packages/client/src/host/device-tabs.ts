@@ -91,6 +91,8 @@ export class DeviceTabs {
   #list: Pick<HomeTabs, "rows" | "layout"> | undefined;
   /** Ended before the disk was read, which may still have them open. Null once it was. */
   #endedUnread: Set<TabId> | null = new Set();
+  /** The Home's rows of the history before this one: what was then only heard, not done here. */
+  #before = noTabs.rows;
   /** Whether there ever was anything to save. An emptied list is saved too. */
   #used = false;
   #changed = false;
@@ -272,13 +274,12 @@ export class DeviceTabs {
     for (const record of saved.records) {
       const { tabId, generation } = record.tab;
       const held = this.records.get(tabId);
-      const row = this.#home.rows.get(tabId);
       const onlyHeard =
-        row !== undefined &&
         held?.closed === false &&
         held.tab.generation <= generation &&
-        held.tab.url === row.url &&
-        held.tab.title === row.title;
+        [this.#home.rows.get(tabId), this.#before.get(tabId)].some(
+          (row) => row && row.url === held.tab.url && row.title === held.tab.title,
+        );
       if (held ? !onlyHeard : this.#endedUnread?.has(tabId)) continue;
       this.records.set(tabId, record);
       if (record.closed) this.#ended.push(tabId);
@@ -325,6 +326,7 @@ export class DeviceTabs {
    */
   forgetHome(): void {
     for (const [tabId, record] of this.records) this.records.set(tabId, unheard(record));
+    this.#before = this.#home.rows;
     this.#home = noTabs;
     this.#list = undefined;
     this.#changed = true;
@@ -336,6 +338,7 @@ export class DeviceTabs {
     this.#endedUnread = new Set();
     this.#used = false;
     this.deviceId = null;
+    this.#home = noTabs;
     this.forgetHome();
   }
 }
