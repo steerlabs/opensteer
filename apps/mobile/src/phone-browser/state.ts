@@ -115,8 +115,6 @@ export interface LocalPopupOpened {
   url: string;
 }
 
-export type PhoneOfflineStanding = "online" | "offline-covered" | "offline-expired";
-
 export interface PhoneTabPresentation {
   readonly surfaceId: string;
   readonly nativeGeneration: number;
@@ -142,8 +140,6 @@ export interface PhoneTabPresentation {
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
   readonly dialogDefault?: string;
-  readonly offlineStanding: PhoneOfflineStanding;
-  readonly offlineStandingUntil: number | null;
 }
 export type LocalPhoneTabPresentation = Required<PhoneTabPresentation>;
 export interface PhonePresentationAdmission {
@@ -245,7 +241,6 @@ function navigationState(tab: PhoneTab) {
 function phoneTabPresentation(
   tab: PhoneTab,
   session: PhoneSession | undefined,
-  offlineStanding: PhoneOfflineStanding,
 ): LocalPhoneTabPresentation {
   const identity = session?.identity;
   return {
@@ -253,7 +248,7 @@ function phoneTabPresentation(
     nativeGeneration: tab.metadata.generation,
     state: tab.state,
     live: isLive(tab),
-    mount: tab.state === "live-visible" && offlineStanding !== "offline-expired",
+    mount: tab.state === "live-visible",
     title: tab.metadata.title,
     url: tab.metadata.url,
     loading: tab.metadata.loading,
@@ -267,8 +262,6 @@ function phoneTabPresentation(
     geometryRevision: tab.metadata.geometryRevision,
     dialog: tab.dialog,
     dialogDefault: tab.dialogDefault,
-    offlineStanding,
-    offlineStandingUntil: null,
   };
 }
 
@@ -333,9 +326,7 @@ function samePresentation(
     left.canGoForward === right.canGoForward &&
     left.documentId === right.documentId &&
     left.geometryRevision === right.geometryRevision &&
-    left.dialog === right.dialog &&
-    left.offlineStanding === right.offlineStanding &&
-    left.offlineStandingUntil === right.offlineStandingUntil
+    left.dialog === right.dialog
   );
 }
 
@@ -448,11 +439,7 @@ export class LocalTabViews {
     return this.#localIntents.has(surfaceId);
   }
 
-  publish(
-    tab: PhoneTab,
-    session: PhoneSession | undefined,
-    offlineStanding: PhoneOfflineStanding,
-  ): void {
+  publish(tab: PhoneTab, session: PhoneSession | undefined): void {
     if (tab.state === "closed") {
       this.#presentations.delete(tab.id);
       this.#localIntents.delete(tab.id);
@@ -460,7 +447,7 @@ export class LocalTabViews {
       if (!tab.deviceOwned) this.scheduleSync();
     } else {
       const previous = this.#presentations.get(tab.id);
-      const next = phoneTabPresentation(tab, session, offlineStanding);
+      const next = phoneTabPresentation(tab, session);
       if (previous && samePresentation(previous, next)) return;
       this.#presentations.set(tab.id, next);
       if (

@@ -72,7 +72,6 @@ import {
   type LocalPhoneTabPresentation,
   type LocalPopupOpened,
   type OpenLocalTabInput,
-  type PhoneOfflineStanding,
   type PhonePresentationAdmission,
   publishNativeLifecycle,
   resetNativeLifecycle,
@@ -86,7 +85,6 @@ export type {
   LocalPhoneTabPresentation,
   LocalPopupOpened,
   OpenLocalTabInput,
-  PhoneOfflineStanding,
   PhonePresentationAdmission,
   PhoneTabPresentation,
 } from "./state.js";
@@ -368,14 +366,7 @@ export class PhoneBrowserManager {
   localPresentation(deploymentId: string, surfaceId: string): PhonePresentationAdmission | null {
     const tab = this.#tabs.get(surfaceId);
     const session = tab && this.#sessions.get(tab.sessionId);
-    if (
-      deploymentId !== this.#deploymentId ||
-      !tab ||
-      !session ||
-      !this.#identity ||
-      this.#localStanding(tab) === "offline-expired"
-    )
-      return null;
+    if (deploymentId !== this.#deploymentId || !tab || !session || !this.#identity) return null;
     const identity = session.identity;
     return {
       sessionId: session.id,
@@ -384,19 +375,6 @@ export class PhoneBrowserManager {
       bindingId: identity.kind === "profile-local" ? identity.binding.bindingId : null,
       targetControl: 1,
     };
-  }
-
-  #localStanding(tab: PhoneTab): PhoneOfflineStanding {
-    const session = this.#sessions.get(tab.sessionId);
-    if (
-      this.#disposed ||
-      tab.state === "closed" ||
-      !session ||
-      session.closing ||
-      (session.identity.kind === "profile-local" && this.#profileErased(session.identity.binding))
-    )
-      return "offline-expired";
-    return session.channels.size ? "online" : "offline-covered";
   }
 
   onLocalSyncNeeded(listener: () => void): () => void {
@@ -416,7 +394,6 @@ export class PhoneBrowserManager {
     includeManaged = false,
   ): readonly (LocalPhoneTabPresentation & { readonly managed?: true })[] {
     return [...this.#tabs.values()].flatMap((tab) => {
-      if (this.#localStanding(tab) === "offline-expired") return [];
       const view = this.getTabPresentation(tab.id);
       if (!view || (!tab.deviceOwned && (!includeManaged || view.isGuest))) return [];
       return [tab.deviceOwned ? view : { ...view, managed: true as const }];
@@ -757,8 +734,7 @@ export class PhoneBrowserManager {
     const tab = this.#requireTab(session, admission.surfaceId);
     const turn = this.#presentationTurn.then(async () => {
       this.#assertEpoch(epoch);
-      const canMount = () =>
-        this.#lifecyclePhase === "active" && this.#localStanding(tab) !== "offline-expired";
+      const canMount = () => this.#lifecyclePhase === "active" && this.#tabs.get(tab.id) === tab;
       if (!canMount())
         throw new PhoneBrowserError("target-suspended", "The browser tab cannot be mounted now.");
       const previous = this.#visible ? this.#tabs.get(this.#visible) : undefined;
@@ -811,8 +787,7 @@ export class PhoneBrowserManager {
       this.#lifecyclePhase === "active" &&
       tab.state === "live-visible" &&
       this.#visible === surfaceId &&
-      !this.#retaining.has(surfaceId) &&
-      this.#localStanding(tab) !== "offline-expired"
+      !this.#retaining.has(surfaceId)
       ? tab
       : undefined;
   }
@@ -1480,7 +1455,6 @@ export class PhoneBrowserManager {
     this.#channels.set(channel.id, channel);
     session.channels.add(channel.id);
     if (isPersonUsable(claims)) session.personOwned = true;
-    for (const tab of session.tabs.values()) this.#publishTab(tab);
     const first = session.activeId ? session.tabs.get(session.activeId) : undefined;
     await this.#sendRelay({
       ...this.#connection!.fence,
@@ -2822,7 +2796,6 @@ export class PhoneBrowserManager {
   async #closeChannel(channel: PhoneChannel): Promise<void> {
     this.#channels.delete(channel.id);
     channel.session.channels.delete(channel.id);
-    for (const tab of channel.session.tabs.values()) this.#publishTab(tab);
     const covered = this.#covered;
     await this.#releaseCovered({ channel });
     if (covered && !covered.owner && channel.subscriptions.has(covered.tabId))
@@ -2852,8 +2825,11 @@ export class PhoneBrowserManager {
   async #endSession(session: PhoneSession): Promise<void> {
     if (session.closing) return;
     session.closing = true;
-    await this.#broadcast(session, { type: "browser.status", state: "closing" });
-    for (const tab of session.tabs.values()) await this.#closeTab(session, tab);
+    // Its pages are gone from here at once, however long the rest takes and even if it fails.
+    await Promise.all([
+      this.#broadcast(session, { type: "browser.status", state: "closing" }),
+      ...[...session.tabs.values()].map((tab) => this.#closeTab(session, tab)),
+    ]);
     await this.#broadcast(session, { type: "browser.status", state: "closed" });
     for (const id of session.channels) {
       const channel = this.#channels.get(id);
@@ -2900,7 +2876,7 @@ export class PhoneBrowserManager {
       if (channel) channel.stream.publisher.mark(tab.id);
     }
 
-    this.#local.publish(tab, session, this.#localStanding(tab));
+    this.#local.publish(tab, session);
     for (const [attachmentId, attachment] of this.#attachments) {
       if (attachment.channel.session.id !== tab.sessionId) continue;
       void this.#send(attachment.channel, {
@@ -2993,7 +2969,6 @@ export class PhoneBrowserManager {
       ({ identity }) =>
         identity.kind === "profile-local" && identity.binding.bindingId === bindingId,
     );
-    for (const session of sessions) for (const tab of session.tabs.values()) this.#publishTab(tab);
     await Promise.all(sessions.map((session) => this.#endSession(session)));
   }
 
@@ -3247,10 +3222,7 @@ export class PhoneBrowserManager {
     } = {},
   ): Promise<void> {
     const visible = this.#visible ? this.#tabs.get(this.#visible) : undefined;
-    const keepVisible =
-      visible?.state === "live-visible" &&
-      !nativeParked &&
-      this.#localStanding(visible) !== "offline-expired";
+    const keepVisible = visible?.state === "live-visible" && !nativeParked;
     if (!keepVisible) {
       this.#visible = null;
       this.#visibleHostId = null;

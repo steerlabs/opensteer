@@ -5283,7 +5283,7 @@ describe("a page this phone draws itself", () => {
   };
   /** This phone's own browser, holding page-1 in the session `held.sessionId` names. */
   function phone(patch: Record<string, unknown> = {}) {
-    let presentation: Record<string, unknown> = {
+    let presentation: Record<string, unknown> | null = {
       surfaceId: "page-1",
       nativeGeneration: 1,
       state: "live-visible",
@@ -5306,18 +5306,14 @@ describe("a page this phone draws itself", () => {
       profileId: "bpr_00000000-0000-4000-8000-000000000001",
       geometryRevision: 1,
       dialog: null,
-      offlineStanding: "online",
-      offlineStandingUntil: null,
       ...patch,
     };
     const listeners = new Set<() => void>();
     const held = { sessionId: "chosen" };
     const manager = {
       runnerId: studio.computerId,
-      // Past its time offline the page is no longer this phone's to draw, though it still says
-      // where it stands.
       localPresentation: (_deploymentId: string, surfaceId: string) =>
-        surfaceId === "page-1" && presentation["offlineStanding"] !== "offline-expired"
+        surfaceId === "page-1" && presentation
           ? {
               sessionId: held.sessionId,
               surfaceId,
@@ -5354,8 +5350,9 @@ describe("a page this phone draws itself", () => {
     return {
       held,
       manager,
-      update(next: Record<string, unknown>) {
-        presentation = { ...presentation, ...next };
+      /** Null once this phone holds the page no longer. */
+      update(next: Record<string, unknown> | null) {
+        presentation = next && { ...presentation, ...next };
         act(() => {
           for (const listener of listeners) listener();
         });
@@ -5785,10 +5782,7 @@ describe("a page this phone draws itself", () => {
   });
 
   it("goes where its search sends it through its own browser, even while the Host is away", async () => {
-    const { manager, render, route } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
+    const { manager, render, route } = await openLocal();
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
     route.params = { ...route.params, goTo: { typed: true, url: "https://example.org/" } };
@@ -5799,10 +5793,7 @@ describe("a page this phone draws itself", () => {
   });
 
   it("presents the page's own dialog and answers it on this phone while offline", async () => {
-    const { container, manager, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
+    const { container, manager, render, update } = await openLocal();
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
     update({
@@ -5817,81 +5808,73 @@ describe("a page this phone draws itself", () => {
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
   });
 
-  it("says it is browsing locally while offline, pauses calmly once that runs out, and clears on return", async () => {
-    const { container, render, update } = await openLocal();
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    update({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
+  it("says nothing of a Home that is away, and works on", async () => {
+    const { container, manager, render } = await openLocal();
+    const before = text(container);
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
-    expect(text(container)).toContain("Offline · Browsing locally");
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
-    // The page stays live and touchable under the pill.
-    expect(text(container)).toContain("Local page chosen");
-    expect(menu().querySelector<HTMLButtonElement>("button:not([disabled])")).not.toBeNull();
-    update({
-      offlineStanding: "offline-expired",
-      offlineStandingUntil: null,
-      live: false,
-      mount: false,
-    });
-    expect(text(container)).toContain("Browsing paused while offline");
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    expect(element(container, "Back")).toHaveProperty("disabled", true);
-    update({ offlineStanding: "online", live: true, mount: true });
-    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
-    await render();
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+    expect(text(container)).toBe(before);
+    press(container, "Back");
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
-  it("keeps its bar, cover and Try again once local browsing expires with neither its view nor the Host's session", async () => {
-    const { container, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
+  it("opens a listed tab again from its record once its page is gone, with no Home", async () => {
+    const { container, host, manager, native, render, tabId } = await openDeviceGuest();
+    const url = "https://deep.example/";
+    const page = native.tabs.get(tabId)!;
+    page.metadata = {
+      ...page.metadata,
+      revision: page.metadata.revision + 1,
+      loading: false,
+      pendingUrl: null,
+      url,
+    };
+    await act(async () =>
+      native.emit({
+        type: "tabChanged",
+        epoch: native.epoch,
+        sessionId: page.sessionId,
+        tabId,
+        generation: page.metadata.generation,
+        metadata: page.metadata,
+      }),
+    );
+    expect(tabs.get(tabId)?.url).toBe(url);
+    const creating = vi.spyOn(native, "createLocalTab");
+    // This phone's browser starts afresh: the tab stays, and nothing runs its page.
+    await act(async () => manager.dispose());
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    expect(tabs.strip.ordered).toContain(tabId);
+    const next = new PhoneBrowserManager({
+      deploymentId: state.deploymentId,
+      runnerId: studio.computerId,
+      uuid: () => crypto.randomUUID(),
+      native,
     });
-    const retry = vi.fn();
-    (state.hostClient.connection as { retry: () => void }).retry = retry;
-    // The Host's browser is gone and this phone's own view has expired: only the tab row is left.
-    state.extraTabs = [pageTab({ ...listedPage, id: TabIdSchema.parse(listedPage.id) })];
-    state.snapshot = offlineHost([]);
+    await next.initialize();
+    state.phoneManager = next;
+    let detach = () => {};
+    act(() => {
+      detach = bindLocalTabs(host, state.deploymentId, next);
+    });
+    onTestFinished(async () => {
+      detach();
+      await next.dispose();
+    });
     await render();
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
-    await render();
-    expect(container.querySelectorAll('[data-testid="browser-page"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).not.toBeNull();
+    await vi.waitFor(() => expect(text(container)).toContain("Local page"));
+    expect(creating).toHaveBeenCalledOnce();
+    expect(creating.mock.calls[0]![0]).toMatchObject({ tabId, url });
     expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
-    expect(text(container)).toContain("Browsing paused while offline");
-    expect(text(container)).not.toContain("Opening…");
-    press(container, "Try again");
-    expect(retry).toHaveBeenCalledOnce();
+    expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("shows the Host's live session rather than the expired cover once the Host streams it again", async () => {
-    const { container, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
-    // This phone's own view has expired, but the Host is back and streams the tab's session
-    // (an agent's tab): the live page is shown, not the paused cover.
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
-    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
-    await render();
+  it("shows the Host's live session once this phone holds the page no longer", async () => {
+    const { container, update } = await openLocal();
+    update(null);
+    await settle();
     expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
-    expect(text(container)).not.toContain("Browsing paused while offline");
     expect(text(container)).toContain("Viewing chosen");
-  });
-
-  it("says it is browsing locally when only this phone's browser link is down", async () => {
-    // The app's own link to the Home is healthy; the phone's browser stream is not.
-    const { container } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
-    expect(text(container)).toContain("Offline · Browsing locally");
-    expect(container.querySelector('[data-testid="offline-pill"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
   });
 
   it("never brings back a dialog this phone answered from the Host's older word of it", async () => {
@@ -5903,8 +5886,6 @@ describe("a page this phone draws itself", () => {
     } as const;
     const { container, render, update } = await openLocal({
       dialog,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
     });
     // The Host still says the dialog is open: it has not heard this phone's answer yet.
     state.snapshot = snapshot([

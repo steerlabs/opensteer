@@ -88,8 +88,6 @@ function presentation(patch: Partial<PhoneTabPresentation> = {}): PhoneTabPresen
     documentId: "document",
     geometryRevision: 1,
     dialog: null,
-    offlineStanding: "online",
-    offlineStandingUntil: null,
     ...patch,
   };
 }
@@ -252,8 +250,6 @@ test("the native view stays mounted from first paint through lost admission and 
     f.render(front);
     expect(f.viewers.open).toBe(1);
     expect(f.container.textContent).toBe("Presented session");
-    f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
-    expect(f.container.textContent).toBe("Presented session");
     const original = f.container.firstChild;
     f.render(background);
     expect(f.container.textContent).toBe("Presented session");
@@ -269,10 +265,9 @@ test("the native view stays mounted from first paint through lost admission and 
   }
 });
 
-test("offline and covered by this phone, the page is drawn without waiting on the Host", () => {
+test("with no Host, the page is drawn without waiting on it", () => {
   const f = fixture();
   try {
-    f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
     f.render(front, false);
     expect(f.viewers.retained).toEqual([]);
     expect(f.container.textContent).toBe("Presented session");

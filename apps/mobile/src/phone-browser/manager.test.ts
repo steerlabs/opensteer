@@ -29,13 +29,14 @@ import { LocalTabDescriptorSchema } from "@opensteer/protocol/tabs";
 describe("phone browser manager", () => {
   test("a person can present a held profile independently of remote actor or transport", async () => {
     const fixture = await setup("ios", { creationOrigin: "person", actor: "agent" });
-    expect(fixture.presentation()).toMatchObject({ mount: false, offlineStanding: "online" });
+    expect(fixture.presentation()).toMatchObject({ mount: false });
     await fixture.present();
+    const shown = fixture.presentation();
+    expect(shown).toMatchObject({ mount: true });
+    // With its channel down the page says and does just what it did.
     await fixture.disconnect();
-    expect(fixture.presentation()).toMatchObject({
-      mount: true,
-      offlineStanding: "offline-covered",
-    });
+    expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
+    expect(fixture.presentation()).toBe(shown);
     expect(
       fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
     ).toMatchObject({ sessionId: fixture.sessionId });
@@ -70,7 +71,7 @@ describe("phone browser manager", () => {
       method: "navigate",
       input: expect.objectContaining({ epoch, kind: "reload" }),
     });
-    expect(fixture.presentation().offlineStanding).toBe("online");
+    expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(true);
   });
 
   test("a person's page opens while the self-test for agents still runs, fails and runs again", async () => {
@@ -167,11 +168,7 @@ describe("phone browser manager", () => {
       input: expect.objectContaining({ epoch, kind: "reload" }),
     });
     expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(true);
-    expect(fixture.presentation()).toMatchObject({
-      mount: true,
-      offlineStanding: "online",
-      offlineStandingUntil: null,
-    });
+    expect(fixture.presentation()).toMatchObject({ mount: true });
   });
 
   test("retires live presentation when native offline reports parked: true and drops stale-epoch online events", async () => {
@@ -183,8 +180,6 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       mount: false,
       live: false,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: null,
     });
 
     const outputCount = fixture.native.output.length;
@@ -208,10 +203,7 @@ describe("phone browser manager", () => {
     await Promise.all([offlineEvent, onlineEvent]);
     expect(fenceSpy).not.toHaveBeenCalled();
     await fixture.attach({ reattach: true });
-    expect(fixture.presentation()).toMatchObject({
-      mount: true,
-      offlineStanding: "online",
-    });
+    expect(fixture.presentation()).toMatchObject({ mount: true });
     await fixture.manager.reload(fixture.surfaceId);
     expect(fixture.native.calls).toContainEqual({
       method: "navigate",
@@ -235,7 +227,7 @@ describe("phone browser manager", () => {
       const { documentId, generation } = tab.metadata;
       await fixture.disconnect();
       fixture.clock.advance(16_000);
-      expect(fixture.presentation().offlineStanding).toBe("offline-covered");
+      expect(fixture.presentation().mount).toBe(true);
       expect(tab.mounted).toBe(true);
 
       await fixture.connect();
@@ -657,10 +649,7 @@ describe("phone browser manager", () => {
     await fixture.native.transition("interrupted");
     expect(fixture.native.epoch).toBeGreaterThan(epoch);
     expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
-    expect(fixture.presentation()).toMatchObject({
-      mount: true,
-      offlineStanding: "offline-covered",
-    });
+    expect(fixture.presentation()).toMatchObject({ mount: true });
     expect(personView).toMatchObject({ state: "live", mounted: true });
     expect(fixture.native.tabs.get("guest")).toBe(guestView);
     expect(fixture.native.actionAttachments.size).toBe(0);
@@ -704,8 +693,6 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       state: "live-visible",
       mount: true,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: null,
     });
     expect(fixture.native.tabs.get(fixture.surfaceId)).toBe(personView);
     expect(
@@ -715,7 +702,7 @@ describe("phone browser manager", () => {
   });
 
   test.each(["ios", "android"] as const)(
-    "%s same-boot reattach restores online standing and inventories the original mounted tab",
+    "%s same-boot reattach keeps the page and inventories the original mounted tab",
     async (platform) => {
       const initialNavigation = { operationKey: "person-open", url: "https://example.com/" };
       const fixture = await setup(platform, { initialNavigation });
@@ -725,17 +712,12 @@ describe("phone browser manager", () => {
       const generation = original.metadata.generation;
       const before = fixture.native.calls.length;
       await fixture.disconnect();
-      expect(fixture.presentation()).toMatchObject({
-        mount: true,
-        offlineStanding: "offline-covered",
-      });
+      expect(fixture.presentation()).toMatchObject({ mount: true });
       await fixture.connect();
-      expect(fixture.presentation().offlineStanding).toBe("offline-covered");
+      expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
       await fixture.attach({ reattach: true });
       expect(fixture.presentation()).toMatchObject({
         mount: true,
-        offlineStanding: "online",
-        offlineStandingUntil: null,
         nativeGeneration: generation,
       });
       const admitted = fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId);
@@ -822,8 +804,6 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       mount: true,
       dialog,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: null,
     });
     expect(
       fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
@@ -928,7 +908,7 @@ describe("phone browser manager", () => {
   );
 
   test.each(["dispose", "eraseDeployment", "eraseProfile"] as const)(
-    "%s synchronously revokes local standing while offline",
+    "%s lets go of the page at once while offline",
     async (operation) => {
       const fixture = await setup();
       await fixture.present();
@@ -947,14 +927,7 @@ describe("phone browser manager", () => {
             })
           : fixture.manager[operation]();
       expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-      const presentation = fixture.manager.getTabPresentation(fixture.surfaceId);
-      if (operation === "eraseProfile")
-        expect(presentation).toMatchObject({
-          mount: false,
-          offlineStanding: "offline-expired",
-          offlineStandingUntil: null,
-        });
-      else expect(presentation).toBeNull();
+      expect(fixture.manager.getTabPresentation(fixture.surfaceId)).toBeNull();
       await expect(fixture.manager.reload(fixture.surfaceId)).rejects.toMatchObject({
         code: "target-suspended",
       });
@@ -970,6 +943,24 @@ describe("phone browser manager", () => {
       }
     },
   );
+
+  test("a page ends with its profile, even when the link drops as it does", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    vi.spyOn(fixture.native, "sendRelay").mockRejectedValueOnce(new Error("Link dropped"));
+    const { channelId: _channelId, ...envelope } = fixture.currentEnvelope();
+    await fixture
+      .relay({
+        ...envelope,
+        type: "browser.profile.delete",
+        requestId: uuid(),
+        binding: fixture.binding,
+        deletionId: uuid(),
+      })
+      .catch(() => undefined);
+    expect(fixture.manager.getTabPresentation(fixture.surfaceId)).toBeNull();
+    expect(fixture.native.tabs.has(fixture.surfaceId)).toBe(false);
+  });
 
   test("sends a completed profile inventory once per native connection, not after each attachment", async () => {
     const fixture = await setup();
@@ -1750,7 +1741,6 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       state: "live-visible",
       mount: true,
-      offlineStanding: "offline-covered",
     });
     await fixture.native.transition("interrupted");
     expect(fixture.presentation().mount).toBe(true);
@@ -2732,8 +2722,7 @@ describe("phone browser manager", () => {
     fixture.clock.advance(60_000);
     expect(fixture.presentation()).toMatchObject({
       state: "live-visible",
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: null,
+      mount: true,
     });
     expect(fixture.native.authorizations.size).toBe(0);
     for (const vector of fences.comparisons)

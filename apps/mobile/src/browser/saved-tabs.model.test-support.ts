@@ -258,8 +258,6 @@ export class ModelBrowser {
       geometryRevision: 1,
       dialog: null,
       dialogDefault: "",
-      offlineStanding: "online",
-      offlineStandingUntil: null,
     };
   }
   localPresentation = (_deploymentId: string, tabId: string) =>

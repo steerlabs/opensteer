@@ -7,7 +7,7 @@ import { readPageCandidate } from "@opensteer/client/composer-shelf";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { BrowserErrorPage } from "./browser-error-page.js";
 import { HistorySheet, type HistoryDirection } from "./history-sheet.js";
-import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
+import { closeOnPhone, useTabChrome } from "./local-tabs.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
 import {
@@ -150,7 +150,6 @@ import { useStandsAtFoot } from "../tabs/pins.js";
 import { tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
-import { OfflineCover, OfflinePill, useOfflineStanding } from "./offline-cover.js";
 import type { PhoneBrowserManager, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { sameChromePresentation, usePhoneTabSelector } from "../phone-browser/presentation.js";
 
@@ -236,11 +235,6 @@ export function BrowserPage(props: {
    * dialogs are read from it, and the bar's controls answered by it at once, Host or no Host.
    */
   readonly phoneManager?: PhoneBrowserManager | null;
-  /**
-   * A page this phone held until a long time offline paused it: its own view is gone, but the
-   * page keeps its place, its bar and the calm cover that says so, with a way to try again.
-   */
-  readonly localExpired?: boolean;
   readonly tabId: string;
   /** Where this page's search sent it, until it has gone there. */
   readonly goTo: TabRoute["goTo"];
@@ -266,9 +260,7 @@ export function BrowserPage(props: {
   const hostedTab = props.hosted?.tab;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
-  const local =
-    (props.nativeContent !== undefined && props.nativeContent !== null) ||
-    props.localExpired === true;
+  const local = props.nativeContent !== undefined && props.nativeContent !== null;
   const opening = !local && session === null;
   const localManager = local ? (props.phoneManager ?? null) : null;
   // What this phone's own browser says of the page, ignoring rapid progress and geometry ticks
@@ -620,8 +612,8 @@ export function BrowserPage(props: {
     props.connected &&
     session?.state === "ready" &&
     browserViewState(feed, null, "control").keyboard;
-  // A page on this phone answers its own controls while its browser holds it live, and until a
-  // long time offline pauses it: the Host is not asked, and need not be there.
+  // A page on this phone answers its own controls while its browser holds it live: the Host is
+  // not asked, and need not be there.
   const localReady =
     local && localManager !== null && localPresentation !== null && localPresentation.mount;
   const ready = props.hosted
@@ -629,14 +621,6 @@ export function BrowserPage(props: {
     : local
       ? localReady
       : channelReady;
-  // A locally created page doesn't need a separate browser channel. A borrowed page's
-  // channel can be down even when the app is connected.
-  const offlineStanding = localPresentation?.offlineStanding ?? null;
-  const offline = useOfflineStanding(
-    offlineStanding === "offline-covered" && props.connected && deviceOwnsTab(hostClient, surfaceId)
-      ? "online"
-      : offlineStanding,
-  );
   // A tap the page answers by focusing a field brings the keyboard up, as a
   // tap on a field does in Safari. Only a page that reports its fields can say
   // so; on an older one the tap offers the keyboard instead.
@@ -1029,9 +1013,8 @@ export function BrowserPage(props: {
     [arrivalId, cardZoom, framing, swipeArrived],
   );
   useEffect(() => {
-    if (local && (localPresentation?.mount || failed || props.localExpired || hostedTab))
-      pictureReady("ready");
-  }, [failed, hostedTab, local, localPresentation?.mount, pictureReady, props.localExpired]);
+    if (local && (localPresentation?.mount || failed || hostedTab)) pictureReady("ready");
+  }, [failed, hostedTab, local, localPresentation?.mount, pictureReady]);
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
     editing.dismissMenu();
@@ -1113,7 +1096,7 @@ export function BrowserPage(props: {
     !!passwordSave && !passwordSave.result && passwordSave.offer.offer.kind === "save";
   const floating = useFloatingBar(
     edge,
-    !floats || dialog !== null || signingIn || offline.cover || failed || typing || offeringSave,
+    !floats || dialog !== null || signingIn || failed || typing || offeringSave,
   );
   // A streamed page's ends are known only where it runs: a new document arriving brings its bar
   // back whole, as reaching the top of a page on this phone does.
@@ -1158,7 +1141,6 @@ export function BrowserPage(props: {
     paneInView &&
     dialog === null &&
     !signingIn &&
-    !offline.cover &&
     !screenReaderEnabled &&
     foreground;
   // Only the status-bar veil needs the page itself to hear the bar shrink: the bar, its edges and
@@ -1654,7 +1636,6 @@ export function BrowserPage(props: {
               <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
             </TabSwipeStage>
             {errorPage}
-            {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
             {pageDialog}
           </View>
           {props.notices === null || props.notices === undefined ? null : (
@@ -1675,7 +1656,6 @@ export function BrowserPage(props: {
           {floatingHead}
           {footEdge(
             <>
-              {offline.pill && !failed ? <OfflinePill /> : null}
               {problem !== null ? (
                 <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
                   <Notice
