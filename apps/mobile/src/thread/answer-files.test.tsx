@@ -34,7 +34,8 @@ vi.mock("@opensteer/client/host", async (load) => ({
   ),
 }));
 
-const { resetAnswerFilesForTests, useAnswerFiles, useEditFiles } = await import("./answer-files.js");
+const { resetAnswerFilesForTests, useAnswerFiles, useEditFiles } =
+  await import("./answer-files.js");
 type Files = ReturnType<typeof useAnswerFiles>;
 
 const discardAttachment = vi.fn(async () => undefined);
