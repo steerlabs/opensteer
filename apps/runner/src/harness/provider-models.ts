@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { harnessDriverLabel, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
+import { claudeModelDescriptor } from "@opensteer/harness-claude";
 import {
   meetsMinimumVersion,
   type HarnessInstanceDefinition,
@@ -54,10 +55,15 @@ function mergeAliases(
   return merged.length > 0 ? merged : undefined;
 }
 
+/** A model with no stated minimum runs on every version Opensteer supports. */
+function runsOn(row: ModelMetadataRow, version: string | undefined): boolean {
+  return !row.minVersion || (!!version && meetsMinimumVersion(version, row.minVersion));
+}
+
 /**
- * Advisory presentation & version-requirement metadata for AI engines.
- * Never blocks provider discovery on a network request and never alters
- * routing IDs, capabilities, or execution options.
+ * The reviewed model list: names, version requirements, and the Claude models
+ * Claude Code runs without listing. Never blocks provider discovery on a
+ * network request and never alters what an engine reports it can do.
  */
 export class ProviderModels {
   #data: ModelMetadata = modelMetadataSchema.parse(bundled);
@@ -148,10 +154,9 @@ export class ProviderModels {
   }
 
   /**
-   * Enriches live models with presentation metadata (`displayName`, `shortName`,
-   * `isLegacy`, `releasedAt`, `aliases`) and reports missing newer models
-   * separately in `updateRequiredModels` without ever injecting unrunnable rows
-   * into `models[]`.
+   * Adds names, ages and aliases to the models an engine reports, then the
+   * listed models it runs without reporting. A model this engine version is
+   * too old for goes to `updateRequiredModels` instead, never into `models[]`.
    */
   annotate(
     definition: Pick<HarnessInstanceDefinition, "driverKind" | "sourceId">,
@@ -174,28 +179,17 @@ export class ProviderModels {
     }
 
     const matchedIds = new Set<string>();
-    const annotatedModels = models.map((model): HarnessModelDescriptor => {
-      const row =
-        rows.find((candidate) => model.modelId === candidate.id) ??
-        rows.find((candidate) => candidate.aliases?.includes(model.modelId));
-      if (!row) return model;
-      matchedIds.add(row.id);
-
-      const displayName = model.displayName === model.modelId ? row.name : model.displayName;
+    const describe = (
+      model: HarnessModelDescriptor,
+      row: ModelMetadataRow,
+    ): HarnessModelDescriptor => {
+      // A listed model is named here: Claude Code calls each one by its family alone.
+      const displayName =
+        row.traits || model.displayName === model.modelId ? row.name : model.displayName;
       const shortName = model.shortName ?? row.shortName;
       const isLegacy = model.isLegacy ?? (row.legacy ? true : undefined);
       const releasedAt = model.releasedAt ?? row.releasedAt;
       const aliases = mergeAliases(model.aliases, row.aliases);
-
-      if (
-        displayName === model.displayName &&
-        shortName === model.shortName &&
-        isLegacy === model.isLegacy &&
-        releasedAt === model.releasedAt &&
-        aliases === model.aliases
-      ) {
-        return model;
-      }
       return {
         ...model,
         displayName,
@@ -204,7 +198,29 @@ export class ProviderModels {
         ...(releasedAt !== undefined ? { releasedAt } : {}),
         ...(aliases !== undefined ? { aliases } : {}),
       };
+    };
+    const reported = models.map((model): HarnessModelDescriptor => {
+      const row =
+        rows.find((candidate) => model.modelId === candidate.id) ??
+        // A Claude alias moves to each new version, so only an ID says which one it is.
+        rows.find((candidate) => !candidate.traits && candidate.aliases?.includes(model.modelId));
+      if (!row) return model;
+      matchedIds.add(row.id);
+      return describe(model, row);
     });
+    const annotatedModels = [
+      ...reported,
+      ...rows.flatMap((row) =>
+        row.traits && !matchedIds.has(row.id) && runsOn(row, version)
+          ? [
+              describe(
+                claudeModelDescriptor({ ...row.traits, displayName: row.name, id: row.id }),
+                row,
+              ),
+            ]
+          : [],
+      ),
+    ];
 
     const updateRequiredModels: HarnessUpdateRequiredModel[] = [...existingUpdateRequired];
     if (!version || kind === "antigravity" || annotatedModels.length === 0) {

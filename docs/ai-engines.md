@@ -134,7 +134,11 @@ that use it when it detects the version change. To check sooner, refresh the
 account in **Settings → AI**. For bundled engines, a new model may require
 an Opensteer update. Access also depends on your provider and plan.
 
-Model names and version hints come from a reviewed subset of
+Claude Code reports only the current model of each family. Opensteer lists every
+Claude version separately, so a task keeps the version you chose when a newer one
+comes out. Older versions are behind **Show more**.
+
+Model names, version hints and the Claude versions come from a reviewed subset of
 [T3 Code’s model data](https://github.com/pingdotgg/t3code). Opensteer keeps a
 local copy so an offline check never prevents model discovery.
 

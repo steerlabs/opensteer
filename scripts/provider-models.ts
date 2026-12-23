@@ -6,13 +6,24 @@ import { z } from "zod";
 import {
   modelMetadataSchema,
   modelMetadataPath,
+  modelTraitsSchema,
   type MetadataProvider,
   type ModelMetadata,
   type ModelMetadataRow,
 } from "../apps/runner/src/harness/model-metadata.js";
 
 const adapter = z.object({ minVersion: z.string().optional() });
+// One of T3 Code's option descriptors. Levels Opensteer has no feature behind,
+// such as Ultracode, are left out of the import.
+const option = z.object({
+  id: z.string(),
+  options: z.array(z.object({ id: z.string(), isDefault: z.boolean().optional() })).optional(),
+});
+const profile = z.object({
+  capabilities: z.object({ optionDescriptors: z.array(option) }),
+});
 const provider = z.object({
+  profiles: z.record(z.string(), profile).optional(),
   models: z.array(
     z.object({
       slug: z.string(),
@@ -20,6 +31,7 @@ const provider = z.object({
       aliases: z.array(z.string()).optional(),
       releasedAt: z.string().optional(),
       status: z.enum(["current", "legacy"]),
+      profile: z.string().optional(),
       adapter: z.object({ codex: adapter.optional(), claudeCode: adapter.optional() }).optional(),
     }),
   ),
@@ -30,6 +42,41 @@ const source = z.object({
   providers: z.object({ codex: provider, claudeAgent: provider, antigravity: provider }),
 });
 
+const effortLevels = modelTraitsSchema.shape.efforts.unwrap().element.options;
+
+/**
+ * Choices T3 Code lists on an older model that Claude Code does not offer
+ * there: it runs Opus 4.5 at High when asked for Max, and reports no fast mode
+ * before Opus 4.8. Importing them would show a control that changes nothing.
+ */
+const notOffered: Readonly<Record<string, readonly string[]>> = {
+  "claude-opus-4-5": ["max", "fastMode"],
+  "claude-opus-4-6": ["fastMode"],
+  "claude-opus-4-7": ["fastMode"],
+};
+
+function claudeTraits(
+  slug: string,
+  { capabilities }: z.infer<typeof profile>,
+): z.input<typeof modelTraitsSchema> {
+  const offered = ({ id }: { readonly id: string }) => !notOffered[slug]?.includes(id);
+  const options = new Map(
+    capabilities.optionDescriptors.filter(offered).map((entry) => [entry.id, entry.options]),
+  );
+  const efforts = effortLevels.filter((level) =>
+    options.get("effort")?.some((choice) => choice.id === level && offered(choice)),
+  );
+  const context = modelTraitsSchema.shape.context.parse(
+    options.get("contextWindow")?.find(({ isDefault }) => isDefault)?.id,
+  );
+  return {
+    ...(efforts.length ? { efforts } : {}),
+    ...(context ? { context } : {}),
+    ...(options.has("fastMode") ? { fast: true } : {}),
+    ...(options.has("thinking") ? { thinking: true } : {}),
+  };
+}
+
 export function importProviderModels(data: unknown, existing?: ModelMetadata): ModelMetadata {
   const input = source.parse(data);
   const existingProviders: Partial<
@@ -39,6 +86,11 @@ export function importProviderModels(data: unknown, existing?: ModelMetadata): M
     const existingById = new Map<string, ModelMetadataRow>(
       (existingProviders[targetKey] ?? []).map((entry) => [entry.id, entry]),
     );
+    // T3 Code moves a family name such as "opus" to each new release, so a name
+    // it gives any model is never kept from an earlier import.
+    const named = new Set(
+      input.providers[sourceKey].models.flatMap(({ aliases }) => aliases ?? []),
+    );
     return input.providers[sourceKey].models.map((model) => {
       const prior = existingById.get(model.slug);
       const minVersion =
@@ -47,8 +99,12 @@ export function importProviderModels(data: unknown, existing?: ModelMetadata): M
           : sourceKey === "claudeAgent"
             ? model.adapter?.claudeCode?.minVersion
             : undefined;
-      const mergedAliases = [...new Set([...(model.aliases ?? []), ...(prior?.aliases ?? [])])];
+      const mergedAliases = [
+        ...(model.aliases ?? []),
+        ...(prior?.aliases ?? []).filter((alias) => !named.has(alias)),
+      ];
       const releasedAt = model.releasedAt ?? prior?.releasedAt;
+      const profile = model.profile && input.providers[sourceKey].profiles?.[model.profile];
       return {
         id: model.slug,
         name: model.name,
@@ -57,6 +113,9 @@ export function importProviderModels(data: unknown, existing?: ModelMetadata): M
         ...(releasedAt ? { releasedAt } : {}),
         ...(model.status === "legacy" ? { legacy: true } : {}),
         ...(minVersion ? { minVersion } : {}),
+        ...(sourceKey === "claudeAgent" && profile
+          ? { traits: claudeTraits(model.slug, profile) }
+          : {}),
       };
     });
   }
@@ -79,7 +138,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { values } = parseArgs({ options: { help: { type: "boolean", short: "h" } } });
   if (values.help) {
     console.log(
-      "Usage: pnpm exec tsx scripts/provider-models.ts\nRefresh the model labels and version hints in apps/runner/src/harness/provider-models.json from T3 Code.",
+      "Usage: pnpm exec tsx scripts/provider-models.ts\nRefresh the model names, version hints and Claude model options in apps/runner/src/harness/provider-models.json from T3 Code.",
     );
     process.exit(0);
   }

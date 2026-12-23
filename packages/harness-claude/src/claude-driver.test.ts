@@ -3644,6 +3644,52 @@ describe("Claude Agent SDK harness", () => {
     },
   );
 
+  it("switches context size in place and restarts to turn thinking off", async () => {
+    const setModel = vi.fn(async (_model: string) => {});
+    const sdk = new FakeSdk((parameters) => ({
+      ...generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for await (const input of streamingPrompt(parameters)) {
+          if (input.shouldQuery !== false) yield successMessage(id, "Done");
+        }
+      }),
+      setModel,
+      applyFlagSettings: vi.fn(async () => {}),
+    }));
+    const { adapter, session, context: binding } = await openSession(sdk);
+    const observer = observe(session.events);
+    const choose = (options: Record<string, string | boolean>) =>
+      session.rebind!({
+        ...binding,
+        modelSelection: ModelSelectionSchema.parse({
+          ...binding.modelSelection,
+          modelId: "claude-opus-4-6",
+          options,
+        }),
+      });
+    choose({ context: "1m" });
+    await send(session, "First");
+    choose({ context: "200k" });
+    await send(session, "Second");
+    expect(sdk.calls).toHaveLength(1);
+    expect(sdk.calls[0]?.options).toMatchObject({
+      model: "claude-opus-4-6[1m]",
+      thinking: { type: "adaptive" },
+    });
+    expect(setModel.mock.calls).toEqual([["claude-opus-4-6"]]);
+    choose({ context: "200k", thinking: false });
+    await send(session, "Third");
+    expect(sdk.calls).toHaveLength(2);
+    expect(sdk.calls[1]?.options).toMatchObject({
+      model: "claude-opus-4-6",
+      thinking: { type: "disabled" },
+    });
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
+
   it("refuses reuse when a terminal result leaves a native subagent running", async () => {
     const sdk = new FakeSdk((parameters) =>
       generatedQuery(async function* () {

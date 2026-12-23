@@ -30,12 +30,14 @@ export function museModelDescriptors(catalog: ModelListResult): readonly Harness
     seen.add(model.modelId);
     const modelId = ModelIdSchema.parse(model.modelId);
     const providerId = ModelProviderIdSchema.parse("meta");
+    // Muse Code sends the bare ID where it has no name for a model.
+    const label = model.displayLabel.trim();
     return [
       {
         acceptsImages: true,
         ...(model.contextLimit === null ? {} : { contextWindow: model.contextLimit }),
         ...(model.description ? { description: model.description } : {}),
-        displayName: model.displayLabel.trim() || displayName(model.modelId),
+        displayName: label && label !== model.modelId ? label : displayName(model.modelId),
         isDefault: model.isDefault,
         ...(model.outputLimit === null ? {} : { maxOutputTokens: model.outputLimit }),
         modelId,

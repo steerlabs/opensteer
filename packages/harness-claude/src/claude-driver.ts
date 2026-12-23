@@ -43,6 +43,15 @@ import {
   redactNetworkCredentials,
 } from "@opensteer/shared/safeMessage";
 import { ClaudeContextMeasurement } from "./context-measurement.js";
+import {
+  claudeContextOptionId,
+  claudeEffortOptionId,
+  claudeEngineDefaultEffort,
+  claudeFastModeOptionId,
+  claudeLaunchModel,
+  claudeModelDescriptor,
+  claudeThinkingOptionId,
+} from "./model-options.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
@@ -87,7 +96,6 @@ import {
   attachmentNativeImageMediaTypes,
   HarnessIdSchema,
   ModelIdSchema,
-  ModelProviderIdSchema,
   OpensteerError,
   type ExecutionNodeId,
   type MessageId,
@@ -144,7 +152,6 @@ import {
   ProviderRetryTracker,
   formatRetryBudgetMessage,
   providerSecretFile,
-  reasoningEffortLabel,
   runHarnessCliLogout,
   runEndedEvent,
   runFailedEvent,
@@ -242,14 +249,6 @@ const backgroundWakeGraceMs = 5_000;
 
 /** `supportedModels()` lists the model it recommends under this value, beside the model's own rows. */
 const claudeRecommendedModelValue = "default";
-const claudeEffortOptionId = "effort";
-/**
- * The reasoning choice that sends no level. Claude Code lists the levels a
- * model takes but not the one it uses unasked, so leaving the choice to Claude
- * Code is offered as a choice of its own, and it is the default.
- */
-const claudeEngineDefaultEffort = "default";
-const claudeFastModeOptionId = "fast";
 /** Claude's background shells and monitors: the commands `background_wait` may mark awaited. */
 const claudeCommandTaskTypes: ReadonlySet<string> = new Set([
   "local_bash",
@@ -731,7 +730,15 @@ const claudeHarnessCapabilities: HarnessCapabilities = Object.freeze({
   toolCalls: true,
   userInput: true,
   warmReuse: true,
-  warmSelection: { model: true, options: ["effort", "fast"] },
+  warmSelection: {
+    model: true,
+    options: [
+      claudeEffortOptionId,
+      claudeContextOptionId,
+      claudeFastModeOptionId,
+      claudeThinkingOptionId,
+    ],
+  },
 });
 
 export const claudeAgentSdk: ClaudeAgentSdk = {
@@ -1940,7 +1947,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
               prompt,
               options: {
                 ...options,
-                model: modelSelection.nativeModelId ?? modelSelection.modelId,
+                model: claudeLaunchModel(modelSelection),
                 ...claudeEffortOptions(modelSelection.options),
               },
             }),
@@ -2487,6 +2494,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const effort = claudeEffortOptions(next.options).effort;
     if (
       (effort === undefined && claudeEffortOptions(live.selection.options).effort !== undefined) ||
+      claudeThinkingEnabled(next.options) !== claudeThinkingEnabled(live.selection.options) ||
       !live.query.setModel ||
       !live.query.applyFlagSettings
     ) {
@@ -2495,8 +2503,8 @@ class ClaudeHarnessSession implements HarnessSession {
       return;
     }
     try {
-      const model = next.nativeModelId ?? next.modelId;
-      if (model !== (live.selection.nativeModelId ?? live.selection.modelId)) {
+      const model = claudeLaunchModel(next);
+      if (model !== claudeLaunchModel(live.selection)) {
         this.#protocolLogger.logOutgoing("query.set_model", { model });
         await live.query.setModel(model);
       }
@@ -3642,7 +3650,9 @@ class ClaudeHarnessSession implements HarnessSession {
       title: "Opensteer",
       promptSuggestions: false,
       includePartialMessages: true,
-      thinking: { type: "adaptive", display: "summarized" },
+      thinking: claudeThinkingEnabled(selectedOptions)
+        ? { type: "adaptive", display: "summarized" }
+        : { type: "disabled" },
       // Opensteer's servers join the person's own; when two-phase registration
       // is active, `mcpServers` is registered post-init via `setMcpServers()`.
       ...(config.omitMcpServers
@@ -3651,7 +3661,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
-      model: this.#context.modelSelection.nativeModelId ?? this.#context.modelSelection.modelId,
+      model: claudeLaunchModel(this.#context.modelSelection),
       pathToClaudeCodeExecutable: this.#dependencies.executable,
       permissionMode: access.permissionMode,
       ...(access.allowDangerouslySkipPermissions ? { allowDangerouslySkipPermissions: true } : {}),
@@ -7000,7 +7010,6 @@ class BoundedTextCollector {
 const claudeLightModels = backgroundLightModels("claude");
 
 function claudeCatalogModels(models: readonly ModelInfo[]): readonly HarnessModelDescriptor[] {
-  const providerId = ModelProviderIdSchema.parse("anthropic");
   const groups = new Map<string, ModelInfo[]>();
   for (const model of models) {
     const modelId = ModelIdSchema.parse(model.resolvedModel ?? model.value);
@@ -7025,51 +7034,22 @@ function claudeCatalogModels(models: readonly ModelInfo[]): readonly HarnessMode
       throw new Error(`Claude Code lists a reasoning level named ${claudeEngineDefaultEffort}`);
     }
     return {
-      // Every model Claude Code offers reads images; the CLI has never
-      // listed one that does not.
-      acceptsImages: true,
+      ...claudeModelDescriptor({
+        displayName: representative.displayName,
+        efforts: supportedEfforts,
+        fast: aliases.some((model) => model.supportsFastMode === true),
+        id: modelId,
+      }),
       ...(representative.description
         ? { description: representative.description.slice(0, 500) }
         : {}),
-      displayName: representative.displayName,
       isDefault: aliases.some((model) => model.value === claudeRecommendedModelValue),
-      modelId: ModelIdSchema.parse(modelId),
-      options: [
-        ...(supportedEfforts.length > 0
-          ? [
-              {
-                defaultValue: claudeEngineDefaultEffort,
-                id: claudeEffortOptionId,
-                label: "Reasoning",
-                type: "select" as const,
-                values: [
-                  {
-                    description: "Claude Code chooses for this model",
-                    label: "Default",
-                    value: claudeEngineDefaultEffort,
-                  },
-                  ...supportedEfforts.map((value) => ({
-                    label: reasoningEffortLabel(value),
-                    value,
-                  })),
-                ],
-              },
-            ]
-          : []),
-        ...(aliases.some((model) => model.supportsFastMode === true)
-          ? [
-              {
-                defaultValue: false,
-                id: claudeFastModeOptionId,
-                label: "Fast mode",
-                type: "toggle" as const,
-              },
-            ]
-          : []),
-      ],
-      providerId,
     };
   });
+}
+
+function claudeThinkingEnabled(options: ModelSelection["options"]): boolean {
+  return options[claudeThinkingOptionId] !== false;
 }
 
 function claudeEffortOptions(options: ModelSelection["options"]): Pick<Options, "effort"> {

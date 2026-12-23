@@ -21,7 +21,7 @@ jobs:
           - name: provider-models
             file: apps/runner/src/harness/provider-models.json
             title: Refresh AI model metadata
-            description: Imports labels, aliases, release dates, legacy status and CLI version hints from T3 Code. Provider access and installation policies remain local.
+            description: Imports names, aliases, release dates, legacy status, CLI version hints and Claude model options from T3 Code. Provider access and installation policies remain local.
           - name: container-claude
             file: deploy/container/claude-code.json
             title: Update Claude Code in Runner images
