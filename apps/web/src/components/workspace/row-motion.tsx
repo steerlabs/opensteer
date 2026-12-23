@@ -40,8 +40,8 @@ const enter = 200;
  * A list that fits its rows changes height with them: a list growing shorter
  * eases down to its new height, so it never cuts off a row still sliding.
  *
- * A list that turns to other rows (`showing` changes) shows them from the first, or at the current
- * one, and fades them all in where they stand, however many they are; the rows it keeps slide.
+ * A list that turns to other rows (`showing` changes) shows them from the first (`showFromHead`)
+ * and fades them all in where they stand, however many they are; the rows it keeps slide.
  *
  * `tiles` is the same for a grid, whose tiles slide sideways too. It eases to a
  * taller height as well, so what stands under it moves down with it.
@@ -178,13 +178,7 @@ function slideRows(
       const top = snapTop(list, kept);
       if (Math.abs(list.scrollTop - top) > 0.5) list.scrollTop = top;
     } else if (kept) placeInView(list, kept);
-    if (turned) {
-      showFromHead(list);
-      const current = rows.find(
-        (row) => !before.has(row.dataset.motionKey!) && row.querySelector("[aria-current]"),
-      );
-      if (current) placeInView(list, current);
-    }
+    if (turned) showFromHead(list);
   }
   const still = () => {
     slides.delete(list);

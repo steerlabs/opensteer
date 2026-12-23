@@ -489,7 +489,7 @@ async function ready(page: Page, rows = true) {
   await page.locator(".side-section--tabs .side-new").waitFor();
   if (rows) {
     await page.locator(".side-section--tabs .side-list > li").first().waitFor();
-    await page.locator(".side-section--tasks .side-list > li").first().waitFor();
+    await page.locator(".side-section--tasks .side-list > li[data-thread-id]").first().waitFor();
   }
   // The world stops moving on its own, so every change is one a check makes.
   await page.evaluate(() =>

@@ -94,6 +94,7 @@ export function taskSortRows(
     collapsed,
     draft = null,
     groupsPinnable = false,
+    omit = null,
     openThreadId,
     showPinned = false,
   }: {
@@ -102,6 +103,8 @@ export function taskSortRows(
     readonly draft?: { readonly groupId: string | null } | null;
     /** The Home takes groups into Pinned (`taskGroupPinsAvailable`). */
     readonly groupsPinnable?: boolean;
+    /** Tasks drawn elsewhere, which their group still holds. */
+    readonly omit?: ReadonlySet<string> | null;
     readonly openThreadId: string | null;
     readonly showPinned?: boolean;
   },
@@ -116,7 +119,8 @@ export function taskSortRows(
   const part = (items: readonly TaskListItem[], root: TaskSection) =>
     items.flatMap((item, index): TaskSortRow[] => {
       if (item.kind === "task") return [task(item.row, root, index)];
-      const { id, name, pinned, rows } = item.group;
+      const { id, name, pinned } = item.group;
+      const rows = item.group.rows.filter(({ threadId }) => !omit?.has(threadId));
       const folded = collapsed.has(id);
       const section: TaskSection = { pinned: false, groupId: id };
       const writing = draft?.groupId === id;

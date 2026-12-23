@@ -29,10 +29,20 @@ export function restingTop(row: HTMLElement): number {
   return top;
 }
 
+/** How much of the list's window its heading covers at each edge. */
+export function headCover(list: HTMLElement): { readonly top: number; readonly bottom: number } {
+  const head = headOf(list);
+  const at = head && headEdge(list, head);
+  return {
+    top: at === "top" ? head!.offsetHeight : 0,
+    bottom: at === "bottom" ? head!.offsetHeight : 0,
+  };
+}
+
 /**
  * Once other rows have taken the place of those under a list's heading: scrolled past the first of
  * them, or with less than three rows' room for them, the list goes to its heading, so they show
- * from their first.
+ * from their first, or as far on as brings the open one into view.
  */
 export function showFromHead(list: HTMLElement): void {
   scrolledByPerson.delete(list);
@@ -41,6 +51,10 @@ export function showFromHead(list: HTMLElement): void {
   const room = list.clientHeight - (head.offsetTop - list.scrollTop) - head.offsetHeight;
   if (headEdge(list, head) === "top" || room < 4 * head.offsetHeight)
     list.scrollTop = restingTop(head);
+  const open = list.querySelector<HTMLElement>(
+    ':scope > [data-list-head] ~ li [aria-current="page"]',
+  );
+  if (open) placeInView(list, open.closest("li")!);
 }
 
 /**
@@ -170,12 +184,10 @@ function windowHeight(list: HTMLElement): number {
 function windowEdges(list: HTMLElement): { readonly top: number; readonly bottom: number } {
   const box = list.getBoundingClientRect();
   const style = getComputedStyle(list);
-  const head = headOf(list);
-  const at = head && headEdge(list, head);
-  const covered = (edge: "top" | "bottom") => (at === edge ? head!.offsetHeight : 0);
+  const cover = headCover(list);
   return {
-    top: box.top + (parseFloat(style.borderTopWidth) || 0) + covered("top"),
-    bottom: box.bottom - (parseFloat(style.borderBottomWidth) || 0) - covered("bottom"),
+    top: box.top + (parseFloat(style.borderTopWidth) || 0) + cover.top,
+    bottom: box.bottom - (parseFloat(style.borderBottomWidth) || 0) - cover.bottom,
   };
 }
 

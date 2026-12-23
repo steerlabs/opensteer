@@ -1172,6 +1172,11 @@
    of the list its rows are past (`data-head-at`): at the top once Pinned has
    scrolled away, at the foot while Pinned fills the list. */
 .side-tasks-head {
+  /* The space above it, and how far a drag moves its resting place, by margins
+     that cancel out, so no other row moves and sticking still holds it. */
+  --head-gap: 0px;
+  --sort-shift: 0px;
+  margin-block: calc(var(--head-gap) + var(--sort-shift)) calc(-1 * var(--sort-shift));
   position: sticky;
   top: 0;
   bottom: 0;
@@ -1182,7 +1187,7 @@
 
 /* Space parts the two lists, never a line. */
 .side-tasks-head:not(:first-child) {
-  margin-top: var(--space-12);
+  --head-gap: var(--space-12);
 }
 
 /* A row that takes the focus comes clear of the heading, its rim and the gap
@@ -1727,7 +1732,7 @@
   }
 }
 
-/* A label over a day of Done: it starts where the rows' marks do. */
+/* A label over part of what is under Tasks, a day of Done or Snoozed: it starts where the rows' marks do. */
 .side-day__title {
   margin: 0;
   padding: var(--space-10) var(--space-10) var(--space-4);
@@ -4923,6 +4928,9 @@
   transition:
     translate 170ms var(--ease-out),
     margin-left var(--duration-fast) var(--ease-out);
+}
+.side-list[data-sorting] > .side-tasks-head {
+  transition: margin 170ms var(--ease-out);
 }
 :is(.side-list, .side-pins)[data-sorting] > [data-sort="lifted"],
 :is(.side-list, .side-pins)[data-sorting] > [data-sort="away"] {

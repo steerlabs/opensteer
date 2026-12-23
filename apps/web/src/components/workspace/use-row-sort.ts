@@ -10,7 +10,7 @@ import { flushSync } from "react-dom";
 import { typingTarget } from "../../ui-utils.js";
 import { rowPositions, type RowMotion } from "./row-motion.js";
 import { nearestSlot, nearestTile, type SortGeometry, type SortSlot } from "./row-sort.js";
-import { restingTop, snapTop } from "./scroll-edges.js";
+import { headCover, restingTop, snapTop } from "./scroll-edges.js";
 
 /** How far a press travels before it lifts the row, as Chrome waits before dragging a tab. */
 const liftAfter = 6;
@@ -342,15 +342,19 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     }
     if (!geometry || !list) return;
     // A lifted row pushed past the list's edge scrolls it, faster the further it is
-    // pushed (as Chrome's vertical tabs do); a row grabbed at the edge does not.
-    const view = list.getBoundingClientRect();
+    // pushed (as Chrome's vertical tabs do); a row grabbed at the edge does not. The heading
+    // stands at the edge it covers: what is under it is out of sight.
+    const box = list.getBoundingClientRect();
+    const cover = headCover(list);
+    const top = box.top + cover.top;
+    const bottom = box.bottom - cover.bottom;
     const centre = current.y - current.grab;
     const reach = geometry.step / 2;
-    const past = Math.max(view.top - (centre - reach), centre + reach - view.bottom, 0);
+    const past = Math.max(top - (centre - reach), centre + reach - bottom, 0);
     const speed = Math.ceil(scrollMax * Math.min(1, past / geometry.step) ** 2);
     const from = list.scrollTop;
     if (speed) {
-      list.scrollTop += view.top > centre - reach ? -speed : speed;
+      list.scrollTop += top > centre - reach ? -speed : speed;
       current.velocity = list.scrollTop - from;
       current.aim = null;
     } else if (!latest.current.snap) {
@@ -783,7 +787,7 @@ function settle<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
   list?.removeAttribute("data-sorting");
   grid?.removeAttribute("data-sorting");
   for (const element of (tiles ?? geometry)?.elements ?? []) {
-    element.style.translate = "";
+    shiftRow(element, 0);
     element.removeAttribute("data-sort");
   }
   if (geometry) plan.undress?.(geometry.elements[geometry.pick.from]!);
@@ -823,6 +827,16 @@ function giveWay(
 }
 
 /**
+ * Draws a row `by` pixels from where layout puts it. The list's heading moves its resting place
+ * instead (`--sort-shift`), so at an edge it stays there rather than sliding out of view.
+ */
+function shiftRow(row: HTMLElement, by: number): void {
+  if (!row.hasAttribute("data-list-head")) row.style.translate = by ? `0 ${by}px` : "";
+  else if (by) row.style.setProperty("--sort-shift", `${by}px`);
+  else row.style.removeProperty("--sort-shift");
+}
+
+/**
  * Stands every row where `slot` puts it: the rows between the lifted row's
  * place and its slot shift by one row, the lifted row wears the look of where
  * it would land, and a row it would drop onto lights up.
@@ -840,7 +854,7 @@ function arrange<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
     if (index === from) continue;
     const rest = index > from ? index - 1 : index;
     const shift = (rest >= gap ? geometry.step : 0) - (index > from ? geometry.step : 0);
-    element.style.translate = shift ? `0 ${shift}px` : "";
+    shiftRow(element, shift);
     const onto = target.onto === element.dataset.motionKey && !away;
     element.toggleAttribute("data-sort", onto);
     if (onto) element.dataset.sort = "target";

@@ -107,7 +107,8 @@ export function TaskMoveHandle({
 
 /**
  * A group's heading in the task list, in the columns of a task's row: its mark, its name, and at
- * the end its count and what it hides while collapsed; then its menu. It takes plain values, so it draws again when one changes, not whenever a task works.
+ * the end its count and what it hides while collapsed; then its menu. It takes plain values, so it
+ * draws again when one changes, not whenever a task works.
  */
 export const TaskGroupHeader = memo(function TaskGroupHeader({
   announce,

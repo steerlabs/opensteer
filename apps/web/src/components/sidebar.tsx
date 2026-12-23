@@ -448,16 +448,31 @@ export function Sidebar({
   const writing = newTaskAt({ pathname, search: query });
   const writingIn = list.groups.find(({ id }) => id === writing?.groupId)?.id ?? null;
   const draftShown = writing !== null && !arranging;
+  // A group keeps a Done task while it is unread, or open here; once Done lists it, it is there.
+  const inDone = useMemo(
+    () => (doneView ? new Set(doneRows.map((row) => row.threadId)) : null),
+    [doneRows, doneView],
+  );
   const taskRows = useMemo(
     () =>
       taskSortRows(list, {
         collapsed: collapsedGroups,
         draft: draftShown ? { groupId: writingIn } : null,
         groupsPinnable,
+        omit: inDone,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [arranging, collapsedGroups, draftShown, groupsPinnable, list, openRowThreadId, writingIn],
+    [
+      arranging,
+      collapsedGroups,
+      draftShown,
+      groupsPinnable,
+      inDone,
+      list,
+      openRowThreadId,
+      writingIn,
+    ],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -807,9 +822,7 @@ export function Sidebar({
     : null;
   // Pinned stands above the Tasks heading whatever the view; what is under the heading changes.
   const headAt = shownTasks.findIndex(({ kind }) => kind === "head");
-  // A group keeps a Done task while it is unread, or open here; once Done lists it, it is there.
-  const inDone = doneView ? new Set(doneRows.map((row) => row.threadId)) : null;
-  const pinnedRows = shownTasks.slice(0, headAt).filter((row) => !inDone?.has(row.key));
+  const pinnedRows = shownTasks.slice(0, headAt);
   const activeRows = view === "active" ? shownTasks.slice(headAt + 1) : [];
   // Snoozed tasks hold no place to arrange, so they are out of the way while arranging.
   const snoozed = arranging ? [] : list.snoozed;
@@ -927,7 +940,13 @@ export function Sidebar({
               Tasks
             </h2>
             {arranging ? (
-              <button className="side-arrange-done" type="button" autoFocus onClick={finishArrange}>
+              <button
+                aria-label="Done arranging tasks"
+                autoFocus
+                className="side-arrange-done"
+                onClick={finishArrange}
+                type="button"
+              >
                 Done
               </button>
             ) : (
@@ -1112,12 +1131,7 @@ export function Sidebar({
           {/* One list: switching the view fades its rows in under the Tasks heading, where the last
               ones stood, and leaves Pinned as it is. */}
           <SideList
-            label={
-              view === "active"
-                ? undefined
-                : `${pinnedRows.length > 0 ? "Pinned and " : ""}${taskViewLabel(view)}`
-            }
-            labelledBy={view === "active" ? "sidebar-tasks" : undefined}
+            label={`${pinnedRows.length > 0 ? "Pinned and " : ""}${view === "active" ? "Tasks" : taskViewLabel(view)}`}
             listRef={tasksList}
           >
             <RowMotion

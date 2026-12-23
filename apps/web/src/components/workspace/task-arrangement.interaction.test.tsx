@@ -225,6 +225,8 @@ describe("arranging tasks", () => {
       expect(drawn().indexOf(id)).toBeGreaterThan(drawn().indexOf("Tasks")),
     );
     expect(drawn().filter((key) => key === id)).toHaveLength(1);
+    // Its group, open with nothing left to draw, says so.
+    expect(document.querySelector(".side-group + .side-group__empty")).not.toBeNull();
     await show("Active");
     expect(drawn().slice(0, 3)).toEqual(["Pinned", id, "Tasks"]);
   });

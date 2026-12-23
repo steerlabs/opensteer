@@ -648,6 +648,64 @@ try {
     );
     return { at: after.indexOf(first!) };
   });
+  await check("a drag across the heading, either way, never carries it out of view", async () => {
+    const { page } = stress;
+    const list = page.locator(listSelector);
+    const view = (await list.boundingBox())!;
+    const seen: Record<string, unknown>[] = [];
+    // How the heading stands every frame while a row is held past an edge and the list scrolls.
+    const across = async (key: string, from: number, y: number) => {
+      await list.evaluate((node, top) => {
+        node.scrollTop = top;
+      }, from);
+      await settle(page);
+      await drag(page, key, y, {
+        release: "escape",
+        hold: 0,
+        during: async () => {
+          const held = await list.evaluate(
+            (node, head) =>
+              new Promise<{ out: number; scrolled: number; shifted: boolean }>((resolve) => {
+                const heading = node.querySelector<HTMLElement>(`[data-motion-key="${head}"]`)!;
+                const start = node.scrollTop;
+                const until = performance.now() + 2500;
+                let out = 0;
+                let shifted = false;
+                const tick = () => {
+                  const box = node.getBoundingClientRect();
+                  const at = heading.getBoundingClientRect();
+                  out = Math.max(out, box.top - at.top, at.bottom - box.bottom);
+                  shifted ||= heading.style.getPropertyValue("--sort-shift") !== "";
+                  if (performance.now() < until) requestAnimationFrame(tick);
+                  else resolve({ out, scrolled: Math.abs(node.scrollTop - start), shifted });
+                };
+                tick();
+              }),
+            tasksHead,
+          );
+          seen.push(held);
+        },
+      });
+    };
+    const before = await drawn(page);
+    await across(before[1]!, 0, view.y + view.height + 30);
+    const [first] = await rest(page);
+    const top = await rowAt(page, first!).evaluate((row) => (row as HTMLElement).offsetTop - 60);
+    await across(first!, top, view.y - 30);
+    const after = await drawn(page);
+    expectThat({ before, after }, before.join() === after.join(), "Escape moved something");
+    expectThat(
+      { seen },
+      seen.every(({ scrolled, shifted }) => Number(scrolled) > 40 && shifted === true),
+      "this check needs each drag to scroll the list and cross the heading",
+    );
+    expectThat(
+      { seen },
+      seen.every(({ out }) => Number(out) <= 1),
+      "the heading left the view",
+    );
+    return { seen };
+  });
   await check(
     "Done and Scheduled take Tasks' place under its heading, from their first row, and leave Pinned",
     async () => {
@@ -690,7 +748,40 @@ try {
         );
         await shot(page, `pinned-and-${view.toLowerCase()}.png`);
       }
-      return { pinned: before.length };
+      // With a Done task left open, the first way back to Tasks shows its line, where it went.
+      // Every one after starts at the heading.
+      const show = async (view: "Active" | "Done") => {
+        await page.getByRole("button", { name: /^Show tasks:/u }).click();
+        await page
+          .getByRole("menuitemradio", { name: new RegExp(`^${view}(?: \\d+)?$`, "u") })
+          .click();
+        await settle(page);
+      };
+      await show("Active");
+      const settled = await rowAt(page, tasksHead)
+        .locator("xpath=following-sibling::li[contains(@class, 'is-quiet')][@data-thread-id]")
+        .last()
+        .getAttribute("data-thread-id");
+      await page.evaluate(
+        (id) => (Reflect.get(window, "opensteerMock") as MockHostClient).setTaskDone(id, true),
+        settled!,
+      );
+      await show("Done");
+      await rowAt(page, settled!).locator(".side-task__main").click();
+      for (const view of ["Active", "Done", "Active"] as const) await show(view);
+      const back = await list.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const inView = (selector: string) => {
+          const row = node.querySelector(selector)!.getBoundingClientRect();
+          return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+        };
+        return {
+          first: inView(":scope > [data-list-head] + li"),
+          doneOpen: node.querySelector(".side-done.is-filled, .side-done.is-open") !== null,
+        };
+      });
+      expectThat({ back }, back.first && back.doneOpen, "Tasks did not start at its first row");
+      return { pinned: before.length, back };
     },
   );
   await check("no page error in the long list", async () => {
