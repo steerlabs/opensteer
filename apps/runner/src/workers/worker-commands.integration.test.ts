@@ -33,7 +33,9 @@ it
     const group = "/sys/fs/cgroup/opensteer-" + token;
     const key = join(root, "key");
     const pid = join(root, "pid");
-    const port = 30000 + Math.floor(Math.random() * 30000);
+    // Below the ports Linux gives to outgoing connections, from 32768 up: the other tests' many
+    // database connections hold some of those, and sshd then ends without a word.
+    const port = 20000 + Math.floor(Math.random() * 10000);
     const user = userInfo().username;
     const options = { cwd: root, env: { ...process.env, PCC_PRIVATE_DIR: root } };
     let control: ReturnType<typeof workerControl> | undefined;

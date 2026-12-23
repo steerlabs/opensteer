@@ -1982,4 +1982,101 @@ describe("closing a group", () => {
       f.service.dispose();
     }
   });
+
+  it("ignores stale-generation transient metadata so an older report cannot touch a reopened generation", async () => {
+    const liveId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const currentRow: TabRecord = {
+      ...row("phone"),
+      id: liveId,
+      kind: "page",
+      computerId: DeviceIdSchema.parse(computerId),
+      title: "New Gen",
+      url: "https://new.example/",
+      generation: 3,
+      openedBy: "person",
+      pageBinding: null,
+    };
+    const rows = [currentRow];
+    const currentLayout: TabLayout = {
+      revision: 3,
+      items: [{ kind: "tab", tabId: liveId }],
+    };
+    const f = fixture(rows);
+    f.options.store.snapshot = async () => ({ rows, layout: structuredClone(currentLayout) });
+    f.options.store.rows = async (_owner, ids) =>
+      rows.filter((entry) => ids.includes(entry.id)).map((entry) => structuredClone(entry));
+    f.options.store.syncLocal = async (input) => {
+      const staleTabIds = input.tabs
+        .filter(
+          (entry) => entry.generation !== undefined && entry.generation < currentRow.generation,
+        )
+        .map((entry) => entry.tabId);
+      return {
+        tabIds: input.tabs.map((entry) => entry.tabId),
+        staleTabIds,
+        closedTabIds: [],
+        closedGuestTabIds: [],
+        closeTabIds: [],
+        layout: structuredClone(currentLayout),
+      };
+    };
+
+    try {
+      // Generation 3 writes live transient state (pendingUrl + residency).
+      await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              generation: 3,
+              profileId: null,
+              url: "https://new.example/",
+              title: "New Gen",
+              pendingUrl: "https://new.example/loading",
+              residency: "live",
+            },
+          ],
+        },
+        "gen-3",
+      );
+
+      // A stale generation-1 report arrives with an error and different pendingUrl.
+      const staleReply = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              generation: 1,
+              profileId: null,
+              url: "https://old.example/",
+              title: "Old Gen",
+              pendingUrl: "https://old.example/stale",
+              navigationError: {
+                kind: "offline",
+                code: "ERR_STALE",
+                failedUrl: "https://old.example/stale",
+              },
+              residency: "discarded",
+            },
+          ],
+        },
+        "gen-1-stale",
+      );
+
+      expect(staleReply.tabs[0]).toMatchObject({
+        tabId: liveId,
+        generation: 3,
+        url: "https://new.example/",
+        pendingUrl: "https://new.example/loading",
+        residency: "live",
+      });
+      expect(staleReply.tabs[0]?.navigationError).toBeUndefined();
+    } finally {
+      f.service.dispose();
+    }
+  });
 });

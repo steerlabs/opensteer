@@ -1105,6 +1105,7 @@ export interface HostSnapshot {
   tabReopenAvailable?: boolean;
   /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
   tabPinsAvailable?: boolean;
+  tabCloseGenerationAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
   /** The Host serves `programmable-apps-v1`: static bundles, API bridge grants, rollback, and UI surfaces. */
@@ -1622,8 +1623,6 @@ export interface HostClient extends TabsClient {
   runPlace(runId: string): import("./run-place.js").RunPlace | null;
   subscribeRunPlace(runId: string, listener: () => void): () => void;
   readBrowserContextCandidate(sessionId: string, tabId: string): Promise<BrowserContextCandidate>;
-  browserPresentationDeadline?(sessionId: string, tabId: string): number | null;
-  markBrowserPagePresented?(sessionId: string, tabId: string): void;
   browserWatchState(sessionId: string, surfaceId: string): BrowserWatchState;
   /**
    * The interactive view of one exact tab, as `retainBrowserViewer(sessionId, surfaceId)`

@@ -12,12 +12,16 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+// Loading them takes seconds on a busy machine, which is no part of what the test times.
+const [{ startPhoneBrowserRuntime }] = await Promise.all([
+  import("./runtime.js"),
+  import("./manager.js"),
+]);
 
 test("Android waits for native activation and keeps the runtime through background and resume", async () => {
   const native = new FakePhoneBrowserNative("android");
   await native.transition("background");
   const port = composeAndroidBrowserPort(native, native);
-  const { startPhoneBrowserRuntime } = await import("./runtime.js");
   let enrolled = true;
   let changed = () => {};
   const load = vi.fn(async () => port);

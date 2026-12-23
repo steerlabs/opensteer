@@ -180,14 +180,19 @@ export interface BrowserViewState {
 
 /**
  * The browser view rules: the shared picture rules (`mediaPictureView`), and input never waits on
- * a picture except a pointer, which waits only while the picture is stale; the picture deadline
- * bounds that wait by turning it into `failed`, which offers Retry where Retry can help.
+ * a picture except a pointer, which waits only while the picture is stale. A tab's `no-picture` is
+ * only a late picture: the Host keeps asking the tab for one, restarts its stream and has viewers
+ * subscribe again, so it is `connecting` until one comes or the stream ends for another reason.
  */
 export function browserViewState(
   control: BrowserWatchState,
-  picture: MediaPictureStatus | null,
+  reported: MediaPictureStatus | null,
   mode: "control" | "watch",
 ): BrowserViewState {
+  const picture: MediaPictureStatus | null =
+    reported?.state === "failed" && reported.reason === "no-picture"
+      ? { state: "connecting", stale: true, hasPicture: reported.hasPicture }
+      : reported;
   const admitted = control.admitted === true && control.status === "live";
   const view = mediaPictureView(picture);
   const keyboard = mode === "control" && admitted;
