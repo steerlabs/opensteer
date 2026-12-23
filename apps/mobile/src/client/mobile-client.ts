@@ -505,6 +505,7 @@ export class MobileClient {
       };
       this.#detach.push(options.lifecycle.onBackground(flush));
       if (options.lifecycle.onFreeze) this.#detach.push(options.lifecycle.onFreeze(flush));
+      if (options.lifecycle.onInactive) this.#detach.push(options.lifecycle.onInactive(flush));
     }
     this.#authStore = createSecureAuthStore(options.records, (error) =>
       this.#recordLoginIdFailure(error),
