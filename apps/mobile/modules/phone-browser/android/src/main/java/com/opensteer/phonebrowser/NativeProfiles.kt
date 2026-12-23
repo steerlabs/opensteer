@@ -22,16 +22,14 @@ internal class NativeProfiles(context: Context) {
   private val file = AtomicFile(File(context.noBackupFilesDir, "phone-browser/manifest.json"))
   val manifest: ProfileManifest
   private val loaded = mutableMapOf<String, Profile>()
-  /** Folders that were not the profile's own, emptied once in this process before it uses them. */
-  private val emptied = mutableMapOf<String, CompletableFuture<Unit>>()
+  /** Folders made their profile's own: once in a process, so none is emptied while it is used. */
+  private val owned = mutableMapOf<String, CompletableFuture<Unit>>()
   private val activeGuests = mutableSetOf<String>()
   private val guestOwners = mutableMapOf<String, String>()
   private val guestSessions = GuestSessionProfiles()
   private val denied = mutableSetOf<String>()
   private val previewRegistry = ValidatedProfileRegistry()
   val startupDeleted = mutableListOf<String>()
-  private val markerUrl = "https://phone-browser.invalid"
-  private val markerName = "__Host-opensteer_profile"
 
   init {
     val names = ProfileStore.getInstance().allProfileNames
@@ -49,7 +47,15 @@ internal class NativeProfiles(context: Context) {
       } catch (error: Throwable) { file.failWrite(stream); throw BrowserFailure("profile-manifest-write-failed") }
     })
     com.opensteer.phoneconnection.PhoneConnectionRuntime.get(context).retiringDeployment()?.let(manifest::retireDeployment)
-    for (entry in manifest.all().filter { it.deletionId != null }) {
+    // What WebView forgot (`own`) it makes again, in the same order, so each gets its own folder back.
+    val forgotten = manifest.all().filter { !it.deleted && !names.contains(it.name) }
+    for (entry in forgotten) {
+      val profile = ProfileStore.getInstance().getOrCreateProfile(entry.name)
+      loaded[entry.handle] = profile
+      // One in use cannot be deleted. It is emptied now, and deleted at the next start.
+      if (entry.deletionId != null) WebViewFolder(profile).empty()
+    }
+    for (entry in manifest.all().filter { it.deletionId != null && it !in forgotten }) {
       if (ProfileStore.getInstance().allProfileNames.contains(entry.name)) {
         if (!ProfileStore.getInstance().deleteProfile(entry.name)) throw BrowserFailure("profile-erasure-failed")
       }
@@ -69,32 +75,23 @@ internal class NativeProfiles(context: Context) {
     if (entry.guest) activeGuests.add(entry.handle)
     try {
       val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
-      val marker = marker(profile)
-      if (entry.initialized && marker == entry.handle) {
-        previewRegistry.recordValidated(entry)
-        return CompletableFuture.completedFuture(entry)
-      }
-      previewRegistry.revoke(entry.handle)
-      if (entry.mustEmpty(marker)) emptied.getOrPut(entry.handle) { empty(profile) }
+      val own = owned.getOrPut(entry.handle) { WebViewFolder(profile).own(entry.handle) { denied.contains(entry.handle) } }
       val result = CompletableFuture<ProfileEntry>()
       val finish = {
         canCommit()
-        if (denied.contains(entry.handle) || manifest.byHandle(entry.handle).deleted) throw BrowserFailure("profile-erasing")
-        profile.cookieManager.flush()
-        manifest.initialized(entry.handle).also(previewRegistry::recordValidated)
+        val current = manifest.byHandle(entry.handle)
+        if (denied.contains(entry.handle) || current.deleted) throw BrowserFailure("profile-erasing")
+        val ready = if (current.initialized) current else manifest.initialized(entry.handle)
+        ready.also(previewRegistry::recordValidated)
       }
-      (emptied[entry.handle] ?: CompletableFuture.completedFuture(Unit)).whenComplete { _, failed ->
+      own.whenComplete { _, failed ->
         try {
           if (failed != null) throw failed
-          profile.cookieManager.setCookie(markerUrl, "$markerName=${entry.handle}; Path=/; Secure; HttpOnly; SameSite=Strict") { accepted ->
-            try {
-              if (!accepted) throw BrowserFailure("profile-unavailable")
-              result.complete(if (gate != null) gate.execute(epoch, finish) else finish())
-            } catch (error: Throwable) { result.completeExceptionally(error) }
-          }
-        } catch (_: Throwable) {
-          emptied.remove(entry.handle)
-          result.completeExceptionally(BrowserFailure("profile-unavailable"))
+          result.complete(if (gate != null) gate.execute(epoch, finish) else finish())
+        } catch (error: Throwable) {
+          if (failed != null) owned.remove(entry.handle, own)
+          activeGuests.remove(entry.handle)
+          result.completeExceptionally(error)
         }
       }
       return result
@@ -112,7 +109,7 @@ internal class NativeProfiles(context: Context) {
       throw BrowserFailure("profile-missing")
     }
     val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
-    if (marker(profile) != entry.handle) {
+    if (WebViewFolder(profile).marker() != entry.handle) {
       previewRegistry.revoke(handle)
       throw BrowserFailure("profile-missing")
     }
@@ -138,26 +135,6 @@ internal class NativeProfiles(context: Context) {
     guestOwners[handle] = session
   }
 
-  /** The handle of the profile that set this folder up. */
-  private fun marker(profile: Profile): String? = profile.cookieManager.getCookie(markerUrl)
-    ?.split(';')?.map { it.trim() }?.find { it.startsWith("$markerName=") }?.substringAfter('=')
-
-  private fun empty(profile: Profile): CompletableFuture<Unit> {
-    val result = CompletableFuture<Unit>()
-    val emptied = Runnable {
-      try { profile.cookieManager.flush(); result.complete(Unit) }
-      catch (error: Exception) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
-    }
-    // Clear the profile's network cache too, without clearing unrelated WebViews.
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-      WebStorageCompat.deleteBrowsingData(profile.webStorage, emptied)
-    } else {
-      profile.webStorage.deleteAllData()
-      profile.cookieManager.removeAllCookies { emptied.run() }
-    }
-    return result
-  }
-
   fun flush() { loaded.values.forEach { it.cookieManager.flush() } }
 
   fun erase(binding: ProfileBinding, deletionId: String, close: (String) -> Unit): CompletableFuture<Map<String, String>> {
@@ -168,9 +145,9 @@ internal class NativeProfiles(context: Context) {
     finally { activeGuests.remove(entry.handle); guestOwners.remove(entry.handle); guestSessions.remove(entry.handle); close(entry.name) }
     if (entry.deleted) return CompletableFuture.completedFuture(mapOf("state" to "deleted", "deletionId" to deletionId))
     val pending = mapOf("state" to "pending-restart", "deletionId" to deletionId)
-    emptied.remove(entry.handle)
+    owned.remove(entry.handle)
     val profile = loaded.remove(entry.handle) ?: return CompletableFuture.completedFuture(pending)
-    return empty(profile).thenApply { pending }
+    return WebViewFolder(profile).empty().thenApply { pending }
   }
 
   /** Whatever became of its folder, a profile that was once set up here can be used: `ensure`. */
@@ -189,6 +166,35 @@ internal class NativeProfiles(context: Context) {
     return erase(entry.binding, entry.deletionId!!, close)
   }
 
+}
+
+private class WebViewFolder(private val profile: Profile) : ProfileFolder {
+  private val address = "https://phone-browser.invalid"
+  private val name = "__Host-opensteer_profile="
+
+  override fun marker(): String? = profile.cookieManager.getCookie(address)
+    ?.split(';')?.map { it.trim() }?.find { it.startsWith(name) }?.removePrefix(name)
+
+  override fun mark(handle: String, done: (Boolean) -> Unit) =
+    profile.cookieManager.setCookie(address, "$name$handle; Path=/; Secure; HttpOnly; SameSite=Strict") { done(it) }
+
+  override fun flush() = profile.cookieManager.flush()
+
+  override fun empty(): CompletableFuture<Unit> {
+    val result = CompletableFuture<Unit>()
+    val emptied = Runnable {
+      try { flush(); result.complete(Unit) }
+      catch (_: Throwable) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
+    }
+    // Clear the profile's network cache too, without clearing unrelated WebViews.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+      WebStorageCompat.deleteBrowsingData(profile.webStorage, emptied)
+    } else {
+      profile.webStorage.deleteAllData()
+      profile.cookieManager.removeAllCookies { emptied.run() }
+    }
+    return result
+  }
 }
 
 internal object BrowserStartup {
