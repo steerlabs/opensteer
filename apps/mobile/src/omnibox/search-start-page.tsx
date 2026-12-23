@@ -1,6 +1,7 @@
 import {
   startPageLibrary,
   startPagePinLimitReason,
+  startPageProfile,
   startPageRecentRows,
   type HostClient,
   type StartPageItem,
@@ -51,7 +52,7 @@ export function SearchStartPage(props: {
   /** The width the tiles are laid in. */
   readonly width: number;
 }): ReactNode {
-  const { hostClient, omnibox, onComputer } = props;
+  const { hostClient, launches, omnibox, onComputer } = props;
   const { fontScale } = useWindowDimensions();
   const metrics = useMemo(() => tileMetrics(props.width, fontScale), [fontScale, props.width]);
   const pins = useStartPagePins(hostClient);
@@ -72,7 +73,10 @@ export function SearchStartPage(props: {
       plugins: sources.plugins,
       removedDevices: sources.removedDevices,
     });
-    // A Guest tab, or a tab's own address, takes every site there, so none names another profile.
+    // A Guest tab, or a tab's own address, takes every site there, so none names another profile or
+    // waits for one. A tab whose address it is, is open already.
+    const available =
+      keptTo !== null && (!launches || startPageProfile(sources.index, keptTo).available);
     const keep = (items: readonly StartPageItem[]) =>
       keptTo === null
         ? items
@@ -83,13 +87,14 @@ export function SearchStartPage(props: {
                   provenance: null,
                   result: {
                     ...item.result,
+                    available,
                     action: { ...item.result.action, target: { identity: keptTo } },
                   },
                 }
               : item,
           );
     return { ...found, pinned: keep(found.pinned), recent: keep(found.recent) };
-  }, [choice, keptTo, pins.pinned, sources]);
+  }, [choice, keptTo, launches, pins.pinned, sources]);
   // A pin that is certainly gone would hold one of the places among the pins without ever being
   // drawn, where it could not be unpinned.
   const { forget: forgetPins } = pins;
@@ -97,7 +102,7 @@ export function SearchStartPage(props: {
     if (library.gone.length > 0) forgetPins(library.gone);
   }, [forgetPins, library.gone]);
   const chosen = useStartPagePlace(hostClient, library.places);
-  const place = props.launches ? chosen.place : null;
+  const place = launches ? chosen.place : null;
   const recent = useMemo(
     () => library.recent.slice(0, metrics.columns * startPageRecentRows),
     [library.recent, metrics.columns],
@@ -225,7 +230,7 @@ export function SearchStartPage(props: {
   const afterTiles = pinned.length === 0 && recent.length === 0 ? trailing : null;
   // Only this part waits for the apps the person's computers lend, or says why they didn't come.
   // With the Home away nothing is on its way, so it is left out until the Home is back.
-  const none = !props.launches || (approved.data === null && homeAway);
+  const none = !launches || (approved.data === null && homeAway);
   const apps = none ? null : approved.data === null ? (
     <View>
       <ShelfHeading trailing={afterTiles}>Apps and devices</ShelfHeading>
@@ -264,11 +269,15 @@ export function SearchStartPage(props: {
       )}
       {apps}
       {pinned.length === 0 && recent.length === 0 && apps === null ? (
-        <AppText role="secondary" style={styles.empty} tone="muted">
-          {omnibox.browsing
-            ? "Type a website or a search below."
-            : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
-        </AppText>
+        <View>
+          {/* No heading is there to carry it. */}
+          <View style={styles.alone}>{trailing}</View>
+          <AppText role="secondary" style={styles.empty} tone="muted">
+            {omnibox.browsing
+              ? "Type a website or a search below."
+              : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
+          </AppText>
+        </View>
       ) : null}
     </View>
   );
@@ -314,6 +323,7 @@ function useAppWindows(hostClient: HostClient, apps: readonly MacApp[]) {
 }
 
 const styles = StyleSheet.create({
+  alone: { alignItems: "flex-end" },
   empty: {
     paddingHorizontal: space[16],
     paddingVertical: space[32],

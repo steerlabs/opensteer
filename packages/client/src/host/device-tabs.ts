@@ -176,9 +176,15 @@ export class DeviceTabs {
       this.#put({ closed: true, tab: { tabId, generation: held?.tab.generation ?? generation } });
   }
 
-  /** The Home closed these at this device's command. */
-  closedByHome(tabIds: readonly TabId[]): void {
-    for (const tabId of tabIds) this.#end(tabId);
+  /**
+   * The Home closed these at this device's command. A close made here since is still to be told,
+   * and a list no older than this answer has settled the tabs it knew: `newer` than the list.
+   */
+  closedByHome(tabIds: readonly TabId[], newer: boolean): void {
+    for (const tabId of tabIds) {
+      const record = this.records.get(tabId);
+      if (!record?.closed && (newer || record?.at === undefined)) this.#end(tabId);
+    }
   }
 
   /** The Home's answer to what it was told of these tabs, each as of the generation it had. */
