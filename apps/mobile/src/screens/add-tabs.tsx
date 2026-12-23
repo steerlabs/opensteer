@@ -170,7 +170,10 @@ function AddTabs(
   );
   const sides = { paddingLeft: insets.left + gridEdge, paddingRight: insets.right + gridEdge };
   return (
-    <View onLayout={measure} style={styles.sheet}>
+    // One layer, never flattened. iOS stretches a list it finds directly in a sheet over the whole
+    // sheet, which is right where the list holds the bar itself (`SheetScroll`); this one stands
+    // under a field that stays, and would cover it.
+    <View collapsable={false} onLayout={measure} style={styles.sheet}>
       <SheetBar
         action={{
           disabled: changes.length === 0,

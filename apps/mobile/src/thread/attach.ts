@@ -87,13 +87,20 @@ export async function addAttachments(
   /** Why others chosen with these never became a file. */
   lost: readonly string[] = [],
 ): Promise<string | null> {
-  const problems: string[] = [];
+  // Why files were left out: how many, and each reason once, said of the first file it met.
+  let left = 0;
+  const reasons = new Map<string, string>();
+  const leave = (words: string, name = "") => {
+    left += 1;
+    const reason = name === "" ? words : words.replaceAll(name, "");
+    if (!reasons.has(reason)) reasons.set(reason, words);
+  };
   for (const [index, source] of sources.entries()) {
     const full = attachmentsFull(target.holder, target.held().length);
     if (full !== null) {
       for (const rest of sources.slice(index)) {
         discardAttachmentSource(rest);
-        problems.push(full);
+        leave(full);
       }
       break;
     }
@@ -102,7 +109,7 @@ export async function addAttachments(
       picked = await importAttachment(target.scope, source);
     } catch (error) {
       const words = problemWords(error);
-      if (words !== null) problems.push(words);
+      if (words !== null) leave(words, source.name);
       continue;
     }
     let refusal: string | null = null;
@@ -114,7 +121,7 @@ export async function addAttachments(
       if (kept) continue;
     } catch {
       forgetCopy(target.scope, picked.localUri);
-      problems.push("This file could not be saved on this phone.");
+      leave("This file could not be saved on this phone.");
       continue;
     }
     forgetCopy(target.scope, picked.localUri);
@@ -123,11 +130,12 @@ export async function addAttachments(
       for (const rest of sources.slice(index + 1)) discardAttachmentSource(rest);
       return null;
     }
-    problems.push(refusal);
+    leave(refusal, picked.name);
   }
-  problems.push(...lost);
-  if (problems.length < 2) return problems[0] ?? null;
-  return `${problems.length} files were not added. ${problems[0]}`;
+  for (const words of lost) leave(words);
+  if (left === 0) return null;
+  const said = [...reasons.values()].join(" ");
+  return left === 1 ? said : `${left} files were not added. ${said}`;
 }
 
 function refuse(

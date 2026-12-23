@@ -65,7 +65,7 @@ describe("attaching", () => {
       });
     const message = target([30 * 1_048_576]);
     expect(await pickAttachments(message.into, "files")).toBe(
-      "2 files were not added. gone.pdf is no longer there. Choose it again.",
+      "2 files were not added. gone.pdf is no longer there. Choose it again. huge.zip would take this message past 50 MB.",
     );
     expect(message.names()).toEqual(["held", "fine.txt"]);
     // Its private copy goes with the refusal.
@@ -91,6 +91,20 @@ describe("attaching", () => {
     expect(await pickAttachments(target(Array(10).fill(1), "answer").into, "photos")).toBe(
       "An answer holds at most 10 files.",
     );
+  });
+
+  it("says each reason once, of the first file it met", async () => {
+    const names = ["a.mov", "b.mov", "c.txt", "d.txt", "e.txt"];
+    platform.chooseFiles.mockResolvedValueOnce(names.map((name) => chosenFile(name)));
+    for (const name of ["a.mov", "b.mov"])
+      platform.importAttachment.mockRejectedValueOnce(
+        new platform.AttachmentProblem(`${name} is over 25 MB, which is too large to attach.`),
+      );
+    const message = target(Array(attachmentMessageMaxCount - 1).fill(1));
+    expect(await pickAttachments(message.into, "files")).toBe(
+      "4 files were not added. a.mov is over 25 MB, which is too large to attach. A message holds at most 10 files.",
+    );
+    expect(message.names().at(-1)).toBe("c.txt");
   });
 
   it("says nothing and keeps nothing for a draft that went while the picker was open", async () => {
@@ -119,7 +133,7 @@ describe("attaching", () => {
     const answer = target([], "answer");
     const image = { mediaType: "image/png", name: "one.png", uri: "file:///one.png" };
     expect(await pasteAttachments(answer.into, { failed: 1, images: [image], tooLarge: 1 })).toBe(
-      "2 files were not added. A pasted image is too large to attach.",
+      "2 files were not added. A pasted image is too large to attach. A pasted image could not be read.",
     );
     expect(answer.names()).toEqual(["one.png"]);
     expect(platform.importAttachment).toHaveBeenCalledWith(scope, { ...image, temporary: true });

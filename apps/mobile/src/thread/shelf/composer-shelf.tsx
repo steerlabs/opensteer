@@ -109,6 +109,8 @@ export function ComposerShelf(props: {
               keyboardShouldPersistTaps="handled"
               onContentSizeChange={row.onContentSizeChange}
               onLayout={row.onLayout}
+              // Where a scroll came to rest is not always the last place it reported on the way.
+              onMomentumScrollEnd={row.onScroll}
               onScroll={row.onScroll}
               ref={row.ref}
               scrollEventThrottle={32}
