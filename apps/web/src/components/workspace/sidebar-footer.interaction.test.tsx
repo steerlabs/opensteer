@@ -94,10 +94,8 @@ function desktop(
 ) {
   const id = createId("deployment");
   const secondId = createId("deployment");
-  const facts = { homeName: null, needsYou: 3, unread: false };
-  readFacts.mockImplementation(async (computer) =>
-    computer.id === id ? { ...facts } : { homeName: null, needsYou: 0, unread: true },
-  );
+  const facts = { homeName: null };
+  readFacts.mockResolvedValue(facts);
   const select = vi.fn(async () => undefined);
   const onAddPlace = vi.fn();
   const signIn = vi.fn(async () => undefined);

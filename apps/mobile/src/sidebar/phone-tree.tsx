@@ -9,7 +9,6 @@ import {
   type PhoneColor,
   type PhoneDone,
   type PhoneMenuItem,
-  type PhoneNeedsYou,
   type PhoneNode,
   type PhonePressable,
   type PhoneRow,
@@ -52,7 +51,7 @@ import { useTreeAction } from "./phone-actions.js";
 /**
  * The sidebar's body as a tree (`@opensteer/protocol` `phone-tree.ts`), drawn with the phone's own
  * views. The reader has already left out anything this phone does not draw, so every node here is
- * one it knows. Tabs, Needs you, Tasks, Done and a single task are the drawer's own blocks, which
+ * one it knows. Tabs, Tasks, Done and a single task are the drawer's own blocks, which
  * it hands in through `SidebarBlocksContext`, so they are the same views in a tree as in the
  * standard order, and only they draw again when the drawer's tasks change.
  */
@@ -60,7 +59,6 @@ import { useTreeAction } from "./phone-actions.js";
 /** The standard sidebar, as a tree. */
 export const standardSidebar: readonly PhoneNode[] = [
   { type: "Tabs" },
-  { type: "NeedsYou" },
   { type: "Tasks" },
   { type: "Done" },
 ];
@@ -68,7 +66,6 @@ export const standardSidebar: readonly PhoneNode[] = [
 /** The drawer's own blocks; each is nothing while what it shows is not loaded. */
 export interface SidebarBlocks {
   readonly tabs: ReactNode;
-  readonly needsYou: ReactNode;
   /** The open tasks, leaving out `exclude`. `nested` measures width instead of using sidebar width. */
   readonly tasks: (exclude: readonly string[] | undefined, nested: boolean) => ReactNode;
   readonly done: ReactNode;
@@ -160,15 +157,13 @@ function Node(props: { readonly entry: KeyedNode; readonly nested: boolean }): R
 
 function Block(props: {
   readonly nested: boolean;
-  readonly node: PhoneTabs | PhoneNeedsYou | PhoneTasks | PhoneDone;
+  readonly node: PhoneTabs | PhoneTasks | PhoneDone;
 }): ReactNode {
   const blocks = use(SidebarBlocksContext)!;
   const { nested, node } = props;
   switch (node.type) {
     case "Tabs":
       return blocks.tabs;
-    case "NeedsYou":
-      return blocks.needsYou;
     case "Tasks":
       return blocks.tasks(node.exclude, nested);
     case "Done":
@@ -263,7 +258,7 @@ function TreeSection(props: {
 
 const statusTone = {
   working: "ember",
-  "needs-you": "amber",
+  asking: "amber",
   ready: "green",
   failed: "red",
   done: "muted",

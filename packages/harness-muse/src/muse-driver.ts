@@ -1,4 +1,13 @@
-import { workerEligibility } from "@opensteer/harness";
+import { randomUUID } from "node:crypto";
+import { isRecord } from "@opensteer/shared/isRecord";
+import {
+  engineCommands,
+  workerEligibility,
+  planEvents,
+  contextMeasurement,
+  slashInput,
+  backgroundWakeId,
+} from "@opensteer/harness";
 import { createUuidV7Mint } from "@muse-code/sdk";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import {
@@ -201,6 +210,19 @@ export interface MuseHarnessDependencies {
 const commandTimeoutMs = 30_000;
 const startupTimeoutMs = 20_000;
 
+async function museSkills(host: MuseHost, sessionId: string) {
+  const result = await host
+    .request("skill/list", { sessionId }, { timeoutMs: 3000 })
+    .catch(() => undefined);
+  if (!Array.isArray(result?.skills)) return [];
+  return result.skills.filter(isRecord).map((row) => ({
+    name: row.selector,
+    kind: "skill",
+    description: row.description,
+    argumentHint: row.argumentHint,
+  }));
+}
+
 export class MuseHarnessDriver implements HarnessDriver {
   readonly kind = HarnessIdSchema.parse("muse");
   readonly sources = museSources;
@@ -308,6 +330,29 @@ export class MuseHarnessDriver implements HarnessDriver {
           status: "unavailable",
         };
       }
+      // MSP only lists invocable skills for an open workspace session. The probe has no log or tools.
+      const sessionId = mintUuid();
+      const model = models[0]!;
+      const skills = await opened
+        .command(
+          "session/start",
+          {
+            sessionId,
+            modelId: model.nativeModelId ?? model.modelId,
+            providerId: "meta",
+            approvalMode: "denyUnmatched",
+            permissionProfile: ":ask-me",
+            config: { mcpServers: {} },
+            workspaceRoot: context.workingDirectory,
+            workspaceRoots: [context.workingDirectory],
+          },
+          { timeoutMs: 3000 },
+        )
+        .then(
+          () => museSkills(opened, sessionId),
+          () => [],
+        );
+      context.signal.throwIfAborted();
       const observed = withRefusedUsage(
         account?.usage ? observedUsage(account.usage) : undefined,
         context.providerState.continuationKey,
@@ -327,6 +372,7 @@ export class MuseHarnessDriver implements HarnessDriver {
           },
         ],
         detail: "Muse Code is ready",
+        commands: engineCommands([{ name: "compact" }, ...skills]),
         models,
         setupMethods: museSetupMethods(context.providerState),
         workerEligibility: workerEligibility(key ? "api-key" : "subscription"),
@@ -657,7 +703,7 @@ class MuseHarnessAdapter implements HarnessAdapter {
               displayText: prompt,
               ifBusy: "queue",
               input: [{ text: prompt, type: "text" }],
-              ...turnEffort(modelSelection.options),
+              ...(await turnEffort(opened, sessionId, modelSelection)),
               sessionId,
               workspaceRoots: [workspace],
             }),
@@ -692,6 +738,8 @@ class MuseHarnessAdapter implements HarnessAdapter {
     assertNativeSession(context);
     assertFreshProviderSessionContext(context);
     const reference = mintUuid();
+    if (context.nativeFork)
+      return this.#sessions.openUnreferenced(() => this.#open(reference, context, false));
     return this.#sessions.open(reference, () => this.#open(reference, context, false));
   }
 
@@ -723,6 +771,9 @@ class MuseHarnessAdapter implements HarnessAdapter {
 }
 
 interface ActiveTurn {
+  effort?: Awaited<ReturnType<typeof turnEffort>>;
+  compact?: boolean;
+  readonly joined: Set<string>;
   readonly completion: Deferred<void>;
   readonly nodes: SubagentNodes;
   /** Items opened but not yet completed, so `item/delta` can be routed by kind. */
@@ -769,7 +820,10 @@ type MusePending =
     };
 
 class MuseHarnessSession implements HarnessSession {
-  readonly providerSessionReference: string;
+  #reference: string;
+  get providerSessionReference(): string {
+    return this.#reference;
+  }
   readonly events: AsyncIterable<HarnessEvent>;
   readonly #dependencies: MuseHarnessDependencies;
   #context: HarnessSessionContext;
@@ -785,6 +839,8 @@ class MuseHarnessSession implements HarnessSession {
   #closingHost: Promise<void> | undefined;
   #diagnosticSecrets: readonly string[] = [];
   #active: ActiveTurn | undefined;
+  #wake: undefined | { wakeId: string; turnId: string; events: Array<[string, unknown]> };
+  readonly #endedTurns = new Set<string>();
   #closed = false;
   #compacting = false;
   #guidance = new GuidanceDelivery();
@@ -804,7 +860,7 @@ class MuseHarnessSession implements HarnessSession {
   ) {
     this.#dependencies = dependencies;
     this.#context = context;
-    this.providerSessionReference = reference;
+    this.#reference = reference;
     this.#onClose = onClose;
     this.#publisher = new TurnPublisher();
     this.#protocolLogger = createProviderProtocolLogger({
@@ -854,6 +910,7 @@ class MuseHarnessSession implements HarnessSession {
       });
     if (!this.#host) await this.#launch(true);
     const active: ActiveTurn = {
+      joined: new Set(),
       completion: new Deferred<void>(),
       interruptRequested: run.signal.aborted,
       nodes: new SubagentNodes((event) => this.#publish(event)),
@@ -884,6 +941,44 @@ class MuseHarnessSession implements HarnessSession {
         return;
       }
       const host = this.#requireHost();
+      const wake = this.#wake;
+      if (wake && run.inputs.some((input) => backgroundWakeId(input) === wake.wakeId)) {
+        this.#wake = undefined;
+        active.turnId = wake.turnId;
+        this.#publish(runStartedEvent());
+        for (const [method, params] of wake.events) {
+          if (active.terminal) break;
+          this.#notification(method, params);
+        }
+        await active.completion.promise;
+        return;
+      }
+      const first = run.inputs[0];
+      if (
+        first &&
+        run.inputs.length === 1 &&
+        slashInput(first) &&
+        !run.attachments?.size &&
+        resolvedInputParts(first, run.attachments).body.trim() === "/compact"
+      ) {
+        active.compact = true;
+        this.#compacting = true;
+        this.#publish(runStartedEvent());
+        try {
+          const result = await this.#callHostCommand("session/compact", {
+            sessionId: this.providerSessionReference,
+          });
+          if (!active.terminal && result.status !== "accepted")
+            this.#failure(
+              active,
+              this.#refusal(result.reason ?? "Muse has no context to compact."),
+            );
+          await active.completion.promise;
+        } finally {
+          this.#compacting = false;
+        }
+        return;
+      }
       await this.#callHostCommand("session/setModel", {
         model: {
           modelId: nativeModel(this.#context),
@@ -898,6 +993,30 @@ class MuseHarnessSession implements HarnessSession {
       );
       this.#skillCatalog = await renderHarnessSkillCatalog(this.#context.skills);
       const input = await museTurnInput(run.inputs, run.attachments, this.#turnNotices(run));
+      if (first && slashInput(first) && input[0]?.type === "text" && input[0].text) {
+        const match = /^\/(\S+)(?:\s+([\s\S]*))?$/u.exec(input[0].text);
+        if (
+          match?.[1] &&
+          (await museSkills(host, this.providerSessionReference)).some(
+            (skill) => skill.name === match[1],
+          )
+        ) {
+          input[0] = {
+            type: "skill",
+            selector: match[1],
+            ...(match[2] ? { arguments: match[2] } : {}),
+          };
+        }
+      }
+      active.effort = await turnEffort(
+        host,
+        this.providerSessionReference,
+        this.#context.modelSelection,
+      );
+      if (active.interruptRequested) {
+        this.#terminal(active, "interrupted");
+        return;
+      }
       // The SDK can dispatch events from the same read as the ack before startTurn resolves.
       active.beforeStart = [];
       const result = parseMuseTurnStart(
@@ -907,7 +1026,7 @@ class MuseHarnessSession implements HarnessSession {
             .join("\n"),
           ifBusy: "queue",
           input,
-          ...turnEffort(this.#context.modelSelection.options),
+          ...active.effort,
           sessionId: this.providerSessionReference,
           workspaceRoots: [...new Set(roots)],
         }),
@@ -952,7 +1071,6 @@ class MuseHarnessSession implements HarnessSession {
       active.turnId = result.turnId;
       this.#publish(runStartedEvent());
       for (const event of events) {
-        if (active.terminal) break;
         try {
           event(active);
         } catch (error) {
@@ -982,7 +1100,7 @@ class MuseHarnessSession implements HarnessSession {
       await this.#callHostCommand("turn/steer", {
         expectedTurnId: active.turnId,
         input: await museTurnInput([input.input], input.attachments),
-        ...turnEffort(this.#context.modelSelection.options),
+        ...active.effort,
         sessionId: this.providerSessionReference,
       }),
     );
@@ -1019,7 +1137,7 @@ class MuseHarnessSession implements HarnessSession {
     const active = this.#active;
     if (!active || active.terminal) return;
     active.interruptRequested = true;
-    if (!active.turnId) return;
+    if (!active.turnId && !active.compact) return;
     if (this.#compacting) {
       this.#hostFailure(
         new OpensteerError({
@@ -1030,6 +1148,7 @@ class MuseHarnessSession implements HarnessSession {
       await this.#closingHost;
       return;
     }
+    if (!active.turnId) return;
     if (active.interruptPromise) {
       await active.interruptPromise;
       return;
@@ -1295,6 +1414,33 @@ class MuseHarnessSession implements HarnessSession {
     void host.connection.closed.then(() => {
       void this.#handleHostDisconnect(host);
     });
+    const fork = !resume && this.#context.nativeFork;
+    if (fork) {
+      const result = await host
+        .command("session/fork", {
+          sessionId: fork.reference,
+          cutPoint: { lastTurnId: fork.turnId },
+          excludeItems: true,
+        })
+        .then(parseMuseSessionResume)
+        .catch(() => null);
+      if (
+        result &&
+        result.session.forkedFrom?.cutExplicit &&
+        result.session.forkedFrom.sessionId === fork.reference &&
+        result.session.sessionId !== fork.reference &&
+        !result.pendingRequests.length &&
+        !result.session.activeTurnId
+      ) {
+        // session/fork does not take a permission profile. Reopen the copy on the
+        // target task's profile and MCP configuration before starting any turn.
+        this.#host = undefined;
+        await host.close();
+        this.#reference = result.session.sessionId;
+        this.#context = { ...this.#context, initialContext: null };
+        return this.#launch(true);
+      }
+    }
     const common = {
       config: museSessionConfig(this.#context),
       modelId: nativeModel(this.#context),
@@ -1440,6 +1586,61 @@ class MuseHarnessSession implements HarnessSession {
         }
         return;
       }
+      if (
+        this.#closed ||
+        (isRecord(params) &&
+          typeof params.sessionId === "string" &&
+          params.sessionId !== this.providerSessionReference)
+      )
+        return;
+      const current = this.#active;
+      if (current?.beforeStart) {
+        // A single read may contain the ack, our entire turn and the start of a follow-up.
+        current.beforeStart.push((started) => {
+          if (method !== "turn/started" || started.terminal) this.#notification(method, params);
+        });
+        return;
+      }
+      if (
+        method === "turn/started" &&
+        isRecord(params) &&
+        typeof params.turnId === "string" &&
+        !this.#endedTurns.has(params.turnId) &&
+        !current?.interruptRequested &&
+        !this.#wake &&
+        (!current || current.terminal) &&
+        this.#context.onBackgroundWork
+      ) {
+        const wakeId = randomUUID();
+        this.#wake = { wakeId, turnId: params.turnId, events: [] };
+        this.#context.onBackgroundWork({
+          type: "running",
+          id: wakeId,
+          kind: "scheduled",
+          label: "Muse started a follow-up",
+        });
+        this.#context.onBackgroundWork({
+          type: "ended",
+          id: wakeId,
+          outcome: "completed",
+          wakeId,
+          wake: "Muse started a follow-up turn.",
+        });
+        return;
+      }
+      if (this.#wake && isRecord(params)) {
+        const item = isRecord(params.item) ? params.item : undefined;
+        const turnId = params.turnId ?? item?.turnId;
+        if (
+          (turnId === this.#wake.turnId && !(current?.compact && item?.kind === "compaction")) ||
+          (turnId === undefined &&
+            (!current || current.terminal) &&
+            (method === "session/contextUsage" || method === "session/todoListChanged"))
+        ) {
+          this.#wake.events.push([method, params]);
+          return;
+        }
+      }
       if (method === "session/compactionStarted") this.#compacting = true;
       if (method === "session/compactionCompleted") {
         this.#compacting = false;
@@ -1469,11 +1670,7 @@ class MuseHarnessSession implements HarnessSession {
           return;
         }
         const approvalId = parsed.data.approvalId;
-        if (this.#active?.beforeStart) {
-          this.#active.beforeStart.push(() => this.#handleApprovalResolved(approvalId));
-        } else {
-          this.#handleApprovalResolved(approvalId);
-        }
+        this.#handleApprovalResolved(approvalId);
         return;
       }
       if (method === "userInput/settled") {
@@ -1489,28 +1686,63 @@ class MuseHarnessSession implements HarnessSession {
           return;
         }
         const userInputId = parsed.data.userInputId;
-        if (this.#active?.beforeStart) {
-          this.#active.beforeStart.push(() => this.#handleUserInputSettled(userInputId));
-        } else {
-          this.#handleUserInputSettled(userInputId);
-        }
+        this.#handleUserInputSettled(userInputId);
         return;
       }
-      this.#whenStarted((active) => this.#turnNotification(active, method, params));
+      if (current && !current.terminal && (current.turnId || current.compact))
+        this.#turnNotification(current, method, params);
     } catch (error) {
       this.#logMalformedNotification(method, params, error);
     }
   }
 
-  #whenStarted(event: (active: ActiveTurn) => void): void {
-    const active = this.#active;
-    if (!active || active.terminal) return;
-    if (active.beforeStart) active.beforeStart.push(event);
-    else if (active.turnId) event(active);
-  }
-
   #turnNotification(active: ActiveTurn, method: string, params: unknown): void {
     try {
+      if (
+        method === "turn/started" &&
+        isRecord(params) &&
+        typeof params.turnId === "string" &&
+        !active.compact &&
+        params.turnId !== active.turnId &&
+        !this.#endedTurns.has(params.turnId)
+      ) {
+        active.joined.add(params.turnId);
+        return;
+      }
+      if (
+        method === "session/contextUsage" &&
+        isRecord(params) &&
+        typeof params.usedTokens === "number" &&
+        Number.isSafeInteger(params.usedTokens) &&
+        params.usedTokens >= 0
+      ) {
+        this.#publish(
+          contextMeasurement(
+            params.usedTokens,
+            typeof params.windowTokens === "number" ? params.windowTokens : undefined,
+          ),
+        );
+        return;
+      }
+      if (method === "session/todoListChanged" && isRecord(params) && Array.isArray(params.items)) {
+        const steps = params.items.filter(isRecord).flatMap((item) =>
+          typeof item.text === "string" && item.text.trim() && item.status !== "cancelled"
+            ? [
+                {
+                  step: item.text.trim(),
+                  status:
+                    item.status === "completed"
+                      ? "completed"
+                      : item.status === "inProgress"
+                        ? "inProgress"
+                        : "pending",
+                },
+              ]
+            : [],
+        );
+        for (const event of planEvents("muse", steps)) this.#publish(event);
+        return;
+      }
       if (method === "session/tokenUsage") {
         const parsed = MuseSessionTokenUsageSchema.safeParse(params);
         if (!parsed.success) {
@@ -1539,7 +1771,25 @@ class MuseHarnessSession implements HarnessSession {
           this.#logMalformedNotification(method, params, parsed.error);
           return;
         }
-        if (parsed.data.item.turnId === active.turnId) {
+        if (active.compact && parsed.data.item.kind === "compaction") {
+          if (method === "item/completed") {
+            const item = parsed.data.item;
+            if (item.status === "completed" && (!item.outcome || item.outcome === "compacted"))
+              this.#terminal(active, "completed");
+            else
+              this.#failure(
+                active,
+                this.#refusal(
+                  item.failureReason ?? item.outcome ?? "Muse could not compact the session.",
+                ),
+              );
+          }
+          return;
+        }
+        if (
+          parsed.data.item.turnId === active.turnId ||
+          (parsed.data.item.turnId && active.joined.has(parsed.data.item.turnId))
+        ) {
           this.#item(active, parseMuseItem(parsed.data.item), method);
         }
         return;
@@ -1572,7 +1822,7 @@ class MuseHarnessSession implements HarnessSession {
         }
         if (
           parsed.data.sessionId !== this.providerSessionReference ||
-          parsed.data.turnId !== active.turnId
+          (parsed.data.turnId !== active.turnId && !active.joined.has(parsed.data.turnId))
         ) {
           return;
         }
@@ -1586,7 +1836,13 @@ class MuseHarnessSession implements HarnessSession {
           return;
         }
         const completed = parsed.data;
-        if (completed.turnId !== active.turnId) return;
+        const joined = active.joined.delete(completed.turnId);
+        if (completed.turnId !== active.turnId && !joined) return;
+        this.#endedTurns.add(completed.turnId);
+        if (joined && completed.terminal === "completed") {
+          this.#settleBackground(active);
+          return;
+        }
         if (completed.usage) active.usage = tokenUsage(completed.usage);
         if (completed.terminal === "completed") {
           void this.#finishAfterChildren(active);
@@ -1681,6 +1937,7 @@ class MuseHarnessSession implements HarnessSession {
       if (!active.nodes.nodeId(key)) {
         active.nodes.ensure(key, {
           nativeRef: key,
+          awaited: true,
           stopSupported: !!item.subagentId,
           originCallId: item.callId ?? null,
           parentKey: item.workflowRunId ? `workflow:${item.workflowRunId}` : null,
@@ -1827,13 +2084,16 @@ class MuseHarnessSession implements HarnessSession {
           callId,
           isError:
             Boolean(item.failureReason) || (item.exitCode !== undefined && item.exitCode !== 0),
-          output: normalizeToolOutput(
-            item.visibleOutput ??
-              item.result?.text ??
-              item.result?.summary ??
-              item.failureReason ??
-              "",
-          ),
+          output: {
+            ...normalizeToolOutput(
+              item.visibleOutput ??
+                item.result?.text ??
+                item.result?.summary ??
+                item.failureReason ??
+                "",
+            ),
+            ...(Number.isSafeInteger(item.exitCode) ? { exitCode: item.exitCode } : {}),
+          },
         },
         type: "tool.completed",
       });
@@ -1841,7 +2101,7 @@ class MuseHarnessSession implements HarnessSession {
   }
 
   #acceptsApproval(active: ActiveTurn, request: ApprovalRequestParams): boolean {
-    if (request.turnId === active.turnId) return true;
+    if (request.turnId === active.turnId || active.joined.has(request.turnId)) return true;
     const origin = request.subagentOrigin;
     if (!origin) return false;
     return (
@@ -2028,7 +2288,7 @@ class MuseHarnessSession implements HarnessSession {
       if (!active || active.terminal) throw new Error("Muse Code requested approval outside a Run");
       if (active.beforeStart) {
         active.beforeStart.push((started) => {
-          this.#routeApproval(started, request);
+          if (!started.terminal) this.#routeApproval(started, request);
         });
         return {};
       }
@@ -2043,11 +2303,11 @@ class MuseHarnessSession implements HarnessSession {
       if (!active || active.terminal) throw new Error("Muse Code requested input outside a Run");
       if (active.beforeStart) {
         active.beforeStart.push((started) => {
-          if (request.turnId === started.turnId) this.#openInput(request);
+          if (!started.terminal && request.turnId === started.turnId) this.#openInput(request);
         });
         return {};
       }
-      if (request.turnId !== active.turnId) {
+      if (request.turnId !== active.turnId && !active.joined.has(request.turnId)) {
         throw new Error("Muse Code requested input for another turn");
       }
       this.#openInput(request);
@@ -2060,11 +2320,14 @@ class MuseHarnessSession implements HarnessSession {
   }
 
   async #approveTool(request: ApprovalRequestParams): Promise<void> {
-    const choice =
-      request.availableChoices.find(
-        (candidate) => candidate.decision === "approved" && candidate.scope === "once",
-      ) ?? request.availableChoices.find((candidate) => candidate.decision === "approved");
-    if (!choice) throw new Error("Muse Code offered no approval choice for this tool");
+    const choice = request.availableChoices.find(
+      (candidate) => candidate.decision === "approved" && candidate.scope === "once",
+    );
+    if (!choice) {
+      this.#autoApprovals.delete(request.approvalId);
+      this.#openApproval(request);
+      return;
+    }
     this.#noteApprovalScope(choice);
     const decided = parseMuseApprovalDecide(
       await this.#callHostCommand("approval/decide", {
@@ -2142,7 +2405,14 @@ class MuseHarnessSession implements HarnessSession {
             detail: approvalDetail(request),
             kind: "choice",
             options: request.availableChoices.map((choice) => ({
-              hint: choice.decision === "approved" ? "allow-once" : "reject-once",
+              hint:
+                choice.scope === "session" && choice.decision === "approved"
+                  ? "allow-for-run"
+                  : choice.scope !== "once"
+                    ? "other"
+                    : choice.decision === "approved"
+                      ? "allow-once"
+                      : "reject-once",
               id: choice.choiceId,
               label: choice.label,
             })),
@@ -2238,8 +2508,8 @@ class MuseHarnessSession implements HarnessSession {
 
   async #finishAfterChildren(active: ActiveTurn): Promise<void> {
     active.rootCompleted = true;
-    if (active.nodes.liveKeys().length > 0 || active.workflows.size > 0) {
-      this.#publish({ data: { phase: "background" }, type: "run.phase" });
+    if (active.joined.size || active.nodes.liveKeys().length > 0 || active.workflows.size > 0) {
+      this.#publish({ data: { phase: "background", holdsCompletion: true }, type: "run.phase" });
       return;
     }
     this.#terminal(active, "completed");
@@ -2248,6 +2518,7 @@ class MuseHarnessSession implements HarnessSession {
   #settleBackground(active: ActiveTurn): void {
     if (
       active.rootCompleted &&
+      active.joined.size === 0 &&
       !active.terminal &&
       active.nodes.liveKeys().length === 0 &&
       active.workflows.size === 0
@@ -2261,8 +2532,9 @@ class MuseHarnessSession implements HarnessSession {
     if (status === "completed" && active.guidance) this.#guidance.acknowledge(active.guidance);
     if (active.usage) this.#publish({ data: active.usage, type: "run.usage" });
     active.nodes.endAll(status === "completed" ? "completed" : "interrupted");
+    if (active.turnId) this.#endedTurns.add(active.turnId);
     active.terminal = true;
-    this.#publish(runEndedEvent(status));
+    this.#publish(runEndedEvent(status, { nativeTurnId: active.turnId }));
     active.completion.resolve();
   }
 
@@ -2286,6 +2558,7 @@ class MuseHarnessSession implements HarnessSession {
     if (active.terminal) return;
     if (active.usage) this.#publish({ data: active.usage, type: "run.usage" });
     active.nodes.endAll("failed");
+    if (active.turnId) this.#endedTurns.add(active.turnId);
     active.terminal = true;
     this.#publish(runFailedEvent(failure));
     active.completion.resolve();
@@ -2456,9 +2729,23 @@ function nativeModel(context: HarnessSessionContext): string {
   return context.modelSelection.nativeModelId ?? context.modelSelection.modelId;
 }
 
-function turnEffort(options: Readonly<Record<string, unknown>>) {
-  const reasoningEffort = museSelectedEffort(options);
-  return reasoningEffort ? { reasoningEffort } : {};
+async function turnEffort(
+  host: MuseHost,
+  sessionId: string,
+  selection: HarnessSessionContext["modelSelection"],
+) {
+  const reasoningEffort = museSelectedEffort(selection.options);
+  if (!reasoningEffort) return {};
+  const list = await host
+    .request("model/list", { sessionId }, { timeoutMs: 3000 })
+    .catch(() => undefined);
+  const modelId = selection.nativeModelId ?? selection.modelId;
+  const model = Array.isArray(list?.models)
+    ? list.models.find((row) => isRecord(row) && row.modelId === modelId)
+    : undefined;
+  if (isRecord(model) && Array.isArray(model.variants) && !model.variants.includes(reasoningEffort))
+    return {};
+  return { reasoningEffort };
 }
 
 function museSessionConfig(context: HarnessSessionContext): SessionConfig {
@@ -2597,6 +2884,7 @@ async function museTurnInput(
       }
     }
   }
+  if (slashInput(inputs[0])) parts.push(...parts.splice(0, prefix.length));
   if (parts.length === 0)
     throw new OpensteerError({ code: "bad_request", message: "Muse Code turn input is empty" });
   return parts;

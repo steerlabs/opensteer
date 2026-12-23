@@ -42,6 +42,7 @@ import { AssetImage, RetainedToolImage } from "./asset-image.js";
 import { TranscriptHostClientContext } from "./attachments/message-attachments.js";
 import { AppMark } from "./computer-apps/app-icons.js";
 import { CopyMark } from "./copy-mark.js";
+import { FileDiffView } from "./file-diff.js";
 import { Icon } from "./icon.js";
 import { LoadingRows } from "./loading-rows.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
@@ -63,6 +64,7 @@ import {
   type TranscriptTabSource,
 } from "./transcript-context.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
+import { InlineFailure } from "./notice.js";
 
 /**
  * How an agent's work is drawn, wherever it is: under a turn's status line, in
@@ -750,23 +752,26 @@ function ToolDetail({ tool: preview }: { readonly tool: ToolEntry }) {
       </TranscriptImageContext>
       {body.summary ? <p className="trace-detail__summary">{body.summary}</p> : null}
       {body.command ? <pre className="trace-code trace-code--command">{body.command}</pre> : null}
+      {body.files.map((file, index) => (
+        <FileDiffView file={file} key={`${index}:${file.path}`} />
+      ))}
       {body.argumentsText ? <Section label="Input" text={body.argumentsText} /> : null}
       {detail.loading ? (
         <LoadingRows label="Loading output" rows={2} />
       ) : detail.error ? (
-        <div className="trace-detail__error" role="alert">
+        <InlineFailure>
           <span>Couldn't load this output.</span>
           <button className="btn btn--small btn--ghost" onClick={detail.reload} type="button">
             Try again
           </button>
-        </div>
+        </InlineFailure>
       ) : body.output ? (
         <Section
           copy={tool.output?.text ?? body.output}
           label={body.outputLabel}
           text={body.output}
         />
-      ) : tool.state === "running" || body.summary ? null : (
+      ) : tool.state === "running" || body.summary || body.files.length > 0 ? null : (
         <span className="trace-detail__empty">No output</span>
       )}
     </div>

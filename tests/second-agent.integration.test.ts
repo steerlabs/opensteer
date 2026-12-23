@@ -488,7 +488,7 @@ integration("a second agent on the person's computer", () => {
     };
   }
 
-  /** The next unanswered operation Request in Needs you that matches. */
+  /** The next unanswered waiting operation Request that matches. */
   async function waitForRequest(matches: (title: string, detail: string) => boolean) {
     const find = async () =>
       ok(await home.api["requests.list"]({})).requests.find(
@@ -498,11 +498,11 @@ integration("a second agent on the person's computer", () => {
           matches(request.presentation.title, request.presentation.detail ?? ""),
       );
     try {
-      return await home.observe(find, within(60_000), "No Request reached Needs you");
+      return await home.observe(find, within(60_000), "No Request was raised");
     } catch (error) {
       // Say what the agent was told meanwhile, so a refusal is not mistaken for a slow Request.
       throw new Error(
-        `No matching Request reached Needs you. A last received: ${a.received.at(-1) ?? "nothing"}`,
+        `No matching Request was raised. A last received: ${a.received.at(-1) ?? "nothing"}`,
         { cause: error },
       );
     }

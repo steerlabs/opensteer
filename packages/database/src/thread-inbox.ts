@@ -1,7 +1,7 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { PersonalInputQueue } from "@opensteer/protocol";
-import type { AuthSessionId } from "@opensteer/core";
-import { getHarnessCatalog } from "./harness-store.js";
+import { findModel, type AuthSessionId } from "@opensteer/core";
+import { getHarnessCatalog, rememberExecutionChoice } from "./harness-store.js";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import { admitBridgeSender, chatWaitingError } from "./bridge-admission.js";
 import { writeExecutionItem } from "./execution-changes.js";
@@ -29,6 +29,7 @@ import {
   clearInputLease,
 } from "./waiting-inputs.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
+import { earlierSession } from "./earlier-session.js";
 import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
 import {
   connectionIsWaiting,
@@ -90,7 +91,10 @@ import {
   ReplyTargetSchema,
   ThreadAccessModeSchema,
   ThreadInputPolicySchema,
+  requestOptionDeclines,
   causalChainMaxDelegations,
+  backgroundEndedCause,
+  backgroundWakeCause,
   causalChainMaxAutonomousRuns,
   createId,
   moveQueueItem,
@@ -141,7 +145,6 @@ import {
   threadFromRow,
   threadPendingRequestsSelection,
   threadVisitSelection,
-  threadLatestRunCompletedAtSelection,
   threadProviderSessionSelection,
   threadContinuationIdentitySelection,
   threadInputFromRow,
@@ -178,7 +181,12 @@ import {
   threadsAbove,
   topLevelThread,
 } from "./thread-lineage.js";
-import { revokeRunGrants, type RevokedRunGrant } from "./run-grants.js";
+import {
+  declineForMessage,
+  enqueueRunnerControlInTransaction,
+  type RunnerControlInput,
+} from "./command-store.js";
+import { runWasStopped, revokeRunGrants, type RevokedRunGrant } from "./run-grants.js";
 import {
   pendingReplacementAttempt,
   resolveRunSteerFacts,
@@ -353,6 +361,7 @@ export async function readThreadInputQueue(
       : [],
   );
   const items: WaitingInputView[] = [];
+  let queuedChoice = thread;
   for (const row of rows) {
     const message = byId.get(row.messageId);
     if (!message) throw new Error("Pending input lost its message");
@@ -381,6 +390,7 @@ export async function readThreadInputQueue(
       assigned: false,
       direct: false,
     }).view;
+    queuedChoice = inputChoice(queuedChoice, row.execution);
     const view = {
       message: {
         id: message.id,
@@ -398,6 +408,10 @@ export async function readThreadInputQueue(
         messageId: row.messageId,
         state: row.state,
         queueRank: row.queueRank,
+        ...(row.execution ? { execution: row.execution } : {}),
+        ...(active && waitsForBackground(active, queuedChoice)
+          ? { waitsFor: "background-work" as const }
+          : {}),
       },
       canEdit:
         !request.authority &&
@@ -729,13 +743,48 @@ function compatibleSteeringTarget(
   return isDeepStrictEqual(target, input.replyTarget);
 }
 
-/**
- * Whether a Run works on its task's choice, so a new turn of the person's may go to it. A Run not
- * yet claimed takes the choice as it starts and a call takes what is said to it, but a Run that
- * started keeps the account, model and access mode it started on, so after a change, or with a
- * fresh start asked for, the person's next messages wait for the Run that starts on the choice.
- * Results, answers and other work a Run waits on are its own and always reach it.
- */
+function changesEngine(run: RunRow, choice: ThreadRow) {
+  return (
+    run.harnessInstanceId !== choice.harnessInstanceId ||
+    run.modelSelection.providerId !== choice.modelSelection.providerId ||
+    run.modelSelection.modelId !== choice.modelSelection.modelId
+  );
+}
+function waitsForBackground(run: RunRow, choice: ThreadRow) {
+  return run.phase === "background" && changesEngine(run, choice);
+}
+
+export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRow) {
+  const picks = await tx
+    .selectFrom("threadWorkInputs")
+    .select("execution")
+    .where("threadId", "=", thread.id)
+    .where("state", "=", "pending")
+    .where("execution", "is not", null)
+    .orderBy("queueRank", "asc")
+    .execute();
+  let choice = thread;
+  for (const pick of picks) choice = inputChoice(choice, pick.execution);
+  return choice.harnessInstanceId === thread.harnessInstanceId &&
+    sameModelSelection(choice.modelSelection, thread.modelSelection) &&
+    choice.accessMode === thread.accessMode
+    ? null
+    : {
+        harnessInstanceId: choice.harnessInstanceId,
+        modelSelection: choice.modelSelection,
+        accessMode: choice.accessMode,
+      };
+}
+function inputChoice(thread: ThreadRow, execution: EnqueueThreadInputRequest["execution"] | null) {
+  return execution
+    ? {
+        ...thread,
+        harnessInstanceId: execution.harnessInstanceId,
+        modelSelection: execution.modelSelection,
+        accessMode: execution.accessMode ?? thread.accessMode,
+      }
+    : thread;
+}
 function runFollowsTaskChoice(
   run: Pick<
     RunRow,
@@ -747,12 +796,11 @@ function runFollowsTaskChoice(
     | "status"
     | "voiceSessionId"
   >,
-  thread: Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection" | "startsFresh">,
+  thread: Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection">,
 ): boolean {
   if (run.maintenance) return false;
-  if (run.voiceSessionId || (run.status === "queued" && run.reportContext === null)) return true;
+  if (run.voiceSessionId) return true;
   return (
-    !thread.startsFresh &&
     run.harnessInstanceId === thread.harnessInstanceId &&
     run.accessMode === thread.accessMode &&
     sameModelSelection(run.modelSelection, thread.modelSelection)
@@ -765,7 +813,11 @@ function canSteerInput(
   thread: ThreadRow,
   input: Selectable<ThreadInputTable>,
 ): boolean {
-  return compatibleSteeringTarget(run.replyTarget, input) && runFollowsTaskChoice(run, thread);
+  return (
+    compatibleSteeringTarget(run.replyTarget, input) &&
+    runFollowsTaskChoice(run, inputChoice(thread, input.execution)) &&
+    (!input.execution || runFollowsTaskChoice(run, thread))
+  );
 }
 
 async function conversationalReply(
@@ -900,6 +952,7 @@ async function claimFollowUps(
     readonly holds?: (content: readonly ContentPart[]) => boolean;
     readonly limit: number;
     readonly backgroundAssignment?: boolean;
+    readonly onlyReturns?: boolean;
   },
 ): Promise<{
   readonly claimed: number;
@@ -928,6 +981,9 @@ async function claimFollowUps(
     thread.id,
     input.backgroundAssignment,
   )
+    .$if(input.onlyReturns === true, (query) =>
+      query.where(sql<boolean>`thread_inputs.authority_source->>'cause' = 'assignment-result'`),
+    )
     .$if(barrier !== undefined, (query) =>
       query.where("threadInputs.queueRank", "<", barrier!.queueRank),
     )
@@ -1006,6 +1062,7 @@ async function claimFollowUps(
     }
     // They wait for the Run on the task's choice without holding back this Run's own results.
     if (!personMayJoin && isPersonsMessage(row)) continue;
+    if (row.execution && !runFollowsTaskChoice(run, inputChoice(thread, row.execution))) break;
     if (input.holds?.(ContentPartSchema.array().parse(contentById.get(messageId)))) break;
     const steerCommandId = input.handOff ? await input.handOff(row) : null;
     const taken = await transaction
@@ -1058,7 +1115,7 @@ function hasImage(content: readonly ContentPart[]): boolean {
 export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
-  onlyBackgroundAssignment = false,
+  assignmentDelivery: boolean | "result" = false,
   preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
@@ -1093,19 +1150,23 @@ export async function deliverConversationInputsInTransaction(
       : undefined;
   const backgroundAssignment =
     assignment?.id === run.assignmentId && assignment?.resultRunId === run.id;
+  const onlyReturns = !backgroundAssignment && assignmentDelivery === "result";
   if (
     !backgroundAssignment &&
-    (onlyBackgroundAssignment || !(await conversationalReply(transaction, thread, run.replyTarget)))
+    !onlyReturns &&
+    (assignmentDelivery || !(await conversationalReply(transaction, thread, run.replyTarget)))
   )
     return none;
   const target = await resolveSteerTarget(transaction, run);
-  if (target === null || (backgroundAssignment && target.route !== "native")) return none;
+  if (target === null || ((backgroundAssignment || onlyReturns) && target.route !== "native"))
+    return none;
   // Only a Runner whose drivers answer, in the same Run, a message accepted
   // while it replies is handed one. A Run an older Runner still holds from
   // before a Host upgrade answers it next, and that Run's dispatch asks for
   // the update.
   const holder = target.holder;
-  if (!backgroundAssignment && !holder.capabilities.includes("steer-answer-v1")) return none;
+  if (!backgroundAssignment && !onlyReturns && !holder.capabilities.includes("steer-answer-v1"))
+    return none;
   if (!(await threadExecutionIsAvailableToUser(transaction, thread.id, run.requestedBy)))
     return none;
   const route = target.route;
@@ -1124,7 +1185,8 @@ export async function deliverConversationInputsInTransaction(
         .executeTakeFirst()) !== undefined;
   }
   const claimed = await claimFollowUps(transaction, run, thread, {
-    backgroundAssignment,
+    backgroundAssignment: backgroundAssignment || onlyReturns,
+    onlyReturns,
     handOff: async (row) => {
       const joiningRestart = route === "restart" && restartInterruptQueued;
       const payload =
@@ -1864,7 +1926,7 @@ export async function cancelDisconnectedThreadInputInTransaction(
   if (!cancelled) return { revokedGrants: [] };
   if (row.editLeaseExpiresAt) await wakeRequestDeadlines(transaction);
   await refreshInputQueue(transaction, thread.id, cancelled.messageId);
-  await ensureQueuedRun(transaction, thread, { onInvalidSelection: "defer" });
+  await ensureQueuedRun(transaction, thread);
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -1968,7 +2030,8 @@ export async function claimRunInputBatch(
     await refreshChangedInput(transaction, thread, claimed);
     return;
   }
-  const choice = await startRunOnTaskChoice(transaction, run, thread, seed.freshContext);
+  const choice = await startRunOnTaskChoice(transaction, run, thread, seed);
+  thread = inputChoice(thread, seed.execution);
   run = choice.run;
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
@@ -2054,13 +2117,15 @@ export async function claimRunInputBatch(
       .orderBy("runOrdinal", "desc")
       .limit(1)
       .executeTakeFirst();
-    if (!priorAccepted) {
+    if (!priorAccepted || choice.returnedAfter !== undefined) {
       // Its own seed is not fresh here, so a first Run has no boundary behind it.
       const boundary = run.runOrdinal === 0 ? null : await freshContextBoundary(transaction, run);
       initialContext = await computeFreshSessionInitialContext(transaction, {
         threadId: run.threadId,
         seedSequence: seed.seedSequence,
+        runOrdinal: run.runOrdinal,
         boundary,
+        afterRunOrdinal: choice.returnedAfter,
       });
     } else if (priorAccepted.harnessInstanceId === run.harnessInstanceId && choice.model) {
       const previous = priorAccepted.modelSelection;
@@ -2076,6 +2141,15 @@ export async function claimRunInputBatch(
           ...(changedEffort ? { effort: utf8Prefix(effort, 80) } : {}),
         };
     }
+  }
+  if (thread.forkAfterMessageId) {
+    if (initialContext && !run.connectionId && !run.assignmentId)
+      initialContext = { ...initialContext, forkAfterMessageId: thread.forkAfterMessageId };
+    await transaction
+      .updateTable("threads")
+      .set({ forkAfterMessageId: null })
+      .where("id", "=", thread.id)
+      .execute();
   }
   await transaction
     .updateTable("runs")
@@ -2445,7 +2519,8 @@ async function lockThreadInputPreconditions(
     readonly requestedBy: UserId;
     readonly source: ThreadInputSource;
     readonly threadId: ThreadId;
-    readonly policy: "report" | "queue" | "steer";
+    readonly policy: EnqueueThreadInputRequest["policy"];
+    readonly execution?: EnqueueThreadInputRequest["execution"];
     readonly memoryPass?: { readonly harnessInstanceId: HarnessInstanceId };
     readonly expectedHarnessRevision?: number;
   },
@@ -2453,6 +2528,7 @@ async function lockThreadInputPreconditions(
   readonly executionValid: boolean;
   /** Not valid because the task's computer was removed: it can never run again. */
   readonly computerRemoved?: boolean;
+  readonly driver?: import("@opensteer/core").HarnessId;
   readonly prelockedActiveRunId: RunId | null;
   /** The source may bring this Done task back without the person: see `sourceReopensDoneTask`. */
   readonly reopensDone: boolean;
@@ -2480,7 +2556,9 @@ async function lockThreadInputPreconditions(
       eb.or([
         input.policy === "steer"
           ? eb("status", "in", steerableRunStatuses)
-          : eb("status", "=", "running"),
+          : input.policy === "auto"
+            ? eb("status", "in", ["running", "waiting", "starting"])
+            : eb("status", "=", "running"),
         eb("maintenance", "is not", null),
       ]),
     )
@@ -2512,12 +2590,13 @@ async function lockThreadInputPreconditions(
       .forNoKeyUpdate()
       .executeTakeFirst();
   const harnessId =
+    input.execution?.harnessInstanceId ??
     input.memoryPass?.harnessInstanceId ??
     (input.expectedHarnessRevision === undefined ? undefined : observed?.harnessInstanceId);
   const harness = harnessId
     ? await transaction
         .selectFrom("harnessInstances")
-        .select("runtimeRevision")
+        .select(["runtimeRevision", "enabled", "environmentId", "driverKind", "removedAt"])
         .where("id", "=", harnessId)
         .forShare()
         .executeTakeFirst()
@@ -2544,6 +2623,14 @@ async function lockThreadInputPreconditions(
       () => new OpensteerError({ code: "not_found", message: "Task not found" }),
     );
   const { executionAdmitted, ...thread } = lockedThread;
+  if (
+    input.execution &&
+    (!harness?.enabled || harness.removedAt || harness.environmentId !== thread.environmentId)
+  )
+    throw new OpensteerError({
+      code: "conflict",
+      message: "AI engine is unavailable on this computer",
+    });
   if (input.source.kind === "platform" && input.source.cause === taskQuestionCause) {
     const question = await taskQuestionNoticeSource(
       transaction,
@@ -2574,7 +2661,12 @@ async function lockThreadInputPreconditions(
       .executeTakeFirst();
   const reopensDone =
     thread.doneAt !== null &&
-    (await sourceReopensDoneTask(transaction, input.source, input.policy, thread.id));
+    (await sourceReopensDoneTask(
+      transaction,
+      input.source,
+      input.policy === "auto" ? "queue" : input.policy,
+      thread.id,
+    ));
   if (
     thread.doneAt &&
     input.policy !== "report" &&
@@ -2594,6 +2686,7 @@ async function lockThreadInputPreconditions(
   return {
     reopensDone,
     thread,
+    ...(harness ? { driver: harness.driverKind } : {}),
     prelockedActiveRunId: active?.id ?? null,
     executionValid,
     ...(!executionValid &&
@@ -2756,7 +2849,7 @@ export function deliverTaskQuestionNotice(
       return;
     const input: EnqueueThreadInputRequest = {
       idempotencyKey: key,
-      policy: "queue",
+      policy: "auto",
       requestedBy: source.request.requestedBy,
       threadId: source.parentThreadId,
       source: {
@@ -2772,7 +2865,7 @@ export function deliverTaskQuestionNotice(
         },
       ],
     };
-    await lockThreadInputPreconditions(transaction, input);
+    const prepared = await lockThreadInputPreconditions(transaction, input);
     if (isWaiting(source.parentThreadId, source.workerThreadId)) {
       await transaction
         .insertInto("taskQuestionNotices")
@@ -2783,7 +2876,7 @@ export function deliverTaskQuestionNotice(
         .execute();
       return;
     }
-    const queued = await enqueueThreadInputInTransaction(transaction, input);
+    const queued = await enqueueThreadInputInTransaction(transaction, input, prepared);
     await transaction
       .insertInto("taskQuestionNotices")
       .values({
@@ -2846,20 +2939,55 @@ export function cancelSettledTaskQuestionNotice(
       });
   });
 }
+function deliveryControlKey(key: string) {
+  return `delivery:${createHash("sha256").update(key).digest("hex")}`;
+}
 export async function lockThreadInputIdempotency(
   transaction: Transaction<DatabaseSchema>,
   request: Pick<
     EnqueueThreadInputRequest,
-    "requestedBy" | "idempotencyKey" | "compaction" | "source"
+    "requestedBy" | "idempotencyKey" | "compaction" | "source" | "policy"
   >,
 ): Promise<void> {
   const idempotencyKeys = [request.idempotencyKey];
+  if (request.policy === "auto" && request.source.kind !== "platform")
+    idempotencyKeys.push(deliveryControlKey(request.idempotencyKey));
   if (request.compaction === "compactFirst" && request.source.kind === "human")
     idempotencyKeys.push(
       `compact-send:${createHash("sha256").update(request.idempotencyKey).digest("hex")}`,
     );
   for (const key of idempotencyKeys.sort())
     await lockCommandIdempotency(transaction, request.requestedBy, key);
+}
+
+export async function validateAttachmentRoute(
+  transaction: Transaction<DatabaseSchema>,
+  selected: Pick<ThreadRow, "environmentId" | "harnessInstanceId" | "modelSelection">,
+  steering: boolean,
+  check: EnqueueThreadInputRequest["validateNewAttachmentInput"],
+) {
+  const harness = await transaction
+    .selectFrom("harnessInstances")
+    .select("driverKind")
+    .where("id", "=", selected.harnessInstanceId)
+    .executeTakeFirst();
+  if (!harness)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Selected AI engine is no longer available",
+    });
+  check?.({
+    driverKind: harness.driverKind,
+    environmentId: selected.environmentId,
+    harnessInstanceId: selected.harnessInstanceId,
+    modelSelection: selected.modelSelection,
+    recordedCatalog: await getHarnessCatalog(
+      transaction,
+      selected.environmentId,
+      selected.harnessInstanceId,
+    ),
+    steering,
+  });
 }
 
 export async function enqueueThreadInputInTransaction(
@@ -2878,20 +3006,24 @@ export async function enqueueThreadInputInTransaction(
       message: "An agent can forward place references only through delegation.",
     });
   }
-  const policy = ThreadInputPolicySchema.parse(request.policy);
+  const automatic = request.policy === "auto";
+  const policy = ThreadInputPolicySchema.parse(automatic ? "queue" : request.policy);
   if (request.freshContext && policy !== "queue")
     throw new OpensteerError({
       code: "bad_request",
       message: "freshContext requires queue delivery.",
     });
   requireBoundedIdentity(request.idempotencyKey, "Thread input idempotency key", 255);
+  const { nativeModelId: _nativeId, ...requestedModel } = request.execution?.modelSelection ?? {};
   const requestFingerprint = createHash("sha256")
     .update(
       JSON.stringify({
         content,
         ...(request.compaction ? { compaction: request.compaction } : {}),
-        ...(request.taskModel ? { taskModel: request.taskModel } : {}),
-        policy,
+        ...(request.execution
+          ? { execution: { ...request.execution, modelSelection: requestedModel } }
+          : {}),
+        policy: request.policy,
         ...(request.freshContext ? { freshContext: true } : {}),
         source: normalizedThreadInputSource(request.source),
         threadId: request.threadId,
@@ -2922,9 +3054,55 @@ export async function enqueueThreadInputInTransaction(
     }
     return replayThreadInput(transaction, existing);
   }
+  // Preferences precede Runs and Threads in lock order. A replay never writes them again.
+  if (request.execution && request.source.kind === "human")
+    await transaction
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .where("ownerId", "=", request.requestedBy)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
+  let execution = request.execution;
+  const ahead = automatic || execution ? await nextExecution(transaction, thread) : null;
+  if (execution && executionValid) {
+    const mode = execution.accessMode ?? ahead?.accessMode ?? thread.accessMode;
+    if (
+      request.authority &&
+      execution.accessMode &&
+      !threadAccessModeAtMost(mode, request.authority.accessMode)
+    )
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "New work must not exceed the caller’s approved access mode",
+      });
+    const catalog = await getHarnessCatalog(
+      transaction,
+      thread.environmentId,
+      execution.harnessInstanceId,
+    );
+    const validated = request.validateExecution?.(
+      thread.environmentId,
+      preconditions.driver!,
+      mode,
+      catalog,
+    );
+    const modelSelection = validated?.modelSelection ?? execution.modelSelection;
+    execution = { ...execution, modelSelection };
+    if (request.source.kind === "human")
+      await rememberExecutionChoice(transaction, request.requestedBy, {
+        selection: {
+          environmentId: thread.environmentId,
+          harnessInstanceId: execution.harnessInstanceId,
+          modelSelection,
+        },
+        accessMode: mode,
+        offeredModes: validated?.accessModes,
+      });
+  }
+  const selectedChoice = inputChoice(inputChoice(thread, ahead), execution);
   if (
     request.maintenance &&
     !(await compactionIsEligible(
@@ -3100,11 +3278,90 @@ export async function enqueueThreadInputInTransaction(
     const started = await startMemoryPassInTransaction(transaction, thread, request.memoryPass);
     thread = started.worker;
   }
+  // A message waits rather than act in a reply that may do more than its sender.
+  const mayAct = (run: Pick<RunRow, "accessMode">) =>
+    !request.authority || threadAccessModeAtMost(run.accessMode, request.authority.accessMode);
+  let declined = false;
+  let switching = false;
+  let interruptedGrants: readonly RevokedRunGrant[] = [];
+  const controls: RunnerControlInput[] = [];
+  if (automatic && executionValid && prelockedActiveRunId && !thread.inputQueuePaused) {
+    const live = await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", prelockedActiveRunId)
+      .executeTakeFirst();
+    if (
+      live &&
+      !live.maintenance &&
+      !live.finishIntent &&
+      live.requestedBy === request.requestedBy &&
+      live.connectionId === executionConnectionId &&
+      mayAct(live) &&
+      !(await runWasStopped(transaction, live.id))
+    ) {
+      const control = {
+        idempotencyKey: deliveryControlKey(request.idempotencyKey),
+        requestedBy: request.requestedBy,
+        runId: live.id,
+        threadId: thread.id,
+      };
+      if (
+        !waitsForBackground(live, selectedChoice) &&
+        changesEngine(live, selectedChoice) &&
+        (request.source.kind === "human" || execution) &&
+        (live.status === "running" || live.status === "waiting")
+      ) {
+        controls.push({
+          ...control,
+          type: "run.interrupt",
+          keepQueueRunning: true,
+          ...(request.authority ? { authority: request.authority } : {}),
+        });
+        switching = true;
+      } else if (
+        live.status === "waiting" &&
+        request.source.kind === "human" &&
+        request.sealDecline
+      ) {
+        const approvals = await transaction
+          .selectFrom("requests")
+          .select(["id", "revision", "presentation"])
+          .where("originatingRunId", "=", live.id)
+          .where("kind", "=", "harness.approval")
+          .where("mode", "=", "live")
+          .where("status", "=", "pending")
+          .where("responseCommandId", "is", null)
+          .orderBy("id")
+          .execute();
+        for (const approval of approvals) {
+          const option =
+            approval.presentation.kind === "choice"
+              ? approval.presentation.options.find(requestOptionDeclines)
+              : null;
+          if (!option) continue;
+          const response = { kind: "choice" as const, optionId: option.id };
+          const binding = { requestId: approval.id, runId: live.id, threadId: thread.id };
+          controls.push({
+            ...control,
+            idempotencyKey: `decline:${messageId}:${approval.id}`,
+            type: "request.respond",
+            requestId: approval.id,
+            expectedRevision: approval.revision,
+            response,
+            sealedResponse: await request.sealDecline(response, binding),
+          });
+          declined = true;
+        }
+      }
+    }
+  }
   // The unlocked read widens the projection lock to the result Run's rows; the locked read decides.
   const observedAssignment = await liveThreadAssignment(transaction, thread.id);
   await lockThreadProjectionParents(transaction, {
     threadIds: [thread.id],
     runIds: prelockedActiveRunId ? [prelockedActiveRunId] : [],
+    attachmentIds: content.flatMap((part) => (part.type === "artifact" ? [part.artifactId] : [])),
     causalChainIds: facts.causalChainId ? [facts.causalChainId] : [],
     assignmentIds: observedAssignment ? [observedAssignment.id] : [],
   });
@@ -3117,10 +3374,13 @@ export async function enqueueThreadInputInTransaction(
       code: "conflict",
       message: "Task already has an open delegation",
     });
+  // News of work left running belongs to the task, whatever became of the delegation it served.
   const sourceRunId =
     request.source.kind === "agent"
       ? request.source.runId
-      : request.source.kind === "platform"
+      : request.source.kind === "platform" &&
+          request.source.cause !== backgroundWakeCause &&
+          request.source.cause !== backgroundEndedCause
         ? request.source.sourceRunId
         : null;
   const sourceRun = sourceRunId
@@ -3200,8 +3460,9 @@ export async function enqueueThreadInputInTransaction(
       policy,
     );
   }
-  const activeRun =
-    policy === "steer"
+  const activeRun = switching
+    ? undefined
+    : policy === "steer" || automatic
       ? await transaction
           .selectFrom("runs")
           .selectAll()
@@ -3246,10 +3507,22 @@ export async function enqueueThreadInputInTransaction(
     policy === "queue" &&
     activeRun?.phase === "background" &&
     (!isPersonsMessage({ authoritySource: facts.authoritySource, policy }) ||
-      runFollowsTaskChoice(activeRun, thread)) &&
+      (runFollowsTaskChoice(activeRun, thread) &&
+        runFollowsTaskChoice(activeRun, selectedChoice))) &&
+    !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
+  const joinsReply =
+    automatic &&
+    activeRun &&
+    !waitsForBackground(activeRun, selectedChoice) &&
+    !conversational &&
+    !request.freshContext &&
+    (activeRun.status === "running" || activeRun.status === "starting" || declined) &&
+    ((!execution && request.source.kind === "platform") ||
+      (!changesEngine(activeRun, selectedChoice) &&
+        activeRun.accessMode === selectedChoice.accessMode)) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
   const steerTarget =
-    (policy === "steer" || joinsBackground) &&
+    (policy === "steer" || ((joinsBackground || joinsReply) && mayAct(activeRun!))) &&
     !thread.inputQueuePaused &&
     executionValid &&
     activeRun !== undefined &&
@@ -3261,10 +3534,15 @@ export async function enqueueThreadInputInTransaction(
     (policy === "steer"
       ? activeRun.environmentId === thread.environmentId &&
         // An agent's steer is part of the turn it steers; the person's is a turn of their own.
-        (request.source.kind !== "human" || runFollowsTaskChoice(activeRun, thread)) &&
+        ((request.source.kind !== "human" && !execution) ||
+          (runFollowsTaskChoice(activeRun, thread) &&
+            runFollowsTaskChoice(activeRun, selectedChoice))) &&
         compatibleSteeringTarget(activeRun.replyTarget, facts)
       : isDeepStrictEqual(activeRun.replyTarget, facts.replyTarget))
-      ? await resolveSteerTarget(transaction, activeRun)
+      ? await resolveSteerTarget(
+          transaction,
+          declined ? { ...activeRun, status: "running" } : activeRun,
+        )
       : null;
   const route = steerTarget?.route ?? null;
   const steerRun =
@@ -3283,30 +3561,12 @@ export async function enqueueThreadInputInTransaction(
       (part) => part.type === "artifact" || part.type === "computer-app" || part.type === "phone",
     )
   ) {
-    const selected = steerRun ?? thread;
-    const harness = await transaction
-      .selectFrom("harnessInstances")
-      .select("driverKind")
-      .where("id", "=", selected.harnessInstanceId)
-      .executeTakeFirst();
-    if (!harness)
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Selected AI engine is no longer available",
-      });
-    request.validateNewAttachmentInput?.({
-      driverKind: harness.driverKind,
-      environmentId: selected.environmentId,
-      harnessInstanceId: selected.harnessInstanceId,
-      modelSelection: selected.modelSelection,
-      recordedCatalog: await getHarnessCatalog(
-        transaction,
-        selected.environmentId,
-        selected.harnessInstanceId,
-      ),
-      // A queued batch or restart hands the message to the attempt's `run.execute`.
-      steering: route === "native",
-    });
+    await validateAttachmentRoute(
+      transaction,
+      steerRun ?? selectedChoice,
+      route === "native",
+      request.validateNewAttachmentInput,
+    );
   }
   let causalChainId = facts.causalChainId;
   if (!causalChainId) {
@@ -3355,6 +3615,19 @@ export async function enqueueThreadInputInTransaction(
     source: request.source,
     threadId: thread.id,
   });
+  for (const control of controls) {
+    if (control.type === "request.respond")
+      await declineForMessage(transaction, threadPathLinks, control);
+    else {
+      const applied = await enqueueRunnerControlInTransaction(
+        transaction,
+        threadPathLinks,
+        control,
+      );
+      interruptedGrants = applied.revokedGrants;
+    }
+  }
+  if (controls.length) await wakeExecutionCommands(transaction);
   let steerCommand: CommandRow | null = null;
   const steerSpec =
     steerRun && steerTarget ? steerCommandSpec(steerTarget, steerRun, messageId) : null;
@@ -3402,6 +3675,7 @@ export async function enqueueThreadInputInTransaction(
       replyTarget: facts.replyTarget ? jsonValue(facts.replyTarget) : null,
       requestedBy: request.requestedBy,
       requestFingerprint,
+      ...(execution ? { execution: jsonValue(execution) } : {}),
       ...(request.freshContext ? { freshContext: true } : {}),
       runId: steerRun?.id ?? null,
       state: executionValid ? (steer ? "claimed" : "pending") : "cancelled",
@@ -3471,7 +3745,7 @@ export async function enqueueThreadInputInTransaction(
     });
   }
   let handed: Awaited<ReturnType<typeof deliverConversationInputsInTransaction>> = {
-    revokedGrants: [],
+    revokedGrants: interruptedGrants,
   };
   if (
     conversational &&
@@ -4085,9 +4359,10 @@ export async function createProviderSession(
 /**
  * The one place a task's choice reaches its work. As a Run is first claimed, under the Thread
  * lock, it takes the task's account, model and access mode, and the task's provider session
- * continues, moves to the chosen account, or gives way to a new one that starts with the
- * conversation so far (`planSessionTransition`). Until then a choice is only the task's, so it
- * can change at any time and picking back loses nothing.
+ * continues, moves to the chosen account, or gives way (`planSessionTransition`): to the session
+ * the task last had on that account, which gets what it missed since, or to a new one that starts
+ * with the conversation so far. Until then a choice is only the task's, so it can change at any
+ * time and picking back loses nothing.
  *
  * How an earlier Run ended never refuses a later one: a message is sent once whatever became of
  * it, and the next is a new message.
@@ -4096,12 +4371,29 @@ async function startRunOnTaskChoice(
   transaction: Transaction<DatabaseSchema>,
   run: RunRow,
   thread: ThreadRow,
-  freshContext: boolean,
+  seed: Selectable<ThreadInputTable>,
 ): Promise<{
   run: RunRow;
   executionChange?: RunReportContext["executionChange"];
   model?: import("@opensteer/protocol").HarnessModelDescriptor | undefined;
+  /** The last Run the session already knows, when it is one the task comes back to. */
+  returnedAfter?: number;
 }> {
+  const { freshContext, execution } = seed;
+  if (execution) {
+    thread = await transaction
+      .updateTable("threads")
+      .set({
+        harnessInstanceId: execution.harnessInstanceId,
+        modelSelection: jsonValue(execution.modelSelection),
+        accessMode: execution.accessMode ?? thread.accessMode,
+        ...(thread.limitRecovery?.autoResume ? { limitRecovery: null } : {}),
+        updatedAt: new Date(),
+      })
+      .where("id", "=", thread.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
   const lineage = await runContextLineageForRow(transaction, run);
   const active = await transaction
     .selectFrom("providerSessions")
@@ -4123,23 +4415,19 @@ async function startRunOnTaskChoice(
         resumable: active.providerSessionReference !== null || active.bindingGeneration === 0,
       }
     : null;
-  const needsCatalog =
-    session !== null &&
-    session.continuationIdentity !== null &&
-    !thread.startsFresh &&
-    !freshContext &&
-    session.personalContext === lineage.personalContext;
-  const catalog = needsCatalog
-    ? await getHarnessCatalog(transaction, thread.environmentId, thread.harnessInstanceId)
-    : null;
+  const catalog =
+    session && !freshContext
+      ? await getHarnessCatalog(transaction, thread.environmentId, thread.harnessInstanceId)
+      : null;
+  const account = {
+    harnessInstanceId: thread.harnessInstanceId,
+    continuationIdentity: catalog?.status === "ready" ? catalog.continuationIdentity : null,
+  };
   const transition = planSessionTransition({
     session,
-    account: {
-      harnessInstanceId: thread.harnessInstanceId,
-      continuationIdentity: catalog?.status === "ready" ? catalog.continuationIdentity : null,
-    },
+    account,
     personalContext: lineage.personalContext,
-    startsFresh: thread.startsFresh || freshContext,
+    freshContext,
   });
   if (session && transition !== "continue") {
     const other = await transaction
@@ -4157,6 +4445,7 @@ async function startRunOnTaskChoice(
       });
   }
   let providerSessionId = session?.id ?? null;
+  let returnedAfter: number | undefined;
   if (session && transition === "rebind")
     await transaction
       .updateTable("providerSessions")
@@ -4170,12 +4459,30 @@ async function startRunOnTaskChoice(
         .set({ active: false, updatedAt: new Date() })
         .where("id", "=", session.id)
         .executeTakeFirstOrThrow();
-    providerSessionId = await createProviderSession(transaction, {
-      threadId: thread.id,
-      harnessInstanceId: thread.harnessInstanceId,
-      personalContext: lineage.personalContext,
-      personLineage: lineage.personLineage,
-    });
+    const earlier =
+      session && !freshContext
+        ? await earlierSession(transaction, { run, thread, account, ...lineage })
+        : null;
+    if (earlier) {
+      returnedAfter = earlier.runOrdinal;
+      await transaction
+        .updateTable("providerSessions")
+        .set({
+          active: true,
+          harnessInstanceId: thread.harnessInstanceId,
+          updatedAt: new Date(),
+        })
+        .where("id", "=", earlier.id)
+        .executeTakeFirstOrThrow();
+    }
+    providerSessionId =
+      earlier?.id ??
+      (await createProviderSession(transaction, {
+        threadId: thread.id,
+        harnessInstanceId: thread.harnessInstanceId,
+        personalContext: lineage.personalContext,
+        personLineage: lineage.personLineage,
+      }));
   }
   const runChoiceUnchanged =
     run.accessMode === thread.accessMode &&
@@ -4195,13 +4502,7 @@ async function startRunOnTaskChoice(
         .where("id", "=", run.id)
         .returningAll()
         .executeTakeFirstOrThrow();
-  if (thread.startsFresh)
-    await transaction
-      .updateTable("threads")
-      .set({ startsFresh: false })
-      .where("id", "=", thread.id)
-      .execute();
-  if (thread.startsFresh || providerSessionId !== session?.id || transition === "rebind")
+  if (execution || providerSessionId !== session?.id || transition === "rebind")
     await publishThreadSummary(transaction, thread.id);
   // Freeze the actual transition with portable history, once at claim.
   // A fresh start, a new lineage or a same-session rebind is distinct.
@@ -4210,39 +4511,51 @@ async function startRunOnTaskChoice(
     const selection = started.modelSelection;
     return {
       run: started,
-      model: catalog.models.find(
-        (m) => m.modelId === selection.modelId && m.providerId === selection.providerId,
-      ),
+      model: findModel(catalog.models, selection),
     };
   }
   if (
     transition !== "replace" ||
-    !session ||
-    thread.startsFresh ||
-    // Its own account opened it: nothing the person chose, so nothing the thread has to say.
-    (!session.resumable && session.harnessInstanceId === thread.harnessInstanceId) ||
-    session.personalContext !== lineage.personalContext
+    (session &&
+      (session.personalContext !== lineage.personalContext ||
+        // Its own account opened it: nothing the person chose, so nothing the thread has to say.
+        (!session.resumable && session.harnessInstanceId === thread.harnessInstanceId)))
   )
-    return { run: started };
+    return { run: started, ...(returnedAfter === undefined ? {} : { returnedAfter }) };
+  const previousAccount =
+    session?.harnessInstanceId ??
+    (
+      await transaction
+        .selectFrom("providerSessions")
+        .select("harnessInstanceId")
+        .where("threadId", "=", thread.id)
+        .where("active", "=", false)
+        .orderBy("updatedAt", "desc")
+        .limit(1)
+        .executeTakeFirst()
+    )?.harnessInstanceId;
   const accounts = await transaction
     .selectFrom("harnessInstances")
     .select(["id", "driverKind"])
-    .where("id", "in", [session.harnessInstanceId, thread.harnessInstanceId])
+    .where("id", "in", [previousAccount ?? thread.harnessInstanceId, thread.harnessInstanceId])
     .execute();
+  // A forked or rewound task has no session to hand over: its first Run on the same AI is no change.
+  if (!session && (previousAccount ?? thread.harnessInstanceId) === thread.harnessInstanceId)
+    return { run: started };
   return {
     run: started,
     executionChange: {
       kind: "handoff",
-      from: accounts.find((a) => a.id === session.harnessInstanceId)?.driverKind ?? null,
+      from: accounts.find((a) => a.id === previousAccount)?.driverKind ?? null,
       to: accounts.find((a) => a.id === thread.harnessInstanceId)?.driverKind ?? null,
     },
+    ...(returnedAfter === undefined ? {} : { returnedAfter }),
   };
 }
 export async function ensureQueuedRun(
   transaction: Transaction<DatabaseSchema>,
   thread: ThreadRow,
   options: {
-    readonly onInvalidSelection?: "throw" | "defer";
     readonly maintenance?: import("@opensteer/core").RunMaintenance;
     readonly hasPendingWork?: boolean;
     readonly parentsLocked?: boolean;
@@ -4483,6 +4796,7 @@ export async function ensureQueuedRun(
     }
   }
   if (!seed) return { command: null, run: null };
+  thread = inputChoice(thread, seed.execution);
   const connectionId = thread.originConnectionId ?? seed.connectionId;
   // Until it starts, a Run shows the task's choice and the session it would continue; it starts
   // on the choice then (`startRunOnTaskChoice`). Compaction is of its own session.
@@ -4794,15 +5108,17 @@ async function lockAssignmentReturn(
   const observedParent = forDelivery
     ? await liveThreadAssignment(transaction, observed.parentThreadId)
     : undefined;
-  const resultRunId = observedParent?.resultRunId;
-  // Waking the result Run writes its input state under the Run lock, before Threads.
-  if (resultRunId)
-    await transaction
-      .selectFrom("runs")
-      .select("id")
-      .where("id", "=", resultRunId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
+  // A busy parent can receive the result in its current turn. Fence its Run before either Thread.
+  const recipient = forDelivery
+    ? await transaction
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", observed.parentThreadId)
+        .where("status", "=", "running")
+        .forNoKeyUpdate()
+        .executeTakeFirst()
+    : undefined;
+  const resultRunId = recipient?.id;
   const threadIds = [
     ...new Set([observed.parentThreadId, ...group.map(({ childThreadId }) => childThreadId)]),
   ];
@@ -4819,7 +5135,10 @@ async function lockAssignmentReturn(
   const parentAssignment = forDelivery
     ? await liveThreadAssignment(transaction, observed.parentThreadId)
     : undefined;
-  if (parentAssignment?.id !== observedParent?.id || parentAssignment?.resultRunId !== resultRunId)
+  if (
+    parentAssignment?.id !== observedParent?.id ||
+    parentAssignment?.resultRunId !== observedParent?.resultRunId
+  )
     throw new TransactionScopeChanged();
   const lockProjection = resultRunId ? lockRunProjectionRows : lockThreadProjectionParents;
   await lockProjection(transaction, {
@@ -4840,6 +5159,7 @@ async function lockAssignmentReturn(
     assignment,
     observed,
     group: lockedGroup,
+    resultRunId,
     parentAssignment,
   };
 }
@@ -5035,7 +5355,7 @@ async function deliverAssignmentReturnTransaction(
 ): Promise<void | { readonly heldUntil: number }> {
   const locked = await lockAssignmentReturn(transaction, assignmentId, true);
   if (!locked) return;
-  const { assignment, parentAssignment } = locked;
+  const { assignment, parentAssignment, resultRunId } = locked;
   if (assignment.status === "open" || assignment.resultStatus !== "pending") return;
   // An empty result has nothing to return and wakes nobody. A parent task still
   // receives it below: it needs the completion to continue and settle.
@@ -5129,10 +5449,12 @@ async function deliverAssignmentReturnTransaction(
       if (!(error instanceof OpensteerError && error.code === "forbidden")) throw error;
     }
   }
-  // A result is work for the parent's next turn; a cancellation is only
-  // context, so it never starts a Run the parent did not ask for.
-  const cancelled = assignment.status === "cancelled";
-  const policy = cancelled || parent.doneAt ? "report" : "queue";
+  // An explicit cancellation already answered the parent. A child stopped independently
+  // has a result Run and needs to tell the parent it will not finish.
+  const policy =
+    parent.doneAt || (assignment.status === "cancelled" && !assignment.resultRunId)
+      ? "report"
+      : "queue";
   const member: AssignmentReturnMember = {
     id: assignment.id,
     childThreadId: worker.id,
@@ -5172,8 +5494,8 @@ async function deliverAssignmentReturnTransaction(
       .executeTakeFirstOrThrow();
     markDelegationTaskWorkChanged(transaction, updated);
     await rewriteAssignmentReturn(transaction, waiting, members, true);
-    if (policy === "queue" && parentAssignment?.resultRunId)
-      await deliverConversationInputsInTransaction(transaction, parentAssignment.resultRunId, true);
+    if (policy === "queue" && resultRunId)
+      await deliverConversationInputsInTransaction(transaction, resultRunId, "result");
     await publishAssignmentSummaries(transaction, updated);
     return;
   }
@@ -5264,8 +5586,8 @@ async function deliverAssignmentReturnTransaction(
   markDelegationTaskWorkChanged(transaction, updated);
   await refreshInputQueue(transaction, parent.id, messageRow.id);
   if (policy === "queue") {
-    if (parentAssignment?.resultRunId)
-      await deliverConversationInputsInTransaction(transaction, parentAssignment.resultRunId, true);
+    if (resultRunId)
+      await deliverConversationInputsInTransaction(transaction, resultRunId, "result");
     else await ensureQueuedRun(transaction, parent);
   }
   await publishAssignmentSummaries(transaction, updated);
@@ -5844,7 +6166,6 @@ async function replayDelegatedThread(
       .select([
         threadPendingRequestsSelection,
         threadVisitSelection,
-        threadLatestRunCompletedAtSelection,
         threadProviderSessionSelection,
         threadContinuationIdentitySelection,
       ])
@@ -6086,7 +6407,7 @@ export async function delegateThreadInTransaction(
   );
   const lockedThreads = await transaction
     .selectFrom("threads")
-    .select(["id", "lineageRootThreadId", "purpose", "doneAt"])
+    .select(["id", "lineageRootThreadId", "purpose", "doneAt", "folder", "environmentId"])
     .where("id", "in", [input.origin.parentThreadId, ...(input.threadId ? [input.threadId] : [])])
     .orderBy("id", "asc")
     .forNoKeyUpdate()
@@ -6248,7 +6569,7 @@ export async function delegateThreadInTransaction(
     ? await transaction
         .selectFrom("threads")
         .selectAll()
-        .select([threadVisitSelection, threadLatestRunCompletedAtSelection])
+        .select(threadVisitSelection)
         .where("id", "=", threadId)
         .where("removedAt", "is", null)
         .forNoKeyUpdate()
@@ -6270,7 +6591,11 @@ export async function delegateThreadInTransaction(
   const promoted = reusedRow !== null && reusedRow.parentThreadId !== null && topLevel;
   const unreadBeforePromotion = promoted ? await unreadTaskContribution(transaction, threadId) : 0;
   const normalizedFolder =
-    input.folder !== undefined ? normalizeThreadFolder(input.folder) : undefined;
+    input.folder !== undefined
+      ? normalizeThreadFolder(input.folder)
+      : parent.environmentId === input.environmentId
+        ? parent.folder
+        : undefined;
   if (input.folder !== undefined && !normalizedFolder) {
     throw new OpensteerError({
       code: "bad_request",
@@ -6338,7 +6663,7 @@ export async function delegateThreadInTransaction(
       runId: null,
       status: "succeeded",
       threadId,
-      type: input.threadId ? "thread.delegate" : "thread.create",
+      type: "thread.delegate",
     })
     .executeTakeFirstOrThrow();
   const selectedSession = await transaction

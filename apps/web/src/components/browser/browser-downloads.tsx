@@ -5,17 +5,17 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { subscribeDownloadFeedback, useDesktopDownloads } from "../../desktop/downloads-store.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 
 export function DownloadFeedback() {
-  const toast = useToast();
+  const popUps = usePopUps();
   useEffect(
     () =>
       subscribeDownloadFeedback((download) => {
-        if (download.state === "completed") toast.success(`Downloaded ${download.filename}`);
-        else toast.error(`Couldn't download ${download.filename}`);
+        if (download.state === "completed") popUps.done(`Downloaded ${download.filename}`);
+        else popUps.failed(`Couldn’t download ${download.filename}`);
       }),
-    [toast],
+    [popUps],
   );
   return null;
 }
@@ -35,7 +35,7 @@ export function BrowserDownloads() {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const panelId = useId();
-  const toast = useToast();
+  const popUps = usePopUps();
   const bridge = desktopBridge()?.downloads;
   if (!bridge || downloads.length === 0) return null;
   const progressing = downloads.filter((download) => download.state === "progressing");
@@ -50,10 +50,10 @@ export function BrowserDownloads() {
   ) => {
     try {
       const result = await target[action]({ id: download.id });
-      if (result.status === "missing") toast.error(`${download.filename} was moved or deleted`);
-      else if (result.status === "failed") toast.error(`Couldn't open ${download.filename}`);
+      if (result.status === "missing") popUps.failed(`${download.filename} was moved or deleted`);
+      else if (result.status === "failed") popUps.failed(`Couldn’t open ${download.filename}`);
     } catch {
-      toast.error(`Couldn't ${action === "cancel" ? "cancel" : "open"} ${download.filename}`);
+      popUps.failed(`Couldn’t ${action === "cancel" ? "cancel" : "open"} ${download.filename}`);
     }
   };
   return (

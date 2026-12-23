@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import { feedbackActions } from "@opensteer/client/feedback";
+import { useStandingPopUp } from "./pop-up.js";
 import { outcomeWords, runAction } from "./use-action.js";
-import { Icon } from "./icon.js";
 
 interface DeploymentOperationPresentation {
   readonly canCancel: boolean;
   readonly canRepairLink: boolean;
   readonly canRetry: boolean;
-  readonly detail: string;
+  readonly detail: string | null;
   readonly failed: boolean;
-  readonly phaseLabel: string;
   readonly title: string;
 }
 
@@ -27,8 +27,7 @@ export function deploymentOperationPresentation(
       canRetry: selected.availableActions.includes("retry"),
       detail: selected.failure.detail,
       failed: true,
-      phaseLabel: "Needs attention",
-      title: `Opening ${selected.name}`,
+      title: `Couldn’t open ${selected.name}`,
     };
   }
   if (selected?.status === "connecting") {
@@ -36,10 +35,9 @@ export function deploymentOperationPresentation(
       canCancel: selected.availableActions.includes("cancel"),
       canRepairLink: false,
       canRetry: false,
-      detail: `Connecting to ${selected.name}…`,
+      detail: null,
       failed: false,
-      phaseLabel: "Preparing",
-      title: `Opening ${selected.name}`,
+      title: `Opening ${selected.name}…`,
     };
   }
   return null;
@@ -52,7 +50,7 @@ export function deploymentMutationsBlockedReason(
   const selected = snapshot.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
   if (selected?.status === "connecting") return `Opening ${selected.name}. Wait for it to finish.`;
   if (selected?.failure)
-    return `Opening ${selected.name} needs attention. Retry or cancel it first.`;
+    return `Opening ${selected.name} needs attention. Try again or cancel it first.`;
   if (snapshot.account.status === "authorizing")
     return "Finish signing in before making another change.";
   return null;
@@ -60,88 +58,54 @@ export function deploymentMutationsBlockedReason(
 
 type OperationBridge = Pick<OpensteerDesktopBridge, "cancel" | "linkPersonal" | "retry">;
 
-export function DeploymentOperationBanner({
+/** A place being opened, or that couldn't be: it outlives whichever page is routed meanwhile. */
+export function DeploymentOperation({
   bridge,
   snapshot,
 }: {
   readonly bridge: OperationBridge | null;
   readonly snapshot: DeploymentAccessSnapshot | null;
 }) {
-  const presentation = deploymentOperationPresentation(snapshot);
-  const [pending, setPending] = useState<"cancel" | "repair" | "retry" | null>(null);
+  const operation = deploymentOperationPresentation(snapshot);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const signature = presentation ? `${presentation.title}:${presentation.phaseLabel}` : null;
+  const signature = operation && `${operation.title}:${operation.failed}`;
   useEffect(() => {
-    setPending(null);
+    setPending(false);
     setError(null);
   }, [signature]);
-  if (!presentation || !bridge) return null;
-
-  const act = (kind: "cancel" | "repair" | "retry", run: () => Promise<void>) => {
+  const act = (label: string, execute: () => Promise<void>) => {
     if (pending) return;
-    setPending(kind);
+    setPending(true);
     setError(null);
-    void runAction(null, {
-      label:
-        kind === "cancel" ? "cancel this" : kind === "repair" ? "repair this" : "try this again",
-      execute: run,
-    }).then((outcome) => {
+    void runAction(null, { label, execute }).then((outcome) => {
       if (outcome.kind === "confirmed") return;
       setError(outcomeWords(outcome));
-      setPending(null);
+      setPending(false);
     });
   };
-
-  return (
-    <div
-      aria-atomic="true"
-      aria-live={presentation.failed ? "assertive" : "polite"}
-      className={`notice shell-operation${presentation.failed ? " notice--error" : ""}`}
-      role={presentation.failed ? "alert" : "status"}
-    >
-      <Icon name={presentation.failed ? "alert-circle" : "reload"} />
-      <div className="shell-operation__body">
-        <p className="shell-operation__title">
-          {presentation.title}
-          <span className={`chip ${presentation.failed ? "chip--bad" : "chip--warn"}`}>
-            {presentation.phaseLabel}
-          </span>
-        </p>
-        <p className="shell-operation__detail">{presentation.detail}</p>
-        {error ? <p className="shell-operation__detail">{error}</p> : null}
-      </div>
-      <div className="shell-operation__actions">
-        {presentation.canRetry ? (
-          <button
-            className="btn btn--small btn--primary"
-            disabled={pending !== null}
-            onClick={() => act("retry", () => bridge.retry())}
-            type="button"
-          >
-            {pending === "retry" ? "Trying again…" : "Try again"}
-          </button>
-        ) : null}
-        {presentation.canRepairLink ? (
-          <button
-            className="btn btn--small"
-            disabled={pending !== null}
-            onClick={() => act("repair", () => bridge.linkPersonal())}
-            type="button"
-          >
-            {pending === "repair" ? "Repairing…" : "Repair sign-in"}
-          </button>
-        ) : null}
-        {presentation.canCancel ? (
-          <button
-            className="btn btn--small"
-            disabled={pending !== null}
-            onClick={() => act("cancel", () => bridge.cancel())}
-            type="button"
-          >
-            {pending === "cancel" ? "Cancelling…" : "Cancel"}
-          </button>
-        ) : null}
-      </div>
-    </div>
+  const cancel = () => act("cancel this", () => bridge!.cancel());
+  const action = !operation
+    ? null
+    : operation.canRepairLink
+      ? { label: "Repair sign-in", run: () => act("repair this", () => bridge!.linkPersonal()) }
+      : operation.canRetry
+        ? { label: feedbackActions.tryAgain, run: () => act("open this", () => bridge!.retry()) }
+        : operation.canCancel
+          ? { label: "Cancel", run: cancel }
+          : null;
+  useStandingPopUp(
+    "deployment-operation",
+    operation && bridge
+      ? {
+          title: operation.title,
+          detail: error ?? operation.detail,
+          ...(operation.failed ? { tone: "failed" as const } : { icon: "reload" as const }),
+          ...(action ? { action: { ...action, busy: pending } } : {}),
+          // Closing a failure gives up on opening it.
+          ...(operation.failed && operation.canCancel ? { onClose: cancel } : {}),
+        }
+      : null,
   );
+  return null;
 }

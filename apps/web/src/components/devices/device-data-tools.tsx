@@ -20,6 +20,7 @@ import {
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { deviceRoute } from "./device-routes.js";
+import { Notice } from "../notice.js";
 
 /** One local tool: how agents reach it, what it offers, and their access. */
 export function DeviceDataToolsPage() {
@@ -74,9 +75,9 @@ function DeviceDataTools({
         lead={tool.computer ? `Device data tools on ${tool.computer.name}` : "Device data tools"}
       />
       {tool.unavailable ? (
-        <p className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           {tool.unavailable}
-        </p>
+        </Notice>
       ) : null}
       <section className="settings-group">
         <h2 className="settings-group__title">Agent access</h2>

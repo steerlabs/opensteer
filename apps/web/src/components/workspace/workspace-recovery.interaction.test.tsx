@@ -56,7 +56,7 @@ const chipTitles = () =>
   );
 /** Messages this page saved and has not yet seen answered. */
 const savedSends = () =>
-  storedMessageRecords().filter((raw) => raw.includes('"thread.sendMessage"'));
+  storedMessageRecords().filter((raw) => /"thread\.(?:sendMessage|start)"/u.test(raw));
 describe("the review's findings", () => {
   it("F4 the pill's Retry, not the task, asks the connection to recover", async () => {
     await mount((source) => {
@@ -103,7 +103,7 @@ describe("the review's findings", () => {
     const real = client.dispatch.bind(client);
     const started = Promise.withResolvers<void>();
     vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
-      if (args[0].type === "thread.sendMessage") {
+      if (args[0].type === "thread.start") {
         started.resolve();
         await answer.promise;
       }
@@ -112,14 +112,6 @@ describe("the review's findings", () => {
     await write(element<HTMLElement>("[data-composer-input]"), "First");
     await click(element(".composer__send"));
     await until("The first send never reached the Host", () => started.promise);
-    // The person goes Back once the new task is on screen: its conversation, committed.
-    await until("The new task never opened", () => {
-      const path = history.at(-1)!.path;
-      expect(path).toMatch(/^\/tasks\//u);
-      const threadId = decodeURIComponent(path.slice("/tasks/".length));
-      element(`.side-task[data-thread-id="${threadId}"] .side-task__main[aria-current="page"]`);
-    });
-    await act(async () => goTo!(-1));
     // The next draft is its own from the press: it follows the page, then freezes on typing.
     const field = await until("The next draft never followed the page", () => {
       expect(history.at(-1)!.path).toBe("/");
@@ -570,14 +562,16 @@ describe("stopping a task and finishing it: one Stop", () => {
     expect(setDone).toHaveBeenCalledExactlyOnceWith(own, true);
     await act(async () => goTo!(-1));
     await until("The done task's composer never said how to reopen it", () =>
-      expect(element(".input-surface__done").textContent).toBe("Done · Sending reopens it"),
+      expect(element('.composer-notice[data-about="ended"]').textContent).toContain(
+        "Sending reopens it",
+      ),
     );
     expect(document.querySelector("[data-composer-input]")).not.toBeNull();
     await openMenu();
     await click(menuRow("Reopen")!);
     await until("Reopen never reopened the task", () => {
       expect(thread(own).doneAt).toBeNull();
-      expect(document.querySelector(".input-surface__done")).toBeNull();
+      expect(document.querySelector('.composer-notice[data-about="ended"]')).toBeNull();
     });
   });
 
@@ -591,7 +585,7 @@ describe("stopping a task and finishing it: one Stop", () => {
     await until("Menu Stop never paused the task's input", () =>
       expect(thread(own).inputQueuePaused).toBe(true),
     );
-    expect(document.querySelector(".shell-error, .toast--error")).toBeNull();
+    expect(document.querySelector(".pop-up--failed")).toBeNull();
   });
 
   it("a task stopped from its composer's square moves to Done, never resuming its paused input", async () => {
@@ -616,7 +610,7 @@ describe("stopping a task and finishing it: one Stop", () => {
     let worker = "";
     await act(async () => {
       worker = (
-        await client.createThread({
+        await client.seedTask({
           accessMode: source.accessMode,
           environmentId: source.environmentId,
           harnessInstanceId: source.harnessInstanceId,
@@ -644,7 +638,7 @@ describe("stopping a task and finishing it: one Stop", () => {
   it("work still under way offers Mark Done", async () => {
     await mount("/");
     const list = taskList(client.getSnapshot());
-    const underWay = list.open.filter((row) => row.tone === "waiting" || row.tone === "needs-you");
+    const underWay = list.open.filter((row) => row.tone === "waiting" || row.tone === "asking");
     expect(underWay.length).toBeGreaterThan(0);
     for (const row of underWay) expect(row.stopped).toBe(false);
     await until("Work under way was never offered Mark Done", () => {
@@ -976,7 +970,7 @@ describe("the v7 web review's findings", () => {
       await Promise.allSettled(activating.mock.results.map((result) => result.value));
     });
     await microtasksDrained();
-    expect(document.querySelector(".toast--error")).toBeNull();
+    expect(document.querySelector(".pop-up--failed")).toBeNull();
   });
 
   it("m1 · typed navigation reaches Host history and its retained icon appears in New tab", async () => {

@@ -30,7 +30,7 @@ import {
 } from "@opensteer/client/host";
 import { useClientAction } from "@opensteer/client/react";
 import type { ActionLineValue } from "../action-line.js";
-import { toastHintMs, useToast, type ToastApi } from "../toast.js";
+import { popUpHintMs, usePopUps, type PopUps } from "../pop-up.js";
 import { actionLine } from "../use-action.js";
 
 /**
@@ -41,7 +41,7 @@ import { actionLine } from "../use-action.js";
  * there leaves the list, its neighbour takes it ([succession](./place-succession.ts)).
  *
  * A close that didn't happen leaves the tab in the list, so its outcome is
- * said on that tab's row, whichever control asked: never a toast.
+ * said on that tab's row, whichever control asked: never a pop-up.
  *
  * A pinned tab is closed on purpose only: by name from a menu, or by ⌘W
  * pressed twice. Nothing a stray click reaches closes one.
@@ -146,9 +146,9 @@ export function TabCloserProvider({
   readonly children: ReactNode;
   readonly hostClient: HostClient;
 }) {
-  const toast = useRef(useToast());
+  const popUps = useRef(usePopUps());
   const closer = useMemo(
-    () => createTabCloser(hostClient, (words, icon) => toast.current.hint(words, icon)),
+    () => createTabCloser(hostClient, (words, icon) => popUps.current.hint(words, icon)),
     [hostClient],
   );
   useEffect(() => () => closer.dispose(), [closer]);
@@ -159,7 +159,7 @@ const keptOutcomes = 32;
 
 function createTabCloser(
   hostClient: HostClient,
-  hint: ToastApi["hint"],
+  hint: PopUps["hint"],
 ): TabCloser & { dispose(): void } {
   const latest = new Map<TabId, ClientAction<TabId, void>>();
   const listeners = new Map<() => void, TabId>();
@@ -227,7 +227,7 @@ function createTabCloser(
           asked?.unsay();
           asked = {
             tabId,
-            until: now + toastHintMs,
+            until: now + popUpHintMs,
             unsay: hint("Press ⌘W again to close the pinned tab", "pushpin"),
           };
           return;

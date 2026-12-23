@@ -165,8 +165,8 @@ describe("an account with one Opensteer", () => {
     const fixture = await mount([lab]);
     expect(document.querySelector("h1")?.textContent).toBe("Lab server isn’t available right now");
     expect(document.body.textContent).toContain("This server did not answer.");
-    expect(buttons()).toEqual(["Check again", "Open anyway"]);
-    await act(async () => button("Check again")!.click());
+    expect(buttons()).toEqual(["Try again", "Open anyway"]);
+    await act(async () => button("Try again")!.click());
     expect(fixture.checkDeployments).toHaveBeenCalled();
     await act(async () => button("Open anyway")!.click());
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
@@ -225,7 +225,7 @@ describe("a legacy account with two or more Opensteers that can open", () => {
       [...document.querySelectorAll(".place-row__actions button")].map(
         (action) => action.textContent,
       ),
-    ).toEqual(["Open anyway", "Check again"]);
+    ).toEqual(["Open anyway", "Try again"]);
     await click(".place-row__actions button");
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
   });

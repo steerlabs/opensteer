@@ -53,7 +53,7 @@ export function directSendRefusal(
   holder: CommandHolder,
 ): OpensteerError | undefined {
   if (retiredHomeCommand(type)) return unsupportedCommand();
-  if (holder.scope === "selected" && type === "thread.create")
+  if (holder.scope === "selected" && type === "thread.start")
     return new OpensteerError({
       code: "forbidden",
       reason: "selected-grant",
@@ -105,6 +105,13 @@ export function commandInputSources(
     from("expectedRevision", "opensteer_state connections → connections[].grantRevision");
   if (type === "node.stop")
     from("nodeId", "opensteer_task_read with view activity → items[].subagentId");
+  if (type === "thread.sendMessage" || type === "thread.start")
+    from(
+      "execution",
+      scope === "selected"
+        ? "opensteer_task_read → task.aiAccountId and task.modelSelection"
+        : "opensteer_state engines → harnesses[] and models[]",
+    );
   if (type === "thread.sendMessage")
     from("quotedMessageId", "opensteer_task_read → items[].itemId for a message");
   const tasks = connected ? "discover → task id" : "opensteer_task_list → tasks[].id";
@@ -116,7 +123,7 @@ export function commandInputSources(
     from("expectedRevision", "opensteer_task_queue action list → items[].revision");
     from(
       "content",
-      "Replaces the entire queued message. Omitted files and places are removed. Only existing files and places can be kept.",
+      "Replaces the entire queued message. Omitted files and places are removed. You can add ready uploads and keep existing places.",
     );
   }
   if (type.startsWith("thread.") || type.startsWith("task.group."))
@@ -126,7 +133,7 @@ export function commandInputSources(
         ? "opensteer_task_read → task.groupId"
         : "opensteer_state settings → taskGroups[].id",
     );
-  if (type === "thread.create" || type === "thread.execution.update") {
+  if (type === "thread.execution.update") {
     if (scope === "selected") from("harnessInstanceId", "opensteer_task_read → task.aiAccountId");
     from(
       "modelSelection",
@@ -135,6 +142,11 @@ export function commandInputSources(
         : "opensteer_state engines with modelPage.harnessInstanceId → models[]",
     );
   }
+  if (type === "harness.extraModels.set")
+    from(
+      "modelIds",
+      "All of the account's: the provider's own IDs of models it runs and its list leaves out. The ones set now are in opensteer_state engines → harnesses[].extraModelIds",
+    );
   if (type === "execution.preferences.remember") {
     from(
       "selection",

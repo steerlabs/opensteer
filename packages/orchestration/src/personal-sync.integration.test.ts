@@ -36,7 +36,7 @@ test("wakes independent device generations after a PostgreSQL resource-only comm
           counts: {
             pendingRequestCount: cut.state.pendingRequestCount,
             pendingRequestsRevision: cut.state.pendingRequestsRevision,
-            needsYouCount: cut.state.needsYouCount,
+            needsYouCount: 0,
             unreadTaskCount: cut.state.unreadTaskCount,
           },
         };

@@ -42,10 +42,10 @@ const settle = (page: Page) =>
   );
 const button = (page: Page) => page.getByRole("button", { name: "Downloads", exact: true });
 const panel = (page: Page) => page.getByRole("dialog", { name: "Downloads", exact: true });
-const toastText = (page: Page) => page.locator(".toast__message").allTextContents();
+const popUpText = (page: Page) => page.locator(".pop-up__title").allTextContents();
 const dismiss = async (page: Page) => {
-  while (await page.locator(".toast__dismiss").count())
-    await page.locator(".toast__dismiss").first().click();
+  while (await page.locator(".pop-up__close").count())
+    await page.locator(".pop-up__close").first().click();
 };
 async function openBrowser(page: Page) {
   await page.locator('.side-tab[data-kind="page"]').first().waitFor();
@@ -237,7 +237,7 @@ try {
       return { before, after, overlays };
     },
   );
-  await check("Open, Show and Cancel send id-only targets and action failures toast", async () => {
+  await check("Open, Show and Cancel send id-only targets and action failures pop up", async () => {
     await button(page).click();
     await panel(page).getByRole("button", { name: "Open complete.zip", exact: true }).click();
     await panel(page)
@@ -246,9 +246,9 @@ try {
     await panel(page).getByRole("button", { name: "Cancel unknown.zip", exact: true }).click();
     await settle(page);
     expectThat(
-      { toasts: await toastText(page) },
-      (await toastText(page)).length === 0,
-      "cancel toasted",
+      { popUps: await popUpText(page) },
+      (await popUpText(page)).length === 0,
+      "cancel said it",
     );
     await page.evaluate(() =>
       (
@@ -266,7 +266,7 @@ try {
     );
     await panel(page).getByRole("button", { name: "Open complete.zip", exact: true }).focus();
     await page.keyboard.press("Enter");
-    await page.getByText("Couldn't open complete.zip", { exact: true }).waitFor();
+    await page.getByText("Couldn’t open complete.zip", { exact: true }).waitFor();
     const actions = await page.evaluate(
       () => (Reflect.get(window, "opensteerPreviewDownloads") as DesktopPreviewDownloads).actions,
     );
@@ -304,9 +304,9 @@ try {
       await page.locator(".side-tab").first().waitFor();
       await settle(page);
       expectThat(
-        { toasts: await toastText(page) },
-        (await toastText(page)).length === 0 && (await button(page).count()) === 0,
-        "hydration toasted or toolbar was visible",
+        { popUps: await popUpText(page) },
+        (await popUpText(page)).length === 0 && (await button(page).count()) === 0,
+        "hydration popped up or toolbar was visible",
       );
       await page.bringToFront();
       expectThat(
@@ -321,7 +321,7 @@ try {
       await page.getByText("Downloaded instant.zip", { exact: true }).waitFor();
       await dismiss(page);
       await preview(page, entry("instant-fail", "failed"));
-      await page.getByText("Couldn't download instant-fail.zip", { exact: true }).waitFor();
+      await page.getByText("Couldn’t download instant-fail.zip", { exact: true }).waitFor();
       await shot(page, "06-conversation-feedback.png");
       await dismiss(page);
       for (const item of [
@@ -333,13 +333,13 @@ try {
         await preview(page, item);
       await settle(page);
       expectThat(
-        { toasts: await toastText(page) },
-        (await toastText(page)).length === 0,
-        "duplicate or cancel toast",
+        { popUps: await popUpText(page) },
+        (await popUpText(page)).length === 0,
+        "duplicate or cancel pop-up",
       );
       await preview(page, entry("slow-fail", "progressing"));
       await preview(page, entry("slow-fail", "failed"));
-      await page.getByText("Couldn't download slow-fail.zip", { exact: true }).waitFor();
+      await page.getByText("Couldn’t download slow-fail.zip", { exact: true }).waitFor();
       await dismiss(page);
       return { initial };
     },
@@ -358,14 +358,14 @@ try {
       await preview(page, entry("background", "completed"));
       await preview(page, entry("background-fail", "failed"));
       await settle(page);
-      expectThat({}, (await toastText(page)).length === 0, "background toasted");
+      expectThat({}, (await popUpText(page)).length === 0, "background popped up");
       await page.evaluate(() => Reflect.set(window, "downloadFocused", true));
       expectThat({}, await page.evaluate(() => document.hasFocus()), "window did not regain focus");
 
       await preview(page, entry("background", "completed"));
       await preview(page, entry("background-fail", "failed"));
       await settle(page);
-      expectThat({}, (await toastText(page)).length === 0, "background outcome replayed");
+      expectThat({}, (await popUpText(page)).length === 0, "background outcome replayed");
       return {
         backgroundFocused,
         focusBoundary: "scripted document.hasFocus; native blur requires VM",

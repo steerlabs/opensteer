@@ -17,7 +17,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   GrokHarnessDriver,
   assertGrokSessionExists,
-  defaultGrokCancelGraceMs,
   grokProcessEnvironment,
 } from "./grok-driver.js";
 
@@ -488,7 +487,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     }
   });
 
-  it("gives cancel-and-kill a non-zero grace period when interrupting an active turn", async () => {
+  it("lets Grok settle cancellation before reusing the process", async () => {
     const root = await temporaryDirectory();
     const workspace = join(root, "workspace");
     const executable = join(root, "fake-grok");
@@ -497,9 +496,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       executable,
       `#!/usr/bin/env node
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+let promptId;
 process.on("SIGTERM", () => process.exit(0));
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
+  if(msg.method==="session/cancel") return send({jsonrpc:"2.0",id:promptId,result:{stopReason:"cancelled"}});
   if (msg.id === undefined) return;
   if (msg.method === "initialize") {
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [] } });
@@ -511,7 +512,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       method: "session/update",
       params: { sessionId: "root", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working..." } } },
     });
-    // Stay open until cancelled + terminated gracefully.
+    promptId = msg.id;
   } else {
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
   }
@@ -557,9 +558,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     })();
     try {
       await session.execute(runInput(context, runController.signal));
+      expect(terminateGraceCalls).toEqual([]);
+      expect(await session.releaseForReuse?.()).toBe(true);
       await session.stop();
       await observing;
-      expect(terminateGraceCalls[0]).toBe(defaultGrokCancelGraceMs);
       expect(events.some((event) => event.type === "run.interrupted")).toBe(true);
     } finally {
       await session.stop();

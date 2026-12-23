@@ -138,7 +138,7 @@ export function aiEngineActions({
   const saved = Object.keys(profile.modelSettings ?? {}).length > 0;
   const checkAgain =
     live && signIn && catalog?.setupMethods.length === 0
-      ? ({ id: "refresh-models", label: "Check again" } as const)
+      ? ({ id: "refresh-models", label: "Try again" } as const)
       : null;
   const menu: AiEngineAction[] = [];
   // A working account can be signed in again at any time, before its sign-in runs out or to move

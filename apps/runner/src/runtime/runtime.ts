@@ -4,6 +4,7 @@ import {
   parseUsageLimitResetAt,
   runOutOfMemoryCode,
   runTerminationUnprovenCode,
+  ModelIdSchema,
 } from "@opensteer/core";
 import {
   createToolImageStore,
@@ -149,6 +150,7 @@ import {
   type HostTransport,
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
+import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
   runInstructionsDirectoryName,
@@ -527,6 +529,8 @@ interface ActiveRun {
   revoked?: boolean;
   /** An explicit Stop wins over an engine completion while this Run is still held. */
   interrupted?: true;
+  forcedStop?: true;
+  parked?: true;
   readonly saturatedToolDeltaCallIds: Set<string>;
   readonly toolDeltaBytes: Map<string, number>;
   readonly toolNodeIds: Map<string, ExecutionNodeId>;
@@ -730,6 +734,12 @@ export class RunnerRuntime {
   readonly #earlierBootsContained: boolean;
   /** Engines kept running between a Thread's Runs. */
   readonly #warm: WarmEnginePool;
+  readonly #background = new BackgroundWork((report) => {
+    if (report.type === "runner.background-work") this.#activityChanged();
+    return this.#hostKeepsBackgroundWork
+      ? this.#connection?.send(report, { waitForDelivery: true })
+      : undefined;
+  });
   /** Shared engine scopes (`engine-<harnessInstanceId>`) prepared by this boot. */
   readonly #sharedEngineScopes = new Set<string>();
   readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
@@ -795,6 +805,11 @@ export class RunnerRuntime {
   #hostSupportsRunPlacement = false;
   setHostRunPlacement(supported: boolean) {
     this.#hostSupportsRunPlacement = supported;
+  }
+  #hostKeepsBackgroundWork = false;
+  /** Whether the connected Host keeps work left running. Without it, a Run leaves nothing behind. */
+  setHostBackgroundWork(supported: boolean) {
+    this.#hostKeepsBackgroundWork = supported;
   }
   #hostSupportsRunWorking = true;
   /** Records whether the connected Host confirmed `runner.run-working` support on `host.welcome`. */
@@ -1102,8 +1117,9 @@ export class RunnerRuntime {
     this.#warm = new WarmEnginePool({
       ...(availableMemory ? { availableMemory } : {}),
       maxIdle: warmEngineIdleCap(memoryBytes()),
-      retire: async (engine) => {
-        await this.#retireWarmEngine(engine);
+      pinned: (engine) => this.#background.running(engine.scope),
+      retire: async (engine, reason) => {
+        await this.#retireWarmEngine(engine, { reason });
       },
     });
   }
@@ -1117,6 +1133,7 @@ export class RunnerRuntime {
       !this.#draining &&
       this.#runs.size === 0 &&
       this.#triggerPrograms.size === 0 &&
+      !this.#background.holdsComputer() &&
       this.#backgroundText.size === 0 &&
       this.#harnessAuthenticationStartups.size === 0 &&
       this.#installationTasks.size === 0 &&
@@ -1189,8 +1206,9 @@ export class RunnerRuntime {
   stopRunLocally(runId: RunId): boolean {
     const active = this.#runs.get(runId);
     if (!active || active.interrupted) return false;
-    this.#endLocalAccess(active);
     active.interrupted = true;
+    this.#background.stop(active.command.context.threadId);
+    this.#endLocalAccess(active);
     active.abort.abort(new Error("The person stopped this Run on this computer"));
     this.#activityChanged();
     return true;
@@ -1430,6 +1448,7 @@ export class RunnerRuntime {
       !this.hasActiveAuthenticationAttempts() &&
       this.#runs.size === 0 &&
       this.#triggerPrograms.size === 0 &&
+      !this.#background.holdsComputer() &&
       this.#backgroundText.size === 0 &&
       this.#uncontainedThreads.size === 0
     );
@@ -1867,24 +1886,22 @@ export class RunnerRuntime {
               definition.driverKind === "cursor")
               ? await this.#harnesses.catalogRuntime(definition, signal).catch(() => undefined)
               : undefined;
-          const annotated = this.#providerModels?.annotate(
-            definition,
-            result.models,
-            runtime?.version,
-            runtime?.bundled ?? false,
-            result.updateRequiredModels ?? [],
-          ) ?? {
-            models: result.models,
-            updateRequiredModels: result.updateRequiredModels ?? [],
-          };
+          const { models, updateRequiredModels = [] } =
+            this.#providerModels?.catalog(
+              definition,
+              result,
+              runtime?.version,
+              runtime?.bundled ?? false,
+            ) ?? result;
           const normalized = normalizeReadyCatalogPayload({
             completeness: result.completeness ?? "complete",
             ...(result.defaultAlias ? { defaultAlias: result.defaultAlias } : {}),
-            models: annotated.models,
+            models,
             subProviders: result.subProviders ?? [],
-            updateRequiredModels: annotated.updateRequiredModels,
+            updateRequiredModels,
           });
           return HarnessInstanceCatalogSchema.parse({
+            ...(result.commands?.length ? { commands: result.commands } : {}),
             completeness: normalized.completeness,
             connections,
             // The Runner owns the continuation identity, and it identifies the
@@ -3215,8 +3232,18 @@ export class RunnerRuntime {
    */
   #endLocalAccess(active: ActiveRun): void {
     active.localAccessEnded = true;
-    active.credentialProxy?.revoke();
-    void active.browserCdpRelay?.close().catch(() => undefined);
+    if (
+      active.interrupted &&
+      !active.revoked &&
+      active.session?.engineProcess === "shared" &&
+      active.session.releaseForReuse
+    ) {
+      active.credentialProxy?.suspend();
+      active.browserCdpRelay?.suspend();
+    } else {
+      active.credentialProxy?.revoke();
+      void active.browserCdpRelay?.close().catch(() => undefined);
+    }
     void active.machineAccessRelay?.suspend();
   }
 
@@ -3229,6 +3256,8 @@ export class RunnerRuntime {
     return new Promise((resolve) => {
       const halt = () => {
         const timer = setTimeout(() => {
+          if (active.parked || this.#runs.get(active.command.context.runId) !== active) return;
+          active.forcedStop = true;
           void this.#containment
             .terminate(active.containmentScope)
             .catch(() => undefined)
@@ -3505,6 +3534,25 @@ export class RunnerRuntime {
     this.#sendRunEndReceipt(report, sink);
   }
 
+  acknowledgeBackgroundReport(id: string): void {
+    this.#background.acknowledge(id);
+  }
+
+  readBackgroundWork(threadId: ThreadId) {
+    return this.#background.read(threadId);
+  }
+
+  /** Ends the engine `threadId` keeps, when what it had running in list `through` still runs. */
+  async stopBackgroundWork(threadId: ThreadId, through: number): Promise<void> {
+    const end = () =>
+      this.#background.stop(threadId, through) ? this.#warm.end(threadId) : Promise.resolve();
+    // A Run on its way out is about to leave its engine here, or to end it. Otherwise the engine
+    // is out of the pool before this returns, so a Run sent next cannot take it.
+    const runId = this.#threads.get(threadId);
+    const ending = runId && this.#runs.get(runId)?.task;
+    await (ending ? ending.then(end) : end());
+  }
+
   /**
    * Ends an engine session and every Run-scoped process under `scope`,
    * answering proven or not proven on evidence:
@@ -3763,6 +3811,7 @@ export class RunnerRuntime {
   ): Promise<void> {
     if (this.#connection !== sink) this.#replayBudget = undefined;
     this.#connection = sink;
+    this.#background.replay();
     if (!this.#engineCheckTimer) {
       this.#ensureInstallDirectoriesOnPath();
       this.#engineCheckTimer = setInterval(() => {
@@ -4489,6 +4538,7 @@ export class RunnerRuntime {
       settlesWithin([this.#warm.close()], 2_000),
     ]);
     await this.#renewalsFinished();
+    this.#background.close();
     await this.#sessions.stopAll();
     await this.#harnesses.close();
     for (const hold of this.#uncontainedThreads.values()) hold.cancel();
@@ -5138,7 +5188,9 @@ export class RunnerRuntime {
       if (warmEngine && warmEngine.key !== warmKey) {
         const retired = warmEngine;
         warmEngine = undefined;
-        await this.#retireWarmEngine(retired);
+        await this.#retireWarmEngine(retired, {
+          reason: "Stopped because the task’s engine settings changed.",
+        });
       }
       // An engine that may live on keeps its Thread from running anything else.
       if (this.#uncontainedThreads.has(context.threadId)) {
@@ -5254,7 +5306,8 @@ export class RunnerRuntime {
             .catch(() => undefined)
             .finally(() => {
               executionStop.abort(signal.reason);
-              engineLifetime.abort(signal.reason);
+              if (!active.interrupted || !active.session || !warmKey)
+                engineLifetime.abort(signal.reason);
               void active.session?.interrupt().catch(() => undefined);
             });
         };
@@ -5378,7 +5431,38 @@ export class RunnerRuntime {
         });
       active.environment = environment;
       active.proxiedSecret = proxied.secret;
+      const redaction = warmScope ? this.#runRedactionContext(active) : undefined;
       const sessionContext = {
+        ...(context.title ? { title: context.title } : {}),
+        ...(this.#hostKeepsBackgroundWork
+          ? {
+              onModelChanged: ({ from, to }: { from: string; to: string }) =>
+                void this.#connection
+                  ?.send({
+                    type: "runner.model-changed",
+                    threadId: context.threadId,
+                    runId: context.runId,
+                    from: ModelIdSchema.parse(from),
+                    to: ModelIdSchema.parse(to),
+                  })
+                  .catch(() => undefined),
+            }
+          : {}),
+        ...(warmScope && redaction && this.#hostKeepsBackgroundWork
+          ? {
+              onBackgroundWork: this.#background.bind(
+                warmScope,
+                context,
+                (text) =>
+                  sanitizeRunDiagnosticText(
+                    text.replaceAll("\u0000", "\uFFFD"),
+                    redaction,
+                    suppressedRunFailureMessage,
+                  ),
+                () => this.#containment.listeningPort(warmScope),
+              ),
+            }
+          : {}),
         ...(measurements ? { onStartupStep: measurements.mark } : {}),
         ...(active.voiceCall ? { voiceCall: active.voiceCall } : {}),
         ...attachmentContext,
@@ -5393,6 +5477,7 @@ export class RunnerRuntime {
         environmentId: context.environmentId,
         history: context.history,
         historyWindow: context.historyWindow,
+        ...(context.nativeFork ? { nativeFork: context.nativeFork } : {}),
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
         instructions: instructions ?? undefined,
@@ -5596,7 +5681,8 @@ export class RunnerRuntime {
       }
       // A warm engine has published its Run's end by now and must outlive it;
       // any other engine is stopped so its event stream ends.
-      if (warmEngine && !active.abort.signal.aborted) await Promise.race([consume, halted]);
+      if (warmEngine && (!active.abort.signal.aborted || active.interrupted))
+        await Promise.race([consume, halted]);
       if (!terminal) {
         await this.#containment.note(active.containmentScope).catch(() => undefined);
         await Promise.race([active.session.stop(), halted]);
@@ -5674,8 +5760,7 @@ export class RunnerRuntime {
         await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
         // A refresh still on its way changes nothing once the execution is over.
         active.credentialLifetime.abort();
-        // A warm engine the Run released waits for the Thread's next Run, on
-        // proof that nothing of this Run lives on in it.
+        // A reusable session keeps its task work and loses this Run’s authority.
         const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
         if (warmEngine && !kept) {
           // Everything the engine held ends with it; an unproven end holds the Thread once below.
@@ -5684,9 +5769,7 @@ export class RunnerRuntime {
           engineStopping = ended.proven ? undefined : ended.engineStopping;
           engineLastResort = ended.proven ? undefined : ended.lastResort;
         } else if (!kept) {
-          // Whatever the engine left running ends with its Run, including what
-          // it orphans as it stops. The Thread takes no new execution until all
-          // of it is proven gone.
+          // Without a reusable session, this execution owns the entire scope.
           const ended = await this.#endEngineSession({
             opening,
             scope: active.containmentScope,
@@ -5696,6 +5779,7 @@ export class RunnerRuntime {
           termination = ended.termination;
           engineStopping = ended.proven ? undefined : ended.engineStopping;
           engineLastResort = ended.proven ? undefined : ended.lastResort;
+          this.#background.retire(active.containmentScope, ended.proven);
           await browserCdpRelay?.close().catch(() => undefined);
           await credentialProxy?.close().catch(() => undefined);
           await machineAccessSetup?.close().catch(() => undefined);
@@ -5841,12 +5925,32 @@ export class RunnerRuntime {
             },
           };
         }
+        if (
+          terminal.type === "run.failed" &&
+          !terminal.data.ownerMessage &&
+          ["runner_execution_error", "runner_internal_error", "harness_protocol_error"].includes(
+            terminal.data.code,
+          )
+        ) {
+          terminal = {
+            ...terminal,
+            data: {
+              ...terminal.data,
+              ownerMessage:
+                "The reply failed. " +
+                terminal.data.message.replace(/([^.!?])$/u, "$1.") +
+                " Check the last action before trying again.",
+            },
+          };
+        }
         if (termination !== "proven") {
           terminal = failureEvent(
             (retiredBySibling
               ? "The worker was retired because another run’s processes could not be confirmed stopped. "
               : "") +
-              "Stopping could not be confirmed. Something from this Run may still be running on that device.",
+              "Stopping could not be confirmed. Something from this Run may still be running on that device. " +
+              (terminal.type === "run.failed" ? terminal.data.message + " " : "") +
+              "Check the task and try Stop again when the computer is connected.",
             runTerminationUnprovenCode,
           );
           const key = `${context.runId}:${context.bindingGeneration}`;
@@ -5913,46 +6017,50 @@ export class RunnerRuntime {
     }
   }
 
-  /**
-   * Keeps a warm engine for its Thread's next Run after a completion or a recoverable failure when
-   * the engine released everything of it, and its process tree is exactly
-   * what the Runner launched. Its proxy and relay hold no authority while it
-   * waits.
-   */
+  /** A parked engine has no Run authority. Its scope still belongs to this task. */
   async #keepWarmEngine(
     active: ActiveRun,
     engine: WarmEngine,
     terminal: HarnessDurableEvent | undefined,
   ): Promise<boolean> {
-    if (
-      (terminal?.type !== "run.completed" &&
-        !(terminal?.type === "run.failed" && terminal.data.retryable)) ||
-      active.abort.signal.aborted ||
-      active.interrupted ||
+    const stopped = active.interrupted && terminal?.type === "run.interrupted";
+    const unsafe = () =>
+      active.forcedStop ||
       active.revoked ||
+      active.shutdown ||
+      (active.abort.signal.aborted && !stopped) ||
+      this.#draining ||
+      !engine.credentialProxy.usable ||
+      engine.session.usable === false;
+    if (
+      unsafe() ||
       active.pendingRequestIds.size > 0 ||
-      this.#draining ||
-      !engine.credentialProxy.usable
-    ) {
+      (!stopped &&
+        terminal?.type !== "run.completed" &&
+        !(terminal?.type === "run.failed" && terminal.data.retryable))
+    )
       return false;
-    }
     if ((await engine.session.releaseForReuse?.().catch(() => false)) !== true) return false;
-    // A session on a shared engine leaves nothing of its Run running; one that
-    // owns its process leaves exactly the tree the Runner launched.
     const expectedRoots = engine.session.engineProcess === "shared" ? 0 : 1;
-    if ((await this.#containment.liveRoots(engine.scope).catch(() => -1)) !== expectedRoots) {
-      return false;
-    }
-    // Revoked or stopped while the engine was being checked: it ends with the Run.
+    const roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
+    if (typeof roots !== "number" || roots < expectedRoots) return false;
     if (
-      active.abort.signal.aborted ||
-      active.interrupted ||
-      active.revoked ||
-      this.#draining ||
-      !engine.credentialProxy.usable
-    ) {
+      stopped &&
+      (roots !== expectedRoots || this.#background.running(engine.scope) || expectedRoots !== 0)
+    )
       return false;
+    if (!stopped && roots > 0 && !this.#background.running(engine.scope)) {
+      const listener = this.#hostKeepsBackgroundWork
+        ? await this.#containment.listeningPort(engine.scope).catch(() => undefined)
+        : undefined;
+      if (listener)
+        this.#background.listen(engine.scope, listener, () =>
+          this.#containment.listeningPort(engine.scope),
+        );
+      else if (roots !== expectedRoots) return false;
     }
+    if (unsafe()) return false;
+    active.parked = true;
     // From here the engine is the pool's: nothing this Run does reaches it.
     delete active.credentialProxy;
     delete active.browserCdpRelay;
@@ -5969,13 +6077,15 @@ export class RunnerRuntime {
   /** Ends a warm engine and everything it held, proving its end on evidence. */
   async #retireWarmEngine(
     engine: WarmEngine,
-    options?: { readonly holdThread?: boolean },
+    options?: { readonly holdThread?: boolean; readonly reason?: string },
   ): Promise<EngineSessionEndResult> {
+    this.#background.retiring(engine.scope);
     const ended = await this.#endEngineSession({
       abortLifetime: () => engine.lifetime.abort(new Error("Warm engine retired")),
       scope: engine.scope,
       session: engine.session,
     });
+    this.#background.retire(engine.scope, ended.proven, options?.reason);
     await engine.browserCdpRelay.close().catch(() => undefined);
     await engine.credentialProxy.close().catch(() => undefined);
     await engine.machineAccess?.close().catch(() => undefined);
@@ -6404,8 +6514,9 @@ export class RunnerRuntime {
     // state and retain completed identifiers forever.
     if (!active) return { status: "accepted" };
     // The Host has already revoked the Run's grant.
-    this.#endLocalAccess(active);
     active.interrupted = true;
+    this.#background.stop(active.command.context.threadId);
+    this.#endLocalAccess(active);
     active.abort.abort(new Error("Run was interrupted"));
     return { status: "accepted" };
   }

@@ -174,8 +174,6 @@ const liveBackgroundTerminalsArg = process.argv
   ?.slice("--live-background-terminals=".length);
 const unarchivedThreads = new Set();
 const closingRetriedThreads = new Set();
-// Opt-in: each root turn starts a background terminal of its thread.
-const backgroundTerminal = process.argv.includes("--background-terminal");
 /** How long `thread/read` takes to answer: a parent lookup still in flight. */
 const threadReadDelayMs = Number(
   process.argv.find((argument) => argument.startsWith("--thread-read-delay-ms="))?.split("=")[1] ??
@@ -258,10 +256,6 @@ child.unref();
 process.stdout.write(child.pid + "\\n");
 setInterval(() => {}, 1000);
 `;
-// Opt-in: cleaning this thread's background terminals fails.
-const failCleanThread = process.argv
-  .find((argument) => argument.startsWith("--fail-clean="))
-  ?.slice("--fail-clean=".length);
 /** Each thread's newest statement: its running total and its last response. */
 const usageReadings = new Map();
 
@@ -692,6 +686,12 @@ function handleClientMethod(message) {
       send({ id: message.id, result: {} });
       break;
     case "model/list":
+      // As Codex does once it has asked its service, which an inspection waits a moment for.
+      if (process.env.CODEX_HOME && existsSync(process.env.CODEX_HOME))
+        writeFileSync(
+          join(process.env.CODEX_HOME, "models_cache.json"),
+          JSON.stringify({ fetched_at: new Date().toISOString() }),
+        );
       requireInitialized(message);
       if (modelListDelayMs > 0 && !delayedModelLists.has(message)) {
         delayedModelLists.add(message);
@@ -846,6 +846,14 @@ function handleClientMethod(message) {
         },
       });
       break;
+    case "thread/fork": {
+      requireInitialized(message);
+      const id = "codex-copy";
+      loadThread(id, message);
+      const last = scenario === "fork-ignored" ? "later" : message.params.lastTurnId;
+      send({ id: message.id, result: { thread: { id, turns: [{ id: last }] } } });
+      break;
+    }
     case "thread/start": {
       requireInitialized(message);
       let threadId = reusedThreadId;
@@ -1067,6 +1075,19 @@ function handleClientMethod(message) {
       }
       break;
     }
+    case "thread/compact/start":
+      send({ id: message.id, result: {} });
+      send({
+        method: "turn/started",
+        params: { threadId, turn: { id: turnId, status: "inProgress" } },
+      });
+      for (const method of ["item/started", "item/completed"])
+        send({
+          method,
+          params: { threadId, turnId, item: { type: "contextCompaction", id: "compact" } },
+        });
+      sendTurnCompleted("completed");
+      break;
     case "turn/start":
       if (!current().loaded) {
         send({
@@ -1137,7 +1158,7 @@ function handleClientMethod(message) {
           id: "empty-options-rpc",
           method: "item/tool/requestUserInput",
           params: {
-            autoResolutionMs: null,
+            autoResolutionMs: 30000,
             itemId: "empty-options-item",
             questions: [
               {
@@ -1221,22 +1242,6 @@ function handleClientMethod(message) {
       break;
     case "turn/steer":
       handleTurnSteer(message);
-      break;
-    case "thread/backgroundTerminals/clean":
-      capture({ backgroundTerminalsCleaned: message.params.threadId });
-      if (message.params.threadId === failCleanThread) {
-        send({ id: message.id, error: { code: -32603, message: "terminal cleanup failed" } });
-        break;
-      }
-      // Only the named thread's terminals end; a sibling thread's keep running.
-      for (const terminal of threads.get(message.params.threadId)?.terminals ?? []) {
-        capture({
-          fakeBackgroundTerminalEnded: { pid: terminal.pid, threadId: message.params.threadId },
-        });
-        terminal.kill("SIGTERM");
-      }
-      threads.get(message.params.threadId)?.terminals.clear();
-      send({ id: message.id, result: {} });
       break;
     case "thread/realtime/start":
       send({ id: message.id, result: {} });
@@ -1826,6 +1831,18 @@ function handleTurnStart(message) {
   thread.pendingRestatement = undefined;
   if (uniqueTurns) thread.turnId = `codex-turn-${randomUUID()}`;
   const turnId = thread.turnId;
+  if (
+    thread.turnsStarted > 1 &&
+    (message.params.input.length === 0 ||
+      message.params.input[0]?.text?.startsWith("The subagents you left running")) &&
+    scenario !== "background-children"
+  ) {
+    const id = "continuation-" + thread.turnsStarted;
+    send({ id: message.id, result: { turn: { id, status: "inProgress" } } });
+    send({ method: "turn/started", params: { threadId, turn: { id, status: "inProgress" } } });
+    sendTurnCompleted("completed", undefined, id);
+    return;
+  }
   if (scenario === "recovery-held") {
     recoveryHeldTurn(message);
     return;
@@ -1888,6 +1905,65 @@ function handleTurnStart(message) {
     method: "turn/started",
     params: { threadId, turn: { error: null, id: turnId, items: [], status: "inProgress" } },
   });
+  if (scenario === "transcript") {
+    sendResponseUsage("response", threadId, turnId, responseUsage.rootFollowsUp);
+    for (const method of ["item/started", "item/completed"]) {
+      send({
+        method,
+        params: { threadId, turnId, item: { type: "contextCompaction", id: "auto-compact" } },
+      });
+    }
+    for (const [method, detail] of [
+      ["turn/plan/updated", { plan: [{ step: "Test", status: "inProgress" }] }],
+      [
+        "hook/completed",
+        {
+          run: {
+            eventName: "Stop",
+            status: "stopped",
+            entries: [
+              { kind: "warning", text: "Warning text" },
+              { kind: "stop", text: "Stopped by hook" },
+            ],
+          },
+        },
+      ],
+      [
+        "item/autoApprovalReview/completed",
+        { targetItemId: "cmd", review: { status: "denied", rationale: "Review reason" } },
+      ],
+      [
+        "mcpServer/startupStatus/updated",
+        { name: "mine", status: "failed", error: "Login needed" },
+      ],
+    ])
+      send({ method, params: { threadId, turnId, ...detail } });
+    sendTurnCompleted("completed");
+    return;
+  }
+  if (scenario === "capacity" || scenario === "late-interrupt") {
+    send({
+      method: "item/completed",
+      params: { threadId, turnId, item: { type: "userMessage", id: "user" } },
+    });
+    sendTurnCompleted(
+      "failed",
+      scenario === "capacity"
+        ? { codexErrorInfo: "serverOverloaded", message: "at capacity" }
+        : {
+            codexErrorInfo: "other",
+            message: JSON.stringify({
+              type: "error",
+              status: 400,
+              error: {
+                type: "invalid_request_error",
+                message: "no active upstream websocket for response.interrupt",
+              },
+            }),
+          },
+    );
+    return;
+  }
   if (scenario === "retry-recover") {
     send({
       method: "error",
@@ -2236,16 +2312,6 @@ function handleTurnStart(message) {
     send({ method: "skills/changed", params: {} });
     send({ method: "configWarning", params: { summary: "Fake config warning", details: null } });
   }
-  if (backgroundTerminal) {
-    // A command the model left running, as unified exec keeps one per thread.
-    const terminal = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      env: threadEnvironment(thread),
-      stdio: "ignore",
-    });
-    thread.terminals.add(terminal);
-    terminal.once("exit", () => thread.terminals.delete(terminal));
-    capture({ fakeBackgroundTerminal: { pid: terminal.pid, threadId } });
-  }
   if (exitAfterTurnStart !== undefined && ++rootTurnStarts >= exitAfterTurnStart) {
     process.stderr.write("fake app-server crashed mid-turn\n");
     setTimeout(() => process.exit(19), 5);
@@ -2567,6 +2633,18 @@ function handleTurnStart(message) {
     });
     return;
   }
+  // With a release file, only the first turn leaves the command, which ends on release.
+  if (scenario === "live-background-command" && releasePath && thread.turnsStarted > 1) {
+    const item = {
+      id: `noted-${turnId}`,
+      phase: "final_answer",
+      text: "Noted.",
+      type: "agentMessage",
+    };
+    send({ method: "item/completed", params: { item, threadId, turnId } });
+    sendTurnCompleted("completed");
+    return;
+  }
   if (scenario === "dangling-running-command" || scenario === "live-background-command") {
     const processId = scenario === "live-background-command" ? "proc-live" : "proc-exited";
     send({
@@ -2597,6 +2675,29 @@ function handleTurnStart(message) {
         turnId,
       },
     });
+    if (process.argv.includes("--late-exit"))
+      void (
+        releasePath ? waitForRelease() : new Promise((resolve) => setTimeout(resolve, 150))
+      ).then(() => {
+        send({
+          method: "item/commandExecution/outputDelta",
+          params: { threadId, turnId, itemId: "bg-cmd-1", delta: "later" },
+        });
+        send({
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: {
+              id: "bg-cmd-1",
+              type: "commandExecution",
+              status: "completed",
+              exitCode: 0,
+              aggregatedOutput: "later",
+            },
+          },
+        });
+      });
     sendTurnCompleted("completed");
     return;
   }
@@ -2792,6 +2893,7 @@ function handleTurnStart(message) {
       params: {
         item: {
           aggregatedOutput: output,
+          exitCode: 7,
           command: "rg pattern bundle.js.map | head -50",
           cwd: "/workspace",
           id: "large-command-1",

@@ -12,7 +12,7 @@ export interface AccountFixes {
 /**
  * The one action that can make an unavailable account usable from here, or
  * null when nothing here can: a managed sign-in when the engine offers one,
- * otherwise "Check again" for a sign-in done outside Opensteer.
+ * otherwise "Try again" for a sign-in done outside Opensteer.
  */
 export function AccountFix({
   onAuthenticate,
@@ -47,10 +47,14 @@ export function AccountFix({
       }}
       type="button"
     >
-      {checking ? "Checking…" : "Check again"}
+      {checking ? "Checking…" : "Try again"}
     </button>
   );
 }
+
+/** Where a computer's AI accounts and engines are looked after. */
+export const aiSettingsPath = (environmentId: string) =>
+  `/settings/ai?location=${encodeURIComponent(environmentId)}`;
 
 /** The rail's last row: where accounts are added and looked after. */
 export function ManageAccountsLink({ environmentId }: { readonly environmentId: string }) {
@@ -58,7 +62,7 @@ export function ManageAccountsLink({ environmentId }: { readonly environmentId: 
     <Link
       aria-label="Manage accounts"
       className="execution-menu__manage"
-      to={`/settings/ai?location=${encodeURIComponent(environmentId)}`}
+      to={aiSettingsPath(environmentId)}
     >
       <Icon name="plus" />
       <span>Manage accounts</span>

@@ -470,7 +470,7 @@ describe("a connected agent's one view on the phone", () => {
     expect(earlier().getAttribute("aria-busy")).toBe("true");
     await act(async () => page.reject(new Error("offline")));
     await vi.waitFor(() => expect(text()).toContain("Couldn’t load earlier activity."));
-    expect(earlier().getAttribute("aria-label")).toBe("Retry loading earlier activity");
+    expect(earlier().getAttribute("aria-label")).toBe("Try loading earlier activity again");
     expect(earlier().textContent).toContain("Try again");
     await act(async () => earlier().click());
     await vi.waitFor(() => expect(text()).toContain("Yesterday"));

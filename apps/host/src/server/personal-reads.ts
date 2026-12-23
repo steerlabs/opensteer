@@ -13,9 +13,11 @@ import {
   encodeTaskCursor,
   personalShellSessionState,
   isEligibleBrowserRunner,
+  personalCounts,
   readPersonalDetailSnapshot,
   readPersonalShellSnapshot,
   readPersonalTaskPage,
+  searchTaskMessages,
   readQueueLeaseHolders,
   readTaskPageThreads,
   taskBoundaryAt,
@@ -275,12 +277,7 @@ export function createPersonalReads(
     const shellProgress =
       scope.kind === "shell"
         ? {
-            counts: {
-              pendingRequestCount: state.pendingRequestCount,
-              pendingRequestsRevision: state.pendingRequestsRevision,
-              needsYouCount: state.needsYouCount,
-              unreadTaskCount: state.unreadTaskCount,
-            },
+            counts: personalCounts(state),
           }
         : undefined;
     const frames: UnaddressedFrame<CutFrame>[] = [];
@@ -467,6 +464,10 @@ export function createPersonalReads(
         ...(pluginAgentWorkStoppedSince ? { pluginAgentWorkStoppedSince } : {}),
       });
     },
+    "tasks.search": async ({ query }, context) =>
+      rpcSuccess({
+        matches: await searchTaskMessages(database, requireSession(context).user.id, query),
+      }),
     "tasks.page": async (input, context) => {
       const viewerId = requireSession(context).user.id;
       const window = input.done ? "done" : input.active ? "active" : "recent";
@@ -488,8 +489,14 @@ export function createPersonalReads(
         for (const task of page.tasks) {
           const thread = threads.get(task.id);
           if (!thread) return unavailable();
+          // Leave absent optional timestamps off the wire to keep a full task page in budget.
+          const { markedUnreadAt, snoozedUntil, ...taskThread } = thread;
           const entry = taskPageEntryView({
-            thread,
+            thread: {
+              ...taskThread,
+              ...(markedUnreadAt ? { markedUnreadAt } : {}),
+              ...(snoozedUntil ? { snoozedUntil } : {}),
+            },
             originConnectionId: task.originConnectionId
               ? AgentConnectionIdSchema.parse(task.originConnectionId)
               : null,
@@ -589,6 +596,7 @@ export function createPersonalReads(
     HostApiHandlers,
     | "personal.shell.get"
     | "personal.readiness.get"
+    | "tasks.search"
     | "tasks.page"
     | "thread.snapshot.get"
     | "thread.items.page"

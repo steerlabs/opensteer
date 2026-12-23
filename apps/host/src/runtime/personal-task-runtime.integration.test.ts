@@ -33,17 +33,15 @@ it("executes a private task through the real Host and Runner with a fake Codex e
       throw new Error(
         `Fake engine published no model: ${catalog?.status} ${catalog?.detail ?? ""}`,
       );
-    const created = await runtime.api["commands.dispatch"]({
-      type: "thread.create",
+    const created = await runtime.host.store.createThread({
+      createdBy: (await runtime.host.store.firstUser())!.id,
       idempotencyKey: crypto.randomUUID(),
       environmentId: runtime.environmentId,
       harnessInstanceId: runtime.harnessInstanceId,
       modelSelection: { providerId: model.providerId, modelId: model.modelId, options: {} },
       title: "Personal cold start proof",
     });
-    if (!created.ok) throw new Error(`Task admission failed: ${created.error.message}`);
-    if (created.data.type !== "thread.create") throw new Error("Wrong task command receipt");
-    const threadId = created.data.thread.id;
+    const threadId = created.thread.id;
     const sendKey = crypto.randomUUID();
     const send = () =>
       owned.runtime.api["commands.dispatch"]({

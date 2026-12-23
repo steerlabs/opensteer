@@ -148,7 +148,7 @@ test("everything an app keeps of the shell is told to it when it changes", () =>
     taskCounts: "task",
     visits: "visit",
     attention: "attention",
-    attentionHasMore: "attention",
+    attentionHasMore: "shellProgress",
     counts: "shellProgress",
     mainComputer: "main-computer",
   } satisfies Record<

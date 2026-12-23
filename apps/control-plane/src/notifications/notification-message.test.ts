@@ -1,4 +1,4 @@
-import { createId, parseMobileNeedsYouDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
+import { createId, parseMobileAskDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { notificationCollapseId, notificationMessage } from "./notification-message.js";
 
@@ -8,26 +8,26 @@ const requestId = createId("request");
 const messageId = createId("message");
 
 describe("notificationMessage", () => {
-  it("routes taskless consent alerts to the personal Needs you list", () => {
+  it("routes an ask of no task to where it is answered", () => {
     const message = notificationMessage({
       deploymentId,
       kind: "request-opened",
       requestId: null,
       threadId: null,
     });
-    expect(parseMobileNeedsYouDeepLink(message.data.deepLink)).toEqual({ deploymentId });
+    expect(parseMobileAskDeepLink(message.data.deepLink)).toEqual({ deploymentId });
     expect(message.data.threadId).toBeUndefined();
     expect(message.data.requestId).toBeUndefined();
   });
 
-  it("opens Needs you on a connected agent's own ask", () => {
+  it("opens a connected agent's own ask", () => {
     const message = notificationMessage({
       deploymentId,
       kind: "request-opened",
       requestId,
       threadId: null,
     });
-    expect(parseMobileNeedsYouDeepLink(message.data.deepLink)).toEqual({ deploymentId, requestId });
+    expect(parseMobileAskDeepLink(message.data.deepLink)).toEqual({ deploymentId, requestId });
     expect(message.data.threadId).toBeUndefined();
     expect(message.data.requestId).toBe(requestId);
   });
@@ -67,7 +67,7 @@ describe("notificationMessage", () => {
 
   it.each([
     ["reply-published", "Opensteer replied", { messageId }],
-    ["request-opened", "Opensteer needs you", { requestId }],
+    ["request-opened", "Input needed", { requestId }],
     ["run-failed", "Opensteer couldn't finish", {}],
     ["report-published", "An agent shared an update", { messageId }],
     ["run-completed", "A run finished", {}],

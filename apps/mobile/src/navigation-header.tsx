@@ -1,4 +1,4 @@
-import { attentionCount, type HostSnapshot } from "@opensteer/client/host";
+import type { HostSnapshot } from "@opensteer/client/host";
 import { useNavigation, useNavigationState, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
@@ -14,7 +14,6 @@ import { color, headerFontScaleLimit, space, touchTarget } from "./theme.js";
 import { useHostValue, useSelectedHostClient } from "./ui/mobile-client-context.js";
 import { AppText } from "./ui/primitives.js";
 import { Symbol } from "./ui/symbol.js";
-import { attentionPhrase } from "./ui/attention-phrase.js";
 import { useVoiceAction } from "./voice/use-voice-action.js";
 import { nativeHeaderItem, type HeaderActionSpec } from "./ui/header-item.js";
 
@@ -72,8 +71,7 @@ export function headerActions(props: {
   };
 }
 
-const selectAttention = (snapshot: HostSnapshot): number =>
-  snapshot.pendingRequestCount ?? attentionCount(snapshot.waitingRequests);
+const selectAsking = (snapshot: HostSnapshot): boolean => (snapshot.pendingRequestCount ?? 0) > 0;
 
 /** Whether this screen is a root in charge: the Menu leads its bar and its edge swipe opens the sidebar. */
 function useIsTopLevel(): boolean {
@@ -84,19 +82,17 @@ function useIsTopLevel(): boolean {
 /**
  * The leading Menu options for a top-level screen. Used both from static
  * `rootScreenOptions` (so the Menu is present on the route's very first frame,
- * before any effect runs) and from `InstallMenu` (which updates the attention
- * screen reader's count and docked state live). It carries no badge: what asks is the first thing
- * Tasks lists, and the dock marks it from Tabs.
+ * before any effect runs) and from `InstallMenu` (which updates the docked state live). It
+ * carries no badge: a task that asks says so on its own row.
  */
 export function menuHeaderOptions(options: {
-  readonly attention: number;
   readonly docked: boolean;
   readonly onOpen: (trigger?: HostInstance | null) => void;
   readonly voice?: HeaderActionSpec | null;
 }): NativeStackNavigationOptions {
   const menu: HeaderActionSpec = {
     accessibilityHint: menuHint,
-    accessibilityLabel: menuLabel(options.attention),
+    accessibilityLabel: "Menu",
     icon: "line.3.horizontal",
     label: "Menu",
     onPress: () => options.onOpen(),
@@ -140,7 +136,6 @@ export function rootScreenOptions({
         ...stackScreenOptions,
         ...topLevelScreenOptions,
         ...menuHeaderOptions({
-          attention: 0,
           docked: sidebarDockedRef.current,
           onOpen: (trigger) => sidebarRef.current?.open(trigger),
         }),
@@ -192,14 +187,13 @@ function InstallMenu(): null {
   const navigation = useNavigation();
   const sidebar = useSidebarControl();
   const docked = useSidebarDocked();
-  const attention = useMenuAttention();
   const voice = useVoiceAction();
   useLayoutEffect(() => {
     if (sidebar === null) return;
     // Docked, the sidebar is in view with its marks on its rows: there is
     // nothing to open, and a top-level screen has no Back.
-    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open, voice }));
-  }, [attention, docked, navigation, sidebar, voice]);
+    navigation.setOptions(menuHeaderOptions({ docked, onOpen: sidebar.open, voice }));
+  }, [docked, navigation, sidebar, voice]);
   return null;
 }
 
@@ -237,17 +231,9 @@ function SearchHeaderButton(props: { readonly onPress: () => void }): ReactNode 
   );
 }
 
-/**
- * How many questions wait on the reader: said in the Menu's name for a screen reader, and marked
- * on the dock's Home while Tabs is in front.
- */
-export function useMenuAttention(): number {
-  return useHostValue(useSelectedHostClient(), selectAttention, 0);
-}
-
-/** The Menu's name for a screen reader, with how many questions wait. */
-function menuLabel(attention: number): string {
-  return attention === 0 ? "Menu" : `Menu, ${attentionPhrase(attention)}`;
+/** Whether a question waits on the reader: marked on the dock's Home while Tabs is in front. */
+export function useAsking(): boolean {
+  return useHostValue(useSelectedHostClient(), selectAsking, false);
 }
 
 function MenuHeaderButton(

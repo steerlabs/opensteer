@@ -696,7 +696,7 @@ function Meta(props: { readonly card: AgentCard }): ReactNode {
 }
 
 function toneInk(card: AgentCard) {
-  return card.tone === "needs-you"
+  return card.tone === "asking"
     ? styles.attention
     : card.tone === "failed"
       ? styles.failed

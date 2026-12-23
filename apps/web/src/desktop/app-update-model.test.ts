@@ -112,7 +112,7 @@ describe("a computer following Studio Mac", () => {
             busy: true,
           });
         } else {
-          expect(remedy.primary).toEqual({ label: "Check again", command: "check", busy: false });
+          expect(remedy.primary).toEqual({ label: "Try again", command: "check", busy: false });
           expect(remedy.detail).toBe("Getting Studio Mac's version…");
         }
       }
@@ -236,7 +236,7 @@ describe("desktopAppUpdateRemedy invariant", () => {
       error: null,
     });
     expect(betaUpToDate.primary).toEqual({
-      label: "Check again",
+      label: "Try again",
       command: "install",
       busy: false,
     });

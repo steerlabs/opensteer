@@ -18,7 +18,10 @@ type ProjectionScope = {
    * is locked for deletion here, in rank order, rather than upgraded later.
    */
   readonly forRemoval?: boolean;
+  /** The caller starts a Run, which may go back to a session the task had before. */
+  readonly everySession?: boolean;
   readonly runIds: readonly RunId[];
+  readonly attachmentIds?: readonly string[];
   readonly requestIds?: readonly RequestId[];
   readonly commandIds?: readonly CommandId[];
   readonly threadIds: readonly ThreadId[];
@@ -103,7 +106,9 @@ export async function lockThreadProjectionParents(
     .select("id")
     .where((eb) =>
       eb.or([
-        eb.and([eb("threadId", "in", [...input.threadIds]), eb("active", "=", true)]),
+        input.everySession
+          ? eb("threadId", "in", [...input.threadIds])
+          : eb.and([eb("threadId", "in", [...input.threadIds]), eb("active", "=", true)]),
         ...(runIds.length
           ? [
               eb(
@@ -153,6 +158,14 @@ export async function lockThreadProjectionParents(
     // FOR UPDATE: Removing an ask task deletes the chains rooted at its messages.
     .$call((query) => (input.forRemoval ? query.forUpdate() : query.forNoKeyUpdate()))
     .execute();
+  if (input.attachmentIds?.length)
+    await transaction
+      .selectFrom("attachments")
+      .select("id")
+      .where("id", "in", input.attachmentIds)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
   {
     await transaction
       .selectFrom("requests")

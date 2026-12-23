@@ -92,11 +92,37 @@ describe("DesktopHostTransport", () => {
         return Response.json({
           ok: true,
           data:
-            command.type === "thread.create"
+            command.type === "thread.start"
               ? {
                   type: command.type,
                   asOfSequence: "0",
+                  run: null,
                   wasDuplicate: false,
+                  input: {
+                    assignmentId: null,
+                    cancelReason: null,
+                    causalChainId: createId("causalChain"),
+                    createdAt: at,
+                    deliveredAt: null,
+                    messageId,
+                    policy: "queue",
+                    replyTarget: null,
+                    runId: null,
+                    state: "pending",
+                    threadId,
+                    updatedAt: at,
+                  },
+                  message: {
+                    author: { kind: "human", displayName: "Person", principalId: "person", userId },
+                    content: [{ type: "text", text: "Hello" }],
+                    createdAt: at,
+                    id: messageId,
+                    kind: "input",
+                    runId: null,
+                    sequence: "1",
+                    threadId,
+                  },
+
                   thread: {
                     accessMode: "auto",
                     continuationIdentity: null,
@@ -167,7 +193,7 @@ describe("DesktopHostTransport", () => {
           : null;
       const host = new HttpHostClient({
         baseUrl: new URL(routeOrigin),
-        capabilities: [],
+        capabilities: ["message-execution-v1"],
         fetch: transport
           ? hostFetch(transport, deploymentId)
           : async (input, init) =>
@@ -209,9 +235,9 @@ describe("DesktopHostTransport", () => {
                       viewerId: userId,
                       epoch: crypto.randomUUID(),
                       tasks: [],
-                      visits: [],
                       attention: [],
                       attentionHasMore: false,
+                      visits: [],
                       counts: {
                         pendingRequestCount: 0,
                         pendingRequestsRevision: "0",
@@ -268,11 +294,10 @@ describe("DesktopHostTransport", () => {
       try {
         const create = host.dispatch(
           {
-            type: "thread.create",
-            accessMode: "auto",
+            type: "thread.start" as const,
+            content: [{ type: "text" as const, text: "Start task" }],
+            execution: { accessMode: "auto", harnessInstanceId, modelSelection },
             environmentId,
-            harnessInstanceId,
-            modelSelection,
             idempotencyKey: "task",
             title: "Task",
           },
@@ -298,7 +323,7 @@ describe("DesktopHostTransport", () => {
         await expect(create).resolves.toMatchObject({ thread: { id: threadId } });
         await expect(send).resolves.toMatchObject({ message: { id: messageId } });
         expect(admitted).toEqual(
-          ["thread.create", "thread.sendMessage"].map((type) => ({
+          ["thread.start", "thread.sendMessage"].map((type) => ({
             type,
             session: loginId,
           })),
@@ -499,7 +524,7 @@ describe("DesktopHostTransport", () => {
       const pending = send(transport, homeId, "/v1/rpc/commands.dispatch", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: '{"type":"thread.create"}',
+        body: '{"type":"thread.start"}',
       });
       await looking.promise;
       await transport.select({ deploymentId: work.authority.document.deploymentId });
@@ -3541,7 +3566,7 @@ describe("routing to a Home that is not selected", () => {
         requested.push(String(url));
         return Response.json({
           ok: true,
-          data: { needsYou: 3, unread: true },
+          data: { homeName: "Mac mini", needsYou: 2, unread: true },
         });
       }),
       openWebSocket: vi.fn(() => socket()),
@@ -3558,7 +3583,7 @@ describe("routing to a Home that is not selected", () => {
           } as DeploymentAccessDeployment,
           routeFetch(transport),
         ),
-      ).resolves.toEqual({ homeName: null, needsYou: 3, unread: true });
+      ).resolves.toEqual({ homeName: "Mac mini" });
       expect(network.request.mock.calls.map(([request]) => request.request.method)).toEqual([
         "POST",
       ]);
@@ -3622,11 +3647,11 @@ describe("routing to a Home that is not selected", () => {
       // The selection moves to a third Home while both bodies are under way.
       catalog.replace([home, work, other], other.authority.document.deploymentId);
       await transport.selection();
-      bodies.get("work")!.enqueue(text.encode('{"needsYou":2,"unread":false}}'));
+      bodies.get("work")!.enqueue(text.encode('{"homeName":"Mac mini"}}'));
       bodies.get("work")!.close();
       await expect(pinned).resolves.toMatchObject({
         status: 200,
-        body: '{"ok":true,"data":{"needsYou":2,"unread":false}}',
+        body: '{"ok":true,"data":{"homeName":"Mac mini"}}',
       });
       await expect(selected).rejects.toMatchObject({ code: "deployment-changed" });
     } finally {

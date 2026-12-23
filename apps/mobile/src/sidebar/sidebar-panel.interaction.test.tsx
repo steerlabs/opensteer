@@ -19,7 +19,7 @@ import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/hos
  *   acts, or is not marked while Tabs or a tab alone is in front;
  * - Connected agents says something while nothing works or asks, or says nothing
  *   while one asks or a sign-in waits;
- * - a "Needs you" strip or count comes back;
+ * - a strip or a count of what waits comes back;
  * - the person at the foot, Settings or Search open the wrong place, the
  *   person's name or a status word is drawn, or a screen reader meets them out
  *   of order;
@@ -64,7 +64,7 @@ const harness = vi.hoisted(() => ({
   retry: vi.fn(),
   retrySelection: vi.fn(async () => undefined),
   /** What each connected agent's open session is doing. */
-  agents: [] as { state: "working" | "needs-you" | "quiet" }[],
+  agents: [] as { state: "working" | "asking" | "quiet" }[],
   /** Sign-ins waiting for the reader's answer. */
   signIns: [] as unknown[],
 }));
@@ -384,7 +384,7 @@ afterEach(() => {
 });
 
 function hostWaiting(
-  needsYou: number,
+  pending: number,
   ownerName: string | null = "Tim Jang",
   agentWork = false,
   history: boolean | "multiple" = false,
@@ -449,11 +449,7 @@ function hostWaiting(
       id: "usr_00000000-0000-4000-8000-000000000001" as never,
       image: null,
     },
-    needsYou: {
-      count: needsYou,
-      entries: [],
-      window: { byteCount: 0, hasMore: false, itemCount: 0, nextBefore: null, totalItems: 0 },
-    } as never,
+    pendingRequestCount: pending,
   });
   vi.spyOn(client, "placeActivity").mockReturnValue([]);
   return client;
@@ -487,7 +483,7 @@ async function panel(
     readonly deploymentId?: string | null;
     readonly destination?: "Deployment" | "Tabs" | null;
     readonly docked?: boolean;
-    readonly needsYou?: number;
+    readonly pending?: number;
     readonly ownerName?: string | null;
     readonly pinned?: boolean;
     readonly status?: string;
@@ -509,7 +505,7 @@ async function panel(
       ? null
       : (options.host ??
         hostWaiting(
-          options.needsYou ?? 0,
+          options.pending ?? 0,
           options.ownerName,
           options.agentWork,
           options.history,
@@ -572,14 +568,14 @@ it("shows the connection's offline wording and retries when there is no client",
   const { container } = await panel({ host: null, status: "offline" });
   expect(container.textContent).toContain("You're offline");
   expect(container.querySelector("[data-task]")).toBeNull();
-  await act(async () => control(container, /^Retry$/u).click());
+  await act(async () => control(container, /^Try again$/u).click());
   expect(harness.retry).toHaveBeenCalledOnce();
 });
 
 it("offers Retry even before a connection controller exists", async () => {
   const { container } = await panel({ host: null, status: "connecting" });
   expect(container.textContent).toContain("This phone is opening the connection.");
-  await act(async () => control(container, /^Retry$/u).click());
+  await act(async () => control(container, /^Try again$/u).click());
   expect(harness.retrySelection).toHaveBeenCalledOnce();
 });
 
@@ -858,7 +854,7 @@ describe("the Connected agents row", () => {
   });
 
   it("says one asks while one does or a sign-in waits, even while another works", async () => {
-    harness.agents = [{ state: "working" }, { state: "needs-you" }];
+    harness.agents = [{ state: "working" }, { state: "asking" }];
     const asked = await panel();
     expect(control(asked.container, /^Connected agents\b/u).getAttribute("aria-label")).toBe(
       "Connected agents, asking you something",
@@ -873,8 +869,8 @@ describe("the Connected agents row", () => {
 });
 
 describe("the drawer's head and recent tasks", () => {
-  it("has a heading for a screen reader and no Needs you, however much waits", async () => {
-    const { container } = await panel({ needsYou: 3 });
+  it("has a heading for a screen reader and no count, however much waits", async () => {
+    const { container } = await panel({ pending: 3 });
     expect(container.querySelector('[role="heading"]')?.textContent).toBe("Opensteer");
     expect(container.textContent).not.toMatch(/need/iu);
     for (const button of container.querySelectorAll("button"))
@@ -1419,7 +1415,7 @@ describe("task groups", () => {
     await press(container, /^Sales, 2\+ tasks/);
     const closed = control(container, /^Sales, 2\+ tasks/);
     expect(closed.getAttribute("aria-label")).toBe(
-      "Sales, 2+ tasks, 2 need you, contains current task",
+      "Sales, 2+ tasks, 2 asking, contains current task",
     );
     expect(container.querySelector('[aria-label="New task in Sales"]')).toBeNull();
     expect(container.querySelector('[aria-label="More actions for Sales"]')).toBeNull();

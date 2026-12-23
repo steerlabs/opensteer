@@ -41,7 +41,7 @@ it("reads a consistent personal page while a writer holds the Deployment fence",
         .executeTakeFirstOrThrow();
       expect(after).toEqual(before);
       expect(page.state.sequence).toBe(before.sequence);
-      return { tasks: page.snapshot.tasks, needsYou: page.snapshot.attention };
+      return { tasks: page.snapshot.tasks, counts: page.snapshot.counts.pendingRequestCount };
     });
     void reading.catch(() => undefined);
     await withTimeout(pinned.promise, 2000, {
@@ -59,7 +59,7 @@ it("reads a consistent personal page while a writer holds the Deployment fence",
       withTimeout(reading, 2000, {
         timeoutError: () => new Error("A pure page read waited on the Deployment mutation fence"),
       }),
-    ).resolves.toEqual({ tasks: [], needsYou: [] });
+    ).resolves.toEqual({ tasks: [], counts: 0 });
   } finally {
     releaseWriter.resolve();
     try {

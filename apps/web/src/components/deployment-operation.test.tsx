@@ -1,3 +1,5 @@
+// @vitest-environment happy-dom
+
 import { createId } from "@opensteer/core";
 import {
   DeploymentAccessSnapshotSchema,
@@ -7,16 +9,20 @@ import {
   type DeploymentAccessSnapshot,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
-import { renderToStaticMarkup } from "react-dom/server";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DeploymentOperationBanner,
+  DeploymentOperation,
   deploymentMutationsBlockedReason,
   deploymentOperationPresentation,
 } from "./deployment-operation.js";
+import { PopUpProvider } from "./pop-up.js";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("the one foreground operation", () => {
-  it("shows a failure assertively, with retry and the link repair beside it", () => {
+  it("stands as a failure with its reason and one way on, and gives up on it once closed", async () => {
     const failed = snapshot({
       actions: ["retry", "cancel"],
       failure: {
@@ -27,17 +33,31 @@ describe("the one foreground operation", () => {
       repairLink: true,
       status: "offline",
     });
-    const presentation = deploymentOperationPresentation(failed);
-    const html = renderToStaticMarkup(
-      <DeploymentOperationBanner bridge={bridge()} snapshot={failed} />,
-    );
-
-    expect(presentation).toMatchObject({ canRepairLink: true, canRetry: true, failed: true });
-    expect(html).toContain('role="alert"');
-    expect(html).toContain("The Account link records disagree.");
-    expect(html).toContain("Try again");
-    expect(html).toContain("Repair sign-in");
-    expect(html).toContain("notice--error");
+    expect(deploymentOperationPresentation(failed)).toMatchObject({
+      canRepairLink: true,
+      canRetry: true,
+      failed: true,
+    });
+    const host = bridge();
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    try {
+      await act(async () =>
+        root.render(
+          <PopUpProvider>
+            <DeploymentOperation bridge={host} snapshot={failed} />
+          </PopUpProvider>,
+        ),
+      );
+      const card = document.querySelector<HTMLElement>('.pop-up[role="alert"]')!;
+      expect(card.textContent).toContain("Couldn’t open Test deployment");
+      expect(card.textContent).toContain("The Account link records disagree.");
+      expect(card.querySelector(".pop-up__action")?.textContent).toBe("Repair sign-in");
+      await act(async () => card.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+      expect(host.cancel).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+    }
   });
 
   it("never offers a control the machine would refuse", () => {
@@ -69,7 +89,7 @@ describe("the one foreground operation", () => {
           status: "offline",
         }),
       ),
-    ).toBe("Opening Test deployment needs attention. Retry or cancel it first.");
+    ).toBe("Opening Test deployment needs attention. Try again or cancel it first.");
   });
 });
 

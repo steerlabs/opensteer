@@ -4,16 +4,14 @@ import { folderName, newTaskPlace, taskGroupOffer, type HostClient } from "@open
 import { ComputerMenu, chosenComputer, type ComputerPickerOptions } from "../computer-picker.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
-import { useToast } from "../toast.js";
-import { runAction, toastOutcome } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { runAction, popUpOutcome } from "../use-action.js";
 import { TaskGroupChoices, TaskGroupNamer } from "../workspace/task-group.js";
 
 interface TaskPlaceProps {
   /** The composer, which the line is the base of. */
   readonly children: ReactNode;
   readonly computer: ComputerPickerOptions;
-  /** Nothing of it can be chosen any more, so nothing is offered. */
-  readonly fixed: boolean;
   readonly folder: string | null;
   readonly group: TaskGroupView | null;
   readonly groups: readonly TaskGroupView[] | null | undefined;
@@ -29,8 +27,8 @@ interface TaskPlaceProps {
  * element, so a line that arrives late never takes the words or the caret from under the person.
  */
 export function TaskPlace(props: TaskPlaceProps) {
-  const { children, computer, fixed, folder, group, groups } = props;
-  const parts = fixed ? [] : newTaskPlace({ computers: computer.computers, folder, group, groups });
+  const { children, computer, folder, group, groups } = props;
+  const parts = newTaskPlace({ computers: computer.computers, folder, group, groups });
   return (
     <div className="task-place">
       {children}
@@ -107,7 +105,7 @@ function GroupName({
   name,
   onGroup,
 }: TaskPlaceProps & { readonly name: string | null }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const groupId = group?.id ?? null;
   // Moves on with every group chosen here, even the one the task is in, every group it is put in
   // elsewhere, even the one it left, every group asked for, and when the line goes: only the last
@@ -132,7 +130,7 @@ function GroupName({
       happened: "this group was made",
       execute: () => hostClient.createTaskGroup(next),
     }).then((outcome) => {
-      toastOutcome(toast)(outcome);
+      popUpOutcome(popUps)(outcome);
       // Gone elsewhere, or another group chosen since: the new one is made, and moves nobody.
       if (outcome.kind === "confirmed" && turn.current === asked) choose.current(outcome.value);
     });

@@ -28,7 +28,6 @@ import {
   agentStoppedMessage,
   agentWorkBinding,
   listAgentOperations,
-  needsYouPage,
 } from "@opensteer/database";
 import { createStoreFixture, describeStore } from "@opensteer/database/test-support/store";
 import { expect, vi } from "vitest";
@@ -581,8 +580,8 @@ describeStore("a connected agent's direct work", (it) => {
     const requestId = pending.requestId as RequestId;
     const connections = new AgentConnectionStore(storeFixture.database);
     const attention = async () =>
-      (await needsYouPage(store.database, { userId: s.f.userId })).entries.flatMap((entry) =>
-        entry.kind === "request" ? [entry.request.id] : [],
+      (await store.requests.waitingOnUserPage({ userId: s.f.userId, limit: 100 })).requests.map(
+        ({ request }) => request.id,
       );
     const accessMode = async (mode: ThreadAccessMode) => {
       const { grantRevision } = await storeFixture.database

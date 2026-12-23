@@ -246,9 +246,6 @@ export function createVoiceHandlers(dependencies: {
           userId: ownerId,
         },
         {
-          continuation: {
-            expectedProviderSessionId: thread.providerSessionId,
-          },
           harnessInstanceId: input.harnessInstanceId,
           idempotencyKey: `voice-move:${thread.providerSessionId ?? thread.id}:${input.harnessInstanceId}`,
           modelSelection,

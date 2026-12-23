@@ -6,7 +6,7 @@ import { ChannelDashboardSchema, createChannelId } from "@opensteer/channel-core
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 import { MessagingPage } from "./messaging-page.js";
 
 const mountedRoots: Root[] = [];
@@ -28,9 +28,9 @@ async function mount(client: MockHostClient, at = "/settings/messaging") {
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={[at]}>
-        <ToastProvider>
+        <PopUpProvider>
           <MessagingPage embedded />
-        </ToastProvider>
+        </PopUpProvider>
       </MemoryRouter>,
     );
   });

@@ -23,8 +23,8 @@ import { observeResize } from "@opensteer/shared/resizeObserver";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
-import { act, toastFailure } from "../use-action.js";
-import { useToast } from "../toast.js";
+import { act, popUpFailure } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
 import {
   ProfileAvatar,
   useListedBrowserPresentations,
@@ -34,10 +34,9 @@ import { destinationPlaceKey, ownerPath } from "./navigation.js";
 import {
   OccupantMarks,
   occupantThreadIds,
-  pinStateWords,
   useFocusRescue,
   useOccupantDirectory,
-  usePinState,
+  usePinWorking,
 } from "./occupant-marks.js";
 import { PlaceMark } from "./place-mark.js";
 import { useNewTab } from "./start-page.js";
@@ -74,7 +73,7 @@ export function TabStrip({
   const strip = useDeferredValue(useTabStrip(hostClient));
   const presentations = useListedBrowserPresentations(hostClient);
   const newTab = useNewTab();
-  const toast = useToast();
+  const popUps = usePopUps();
   const scroller = useRef<HTMLUListElement | null>(null);
   const groupAnchors = useRef(new Map<string, HTMLButtonElement>());
   const [editingGroup, setEditingGroup] = useState<{
@@ -130,7 +129,7 @@ export function TabStrip({
       hostClient,
       { label: "change this group", done: "changed", happened: "this group changed" },
       () => hostClient.updateTabGroup({ groupId: group.groupId, collapsed: !group.collapsed }),
-    ).catch(toastFailure(toast));
+    ).catch(popUpFailure(popUps));
 
   // Each chip's group, and the colour every grouped tab wears.
   const { groups, colors } = useMemo(() => {
@@ -415,7 +414,7 @@ const StripTab = memo(function StripTab({
   const occupantIds = useMemo(() => occupantThreadIds(occupants), [occupants]);
   const marksDirectory = useOccupantDirectory(directory, occupantIds);
   const marksPlaces = useMemo(() => [placeKey], [placeKey]);
-  const state = usePinState(hostClient, placeKey, occupants, marksDirectory);
+  const working = usePinWorking(hostClient, placeKey, occupants);
   const requestClose = useTabCloser();
   const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const mainRef = useRef<HTMLButtonElement | null>(null);
@@ -424,7 +423,11 @@ const StripTab = memo(function StripTab({
   if (!place) return null;
   const unavailable = place.availability === "unavailable";
   const tip = place.unavailableReason ? `${place.title} — ${place.unavailableReason}` : place.title;
-  const label = [tip, place.asleep ? "asleep" : null, pinned && state ? pinStateWords[state] : null]
+  const label = [
+    tip,
+    place.asleep ? "asleep" : null,
+    pinned && working ? "an agent is working" : null,
+  ]
     .filter(Boolean)
     .join(", ");
   const classes = [
@@ -484,9 +487,9 @@ const StripTab = memo(function StripTab({
           ) : null}
         </span>
         {pinned ? (
-          state ? (
+          working ? (
             <span className="tab-strip__state">
-              <TaskState state={state} />
+              <TaskState state="working" />
             </span>
           ) : null
         ) : (

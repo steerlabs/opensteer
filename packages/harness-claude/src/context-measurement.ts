@@ -4,31 +4,31 @@ import { isRecord } from "@opensteer/shared/isRecord";
 export class ClaudeContextMeasurement {
   #usage: Record<string, unknown> = {};
   #snapshot: ProviderContextMeasurement | null = null;
-  accept(frame: unknown, nowMs: number): void {
-    if (!isRecord(frame) || frame.parent_tool_use_id) return;
-    if (
-      frame.type === "system" &&
-      (frame.subtype === "compact_boundary" || frame.subtype === "compact_result")
-    ) {
-      this.#snapshot = null;
-      this.#usage = {};
-      return;
-    }
-    if (
-      frame.type === "system" &&
-      frame.subtype === "status" &&
-      frame.compact_result === "success"
-    ) {
-      this.#snapshot = null;
-      this.#usage = {};
-      return;
-    }
+  #taken = false;
+  #window: number | undefined;
+
+  constructor(windowTokens?: number) {
+    this.#window = windowTokens;
+  }
+
+  /** The most the model holds, which Claude Code says only as a turn ends. */
+  holds(windowTokens: number): void {
+    if (windowTokens === this.#window) return;
+    this.#window = windowTokens;
+    if (!this.#snapshot) return;
+    this.#snapshot = { ...this.#snapshot, windowTokens };
+    this.#taken = false;
+  }
+
+  /** Reads one frame; true once a whole response has said how large the conversation is. */
+  accept(frame: unknown, nowMs: number): boolean {
+    if (!isRecord(frame) || frame.parent_tool_use_id) return false;
     const event = isRecord(frame.event) ? frame.event : null;
-    if (frame.type !== "stream_event" || !event) return;
+    if (frame.type !== "stream_event" || !event) return false;
     const start = event.type === "message_start";
     const message = isRecord(event.message) ? event.message : {};
     const usage = start ? message.usage : event.type === "message_delta" ? event.usage : null;
-    if (!isRecord(usage)) return;
+    if (!isRecord(usage)) return false;
     if (start) this.#usage = {};
     for (const [key, value] of Object.entries(usage)) if (value != null) this.#usage[key] = value;
     const count = (key: string) => {
@@ -39,7 +39,7 @@ export class ClaudeContextMeasurement {
       count("input_tokens") +
       count("cache_read_input_tokens") +
       count("cache_creation_input_tokens");
-    if (input <= 0) return;
+    if (input <= 0) return false;
     const creation = isRecord(this.#usage.cache_creation) ? this.#usage.cache_creation : {};
     const promptCacheTtlMs =
       typeof creation.ephemeral_5m_input_tokens === "number" &&
@@ -60,12 +60,35 @@ export class ClaudeContextMeasurement {
       : (this.#snapshot?.requestStartedAt ?? null);
     this.#snapshot = {
       usedTokens: input + count("output_tokens"),
+      ...(this.#window ? { windowTokens: this.#window } : {}),
       measuredAt: nowMs,
       requestStartedAt,
       promptCacheTtlMs,
     };
+    this.#taken = false;
+    return !start;
   }
-  snapshot(): ProviderContextMeasurement | null {
+
+  /** The conversation was replaced by a summary of this size, or of one not stated. */
+  compacted(usedTokens: number, nowMs: number): void {
+    this.#usage = {};
+    this.#taken = false;
+    this.#snapshot =
+      usedTokens > 0
+        ? {
+            usedTokens,
+            ...(this.#window ? { windowTokens: this.#window } : {}),
+            measuredAt: nowMs,
+            requestStartedAt: null,
+            promptCacheTtlMs: null,
+          }
+        : null;
+  }
+
+  /** The newest measurement nobody has taken yet. */
+  take(): ProviderContextMeasurement | null {
+    if (this.#taken) return null;
+    this.#taken = true;
     return this.#snapshot;
   }
 }

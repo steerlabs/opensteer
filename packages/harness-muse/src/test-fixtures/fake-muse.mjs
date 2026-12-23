@@ -236,7 +236,7 @@ function serve() {
             providerId: "meta",
             reasoningEffortVariants: [],
             releaseDate: null,
-            variants: "unknown",
+            variants: scenario === "stale-effort" ? ["low"] : "unknown",
           },
         ],
         profileId: "test",
@@ -245,9 +245,28 @@ function serve() {
       });
       return;
     }
+    if (method === "skill/list") {
+      response(id, {
+        skills: [{ selector: "project:review", description: "Review", argumentHint: "path" }],
+      });
+      return;
+    }
     if (method === "session/start") {
       sessionId = params.sessionId ?? sessionId;
       response(id, { session: session(sessionId), viewCursor: "v1" });
+      return;
+    }
+    if (method === "session/fork") {
+      sessionId = "019a2222-2222-7222-8222-222222222222";
+      response(id, {
+        history: { mode: "none", items: [], snapshot: null },
+        pendingRequests: [],
+        session: {
+          ...session(sessionId),
+          forkedFrom: { sessionId: params.sessionId, cutExplicit: !!params.cutPoint },
+        },
+        viewCursor: "v2",
+      });
       return;
     }
     if (method === "session/resume") {
@@ -306,6 +325,14 @@ function serve() {
         return;
       }
       response(id, { commandId: params.commandId, status: "accepted" });
+      return;
+    }
+    if (method === "session/compact") {
+      response(id, { status: "accepted" });
+      notification("item/completed", {
+        sessionId,
+        item: { itemId: "compact", revision: 1, status: "completed", kind: "compaction", turnId },
+      });
       return;
     }
     if (method === "turn/start") {
@@ -1477,6 +1504,33 @@ function serve() {
       },
       viewCursor: "v4",
     });
+    if (scenario === "native-wake" && finishedTurns === 1) {
+      const turnId = "native-2";
+      notification("turn/started", { sessionId, turnId });
+      notification("session/contextUsage", { sessionId, usedTokens: 321 });
+      notification("session/todoListChanged", {
+        sessionId,
+        items: [{ text: "Check", status: "completed" }],
+      });
+      notification("item/completed", {
+        sessionId,
+        item: {
+          itemId: "m2",
+          revision: 1,
+          kind: "agentMessage",
+          status: "completed",
+          turnId,
+          text: "Follow-up",
+        },
+      });
+      notification("turn/completed", {
+        sessionId,
+        turnId,
+        terminal: "completed",
+        sourceRange: { first: "2", last: "3" },
+        viewCursor: "v6",
+      });
+    }
     if (scenario === "guidance-compaction-item" && finishedTurns === 2) {
       notification("item/completed", {
         item: {

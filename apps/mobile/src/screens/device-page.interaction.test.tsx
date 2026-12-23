@@ -377,7 +377,7 @@ describe("one page for every kind of device", () => {
       expect(keys()).toEqual(["name", "agent", "screen", "apps", "here", "remove"]);
       expect(blocks()).toEqual(["this-iphone-apps"]);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "This device · Online · Agents can use its apps while Opensteer is open",
+        "This device · Awake · Agents can use its apps while Opensteer is open",
       );
       expect(row("remove")).toMatchObject({ label: "Sign out" });
       expectOnce();
@@ -829,7 +829,7 @@ describe("a phone's screen control", () => {
       workIphone,
       async (host) => {
         // Its status is the phone's, as its app is; its screen's is in its own section.
-        expect(section("name")?.footer?.text).toBe("Online");
+        expect(section("name")?.footer?.text).toBe("Awake");
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
         const dispatch = answering(host);
         await act(async () => press("turn-off"));

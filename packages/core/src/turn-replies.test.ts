@@ -41,18 +41,16 @@ describe("turn-replies", () => {
     expect(isShortInterimNarration("Let me check:\n\n- item one\n- item two")).toBe(false);
   });
 
-  it("classifies thin sign-offs vs rich, linked, attached, or questioning replies", () => {
+  it("tells a short sign-off from a reply with structure of its own", () => {
     expect(isThinReply("Closed the tab.")).toBe(true);
     expect(
       isThinReply(
         "Good catch: this active session had cached the earlier hooks.json entry, so I updated the hook script and verified it now exits immediately.",
       ),
     ).toBe(true);
-    expect(isThinReply("Done. See the file.", true)).toBe(false);
-    expect(isThinReply("Want me to deploy now?")).toBe(false);
-    expect(isThinReply("Should I ship this? Staging looks green.")).toBe(false);
-    expect(isThinReply("Opened https://example.com/report for you.")).toBe(false);
-    expect(isThinReply("Check [the report](https://example.com/report).")).toBe(false);
+    // A closing question or link says as little about the answer above it as "Done." does.
+    expect(isThinReply("Want me to deploy now?")).toBe(true);
+    expect(isThinReply("Check [the report](https://example.com/report).")).toBe(true);
     expect(isThinReply("## Summary\nAll done.")).toBe(false);
     expect(isThinReply("- First caveat\n- Second caveat")).toBe(false);
   });
@@ -90,52 +88,70 @@ describe("turn-replies", () => {
     expect(retainedAnswerIds(entries, "m2", { allowThinHeuristic: false })).toEqual([]);
   });
 
-  it("does not cross non-housekeeping tools, deferredWork, or >4 housekeeping tools", () => {
-    const realWork: TurnReplyEntry[] = [
-      { kind: "assistant", id: "m1", text: longReport },
-      { kind: "tool", namespace: "opensteer", name: "opensteer_command" },
-      { kind: "assistant", id: "m2", text: "Done." },
-    ];
-    expect(retainedAnswerIds(realWork, "m2")).toEqual([]);
-
-    const deferred: TurnReplyEntry[] = [
-      { kind: "assistant", id: "m1", text: longReport },
-      { kind: "tool", namespace: "opensteer", name: "tab_close", deferredWork: true },
-      { kind: "assistant", id: "m2", text: "Done." },
-    ];
-    expect(retainedAnswerIds(deferred, "m2")).toEqual([]);
-
-    const tooMany: TurnReplyEntry[] = [
-      { kind: "assistant", id: "m1", text: longReport },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "assistant", id: "m2", text: "Closed five tabs." },
-    ];
-    expect(retainedAnswerIds(tooMany, "m2")).toEqual([]);
+  it("keeps a long answer one step before the sign-off, and a shorter one only when nothing was done", () => {
+    const edit: TurnReplyEntry = { kind: "tool", namespace: "claude", name: "Edit" };
+    const kept = (text: string, ...between: TurnReplyEntry[]) =>
+      retainedAnswerIds(
+        [
+          { kind: "assistant", id: "answer", text },
+          ...between,
+          { kind: "assistant", id: "signoff", text: "Done." },
+        ],
+        "signoff",
+      );
+    const shorter = secondDistinctReport.slice(0, 250);
+    expect(kept(longReport, edit)).toEqual(["answer"]);
+    expect(kept(longReport, { kind: "work" })).toEqual(["answer"]);
+    expect(kept(longReport, edit, edit)).toEqual([]);
+    expect(kept(longReport, { kind: "work", count: 13 })).toEqual([]);
+    expect(kept(shorter)).toEqual(["answer"]);
+    expect(kept(shorter, edit)).toEqual([]);
+    // However much tidying up came between.
+    const close: TurnReplyEntry = { kind: "tool", namespace: "opensteer", name: "tab_close" };
+    expect(kept(shorter, close, close, close, close, close, close)).toEqual(["answer"]);
   });
 
-  it("stops the thin-sign-off walk at the first real short answer instead of digging up older prose", () => {
-    const entries: TurnReplyEntry[] = [
-      { kind: "assistant", id: "old", text: longReport },
-      {
-        kind: "assistant",
-        id: "short-real",
-        text: "The deploy failed because AWS_REGION was unset.",
-      },
-      { kind: "assistant", id: "signoff", text: "Done." },
-    ];
-    expect(retainedAnswerIds(entries, "signoff")).toEqual([]);
+  it("keeps the answer before a sign-off that asks, links or carries a file", () => {
+    for (const signoff of [
+      { text: "Want me to open the pull request?" },
+      { text: "The pull request is https://example.com/pull/12." },
+      { text: "Here is the export.", hasRichParts: true },
+    ])
+      expect(
+        retainedAnswerIds(
+          [
+            { kind: "assistant", id: "answer", text: longReport },
+            { kind: "assistant", id: "signoff", ...signoff },
+          ],
+          "signoff",
+        ),
+      ).toEqual(["answer"]);
+  });
 
-    const withNarration: TurnReplyEntry[] = [
-      { kind: "assistant", id: "answer", text: longReport },
-      { kind: "assistant", id: "narration", text: "Let me close the extra tab now." },
-      { kind: "tool", namespace: "opensteer", name: "tab_close" },
-      { kind: "assistant", id: "signoff", text: "Closed the tab." },
-    ];
-    expect(retainedAnswerIds(withNarration, "signoff")).toEqual(["answer"]);
+  it("looks past brief notes to the answer, and never past a longer reply", () => {
+    const signoff = { kind: "assistant", id: "signoff", text: "Done." } as const;
+    const answer = { kind: "assistant", id: "answer", text: longReport } as const;
+    expect(
+      retainedAnswerIds(
+        [
+          answer,
+          { kind: "assistant", id: "note", text: "The watch is on." },
+          { kind: "tool", namespace: "opensteer", name: "tab_close" },
+          signoff,
+        ],
+        "signoff",
+      ),
+    ).toEqual(["answer"]);
+    expect(
+      retainedAnswerIds(
+        [
+          answer,
+          { kind: "assistant", id: "note", text: `I'm checking the export. ${"word ".repeat(40)}` },
+          signoff,
+        ],
+        "signoff",
+      ),
+    ).toEqual([]);
   });
 
   it("deduplicates near-identical Latin, Cyrillic, and Chinese rewrites while keeping distinct same-topic answers", () => {

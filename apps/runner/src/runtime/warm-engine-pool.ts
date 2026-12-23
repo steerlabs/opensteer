@@ -93,7 +93,6 @@ export function warmEngineIdleCap(totalMemoryBytes: number = runnerMemoryBytes()
 interface Idle {
   readonly engine: WarmEngine;
   readonly timer: NodeJS.Timeout;
-  readonly since: number;
 }
 
 /**
@@ -108,7 +107,8 @@ export class WarmEnginePool {
   readonly #idleMs: number;
   readonly #maxIdle: number;
   readonly #availableMemory: () => number | undefined;
-  readonly #retire: (engine: WarmEngine) => Promise<void>;
+  readonly #pinned: (engine: WarmEngine) => boolean;
+  readonly #retire: (engine: WarmEngine, reason: string) => Promise<void>;
   readonly #retiring = new Map<ThreadId, Promise<void>>();
   #closed = false;
 
@@ -117,11 +117,13 @@ export class WarmEnginePool {
     readonly availableMemory?: () => number | undefined;
     readonly idleMs?: number;
     readonly maxIdle?: number;
-    readonly retire: (engine: WarmEngine) => Promise<void>;
+    readonly pinned?: (engine: WarmEngine) => boolean;
+    readonly retire: (engine: WarmEngine, reason: string) => Promise<void>;
   }) {
     this.#availableMemory = options.availableMemory ?? runnerAvailableMemoryBytes;
     this.#idleMs = options.idleMs ?? 15 * 60 * 1_000;
     this.#maxIdle = options.maxIdle ?? warmEngineIdleCap();
+    this.#pinned = options.pinned ?? (() => false);
     this.#retire = options.retire;
   }
 
@@ -151,27 +153,41 @@ export class WarmEnginePool {
     options?: { readonly othersRunning?: boolean; readonly required?: number | undefined },
   ): Promise<void> {
     if (this.#closed) {
-      await this.#retireTracked(engine);
+      await this.#retireTracked(engine, "Stopped because the Runner shut down.");
       return;
     }
     const previous = this.#idle.get(engine.threadId);
     if (previous) {
       this.#idle.delete(engine.threadId);
       clearTimeout(previous.timer);
-      await this.#retireTracked(previous.engine);
+      await this.#retireTracked(
+        previous.engine,
+        "Stopped because the task switched engine sessions.",
+      );
     }
     const timer = setTimeout(() => {
-      if (this.#idle.get(engine.threadId)?.engine !== engine) return;
+      if (this.#idle.get(engine.threadId)?.timer !== timer) return;
+      if (this.#pinned(engine) && engine.session.usable !== false) {
+        timer.refresh();
+        return;
+      }
       this.#idle.delete(engine.threadId);
-      void this.#retireTracked(engine);
+      void this.#retireTracked(
+        engine,
+        engine.session?.usable === false
+          ? "Stopped because the engine became unavailable."
+          : "Stopped because the engine was idle.",
+      );
     }, this.#idleMs);
     timer.unref();
-    this.#idle.set(engine.threadId, { engine, since: Date.now(), timer });
+    this.#idle.set(engine.threadId, { engine, timer });
     while (this.#idle.size > this.#maxIdle) {
-      const [threadId, oldest] = this.#oldest();
+      const eligible = [...this.#idle].filter(([, entry]) => !this.#pinned(entry.engine));
+      if (eligible.length <= this.#maxIdle) break;
+      const [threadId, oldest] = eligible[0]!;
       this.#idle.delete(threadId);
       clearTimeout(oldest.timer);
-      await this.#retireTracked(oldest.engine);
+      await this.#retireTracked(oldest.engine, "Stopped to make room for another engine.");
     }
     if (options?.othersRunning === true) await this.relieveMemoryPressure(options.required);
   }
@@ -185,25 +201,39 @@ export class WarmEnginePool {
     while (this.#idle.size > 0) {
       const available = this.#availableMemory();
       if (available === undefined || available >= required) return;
-      const [, oldest] = this.#oldest();
-      await this.evict((engine) => engine === oldest.engine);
+      const idle = [...this.#idle.values()];
+      const oldest = idle.find(({ engine }) => !this.#pinned(engine)) ?? idle[0]!;
+      await this.evict(
+        (engine) => engine === oldest.engine,
+        "Stopped to free memory on this computer.",
+      );
     }
   }
 
   /** Retires every idle engine the predicate names: an account or a task. */
-  async evict(predicate: (engine: WarmEngine) => boolean): Promise<void> {
+  async evict(
+    predicate: (engine: WarmEngine) => boolean,
+    reason = "Stopped because the engine configuration changed.",
+  ): Promise<void> {
     const matching = [...this.#idle].filter(([, idle]) => predicate(idle.engine));
     for (const [threadId, idle] of matching) {
       this.#idle.delete(threadId);
       clearTimeout(idle.timer);
     }
-    await Promise.allSettled(matching.map(([, idle]) => this.#retireTracked(idle.engine)));
+    await Promise.allSettled(matching.map(([, idle]) => this.#retireTracked(idle.engine, reason)));
+  }
+
+  /** Retires one Thread's engine, or waits for the retirement already under way. */
+  async end(threadId: ThreadId): Promise<void> {
+    await this.evict((engine) => engine.threadId === threadId);
+    await this.#retiring.get(threadId);
   }
 
   /** Retires everything; nothing is kept after. */
   async close(): Promise<void> {
     this.#closed = true;
-    await this.evict(() => true);
+    await this.evict(() => true, "Stopped because the Runner shut down.");
+    await Promise.allSettled(this.#retiring.values());
   }
 
   get size(): number {
@@ -215,12 +245,8 @@ export class WarmEnginePool {
     return [...this.#idle.values()].map(({ engine }) => engine.scope);
   }
 
-  #oldest(): [ThreadId, Idle] {
-    return [...this.#idle].reduce((left, right) => (right[1].since < left[1].since ? right : left));
-  }
-
-  async #retireTracked(engine: WarmEngine): Promise<void> {
-    const retiring = this.#retire(engine)
+  async #retireTracked(engine: WarmEngine, reason: string): Promise<void> {
+    const retiring = this.#retire(engine, reason)
       .catch(() => undefined)
       .finally(() => {
         if (this.#retiring.get(engine.threadId) === retiring) {

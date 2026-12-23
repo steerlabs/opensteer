@@ -22,6 +22,7 @@ import type { ModelRef } from "./protocol.js";
 import {
   opencodeCompatibleProviderId,
   opencodeCompatibleSourceId,
+  opencodeLocalSourceId,
   opencodeProviderId,
 } from "./sources.js";
 
@@ -287,9 +288,16 @@ export function opencodeAgentToolsConfiguration(url: string, authorizationFile: 
 }
 
 export function opencodeModel(sourceId: string, selection: ModelSelection): ModelRef {
+  const native = selection.nativeModelId ?? selection.modelId;
+  const separator = sourceId === opencodeLocalSourceId ? native.indexOf("/") : -1;
   return {
-    providerID: opencodeProviderId(sourceId),
-    id: selection.nativeModelId ?? selection.modelId,
+    providerID:
+      separator > 0
+        ? native.slice(0, separator)
+        : sourceId === opencodeLocalSourceId
+          ? selection.providerId
+          : opencodeProviderId(sourceId),
+    id: separator > 0 ? native.slice(separator + 1) : native,
     ...(typeof selection.options.effort === "string" ? { variant: selection.options.effort } : {}),
   };
 }

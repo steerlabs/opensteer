@@ -1,9 +1,9 @@
-import { canRespondToRequests } from "@opensteer/client/host";
-import { useThreadHandoff, useThreadTranscript } from "@opensteer/client/react";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   accountRefreshRequest,
-  reviewExecutionSwitch,
+  applyTaskExecution,
+  hostMessageOutbox,
+  newTaskExecution,
   FAVORITES_BROWSER_ID,
   modelSettings,
   routeOnAccount,
@@ -14,8 +14,6 @@ import {
   accessModeUnavailableReason,
   placementForSelection,
   selectionForRoute,
-  resolveExecutionSelection,
-  runsChosenExecution,
   selectionForModel,
   threadPlacementOptions,
   unwrapRpcResult,
@@ -26,9 +24,9 @@ import {
   type ThreadPlacementOption,
   type ThreadSummary,
 } from "@opensteer/client/host";
-import { useHostSnapshot } from "@opensteer/client/react";
+import { useHostSnapshot, useTaskExecution } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
-import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
+import type { ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import {
@@ -41,9 +39,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { BackHandler, Pressable, StyleSheet, View } from "react-native";
-import { space, touchTarget } from "../theme.js";
-import { firstMessageExecution } from "../thread/first-message.js";
+import { BackHandler, StyleSheet, View } from "react-native";
+import { newTaskDraftKey } from "../client/thread-drafts.js";
+import { homeDraftId } from "../home/home-draft.js";
+import { space } from "../theme.js";
 import {
   cancelFirstMessagePickerAttempt,
   finishFirstMessagePickerAttempt,
@@ -57,14 +56,12 @@ import {
   type PickerStep,
   type ThreadModelPicker,
 } from "../thread/settings/settings-controller.js";
-import { useThreadMutation } from "../thread/thread-mutation-registry.js";
-import type { MobileClientState } from "../client/mobile-client.js";
+import { useDraftPick } from "../thread/use-draft-pick.js";
 import { useConnectionReady } from "../ui/connection-live.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { ActionLine } from "../ui/action-line.js";
-import { unreadyIssue } from "../ui/client-feedback.js";
-import { AppText, DisplayTitle, Notice, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
 import { SearchField } from "../ui/search-field.js";
 import { SheetGroup, SheetScroll } from "../ui/sheet-scroll.js";
 import {
@@ -123,8 +120,6 @@ function SubscribedThreadSettings(props: {
   readonly threadId: string;
 }): ReactNode {
   const { snapshot } = useHostSnapshot(props.hostClient);
-  // Keeps the task's runs current, so a review can say whether a reply is in progress.
-  useThreadTranscript(props.hostClient, props.threadId);
   const navigation = useNavigation();
   const ready = useConnectionReady(props.hostClient.connection);
   const userId = snapshot.user?.id ?? null;
@@ -141,7 +136,7 @@ function SubscribedThreadSettings(props: {
         title={pickerSheetTitle}
       />
     );
-  if (thread === null) {
+  if (thread === null || userId === null) {
     const loading =
       snapshot.connection !== "offline" && snapshot.threadLookups[props.threadId] === undefined;
     return (
@@ -156,9 +151,10 @@ function SubscribedThreadSettings(props: {
   return (
     <ModelPickerForUser
       {...props}
-      key={`${props.deploymentId}:${userId ?? "signed-out"}:${props.threadId}`}
+      key={`${props.deploymentId}:${userId}:${props.threadId}`}
       snapshot={snapshot}
       thread={thread}
+      userId={userId}
     />
   );
 }
@@ -176,6 +172,7 @@ interface PickerForUserProps {
   readonly snapshot: HostSnapshot;
   readonly thread: ThreadSummary;
   readonly threadId: string;
+  readonly userId: string;
 }
 
 const firstStep: PickerStep = { kind: "engines" };
@@ -193,8 +190,7 @@ function usePickerBrowsing(conversation: boolean, onMove: () => void) {
   const [query, setQuery] = useState("");
   const [expandedProviders, setExpandedProviders] = useState<ReadonlySet<string> | null>(null);
   const [olderShown, setOlderShown] = useState<ReadonlySet<string>>(noneShown);
-  // A model with something to set keeps the sheet open for it, and Done is then the way out. Kept
-  // here, so it outlives the review a switch may stop for.
+  // A model with something to set keeps the sheet open for it, and Done is then the way out.
   const [picked, setPicked] = useState(false);
   // The computers whose models were looked at again since the sheet opened.
   const revalidated = useRef<Set<string>>(new Set());
@@ -246,523 +242,164 @@ function hasSettings(route: ExecutionRoute): boolean {
   return modelSettings(route.model, {}).length > 0;
 }
 
+/** Turns what the reader taps into the whole choice it makes. */
+function usePickerChoices(input: {
+  readonly close: () => void;
+  readonly displayed: ExecutionSelection | null;
+  readonly history: HostSnapshot["executionPreferences"]["history"];
+  readonly onFailure: (words: string) => void;
+  readonly onPick: (selection: ExecutionSelection) => void;
+  readonly picker: ThreadModelPicker;
+}) {
+  const latest = useRef(input);
+  latest.current = input;
+  const { currentRoute } = input.picker;
+  return {
+    chooseAccount: useCallback((row: AccountRow): void => {
+      const { displayed, history, onFailure, onPick } = latest.current;
+      if (row.selected) return;
+      if (row.action.kind !== "choose-model") return onFailure(row.action.reason);
+      const route = routeOnAccount(row.placement, displayed, history);
+      if (!route) return;
+      onPick(selectionForRoute(route, displayed, history));
+      void Haptics.selectionAsync();
+    }, []),
+    chooseModel: useCallback((row: ModelRow): void => {
+      const { close, displayed, history, onFailure, onPick } = latest.current;
+      if (row.unavailable !== null) return onFailure(row.unavailable);
+      onPick(selectionForRoute(row.route, displayed, history));
+      void Haptics.selectionAsync();
+      if (!hasSettings(row.route)) close();
+    }, []),
+    changeOption: useCallback(
+      (id: string, value: boolean | string): void => {
+        const { displayed, onFailure, onPick, picker } = latest.current;
+        const route = picker.currentRoute;
+        if (route === null || displayed === null) return;
+        // An option menu can outlive a choice made on another device. Its old value never brings
+        // the old account or model back.
+        if (
+          route.placement.harnessInstanceId !== currentRoute?.placement.harnessInstanceId ||
+          route.model.providerId !== currentRoute.model.providerId ||
+          route.model.modelId !== currentRoute.model.modelId
+        )
+          return onFailure(
+            "The selected model or account changed. Review its options and try again.",
+          );
+        onPick({
+          ...displayed,
+          modelSelection: selectionForModel(
+            route.model,
+            withSetting(
+              route.model,
+              displayed.modelSelection.options,
+              typeof value === "boolean" ? { id, on: value } : { id, value },
+            ),
+          ),
+        });
+      },
+      [currentRoute],
+    ),
+  };
+}
+
+/** The hardware Back button leaves the inner step first, only while the sheet is in front. */
+function useStepBack(step: PickerStep, back: () => void): void {
+  useFocusEffect(
+    useCallback(() => {
+      if (step.kind === "engines") return undefined;
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        back();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [back, step.kind]),
+  );
+}
+
+/**
+ * The AI of a task's next message. A pick edits that message's draft, so nothing is confirmed
+ * here and nothing waits for the computer. Voice sends no message to carry one, so there it
+ * becomes the conversation's own at once.
+ */
 function ModelPickerForUser(props: PickerForUserProps): ReactNode {
   const navigation = useNavigation();
-  const client = useMobileClient();
+  const { drafts } = useMobileClient();
+  const { hostClient, snapshot, thread, threadId } = props;
   const [failure, setFailure] = useState<string | null>(null);
   const browsing = usePickerBrowsing(
     props.conversation,
     useCallback(() => setFailure(null), []),
   );
   const { back, step } = browsing;
-  const [applyingKey, setApplyingKey] = useState<string | null>(null);
-  // A choice that would start the AI fresh, held until the reader has read
-  // what that means. Dismissing it changes nothing at all.
-  const [review, setReview] = useState<ExecutionSwitchReview | null>(null);
-  const mutationInFlight = useRef(false);
-  const mounted = useRef(false);
-  const scope = useMemo(
-    () => ({
-      deploymentId: props.deploymentId,
-      threadId: props.threadId,
-      userId: props.snapshot.user?.id ?? null,
-    }),
-    [props.deploymentId, props.snapshot.user?.id, props.threadId],
-  );
-  const { gate, owner } = useThreadMutation(scope);
-  const handoff = useThreadHandoff(props.hostClient, props.threadId);
-  const displayed = useMemo(
-    () => (handoff.selection ? { ...props.thread, ...handoff.selection } : props.thread),
-    [props.thread, handoff.selection],
-  );
-
-  // Set on mount rather than at creation, so StrictMode's replayed effect
-  // leaves a mounted sheet able to report its own failures.
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const placements = useMemo(
-    () => threadPlacements(props.snapshot, props.thread),
-    [props.snapshot, props.thread],
-  );
-  const disabledReason = settingsDisabledReason({
-    canRespond: canRespondToRequests(props.snapshot),
-    mutationOwner: owner,
-    kind: "thread",
-    thread: props.thread,
-  });
-  const picker = useMemo(
-    () =>
-      buildThreadModelPicker({
-        placements,
-        preferences: props.snapshot.executionPreferences,
-        ...browsing.build,
-        subject: { kind: "thread", thread: displayed },
-      }),
-    [browsing.build, displayed, placements, props.snapshot.executionPreferences],
-  );
-
-  // Bound to focus, so a picker under another screen never takes its back press.
-  useFocusEffect(
-    useCallback(() => {
-      if (step.kind === "engines" && review === null) return undefined;
-      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (review !== null) setReview(null);
-        else back();
-        return true;
-      });
-      return () => subscription.remove();
-    }, [back, review, step.kind]),
-  );
-
+  useStepBack(step, back);
   const close = useCallback((): void => {
     if (navigation.isFocused()) navigation.goBack();
   }, [navigation]);
-
-  const liveMutationContext = useCallback(():
-    | {
-        readonly placements: readonly ThreadPlacementOption[];
-        readonly thread: ThreadSummary;
-      }
-    | { readonly error: string } => {
-    const unsent = notSent(client.getSnapshot().selection, {
-      deploymentId: props.deploymentId,
-      hostClient: props.hostClient,
-    });
-    if (unsent !== null) return { error: unsent };
-    const snapshot = props.hostClient.getSnapshot();
-    if (snapshot.user?.id !== props.snapshot.user?.id) {
-      return { error: "The signed-in user changed. Choose the model again." };
-    }
-    if (readOnlyVoice(snapshot, props.threadId)) return { error: earlierCalls };
-    const thread = snapshot.threads.find(({ id }) => id === props.threadId);
-    if (thread === undefined) return { error: "This thread is no longer here." };
-    const reason = settingsDisabledReason({
-      canRespond: canRespondToRequests(snapshot),
-      mutationOwner: null,
-      kind: "thread",
-      thread,
-    });
-    if (reason !== null) return { error: reason };
-    return { placements: threadPlacements(snapshot, thread), thread };
-  }, [client, props.deploymentId, props.hostClient, props.snapshot.user?.id, props.threadId]);
-
-  /**
-   * Applies the whole route after validating the live catalog. Option changes
-   * keep the sheet open so the new value is read where it was set.
-   */
-  const dispatchRoute = useCallback(
-    (
-      requested: ExecutionRoute,
-      change: {
-        readonly busyKey: string;
-        readonly closeOnSuccess: boolean;
-        readonly optionValues?: ModelSelection["options"];
-      },
-      /** Set once the reader has read the consequence and confirmed it. */
-      reviewed?: ExecutionSwitchReview,
-    ): void => {
-      if (mutationInFlight.current) return;
-      const live = liveMutationContext();
-      if ("error" in live) {
-        setFailure(live.error);
-        return;
-      }
-      const chosen = handoff.selection ?? live.thread;
-      // An option menu can outlive a selection changed by another client.
-      // Its old value must never switch this thread back to the old account/model.
-      if (
-        change.optionValues !== undefined &&
-        (chosen.environmentId !== requested.placement.environmentId ||
-          chosen.harnessInstanceId !== requested.placement.harnessInstanceId ||
-          chosen.modelSelection.providerId !== requested.model.providerId ||
-          chosen.modelSelection.modelId !== requested.model.modelId)
-      ) {
-        setFailure("The selected model or account changed. Review its options and try again.");
-        return;
-      }
-      const placement = live.placements.find(
-        (candidate) =>
-          candidate.environmentId === requested.placement.environmentId &&
-          candidate.harnessInstanceId === requested.placement.harnessInstanceId,
-      );
-      if (!placement?.available) {
-        setFailure("That AI account is not available right now. Choose another account.");
-        return;
-      }
-      const descriptor = placement.models.find(
-        (candidate) =>
-          candidate.providerId === requested.model.providerId &&
-          candidate.modelId === requested.model.modelId,
-      );
-      if (descriptor === undefined || descriptor.unavailableReason) {
-        setFailure(
-          descriptor?.unavailableReason ?? "That model is no longer available on this AI account.",
-        );
-        return;
-      }
-      const current: ExecutionSelection = {
-        environmentId: live.thread.environmentId,
-        harnessInstanceId: live.thread.harnessInstanceId,
-        modelSelection: live.thread.modelSelection,
-      };
-      const route = { model: descriptor, placement };
-      const selected = selectionForRoute(
-        route,
-        handoff.selection ?? current,
-        props.hostClient.getSnapshot().executionPreferences.history,
-      );
-      const next = {
-        ...selected,
-        modelSelection: selectionForModel(descriptor, {
-          ...(change.optionValues ?? selected.modelSelection.options),
-        }),
-      };
-      const outcome = reviewExecutionSwitch({
-        thread: live.thread,
-        placements: live.placements,
-        selection: next,
-        runQueue: [],
-      });
-      if (outcome.kind === "unavailable") {
-        setFailure(outcome.detail);
-        return;
-      }
-      const startsFresh = outcome.kind === "incompatible";
-      const accessReason = accessModeUnavailableReason(live.thread.accessMode, placement);
-      const pending = startsFresh && accessReason === null;
-      const pickingBack =
-        handoff.selection &&
-        runsChosenExecution(
-          live.thread,
-          { selection: next, accessMode: live.thread.accessMode },
-          live.placements,
-        );
-      if (
-        !reviewed &&
-        props.snapshot.voiceThreadId !== props.threadId &&
-        (pending || pickingBack)
-      ) {
-        if (pickingBack) handoff.cancel();
-        else handoff.stage(live.thread, next, live.placements);
-        setFailure(null);
-        if (change.optionValues === undefined) void Haptics.selectionAsync();
-        if (change.closeOnSuccess) close();
-        return;
-      }
-      if ((startsFresh || accessReason !== null) && reviewed === undefined) {
-        setReview({
-          change,
-          engineName: placement.engineName,
-          accountName: placement.accountName,
-          currentEngineName:
-            live.placements.find((p) => p.harnessInstanceId === live.thread.harnessInstanceId)
-              ?.engineName ?? live.thread.harnessLabel,
-          expectedProviderSessionId: live.thread.providerSessionId,
-          expectedSelection: current,
-          expectedAccessMode: live.thread.accessMode,
-          kind: "switch",
-          replying: runningHere(props.hostClient, props.threadId),
-          requested,
-          startsFresh,
-          accessReason,
-          accessMode: accessReason === null ? live.thread.accessMode : null,
-        });
-        return;
-      }
-      if (
-        reviewed !== undefined &&
-        (live.thread.providerSessionId !== reviewed.expectedProviderSessionId ||
-          !runsChosenExecution(
-            live.thread,
-            { accessMode: reviewed.expectedAccessMode, selection: reviewed.expectedSelection },
-            live.placements,
-          ))
-      ) {
-        setFailure("This conversation changed. Choose the model again to review it.");
-        return;
-      }
-      const targetAccess = reviewed?.accessMode ?? live.thread.accessMode;
-      const accessUnavailable = accessModeUnavailableReason(targetAccess, placement);
-      if (accessUnavailable !== null) {
-        setFailure(accessUnavailable);
-        return;
-      }
-      const claim = gate.acquire("settings");
-      if (claim === null) return;
-      mutationInFlight.current = true;
-      setApplyingKey(change.busyKey);
-      setFailure(null);
-
-      void (async () => {
-        let validated = resolveExecutionSelection(next, live.placements);
-        if (validated === null)
-          throw new SettingsChanged("That choice is no longer available. Choose another.");
-        if (targetAccess !== live.thread.accessMode) {
-          await props.hostClient.updateThreadAccess(props.threadId, targetAccess);
-          const refreshed = liveMutationContext();
-          if ("error" in refreshed) throw new SettingsChanged(refreshed.error);
-          const target = placementForSelection(refreshed.placements, next);
-          validated = resolveExecutionSelection(next, refreshed.placements);
-          if (!target?.available || validated === null) {
-            throw new SettingsChanged("That choice is no longer available. Choose another.");
-          }
-          const reason = accessModeUnavailableReason(targetAccess, target);
-          if (reason !== null) throw new SettingsChanged(reason);
-          if (
-            refreshed.thread.providerSessionId !== live.thread.providerSessionId ||
-            !runsChosenExecution(
-              refreshed.thread,
-              { accessMode: targetAccess, selection: current },
-              refreshed.placements,
-            )
-          ) {
-            throw new SettingsChanged(
-              "This conversation changed. Choose the model again to review it.",
-            );
-          }
-        }
-        const execution = {
-          harnessInstanceId: validated.harnessInstanceId,
-          modelSelection: validated.modelSelection,
-        };
-        return reviewed === undefined
-          ? props.hostClient.updateThreadExecution(props.threadId, execution)
-          : props.hostClient.updateThreadExecution(props.threadId, execution, {
-              expectedProviderSessionId: reviewed.expectedProviderSessionId,
-            });
-      })()
-        .then(() => {
-          if (!handoff.freshContext || reviewed) handoff.cancel();
-          if (change.optionValues === undefined) void Haptics.selectionAsync();
-          if (change.closeOnSuccess) close();
-        })
-        .catch((error: unknown) => {
-          if (mounted.current) {
-            setFailure(changeFailure(error));
-          }
-        })
-        .finally(() => {
-          mutationInFlight.current = false;
-          if (mounted.current) setApplyingKey(null);
-          gate.release(claim);
-        });
-    },
-    [
-      close,
-      gate,
-      handoff,
-      liveMutationContext,
-      props.hostClient,
-      props.snapshot.voiceThreadId,
-      props.threadId,
-    ],
+  const voice = snapshot.voiceThreadId === threadId;
+  const placements = useMemo(() => threadPlacements(snapshot, thread), [snapshot, thread]);
+  const control = useTaskExecution({
+    client: hostClient,
+    draft: useDraftPick(drafts, props.deploymentId, props.userId, threadId),
+    onError: useCallback((error: unknown) => setFailure(changeFailure(error)), []),
+    outbox: hostMessageOutbox(hostClient),
+    placements,
+    thread,
+  });
+  const { accessMode, keptAccessMode } = control;
+  // Shown at once, while it is on its way to the computer.
+  const [applying, setApplying] = useState<ExecutionSelection | null>(null);
+  const selection = applying ?? control.selection;
+  const applyNow = (next: ExecutionSelection): void => {
+    if (applying) return;
+    setApplying(next);
+    setFailure(null);
+    void applyTaskExecution(hostClient, thread, next, placements)
+      .catch((error: unknown) => setFailure(changeFailure(error)))
+      .finally(() => setApplying(null));
+  };
+  const picker = useMemo(
+    () =>
+      buildThreadModelPicker({
+        accessMode: keptAccessMode,
+        placements,
+        preferences: snapshot.executionPreferences,
+        ...browsing.build,
+        subject: { kind: "thread", selection, thread },
+      }),
+    [browsing.build, keptAccessMode, placements, selection, snapshot.executionPreferences, thread],
   );
-
-  const chooseModel = useCallback(
-    (row: ModelRow): void => {
-      if (row.blockedReason !== null) {
-        setFailure(row.blockedReason);
-        return;
-      }
-      const settings = hasSettings(row.route);
-      if (row.selected) {
-        if (!settings) close();
-        return;
-      }
-      dispatchRoute(row.route, { busyKey: row.key, closeOnSuccess: !settings });
-    },
-    [close, dispatchRoute],
-  );
-
-  const chooseAccount = useCallback(
-    (row: AccountRow): void => {
-      if (row.selected) return;
-      if (row.action.kind !== "choose-model") {
-        setFailure(row.action.reason);
-        return;
-      }
-      const route = routeOnAccount(
-        row.placement,
-        picker.currentRoute
-          ? {
-              environmentId: picker.currentRoute.placement.environmentId,
-              harnessInstanceId: picker.currentRoute.placement.harnessInstanceId,
-              modelSelection: displayed.modelSelection,
-            }
-          : null,
-        props.snapshot.executionPreferences.history,
-      );
-      if (route) dispatchRoute(route, { busyKey: row.key, closeOnSuccess: false });
-    },
-    [
-      dispatchRoute,
-      picker.currentRoute,
-      displayed.modelSelection,
-      props.snapshot.executionPreferences.history,
-    ],
-  );
-
-  const changeOption = useCallback(
-    (id: string, value: boolean | string): void => {
-      const variant = picker.currentRoute;
-      if (variant === null) return;
-      dispatchRoute(variant, {
-        busyKey: `option:${id}`,
-        closeOnSuccess: false,
-        optionValues: withSetting(
-          variant.model,
-          displayed.modelSelection.options,
-          typeof value === "boolean" ? { id, on: value } : { id, value },
-        ),
-      });
-    },
-    [dispatchRoute, picker.currentRoute, displayed.modelSelection.options],
-  );
-
-  const changeAccess = useCallback(
-    (mode: ThreadAccessMode): void => {
-      if (mutationInFlight.current) return;
-      const live = liveMutationContext();
-      if ("error" in live) {
-        setFailure(live.error);
-        return;
-      }
-      if (
-        live.thread.harnessInstanceId !== props.thread.harnessInstanceId ||
-        live.thread.accessMode !== props.thread.accessMode
-      ) {
-        setFailure("This conversation changed. Review its access and try again.");
-        return;
-      }
-      const placement = live.placements.find(
-        (candidate) => candidate.harnessInstanceId === live.thread.harnessInstanceId,
-      );
-      const reason = accessModeUnavailableReason(
-        mode,
-        placement ?? { accessModes: null, engineName: props.thread.harnessLabel },
-      );
-      if (reason !== null) {
-        setFailure(reason);
-        return;
-      }
-      if (mode === live.thread.accessMode) return;
-      const claim = gate.acquire("settings");
-      if (claim === null) return;
-      mutationInFlight.current = true;
-      setApplyingKey("access");
-      setFailure(null);
-      void props.hostClient
-        .updateThreadAccess(props.threadId, mode)
-        .then(() => {
-          void Haptics.selectionAsync();
-        })
-        .catch((error: unknown) => {
-          if (mounted.current) setFailure(changeFailure(error));
-        })
-        .finally(() => {
-          mutationInFlight.current = false;
-          if (mounted.current) setApplyingKey(null);
-          gate.release(claim);
-        });
-    },
-    [gate, liveMutationContext, props.hostClient, props.thread, props.threadId],
-  );
-
-  // The AI this conversation is on, offered as something to start over on. It
-  // is the recovery for a native session whose start is uncertain, and it must
-  // not need a detour through another engine and back.
-  const currentPlacement =
-    placements.find(
-      (placement) => placement.harnessInstanceId === props.thread.harnessInstanceId,
-    ) ?? null;
-  const startFresh = useCallback((): void => {
-    const variant = picker.currentRoute;
-    const current =
-      placements.find(
-        (placement) => placement.harnessInstanceId === props.thread.harnessInstanceId,
-      ) ?? null;
-    if (variant === null || current === null || !current.available) {
-      setFailure("This AI is not available right now, so it cannot be started fresh.");
-      return;
-    }
-    setReview({
-      accountName: current.accountName,
-      change: { busyKey: "fresh", closeOnSuccess: true },
-      currentEngineName: current.engineName,
-      engineName: current.engineName,
-      expectedProviderSessionId: props.thread.providerSessionId,
-      kind: "fresh",
-      replying: runningHere(props.hostClient, props.threadId),
-      requested: variant,
-      startsFresh: true,
-      accessReason: accessModeUnavailableReason(props.thread.accessMode, current),
-      accessMode:
-        accessModeUnavailableReason(props.thread.accessMode, current) === null
-          ? props.thread.accessMode
-          : null,
-      expectedAccessMode: props.thread.accessMode,
-      expectedSelection: {
-        environmentId: props.thread.environmentId,
-        harnessInstanceId: props.thread.harnessInstanceId,
-        modelSelection: props.thread.modelSelection,
-      },
-    });
-  }, [picker.currentRoute, placements, props.hostClient, props.thread, props.threadId]);
-
-  if (review !== null) {
-    return (
-      <ExecutionSwitchReviewPanel
-        onCancel={() => setReview(null)}
-        onClose={close}
-        onConfirm={(accessMode) => {
-          const confirmed = { ...review, accessMode };
-          setReview(null);
-          dispatchRoute(confirmed.requested, confirmed.change, confirmed);
-        }}
-        review={review}
-      />
-    );
-  }
+  const { changeOption, chooseAccount, chooseModel } = usePickerChoices({
+    close,
+    displayed: selection,
+    history: snapshot.executionPreferences.history,
+    onFailure: setFailure,
+    onPick: voice ? applyNow : control.pick,
+    picker,
+  });
 
   return (
     <ModelPickerList
-      accessMode={props.thread.accessMode}
-      accessPlacement={currentPlacement}
-      onChangeAccess={changeAccess}
-      startedByOther={props.thread.startedByOther}
-      applyingKey={applyingKey}
-      disabledReason={applyingKey === null ? disabledReason : "Updating thread settings…"}
+      onUpdateEngine={() => navigation.navigate("SettingsAI", { deploymentId: props.deploymentId })}
+      accessMode={accessMode}
+      accessPlacement={placementForSelection(placements, selection)}
+      onChangeAccess={control.pickAccessMode}
+      startedByOther={thread.startedByOther}
+      disabledReason={applying ? "Updating thread settings…" : settingsDisabledReason(thread)}
       failure={failure}
-      hostClient={props.hostClient}
+      hostClient={hostClient}
       onFailure={setFailure}
       footer={
-        !handoff.selection && picker.step.kind === "conversation" && currentPlacement !== null ? (
-          <View style={styles.freshStart}>
-            {props.snapshot.voiceThreadId !== props.threadId ? (
-              <SecondaryButton
-                disabled={disabledReason !== null}
-                label="Clear context for next message"
-                onPress={() => {
-                  handoff.clearContext();
-                  close();
-                }}
-              />
-            ) : null}
-            <SecondaryButton
-              disabled={disabledReason !== null}
-              label={`Start fresh with ${currentPlacement.engineName}`}
-              onPress={startFresh}
-            />
-            <AppText role="caption" tone="muted">
-              Start a new session with recent messages.
-            </AppText>
-          </View>
-        ) : null
+        voice || control.freshContext ? null : (
+          <SecondaryButton
+            disabled={thread.status === "archived"}
+            label="Clear context for the next message"
+            onPress={() => {
+              control.setFreshContext(true);
+              close();
+            }}
+          />
+        )
       }
       onAccount={chooseAccount}
       onBack={step.kind === "engines" ? null : back}
@@ -773,8 +410,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       browsing={browsing}
       picker={picker}
       engineFixed={
-        props.snapshot.voiceThreadId === props.threadId &&
-        placements.every((placement) => placement.driverKind === placements[0]?.driverKind)
+        voice && placements.every(({ driverKind }) => driverKind === placements[0]?.driverKind)
       }
     />
   );
@@ -796,112 +432,6 @@ function threadPlacements(
   );
 }
 
-/**
- * A choice that ends this conversation's native session, held for review.
- * Everything it names is a fact the picker already had; nothing is invented.
- * `fresh` is the same consequence asked for on the AI already in use.
- */
-interface ExecutionSwitchReview {
-  readonly accountName: string;
-  readonly change: {
-    readonly busyKey: string;
-    readonly closeOnSuccess: boolean;
-    readonly optionValues?: ModelSelection["options"];
-  };
-  readonly currentEngineName: string;
-  readonly engineName: string;
-  readonly expectedProviderSessionId: string | null;
-  readonly kind: "fresh" | "switch";
-  /** A reply is in progress, which finishes on the AI it started with. */
-  readonly replying: boolean;
-  readonly requested: ExecutionRoute;
-  readonly startsFresh: boolean;
-  readonly accessReason: string | null;
-  readonly accessMode: ThreadAccessMode | null;
-  readonly expectedAccessMode: ThreadAccessMode;
-  readonly expectedSelection: ExecutionSelection;
-}
-
-/** Whether a reply is under way, which finishes before a fresh start. */
-function runningHere(client: HostClient, threadId: string): boolean {
-  return (client.getThreadTranscript(threadId)?.getSnapshot().runQueue.length ?? 0) > 0;
-}
-
-/**
- * The review step, in the picker rather than over it.
- *
- * It says what is kept and what starts over, and nothing else: no claim that
- * memory transfers, that nothing changes, or that the new engine has caught
- * up. Keeping the current AI is the first, plainest action.
- */
-function ExecutionSwitchReviewPanel(props: {
-  readonly onCancel: () => void;
-  readonly onClose: () => void;
-  readonly onConfirm: (accessMode: ThreadAccessMode) => void;
-  readonly review: ExecutionSwitchReview;
-}): ReactNode {
-  const { review } = props;
-  const fresh = review.kind === "fresh";
-  const [accessMode, setAccessMode] = useState(review.accessMode);
-  return (
-    <SheetScroll bar={<SheetBar onClose={props.onClose} title="AI" />}>
-      <View style={styles.reviewWords}>
-        <DisplayTitle size="small">
-          {fresh
-            ? `Start fresh with ${review.engineName}?`
-            : `Use ${review.engineName} for this conversation?`}
-        </DisplayTitle>
-        {review.startsFresh ? (
-          <AppText role="secondary" tone="muted">
-            Your messages stay here. {review.engineName} starts fresh, with recent messages, your
-            shared notes, and access to earlier conversation.
-            {review.replying ? " The reply in progress finishes first." : null}
-          </AppText>
-        ) : null}
-        <AppText role="secondary" tone="muted">
-          {review.accountName}
-        </AppText>
-      </View>
-      {review.accessReason === null ? null : (
-        <>
-          <AppText role="secondary" tone="danger">
-            {review.accessReason}. Choose an access mode.
-          </AppText>
-          <SheetGroup label="Access">
-            {accessModeOptions
-              .filter(
-                (option) =>
-                  accessModeUnavailableReason(option.mode, review.requested.placement) === null,
-              )
-              .map((option) => (
-                <PickerChoice
-                  key={option.mode}
-                  onPress={() => setAccessMode(option.mode)}
-                  selected={accessMode === option.mode}
-                  title={option.label}
-                />
-              ))}
-          </SheetGroup>
-        </>
-      )}
-      <View style={styles.reviewActions}>
-        <PrimaryButton
-          disabled={accessMode === null}
-          label={fresh ? "Start fresh" : `Use ${review.engineName}`}
-          onPress={() => {
-            if (accessMode !== null) props.onConfirm(accessMode);
-          }}
-        />
-        <Pressable accessibilityRole="button" onPress={props.onCancel} style={styles.reviewCancel}>
-          <AppText role="secondaryMedium" tone="ember">
-            {fresh ? "Keep this session" : `Keep ${review.currentEngineName}`}
-          </AppText>
-        </Pressable>
-      </View>
-    </SheetScroll>
-  );
-}
-
 interface CurrentSettingsProps {
   readonly accessMode: ThreadAccessMode;
   readonly accessPlacement: ThreadPlacementOption | null;
@@ -911,7 +441,6 @@ interface CurrentSettingsProps {
 
 function ModelPickerList(
   props: CurrentSettingsProps & {
-    readonly applyingKey: string | null;
     readonly disabledReason: string | null;
     /** This Thread cannot change engines, so the picker offers only models. */
     readonly engineFixed?: boolean;
@@ -926,6 +455,8 @@ function ModelPickerList(
     readonly onDismissFailure: () => void;
     readonly onFailure: (failure: string | null) => void;
     readonly onModel: (row: ModelRow) => void;
+    /** Opens the settings an engine is updated in. */
+    readonly onUpdateEngine: () => void;
     readonly browsing: PickerBrowsing;
     readonly picker: ThreadModelPicker;
   },
@@ -1038,7 +569,6 @@ function ModelPickerList(
   const { account, engineAccounts } = picker.menu;
   const { recovery } = picker;
   const openSettings = modelOptionRows({
-    applyingKey: props.applyingKey,
     disabledReason: props.disabledReason,
     onChange: props.onChangeOption,
     onDone: browsing.picked ? props.onClose : null,
@@ -1052,8 +582,8 @@ function ModelPickerList(
     left -= rows.length;
     return drawn.flatMap((row) => [
       <ModelChoice
-        detail={row.blockedReason ?? row.detail}
-        disabled={disabled || row.blockedReason !== null}
+        detail={row.unavailable ?? row.detail}
+        disabled={disabled || row.unavailable !== null}
         favorite={row.favorite}
         isNew={row.isNew}
         key={row.key}
@@ -1130,6 +660,7 @@ function ModelPickerList(
                 detailTone={row.exhausted ? "danger" : "muted"}
                 disabled={disabled}
                 key={row.key}
+                limits={row.limits}
                 onPress={() => chooseAccount(row)}
                 selected={row.selected}
                 title={row.title}
@@ -1186,12 +717,9 @@ function ModelPickerList(
               recovery={recovery}
             />
           )}
-          {searching || picker.menu.browsed === null ? null : (
-            <UpdateRequired
-              engineName={picker.menu.browsed.name}
-              models={picker.menu.updateRequiredModels}
-            />
-          )}
+          {picker.menu.updatesRequired.map((update) => (
+            <UpdateRequired key={update.key} onUpdate={props.onUpdateEngine} update={update} />
+          ))}
           {searching && picker.models.length === 0 ? (
             <AppText role="secondary" style={styles.empty} tone="muted">
               No models match “{browsing.query.trim()}”.
@@ -1291,7 +819,7 @@ function useQuietRefresh(
 
 /**
  * Which AI a first message starts its Thread on, chosen before that Thread
- * exists. A choice becomes the person's latest task default.
+ * exists. The pick is that message's draft's own, and Send carries it.
  */
 export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
   const { deploymentId, environmentId, pickerAttemptId, conversation } = props.route.params;
@@ -1316,68 +844,79 @@ export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
   );
 }
 
-function SubscribedNewThread(props: {
+interface NewThreadProps {
   readonly conversation: boolean;
   readonly deploymentId: string;
   readonly environmentId?: string;
   readonly hostClient: HostClient;
   readonly pickerAttemptId?: string;
-}): ReactNode {
+}
+
+/** The draft is one person's, so another sign-in under this sheet starts it over. */
+function SubscribedNewThread(props: NewThreadProps): ReactNode {
   const { snapshot } = useHostSnapshot(props.hostClient);
   const navigation = useNavigation();
+  const userId = snapshot.user?.id;
+  return userId === undefined ? (
+    <UnavailableSheet onDone={() => navigation.goBack()} />
+  ) : (
+    <NewThreadPicker {...props} key={userId} snapshot={snapshot} userId={userId} />
+  );
+}
+
+function NewThreadPicker(
+  props: NewThreadProps & { readonly snapshot: HostSnapshot; readonly userId: string },
+): ReactNode {
+  const { snapshot } = props;
+  const navigation = useNavigation();
   const client = useMobileClient();
-  const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
+  const { drafts } = client;
   const [failure, setFailure] = useState<string | null>(null);
   const browsing = usePickerBrowsing(
     props.conversation,
     useCallback(() => setFailure(null), []),
   );
   const { back, step } = browsing;
-  const [applyingKey, setApplyingKey] = useState<string | null>(null);
-  const working = useRef(false);
+  useStepBack(step, back);
   const mounted = useRef(false);
-  const pickerUserId = useRef(snapshot.user?.id ?? null);
-  const acceptedChoice = useRef<ExecutionSelection | null>(null);
-  const pendingChoice = useRef<Promise<ExecutionSelection | null> | null>(null);
+  const accepted = useRef<ExecutionSelection | null>(null);
+  const { pick, write } = useDraftPick(
+    drafts,
+    props.deploymentId,
+    props.userId,
+    newTaskDraftKey(homeDraftId),
+  );
   const preferences = snapshot.executionPreferences;
   const execution = useMemo(
-    () => firstMessageExecution(snapshot, chosen, props.environmentId ?? null),
-    [chosen, props.environmentId, snapshot],
+    () => newTaskExecution({ ...snapshot, chosenEnvironmentId: props.environmentId ?? null }, pick),
+    [pick, props.environmentId, snapshot],
   );
-  const placements = execution.placements;
-  const pickerPreferences = useMemo(() => preferences, [preferences]);
+  const { keptAccessMode, placements } = execution;
   const displayed = execution.selection ?? execution.blocked;
-  const disabledReason = settingsDisabledReason({
-    canRespond: true,
-    kind: "draft",
-  });
   const picker = useMemo(
     () =>
       buildThreadModelPicker({
+        accessMode: keptAccessMode,
         placements,
-        preferences: pickerPreferences,
+        preferences,
         ...browsing.build,
         subject: { kind: "draft", selection: displayed },
       }),
-    [browsing.build, displayed, pickerPreferences, placements],
+    [browsing.build, displayed, keptAccessMode, placements, preferences],
   );
 
   const finishAttempt = useCallback(() => {
     if (props.pickerAttemptId === undefined) return;
     const current = client.getSnapshot().selection;
-    if (
-      current.deploymentId !== props.deploymentId ||
-      current.hostClient !== props.hostClient ||
-      props.hostClient.getSnapshot().user?.id !== pickerUserId.current
-    ) {
-      cancelFirstMessagePickerAttempt(props.pickerAttemptId);
-      return;
-    }
     finishFirstMessagePickerAttempt(
       props.pickerAttemptId,
-      pendingChoice.current ?? acceptedChoice.current,
+      current.deploymentId === props.deploymentId &&
+        current.hostClient === props.hostClient &&
+        props.hostClient.getSnapshot().user?.id === props.userId
+        ? accepted.current
+        : null,
     );
-  }, [client, props.deploymentId, props.hostClient, props.pickerAttemptId]);
+  }, [client, props.deploymentId, props.hostClient, props.pickerAttemptId, props.userId]);
   useEffect(() => {
     mounted.current = true;
     const leaving = navigation.addListener("beforeRemove", (event) => {
@@ -1403,223 +942,28 @@ function SubscribedNewThread(props: {
     finishAttempt();
     navigation.goBack();
   }, [finishAttempt, navigation]);
-  useFocusEffect(
-    useCallback(() => {
-      if (step.kind === "engines") return undefined;
-      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-        back();
-        return true;
-      });
-      return () => subscription.remove();
-    }, [back, step.kind]),
-  );
 
-  const chooseRoute = useCallback(
-    (
-      requested: ExecutionRoute,
-      change: {
-        readonly busyKey: string;
-        readonly optionValues?: ModelSelection["options"];
-        readonly keepOpen?: boolean;
-      },
-    ): void => {
-      if (working.current || disabledReason !== null) return;
-      const selected = client.getSnapshot().selection;
-      const live = props.hostClient.getSnapshot();
-      const unsent = notSent(selected, props);
-      if (unsent !== null) {
-        setFailure(unsent);
-        return;
-      }
-      if (live.user?.id !== pickerUserId.current) {
-        setFailure("The signed-in user changed. Choose the model again.");
-        return;
-      }
-      const livePlacements = threadPlacementOptions(live.environments, live.harnesses);
-      const placement = livePlacements.find(
-        (candidate) =>
-          candidate.environmentId === requested.placement.environmentId &&
-          candidate.harnessInstanceId === requested.placement.harnessInstanceId,
-      );
-      if (!placement?.available) {
-        setFailure("That AI account is not available right now. Choose another account.");
-        return;
-      }
-      const descriptor = placement.models.find(
-        (candidate) =>
-          candidate.providerId === requested.model.providerId &&
-          candidate.modelId === requested.model.modelId,
-      );
-      if (descriptor === undefined || descriptor.unavailableReason) {
-        setFailure(
-          descriptor?.unavailableReason ?? "That model is no longer available on this AI account.",
-        );
-        return;
-      }
-      if (change.optionValues !== undefined && displayed !== null) {
-        const latest = firstMessageExecution(live, chosen, props.environmentId ?? null).selection;
-        if (
-          latest !== null &&
-          (latest.environmentId !== displayed.environmentId ||
-            latest.harnessInstanceId !== displayed.harnessInstanceId ||
-            latest.modelSelection.providerId !== displayed.modelSelection.providerId ||
-            latest.modelSelection.modelId !== displayed.modelSelection.modelId)
-        ) {
-          setFailure("The selected model or account changed. Review its options and try again.");
-          return;
-        }
-      }
-      const selectedRoute = selectionForRoute(
-        { model: descriptor, placement },
-        displayed,
-        live.executionPreferences.history,
-      );
-      const next: ExecutionSelection = {
-        ...selectedRoute,
-        modelSelection: selectionForModel(descriptor, {
-          ...(change.optionValues ?? selectedRoute.modelSelection.options),
-        }),
-      };
-      const validated = resolveExecutionSelection(next, livePlacements);
-      if (validated === null) {
-        setFailure("That choice is no longer available. Choose another.");
-        return;
-      }
-      setChosen(validated);
-      working.current = true;
-      setApplyingKey(change.busyKey);
-      setFailure(null);
-      const saved = props.hostClient
-        .rememberExecution({ selection: validated })
-        .then(() => validated);
-      const outcome = saved.then(
-        () => {
-          acceptedChoice.current = validated;
-          if (mounted.current && change.optionValues === undefined && !change.keepOpen) close();
-          if (change.optionValues === undefined) void Haptics.selectionAsync();
-          return validated;
-        },
-        (error: unknown) => {
-          acceptedChoice.current = null;
-          if (mounted.current) {
-            setChosen(null);
-            setFailure(changeFailure(error));
-          }
-          return null;
-        },
-      );
-      pendingChoice.current = outcome;
-      void outcome.finally(() => {
-        if (pendingChoice.current === outcome) pendingChoice.current = null;
-        working.current = false;
-        if (mounted.current) setApplyingKey(null);
-      });
+  const { changeOption, chooseAccount, chooseModel } = usePickerChoices({
+    close,
+    displayed,
+    history: preferences.history,
+    onFailure: setFailure,
+    onPick: (selection) => {
+      accepted.current = selection;
+      write({ ...pick, selection }, pick);
     },
-    [chosen, client, close, disabledReason, displayed, props.deploymentId, props.hostClient],
-  );
-
-  const changeAccess = useCallback(
-    (mode: ThreadAccessMode): void => {
-      if (working.current) return;
-      const selected = client.getSnapshot().selection;
-      const live = props.hostClient.getSnapshot();
-      if (selected.deploymentId !== props.deploymentId || live.user?.id !== pickerUserId.current) {
-        setFailure("The computer or signed-in user changed. Reopen the draft to change access.");
-        return;
-      }
-      const unsent = notSent(selected, props);
-      if (unsent !== null) {
-        setFailure(unsent);
-        return;
-      }
-      const livePlacements = threadPlacementOptions(live.environments, live.harnesses);
-      const liveSelection = firstMessageExecution(
-        live,
-        chosen,
-        props.environmentId ?? null,
-      ).selection;
-      const placement =
-        liveSelection === null ? null : placementForSelection(livePlacements, liveSelection);
-      const reason = accessModeUnavailableReason(
-        mode,
-        placement ?? { accessModes: null, engineName: "This agent" },
-      );
-      if (reason !== null) {
-        setFailure(reason);
-        return;
-      }
-      if (mode === live.executionPreferences.accessMode) return;
-      working.current = true;
-      setApplyingKey("access");
-      setFailure(null);
-      // Closing a Send-opened picker waits for the same Host acknowledgement
-      // as model changes, so it cannot send under the previous access mode.
-      const outcome = props.hostClient.rememberExecution({ accessMode: mode }).then(
-        () => {
-          acceptedChoice.current = liveSelection;
-          void Haptics.selectionAsync();
-          return liveSelection;
-        },
-        (error: unknown) => {
-          acceptedChoice.current = null;
-          if (mounted.current) setFailure(changeFailure(error));
-          return null;
-        },
-      );
-      pendingChoice.current = outcome;
-      void outcome.finally(() => {
-        if (pendingChoice.current === outcome) pendingChoice.current = null;
-        working.current = false;
-        if (mounted.current) setApplyingKey(null);
-      });
-    },
-    [chosen, client, props.deploymentId, props.environmentId, props.hostClient],
-  );
-
-  const chooseModel = useCallback(
-    (row: ModelRow): void => {
-      if (row.blockedReason !== null) {
-        setFailure(row.blockedReason);
-        return;
-      }
-      chooseRoute(row.route, { busyKey: row.key, keepOpen: hasSettings(row.route) });
-    },
-    [chooseRoute],
-  );
-  const chooseAccount = useCallback(
-    (row: AccountRow): void => {
-      if (row.selected) return;
-      if (row.action.kind !== "choose-model") {
-        setFailure(row.action.reason);
-        return;
-      }
-      const route = routeOnAccount(row.placement, displayed, pickerPreferences.history);
-      if (route) chooseRoute(route, { busyKey: row.key, keepOpen: true });
-    },
-    [chooseRoute, displayed, pickerPreferences.history],
-  );
-  const changeOption = useCallback(
-    (id: string, value: boolean | string): void => {
-      if (picker.currentRoute !== null) {
-        chooseRoute(picker.currentRoute, {
-          busyKey: `option:${id}`,
-          optionValues: withSetting(
-            picker.currentRoute.model,
-            displayed?.modelSelection.options ?? {},
-            typeof value === "boolean" ? { id, on: value } : { id, value },
-          ),
-        });
-      }
-    },
-    [chooseRoute, picker.currentRoute, displayed],
-  );
+    picker,
+  });
   return (
     <ModelPickerList
-      accessMode={preferences.accessMode}
+      onUpdateEngine={() => navigation.navigate("SettingsAI", { deploymentId: props.deploymentId })}
+      accessMode={execution.accessMode}
       accessPlacement={displayed === null ? null : placementForSelection(placements, displayed)}
-      onChangeAccess={changeAccess}
-      applyingKey={applyingKey}
-      disabledReason={applyingKey === null ? disabledReason : "Updating thread settings…"}
+      onChangeAccess={(accessMode) => {
+        accepted.current = execution.selection;
+        write({ ...pick, accessMode }, pick);
+      }}
+      disabledReason={null}
       failure={failure}
       hostClient={props.hostClient}
       onFailure={setFailure}
@@ -1635,34 +979,8 @@ function SubscribedNewThread(props: {
   );
 }
 
-/** A check this sheet made itself, whose words are its own and safe to show. */
-class SettingsChanged extends Error {
-  readonly words: string;
-  constructor(words: string) {
-    super(words);
-    this.words = words;
-  }
-}
-
-/**
- * Known before anything is sent: another computer is open now, or this one can't be reached. The
- * same computer between one connection and the next has only lost this sheet's client, not closed.
- */
-function notSent(
-  selected: MobileClientState["selection"],
-  sheet: { readonly deploymentId: string; readonly hostClient: HostClient },
-): string | null {
-  if (selected.deploymentId !== sheet.deploymentId) return "This computer is no longer open.";
-  const issue =
-    unreadyIssue(sheet.hostClient, "changed") ??
-    (selected.hostClient === sheet.hostClient ? null : changedAgain);
-  return issue === null ? null : presentClientIssue(issue).title;
-}
-const changedAgain = { code: "not-sent", done: "changed" } as const;
-
-/** A change that didn't land, in the sheet's own words or the shared outcome words. */
+/** A change that didn't land, in the shared outcome words. */
 function changeFailure(error: unknown): string | null {
-  if (error instanceof SettingsChanged) return error.words;
   const issue = clientIssue(error, { operation: "action", label: "change this" });
   return issue === null ? null : presentClientIssue(issue).title;
 }
@@ -1689,9 +1007,5 @@ function UnavailableSheet(props: {
 
 const styles = StyleSheet.create({
   empty: { paddingHorizontal: space[4], paddingVertical: space[16], textAlign: "center" },
-  freshStart: { gap: space[8], paddingTop: space[8] },
   models: { gap: space[6] },
-  reviewActions: { gap: space[4], paddingTop: space[8] },
-  reviewCancel: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
-  reviewWords: { gap: space[12] },
 });

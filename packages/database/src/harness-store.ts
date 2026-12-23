@@ -23,11 +23,13 @@ import {
   ExecutionPreferencesSchema,
   emptyExecutionPreferences,
   type ExecutionChoice,
+  type ThreadAccessMode,
   rememberExecutionChoice as rememberExecutionChoiceInStore,
   threadAccessModeAtMost,
 } from "@opensteer/core";
 import {
   type HarnessInstanceCatalog,
+  type HarnessModelDescriptor,
   maxHarnessInstancesPerEnvironment,
 } from "@opensteer/protocol";
 import { type Kysely, type Transaction, sql } from "kysely";
@@ -51,6 +53,8 @@ export interface HarnessInstanceRecord {
   readonly driverKind: HarnessId;
   readonly enabled: boolean;
   readonly environmentId: EnvironmentId;
+  /** Models the person says this account runs that its engine does not list. */
+  readonly extraModels?: readonly HarnessModelDescriptor[];
   readonly id: HarnessInstanceId;
   /**
    * Which account of this driver this work location means when nobody names
@@ -110,6 +114,7 @@ const harnessInstanceColumns = [
   "driverKind",
   "enabled",
   "environmentId",
+  "extraModels",
   "id",
   "isDefault",
   "name",
@@ -416,6 +421,7 @@ export async function updateHarnessInstance(
     readonly config?: unknown;
     readonly expectedRuntimeRevision?: number;
     readonly enabled?: boolean;
+    readonly extraModels?: readonly HarnessModelDescriptor[];
     readonly id: HarnessInstanceId;
     readonly name?: string;
   },
@@ -526,6 +532,7 @@ export async function updateHarnessInstance(
             ? { config: jsonValue(input.config), runtimeRevision: currentRevision + 1 }
             : {}),
           ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+          ...(input.extraModels === undefined ? {} : { extraModels: jsonValue(input.extraModels) }),
           ...(disablingDefault ? { isDefault: false } : {}),
           ...(claimsDefault ? { isDefault: true } : {}),
           ...(input.name === undefined ? {} : { name: input.name }),
@@ -565,7 +572,7 @@ export async function updateHarnessInstance(
           .execute();
       }
       mutation.bumpResource("harness");
-      if (configChanged || input.enabled !== undefined) {
+      if (configChanged || input.enabled !== undefined || input.extraModels !== undefined) {
         mutation.bumpResource("harness-catalog");
         mutation.bumpResource("environment");
       }
@@ -1097,6 +1104,28 @@ function projectedCatalog<
   return { ...row, catalog: applyModelAccess(row.catalog, allowedModels ?? undefined) };
 }
 
+/**
+ * One `harness_catalogs` row as everyone reads it: what the engine listed, then the person's extra
+ * models it did not. Joined on the way out, so a change needs no answer from the computer.
+ */
+const catalogWithExtraModels = (row: "c" | "harness_catalogs" | "raw") => {
+  const catalog = sql.raw(`${row}.catalog`);
+  const id = sql.raw(`${row}.harness_instance_id`);
+  return sql<HarnessInstanceCatalog>`(
+    select case when h.extra_models = '[]'::jsonb or ${catalog}->>'status' <> 'ready' then ${catalog}
+      else jsonb_set(${catalog}, '{models}', ${catalog}->'models' || coalesce((
+        select jsonb_agg(extra.model order by extra.position)
+        from jsonb_array_elements(h.extra_models) with ordinality extra(model, position)
+        where not exists (
+          select from jsonb_array_elements(${catalog}->'models') listed
+          where listed->'providerId' = extra.model->'providerId'
+            and listed->'modelId' = extra.model->'modelId'
+        )
+      ), '[]'::jsonb)) end
+    from harness_instances h where h.id = ${id}
+  )`;
+};
+
 export async function listHarnessCatalogs(
   database: Kysely<DatabaseSchema>,
   environmentIds: readonly EnvironmentId[],
@@ -1107,7 +1136,7 @@ export async function listHarnessCatalogs(
     .selectFrom("harnessCatalogs")
     .select([
       "capturedAt",
-      "catalog",
+      catalogWithExtraModels("harness_catalogs").as("catalog"),
       "environmentId",
       "harnessInstanceId",
       "lastReadyAt",
@@ -1145,7 +1174,7 @@ export async function readHarnessCatalogModelPage(
         select c.environment_id, c.harness_instance_id,
           case when (c.environment_id, c.harness_instance_id) = (${environment}, ${harness})
             then ${model}::integer + 1 else 1 end as first,
-          greatest(1, coalesce(jsonb_array_length(c.catalog->'models'), 0)) as last
+          greatest(1, coalesce(jsonb_array_length(${catalogWithExtraModels("c")}->'models'), 0)) as last
         from harness_catalogs c
         where ${executionEnvironmentAdmitted(sql`c.environment_id`, ownerId)}
           and (c.environment_id, c.harness_instance_id) >= (${environment}, ${harness})
@@ -1165,17 +1194,24 @@ export async function readHarnessCatalogModelPage(
         ) m(ordinal)
       ), split as materialized (
         -- Each catalog is read once per page; its rows take the header and one model from here
-        -- rather than copying the whole catalog per model.
+        -- rather than copying the whole catalog per model. The commands go with the first model.
         select c.environment_id, c.harness_instance_id, c.captured_at, c.last_ready_at, c.retained,
-          c.catalog ? 'models' as listed, c.catalog - 'models' as header,
+          c.catalog ? 'models' as listed, c.catalog - 'models' - 'commands' as header,
+          jsonb_strip_nulls(jsonb_build_object('commands', c.catalog->'commands')) as commands,
           c.catalog->'models' as models,
           case when c.catalog ? 'models' then null else c.catalog end as whole
-        from harness_catalogs c
+        from (
+          select environment_id, harness_instance_id, captured_at, last_ready_at, retained,
+            ${catalogWithExtraModels("raw")} as catalog
+          from harness_catalogs raw
+        ) c
         where (c.environment_id, c.harness_instance_id) in
           (select environment_id, harness_instance_id from candidates)
       )
       select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained, ${modelLimits} as allowed_models,
-        case when c.listed then c.header || jsonb_build_object('models',
+        case when c.listed then c.header
+          || case when p.ordinal = 1 then c.commands else '{}'::jsonb end
+          || jsonb_build_object('models',
           case when jsonb_array_length(c.models) = 0 then '[]'::jsonb
             else jsonb_build_array(c.models->(p.ordinal - 1)) end)
           else c.whole end as catalog
@@ -1192,7 +1228,10 @@ export async function getHarnessCatalog(
 ): Promise<HarnessInstanceCatalog | null> {
   const row = await database
     .selectFrom("harnessCatalogs")
-    .select(["catalog", modelLimits.as("allowedModels")])
+    .select([
+      catalogWithExtraModels("harness_catalogs").as("catalog"),
+      modelLimits.as("allowedModels"),
+    ])
     .where("environmentId", "=", environmentId)
     .where("harnessInstanceId", "=", harnessInstanceId)
     .executeTakeFirst();
@@ -1235,7 +1274,7 @@ export async function getExecutionPreferences(
 export async function rememberExecutionChoice(
   database: Kysely<DatabaseSchema>,
   userId: UserId,
-  choice: ExecutionChoice,
+  choice: ExecutionChoice & { readonly offeredModes?: readonly ThreadAccessMode[] | undefined },
   administration?: AdministrationCommandIdentity | undefined,
 ): Promise<ExecutionPreferences> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
@@ -1266,7 +1305,15 @@ export async function rememberExecutionChoice(
           face: widerMode || moreModels ? "approve" : "preference",
         });
       }
-      const merged = rememberExecutionChoiceInStore(current, choice);
+      // A mode the engine forced for this task is not a choice for the next one.
+      const forced =
+        choice.offeredModes &&
+        !choice.offeredModes.includes(current.accessMode) &&
+        (current.history.length > 0 || current.accessMode !== emptyExecutionPreferences.accessMode);
+      const merged = rememberExecutionChoiceInStore(
+        current,
+        forced ? { ...choice, accessMode: current.accessMode } : choice,
+      );
       await transaction
         .updateTable("personalSettings")
         .set({ executionPreferences: jsonValue(merged) })

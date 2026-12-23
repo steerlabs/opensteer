@@ -1,10 +1,7 @@
 import { usageLimitNoticeText, type UsageLimitNotice } from "@opensteer/client/host";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
-import { color, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
-import { AppText } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
+import { ComposerNotice } from "./composer-notice.js";
 
 /**
  * The account's usage limit can arrive after the composer. Keep it above the
@@ -33,41 +30,16 @@ function UsageNoticeLine(props: {
   if (dismissed === null || dismissed.has(props.notice.key)) return null;
   const text = usageLimitNoticeText(props.notice);
   return (
-    <View accessibilityLiveRegion="polite" style={styles.line}>
-      <Pressable
-        accessibilityHint="Opens AI settings"
-        accessibilityLabel={`${text}, ${props.notice.accountTitle}`}
-        accessibilityRole="button"
-        onPress={props.onOpen}
-        style={styles.words}
-      >
-        <AppText numberOfLines={2} role="caption" tone="muted">
-          {text}
-        </AppText>
-      </Pressable>
-      <Pressable
-        accessibilityLabel="Dismiss usage notice"
-        accessibilityRole="button"
-        onPress={() => dismissals.dismiss(props.notice.key)}
-        style={styles.dismiss}
-      >
-        <Symbol name="xmark" size={12} tint={color.mutedDim} />
-      </Pressable>
-    </View>
+    <ComposerNotice
+      onClose={() => dismissals.dismiss(props.notice.key)}
+      open={{
+        hint: "Opens AI settings",
+        label: `${text}, ${props.notice.accountTitle}`,
+        onPress: props.onOpen,
+      }}
+      tone="waiting"
+    >
+      {text}
+    </ComposerNotice>
   );
 }
-
-const styles = StyleSheet.create({
-  dismiss: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget,
-  },
-  line: {
-    alignItems: "center",
-    flexDirection: "row",
-    paddingLeft: space[12],
-  },
-  words: { flex: 1, justifyContent: "center", minHeight: touchTarget },
-});

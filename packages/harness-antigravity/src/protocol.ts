@@ -715,6 +715,7 @@ export function normalizeAntigravityToolCallFrame(
 
   const normalized: AcpToolCall = {
     ...call,
+    ...(isExecute ? { kind: "execute" } : {}),
     ...(promotedStatus !== undefined ? { status: promotedStatus } : {}),
     ...(call.title !== undefined ? { title: boundAntigravityText(call.title) } : {}),
     ...(sanitizedInput !== undefined ? { rawInput: sanitizedInput } : {}),
@@ -784,7 +785,14 @@ export function createAntigravityProtocolSession(options?: {
               updateStepsCalls.delete(stepKey);
             }
             const steps = antigravityUpdateSteps(update.rawInput);
-            return steps !== undefined ? [{ kind: "plan" }] : [{ kind: "ignore" }];
+            return steps !== undefined
+              ? [
+                  {
+                    kind: "plan",
+                    steps: steps.map(({ content, status }) => ({ step: content, status })),
+                  },
+                ]
+              : [{ kind: "ignore" }];
           }
         }
 
@@ -848,6 +856,8 @@ export function createAntigravityProtocolSession(options?: {
           {
             key: call.id,
             kind: "subagent",
+            // ACP reports the launch and explicit kills. Only agy’s private session files track natural exits.
+            awaited: false,
             originCallId: call.id,
             prompt: description?.prompt ?? output ?? call.title ?? antigravitySubagentBatchTitle,
             state,

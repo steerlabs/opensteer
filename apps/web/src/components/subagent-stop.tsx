@@ -10,7 +10,7 @@ import { Popover } from "./popover.js";
  * its own. It asks once before stopping; the Host refuses anyone who may not.
  */
 export function SubagentStop({ card, icon = false }: { card: AgentCard; icon?: boolean }) {
-  const { hostClient, reportActionError } = useShell();
+  const { hostClient, reportFailure } = useShell();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { review, ask, dismiss } = useActionReview(hostClient);
   const close = () => {
@@ -62,7 +62,7 @@ export function SubagentStop({ card, icon = false }: { card: AgentCard; icon?: b
                 const result = review.confirm();
                 close();
                 noteSubagentStop(target.nodeId);
-                void result.catch(reportActionError);
+                void result.catch(reportFailure("stop this subagent"));
               }}
               type="button"
             >

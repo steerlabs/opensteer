@@ -7,6 +7,8 @@ import {
 } from "@opensteer/core";
 import { DurableWindowSchema } from "./client.js";
 
+/** What released apps read for the number that waits. The Home sends the number and no entries. */
+
 /**
  * Where a Needs-you entry takes the person: the task it rolls up to (its own, or the one above
  * that handed its work out), the connected agent that asked, or the Home, which answers in place.

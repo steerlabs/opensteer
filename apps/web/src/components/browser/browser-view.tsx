@@ -1,4 +1,4 @@
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { presentClientIssue, failureSentence } from "@opensteer/client/feedback";
 import { preconnectPage } from "../../media/media-viewer-registry.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
@@ -56,7 +56,7 @@ import type { ChromeConnectEnvironment } from "../chrome/chrome-environment.js";
 import { Icon } from "../icon.js";
 import { LastPictureChip } from "../last-picture-chip.js";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { AgentCursors } from "../workspace/agent-cursors.js";
 import type { BrowserPresentation } from "../workspace/identity.js";
 import { PlaceMark } from "../workspace/place-mark.js";
@@ -91,6 +91,8 @@ import {
   useBrowserPresentationMode,
   useNativeBrowserPresentation,
 } from "./native-browser-presentation.js";
+import { type ReportFailure } from "../use-action.js";
+import { InlineFailure } from "../notice.js";
 
 /** The catalog still is keyed by the selected tab and cannot subscribe or accept input. */
 export function BrowserOpeningStill({
@@ -144,7 +146,7 @@ export function PlaceBrowserView({
   hostClient,
   leading,
   onLeavePage,
-  onReportError,
+  reportFailure,
   place,
   presentation,
   sessionId,
@@ -167,7 +169,7 @@ export function PlaceBrowserView({
   readonly leading: ReactNode;
   /** F6 in the page: where the keyboard goes next. */
   readonly onLeavePage: () => void;
-  readonly onReportError: (error: unknown) => void;
+  readonly reportFailure: ReportFailure;
   /** What the catalog last said about this tab, so the chrome outlives it. */
   readonly place: PlaceItem | null;
   /** Who the page browses as, in words: its profile and computer. */
@@ -192,7 +194,7 @@ export function PlaceBrowserView({
   const profileId = session?.profileId ?? listed?.profile?.profileId;
   const whole = useHostSelector(hostClient, (snapshot) => snapshot.tabs.complete);
   const { controller, surface: viewed } = useBrowserController(hostClient, sessionId, tabId);
-  const toast = useToast();
+  const popUps = usePopUps();
   const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
   const [signInOpen, setSignInOpen] = useState(false);
@@ -306,7 +308,7 @@ export function PlaceBrowserView({
         key,
         message: "This tab can’t be shown.",
       });
-      onReportError(error);
+      reportFailure("show this tab")(error);
     }
   }, [
     controller,
@@ -314,7 +316,7 @@ export function PlaceBrowserView({
     mode.error,
     mode.mode,
     native,
-    onReportError,
+    reportFailure,
     sessionId,
     tabId,
     watchable,
@@ -461,26 +463,28 @@ export function PlaceBrowserView({
       void nativePresentation.bridge
         .stopFind(nativeTarget.current)
         .then(nativePresentation.focusPage)
-        .catch(onReportError);
+        .catch(reportFailure("close find"));
   };
   const find = (query: string, forward: boolean, findNext: boolean) => {
     const target = nativeTarget.current;
     if (!showNative || !target || !nativePresentation.bridge) return;
     if (!query) {
-      void nativePresentation.bridge.stopFind(target).catch(onReportError);
+      void nativePresentation.bridge.stopFind(target).catch(reportFailure("find in this page"));
       return;
     }
     void nativePresentation.bridge
       .find({ ...target, query, forward, findNext })
-      .catch(onReportError);
+      .catch(reportFailure("find in this page"));
   };
   useEffect(() => {
     if (!parked || !finding) return;
     setFinding(false);
     setFindQuery("");
     if (nativePresentation.bridge && nativeTarget.current)
-      void nativePresentation.bridge.stopFind(nativeTarget.current).catch(onReportError);
-  }, [finding, nativePresentation.bridge, nativeTarget, onReportError, parked]);
+      void nativePresentation.bridge
+        .stopFind(nativeTarget.current)
+        .catch(reportFailure("close find"));
+  }, [finding, nativePresentation.bridge, nativeTarget, reportFailure, parked]);
   useEffect(() => {
     setFinding(false);
     setFindQuery("");
@@ -538,11 +542,15 @@ export function PlaceBrowserView({
           sessionId,
           command,
           localReady && (localSessionId || !viewerLive || !connected)
-            ? { surfaceId: tabId, dispatch: nativePresentation.command, onError: onReportError }
+            ? {
+                surfaceId: tabId,
+                dispatch: nativePresentation.command,
+                onError: reportFailure("control this page"),
+              }
             : undefined,
         );
       } catch (error) {
-        onReportError(error);
+        reportFailure("control this page")(error);
         return false;
       }
     },
@@ -552,7 +560,7 @@ export function PlaceBrowserView({
       localReady,
       localSessionId,
       nativePresentation.command,
-      onReportError,
+      reportFailure,
       sessionId,
       tabId,
       viewerLive,
@@ -691,11 +699,11 @@ export function PlaceBrowserView({
               );
               void nativePresentation
                 .command(direction === 0 ? { type: "zoom.reset" } : { type: "zoom.set", factor })
-                .catch(onReportError);
+                .catch(reportFailure("zoom this page"));
             },
           }
         : undefined,
-    [localReady, nativePresentation.command, onReportError, parked, zoomFactor],
+    [localReady, nativePresentation.command, reportFailure, parked, zoomFactor],
   );
   useBrowserCommandKeys({
     autofillShown,
@@ -716,18 +724,22 @@ export function PlaceBrowserView({
     closeFind,
     stopFind: () => {
       if (nativePresentation.bridge && nativeTarget.current)
-        void nativePresentation.bridge.stopFind(nativeTarget.current).catch(onReportError);
+        void nativePresentation.bridge
+          .stopFind(nativeTarget.current)
+          .catch(reportFailure("close find"));
     },
     fullscreen,
     exitFullscreen: () => {
       if (nativeTarget.current)
-        void nativePresentation.bridge?.exitFullscreen(nativeTarget.current).catch(onReportError);
+        void nativePresentation.bridge
+          ?.exitFullscreen(nativeTarget.current)
+          .catch(reportFailure("leave full screen"));
     },
     onLeavePage,
     // Declared below; called only from a key event, after render.
     stop: () => stop(),
     send,
-    onReportError,
+    reportFailure,
   });
   const navigateTo = useCallback(
     (next: string, typed = true) => {
@@ -800,7 +812,7 @@ export function PlaceBrowserView({
         },
         (error: unknown) => {
           release?.();
-          onReportError(error);
+          reportFailure("open this link")(error);
         },
       );
   };
@@ -1049,7 +1061,7 @@ export function PlaceBrowserView({
               <>
                 <span>{notice}</span>
                 <button
-                  aria-label="Dismiss notice"
+                  aria-label="Close"
                   className="icon-btn"
                   type="button"
                   onClick={() => {
@@ -1108,7 +1120,7 @@ export function PlaceBrowserView({
                     if (fullscreen && nativeTarget.current)
                       void nativePresentation.bridge
                         ?.exitFullscreen(nativeTarget.current)
-                        .catch(onReportError);
+                        .catch(reportFailure("leave full screen"));
                     else fit();
                   }}
                   onMouseEnter={() => setFitPreview(true)}
@@ -1128,7 +1140,7 @@ export function PlaceBrowserView({
                   appZoomFactor={placement?.appZoomFactor ?? 1}
                   bridge={nativePresentation.bridge}
                   onOpenTab={openInProfile}
-                  onReportError={onReportError}
+                  reportFailure={reportFailure}
                   target={nativeExtensionsTarget}
                 />
               ) : null}
@@ -1150,7 +1162,7 @@ export function PlaceBrowserView({
             <div className="browser-return-note" role="status">
               <p className="browser-return-note__text">{tabReturn.note.line}</p>
               <button
-                aria-label={"Dismiss"}
+                aria-label="Close"
                 className="icon-btn browser-return-note__close"
                 onClick={tabReturn.seen}
                 type="button"
@@ -1177,8 +1189,10 @@ export function PlaceBrowserView({
         >
           {live ? <PasswordSaveBubble target={savingTarget} /> : null}
           {streamed && viewer.inputError ? (
-            <div className="browser-action-error" role="status">
-              {presentClientIssue(viewer.inputError).title}
+            <div className="browser-stage__failure">
+              <InlineFailure>
+                {failureSentence(presentClientIssue(viewer.inputError))}
+              </InlineFailure>
             </div>
           ) : null}
           {navigationError && !lastingReason && !nativePresentation.error ? (
@@ -1277,7 +1291,7 @@ export function PlaceBrowserView({
                     void workspaceBrowsers(hostClient)
                       .forTarget(target)
                       .openTab(target)
-                      .catch(onReportError);
+                      .catch(reportFailure("open this link"));
                 }}
                 onFitAvailable={setFitAvailable}
                 onFramePresented={acceptFrame}
@@ -1314,7 +1328,7 @@ export function PlaceBrowserView({
                   onClick={() => setPictureKey((key) => key + 1)}
                   type="button"
                 >
-                  Retry
+                  Try again
                 </button>
               ) : null}
             </div>
@@ -1371,7 +1385,7 @@ export function PlaceBrowserView({
           onClose={() => setSignInOpen(false)}
           onSignedIn={(outcome) => {
             send({ surfaceId: tabId, type: "navigation.reload" });
-            toast.success(signedInMessage(outcome));
+            popUps.done(signedInMessage(outcome));
           }}
           sessionId={sessionId}
           site={site}

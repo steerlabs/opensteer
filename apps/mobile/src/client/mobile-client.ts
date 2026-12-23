@@ -7,6 +7,7 @@ import {
   initializeMessageOutbox,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
+  heldThread,
   type MessageOutboxStorage,
 } from "@opensteer/client/host";
 import {
@@ -27,6 +28,8 @@ import {
 } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { homeDraftId } from "../home/home-draft.js";
+import type { LocalAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
 import type { NotificationPreviews } from "../notifications/notification-preview.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
 import { hostKeyFingerprint, isSameHost } from "@opensteer/deployment-authority";
@@ -224,7 +227,7 @@ export interface MobileClientOptions {
   readonly clearPhoneBrowser?: (id: DeploymentId) => void;
   readonly afterMessageSent?: () => void;
   readonly forgetMessageFiles?: (
-    scope: { readonly deploymentId: string; readonly userId: string; readonly threadId: string },
+    scope: LocalAttachmentDraftScope,
     uris: readonly (string | null)[],
   ) => void | Promise<void>;
   readonly notificationPreviews?: NotificationPreviews | null;
@@ -2336,17 +2339,25 @@ export class MobileClient {
         },
       },
       onConfirmed: () => this.#afterMessageSent?.(),
-      onDiscarded: (scope, entry) =>
-        this.#forgetMessageFiles?.(
-          {
-            deploymentId: scope.deploymentId,
-            threadId: entry.command.threadId,
-            userId: scope.viewerId,
-          },
-          entry.localAttachmentUris ?? [],
-        ),
+      onDiscarded: (scope, { command, localAttachmentUris = [] }) => {
+        const { deploymentId, viewerId: userId } = scope;
+        return this.#forgetMessageFiles?.(
+          command.type === "thread.start"
+            ? { deploymentId, draftId: homeDraftId, kind: "new-task", userId }
+            : { deploymentId, threadId: command.threadId, userId },
+          localAttachmentUris,
+        );
+      },
       drafts: {
-        restore: (scope, entry, isCurrent) => this.drafts.restoreMessage(scope, entry, isCurrent),
+        restore: (scope, entry, isCurrent) =>
+          this.drafts.restoreMessage(
+            scope,
+            entry,
+            isCurrent,
+            entry.command.type === "thread.sendMessage"
+              ? heldThread(hostClient.getSnapshot(), entry.command.threadId)?.environmentId
+              : undefined,
+          ),
       },
       ...(this.#connection ? { session: { connection: this.#connection } } : {}),
     });
@@ -2987,19 +2998,15 @@ export class MobileClient {
   }
 
   /**
-   * Another personal computer's attention, for the computer list: one request
+   * The Mac another personal computer lives on, for the computer list: one request
    * over that computer's own route and credential, through a client that never
    * opens a socket and is disposed at once. The selection and its attachment
    * are untouched. Unreachable, refused, signed out or slow is null.
    */
-  async readAttention(
+  async readHomeName(
     deploymentId: DeploymentId | string,
     deadlineMs = 3_000,
-  ): Promise<{
-    readonly homeName?: string | null | undefined;
-    readonly needsYou: number;
-    readonly unread: boolean;
-  } | null> {
+  ): Promise<string | null> {
     const id = DeploymentIdSchema.parse(deploymentId);
     // The computer on screen answers from its own snapshot.
     if (id === this.#state.selection.deploymentId || id === this.#attachedDeploymentId) return null;
@@ -3017,7 +3024,7 @@ export class MobileClient {
           timeoutError: () => new Error("The computer did not answer in time."),
         },
       );
-      return result.ok ? result.data : null;
+      return result.ok ? (result.data.homeName ?? null) : null;
     } catch {
       return null;
     } finally {

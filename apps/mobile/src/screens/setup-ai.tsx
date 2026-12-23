@@ -411,7 +411,7 @@ function SetupAiRowView(props: {
         onPress={() => onChoose(row.placement)}
         style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
       >
-        <RowCopy detail={row.detail} name={row.name} providerId={row.providerId} />
+        <RowCopy detail={row.account ?? row.detail} name={row.name} providerId={row.providerId} />
         <AppText role="secondaryMedium" tone={selected ? "ember" : "muted"}>
           {selected ? "Selected" : "Choose"}
         </AppText>

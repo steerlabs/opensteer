@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ShellContext } from "../app-shell.js";
 import * as here from "../computers/here.js";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import { desktopWithPermissions } from "./device-permissions.test-support.js";
 import {
   TurnOnButton,
@@ -54,9 +54,9 @@ async function render(
   await act(async () =>
     root!.render(
       <StrictMode>
-        <ToastProvider>
+        <PopUpProvider>
           <ShellContext value={value}>{view}</ShellContext>
-        </ToastProvider>
+        </PopUpProvider>
       </StrictMode>,
     ),
   );

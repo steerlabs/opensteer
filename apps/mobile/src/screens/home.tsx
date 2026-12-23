@@ -102,9 +102,9 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     (next: string | null) => setHomeParams({ groupId: next ?? undefined }),
     [setHomeParams],
   );
-  const onClearFolder = useMemo(
-    () => (folder === null ? undefined : () => setHomeParams({ folder: undefined })),
-    [folder, setHomeParams],
+  const onFolder = useCallback(
+    (next: string | null) => setHomeParams({ folder: next ?? undefined }),
+    [setHomeParams],
   );
   const onStarted = useCallback(
     (threadId: string): boolean => {
@@ -124,7 +124,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
             folder={folder}
             groupId={groupId ?? null}
             onGroup={onGroup}
-            onClearFolder={onClearFolder}
+            onFolder={onFolder}
             onStarted={onStarted}
           />
         )}
@@ -194,7 +194,7 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   readonly folder: string | null;
   readonly groupId: string | null;
   readonly onGroup: (groupId: string | null) => void;
-  readonly onClearFolder: (() => void) | undefined;
+  readonly onFolder: (folder: string | null) => void;
   /** Opens the task just sent, and says whether it did. */
   readonly onStarted: (threadId: string) => boolean;
 }): ReactNode {
@@ -239,7 +239,7 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
         hostClient={hostClient}
         answered={answered}
         key={deploymentId}
-        onClearFolder={props.onClearFolder}
+        onFolder={props.onFolder}
         groupId={props.groupId}
         onGroup={props.onGroup}
         onStarted={onStarted}

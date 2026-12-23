@@ -20,6 +20,7 @@ const harness = vi.hoisted(() => ({
   platform: "ios",
   setOptions: vi.fn(),
 }));
+vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("react-native", async () => {
@@ -483,7 +484,7 @@ describe("mobile task mark review journeys", () => {
     ["completed", "Finished", true],
     ["failed", "Couldn’t finish", false],
     ["stopped", "Stopped", false],
-    ["waiting", "Needs you", false],
+    ["waiting", "Asking", false],
     ["working", "Working", false],
   ] as const)(
     "keeps a %s task's menu state accessible while compacting only Finished (%s, offline %s)",
@@ -551,7 +552,7 @@ describe("mobile task mark review journeys", () => {
         const header: ThreadHeaderState = {
           connectionLabel,
           task: {
-            announcement: "Needs you",
+            announcement: "Asking",
             assignmentId: "assignment",
             detail: "Waiting for approval",
             moving: false,
@@ -560,7 +561,7 @@ describe("mobile task mark review journeys", () => {
             requesterThreadId: null,
             stopBlocked: null,
             tone: "waiting",
-            word: "Needs you",
+            word: "Asking",
           },
           title: "Tokyo flights",
           icon: "plane",
@@ -584,14 +585,14 @@ describe("mobile task mark review journeys", () => {
         const container = render(options.headerTitle());
         const drawn = container.querySelector('[aria-label$="Actions"]');
         expect(drawn?.textContent).toContain("Tokyo flights");
-        expect(drawn?.textContent).not.toContain("Needs you");
+        expect(drawn?.textContent).not.toContain("Asking");
         expect(drawn?.textContent?.includes("Studio Mac offline")).toBe(connectionLabel !== null);
         expect(drawn?.getAttribute("aria-label")).toBe(
-          `Tokyo flights, ${connectionLabel ?? "Needs you"}. Actions`,
+          `Tokyo flights, ${connectionLabel ?? "Asking"}. Actions`,
         );
         expect(
           container.querySelector("[data-menu-heading]")?.getAttribute("data-menu-heading"),
-        ).toBe("From Weekly plan · Needs you\nWaiting for approval");
+        ).toBe("From Weekly plan · Asking\nWaiting for approval");
       } finally {
         harness.liquidGlass = false;
       }

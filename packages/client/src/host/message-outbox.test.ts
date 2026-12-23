@@ -9,12 +9,13 @@ import {
   createMessageOutbox,
   projectMessageOutbox,
   sameTranscript,
+  type OutboxAcknowledgement,
   type StoredMessage,
 } from "./message-outbox.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostClientRequestError } from "./client.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
-import type { PendingSendCommand } from "./pending-send.js";
+import type { OutboxCommand } from "./pending-send.js";
 import { clientLoginId, clientScopeKey } from "../connections/connection-controller.js";
 
 const threadId = createId("thread");
@@ -76,7 +77,7 @@ describe("app lifetime message delivery", () => {
             status: 403,
             retryable: false,
           });
-        return { messageId: "server-second" };
+        return { messageId: "server-second", threadId: "thr_acknowledged" };
       },
     });
     await outbox.enqueue(command("first"));
@@ -102,11 +103,11 @@ describe("app lifetime message delivery", () => {
     const accepted = new Map<string, string>();
     const sent: unknown[] = [];
     let loseAck = true;
-    const dispatch = async (cmd: PendingSendCommand) => {
+    const dispatch = async (cmd: OutboxCommand) => {
       sent.push(structuredClone(cmd));
       accepted.set(cmd.idempotencyKey, "message");
       if (loseAck) throw new HostTransportError("timed-out");
-      return { messageId: "message" };
+      return { messageId: "message", threadId: "thr_acknowledged" };
     };
     const options = {
       session,
@@ -143,6 +144,70 @@ describe("app lifetime message delivery", () => {
     expect(outbox.getSnapshot().messages).toEqual([]);
     outbox.dispose();
   });
+  it("keeps a whole new task offline, starts each on its own, and replays a lost answer", async () => {
+    vi.useFakeTimers();
+    const session = controlledClientSession();
+    session.change({ phase: "recovering" });
+    const store = storage();
+    const sent: OutboxCommand[] = [];
+    const made = new Map<string, string>();
+    let loseAnswer = true;
+    const options = {
+      session,
+      storage: store.port,
+      drafts: { restore: async () => "restored" as const },
+      dispatch: async (cmd: OutboxCommand) => {
+        sent.push(cmd);
+        if (cmd.idempotencyKey === "refused")
+          throw new HostClientRequestError({ code: "conflict", message: "no", status: 409 });
+        // As the Home does: the same key is the same task.
+        if (!made.has(cmd.idempotencyKey)) made.set(cmd.idempotencyKey, createId("thread"));
+        if (loseAnswer) throw new HostTransportError("timed-out");
+        return { messageId: createId("message"), threadId: made.get(cmd.idempotencyKey)! };
+      },
+    };
+    const start = (key: string) => ({
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: key }],
+      execution: {
+        harnessInstanceId: createId("harnessInstance"),
+        modelSelection: { modelId: "gpt-6", options: {}, providerId: "openai" },
+        accessMode: "approval-required" as const,
+      },
+      idempotencyKey: key,
+    });
+    let outbox = createMessageOutbox(options);
+    const kept = start("kept");
+    await outbox.enqueue(start("refused"));
+    await outbox.enqueue(kept);
+    expect(sent).toEqual([]);
+    outbox.dispose();
+    outbox = createMessageOutbox(options);
+    session.change({ phase: "ready", readyRevision: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    // A refused task holds nothing else back.
+    expect(outbox.getSnapshot().messages.map(({ localId, phase }) => [localId, phase])).toEqual([
+      ["refused", "rejected"],
+      ["kept", "waiting"],
+    ]);
+    expect(outbox.getSnapshot().started.size).toBe(0);
+    loseAnswer = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sent.filter((cmd) => cmd.idempotencyKey === "kept")).toEqual([kept, kept]);
+    expect(made.size).toBe(1);
+    const task = made.get("kept")!;
+    expect(outbox.getSnapshot().started.get("kept")?.threadId).toBe(task);
+    // The task shows what started it, at once and only until its own transcript is here.
+    const viewer = createId("user");
+    const project = (entries: readonly TranscriptEntry[]) =>
+      projectMessageOutbox(outbox.getSnapshot(), task, entries, viewer);
+    const first = project([]);
+    expect(first).toMatchObject([{ kind: "message", body: "kept", clientSendKey: "kept" }]);
+    expect(first[0]).not.toHaveProperty("localDelivery");
+    expect(project([])).toBe(first);
+    expect(project([{ ...first[0]!, id: "from-home" } as TranscriptEntry])).toHaveLength(1);
+    outbox.dispose();
+  });
   it("does not dispatch before durable storage and resumes a crash after persist", async () => {
     vi.useFakeTimers();
     const session = controlledClientSession();
@@ -155,7 +220,7 @@ describe("app lifetime message delivery", () => {
       drafts: { restore: async () => "restored" as const },
       dispatch: async () => {
         sent++;
-        return { messageId: "message" };
+        return { messageId: "message", threadId: "thr_acknowledged" };
       },
     };
     let outbox = createMessageOutbox(options);
@@ -190,7 +255,7 @@ describe("app lifetime message delivery", () => {
       drafts: { restore: async () => "occupied" },
       dispatch: async (command) => {
         sent.push(command.idempotencyKey);
-        return { messageId: command.idempotencyKey };
+        return { messageId: command.idempotencyKey, threadId: "thr_acknowledged" };
       },
     });
     await vi.advanceTimersByTimeAsync(0);
@@ -262,7 +327,7 @@ describe("app lifetime message delivery", () => {
       },
       dispatch: async () => {
         sends++;
-        return { messageId: "delivered" };
+        return { messageId: "delivered", threadId: "thr_acknowledged" };
       },
     });
     await outbox.enqueue(command("confirmed"));
@@ -312,7 +377,7 @@ describe("app lifetime message delivery", () => {
       drafts: { restore: async () => "restored" },
       dispatch: async () => {
         sent++;
-        return { messageId: "message" };
+        return { messageId: "message", threadId: "thr_acknowledged" };
       },
     });
     const pending = outbox.enqueue(command("old-login"));
@@ -356,7 +421,7 @@ describe("app lifetime message delivery", () => {
       },
       dispatch: async (cmd) => {
         sent.push(cmd.idempotencyKey);
-        return { messageId: `server-${cmd.idempotencyKey}` };
+        return { messageId: `server-${cmd.idempotencyKey}`, threadId: "thr_acknowledged" };
       },
     });
     const quoted = { ...command("quoted"), quotedMessageId: quotedId };
@@ -423,7 +488,7 @@ describe("app lifetime message delivery", () => {
       drafts: { restore: async () => "restored" },
       dispatch: async (cmd) => {
         sent.push(cmd.idempotencyKey);
-        return { messageId: "existing-server-message" };
+        return { messageId: "existing-server-message", threadId: "thr_acknowledged" };
       },
     });
     await vi.advanceTimersByTimeAsync(0);
@@ -444,7 +509,7 @@ describe("app lifetime message delivery", () => {
       session,
       storage: store.port,
       drafts: { restore: async () => "restored" },
-      dispatch: async () => ({ messageId: "message" }),
+      dispatch: async () => ({ messageId: "message", threadId: "thr_acknowledged" }),
     });
     const viewer = createId("user");
     const other = createId("thread");
@@ -478,7 +543,7 @@ describe("app lifetime message delivery", () => {
       drafts: { restore: async () => "restored" },
       dispatch: async () => {
         sent++;
-        return { messageId: "message" };
+        return { messageId: "message", threadId: "thr_acknowledged" };
       },
     });
     await outbox.enqueue(command("cancel-before-dispatch"));
@@ -538,7 +603,7 @@ describe("app lifetime message delivery", () => {
       vi.useFakeTimers();
       const session = controlledClientSession(),
         store = storage();
-      let acknowledge!: (value: { messageId: string }) => void;
+      let acknowledge!: (value: OutboxAcknowledgement) => void;
       const outbox = createMessageOutbox({
         session,
         storage: store.port,
@@ -570,7 +635,7 @@ describe("app lifetime message delivery", () => {
         expect(groupTranscriptEntries(project([delivered])).map((row) => row.key)).toEqual([
           "row-key",
         ]);
-      acknowledge({ messageId: "server-message" });
+      acknowledge({ messageId: "server-message", threadId: "thr_acknowledged" });
       await vi.advanceTimersByTimeAsync(0);
       const final = groupTranscriptEntries(project([delivered]));
       expect(final).toMatchObject([{ kind: "message", key: "row-key" }]);
@@ -585,6 +650,7 @@ it("keeps a stream-first queued acknowledgement under the same key and ahead of 
   const viewer = createId("user");
   const state = {
     acknowledged: new Map<string, string>(),
+    started: new Map(),
     issue: null,
     loading: false,
     messages: ["first", "second"].map((key, order): StoredMessage => ({
@@ -673,7 +739,7 @@ it("delivers an older fallback head before draining a full current queue", async
   });
   for (let i = 1; i <= 20; i++) await port.put(scope, row(`new-${i}`, i));
   let fallback = [row("older", 0)];
-  const ack = Promise.withResolvers<{ messageId: string }>();
+  const ack = Promise.withResolvers<OutboxAcknowledgement>();
   const dispatch = vi.fn(() => ack.promise);
   const outbox = createMessageOutbox({
     session,
@@ -692,7 +758,7 @@ it("delivers an older fallback head before draining a full current queue", async
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(command("older"), scope);
   } finally {
     outbox.dispose();
-    ack.resolve({ messageId: "delivered" });
+    ack.resolve({ messageId: "delivered", threadId: "thr_acknowledged" });
   }
 });
 
@@ -759,7 +825,7 @@ describe("durable outbox interleavings", () => {
     const store = storage();
     store.refuseRemoval(true);
     const restore = vi.fn(async () => "restored" as const);
-    const dispatch = vi.fn(async () => ({ messageId: "delivered" }));
+    const dispatch = vi.fn(async () => ({ messageId: "delivered", threadId: "thr_acknowledged" }));
     const options = { session, storage: store.port, drafts: { restore }, dispatch };
     let outbox = createMessageOutbox(options);
     try {
@@ -798,7 +864,7 @@ describe("durable outbox interleavings", () => {
     };
     let source = true;
     let cleanupFails = true;
-    const dispatch = vi.fn(async () => ({ messageId: "delivered" }));
+    const dispatch = vi.fn(async () => ({ messageId: "delivered", threadId: "thr_acknowledged" }));
     const options = {
       session,
       storage: createMessageOutboxStorage(port),
@@ -837,7 +903,7 @@ describe("durable outbox interleavings", () => {
     vi.useFakeTimers();
     const session = controlledClientSession();
     const store = storage();
-    const dispatch = vi.fn(async () => ({ messageId: "delivered" }));
+    const dispatch = vi.fn(async () => ({ messageId: "delivered", threadId: "thr_acknowledged" }));
     const scope = session.connection.getSnapshot().scope!;
     await store.port.put(scope, {
       command: command("ambiguous"),
@@ -875,9 +941,9 @@ describe("durable outbox interleavings", () => {
     vi.useFakeTimers();
     const session = controlledClientSession();
     let idle = true;
-    const second = Promise.withResolvers<{ messageId: string }>();
+    const second = Promise.withResolvers<OutboxAcknowledgement>();
     const dispatch = vi
-      .fn(async () => ({ messageId: "accepted" }))
+      .fn(async () => ({ messageId: "accepted", threadId: "thr_acknowledged" }))
       .mockRejectedValueOnce(new HostTransportError("timed-out"))
       .mockImplementationOnce(() => second.promise);
     const outbox = createMessageOutbox({
@@ -903,7 +969,7 @@ describe("durable outbox interleavings", () => {
       });
     } finally {
       outbox.dispose();
-      second.resolve({ messageId: "accepted" });
+      second.resolve({ messageId: "accepted", threadId: "thr_acknowledged" });
     }
   });
 
@@ -921,7 +987,7 @@ describe("durable outbox interleavings", () => {
       session,
       storage: store.port,
       drafts: { restore: async () => "restored" },
-      dispatch: async () => ({ messageId: "unexpected" }),
+      dispatch: async () => ({ messageId: "unexpected", threadId: "thr_acknowledged" }),
     });
     try {
       await outbox.enqueue(command("in-view"));

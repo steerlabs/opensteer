@@ -10,8 +10,6 @@ import { createDesktopHostFetch } from "./desktop-host-transport.js";
 export interface ComputerFacts {
   /** The Mac this Opensteer lives on, as its Host names it; null where the Host doesn't say. */
   readonly homeName: string | null;
-  readonly needsYou: number;
-  readonly unread: boolean;
 }
 
 export async function readComputerFacts(
@@ -29,12 +27,10 @@ export async function readComputerFacts(
     ),
     onAuthenticationRequired: () => undefined,
   });
-  const attention = await rpc["attention.get"](includeDeviceAccessRequests).then(unwrapRpcResult);
-  return {
-    homeName: attention.homeName ?? null,
-    needsYou: attention.needsYou,
-    unread: attention.unread,
-  };
+  const { homeName } = await rpc["attention.get"](includeDeviceAccessRequests).then(
+    unwrapRpcResult,
+  );
+  return { homeName: homeName ?? null };
 }
 
 /** One key for a set of computers: the same set, read through the same origins. */

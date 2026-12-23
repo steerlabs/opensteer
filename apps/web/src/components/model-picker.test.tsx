@@ -1,11 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HarnessModelDescriptorSchema, type HarnessModelDescriptor } from "@opensteer/protocol";
-import {
-  ModelSelectionSchema,
-  ProviderContinuationIdentitySchema,
-  ThreadAccessModeSchema,
-} from "@opensteer/core";
+import { ModelSelectionSchema, ThreadAccessModeSchema } from "@opensteer/core";
 import {
   routePreferenceEntry,
   selectionForModel,
@@ -148,7 +144,7 @@ describe("EnginePickerPanel", () => {
       </MemoryRouter>,
     );
     expect(html).toContain("Sign in to use Cursor. Run `agent login` on this computer.");
-    expect(html).toContain("Check again");
+    expect(html).toContain("Try again");
     expect(html).not.toContain(">Sign in</button>");
   });
 
@@ -500,51 +496,6 @@ import { createRoot } from "react-dom/client";
 
 import { emptyExecutionPreferences, rememberExecutionChoice } from "@opensteer/core";
 import { ExecutionControls, useModelPickerActions } from "./execution-controls.js";
-import { reviewExecutionSwitch, reviewFreshStart, switchConsequence } from "./execution-review.js";
-
-it.each(["queued", "starting", "running", "waiting"] as const)(
-  "never makes a choice wait while a reply is %s, and says the reply finishes first",
-  (status) => {
-    const signedIn = (key: string) =>
-      ProviderContinuationIdentitySchema.parse({
-        driverKind: "codex",
-        continuationKey: `runner:v1:${key.repeat(43)}`,
-      });
-    const personal = { ...codexPersonal, continuationIdentity: signedIn("a") };
-    const work = { ...codexWork, continuationIdentity: signedIn("b") };
-    const thread = {
-      id: "task",
-      accessMode: "full-access" as const,
-      harnessInstanceId: personal.harnessInstanceId,
-      continuationIdentity: personal.continuationIdentity,
-      providerSessionId: "session",
-    };
-    const input = {
-      thread,
-      placements: [personal, work, claudeMain],
-      runQueue: [{ id: "run", threadId: thread.id, createdAt: "", runOrdinal: 1, status }],
-    };
-    const selection = {
-      environmentId: personal.environmentId,
-      harnessInstanceId: personal.harnessInstanceId,
-      modelSelection: { ...personal.modelSelection, options: { effort: "high" } },
-    };
-    expect(reviewExecutionSwitch({ ...input, selection }).kind).toBe("compatible");
-    const fresh = reviewFreshStart(input);
-    expect(fresh).toMatchObject({ kind: "fresh", replying: true });
-    if (fresh.kind !== "fresh") throw new Error("expected a fresh start");
-    expect(switchConsequence(fresh)).toMatch(/The reply in progress finishes first\.$/);
-    for (const target of [work, claudeMain])
-      expect(reviewExecutionSwitch({ ...input, selection: target })).toMatchObject({
-        kind: "incompatible",
-        replying: true,
-      });
-    const idle = reviewFreshStart({ ...input, runQueue: [] });
-    expect(idle).toMatchObject({ kind: "fresh", replying: false });
-    if (idle.kind !== "fresh") throw new Error("expected a fresh start");
-    expect(switchConsequence(idle)).not.toContain("in progress");
-  },
-);
 
 it("keeps exhausted accounts visible, applies access and routes the chosen account", async () => {
   const exhausted = {
@@ -607,7 +558,7 @@ it("keeps exhausted accounts visible, applies access and routes the chosen accou
   }
 });
 
-it("reviews a session-ending account switch before applying it", async () => {
+it("applies another account at once, with nothing to confirm", async () => {
   const onApply = vi.fn();
   const node = document.createElement("div");
   document.body.append(node);
@@ -629,15 +580,6 @@ it("reviews a session-ending account switch before applying it", async () => {
               modelSelection: selectionForModel(gptOnCodex),
             }}
             onApply={onApply}
-            review={() => ({
-              kind: "incompatible",
-              access: null,
-              engineName: "Codex",
-              accountName: "Work",
-              expectedProviderSessionId: "session",
-              currentEngineName: "Codex",
-              replying: false,
-            })}
           />
         </MemoryRouter>,
       ),
@@ -650,90 +592,8 @@ it("reviews a session-ending account switch before applying it", async () => {
       (item) => item.textContent?.includes("alex@work.test"),
     )!;
     await act(async () => account.click());
-    expect(onApply).not.toHaveBeenCalled();
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>(".switch-review button")].find(
-      (item) => item.textContent === "Use Codex",
-    )!;
-    await act(async () => confirm.click());
     expect(onApply).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ harnessInstanceId: codexWork.harnessInstanceId }),
-      { continuation: { expectedProviderSessionId: "session" } },
-    );
-  } finally {
-    await act(async () => root.unmount());
-    node.remove();
-    spy.mockRestore();
-  }
-});
-
-it("keeps everything on Keep, and asks for an access mode rather than choosing one", async () => {
-  const onApply = vi.fn();
-  const node = document.createElement("div");
-  document.body.append(node);
-  const root = createRoot(node);
-  const rect = new DOMRect(10, 100, 100, 30);
-  const spy = vi
-    .spyOn(HTMLElement.prototype, "getClientRects")
-    .mockReturnValue(Object.assign([rect], { item: () => rect }));
-  const pickWork = async () => {
-    await act(async () => node.querySelector("button")!.click());
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>(".execution-menu__bottom")!.click(),
-    );
-    const account = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
-      (item) => item.textContent?.includes("alex@work.test"),
-    )!;
-    await act(async () => account.click());
-  };
-  const reviewButton = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>(".switch-review button")].find(
-      (item) => item.textContent === label,
-    )!;
-  try {
-    await act(async () =>
-      root.render(
-        <MemoryRouter>
-          <ExecutionControls
-            placements={[codexPersonal, codexWork]}
-            preferences={emptyExecutionPreferences}
-            selection={{
-              environmentId: codexPersonal.environmentId,
-              harnessInstanceId: codexPersonal.harnessInstanceId,
-              modelSelection: selectionForModel(gptOnCodex),
-            }}
-            onApply={onApply}
-            review={() => ({
-              kind: "incompatible",
-              access: { current: "full-access", offered: ["approval-required", "auto"] },
-              engineName: "Codex",
-              accountName: "Work",
-              expectedProviderSessionId: "session",
-              currentEngineName: "Codex",
-              replying: false,
-            })}
-          />
-        </MemoryRouter>,
-      ),
-    );
-    await pickWork();
-    await act(async () => reviewButton("Keep Codex").click());
-    expect(document.querySelector(".switch-review")).toBeNull();
-    expect(onApply).not.toHaveBeenCalled();
-
-    await pickWork();
-    // Nothing is chosen for the reader: confirming waits until they pick a mode.
-    expect(reviewButton("Use Codex").disabled).toBe(true);
-    const supervised = [
-      ...document.querySelectorAll<HTMLButtonElement>('.switch-review [role="radio"]'),
-    ].find((item) => item.textContent?.includes("Supervised"))!;
-    await act(async () => supervised.click());
-    await act(async () => reviewButton("Use Codex").click());
-    expect(onApply).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ harnessInstanceId: codexWork.harnessInstanceId }),
-      {
-        accessMode: "approval-required",
-        continuation: { expectedProviderSessionId: "session" },
-      },
     );
   } finally {
     await act(async () => root.unmount());
@@ -907,6 +767,14 @@ describe("the model menu", () => {
       );
     });
   const searchField = () => find('[aria-label="Search models"]') as HTMLInputElement;
+  const search = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        searchField(),
+        text,
+      );
+      searchField().dispatchEvent(new Event("input", { bubbles: true }));
+    });
   const highlighted = () => find("[data-active] > button").getAttribute("aria-label");
 
   it("keeps favorites from every AI on a tab that comes and goes with them", async () => {
@@ -1010,8 +878,18 @@ describe("the model menu", () => {
     expect(row("MONTH").textContent).not.toContain("New");
     expect(names()).toEqual(["FRESH", "MONTH"]);
     expect(find(".execution-menu__notice").textContent).toBe(
-      "2 newer models require updating Codex",
+      "next-a, next-b need a newer Codex. Update Codex",
     );
+    // Named when searched for, wherever the person is looking.
+    await search("next-b");
+    expect(find(".execution-menu__notice").textContent).toBe(
+      "next-b needs Codex 1.0.0 or later. Update Codex",
+    );
+    expect(find(".execution-menu__notice a").getAttribute("href")).toBe(
+      `/settings/ai?location=${codex.environmentId}`,
+    );
+    await search("fresh");
+    expect(menu()!.querySelector(".execution-menu__notice")).toBeNull();
   });
 
   it("stays open on a model with settings, with the keyboard on them, and closes on one without", async () => {
@@ -1033,28 +911,37 @@ describe("the model menu", () => {
     expect(menu()).toBeNull();
   });
 
-  it("makes way for the review a choice calls for, whatever settings it has", async () => {
-    const codex = placement("Codex", "hin-codex", [
-      model("plain"),
-      model("deep", { options: [reasoning] }),
-    ]);
+  it("says the mode an engine would run in, and greys out what cannot run, with why", async () => {
+    const codex = placement("Codex", "hin-codex", [model("one"), model("two")]);
+    const limited = {
+      ...codex,
+      accessModes: ["approval-required" as const],
+      unavailableModels: [
+        { ...model("gone"), unavailableReason: "Your plan does not include it." },
+      ],
+    };
     const { applied } = await openMenu({
-      placements: [codex],
-      review: () => ({
-        accountName: "Codex",
-        access: null,
-        currentEngineName: "Codex",
-        engineName: "Codex",
-        expectedProviderSessionId: "session",
-        kind: "incompatible",
-        replying: false,
-      }),
-      selection: on(codex, codex.models[0]!),
+      access: {
+        engine: limited,
+        kept: "full-access",
+        mode: "approval-required",
+        onApply: () => {},
+      },
+      placements: [limited],
+      selection: on(limited, limited.models[0]!),
     });
-    await click(row("DEEP"));
-    expect(menu()).toBeNull();
+    expect(row("ONE · Supervised")).toBeDefined();
+    const gone = row("GONE · Supervised")!;
+    expect(gone.getAttribute("aria-disabled")).toBe("true");
+    expect(gone.textContent).toContain("Your plan does not include it.");
+    await click(gone);
     expect(applied).not.toHaveBeenCalled();
-    expect(document.querySelector(".switch-review")).not.toBeNull();
+    await click(row("TWO · Supervised"));
+    expect(applied).toHaveBeenCalledOnce();
+    // The button says it too, and says it once.
+    const pill = document.querySelector(".exec-controls")!;
+    expect(pill.querySelector("button")!.getAttribute("aria-label")).toContain("TWO · Supervised");
+    expect(pill.textContent!.match(/Supervised/gu)).toHaveLength(1);
   });
 
   it("is worked from the keyboard, stepping back one thing at a time", async () => {
@@ -1255,7 +1142,7 @@ describe("the model menu", () => {
     expect(onAuthenticate).toHaveBeenCalledExactlyOnceWith(refused.account);
 
     const elsewhere = await attention({ setupAvailable: false });
-    expect(elsewhere.buttons.map((item) => item.textContent)).toEqual(["Check again"]);
+    expect(elsewhere.buttons.map((item) => item.textContent)).toEqual(["Try again"]);
     await click(elsewhere.buttons[0]!);
     expect(onRefresh).toHaveBeenCalledExactlyOnceWith(elsewhere.account);
 
@@ -1360,6 +1247,7 @@ it("asks the Host to check models, speaking up only when the person asked", asyn
   });
   const rememberExecution = vi.fn(async () => emptyExecutionPreferences);
   const report = vi.fn();
+  const reportFailure = () => report;
   const client = {
     refresh: vi.fn(async () => {}),
     rememberExecution,
@@ -1367,7 +1255,7 @@ it("asks the Host to check models, speaking up only when the person asked", asyn
   } as unknown as HostClient;
   let actions!: ReturnType<typeof useModelPickerActions>;
   function Probe() {
-    actions = useModelPickerActions(client, report);
+    actions = useModelPickerActions(client, reportFailure);
     return null;
   }
   renderToStaticMarkup(<Probe />);

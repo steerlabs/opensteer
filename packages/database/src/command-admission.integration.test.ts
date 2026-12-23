@@ -329,7 +329,7 @@ describeStore("one admission for Home commands", (it) => {
         command,
       });
     const create = (accessMode: ThreadAccessMode) =>
-      ({ ...sample("thread.create"), accessMode }) as Command;
+      ({ ...sample("thread.start"), execution: { accessMode } }) as Command;
     const change = (accessMode: ThreadAccessMode) =>
       ({ ...sample("thread.access.update"), threadId: f.threadId, accessMode }) as Command;
     const refused = {
@@ -356,9 +356,9 @@ describeStore("one admission for Home commands", (it) => {
     // A new task that names no mode inherits its parent's: the agent itself may not take one into
     // it that way either, while the work already in that task may.
     const child = {
-      ...sample("thread.create"),
+      ...sample("thread.start"),
       parentThreadId: f.threadId,
-      accessMode: undefined,
+      execution: undefined,
     } as Command;
     await expect(admit(self, child)).rejects.toMatchObject(refused);
     expect((await admit(run, child)).answer).toBe("now");
@@ -384,6 +384,31 @@ describeStore("one admission for Home commands", (it) => {
         })
       ).answer,
     ).toBe("now");
+  });
+
+  it("lets a Supervised connection queue into a Full access task, and asks before it picks its AI or steers", async ({
+    storeFixture,
+  }) => {
+    const { f, database, setMode, connect } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    await setMode("full-access");
+    const send = async (more: object) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(`connection:${agent.id}`),
+          command: { ...sample("thread.sendMessage"), threadId: f.threadId, ...more } as Command,
+        })
+      ).answer;
+    const execution = {
+      harnessInstanceId: createId("harnessInstance"),
+      modelSelection: { modelId: "m", providerId: "openai", options: {} },
+    };
+    expect(await send({ delivery: "queue", execution: undefined })).toBe("now");
+    expect(await send({ delivery: "auto", execution: undefined })).toBe("now");
+    expect(await send({ delivery: "auto", execution })).toBe("ask");
+    expect(await send({ delivery: "queue", execution })).toBe("ask");
+    expect(await send({ delivery: "steer", execution: undefined })).toBe("ask");
   });
 
   it("decides a task row's reach before it answers: inside, outside and missing", async ({
@@ -920,9 +945,10 @@ describeStore("one admission for Home commands", (it) => {
       ownerUserId: f.userId,
       subject: commandSubject(`run:${f.run.id}`),
       command: {
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { accessMode: "full-access" },
         idempotencyKey: randomUUID(),
-        accessMode: "full-access",
         input: {},
       } as never,
     });

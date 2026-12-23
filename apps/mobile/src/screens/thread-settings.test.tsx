@@ -12,15 +12,12 @@ import {
   showTaskComputerLabel,
   threadPlacementOptions,
   executionAccounts,
+  newTaskExecution,
   type ExecutionSelection,
   type HostSnapshot,
   type HostClient,
 } from "@opensteer/client/host";
-import {
-  useThreadHandoff,
-  type ThreadHandoffController,
-  useHostSnapshot,
-} from "@opensteer/client/react";
+import { useHostSnapshot } from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
 import { voiceAccount } from "@opensteer/client/voice";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
@@ -43,17 +40,18 @@ import {
 } from "@opensteer/core";
 
 import {
+  freshDrafts,
   mobile,
   navigation,
   ThreadSettingsScreen,
   NewThreadScreen,
   FirstMessageComposer,
-  firstMessageExecution,
   firstMessageBlocker,
 } from "./thread-settings.test-support.js";
-// The real sheet and catalog against a movable Host snapshot: browsing cannot
-// mutate, account changes can end continuation, review cannot reuse stale
-// readiness or access declarations, and access must precede execution.
+import { newTaskDraftKey } from "../client/thread-drafts.js";
+import { homeDraftId } from "../home/home-draft.js";
+// The real sheet and catalog against a movable Host snapshot: a pick is the draft's own until
+// Send, only one on the task's own account reaches the Host at once, and Voice applies directly.
 describe("Expo engine/account/model journeys", () => {
   const fixture = new MockHostClient({ automations: "absent", latencyMs: 0 });
   const rawBase = fixture.getSnapshot();
@@ -124,7 +122,7 @@ describe("Expo engine/account/model journeys", () => {
       voiceThreadId: null,
     };
 
-    expect(firstMessageExecution(ranked).selection).toEqual(taskChoice);
+    expect(newTaskExecution(ranked, undefined).selection).toEqual(taskChoice);
   });
 
   const access = vi.fn(async (threadId: string, mode: ThreadAccessMode) => {
@@ -146,14 +144,14 @@ describe("Expo engine/account/model journeys", () => {
     snapshot = next;
     for (const listener of listeners) listener();
   }
-  let handoff: ThreadHandoffController;
-  function PendingChoice() {
-    handoff = useThreadHandoff(mobile.hostClient!, original.id, {
-      waiting: 2,
-      running: snapshot.runQueue.length > 0,
-    });
-    return null;
-  }
+  /** The pick the task's draft, or the new task's, holds for Send. */
+  const picked = (draftKey: string = original.id) =>
+    mobile.drafts!.readDraft("test-deployment", base.user!.id, draftKey)?.pick;
+  const newTask = newTaskDraftKey(homeDraftId);
+  const openConversation = () =>
+    act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
 
   async function mount(draft = false, auto = false, history: readonly ExecutionSelection[] = []) {
     snapshot = {
@@ -195,6 +193,7 @@ describe("Expo engine/account/model journeys", () => {
       updateThreadExecution: execution,
       rememberExecution: remember,
     } as unknown as HostClient;
+    await freshDrafts();
     Object.assign(mobile.hostClient, { connection: testHostConnection(mobile.hostClient) });
     const container = document.createElement("div");
     document.body.append(container);
@@ -204,12 +203,9 @@ describe("Expo engine/account/model journeys", () => {
         draft ? (
           <NewThreadScreen route={{ params: { deploymentId: "test-deployment" } }} />
         ) : (
-          <>
-            <PendingChoice />
-            <ThreadSettingsScreen
-              route={{ params: { deploymentId: "test-deployment", threadId: original.id } }}
-            />
-          </>
+          <ThreadSettingsScreen
+            route={{ params: { deploymentId: "test-deployment", threadId: original.id } }}
+          />
         ),
       ),
     );
@@ -225,9 +221,7 @@ describe("Expo engine/account/model journeys", () => {
     const engine = document.querySelector<HTMLButtonElement>('[aria-label="Agent: Codex"]');
     expect(engine).not.toBeNull();
     await act(async () => engine!.click());
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     const title = executionAccounts(placements, {
       environmentId: codex.environmentId,
       harnessInstanceId: codex.harnessInstanceId,
@@ -289,9 +283,7 @@ describe("Expo engine/account/model journeys", () => {
     ).not.toBeNull();
     expect(closes()).toHaveLength(1);
     expect(back()).toBeNull();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     expect(back()).not.toBeNull();
     expect(closes()).toHaveLength(1);
     await act(async () => back()!.click());
@@ -329,41 +321,36 @@ describe("Expo engine/account/model journeys", () => {
     expect(gate()?.textContent).toContain("Your AIs aren't saved on this phone");
   });
 
-  it("says a choice made offline was not changed, not that the computer closed", async () => {
+  it("keeps a pick made offline with the draft, for the new task and an open one alike", async () => {
     await mount(true);
     await act(async () => move({ ...snapshot, connection: "offline", network: "offline" }));
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
-    await press("Full access");
-    expect(document.body.textContent).toContain("Not changed. You're offline.");
-    expect(document.body.textContent).not.toContain("no longer open");
+    await press("Cursor");
+    await press(cursor.models[0]!.displayName);
+    expect(picked(newTask)?.selection?.harnessInstanceId).toBe(cursor.harnessInstanceId);
+    expect(document.body.textContent).not.toMatch(/offline/iu);
+    await act(async () => root!.unmount());
+    await mount();
+    await act(async () => move({ ...snapshot, connection: "offline", network: "offline" }));
+    await browseSecond();
+    expect(picked()?.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
   });
 
-  it("stages a different account, supports Undo, and switches only on Send", async () => {
+  it("picks another account for the next message only, and picking back leaves no pick", async () => {
     await mount();
     await browseSecond();
-    expect(access).not.toHaveBeenCalled();
-    expect(execution).not.toHaveBeenCalled();
-    expect(remember).not.toHaveBeenCalled();
-    expect(handoff.notice).toContain("Send to transfer context");
-    expect(handoff.notice).toContain("Also applies to 2 waiting messages.");
-    expect(button("Use Codex")).toBeUndefined();
-    await act(async () => handoff.cancel());
-    expect(handoff.notice).toBeNull();
-    expect(execution).not.toHaveBeenCalled();
-    await press("alex@opensteer.test");
-    await act(async () => handoff.commit());
-    expect(handoff.notice).toBeNull();
-    expect(execution).toHaveBeenCalledExactlyOnceWith(
-      original.id,
-      {
+    expect(picked()).toEqual({
+      selection: {
+        environmentId: second.environmentId,
         harnessInstanceId: second.harnessInstanceId,
         modelSelection: { ...second.modelSelection, options: { effort: "high" } },
       },
-      { expectedProviderSessionId: "session-1" },
-    );
+    });
+    await press("demo@opensteer.test");
+    expect(picked()).toBeUndefined();
+    // Nothing asked, staged or sent: the task still runs on what it ran on.
     expect(access).not.toHaveBeenCalled();
+    expect(execution).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
   });
 
   it("signs in to a signed-out account as a step of this sheet, and Back returns to it", async () => {
@@ -409,9 +396,7 @@ describe("Expo engine/account/model journeys", () => {
         })),
       } as HostSnapshot),
     );
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     await press("Codex 2");
     // Nothing is presented over the sheet: the sign-in takes its place, under one bar named for
     // it, with Back to the picker and the sheet's one Close.
@@ -491,9 +476,7 @@ describe("Expo engine/account/model journeys", () => {
         })),
       } as HostSnapshot),
     );
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     await press("Codex 2");
     await act(async () =>
       document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(),
@@ -511,9 +494,7 @@ describe("Expo engine/account/model journeys", () => {
       harnessInstanceId: codex.harnessInstanceId,
       modelSelection: expect.objectContaining({ modelId: codex.models[1]!.modelId }),
     });
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     const others = executionAccounts(placements, {
       environmentId: codex.environmentId,
       harnessInstanceId: codex.harnessInstanceId,
@@ -545,49 +526,40 @@ describe("Expo engine/account/model journeys", () => {
     expect(access).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
-    "rechecks another engine's call support (%s) before applying a switch",
-    async (stillReady) => {
-      await mount();
-      const setCalls = (voiceCalls: boolean) =>
-        move({
-          ...snapshot,
-          voiceThreadId: original.id,
-          environments: snapshot.environments.map((environment) => ({
-            ...environment,
-            harnessDrivers: environment.harnessDrivers.map((driver) =>
-              driver.driverKind === cursor.driverKind ? { ...driver, voiceCalls } : driver,
-            ),
-          })),
-        });
-      await act(async () => setCalls(true));
-      await press("Cursor");
-      await press(cursor.models[0]!.displayName);
-      expect(button("Use Cursor")).toBeDefined();
-      await act(async () => setCalls(stillReady));
-      await press("Use Cursor");
-      if (!stillReady) {
-        expect(execution).not.toHaveBeenCalled();
-        return;
-      }
-      expect(execution.mock.calls[0]?.[1]).toMatchObject({
-        harnessInstanceId: cursor.harnessInstanceId,
-        modelSelection: { modelId: cursor.models[0]!.modelId },
-      });
-      const selected = voiceAccount({
+  it("moves a call to another engine at once, for Voice sends no message to carry a pick", async () => {
+    await mount();
+    await act(async () =>
+      move({
         ...snapshot,
-        threads: snapshot.threads.map((thread) => ({
-          ...thread,
-          harnessInstanceId: HarnessInstanceIdSchema.parse(cursor.harnessInstanceId),
-          modelSelection: cursor.modelSelection,
+        voiceThreadId: original.id,
+        environments: snapshot.environments.map((environment) => ({
+          ...environment,
+          harnessDrivers: environment.harnessDrivers.map((driver) =>
+            driver.driverKind === cursor.driverKind ? { ...driver, voiceCalls: true } : driver,
+          ),
         })),
-      });
-      expect(selected).toEqual({
-        environmentId: cursor.environmentId,
-        harnessInstanceId: cursor.harnessInstanceId,
-      });
-    },
-  );
+      }),
+    );
+    await press("Cursor");
+    await press(cursor.models[0]!.displayName);
+    expect(execution).toHaveBeenCalledExactlyOnceWith(original.id, {
+      harnessInstanceId: cursor.harnessInstanceId,
+      modelSelection: expect.objectContaining({ modelId: cursor.models[0]!.modelId }),
+    });
+    expect(picked()).toBeUndefined();
+    const selected = voiceAccount({
+      ...snapshot,
+      threads: snapshot.threads.map((thread) => ({
+        ...thread,
+        harnessInstanceId: HarnessInstanceIdSchema.parse(cursor.harnessInstanceId),
+        modelSelection: cursor.modelSelection,
+      })),
+    });
+    expect(selected).toEqual({
+      environmentId: cursor.environmentId,
+      harnessInstanceId: cursor.harnessInstanceId,
+    });
+  });
 
   it("restores options for the account and model rather than reusing same-model current values", async () => {
     const remembered = {
@@ -600,38 +572,23 @@ describe("Expo engine/account/model journeys", () => {
     };
     await mount(false, false, [remembered]);
     await browseSecond();
-    expect(execution).not.toHaveBeenCalled();
-    await act(async () => handoff.commit());
-    expect(execution.mock.calls[0]?.[1]).toMatchObject({
-      modelSelection: { options: { effort: "medium", speed: "priority" } },
+    expect(picked()?.selection?.modelSelection.options).toEqual({
+      effort: "medium",
+      speed: "priority",
     });
   });
 
-  it("requires an explicit supported access mode, then updates access before execution", async () => {
+  it("runs an engine that cannot keep the mode in the strictest it has, saying which", async () => {
     await mount(false, true);
     await press("Cursor");
+    expect(button(`${cursor.models[0]!.displayName} · Supervised`)).toBeDefined();
     await press(cursor.models[0]!.displayName);
-    expect(document.body.textContent).toContain("Cursor cannot enforce this mode");
-    expect(button("Use Cursor")?.disabled).toBe(true);
+    expect(picked()).toMatchObject({
+      accessMode: "approval-required",
+      selection: { harnessInstanceId: cursor.harnessInstanceId },
+    });
+    // The task's own mode stands until the message is sent.
     expect(access).not.toHaveBeenCalled();
-    expect(execution).not.toHaveBeenCalled();
-    await press("Supervised");
-    await press("Use Cursor");
-    expect(access).toHaveBeenCalledExactlyOnceWith(original.id, "approval-required");
-    expect(execution.mock.calls[0]?.[1]).toMatchObject({
-      harnessInstanceId: cursor.harnessInstanceId,
-    });
-    expect(access.mock.invocationCallOrder[0]).toBeLessThan(execution.mock.invocationCallOrder[0]!);
-  });
-
-  it("does not change execution when the reviewed access update fails", async () => {
-    access.mockRejectedValueOnce(new Error("Access refused"));
-    await mount(false, true);
-    await press("Cursor");
-    await press(cursor.models[0]!.displayName);
-    await press("Full access");
-    await press("Use Cursor");
-    expect(document.body.textContent).toContain("Couldn't confirm this change.");
     expect(execution).not.toHaveBeenCalled();
   });
 
@@ -667,28 +624,18 @@ describe("Expo engine/account/model journeys", () => {
     expect(access).not.toHaveBeenCalled();
   });
 
-  it("switches accounts while a reply runs, and says the reply finishes first", async () => {
+  it("lets go of the pick once another device made it the task's own", async () => {
     await mount();
-    await act(async () =>
-      move({
-        ...snapshot,
-        runQueue: [{ threadId: original.id } as HostSnapshot["runQueue"][number]],
-      }),
-    );
     await browseSecond();
-    expect(handoff.notice).toContain("The current reply finishes first.");
-    await act(async () => handoff.commit());
-    expect(execution).toHaveBeenCalledExactlyOnceWith(
-      original.id,
-      {
-        harnessInstanceId: second.harnessInstanceId,
-        modelSelection: expect.objectContaining({ modelId: second.modelSelection.modelId }),
-      },
-      { expectedProviderSessionId: "session-1" },
+    const selection = picked()!.selection!;
+    await act(async () =>
+      move({ ...snapshot, threads: snapshot.threads.map((t) => ({ ...t, ...selection })) }),
     );
+    expect(picked()).toBeUndefined();
+    expect(execution).not.toHaveBeenCalled();
   });
 
-  it("does not apply a review after the target account disappears", async () => {
+  it("greys out an account that signed out after it was picked, keeping the pick", async () => {
     await mount();
     await browseSecond();
     await act(async () =>
@@ -697,97 +644,20 @@ describe("Expo engine/account/model journeys", () => {
         harnesses: snapshot.harnesses.filter(({ id }) => id !== second.harnessInstanceId),
       }),
     );
-    expect(handoff.blocked).toBeTruthy();
-    await expect(handoff.commit()).rejects.toThrow();
-    expect(execution).not.toHaveBeenCalled();
-  });
-
-  it("does not transfer to a replacement login on the same account", async () => {
-    await mount();
-    await browseSecond();
-    await act(async () =>
-      move({
-        ...snapshot,
-        environments: snapshot.environments.map((environment) => ({
-          ...environment,
-          harnessCatalogs: environment.harnessCatalogs.map((catalog) =>
-            catalog.status === "ready" && catalog.harnessInstanceId === second.harnessInstanceId
-              ? {
-                  ...catalog,
-                  continuationIdentity: {
-                    ...catalog.continuationIdentity,
-                    continuationKey: "runner:v1:" + "A".repeat(43),
-                  },
-                }
-              : catalog,
-          ),
-        })),
-      }),
-    );
-    expect(handoff.blocked).toContain("account changed");
-    await expect(handoff.commit()).rejects.toThrow("account changed");
-    expect(execution).not.toHaveBeenCalled();
-  });
-
-  it("picking the original account clears the transfer without changing settings", async () => {
-    await mount();
-    await browseSecond();
-    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
-    await press("demo@opensteer.test");
-    expect(handoff.notice).toBeNull();
-    expect(execution).not.toHaveBeenCalled();
-    expect(access).not.toHaveBeenCalled();
-  });
-
-  it("retains an unsent choice offline and rejects a stale session on reconnect", async () => {
-    await mount();
-    await browseSecond();
-    await act(async () => move({ ...snapshot, network: "offline" }));
-    expect(handoff.blocked).toContain("Reconnect");
-    await expect(handoff.commit()).rejects.toThrow("Reconnect");
-    await act(async () =>
-      move({
-        ...snapshot,
-        network: "online",
-        threads: snapshot.threads.map((t) => ({ ...t, providerSessionId: "another-session" })),
-      }),
-    );
-    expect(handoff.blocked).toContain("new session");
-    await expect(handoff.commit()).rejects.toThrow("new session");
-    expect(execution).not.toHaveBeenCalled();
-    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
-  });
-
-  it("clears the draft when another device has applied the same choice", async () => {
-    await mount();
-    await browseSecond();
-    const selection = handoff.selection!;
-    expect(selection.harnessInstanceId).toBe(second.harnessInstanceId);
-    await act(async () =>
-      move({ ...snapshot, threads: snapshot.threads.map((t) => ({ ...t, ...selection })) }),
-    );
-    expect(handoff.selection).toBeUndefined();
-    await act(async () => handoff.commit());
-    expect(execution).not.toHaveBeenCalled();
-  });
-
-  it("keeps the pending choice when the Host refuses the switch", async () => {
-    await mount();
-    await browseSecond();
-    execution.mockRejectedValueOnce(new Error("Conflict"));
-    await expect(handoff.commit()).rejects.toThrow("Conflict");
-    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
-    expect(execution).toHaveBeenCalledTimes(1);
+    expect(picked()?.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Back"]')?.click());
+    expect(document.body.textContent).toContain("Its AI account is no longer here.");
   });
 
   it("browses AI chips without mutation and picks a model", async () => {
     await mount(true);
     await press("Cursor");
-    expect(remember).not.toHaveBeenCalled();
+    expect(picked(newTask)).toBeUndefined();
     await press(cursor.models[0]!.displayName);
-    expect(remember).toHaveBeenCalledExactlyOnceWith({
-      selection: expect.objectContaining({ harnessInstanceId: cursor.harnessInstanceId }),
+    expect(picked(newTask)).toMatchObject({
+      selection: { harnessInstanceId: cursor.harnessInstanceId },
     });
+    expect(remember).not.toHaveBeenCalled();
     // Models with options keep the sheet open so options can be adjusted in place.
     if (navigation.goBack.mock.calls.length === 0) {
       await press("Done");
@@ -795,7 +665,7 @@ describe("Expo engine/account/model journeys", () => {
     expect(navigation.goBack).toHaveBeenCalled();
   });
 
-  it("blocks a draft's send until the person selects an enforceable access mode", async () => {
+  it("sends an opened picker's choice only once it closes, in the mode its engine can keep", async () => {
     await mount(true, true, [
       {
         environmentId: cursor.environmentId,
@@ -807,7 +677,7 @@ describe("Expo engine/account/model journeys", () => {
     const onSend = vi.fn();
     function Draft() {
       const { snapshot: live } = useHostSnapshot(mobile.hostClient!);
-      const execution = firstMessageExecution(live);
+      const execution = newTaskExecution(live, picked(newTask));
       const input = useRef<import("@opensteer/client/references").ComposerEditorHandle | null>(
         null,
       );
@@ -824,7 +694,6 @@ describe("Expo engine/account/model journeys", () => {
             attachmentsReady: true,
             execution,
           })}
-          held={false}
           execution={execution}
           hostClient={mobile.hostClient!}
           inputRef={input}
@@ -850,11 +719,11 @@ describe("Expo engine/account/model journeys", () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => root!.render(<Draft />));
-    expect(button("Send message")?.disabled).toBe(true);
-    expect(document.body.textContent).toContain("Cursor can't run in Auto");
-    const capsule = document.querySelector('[aria-label^="AI: Cursor"]');
-    expect(capsule?.getAttribute("aria-description")).toContain(
-      "Cursor can't run in Auto. Choose another access mode.",
+    await act(async () => document.querySelector("textarea")!.focus());
+    // Auto is not one of Cursor's modes, so the task would run supervised; nothing asks.
+    expect(button("Send message")?.disabled).toBe(false);
+    expect(document.querySelector('[aria-label^="AI: Cursor"]')?.textContent).toContain(
+      "Supervised",
     );
     expect(document.querySelector('[aria-label^="Access:"]')).toBeNull();
     const { beginFirstMessagePickerAttempt } =
@@ -869,28 +738,15 @@ describe("Expo engine/account/model journeys", () => {
         />,
       ),
     );
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     expect(
       Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((button) =>
         button.textContent?.startsWith("AutoCursor"),
       )?.disabled,
     ).toBe(true);
+    await press("Full access");
+    expect(picked(newTask)?.accessMode).toBe("full-access");
     expect(remember).not.toHaveBeenCalled();
-    let complete: (() => void) | undefined;
-    remember.mockImplementationOnce(async () => {
-      move({
-        ...snapshot,
-        executionPreferences: { ...snapshot.executionPreferences, accessMode: "approval-required" },
-      });
-      await new Promise<void>((resolve) => {
-        complete = resolve;
-      });
-      return snapshot.executionPreferences;
-    });
-    await press("Supervised");
-    expect(remember).toHaveBeenCalledExactlyOnceWith({ accessMode: "approval-required" });
     expect(onSend).not.toHaveBeenCalled();
     // A choice is kept as it is made: the bar's Close is the one way out, never a Done beside it.
     expect(button("Done")).toBeUndefined();
@@ -898,8 +754,6 @@ describe("Expo engine/account/model journeys", () => {
     await act(async () =>
       document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(),
     );
-    expect(accepted).not.toHaveBeenCalled();
-    await act(async () => complete!());
     expect(accepted).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ harnessInstanceId: cursor.harnessInstanceId }),
     );
@@ -985,36 +839,49 @@ describe("Expo engine/account/model journeys", () => {
     await press("Fast");
     expect(execution).toHaveBeenLastCalledWith(original.id, {
       harnessInstanceId: codex.harnessInstanceId,
-      modelSelection: { ...codex.modelSelection, options: { effort: "high", speed: "priority" } },
+      modelSelection: { ...codex.modelSelection, options: { effort: "medium", speed: "priority" } },
     });
     const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Cache"]');
     expect(toggle?.getAttribute("aria-checked")).toBe("false");
     await act(async () => toggle!.click());
     expect(execution).toHaveBeenLastCalledWith(original.id, {
       harnessInstanceId: codex.harnessInstanceId,
-      modelSelection: { ...codex.modelSelection, options: { effort: "high", cache: true } },
+      modelSelection: {
+        ...codex.modelSelection,
+        options: { effort: "medium", speed: "priority", cache: true },
+      },
     });
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     await press("Full access");
-    expect(access).toHaveBeenCalledExactlyOnceWith(original.id, "full-access");
+    // Not sent yet, the pick carries its own mode and the task keeps its one.
+    expect(picked()?.accessMode).toBe("full-access");
+    expect(access).not.toHaveBeenCalled();
     expect(navigation.goBack).not.toHaveBeenCalled();
   });
 
-  it("keeps a released reasoning step shown until its change settles", async () => {
+  it("shows a released reasoning step at once, and a call's own step until its change settles", async () => {
     await mount();
+    const ladder = () => document.querySelector<HTMLElement>('[role="adjustable"]')!;
+    const lower = () =>
+      act(async () =>
+        ladder().dispatchEvent(
+          new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+        ),
+      );
+    expect(ladder().parentElement!.textContent).toContain("High");
+    await lower();
+    // The draft holds it, whatever the Host has answered.
+    expect(ladder().parentElement!.textContent).toContain("Medium");
+    expect(picked()?.selection?.modelSelection.options).toMatchObject({ effort: "medium" });
+
+    await act(async () => root!.unmount());
+    await mount();
+    await act(async () => move({ ...snapshot, voiceThreadId: original.id }));
     let settle: (thread: typeof original) => void = () => undefined;
     execution.mockImplementationOnce(
       () => new Promise<typeof original>((resolve) => (settle = resolve)),
     );
-    const ladder = () => document.querySelector<HTMLElement>('[role="adjustable"]')!;
-    expect(ladder().parentElement!.textContent).toContain("High");
-    await act(async () =>
-      ladder().dispatchEvent(
-        new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
-      ),
-    );
+    await lower();
     // A slow link must not snap the slider back while the change is on its way.
     expect(ladder().parentElement!.textContent).toContain("Medium");
     // Once it settles the Host's word stands: here it never took the change.
@@ -1119,49 +986,26 @@ describe("Expo engine/account/model journeys", () => {
   it("shows a failed access mutation without changing the selected access", async () => {
     await mount();
     access.mockRejectedValueOnce(new Error("Access refused"));
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     await press("Full access");
     expect(document.body.textContent).toContain("Couldn't confirm this change.");
     expect(snapshot.threads[0]!.accessMode).toBe("approval-required");
     expect(execution).not.toHaveBeenCalled();
   });
 
-  it("arms a one-message context boundary with Undo and no settings writes", async () => {
+  it("clears the context for the next message only, with no settings writes", async () => {
     await mount();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
-    await press("Clear context for next message");
-    expect(handoff.freshContext).toBe(true);
-    expect(handoff.selection).toBeUndefined();
-    expect(handoff.notice).toContain("without earlier messages");
-    await act(async () => handoff.cancel());
-    expect(handoff.notice).toBeNull();
+    await openConversation();
+    expect(document.body.textContent).not.toContain("Start fresh");
+    await press("Clear context for the next message");
+    expect(picked()).toEqual({ freshContext: true });
+    expect(navigation.goBack).toHaveBeenCalled();
     expect(execution).not.toHaveBeenCalled();
-  });
-
-  it("starts fresh on the current route only after review", async () => {
-    await mount();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
-    await press("Start fresh with Codex");
-    expect(execution).not.toHaveBeenCalled();
-    await press("Start fresh");
-    expect(execution).toHaveBeenCalledExactlyOnceWith(
-      original.id,
-      expect.objectContaining({ harnessInstanceId: codex.harnessInstanceId }),
-      { expectedProviderSessionId: "session-1" },
-    );
   });
 
   it("offers the person's own task all four modes, Auto-accept edits among them", async () => {
     await mount();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     for (const option of accessModeOptions) {
       expect(document.body.textContent).toContain(option.label);
       expect(document.body.textContent).toContain(option.description);
@@ -1178,9 +1022,7 @@ describe("Expo engine/account/model journeys", () => {
         ),
       });
     });
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
-    );
+    await openConversation();
     expect(document.body.textContent).toContain(connectionModeDescriptions["approval-required"]);
     expect(document.body.textContent).not.toContain(
       "unless a rule you set in the engine already allows it",
@@ -1222,12 +1064,12 @@ describe("Expo engine/account/model journeys", () => {
     ).toBe(true);
 
     // Default computer is Home, filtering placements to Home only.
-    const onHome = firstMessageExecution(base);
+    const onHome = newTaskExecution(base, undefined);
     expect(onHome.environmentId).toBe(homeEnv.id);
     expect(onHome.placements.every((p) => p.environmentId === homeEnv.id)).toBe(true);
 
     // Switching to Alex's MacBook Pro filters placements and resolves to MacBook's default.
-    const onMacBook = firstMessageExecution(base, null, macBookEnv.id);
+    const onMacBook = newTaskExecution({ ...base, chosenEnvironmentId: macBookEnv.id }, undefined);
     expect(onMacBook.environmentId).toBe(macBookEnv.id);
     expect(onMacBook.placements.map((p) => p.environmentId)).toEqual([macBookEnv.id]);
     expect(onMacBook.selection).toMatchObject({
@@ -1272,13 +1114,16 @@ describe("Expo engine/account/model journeys", () => {
     });
 
     // Restoring the last used computer from executionPreferences.history picks MacBook Pro directly.
-    const restoredMacBook = firstMessageExecution({
-      ...base,
-      executionPreferences: {
-        ...base.executionPreferences,
-        history: [macBookHistory],
+    const restoredMacBook = newTaskExecution(
+      {
+        ...base,
+        executionPreferences: {
+          ...base.executionPreferences,
+          history: [macBookHistory],
+        },
       },
-    });
+      undefined,
+    );
     expect(restoredMacBook.environmentId).toBe(macBookEnv.id);
     expect(restoredMacBook.blocked).toBeNull();
     expect(restoredMacBook.selection).toMatchObject({
@@ -1287,15 +1132,18 @@ describe("Expo engine/account/model journeys", () => {
       modelSelection: { modelId: macBookHistory.modelSelection.modelId },
     });
 
-    // If that remembered laptop is removed, firstMessageExecution falls back to Home unblocked.
-    const removedLaptopFallback = firstMessageExecution({
-      ...base,
-      environments: [homeEnv],
-      executionPreferences: {
-        ...base.executionPreferences,
-        history: [macBookHistory],
+    // If that remembered laptop is removed, the draft falls back to Home unblocked.
+    const removedLaptopFallback = newTaskExecution(
+      {
+        ...base,
+        environments: [homeEnv],
+        executionPreferences: {
+          ...base.executionPreferences,
+          history: [macBookHistory],
+        },
       },
-    });
+      undefined,
+    );
     expect(removedLaptopFallback.environmentId).toBe(homeEnv.id);
     expect(removedLaptopFallback.blocked).toBeNull();
     expect(removedLaptopFallback.selection?.environmentId).toBe(homeEnv.id);
@@ -1317,20 +1165,17 @@ describe("Expo engine/account/model journeys", () => {
     // than global history[0] (which is Home), so adjusting the reasoning slider succeeds.
     const ladder = document.querySelector<HTMLElement>('[role="adjustable"]');
     expect(ladder).not.toBeNull();
-    remember.mockClear();
     await act(async () =>
       ladder!.dispatchEvent(
         new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
       ),
     );
-    expect(remember).toHaveBeenCalledWith({
-      selection: expect.objectContaining({
+    expect(picked(newTask)).toMatchObject({
+      selection: {
         environmentId: macBookEnv.id,
         harnessInstanceId: macBookClaude.id,
-        modelSelection: expect.objectContaining({
-          modelId: macBookHistory.modelSelection.modelId,
-        }),
-      }),
+        modelSelection: { modelId: macBookHistory.modelSelection.modelId },
+      },
     });
     expect(document.body.textContent).not.toContain("The selected model or account changed");
   });

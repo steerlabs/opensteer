@@ -187,6 +187,7 @@ describe("recovery on a secure Home", () => {
     registerStaticDistribution(app, stock, {
       service: { web } as unknown as UiBuildService,
       secureCookies: true,
+      auth: { authenticateSession: vi.fn(async () => ({}) as never) },
     });
     return { app, web };
   }
@@ -260,4 +261,27 @@ describe("recovery on a secure Home", () => {
       await app.close();
     }
   });
+});
+
+it("remembers only the failed selection when the page never mounts", async () => {
+  const { startScript } = await import("./static-distribution.js");
+  const { runInNewContext } = await import("node:vm");
+  for (const mounted of [true, false]) {
+    const reload = vi.fn();
+    const document = {
+      currentScript: { dataset: { interface: "build.1" } },
+      documentElement: { dataset: {} },
+      cookie: "",
+      getElementById: () => ({ firstElementChild: mounted ? {} : null }),
+    };
+    runInNewContext(startScript, {
+      addEventListener: (_type: "load", loaded: () => void) => loaded(),
+      history: {},
+      document,
+      location: { reload },
+      setTimeout: (check: () => void) => check(),
+    });
+    expect(reload).toHaveBeenCalledTimes(mounted ? 0 : 1);
+    if (!mounted) expect(document.cookie).toContain("opensteer-ui-failed=build.1");
+  }
 });

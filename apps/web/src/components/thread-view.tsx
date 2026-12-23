@@ -1,4 +1,10 @@
 import {
+  TaskHistoryContext,
+  useTaskHistory,
+  rewindQuestion,
+  rewindDescription,
+} from "@opensteer/client/react";
+import {
   ActiveUsageLimitContext,
   useHostSelector,
   useSyncingPlaceholder,
@@ -7,7 +13,7 @@ import {
   useTabSource,
   useThreadTranscript,
   useUsageLimitRecovery,
-  useThreadHandoff,
+  useTaskExecution,
 } from "@opensteer/client/react";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
@@ -31,6 +37,8 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
 import {
+  conversationMeter,
+  mutationIdempotencyKey,
   type AssignmentEntry,
   type ConversationActivitySelection,
   type EarlierPageState,
@@ -47,9 +55,13 @@ import {
   showTaskComputerLabel,
   taskComputerRemoved,
   type ExecutionComputer,
+  applyTaskExecution,
+  lastOwnMessage,
+  placementForSelection,
   taskWorkView,
   threadActivity,
   threadComposerPlaceholder,
+  threadResume,
   threadStartHold,
   wakesForTask,
   threadStartsRunForMessage,
@@ -57,7 +69,6 @@ import {
   taskOriginEndedMessage,
   taskWaitingReason,
   usageLimitAlternative,
-  runsChosenExecution,
   usageLimitRecoverySelection,
   visibleTranscript,
   withoutOwnAssignment,
@@ -81,13 +92,8 @@ import { fromLivePage, useMediaQuery, usePageVisible, useWindowInForeground } fr
 import { AgentTranscript, ConversationActivity } from "./agent-activity.js";
 import { useShell, type ShellContext } from "./app-shell.js";
 import { ExecutionControls, useModelPickerActions } from "./execution-controls.js";
-import {
-  applyThreadExecution,
-  reviewExecutionSwitch,
-  reviewFreshStart,
-  type ReviewedChoice,
-} from "./execution-review.js";
 import { RunningNow } from "./running-now.js";
+import { TaskListCard } from "./task-list-card.js";
 import { SubagentPane } from "./subagent-pane.js";
 import {
   AgentEngine,
@@ -102,7 +108,9 @@ import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
-import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
+import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
+import { ConversationMeter } from "./conversation-meter.js";
+import { sendMessageCommand } from "../host/message-outbox.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -132,6 +140,14 @@ import { Unavailable } from "./references/unavailable.js";
 import { useConnectionGate, useConnectionLive } from "./connection-shell.js";
 import { Gated } from "./connection-gate.js";
 import { notFound, useLinkedRequest } from "./references/linked-request.js";
+import {
+  clientIssue,
+  feedbackActions,
+  presentClientIssue,
+  type FailureWords,
+} from "@opensteer/client/feedback";
+import { usePopUps } from "./pop-up.js";
+import { ComposerNotice, ComposerNotices, ComposerNoticeSlot } from "./composer-notices.js";
 
 export function ThreadRoute() {
   const { threadId } = useParams();
@@ -153,7 +169,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     placements,
     reconnecting = false,
     refreshHarnessCatalog,
-    reportActionError,
+    reportFailure,
     snapshot,
     startingEnvironmentIds,
   } = useShell();
@@ -234,7 +250,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       openHarnessAuthentication,
       reconnecting,
       refreshHarnessCatalog,
-      reportActionError,
+      reportFailure,
       startingEnvironmentIds,
     }),
     [
@@ -245,7 +261,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
       openHarnessAuthentication,
       reconnecting,
       refreshHarnessCatalog,
-      reportActionError,
+      reportFailure,
       startingEnvironmentIds,
     ],
   );
@@ -260,29 +276,31 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   return (
     <Gated gate={gateView}>
       {thread ? (
-        <ThreadView
-          key={`${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`}
-          deploymentId={deploymentId}
-          shell={shell}
-          userId={userId}
-          voiceHistory={voiceHistory}
-          requests={transcript.requests}
-          canLoadEarlier={transcript.hasMore}
-          moreRequests={transcript.moreRequests}
-          moreTools={transcript.moreTools ?? false}
-          moreNodes={transcript.moreNodes ?? false}
-          inputQueueError={transcript.inputQueueError}
-          entries={transcript.entries}
-          environmentStatus={environmentStatus}
-          computerRemoved={computerRemoved}
-          executionPlacements={executionPlacements}
-          taskComputer={taskComputer}
-          thread={thread}
-          runQueue={transcript.runQueue}
-          detailCurrent={transcript.synchronized}
-          cuts={transcript.cuts ?? 0}
-          generation={transcript.generation ?? 0}
-        />
+        <ComposerNotices>
+          <ThreadView
+            key={`${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`}
+            deploymentId={deploymentId}
+            shell={shell}
+            userId={userId}
+            voiceHistory={voiceHistory}
+            requests={transcript.requests}
+            canLoadEarlier={transcript.hasMore}
+            moreRequests={transcript.moreRequests}
+            moreTools={transcript.moreTools ?? false}
+            moreNodes={transcript.moreNodes ?? false}
+            inputQueueError={transcript.inputQueueError}
+            entries={transcript.entries}
+            environmentStatus={environmentStatus}
+            computerRemoved={computerRemoved}
+            executionPlacements={executionPlacements}
+            taskComputer={taskComputer}
+            thread={thread}
+            runQueue={transcript.runQueue}
+            detailCurrent={transcript.synchronized}
+            cuts={transcript.cuts ?? 0}
+            generation={transcript.generation ?? 0}
+          />
+        </ComposerNotices>
       ) : null}
     </Gated>
   );
@@ -303,7 +321,7 @@ type ThreadShell = Pick<
   | "openHarnessAuthentication"
   | "reconnecting"
   | "refreshHarnessCatalog"
-  | "reportActionError"
+  | "reportFailure"
   | "startingEnvironmentIds"
 >;
 
@@ -397,10 +415,10 @@ const ThreadView = memo(function ThreadView({
     openHarnessAuthentication,
     reconnecting = false,
     refreshHarnessCatalog,
-    reportActionError,
+    reportFailure,
     startingEnvironmentIds,
   } = shell;
-  const pickerActions = useModelPickerActions(hostClient, reportActionError);
+  const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -518,7 +536,9 @@ const ThreadView = memo(function ThreadView({
       return;
     }
     if (!known && moreRequests && detailCurrent) {
-      void hostClient.loadMoreOverlays(thread.id, "requests").catch(reportActionError);
+      void hostClient
+        .loadMoreOverlays(thread.id, "requests")
+        .catch(reportFailure("load the other questions"));
       return;
     }
     if (!dockedRequests.some((item) => item.surface.request.id === focusTarget.id)) return;
@@ -606,54 +626,44 @@ const ThreadView = memo(function ThreadView({
   const workView = taskWorkView(thread);
   const stoppable = stopTarget !== null || (!conversational && workView.stoppable);
 
-  /**
-   * What a candidate AI would do to this conversation, decided before
-   * anything is applied. The picker shows the answer inline.
-   */
-  const reviewSelection = (selection: ExecutionSelection) =>
-    reviewExecutionSwitch({
-      placements: executionPlacements,
-      runQueue: threadRunQueue,
-      selection,
-      thread,
-    });
+  const draftPick = useDraftPick(
+    composerDraftKeyFor(deploymentId, userId, { kind: "thread", threadId: thread.id }),
+  );
+  const pickFailed = useMemo(() => reportFailure("change this task’s settings"), [reportFailure]);
+  const execution = useTaskExecution({
+    client: hostClient,
+    draft: draftPick,
+    onError: pickFailed,
+    outbox,
+    placements: executionPlacements,
+    thread,
+  });
 
-  /** What starting this same AI over again would do — the recovery, reviewed. */
-  const reviewFresh = () =>
-    reviewFreshStart({ placements: executionPlacements, runQueue: threadRunQueue, thread });
+  const meter = conversationMeter({
+    context: thread.context,
+    model: execution.selection.modelSelection,
+    moving: execution.selection.harnessInstanceId !== thread.harnessInstanceId,
+    placement: placementForSelection(executionPlacements, execution.selection),
+  });
+  /** Asks the engine to summarize the conversation, once it is done with any reply. */
+  const compact = () =>
+    outbox
+      ?.enqueue(
+        sendMessageCommand(thread.id, {
+          attachments: [],
+          body: "/compact",
+          delivery: "queue",
+          idempotencyKey: mutationIdempotencyKey("message"),
+        }),
+      )
+      .catch(reportFailure("summarize this conversation"));
 
-  /**
-   * The single path that changes this Thread's execution: the picker, the
-   * reviewed fresh start and the usage-limit recovery all take it. A reviewed
-   * change carries the session the reader was looking at, so one that raced
-   * admission is refused rather than applied to something they never saw.
-   */
-  const applyExecution = async (
-    selection: ExecutionSelection,
-    reviewed?: ReviewedChoice,
-  ): Promise<boolean> => {
+  /** Changes the task's own AI at once, where no message carries it: Voice, and a spent account. */
+  const applyExecution = async (selection: ExecutionSelection): Promise<void> => {
     setUpdatingExecution(true);
-    try {
-      const target = executionPlacements.find(
-        (placement) =>
-          placement.environmentId === selection.environmentId &&
-          placement.harnessInstanceId === selection.harnessInstanceId,
-      );
-      if (!target) throw new Error("The selected agent is no longer available");
-      await applyThreadExecution({
-        hostClient,
-        recheck: () => reviewSelection(selection),
-        reviewed,
-        selection,
-        threadId: thread.id,
-      });
-      return true;
-    } catch (error) {
-      reportActionError(error);
-      return false;
-    } finally {
-      setUpdatingExecution(false);
-    }
+    await applyTaskExecution(hostClient, thread, selection, executionPlacements)
+      .catch(reportFailure("change this task’s model"))
+      .finally(() => setUpdatingExecution(false));
   };
 
   // Coming back to a conversation left partway through — Home, after opening
@@ -1167,7 +1177,7 @@ const ThreadView = memo(function ThreadView({
       .then((found) => {
         if (found && runId && conversational) openActivity({ kind: "run", runId }, null);
       })
-      .catch(reportActionError);
+      .catch(reportFailure("open that message"));
   }, [anchoredMessageId, detailCurrent]);
 
   const releaseLinkParam = (name: string) =>
@@ -1213,10 +1223,10 @@ const ThreadView = memo(function ThreadView({
       const editId = composerDrafts.read(key)?.editId;
       void composerDrafts
         .handBack(key, { edit: (text) => text, quote }, editId)
-        .catch(reportActionError);
+        .catch(reportFailure("quote this message"));
       requestAnimationFrame(() => composerInputRef.current?.focus());
     },
-    [deploymentId, reportActionError, thread.id, userId],
+    [deploymentId, reportFailure, thread.id, userId],
   );
 
   const canRespond = useHostSelector(hostClient, selectCanRespond) && detailCurrent;
@@ -1237,7 +1247,6 @@ const ThreadView = memo(function ThreadView({
     : computerRemoved
       ? taskComputerRemovedSentence
       : null;
-  const composerPlaceholder = threadComposerPlaceholder(conversation.length === 0);
   // The field names whom it writes to: the task by its name.
   const recipient = useMemo(() => ({ lead: "Reply to", name: thread.title }), [thread.title]);
   // A fact about this task's own computer, never about this app's connection.
@@ -1299,6 +1308,10 @@ const ThreadView = memo(function ThreadView({
     }),
     [thread.environmentId, thread.harnessInstanceId, thread.modelSelection],
   );
+  const taskChoice = useMemo(
+    () => ({ ...threadSelection, accessMode: thread.accessMode }),
+    [thread.accessMode, threadSelection],
+  );
   const usageAlternative = useMemo(
     () => usageLimitAlternative(executionPlacements, thread),
     [executionPlacements, thread],
@@ -1341,11 +1354,16 @@ const ThreadView = memo(function ThreadView({
     ],
   );
   const heldByLimit = usageLimit?.model.holdsMessages === true;
-  const handoff = useThreadHandoff(hostClient, thread.id, {
-    waiting: inputQueue?.items.length,
-    stopped: usageLimit !== null,
-    running: threadRunQueue.length > 0,
-  });
+  const resume =
+    voiceThread || conversational
+      ? null
+      : threadResume({
+          entries,
+          heldCount: held ? inputQueue!.items.length : 0,
+          limited: heldByLimit,
+          pendingRequest: dockedRequests.length > 0,
+          thread,
+        });
   const machines = useHostSelector(hostClient, selectMachines);
   const computers = useMemo(() => ({ hostClient, machines }), [hostClient, machines]);
   // What the jump button says while the reader is away from a turn at work on
@@ -1361,12 +1379,18 @@ const ThreadView = memo(function ThreadView({
         : null,
     [atTail, conversation, live, machines, thread.inputQueuePaused],
   );
-  // The engine this Thread runs on is the one that would have to enforce a new
-  // access mode, so it is the one the menu asks about.
   const threadPlacement =
     executionPlacements.find(
       (placement) => placement.harnessInstanceId === thread.harnessInstanceId,
     ) ?? null;
+  // A message sent past an open approval declines it, and says what to do instead.
+  const approvalOpen = dockedRequests.some(
+    ({ source, surface }) => source === null && surface.request.kind === "harness.approval",
+  );
+  const composerPlaceholder = threadComposerPlaceholder(conversation.length === 0, approvalOpen);
+  const latestEntries = useRef(projected);
+  latestEntries.current = projected;
+  const lastMessage = useCallback(() => lastOwnMessage(latestEntries.current, userId), [userId]);
 
   const title = conversationName(thread.title);
   // Under the name only when the task is not plainly working, and only what is known.
@@ -1448,6 +1472,39 @@ const ThreadView = memo(function ThreadView({
     if (sheetOpen) keepTailInView();
   }, [sheetOpen]);
 
+  const popUps = usePopUps();
+  const historyActions = useTaskHistory(
+    hostClient,
+    thread.id,
+    !thread.originConnectionId,
+    (id) => nav.openConversation(nav.threadPath(id)),
+    popUps.failed,
+    thread.revision,
+    (accept) => {
+      if (window.confirm(`${rewindQuestion}\n\n${rewindDescription}`)) accept();
+    },
+    async ({ text, parts }) => {
+      const key = composerDraftKeyFor(deploymentId, userId, {
+        kind: "thread",
+        threadId: thread.id,
+      });
+      if (!key) return false;
+      const files = parts
+        .filter((part) => part.type === "artifact")
+        .map((part) => ({
+          part,
+          name: part.name,
+          mediaType: part.mediaType,
+          sizeBytes: part.sizeBytes ?? 0,
+        }));
+      const saved = await composerDrafts.handBack(key, {
+        edit: (held) => (held.trim() ? [held, text].filter(Boolean).join("\n\n") : text),
+        files,
+      });
+      if (saved) requestAnimationFrame(() => composerInputRef.current?.focus());
+      return saved;
+    },
+  );
   const threadPath = nav.threadPath(thread.id);
   const openSubagent = useCallback(
     (nodeId: string, replace: boolean) => {
@@ -1504,9 +1561,27 @@ const ThreadView = memo(function ThreadView({
   // The composer answers the question the stack shows, never one answered elsewhere.
   const shownRequest =
     dockItems.find((item) => item.surface.request.id === openRequestId) ?? dockItems[0];
+  const [stopFailure, setStopFailure] = useState<FailureWords | null>(null);
+  const stop = async () => {
+    setStopFailure(null);
+    try {
+      if (conversational) await hostClient.stopRun(thread.id);
+      else await hostClient.stopTask(thread.id);
+    } catch (error) {
+      const issue = clientIssue(error, {
+        operation: "action",
+        label: conversational ? "stop this reply" : "stop this task",
+      });
+      setStopFailure(issue && presentClientIssue(issue));
+    }
+  };
   const dockQuestion = shownRequest?.surface.textRole === "answer" ? shownRequest : null;
   // The transcript's own inputs keep their identity while they say the same, so the view's own
   // state (where the reader stands, what is folded) is not news to it.
+  const waitingFailed = useMemo(
+    () => reportFailure("change this waiting message"),
+    [reportFailure],
+  );
   const queued = useMemo(
     () =>
       !conversational && (waiting || local.afterQueue.length) ? (
@@ -1516,7 +1591,9 @@ const ThreadView = memo(function ThreadView({
           inputs={waiting ?? []}
           local={local.afterQueue}
           transcript={projected}
-          onError={reportActionError}
+          thread={taskChoice}
+          placements={executionPlacements}
+          onError={waitingFailed}
           paused={inputQueue?.paused ?? false}
           resumable={held && !heldByLimit && canRespond && endedOriginMessage === null}
           viewerUserId={userId}
@@ -1526,13 +1603,15 @@ const ThreadView = memo(function ThreadView({
       canRespond,
       conversational,
       endedOriginMessage,
+      executionPlacements,
       held,
       heldByLimit,
       hostClient,
       inputQueue?.paused,
       local.afterQueue,
       projected,
-      reportActionError,
+      waitingFailed,
+      taskChoice,
       userId,
       waiting,
     ],
@@ -1664,60 +1743,75 @@ const ThreadView = memo(function ThreadView({
                       !waiting?.length ? (
                         <EmptyThread voice={voiceThread} />
                       ) : null}
-                      <ActiveUsageLimitContext value={usageLimit}>
-                        <AgentTranscript
-                          rowItemsRef={drawnRows}
-                          followTail={atTail}
-                          // Live work appends to the newest window of one cut; a page read does not.
-                          liveCut={
-                            detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null
+                      {thread.forkedFrom ? (
+                        <button
+                          className="mark mark--words"
+                          type="button"
+                          onClick={() =>
+                            nav.openConversation(nav.threadPath(thread.forkedFrom!.threadId))
                           }
-                          pinnedMessageIds={pinnedMessageIds}
-                          pinnedRowKeys={pinnedRowKeys}
-                          revealMessage={revealMessage}
-                          scroller={transcriptScroller}
-                          key={thread.id}
-                          attachmentReader={hostClient}
-                          activity={activity}
-                          workLine={workView.line}
-                          browserSessions={tabSource}
-                          browserUses={scope.browserUses}
-                          // A conversation (Opensteer, a direct message) reads as messages, each
-                          // turn's steps behind its reply; work keeps its whole trace in view.
-                          conversation={conversational}
-                          live={live}
-                          computers={computers}
-                          entries={local.transcript}
-                          afterQueue={local.afterQueue}
-                          waitingRequests={scope.waitingRequests}
-                          assignments={scope.assignments}
-                          inputQueuePaused={thread.inputQueuePaused}
-                          renderPasswordsSuggestion={renderPasswordsSuggestion}
-                          queued={queued}
-                          {...(conversational
-                            ? {
-                                activityOwner,
-                                onActivityAnchor: setActivityOwnerAnchor,
-                                onOpenActivity: openTurnActivity,
-                              }
-                            : {})}
-                          onReply={voiceThread ? undefined : replyWith}
-                          renderTask={renderTaskRows}
-                          requestShown={dockedRequests.length > 0}
-                          startHold={startHold}
-                          subagentReader={scope}
-                          threadId={thread.id}
-                          viewerUserId={userId}
-                        />
-                      </ActiveUsageLimitContext>
+                        >
+                          Forked from {thread.forkedFrom.title}
+                        </button>
+                      ) : null}
+                      <TaskHistoryContext value={voiceThread ? null : historyActions}>
+                        <ActiveUsageLimitContext value={usageLimit}>
+                          <AgentTranscript
+                            rowItemsRef={drawnRows}
+                            followTail={atTail}
+                            // Live work appends to the newest window of one cut; a page read does not.
+                            liveCut={
+                              detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null
+                            }
+                            pinnedMessageIds={pinnedMessageIds}
+                            pinnedRowKeys={pinnedRowKeys}
+                            revealMessage={revealMessage}
+                            scroller={transcriptScroller}
+                            key={thread.id}
+                            attachmentReader={hostClient}
+                            activity={activity}
+                            workLine={workView.line}
+                            browserSessions={tabSource}
+                            browserUses={scope.browserUses}
+                            // A conversation (Opensteer, a direct message) reads as messages, each
+                            // turn's steps behind its reply; work keeps its whole trace in view.
+                            conversation={conversational}
+                            live={live}
+                            computers={computers}
+                            entries={local.transcript}
+                            afterQueue={local.afterQueue}
+                            waitingRequests={scope.waitingRequests}
+                            assignments={scope.assignments}
+                            inputQueuePaused={thread.inputQueuePaused}
+                            renderPasswordsSuggestion={renderPasswordsSuggestion}
+                            queued={queued}
+                            {...(conversational
+                              ? {
+                                  activityOwner,
+                                  onActivityAnchor: setActivityOwnerAnchor,
+                                  onOpenActivity: openTurnActivity,
+                                }
+                              : {})}
+                            onReply={voiceThread ? undefined : replyWith}
+                            renderTask={renderTaskRows}
+                            requestShown={dockedRequests.length > 0}
+                            startHold={startHold}
+                            subagentReader={scope}
+                            threadId={thread.id}
+                            viewerUserId={userId}
+                          />
+                        </ActiveUsageLimitContext>
+                      </TaskHistoryContext>
                       {missingMessage ? (
                         <Unavailable
-                          backLabel="Dismiss"
+                          backLabel="Close"
                           inline
                           unloaded={missingMessage.unloaded ? "this message" : null}
                           onBack={() => setMissingMessage(null)}
                           onRetry={() =>
-                            void jumpToMessage(missingMessage.id).catch(reportActionError)
+                            void jumpToMessage(missingMessage.id).catch(
+                              reportFailure("open that message"),
+                            )
                           }
                         />
                       ) : null}
@@ -1749,8 +1843,10 @@ const ThreadView = memo(function ThreadView({
                     </button>
                   ) : null}
                 </div>
+                <ComposerNoticeSlot />
                 {voiceThread ? null : (
                   <div className="running-now-slot">
+                    {thread.taskList ? <TaskListCard list={thread.taskList} /> : null}
                     <RunningNow
                       live={live}
                       onOpenChange={showRunning}
@@ -1774,15 +1870,18 @@ const ThreadView = memo(function ThreadView({
                   scope={thread.id}
                 />
                 {inputQueueError !== undefined ? (
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={() =>
-                      void hostClient.loadThreadInputQueue(thread.id).catch(reportActionError)
-                    }
-                  >
-                    Retry loading waiting messages
-                  </button>
+                  <ComposerNotice
+                    about="waiting"
+                    action={{
+                      label: feedbackActions.tryAgain,
+                      run: () =>
+                        void hostClient
+                          .loadThreadInputQueue(thread.id)
+                          .catch(reportFailure("load the waiting messages")),
+                    }}
+                    title="Couldn’t load the waiting messages."
+                    tone="failed"
+                  />
                 ) : null}
                 {(["tools", "nodes"] as const).map((kind) =>
                   (kind === "tools" ? moreTools : moreNodes) ? (
@@ -1792,7 +1891,13 @@ const ThreadView = memo(function ThreadView({
                       type="button"
                       disabled={!canRespond}
                       onClick={() =>
-                        void hostClient.loadMoreOverlays(thread.id, kind).catch(reportActionError)
+                        void hostClient
+                          .loadMoreOverlays(thread.id, kind)
+                          .catch(
+                            reportFailure(
+                              kind === "tools" ? "load more tools" : "load more subagents",
+                            ),
+                          )
                       }
                     >
                       {kind === "tools" ? "Show more tools" : "Show more subagents"}
@@ -1807,7 +1912,7 @@ const ThreadView = memo(function ThreadView({
                     onClick={() =>
                       void hostClient
                         .loadMoreOverlays(thread.id, "requests")
-                        .catch(reportActionError)
+                        .catch(reportFailure("load the other questions"))
                     }
                   >
                     Show more requests
@@ -1840,6 +1945,17 @@ const ThreadView = memo(function ThreadView({
 
               <div className="composer-dock">
                 <MainComputerHeldNotice />
+                {/* Only while there is still something to stop. */}
+                {stopFailure && stoppable ? (
+                  <ComposerNotice
+                    about="refused"
+                    action={{ label: feedbackActions.tryAgain, run: () => void stop() }}
+                    detail={stopFailure.detail}
+                    onClose={() => setStopFailure(null)}
+                    title={stopFailure.title}
+                    tone="failed"
+                  />
+                ) : null}
                 {voiceThread ? (
                   <VoiceStart
                     dockHidden={phoneStage && !sheetOpen}
@@ -1856,8 +1972,6 @@ const ThreadView = memo(function ThreadView({
                         reconnecting={reconnecting}
                         resourcesLoaded={executionResourcesLoaded}
                         resourcesUnreadable={executionResourcesUnreadable}
-                        review={reviewSelection}
-                        reviewFresh={reviewFresh}
                         selection={threadSelection}
                         startingEnvironmentIds={startingEnvironmentIds}
                       />
@@ -1865,13 +1979,20 @@ const ThreadView = memo(function ThreadView({
                   />
                 ) : null}
                 {voiceThread ? null : endedOriginMessage !== null ? (
-                  <p className="notice thread-view__ended-notice" role="status">
-                    {endedOriginMessage}
-                  </p>
+                  <ComposerNotice about="ended" title={endedOriginMessage} />
                 ) : (
                   <InputSurface
                     autoContext={false}
-                    handoff={handoff}
+                    commands={
+                      placementForSelection(executionPlacements, execution.selection)?.commands
+                    }
+                    execution={execution}
+                    files={{
+                      client: hostClient,
+                      computer: thread.runnerLabel,
+                      place: { threadId: thread.id },
+                    }}
+                    lastMessage={lastMessage}
                     voice={false}
                     variant={conversational ? "conversation" : "work"}
                     key={composerKey}
@@ -1885,28 +2006,17 @@ const ThreadView = memo(function ThreadView({
                         : undefined
                     }
                     readOnly={thread.status === "archived"}
-                    onStop={
-                      stoppable
-                        ? async () => {
-                            try {
-                              if (conversational) await hostClient.stopRun(thread.id);
-                              else await hostClient.stopTask(thread.id);
-                            } catch (error) {
-                              reportActionError(error);
-                            }
-                          }
-                        : undefined
-                    }
+                    onStop={stoppable ? stop : undefined}
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
-                    recipient={recipient}
+                    recipient={approvalOpen ? null : recipient}
                     onResume={
-                      held && !heldByLimit
+                      resume
                         ? async () => {
                             try {
-                              await hostClient.resumeThreadInputQueue(thread.id);
+                              await hostClient.resumeThreadInputQueue(thread.id, resume.runId);
                             } catch (error) {
-                              reportActionError(error);
+                              reportFailure("resume this task")(error);
                             }
                           }
                         : undefined
@@ -1917,55 +2027,33 @@ const ThreadView = memo(function ThreadView({
                     stopping={activity === "stopping"}
                     threadId={thread.id}
                     footerExtras={
-                      <ExecutionControls
-                        access={{
-                          engine: threadPlacement,
-                          mode: thread.accessMode,
-                          onApply: async (accessMode) => {
-                            try {
-                              await hostClient.updateThreadAccess(thread.id, accessMode);
-                            } catch (error) {
-                              reportActionError(error);
-                            }
-                          },
-                          startedByOther: thread.startedByOther,
-                        }}
-                        disabled={!canRespond || thread.status === "archived" || updatingExecution}
-                        {...pickerActions}
-                        onAuthenticate={openHarnessAuthentication ?? undefined}
-                        onRefresh={refreshHarnessCatalog}
-                        onClearContext={handoff.clearContext}
-                        onHandoff={(selection) =>
-                          handoff.stage(thread, selection, executionPlacements)
-                        }
-                        onApply={async (selection, reviewed) => {
-                          if (
-                            handoff.selection &&
-                            !reviewed &&
-                            runsChosenExecution(
-                              thread,
-                              { selection, accessMode: thread.accessMode },
-                              executionPlacements,
-                            )
-                          ) {
-                            handoff.cancel();
-                            return true;
-                          }
-                          const applied = await applyExecution(selection, reviewed);
-                          if (applied && (!handoff.freshContext || reviewed)) handoff.cancel();
-                          return applied;
-                        }}
-                        placements={executionPlacements}
-                        preferences={executionPreferences}
-                        reconnecting={reconnecting}
-                        resourcesLoaded={executionResourcesLoaded}
-                        resourcesUnreadable={executionResourcesUnreadable}
-                        returnFocusRef={composerInputRef}
-                        review={reviewSelection}
-                        reviewFresh={handoff.selection ? undefined : reviewFresh}
-                        selection={handoff.selection ?? threadSelection}
-                        startingEnvironmentIds={startingEnvironmentIds}
-                      />
+                      <>
+                        {meter ? (
+                          <ConversationMeter meter={meter} onCompact={() => void compact()} />
+                        ) : null}
+                        <ExecutionControls
+                          access={{
+                            engine: placementForSelection(executionPlacements, execution.selection),
+                            kept: execution.keptAccessMode,
+                            mode: execution.accessMode,
+                            onApply: execution.pickAccessMode,
+                            startedByOther: thread.startedByOther,
+                          }}
+                          disabled={thread.status === "archived" || updatingExecution}
+                          {...pickerActions}
+                          onAuthenticate={openHarnessAuthentication ?? undefined}
+                          onRefresh={refreshHarnessCatalog}
+                          onClearContext={() => execution.setFreshContext(true)}
+                          onApply={execution.pick}
+                          placements={executionPlacements}
+                          preferences={executionPreferences}
+                          reconnecting={reconnecting}
+                          resourcesLoaded={executionResourcesLoaded}
+                          resourcesUnreadable={executionResourcesUnreadable}
+                          selection={execution.selection}
+                          startingEnvironmentIds={startingEnvironmentIds}
+                        />
+                      </>
                     }
                   />
                 )}
@@ -1975,21 +2063,20 @@ const ThreadView = memo(function ThreadView({
                 usageLimit !== null ? null : (
                   <UsageNotice
                     action={
-                      usageAlternative ? (
-                        <button
-                          className="usage-notice__action"
-                          disabled={usageAlternativeBlocked}
-                          onClick={() => {
-                            void applyExecution(
-                              usageLimitRecoverySelection(usageAlternative, thread.modelSelection),
-                            );
-                          }}
-                          title={`Switch to ${placementAccountTitle(usageAlternative)}`}
-                          type="button"
-                        >
-                          {updatingExecution ? "Switching…" : "Switch account"}
-                        </button>
-                      ) : null
+                      usageAlternative
+                        ? {
+                            disabled: usageAlternativeBlocked,
+                            label: updatingExecution ? "Switching…" : "Switch account",
+                            run: () =>
+                              void applyExecution(
+                                usageLimitRecoverySelection(
+                                  usageAlternative,
+                                  thread.modelSelection,
+                                ),
+                              ),
+                            title: `Switch to ${placementAccountTitle(usageAlternative)}`,
+                          }
+                        : null
                     }
                     entries={entries}
                     placements={executionPlacements}

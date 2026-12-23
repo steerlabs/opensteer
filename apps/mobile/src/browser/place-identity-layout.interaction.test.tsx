@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import type { PlaceAgent } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,19 +16,18 @@ import type { RankedPlaceAgents } from "./place-agents.js";
 import { standingTask } from "../../test-support/place-agent-fixtures.js";
 
 /*
- * A tab's bar and its banner, laid out by React Native's own layout engine. The address is a
+ * A tab's bar, laid out by React Native's own layout engine. The address is a
  * short host, so what is read is the agent's line beside it, not how a long host fits a narrow
  * capsule (`host-line-layout`). What can go wrong:
  * the agent's line under the address makes the bar taller, or pushes the address out of its
  * capsule, or runs into Ask and Tabs beside it at a large text size; the "+N" saying others
- * hold the tab is cut away with the task's name; the banner's words are cut beside Answer.
+ * hold the tab is cut away with the task's name.
  */
 
 const state = vi.hoisted(() => ({
   /** Reduce Motion: the line is settled from the start, with no sentence said in full. */
   reduced: true,
   ranked: { agents: [], unnamedActing: false } as RankedPlaceAgents,
-  waiting: null as PlaceAgent | null,
 }));
 
 vi.mock(
@@ -84,12 +82,10 @@ vi.mock("./agent-marks.js", async () => {
 });
 vi.mock("./place-agents.js", async (load) => ({
   ...(await load<typeof import("./place-agents.js")>()),
-  useNeedsYouAgent: () => state.waiting,
   useRankedPlaceAgents: () => state.ranked,
 }));
 vi.mock("./place-bar.js", () => ({
   usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
-  usePlaceAnswer: () => () => undefined,
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
@@ -98,7 +94,6 @@ const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
 const { pageBarRoom } = await import("./toolbar-model.js");
-const { usePlaceBanner } = await import("./place-foot.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -108,7 +103,6 @@ afterEach(() => {
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   state.ranked = { agents: [], unnamedActing: false };
-  state.waiting = null;
   state.reduced = true;
 });
 
@@ -288,14 +282,6 @@ describe("the address capsule and its inline Ask / Agent pill", () => {
           [{ agents: [], unnamedActing: false }, "Ask"],
           // Active tab: the task title and "+1" on a wide bar, how many agents on a phone.
           [leading, wide ? "+1" : "2 agents"],
-          // Waiting tab: "Asking".
-          [
-            {
-              agents: [{ ...leading.agents[0]!, standing: "needs-you" as const }],
-              unnamedActing: false,
-            },
-            "Asking",
-          ],
         ] as const) {
           state.ranked = ranked;
           const { container, frames } = await draw(<PageBar wide={wide} width={width} />, phone);
@@ -326,33 +312,4 @@ describe("the address capsule and its inline Ask / Agent pill", () => {
         // Only the truncated task title on wide bars may elide; everything else stays whole.
         expect(faults.filter((fault) => !fault.includes(task))).toEqual([]);
       });
-});
-
-/** The foot of a place: its banner, which the place makes room for. */
-function Foot(): ReactNode {
-  return usePlaceBanner({} as never, "page-1", false).row;
-}
-
-describe("the banner while an agent waits on the person", () => {
-  for (const phone of layoutPhones)
-    for (const fontScale of layoutTextSizes)
-      it(`stays whole beside Answer on ${phone.name} at text size ${fontScale}`, async () => {
-        layoutWindow.fontScale = fontScale;
-        state.waiting = leading.agents[0]!;
-        const { container, frames } = await draw(<Foot />, phone);
-        const row = frames.frame(container.querySelector('[data-testid="place-banner"]')!);
-        const words = textElement(container, `${task} is asking`);
-        expect(frames.cut(words), "whose question it is is cut").toBe(false);
-        expect(inside(frames.frame(words), row)).toBe(true);
-        const answer = frames.frame(container.querySelector('[aria-label="Answer"]')!);
-        expect(inside(answer, row), "Answer is outside its banner").toBe(true);
-        expect(overlaps(answer, frames.frame(words)), "Answer covers the words").toBe(false);
-        expect(answer.width, "Answer is smaller than a touch").toBeGreaterThanOrEqual(43.5);
-        expect(textFaults(frames, { column: readingColumn(phone) })).toEqual([]);
-      });
-
-  it("takes no room while nobody waits", async () => {
-    const { container } = await draw(<Foot />, layoutPhones[0]!);
-    expect(container.querySelector('[data-testid="place-banner"]')).toBeNull();
-  });
 });
