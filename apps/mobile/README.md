@@ -53,5 +53,6 @@ Releases stay off until the repository variable `MOBILE_EAS_PROJECT_ID` is set.
 - **Android push:** put the Firebase client JSON in the secret `MOBILE_ANDROID_GOOGLE_SERVICES_JSON`.
   Never use the Play service account key there.
 - **Signed updates (optional):** turning this on changes the fingerprint, so both apps need new
-  binaries. Commit only the certificate. The private key goes in the secret
-  `MOBILE_UPDATES_PRIVATE_KEY`.
+  binaries. Commit only the certificate, and set the repository variable
+  `MOBILE_UPDATES_CERTIFICATE_FILE` to its path from `apps/mobile`. The private key goes in the
+  secret `MOBILE_UPDATES_PRIVATE_KEY`. Without the variable, iOS updates go out unsigned.
