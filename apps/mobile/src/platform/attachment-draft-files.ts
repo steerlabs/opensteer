@@ -121,24 +121,25 @@ function invalidDraftScope(): never {
   throw new Error("This attachment draft has an invalid scope.");
 }
 
-/** The most of a name the Home stores, less room for the `.jpg` a HEIC photo gets. */
-const nameMaxBytes = 255 - 4;
+/** The most of a name the Home stores, in bytes. */
+const nameMaxBytes = 255;
 
 /** The name another app gave a file, as the Home stores one: its start and its extension. */
 function storableName(given: string): string {
-  const name = given.replace(/[\p{Cc}/\\]+/gu, "-").trim();
-  if (/^\.{0,2}$/u.test(name)) return "File";
   const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
-  if (bytes(name) <= nameMaxBytes) return name;
-  const extension = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
-  let room = nameMaxBytes - bytes(extension);
-  let stem = "";
-  for (const character of name) {
-    room -= bytes(character);
-    if (room < 0) break;
-    stem += character;
+  let name = given.replace(/[\p{Cc}/\\]+/gu, "-").trim();
+  if (bytes(name) > nameMaxBytes) {
+    const extension = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
+    let room = nameMaxBytes - bytes(extension);
+    let stem = "";
+    for (const character of name) {
+      room -= bytes(character);
+      if (room < 0) break;
+      stem += character;
+    }
+    name = `${stem.trim()}${extension}`;
   }
-  return `${stem.trim()}${extension}`;
+  return /^\.{0,2}$/u.test(name) ? "File" : name;
 }
 
 /** A type another app gave a file, without what may follow it, as in `text/plain; charset=utf-8`. */

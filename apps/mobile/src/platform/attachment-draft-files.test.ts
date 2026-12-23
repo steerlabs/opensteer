@@ -175,6 +175,7 @@ describe("a chosen file's private copy", () => {
   it.each([
     ["Report 3/4\u0007.pdf", "text/plain; charset=utf-8", "Report 3-4-.pdf", "text/plain"],
     ["..", "Application/PDF", "File", "application/pdf"],
+    [`..${" ".repeat(260)}a`, "text/plain", "File", "text/plain"],
     [" notes.txt ", "", "notes.txt", "application/octet-stream"],
   ])("makes %j of type %j one the Home stores", async (name, mediaType, storedName, storedType) => {
     const uri = "file:///picker/source.txt";
