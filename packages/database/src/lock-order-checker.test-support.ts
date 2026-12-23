@@ -976,6 +976,10 @@ class StatementOrigin {
   }
 }
 function exemptLoneStatement(sql: string, issuer: StatementOrigin): boolean {
+  // Better Auth owns this best-effort prune. Two Account replicas can race, but the
+  // library logs a failed prune and continues. Actual deadlocks still fail the suite.
+  if (sql === 'delete from "auth_rate_limits" where "auth_rate_limits"."last_request" < $1')
+    return issuer.stack.includes("/better-auth/dist/api/rate-limiter/");
   // The Host holds the deployment lease and has not begun serving browser work.
   return (
     sql.startsWith("update browser_sessions b") &&

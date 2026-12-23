@@ -855,11 +855,19 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
           .execute(),
       ).toHaveLength(1);
 
-      await database.deleteFrom("authRateLimits").execute();
+      // Resetting a stale counter also makes Better Auth prune the other expired counters.
+      await database.updateTable("authRateLimits").set({ lastRequest: 0 }).execute();
       for (let attempt = 0; attempt < 30; attempt += 1) {
         expect((await signIn({ password: "wrong" })).statusCode).toBe(401);
       }
       expect((await signIn({})).statusCode).toBe(429);
+      expect(
+        await database
+          .selectFrom("authRateLimits")
+          .select("id")
+          .where("lastRequest", "=", "0")
+          .execute(),
+      ).toEqual([]);
     } finally {
       await server.close();
     }
