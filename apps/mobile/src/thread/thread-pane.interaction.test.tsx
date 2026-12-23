@@ -223,6 +223,7 @@ vi.mock("react-native", async () => {
       },
       currentState: "active",
     },
+    I18nManager: { isRTL: false },
     FlatList: (props: {
       readonly data: readonly unknown[];
       readonly keyExtractor: (item: unknown) => string;
@@ -581,12 +582,9 @@ vi.mock("../client/mobile-client.js", async (original) => ({
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error && error.message ? error.message : fallback,
 }));
-vi.mock("../platform/attachment-draft-files.js", () => ({
+vi.mock("../platform/attachment-draft-files.js", async () => ({
+  ...(await import("../../test-support/answer-file-platform.js")),
   shareChatAttachment: vi.fn(async (client: HostClient, id: string) => client.readAttachment(id)),
-  openChatDraftFile: vi.fn(),
-  pickChatFile: vi.fn(async () => null),
-  pickChatPhoto: vi.fn(async () => null),
-  removeChatDraftFile: vi.fn(),
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostUserId: (client: HostClient | null) => client?.getSnapshot().user?.id ?? null,
@@ -769,12 +767,11 @@ vi.mock("./composer-bar.js", () => ({
     readonly action?: ReactNode;
     readonly field: ReactNode;
     readonly leading?: ReactNode;
-    readonly restLeading?: ReactNode;
     readonly shape: "capsule" | "rounded";
     readonly shelf?: ReactNode;
   }) => (
     <div aria-label="Composer" data-shape={props.shape}>
-      {props.shape === "rounded" ? props.shelf : props.restLeading}
+      {props.shelf}
       {props.leading}
       {props.field}
       {props.action}
@@ -1912,7 +1909,7 @@ it("holds the transcript list across cut bookkeeping and unrelated draft edits",
 
 describe("a conversation with a page", () => {
   const page = includedPage;
-  // The page the composer includes: at rest a chip naming its site, open its title above the words.
+  // The page the composer includes, above its words.
   const pageChip = (container: HTMLElement) =>
     container.querySelector(
       // The shelf's piece, named by its title and where it is.
@@ -2039,11 +2036,7 @@ describe("a conversation with a page", () => {
     expect(container.querySelector('[aria-label="Docked request"]')?.textContent).toBe(
       "Review this approval",
     );
-    // At rest the bar's one line is the words'; the page shows once the bar opens.
-    expect(pageChip(container)).toBeNull();
-    expect(text(container)).not.toContain("Research page");
-    await focus(container);
-    // Picked up by itself, it says so, quietly: this tab, on its site.
+    // Picked up by itself, the page says so from the start, quietly: this tab, on its site.
     expect(pageChip(container)?.getAttribute("aria-label")).toBe(
       "Research page, This tab · example.com",
     );
@@ -3896,7 +3889,7 @@ describe("a conversation's own title in its bar", () => {
   // Ways the conversation's actions can go missing: its title answers a tap
   // with nothing, or moving them to the title strands them beside a page,
   // where there is no title; or they appear twice where there is one.
-  it("offers Find and the link once: in the title, and in the composer beside a page", async () => {
+  it("offers Find and the link in the title, which a page beside it keeps, and never on the composer", async () => {
     const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: conversationId }));
     const chat = await mount(host, conversationId, { header: true });
     const named = (name: string) =>
@@ -3920,8 +3913,8 @@ describe("a conversation's own title in its bar", () => {
       workId,
       { withPage: { page: null, showTab: null } },
     );
-    expect(hasButton(beside.container, "Find in conversation…")).toBe(true);
-    expect(hasButton(beside.container, "Copy thread link")).toBe(true);
+    expect(hasButton(beside.container, "Find in conversation…")).toBe(false);
+    expect(hasButton(beside.container, "Copy thread link")).toBe(false);
   });
 
   it("gives a lost connection no line of its own on a docked Request", async () => {
@@ -6600,13 +6593,11 @@ it("keeps the task's computer in the title menu and its offline status in the he
   expect(container.querySelector("header")?.textContent).toContain(`${name} asleep`);
 });
 
-it("starts a reply reference at the caret from + and keeps typed @ working", async () => {
+it("offers references while an @ is open at the caret", async () => {
   const { container, editor } = await mountDockedReply();
   await focus(container);
-  expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
-  await type(container, "Message", "Check this");
-  await act(async () => composerEditorFake.select!({ start: 5, end: 5 }));
-  await press(container, "Add a reference…");
+  await type(container, "Message", "Check @ this");
+  await act(async () => composerEditorFake.select!({ start: 7, end: 7 }));
   expect(editor.value).toBe("Check @ this");
   expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
   await type(container, "Message", "Check ");
@@ -6616,7 +6607,7 @@ it("starts a reply reference at the caret from + and keeps typed @ working", asy
   expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
 });
 
-it("holds the reply at its current width while Thread actions takes focus", async () => {
+it("holds the reply at its current width while the + menu takes focus", async () => {
   const { container, editor, release, shape, yieldRow } = await mountDockedReply();
   const actions = () => container.querySelector('[aria-label="Thread actions"]')!;
   const touch = async (element: Element) => {
@@ -6676,7 +6667,7 @@ it("gives a focused reply the whole row, then restores the switch beside the sam
   expect(shape()).toBe("rounded");
 });
 
-it("opens a resting first-message bar while what it carries has something to say, steps the dock aside, and counts a quote under +", async () => {
+it("shows what a first message carries over its resting line, and keeps the dock beside it", async () => {
   const { FirstMessageComposer, firstMessageExecution } = await import("./first-message.js");
   const { TabDockYieldContext } = await import("../shell/tab-dock-room.js");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
@@ -6745,34 +6736,20 @@ it("opens a resting first-message bar while what it carries has something to say
   );
   const shape = () =>
     container.querySelector<HTMLElement>('[aria-label="Composer"]')?.dataset["shape"];
-  const plus = () =>
-    container.querySelector('[aria-label^="Message actions"]')?.getAttribute("aria-label");
-  // A file that uploaded rests in the capsule, counted under `+`.
-  await act(async () => root.render(draw({ items: [file("ready")] })));
-  expect(shape()).toBe("capsule");
-  expect(yields).toBe(0);
-  expect(plus()).toBe("Message actions, 1 added");
-  // Still uploading, Send waits on it: the bar opens with its shelf, the field untouched.
-  await act(async () => root.render(draw({ items: [file("uploading")] })));
-  expect(shape()).toBe("rounded");
-  expect(yields).toBe(1);
-  expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
-  // An upload that failed says why and offers to try again.
-  await act(async () => root.render(draw({ items: [file("error")] })));
-  expect(shape()).toBe("rounded");
-  expect(text(container)).toContain("report.pdf couldn’t upload.");
-  // A place or file that could not be added says so too.
-  await act(async () => root.render(draw({ notice: "That tab closed before it was added." })));
-  expect(shape()).toBe("rounded");
-  expect(text(container)).toContain("That tab closed before it was added.");
-  // Settled, the bar rests again and the dock comes back.
-  await act(async () => root.render(draw({ items: [file("ready")] })));
-  expect(shape()).toBe("capsule");
-  expect(yields).toBe(0);
-  // A quote is something the message carries, counted with the rest.
-  await act(async () => root.render(draw({ items: [file("ready")], quote: true })));
-  expect(shape()).toBe("capsule");
-  expect(plus()).toBe("Message actions, 2 added");
+  const cases = [
+    [{ items: [file("ready")] }, "report.pdf"],
+    [{ items: [file("uploading")] }, "Uploading…"],
+    [{ items: [file("error")] }, "report.pdf couldn’t upload."],
+    [{ notice: "2 files were not added." }, "2 files were not added."],
+    [{ quote: true }, "The flight is booked"],
+  ] as const;
+  for (const [carried, said] of cases) {
+    await act(async () => root.render(draw(carried)));
+    expect(text(container)).toContain(said);
+    // Nothing it carries opens the bar or sends the dock away: only being used does.
+    expect(shape()).toBe("capsule");
+    expect(yields).toBe(0);
+  }
 });
 
 it("hands a new task to its transcript, with the page Ask started it from, without showing the empty starter again", async () => {
@@ -6824,9 +6801,7 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
       />,
     ),
   );
-  // At rest the bar is one line, the page counted on its `+`; open, the page is on the message.
-  expect(text(container)).not.toContain("Research page");
-  await act(async () => container.querySelector<HTMLTextAreaElement>("textarea")!.focus());
+  // The page stands on the message at rest and while it is written.
   expect(text(container)).toContain("Research page");
   const flashes: string[] = [];
   const observer = new MutationObserver((records) => {

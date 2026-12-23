@@ -8,6 +8,7 @@ const disk = vi.hoisted(() => ({
   ordinal: 0,
   writeGate: null as Promise<void> | null,
   sharedBytes: [] as (Uint8Array | undefined)[],
+  picked: ["source.txt"],
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -79,7 +80,10 @@ vi.mock("expo-file-system", () => {
       };
     }
     static async pickFileAsync() {
-      return { canceled: false, result: new File("file:///picker/source.txt") };
+      return {
+        canceled: false,
+        result: disk.picked.map((name) => new File(`file:///picker/${name}`)),
+      };
     }
   }
   return { Directory, File, Paths: { document: "file:///documents", cache: "file:///cache" } };
@@ -88,12 +92,23 @@ vi.mock("expo-image-picker", () => ({
   UIImagePickerPreferredAssetRepresentationMode: { Compatible: "compatible" },
   launchImageLibraryAsync: async () => ({ canceled: true, assets: [] }),
 }));
+vi.mock("./photo-file.js", () => ({
+  photoAsJpeg: async (uri: string) => {
+    if (disk.files.get(uri)?.at(-1) === 0) throw new Error("Cannot decode");
+    disk.files.set("file:///cache/converted.jpg", jpegBytes);
+    return "file:///cache/converted.jpg";
+  },
+}));
 vi.mock("expo-sharing", () => ({
   shareAsync: async (uri: string) => {
     disk.sharedBytes.push(disk.files.get(uri));
   },
 }));
 
+const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+/** The head of a HEIC file; its last byte says whether it decodes. */
+const heic = (last: number) =>
+  new Uint8Array([0, 0, 0, 24, ...new TextEncoder().encode("ftypheic"), 0, 0, 0, last]);
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
 const otherDeploymentId = "dep_0192f4a1-9999-4000-8000-000000000009";
 const userId = "usr_0192f4a1-aaaa-4000-8000-00000000000a";
@@ -103,6 +118,12 @@ const otherThreadId = "thr_0192f4a1-3333-4000-8000-000000000003";
 const intro = { kind: "home-intro" as const, deploymentId, userId };
 const target = { deploymentId, userId, threadId };
 const sourceBytes = new Uint8Array([11, 22, 33, 44, 55]);
+
+/** The one file picked, copied for `scope` as a message or answer copies it. */
+async function pickChatFile(scope: Parameters<typeof draftFiles.importAttachment>[0]) {
+  const [source] = await draftFiles.chooseFiles();
+  return draftFiles.importAttachment(scope, source!);
+}
 
 beforeEach(() => {
   disk.files.clear();
@@ -142,6 +163,37 @@ describe("sharing a Host attachment", () => {
   });
 });
 
+describe("a chosen file's private copy", () => {
+  const draft = { deploymentId, threadId, userId };
+  const source = { mediaType: "image/heic", name: "IMG_4.HEIC", temporary: true };
+
+  it("turns a HEIC photo into a JPEG, and leaves nothing else behind", async () => {
+    disk.files.set("file:///cache/picked", heic(1));
+    const copy = await draftFiles.importAttachment(draft, {
+      ...source,
+      uri: "file:///cache/picked",
+    });
+    expect(copy).toMatchObject({ mediaType: "image/jpeg", name: "IMG_4.jpg", sizeBytes: 6 });
+    expect([...disk.files.keys()]).toEqual(["file:///picker/source.txt", copy.localUri]);
+  });
+
+  it("says so when a HEIC photo cannot be converted, or a file is gone", async () => {
+    disk.files.set("file:///cache/picked", heic(0));
+    await expect(
+      draftFiles.importAttachment(draft, { ...source, uri: "file:///cache/picked" }),
+    ).rejects.toThrow("IMG_4.HEIC is a HEIC photo this phone could not convert.");
+    await expect(
+      draftFiles.importAttachment(draft, { ...source, uri: "file:///cache/gone" }),
+    ).rejects.toThrow("IMG_4.HEIC is no longer there. Choose it again.");
+    expect([...disk.files.keys()]).toEqual(["file:///picker/source.txt"]);
+  });
+
+  it("never deletes the person's own document", async () => {
+    await pickChatFile(draft);
+    expect(disk.files.has("file:///picker/source.txt")).toBe(true);
+  });
+});
+
 describe("new-task attachment drafts", () => {
   const first = {
     deploymentId,
@@ -153,7 +205,7 @@ describe("new-task attachment drafts", () => {
 
   it("keeps each draft's files out of every other draft's reach", async () => {
     disk.files.set("file:///picker/source.txt", sourceBytes);
-    const picked = await draftFiles.pickChatFile(first);
+    const picked = await pickChatFile(first);
     expect(picked?.localUri).toContain(`/new-task-${first.draftId}/`);
     expect(() => draftFiles.openChatDraftFile(second, picked!.localUri)).toThrow();
     expect(() => draftFiles.removeChatDraftFile(second, picked!.localUri)).toThrow();
@@ -170,15 +222,13 @@ describe("new-task attachment drafts", () => {
   });
 
   it("refuses a draft id that would name another folder", async () => {
-    await expect(draftFiles.pickChatFile({ ...first, draftId: "../thread" })).rejects.toThrow(
-      "invalid scope",
-    );
+    await expect(pickChatFile({ ...first, draftId: "../thread" })).rejects.toThrow("invalid scope");
   });
 });
 
 describe("Home-intro attachment drafts", () => {
   it("copies a picked file under an explicit local intro scope while rejecting malformed Threads", async () => {
-    const picked = await draftFiles.pickChatFile(intro);
+    const picked = await pickChatFile(intro);
     expect(picked?.localUri).toContain("/home-intro/");
     expect(draftFiles.openChatDraftFile(intro, picked!.localUri).size).toBe(sourceBytes.length);
     expect(() =>
@@ -190,7 +240,7 @@ describe("Home-intro attachment drafts", () => {
   });
 
   it("copies into the real Home Thread idempotently and keeps intro ownership until explicit cleanup", async () => {
-    const picked = await draftFiles.pickChatFile(intro);
+    const picked = await pickChatFile(intro);
     const localUri = picked!.localUri;
     const copied = await draftFiles.copyFirstMessageDraftFileToThread(intro, target, localUri);
     if (copied === null) throw new Error("The picked file was not copied.");
@@ -212,7 +262,7 @@ describe("Home-intro attachment drafts", () => {
   });
 
   it("rejects cross-deployment, cross-account and cross-Thread reads and transfers", async () => {
-    const picked = await draftFiles.pickChatFile(intro);
+    const picked = await pickChatFile(intro);
     const localUri = picked!.localUri;
     expect(() =>
       draftFiles.openChatDraftFile({ ...intro, deploymentId: otherDeploymentId }, localUri),
@@ -237,7 +287,7 @@ describe("Home-intro attachment drafts", () => {
   it.each(["before", "partial"] as const)(
     "retains the intro source after a %s-copy failure and returns one stable destination on retry",
     async (failure) => {
-      const picked = await draftFiles.pickChatFile(intro);
+      const picked = await pickChatFile(intro);
       const localUri = picked!.localUri;
       disk.copyFailure = failure;
       await expect(

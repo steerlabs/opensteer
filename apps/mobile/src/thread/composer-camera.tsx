@@ -13,6 +13,7 @@ import { KeyboardController } from "react-native-keyboard-controller";
 import type { AttachmentSource } from "../platform/attachment-draft-files.js";
 import { useTabDockYield } from "../shell/tab-dock-room.js";
 import { usePaneInView } from "../ui/pane.js";
+import { loadCameraPanel } from "./load-camera-panel.js";
 
 /** What the camera was opened for. */
 export interface CameraShot {
@@ -52,9 +53,6 @@ export function useComposerCamera(): OpenCamera {
   );
 }
 
-/** Loaded when it is first opened, so the camera's code costs a launch nothing. */
-const loadPanel = () => require("./camera-panel.js") as typeof import("./camera-panel.js");
-
 /**
  * A pane that can open the camera over its own composer. The panel is drawn by `place`, which puts
  * it where the bar is; the rest of the pane stays as it was, out of a screen reader's reach.
@@ -86,7 +84,7 @@ export function ComposerCameraLayer(props: {
   const open = useCallback<OpenCamera>((shot) => {
     if (wanted.current !== null || !canOpen.current) return;
     wanted.current = shot;
-    void loadPanel()
+    void loadCameraPanel()
       .askForCamera()
       .catch(() => "unavailable" as const)
       .then((answer) => {
@@ -116,7 +114,7 @@ export function ComposerCameraLayer(props: {
   const measure = useCallback((event: LayoutChangeEvent) => {
     setPaneHeight(event.nativeEvent.layout.height);
   }, []);
-  const Panel = shown === null ? null : loadPanel().CameraPanel;
+  const Panel = shown === null ? null : loadCameraPanel().CameraPanel;
   return (
     <CameraContext value={camera}>
       <View

@@ -188,11 +188,8 @@ vi.mock("../computers/phone-display-native.js", () => ({
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_error: unknown, fallback: string) => fallback,
 }));
-vi.mock("../platform/attachment-draft-files.js", () => ({
-  openChatDraftFile: () => undefined,
-  pickChatFile: async () => null,
-  pickChatPhoto: async () => null,
-  removeChatDraftFile: () => undefined,
+vi.mock("../platform/attachment-draft-files.js", async () => ({
+  ...(await import("../../test-support/answer-file-platform.js")),
   shareChatAttachment: async () => undefined,
 }));
 vi.mock("../ui/notifications-context.js", () => ({

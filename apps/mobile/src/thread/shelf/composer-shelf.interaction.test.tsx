@@ -4,7 +4,7 @@ import { placeList, type HostClient, type PlaceItem } from "@opensteer/client/ho
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { BrowserPageContentPartSchema, type BrowserPageContentPart } from "@opensteer/core";
-import { act, useState, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,8 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What can go wrong: a place picked twice is sent twice, or is sent after it was
  * taken off; the page in front stays off for the next message,
  * or comes back for this one; a refused message loses its places; a photo is
- * drawn as a file row; failures and waits stack up as banners; the sheet adds
- * what was already there or drops what was not touched.
+ * drawn as a file row; failures and waits stack up as banners.
  */
 
 vi.mock("react-native", async () => {
@@ -57,20 +56,15 @@ vi.mock("../../computers/app-mark.js", async () => {
 
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
-vi.mock("../../platform/attachment-draft-files.js", () => ({
-  discardPastedImage: vi.fn(),
-  importPastedImage: vi.fn(),
-  openChatDraftFile: vi.fn(),
-  pickChatFile: vi.fn(async () => null),
-  pickChatPhoto: vi.fn(async () => null),
-  removeChatDraftFile: vi.fn(),
-}));
+vi.mock(
+  "../../platform/attachment-draft-files.js",
+  () => import("../../../test-support/answer-file-platform.js"),
+);
 
 const { createThreadDraftStore } = await import("../../client/thread-drafts.js");
 const { useComposerShelf, useDraftPlaces } = await import("./use-composer-shelf.js");
 const { ComposerShelf } = await import("./composer-shelf.js");
-const { PlaceSheet } = await import("./place-sheet.js");
-const { placeMenuOptions, placeReferenceSection } = await import("./place-menu.js");
+const { placeReferenceSection } = await import("./place-menu.js");
 type DraftPlaces = import("./use-composer-shelf.js").DraftPlaces;
 type DraftAttachments = import("../draft-attachments.js").DraftAttachments;
 type ComposerAttachment = import("../draft-attachments.js").ComposerAttachment;
@@ -248,23 +242,7 @@ describe("a draft's places", () => {
   });
 });
 
-describe("+ and @ on a phone", () => {
-  it("lists the recent places, checked while included, then every other behind Tabs & Apps…", async () => {
-    const { client, pages } = await host();
-    const drafts = await draftStore();
-    const draft = await places({ client, drafts, offered: pagePart(pages[0]!) });
-    const open = vi.fn();
-    const options = placeMenuOptions(draft.current, open, false);
-    expect(options).toHaveLength(draft.current.recent.length + 1);
-    expect(draft.current.recent.length).toBeLessThanOrEqual(3);
-    expect(options.at(-1)).toMatchObject({ id: "places", label: "Tabs & Apps…" });
-    options.at(-1)!.onPress();
-    expect(open).toHaveBeenCalledOnce();
-    for (const [index, place] of draft.current.recent.entries())
-      expect(options[index]).toMatchObject({ selected: draft.current.includes(place) });
-    expect(placeMenuOptions(null, open, false)).toEqual([]);
-  });
-
+describe("@ on a phone", () => {
   it("offers the places an @ query matches that the message does not include yet", async () => {
     const { client, pages } = await host();
     const drafts = await draftStore();
@@ -306,6 +284,7 @@ function stagedFiles(items: readonly ComposerAttachment[], patch: Partial<DraftA
     remove: vi.fn(),
     restore: vi.fn(),
     retry: vi.fn(),
+    take: vi.fn(),
     waiting: false,
     ...patch,
   } satisfies DraftAttachments;
@@ -344,7 +323,7 @@ const labelled = (container: Element, label: string) =>
   container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
 
 describe("the shelf on a phone", () => {
-  it("draws places alone as a line, and every piece as a tile beside a photo or file", async () => {
+  it("names a place as a person reads it, alone or beside a photo and a file", async () => {
     const { client, notes, pages } = await host();
     const drafts = await draftStore();
     const linear = pages.find((place) => place.title === "Q4 roadmap – Linear")!;
@@ -404,10 +383,15 @@ describe("the shelf on a phone", () => {
     expect(view.container.textContent).toContain("1 file uploads when you’re back online.");
     expect(labelled(view.container, "notes.pdf, Waiting for connection")).not.toBeNull();
 
-    const failed = stagedFiles([attachment("notes.pdf", { status: "error" })]);
+    const failed = stagedFiles([
+      attachment("notes.pdf", {
+        error: "This file did not finish uploading.",
+        status: "error",
+      }),
+    ]);
     view.render(<Shelf hostClient={client} places={null} staged={failed} />);
     expect(view.container.textContent).toContain("notes.pdf couldn’t upload.");
-    act(() => labelled(view.container, "Retry uploading notes.pdf")!.click());
+    act(() => labelled(view.container, "notes.pdf, This file did not finish uploading.")!.click());
     expect(failed.retry).toHaveBeenCalledOnce();
 
     const notice = stagedFiles([], { notice: "A message holds at most 10 files." });
@@ -438,45 +422,5 @@ describe("the shelf on a phone", () => {
     const { client } = await host();
     const view = mount(<Shelf hostClient={client} places={null} staged={stagedFiles([])} />);
     expect(view.container.textContent).toBe("");
-  });
-});
-
-describe("the places sheet", () => {
-  it("starts with what the message includes checked, and Done adds and takes off only the difference", async () => {
-    const { client, notes, pages, phone } = await host();
-    const drafts = await draftStore();
-    await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [namedPlacePart(phone)!]);
-    const held: { current: DraftPlaces | null } = { current: null };
-    const closed = vi.fn();
-    function Sheet() {
-      const draft = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
-      held.current = draft;
-      const [open, setOpen] = useState(true);
-      return open ? (
-        <PlaceSheet
-          onClose={() => {
-            closed();
-            setOpen(false);
-          }}
-          places={draft}
-        />
-      ) : null;
-    }
-    const view = mount(<Sheet />);
-    const row = (place: PlaceItem) =>
-      [...view.container.querySelectorAll<HTMLElement>("[aria-label]")].find((element) =>
-        element.getAttribute("aria-label")?.startsWith(`${place.title}, `),
-      )!;
-    expect(view.container.textContent).toContain("BROWSER");
-    expect(view.container.textContent).toContain("APPS");
-    expect(view.container.textContent).toContain("PHONES");
-    act(() => row(notes).click());
-    act(() => row(phone).click());
-    act(() => labelled(view.container, "Done")!.click());
-    expect(closed).toHaveBeenCalledOnce();
-    expect(drafts.readDraft(deploymentId, userId, draftKey)?.places).toEqual([
-      namedPlacePart(notes),
-    ]);
-    expect(held.current!.includes(pages[0]!)).toBe(false);
   });
 });

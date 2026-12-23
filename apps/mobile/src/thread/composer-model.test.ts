@@ -18,7 +18,7 @@ const idle: ComposerState = {
 };
 
 describe("composerView", () => {
-  it("keeps Send and the draft in a docked capsule until editing or showing the shelf", () => {
+  it("keeps Send and the draft in a docked capsule until it is in use", () => {
     const draft = { ...idle, text: "A draft", attachments: 1, compactAtRest: true };
     expect(composerView(draft)).toMatchObject({ expanded: false, action: "send", canSend: true });
     expect(composerView({ ...draft, focused: true }).expanded).toBe(true);
@@ -43,21 +43,12 @@ describe("composerView", () => {
     expect(composerView({ ...idle, voice: false }).action).toBe("send");
   });
 
-  it("opens for a place chosen for the message and sends it alone, but waits for its read", () => {
-    // A chosen place counts as something the message carries; the page the bar
-    // picked up by itself is never counted, so it leaves the capsule at rest.
-    const chosen = composerView({ ...idle, attachments: 1 });
-    expect(chosen).toMatchObject({ canSend: true, expanded: true, shape: "rounded" });
-    expect(composerView({ ...idle, attachments: 1, attachmentsReady: false }).canSend).toBe(false);
-    expect(composerView(idle)).toMatchObject({ canSend: false, expanded: false, shape: "capsule" });
-  });
-
-  it("opens to show the message a draft answers, which is never sent alone", () => {
-    expect(composerView({ ...idle, quote: true })).toMatchObject({
-      canSend: false,
-      expanded: true,
-      shape: "rounded",
-    });
+  it("sends what is attached alone, once it is ready, without opening the bar for it", () => {
+    const carried = { ...idle, attachments: 1, quote: true };
+    expect(composerView(carried)).toMatchObject({ canSend: true, shape: "capsule" });
+    expect(composerView({ ...carried, attachmentsReady: false }).canSend).toBe(false);
+    // A quote is what a message answers, never one by itself.
+    expect(composerView({ ...idle, quote: true }).canSend).toBe(false);
   });
 
   it("offers Resume in the empty bar's circle while a Stop holds messages", () => {
@@ -71,10 +62,17 @@ describe("composerView", () => {
     expect(composerView({ ...held, readOnly: true }).action).toBeNull();
   });
 
-  it("keeps Send in the slot when a run is answered by typing", () => {
-    const view = composerView({ ...idle, running: true, text: "stop after this" });
-    expect(view.action).toBe("send");
-    expect(view.canSend).toBe(true);
+  it("keeps Stop beside Send while a message is written to a running task", () => {
+    const running = { ...idle, running: true };
+    expect(composerView({ ...running, text: "stop after this" })).toMatchObject({
+      action: "send",
+      canSend: true,
+      stopBesideSend: true,
+    });
+    expect(composerView({ ...running, attachments: 1 }).stopBesideSend).toBe(true);
+    // Never two Stops, and none where nothing runs.
+    expect(composerView(running)).toMatchObject({ action: "stop", stopBesideSend: false });
+    expect(composerView({ ...idle, text: "hi" }).stopBesideSend).toBe(false);
   });
 
   it("hides the field for a request that is answered by choosing", () => {
