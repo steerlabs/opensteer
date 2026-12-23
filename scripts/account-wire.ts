@@ -168,6 +168,38 @@ export function accountWireBreaks(released: AccountWire, current: AccountWire): 
   });
 }
 
+/**
+ * What every Home sends by itself, in bodies that refuse an unknown field. If the Account goes back
+ * one build, that build must still take them, or every newer Home loses its lease and pauses.
+ * Something new is said beside the body, in a header an earlier Account does not look at
+ * (`hostOffersCloudComputerHeader`).
+ */
+const everyHomeSends = [
+  "ConnectProjectionRequestSchema",
+  "HostBrowserSessionsRequestSchema",
+  "HostLeaseReleaseRequestSchema",
+  "HostLeaseRequestSchema",
+  "HostNotificationPublicationSchema",
+  "ProvisionConnectRequestSchema",
+  "PublishHostAuthorityRequestSchema",
+];
+/** Said by a Cloud Computer's Home alone. The Account cannot go back once one exists. */
+const cloudHomesOnly = [
+  "HostLeaseRequestSchema/properties/workReady was added where readers refuse unknown fields",
+];
+
+/** What a Home of `current` sends that the Account of `released` would refuse. */
+export function homeWireBreaks(released: AccountWire, current: AccountWire): string[] {
+  return everyHomeSends
+    .flatMap((name) => {
+      const [reads, sends] = [released[name], current[name]];
+      return reads && sends
+        ? breakingChanges(inlineReferences(reads), inlineReferences(sends), "output", name)
+        : [];
+    })
+    .filter((change) => !cloudHomesOnly.includes(change));
+}
+
 type Version = readonly [number, number, number];
 const version = (text: string): Version => {
   const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(text);
@@ -221,7 +253,7 @@ export function cutOffRefusals(input: {
 }
 
 /** What must be put right in this commit, and what it would break for a served release. */
-function check(root: string): { repairs: string[]; breaks: string[] } {
+function check(root: string): { repairs: string[]; breaks: string[]; refused: string[] } {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   const read = (file: string) =>
@@ -253,6 +285,7 @@ function check(root: string): { repairs: string[]; breaks: string[] } {
       .filter((tag) => !served.includes(tag))
       .map((tag) => `${tag} is no longer served. Remove its entry from shruggedOff.`),
   ];
+  const refused: string[] = [];
   const breaks = served.flatMap((tag) => {
     // A tag carries its own record once the lock existed when it was cut.
     let record: AccountWire;
@@ -265,11 +298,13 @@ function check(root: string): { repairs: string[]; breaks: string[] } {
       }
       record = read(recordedPath(tag));
     }
+    // Only the newest: the Account goes back one build, not to an old one.
+    if (tag === served.at(-1)) refused.push(...homeWireBreaks(record, current));
     return accountWireBreaks(record, current)
       .filter((change) => !shruggedOff[tag]?.includes(change))
       .map((change) => `${tag}: ${change}`);
   });
-  return { repairs, breaks };
+  return { repairs, breaks, refused };
 }
 
 const help = `Usage: tsx scripts/account-wire.ts [--write]
@@ -286,13 +321,17 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   else if (process.argv.includes("--write"))
     writeFileSync(path.join(root, lockPath), `${JSON.stringify(accountWire(), null, 2)}\n`);
   else {
-    const { repairs, breaks } = check(root);
+    const { repairs, breaks, refused } = check(root);
     if (repairs.length) console.error(repairs.join("\n"));
     if (breaks.length)
       console.error(
         `${breaks.join("\n")}\n\nInstalled apps still read or send this. Keep what they use: add fields as optional, keep the ones they read, and send a new shape only to callers that ask for it. If only the service reads a schema, name it in serviceReads.`,
       );
-    if (repairs.length || breaks.length) process.exitCode = 1;
+    if (refused.length)
+      console.error(
+        `${refused.join("\n")}\n\nEvery Home sends this by itself, and the Account one build back would refuse it. Say it in a header instead.`,
+      );
+    if (repairs.length || breaks.length || refused.length) process.exitCode = 1;
     else console.log(`The Account wire serves every Stable release from ${servedSince} on.`);
   }
 }

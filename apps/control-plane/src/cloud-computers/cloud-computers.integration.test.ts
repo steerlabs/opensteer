@@ -28,6 +28,7 @@ import {
   cloudComputersDesiredPath,
   GoogleComputeServerRefSchema,
   hostLeasePath,
+  hostOffersCloudComputerHeader,
   hostTransferArchivePath,
   hostTransferCompletePath,
   hostTransferPath,
@@ -2769,8 +2770,11 @@ integration("Cloud Computer Account service", () => {
         const response = await http({
           method: "POST",
           url: hostLeasePath,
-          headers: { authorization: bearer(macCredential) },
-          payload: { ...leaseBody, ...(offers ? { offersWaitingCloudComputer: true } : {}) },
+          headers: {
+            authorization: bearer(macCredential),
+            ...(offers ? { [hostOffersCloudComputerHeader]: "1" } : {}),
+          },
+          payload: leaseBody,
         });
         expect(response.statusCode).toBe(200);
         return response.json() as {
@@ -3398,13 +3402,15 @@ integration("Cloud Computer Account service", () => {
           await http({
             method: "POST",
             url: hostLeasePath,
-            headers: { authorization: bearer(macCredential) },
+            headers: {
+              authorization: bearer(macCredential),
+              [hostOffersCloudComputerHeader]: "1",
+            },
             payload: {
               deploymentId: mac,
               hostInstanceId: macHost.hostInstanceId,
               epoch: 1,
               mainComputer: { kind: "mac", name: "Mac" },
-              offersWaitingCloudComputer: true,
             },
           })
         ).json() as { waitingCloudComputer?: { computerId: string; name: string } };

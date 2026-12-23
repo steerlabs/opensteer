@@ -4,6 +4,7 @@ import {
   accountWire,
   accountWireBreaks,
   cutOffRefusals,
+  homeWireBreaks,
   readers,
   servedReleases,
 } from "../scripts/account-wire.js";
@@ -185,5 +186,35 @@ describe("what a served release cannot live with", () => {
     expect(readers("TelemetryBatchEnvelopeSchema")).toBe("service");
     expect(readers("TelemetryBatchResponseSchema")).toBe("peers");
     expect(readers("AccountHostSessionGrantClaimsSchema")).toBe("both");
+  });
+});
+
+describe("what every Home sends by itself", () => {
+  const lease = z.strictObject({
+    epoch: z.number(),
+    mainComputer: z.strictObject({ kind: z.string() }),
+  });
+  const against = (now: z.ZodType) =>
+    homeWireBreaks(
+      accountWire({ HostLeaseRequestSchema: lease }),
+      accountWire({ HostLeaseRequestSchema: now }),
+    );
+  const refuses = (field: string) => [
+    `HostLeaseRequestSchema/properties/${field} was added where readers refuse unknown fields`,
+  ];
+
+  it("refuses a new field, even an optional one or one inside, that an earlier Account refuses", () => {
+    expect(against(lease)).toEqual([]);
+    expect(against(lease.extend({ offers: z.literal(true).optional() }))).toEqual(
+      refuses("offers"),
+    );
+    const mainComputer = z.strictObject({ kind: z.string(), model: z.string().optional() });
+    expect(against(lease.extend({ mainComputer }))).toEqual(
+      refuses("mainComputer/properties/model"),
+    );
+  });
+
+  it("lets a Cloud Computer's Home say when its work may start", () => {
+    expect(against(lease.extend({ workReady: z.literal(true).optional() }))).toEqual([]);
   });
 });

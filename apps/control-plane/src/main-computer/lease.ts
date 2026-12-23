@@ -150,6 +150,8 @@ export class MainComputerLeaseStore {
   async renew(
     authorization: string | undefined,
     requestInput: HostLeaseRequest,
+    /** What the Home said beside its request (`hostOffersCloudComputerHeader`). */
+    said: { readonly offersCloudComputer: boolean } = { offersCloudComputer: false },
   ): Promise<HostLeaseResponse> {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
@@ -287,7 +289,7 @@ export class MainComputerLeaseStore {
       const transferOpen =
         transfer !== null && (transfer.state === "preparing" || transfer.state === "ready");
       const waitingCloudComputer =
-        request.offersWaitingCloudComputer && !transferOpen
+        said.offersCloudComputer && !transferOpen
           ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
           : undefined;
       return HostLeaseResponseSchema.parse({
