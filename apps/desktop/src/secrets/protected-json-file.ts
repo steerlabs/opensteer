@@ -53,9 +53,21 @@ interface ProtectedJsonFileOptions<T> {
  * writing the file is not this: it is thrown as it is.
  */
 export class ProtectedStorageUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "ProtectedStorageUnavailableError";
+  }
+}
+
+/**
+ * This one file can't be decrypted though the storage itself just worked: most likely it was
+ * written with a key that is gone. Only an owner that can do without its content may read that as
+ * absent. To anyone else it is the storage refusing, never "there is nothing".
+ */
+export class ProtectedCiphertextUnreadableError extends ProtectedStorageUnavailableError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ProtectedCiphertextUnreadableError";
   }
 }
 
@@ -153,9 +165,10 @@ export class ProtectedJsonFile<T> {
     let decrypted: { readonly result: string; readonly shouldReEncrypt: boolean };
     try {
       decrypted = await this.#cryptography.decryptStringAsync(encrypted);
-    } catch {
-      throw new ProtectedStorageUnavailableError(
+    } catch (error) {
+      throw new ProtectedCiphertextUnreadableError(
         `${this.#messages.protectedStore} cannot be decrypted.`,
+        { cause: error },
       );
     }
     if (Buffer.byteLength(decrypted.result, "utf8") > this.#maxPlaintextBytes) {

@@ -80,7 +80,7 @@ export class ThreadService {
     readonly commands: CommandService;
     readonly runners: Pick<
       RunnerRegistry,
-      | "isAvailable"
+      | "takesWork"
       | "canRunHarness"
       | "harnessAccessModes"
       | "identityForEnvironment"
@@ -217,7 +217,7 @@ export class ThreadService {
         message: "A folder given by a relative path works only on the main computer",
       });
     }
-    if (!this.options.runners.isAvailable(command.environmentId)) {
+    if (!this.options.runners.takesWork(command.environmentId)) {
       throw new OpensteerError({
         code: "conflict",
         message: "The computer chosen for this work isn’t connected",

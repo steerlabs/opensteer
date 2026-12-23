@@ -278,6 +278,7 @@ import {
   managedWorkspaceComputer,
   managedWorkspaceEnrollment,
 } from "../identity/managed-workspace.js";
+import { ComputerWakes } from "../identity/computer-wakes.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
@@ -2850,6 +2851,13 @@ export async function createHostRuntime(
       asleep: runnerRegistry?.isRunnerAsleep(runnerId) ?? false,
       stopped: !!runnerRegistry?.agentsStoppedSince(runnerId),
     });
+    const computerWakes = new ComputerWakes({
+      runners: { wakesForWork: (runnerId) => runnerRegistry?.wakesForWork(runnerId) === true },
+      ask: async (runnerId, ownerId, until) =>
+        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
+      name: async (runnerId) =>
+        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
+    });
     const agentHomeFolder = async () => (await personalExecution()).options.agentHome;
     const pluginStore = new PluginStore(database);
     const pluginServerStore = new PluginServerStore(database);
@@ -3103,6 +3111,7 @@ export async function createHostRuntime(
       serverStore: pluginServerStore,
       plugins: pluginStore,
       authority: pluginAuthority,
+      wakes: computerWakes,
     });
     const providerNames = localProviders;
     pluginExecutions = new PluginExecutions({
@@ -4170,6 +4179,8 @@ export async function createHostRuntime(
           "runners.id as runnerId",
           "runners.connectionGeneration as generation",
           "devices.asleepSince as asleepSince",
+          "devices.platform as platform",
+          "runners.moduleDescriptors as modules",
         ])
         .where("devices.removedAt", "is", null)
         .where("devices.asleepSince", "is not", null)
@@ -4186,6 +4197,8 @@ export async function createHostRuntime(
                     runnerId: row.runnerId,
                     generation: Number(row.generation),
                     asleepSince: row.asleepSince,
+                    platform: row.platform,
+                    agents: row.modules.agents,
                   },
                 ]
               : [],
@@ -4413,6 +4426,7 @@ export async function createHostRuntime(
       onAttemptEvidence: () => connectionMaintenance?.wake(),
       runners,
       store,
+      wakes: computerWakes,
     });
     const attachmentStore = new AttachmentStore(database);
     const attachments = new AttachmentService({
@@ -4497,6 +4511,12 @@ export async function createHostRuntime(
             database,
             runners,
             reread: () => wakeExecutionCoordinator(),
+            refused: () => {
+              for (const { runnerId, generation } of runners.wakeRefused())
+                void store
+                  .setDeviceAsleep(runnerId, null, generation)
+                  .then(() => runnerChanged(), reportMutationFailure);
+            },
           })
         : undefined;
     watchService = new WatchService({
@@ -4825,9 +4845,6 @@ export async function createHostRuntime(
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
-      ...(managedWorkspace?.taskMain
-        ? { managedTaskComputer: { main: managedWorkspace.taskMain, runners } }
-        : {}),
       requestResponseVault: integrationVault,
       questionNotices: (taskQuestions = new TaskQuestionNotices({
         database,
@@ -4873,6 +4890,7 @@ export async function createHostRuntime(
         assertAccessModeEnforceable(runners, environmentId, driverKind, accessMode),
       commands,
       isEnvironmentConnected: (environmentId) => runners.isAvailable(environmentId),
+      takesWork: (environmentId) => runners.takesWork(environmentId),
 
       store,
     });
@@ -5270,7 +5288,6 @@ export async function createHostRuntime(
         ),
     });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
-      wakesManagedMain: !!managedWorkspace?.taskMain,
       savedLogins,
       pluginExecutions,
       requestHold,

@@ -1,3 +1,4 @@
+import { electronSmokeBanner } from "./electron-smoke-banner.js";
 import { defineConfig } from "tsup";
 
 const outDir = process.env.OPENSTEER_ELECTRON_UPDATE_NETWORK_OUTDIR ?? ".electron-update-network";
@@ -6,9 +7,7 @@ export default defineConfig({
   clean: true,
   entry: ["scripts/electron-update-network-smoke.ts"],
   external: ["electron"],
-  banner: {
-    js: "import { createRequire as __smokeCreateRequire } from 'node:module'; const require = __smokeCreateRequire(import.meta.url);",
-  },
+  banner: electronSmokeBanner,
   format: ["esm"],
   noExternal: [/^@opensteer\//],
   outDir,

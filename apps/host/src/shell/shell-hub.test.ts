@@ -15,6 +15,7 @@ import {
 } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
+import { ComputerWakes, type ComputerWakesOptions } from "../identity/computer-wakes.js";
 import { ShellConnectRejection } from "./shell-connect-error.js";
 import { ShellHub } from "./shell-hub.js";
 import {
@@ -32,6 +33,8 @@ function harness(
     readonly openTimeoutMs?: number;
     readonly stallSends?: boolean;
     readonly agentsStopped?: boolean;
+    /** The target is a Cloud Computer, asleep whenever it has no stream. */
+    readonly wakes?: ComputerWakes;
   } = {},
 ) {
   const owner = createId("user");
@@ -64,6 +67,7 @@ function harness(
     } as never,
     store,
     terminationDeadlineMs: 5,
+    ...(options.wakes ? { wakes: options.wakes } : {}),
   });
   const peer = controlPeer(options.stallSends ? { stall: true } : {});
   const stream = auxiliaryStream({ runnerId: target });
@@ -235,6 +239,101 @@ describe("ShellHub admission", () => {
         token: "caller-token",
       }),
     ).rejects.toMatchObject({ message: "example-mac is offline (never seen)." });
+  });
+
+  describe("a sleeping computer its Home can wake", () => {
+    function asleep() {
+      // Account said yes, and the computer takes its time.
+      const ask = vi.fn<ComputerWakesOptions["ask"]>(async (_runner, _owner, until) => {
+        await new Promise((resolve) => until.addEventListener("abort", resolve, { once: true }));
+        return "accepted";
+      });
+      const wakes = new ComputerWakes({
+        runners: { wakesForWork: () => true },
+        ask,
+        name: async () => "example-mac",
+      });
+      const context = harness({ wakes });
+      context.hub.detach(context.peer, "transport-disconnected");
+      const controller = new AbortController();
+      const connect = () =>
+        context.hub.connect({
+          signal: controller.signal,
+          target: context.target,
+          token: "caller-token",
+        });
+      const comes = () => {
+        const peer = controlPeer();
+        context.hub.attach(peer, auxiliaryStream({ runnerId: context.target }));
+        return peer;
+      };
+      return { ask, comes, connect, context, controller };
+    }
+
+    it("wakes it once for everyone who waits, and opens when it is there", async () => {
+      const { ask, comes, connect, context } = asleep();
+      const connecting = [connect(), connect()];
+      for (const waiting of connecting) void waiting.catch(() => undefined);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+      expect(ask).toHaveBeenCalledWith(context.target, context.owner, expect.any(AbortSignal));
+      const peer = comes();
+      const opens = () => peer.sent.filter(({ type }) => type === "host.shell.session.open");
+      await vi.waitFor(() => expect(opens()).toHaveLength(2));
+      expect(ask).toHaveBeenCalledOnce();
+      await context.hub.close();
+      await Promise.allSettled(connecting);
+    });
+
+    it("wakes it for nobody who may not reach it", async () => {
+      const { ask, connect, context } = asleep();
+      const { machine } = context.store.state;
+      const { policy } = machine;
+      machine.policy = { ...policy, reach: "nobody" };
+      await expect(connect()).rejects.toMatchObject({ code: "device-access-off" });
+      machine.policy = policy;
+      const { owner } = context.store.state;
+      context.store.state.owner = createId("user");
+      await expect(connect()).rejects.toMatchObject({ code: "reach_denied" });
+      context.store.state.owner = owner;
+      context.setScope(runScope({ requestedBy: context.owner, runnerId: context.target }));
+      await expect(connect()).rejects.toMatchObject({ code: "reach_denied" });
+      context.tokens.authenticate.mockRejectedValueOnce(new Error("binding gone"));
+      await expect(connect()).rejects.toMatchObject({ code: "run_invalid" });
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it("asks every question again once it is there", async () => {
+      const { ask, comes, connect, context } = asleep();
+      const connecting = connect();
+      void connecting.catch(() => undefined);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+      const { machine } = context.store.state;
+      machine.policy = { ...machine.policy, reach: "nobody" };
+      const peer = comes();
+      await expect(connecting).rejects.toMatchObject({ code: "device-access-off" });
+      expect(peer.sent).toEqual([]);
+    });
+
+    it("says why it did not come", async () => {
+      const { ask, connect } = asleep();
+      ask.mockResolvedValueOnce("refused");
+      await expect(connect()).rejects.toMatchObject({
+        code: "target_offline",
+        message: "example-mac was shut down. Only the person can start it.",
+      });
+    });
+
+    it("lets a caller leave, and opens nothing for them", async () => {
+      const { ask, comes, connect, controller } = asleep();
+      const connecting = connect();
+      void connecting.catch(() => undefined);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+      controller.abort();
+      await expect(connecting).rejects.toMatchObject({ name: "AbortError" });
+      const peer = comes();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(peer.sent).toEqual([]);
+    });
   });
 
   it("never lets a Run reach the computer it is already running on", async () => {

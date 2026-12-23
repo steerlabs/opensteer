@@ -40,14 +40,28 @@ export const PluginOAuthStatusSchema = z.object({
   status: z.enum(["pending", "launched", "completed", "denied", "failed", "cancelled", "expired"]),
   failureCode: z.string().nullable(),
 });
+/** Where a sign-in happens, as the Host names it for a person. */
+export const PluginSignInServiceSchema = z.object({
+  name: z.string().min(1).max(240),
+  /** Its own page for creating an app; null where the Host doesn't know one. */
+  appsUrl: z.url().nullable(),
+  /** The host a plugin has finish the sign-in, where that isn't the service's own. */
+  endsAt: z.string().min(1).max(253).optional(),
+});
+export type PluginSignInService = z.infer<typeof PluginSignInServiceSchema>;
 export const PluginOAuthMethodsSchema = z.object({
   connection: id,
   consent: z.object(PluginAccountConsentSchema.shape),
+  /** The address to register with an app of the person's own. */
   redirectUri: z.url(),
   methods: z.array(
     z.object({
       method: id,
       oneClick: z.boolean(),
+      /** Absent from an older Host, as is `ownApp`. */
+      service: PluginSignInServiceSchema.optional(),
+      /** Whether an app of the person's own can sign in here; an older Host always lets it try. */
+      ownApp: z.boolean().optional(),
       review: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
       setup: z.record(z.string(), z.json()),
     }),

@@ -104,6 +104,8 @@ type Service = Pick<
   | "removeAccount"
   | "reviewAccountLink"
   | "linkAccount"
+  | "oauthApps"
+  | "keyRejected"
   | "unlinkAccount"
   | "manage"
   | "resourcesUpdate"
@@ -737,6 +739,23 @@ export class PluginOwnerApi {
         };
       }
       case "plugins.account.create": {
+        // A mistyped key is caught while it is still on screen, not by the first task to use it.
+        if (command.link) {
+          const { consent, pluginId: plugin, requirement, scope } = command.link;
+          const { fields, method, provider } = command;
+          const rejected = await this.#call(
+            service.keyRejected(
+              { plugin, requirement, scope, consent, provider, method, fields },
+              owner,
+            ),
+          );
+          if (rejected)
+            throw new OpensteerError({
+              code: "bad_request",
+              reason: "plugin-key-rejected",
+              message: "The service refused this key.",
+            });
+        }
         const account = await this.#call(
           service.createApiKeyAccount(
             {

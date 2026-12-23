@@ -1518,7 +1518,8 @@ const fencedMessageBase = { ...RunnerConnectionFenceSchema.shape } as const;
 
 /**
  * Capability advertised by Runners that notify the Home when their computer is
- * about to sleep (macOS/Windows desktop Runners; never Linux or Android).
+ * about to sleep: macOS/Windows desktop Runners, and of the Linux ones only a Cloud
+ * Computer, which its Home can wake. Never Android.
  */
 export const runnerPowerStateCapability = "runner-power-state-v1" as const;
 
@@ -1566,6 +1567,11 @@ export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 /** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
 export const threadFoldersCapability = "thread-folders-v1" as const;
+/**
+ * A Runner that takes `asleep` for a computer in a Run's machine access. Any other refuses the
+ * whole `run.execute`, so it is told `offline`.
+ */
+export const machineAccessAsleepCapability = "machine-access-asleep-v1" as const;
 /** A Runner that can warm its plugin cache outside of a Run. */
 export const pluginSyncCapability = "plugin-sync-v1" as const;
 /**

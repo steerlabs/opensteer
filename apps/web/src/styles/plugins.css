@@ -315,77 +315,411 @@
 .plugin-runs > .card {
   margin-top: var(--space-8);
 }
-.plugin-consent {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-12) var(--space-14);
-  border: 1px solid var(--rim-plate);
+/* ---- The connect window ----
+   One idea a screen. Its parts stack from the top and its main button keeps one place at the
+   foot, so nothing moves under the person's pointer as one screen follows another. */
+.connect-window__tile {
+  position: relative;
+  display: block;
+}
+.connect-window__tile .intg-icon {
+  --intg-icon-size: 44px;
   border-radius: var(--radius-md);
-  background: var(--fill-plate);
+  font-size: var(--display-xs);
 }
-.plugin-consent__title {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--text-lg);
+/* While the person is in their browser, a ring says this window is still listening. */
+.connect-window__tile::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--space-6));
+  border: 2px solid var(--ember);
+  border-radius: var(--radius-lg);
+  opacity: 0;
+  transform: scale(0.94);
+  transition:
+    opacity var(--duration-med) var(--ease-out),
+    transform var(--duration-med) var(--ease-out);
 }
-.plugin-consent__lines {
+.connect-window__tile--waiting::after {
+  opacity: 1;
+  transform: none;
+  animation: connect-listen 1.8s ease-in-out var(--duration-med) infinite;
+}
+.connect-window__done {
+  position: absolute;
+  right: calc(-1 * var(--space-6));
+  bottom: calc(-1 * var(--space-6));
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--ground);
+  border-radius: var(--radius-full);
+  background: var(--green);
+  color: var(--bg);
+  animation: connect-done 420ms var(--ease-spring) both;
+}
+.connect-window__done .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+}
+.connect-window__title {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  animation: connect-in var(--duration-med) var(--ease-out);
+}
+.connect-window__step,
+.connect-window__installed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: var(--weight-normal);
+  letter-spacing: 0;
+}
+.connect-window__step > span {
+  width: 22px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--rim-selected);
+}
+.connect-window__step > span[data-on] {
+  background: var(--ember);
+}
+.connect-window__step > span:last-of-type {
+  margin-inline-end: var(--space-4);
+}
+.connect-window__installed {
+  color: var(--green);
+}
+.connect-window__installed .icon {
+  width: 14px;
+  height: 14px;
+}
+.connect-window {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-16);
+  /* Tall enough for the usual screens, so going from one to the next resizes nothing. */
+  min-height: 238px;
+  font-size: var(--text-2xl);
+  line-height: 1.45;
+  animation: connect-in var(--duration-med) var(--ease-out);
+}
+.connect-window__text {
+  margin: 0;
+  text-wrap: pretty;
+}
+.connect-window__facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.plugin-consent__line {
+.connect-window__fact {
   display: flex;
-  gap: var(--space-8);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-}
-.plugin-consent__line > svg {
-  margin-top: 2px;
-  color: var(--muted);
-}
-.plugin-consent__line--trust {
+  gap: var(--space-12);
   color: var(--text);
 }
-.plugin-connect__part {
+.connect-window__fact > .icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: var(--muted);
+}
+/* In a task's Request, at the size of the card's own words. */
+.connect-window__facts--card {
+  font-size: var(--text-lg);
+}
+.connect-window__facts--card .connect-window__fact {
+  gap: var(--space-8);
+}
+.connect-window__facts--card .connect-window__fact > .icon {
+  width: 15px;
+  height: 15px;
+}
+.connect-window__fact--warn > .icon {
+  color: var(--amber);
+}
+.connect-window__fact > span {
+  min-width: 0;
+}
+.connect-window__fact small {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.connect-window__site {
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.connect-window__accounts {
+  flex: none;
+  min-width: 0;
+  max-height: 236px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--fill-plate);
+}
+.connect-window__accounts > label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 46px;
+  padding: var(--space-8) var(--space-14);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.connect-window__accounts > label + label {
+  border-top: 1px solid var(--line);
+}
+.connect-window__accounts > label:hover,
+.connect-window__accounts > label:has(input:checked) {
+  background: var(--fill-quiet);
+}
+.connect-window__accounts > label:has(input:focus-visible) {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+.connect-window__accounts input {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--rim-control);
+  border-radius: var(--radius-full);
+  outline: none;
+  transition: border-width var(--duration-fast) var(--ease-out);
+}
+.connect-window__accounts input:checked {
+  border: 5.5px solid var(--ember);
+}
+.connect-window__accounts label > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.connect-window__accounts label > span > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect-window__accounts small {
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.connect-window__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+.connect-window__field small {
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.connect-window__field > :is(input, select) {
+  min-height: 40px;
+}
+.connect-window__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--surface-code);
+}
+.connect-window__copy code {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.connect-window__copy > .btn {
+  flex: none;
+  /* "Copied" is wider than "Copy"; the address keeps its line breaks either way. */
+  min-width: 62px;
+}
+.connect-window__copy > [role="status"]:not(.visually-hidden) {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.connect-window__permissions > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: fit-content;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  list-style: none;
+  cursor: pointer;
+}
+.connect-window__permissions > summary::-webkit-details-marker {
+  display: none;
+}
+.connect-window__permissions > summary > span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.connect-window__permissions > summary > .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.connect-window__permissions[open] > summary > .icon {
+  transform: rotate(180deg);
+}
+.connect-window__permissions ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-height: 150px;
+  margin: var(--space-8) 0 0;
+  padding: var(--space-10) var(--space-12);
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  list-style: none;
+}
+.connect-window__permissions code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.connect-window__end {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  margin-top: auto;
+  padding-top: var(--space-8);
 }
-.plugin-connect__part > h3 {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  font-weight: var(--weight-strong);
+.connect-window__error {
+  margin: 0 0 var(--space-4);
+  color: var(--red-text);
+  text-wrap: pretty;
+  animation: connect-in var(--duration-med) var(--ease-out);
 }
-.plugin-connect__methods {
+.connect-window__primary {
+  width: 100%;
+  min-height: var(--touch-target);
+  border-radius: var(--radius-md);
+  font-size: var(--text-2xl);
+}
+.connect-window__primary > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Not a button to press: the browser has the next move. */
+.connect-window__primary--waiting[aria-disabled="true"] {
+  opacity: 1;
+  color: var(--muted);
+}
+.connect-window__primary .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.connect-window__links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-8);
+  align-items: center;
+  justify-content: center;
+  gap: 0 var(--space-16);
+  min-height: 34px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  text-align: center;
 }
-.plugin-connect__method {
+.connect-window__link {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-}
-.plugin-own-app {
-  padding-top: var(--space-4);
-}
-.plugin-own-app__remember {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
+  min-height: 34px;
+  border-radius: var(--radius-xs);
   color: var(--text-soft);
-  font-size: var(--text-sm);
+  text-decoration: underline;
+  text-decoration-color: var(--line-hover);
+  text-underline-offset: 3px;
+  transition: color var(--duration-fast) var(--ease-out);
 }
-.plugin-connect__error {
+.connect-window__link:hover {
+  color: var(--text);
+}
+.connect-window__link[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+.connect-window__link .icon {
+  width: 13px;
+  height: 13px;
+}
+@keyframes connect-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-6));
+  }
+}
+@keyframes connect-listen {
+  50% {
+    opacity: 0.3;
+  }
+}
+@keyframes connect-done {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+.own-apps .settings-footnote {
+  margin-top: 0;
+}
+.own-apps__add {
+  align-self: flex-start;
+}
+.own-apps__id {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.own-apps__group {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: var(--space-8);
+}
+.own-apps__group > h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-normal);
 }
 .plugin-request__who {
   display: flex;

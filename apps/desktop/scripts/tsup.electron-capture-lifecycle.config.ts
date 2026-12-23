@@ -1,3 +1,4 @@
+import { electronSmokeBanner } from "./electron-smoke-banner.js";
 import { build, defineConfig } from "tsup";
 
 const outDir =
@@ -7,9 +8,7 @@ export default defineConfig({
   clean: true,
   entry: ["scripts/electron-capture-lifecycle-smoke.ts"],
   external: ["electron"],
-  banner: {
-    js: "import { createRequire as __smokeCreateRequire } from 'node:module'; const require = __smokeCreateRequire(import.meta.url);",
-  },
+  banner: electronSmokeBanner,
   format: ["esm"],
   noExternal: [/^@opensteer\//],
   outDir,

@@ -13,6 +13,7 @@ import {
   type InstalledPluginView,
   type PluginCatalogEntryView,
   type PluginRequirementView,
+  type PluginSignInViewSchema,
   type PluginSummaryView,
   type PluginToolView,
 } from "@opensteer/protocol";
@@ -32,6 +33,7 @@ import {
 import { keysetPage } from "../keyset-page.js";
 import { pluginIconRefOf } from "../plugin-icons.js";
 import type { PluginService } from "../plugin-service.js";
+import { pluginSignIn, signInService } from "../sign-in-services.js";
 import { hostError } from "./sandbox-part.js";
 
 // What the person's screens read from a sandbox: its accounts, tools, skills, schedules, workflows
@@ -230,11 +232,15 @@ export async function accountReview(
     })
     .slice(0, 8);
   const row = settings.find((entry) => entry.pluginId === input.pluginId);
+  const links = detail.links
+    .filter((link) => link.requirement === input.requirement && link.scope === input.scope)
+    .slice(0, 50);
   return pluginReads["plugins.account.review"].output.parse({
     plugin: {
       id: detail.plugin.id,
       name: detail.plugin.name.slice(0, 240),
       author: authorOf(row, detail.plugin.activeVersion),
+      iconRef: pluginIconRefOf(detail.plugin.requirements.icons, "plugin"),
     },
     requirement: {
       name: input.requirement,
@@ -245,9 +251,7 @@ export async function accountReview(
     },
     consent,
     methods,
-    signIn: Object.values(
-      z.record(z.string(), z.unknown()).catch({}).parse(requirement.definition.auth),
-    ).some((value) => z.object({ type: z.literal("oauth2") }).safeParse(value).success),
+    signIn: browserSignIns(requirement).length > 0,
     accounts: accounts
       .filter((account) => account.provider === requirement.provider)
       .slice(0, 100)
@@ -257,14 +261,8 @@ export async function accountReview(
         label: account.label.slice(0, 240),
         ...accountMetadata(account),
       })),
-    linked: each(
-      detail.links,
-      z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
-      500,
-    )
-      .filter((link) => link.requirement === input.requirement && link.scope === input.scope)
-      .map((link) => link.account)
-      .slice(0, 50),
+    linked: links.map(({ account }) => account),
+    stale: links.flatMap(({ account, current }) => (current ? [] : [account])),
   });
 }
 
@@ -278,11 +276,80 @@ function accountMetadata(account?: {
   };
 }
 
-/** Every saved account with the plugins that use it, by provider then label. */
-export async function savedAccounts(service: Pick<PluginService, "accounts" | "installed">) {
-  const [accounts, installed] = await Promise.all([
+const browserSignInSchema = z.object({
+  type: z.literal("oauth2"),
+  grant: z.literal("authorization_code").optional(),
+  managedProvider: z.string().optional(),
+  discover: z.url().optional(),
+  authorizationUrl: z.url().optional(),
+  tokenUrl: z.url().optional(),
+  issuer: z.url().optional(),
+});
+/** The ways a requirement's accounts sign in through the browser. */
+function browserSignIns(requirement: z.infer<typeof requirementSchema>) {
+  const { auth } = requirement.definition;
+  return Object.values(z.record(z.string(), z.unknown()).catch({}).parse(auth)).flatMap(
+    (value) => browserSignInSchema.safeParse(value).data ?? [],
+  );
+}
+
+/**
+ * The person's own sign-in apps, and the services their plugins sign in to that take one. A
+ * service is where its plugins say the person signs in, so all of Google's are one. Nothing here
+ * contacts a service: an app is matched to one only where a plugin names the address itself.
+ */
+function ownSignInApps(
+  installed: Awaited<ReturnType<PluginService["installed"]>>,
+  saved: Awaited<ReturnType<PluginService["oauthApps"]>>,
+) {
+  const services = new Map<string, z.input<typeof PluginSignInViewSchema>>();
+  const known = new Map<string, z.input<typeof PluginSignInViewSchema>>();
+  for (const { plugin } of installed)
+    for (const [name, requirement] of requirements(plugin)) {
+      const method = browserSignIns(requirement).find((entry) => !entry.managedProvider);
+      const address = method?.discover ?? method?.authorizationUrl;
+      if (!method || !address) continue;
+      const { service, takesOwnApp } = pluginSignIn(method, requirement.definition.name);
+      if (!takesOwnApp) continue;
+      // A discovered service issues its own clients, so its app is found by where it is.
+      const issuer = method.discover
+        ? new URL(address).origin
+        : (method.issuer ?? method.tokenUrl ?? address);
+      const key = method.discover ? address : issuer;
+      const entry = services.get(key) ?? {
+        service,
+        plugins: [],
+        target: { pluginId: plugin.id, requirement: name, scope: requirement.scope },
+      };
+      services.set(key, entry);
+      known.set(new URL(issuer).href, entry);
+      if (!entry.plugins.some(({ pluginId }) => pluginId === plugin.id))
+        entry.plugins.push({ pluginId: plugin.id, pluginName: plugin.name.slice(0, 240) });
+    }
+  const byName = (a: { service: { name: string } }, b: { service: { name: string } }) =>
+    a.service.name.localeCompare(b.service.name);
+  return {
+    ownApps: saved
+      .map(({ id, issuer, clientId }) => ({
+        id,
+        clientId: clientId.slice(0, 2_048),
+        service: known.get(new URL(issuer).href)?.service ?? signInService(issuer),
+        target: known.get(new URL(issuer).href)?.target,
+      }))
+      .sort(byName)
+      .slice(0, 100),
+    signIns: [...services.values()].sort(byName).slice(0, 500),
+  };
+}
+
+/** Every saved account with the plugins that use it, by provider then label, and own sign-in apps. */
+export async function savedAccounts(
+  service: Pick<PluginService, "accounts" | "installed" | "oauthApps">,
+) {
+  const [accounts, installed, apps] = await Promise.all([
     call(service.accounts({}, owner)),
     call(service.installed({}, owner)),
+    call(service.oauthApps({}, owner)),
   ]);
   const providerNames = new Map<string, string>();
   const linked = new Map<string, Map<string, string>>();
@@ -314,6 +381,7 @@ export async function savedAccounts(service: Pick<PluginService, "accounts" | "i
       .sort(
         (a, b) => a.providerName.localeCompare(b.providerName) || a.label.localeCompare(b.label),
       ),
+    ...ownSignInApps(installed, apps),
   };
 }
 
