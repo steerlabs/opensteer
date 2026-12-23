@@ -64,11 +64,8 @@ export function ComposerShelf(props: {
   const drawer = useSidebarSwipe();
   // The scroll view's own touches cannot hold the drawer back: they can be let go at the row's
   // start, or as the finger drifts off it. A swipe of the row's own, sooner than the drawer's, does.
-  const held = usePanGesture({
-    activeOffsetX: rowSwipe,
-    ...(drawer === null ? {} : { block: drawer }),
-  });
-  const swipe = useSimultaneousGestures(useNativeGesture({}), held);
+  const hold = drawer === null ? rowSwipe : { ...rowSwipe, block: drawer };
+  const swipe = useSimultaneousGestures(useNativeGesture({}), usePanGesture(hold));
   const row = useRowScroll(
     model.pieces.map((piece) => piece.key),
     !reduceMotion,
@@ -200,7 +197,7 @@ export function ComposerShelf(props: {
 }
 
 /** How far a finger goes before a swipe is the row's, either way: less than opens the drawer. */
-const rowSwipe: [number, number] = [-8, 8];
+const rowSwipe = { activeOffsetX: [-8, 8] as [number, number] };
 
 /**
  * Fades in what the row gains, by a value of its own. An arrival on the view that also moves can be
