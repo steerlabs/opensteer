@@ -392,6 +392,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
+const { saidInBar } = await import("../ui/shell-gate.js");
 const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
@@ -651,6 +652,23 @@ describe("one mixed grid", () => {
     expect(host.connection.getSnapshot().phase).not.toBe("ready");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("says under its title that the Home can't be reached, where a pill would cover a card", async () => {
+    const said = (container: HTMLElement) =>
+      container.querySelector('[data-stack-bar] [aria-label="Offline"]');
+    expect(said((await mount()).container)).toBeNull();
+    const { container, host } = await mount("tabs", null, ({ connection }) => {
+      vi.spyOn(connection, "getSnapshot").mockReturnValue({
+        ...connection.getSnapshot(),
+        issue: { code: "connection", reason: "offline" },
+        phase: "recovering",
+        showInterruption: true,
+      });
+    });
+    expect(said(container)).not.toBeNull();
+    // So the pill leaves it to the bar.
+    expect(saidInBar(host.connection)).toBe(true);
   });
 
   it("draws a group as one card in its place, which opens onto its own tabs in their order", async () => {
