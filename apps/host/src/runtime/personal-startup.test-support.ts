@@ -610,7 +610,7 @@ export async function startPersonalRuntime(input: {
                   .flatMap((row) => MessageContentSchema.parse(row.content))
                   .filter((part) => part.type === "text")
                   .map((part) => part.text)
-                  .join("\\n"),
+                  .join("\n"),
               };
             }
           }
