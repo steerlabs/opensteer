@@ -1,3 +1,5 @@
+import type { ClientConnection } from "@opensteer/client/connections";
+import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useMemo, type ReactElement, type ReactNode } from "react";
 import { I18nManager, Platform, Pressable, StyleSheet, View } from "react-native";
@@ -10,8 +12,10 @@ import {
 } from "../theme.js";
 import { NativeMenu, type NativeMenuSection } from "../thread/composer-menu.js";
 import { barGlassInset, barItemWidth, useBarTitleWidth } from "../ui/bar-title.js";
+import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { useLiquidGlass } from "../ui/glass.js";
 import { AppText } from "../ui/primitives.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 import { Symbol } from "../ui/symbol.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 
@@ -30,6 +34,7 @@ export type SetTabHeader = (options: NativeStackNavigationOptions | null) => voi
 interface TitleProps {
   readonly label: string;
   readonly count: number;
+  readonly connection: ClientConnection;
   readonly groupColor?: string | undefined;
   readonly onBack?: (() => void) | undefined;
 }
@@ -41,10 +46,10 @@ export function TabHeading(
     readonly action: ReactElement | null;
   },
 ): ReactNode {
-  const { action, count, label, groupColor, onBack, onHeaderChange } = props;
+  const { action, connection, count, label, groupColor, onBack, onHeaderChange } = props;
   const title = useMemo(
-    () => ({ count, label, groupColor, onBack }),
-    [count, label, groupColor, onBack],
+    () => ({ connection, count, label, groupColor, onBack }),
+    [connection, count, label, groupColor, onBack],
   );
   useLayoutEffect(() => {
     onHeaderChange?.({
@@ -84,7 +89,38 @@ function StackTitle({
   );
 }
 
+/**
+ * The Home still being tried is said beside the title. Floating, it would cover the first card and
+ * its Close. It opens the connection's details, where Retry is.
+ */
+function Reaching({ connection }: { readonly connection: ClientConnection }): ReactNode {
+  const navigation = useNavigation();
+  const status = useBarConnectionStatus(connection);
+  useConnectionInBar(connection);
+  if (status === null) return null;
+  return (
+    <Pressable
+      accessibilityHint="Opens connection details."
+      accessibilityLabel={status.label}
+      accessibilityRole="button"
+      hitSlop={space[8]}
+      onPress={() => navigation.navigate("ConnectionDetails", { session: "tasks" })}
+      style={({ pressed }) => [styles.shrink, pressed && styles.pressed]}
+    >
+      <AppText
+        maxFontSizeMultiplier={headerFontScaleLimit}
+        numberOfLines={1}
+        role="caption"
+        tone="muted"
+      >
+        {status.label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 function Title({
+  connection,
   count,
   label,
   groupColor,
@@ -155,6 +191,7 @@ function Title({
       >
         {words}
       </View>
+      <Reaching connection={connection} />
     </View>
   );
 }
