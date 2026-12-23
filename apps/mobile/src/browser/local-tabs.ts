@@ -202,6 +202,7 @@ export function publishLocalTab(
   const tab = manager.getTabPresentation(tabId);
   if (!tab || outlived(client, tabId)) return;
   const { tabs } = client.getSnapshot();
+  tabs.useDeviceTabs({ runnerId: manager.runnerId });
   const existing = tabs.get(tabId);
   const url = viewUrl(tab, existing?.url);
   // A page with no title yet keeps the tab's title.

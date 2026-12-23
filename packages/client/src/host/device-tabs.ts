@@ -322,10 +322,10 @@ export class DeviceTabs {
   }
 
   clear(): void {
+    this.#pendingNotify = this.#homeList !== undefined ? 1 : 0;
     this.records.clear();
     this.#closedBeforeRestore = new Map();
     this.#homeList = this.homeRows = this.homeLayout = undefined;
-    this.#pendingNotify = 0;
     this.#pendingClosed.length = 0;
     this.deviceId = null;
   }

@@ -775,6 +775,7 @@ describe("a device's own copy of the tabs", () => {
     expect(heard).toHaveBeenCalledOnce();
     store.clear();
     expect(store.deviceTabs!.hasHomeList).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2);
   });
 
   it("keeps no Guest tab, no picture and nothing of what a page or computer was doing", () => {
