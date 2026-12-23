@@ -1,4 +1,4 @@
-import { HttpHostClient, type HostClient } from "@opensteer/client/host";
+import { HttpHostClient, SavedTabsSchema, type HostClient } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
 import {
   createId,
@@ -6,6 +6,7 @@ import {
   DeviceIdSchema,
   RunnerIdSchema,
   TabSchema,
+  type Tab,
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
@@ -817,18 +818,22 @@ it("aborts a hung sync on disconnect and delivers close receipts across reconnec
 });
 
 /** An agent's page in this phone's own profile, which the Home runs, moved on from where it began. */
-async function agentPage() {
+async function agentPage(generation = 1) {
   const f = await fixture(true);
   await f.relayConnect();
-  const tabId = createLocalTabId();
-  const sessionId = `bsn_${crypto.randomUUID()}`;
   const url = "https://agent.example/start";
-  await f.attach({
-    sessionId,
-    initialSurfaceId: tabId,
-    identity: { kind: "profile-local", binding: f.binding, initialized: true, readyUrl: url },
-    initialNavigation: { operationKey: "agent-nav", url },
-  });
+  const run = async () => {
+    const tabId = createLocalTabId();
+    const sessionId = `bsn_${crypto.randomUUID()}`;
+    await f.attach({
+      sessionId,
+      initialSurfaceId: tabId,
+      identity: { kind: "profile-local", binding: f.binding, initialized: true, readyUrl: url },
+      initialNavigation: { operationKey: `agent-nav-${tabId}`, url },
+    });
+    return { tabId, sessionId };
+  };
+  const { tabId, sessionId } = await run();
   const now = new Date().toISOString();
   const row = TabSchema.parse({
     tabId,
@@ -841,7 +846,7 @@ async function agentPage() {
     openedBy: "person",
     usedBy: [],
     profile: { profileId: f.binding.profileId, name: "Saved" },
-    generation: 1,
+    generation,
     createdAt: now,
     updatedAt: now,
   });
@@ -862,7 +867,10 @@ async function agentPage() {
     await f.native.emit({ type: "closed", ...event });
     await vi.advanceTimersByTimeAsync(150);
   };
-  return { ...f, end, move, row, tabId };
+  /** The Home's list once the tab was closed and opened again elsewhere, in one step of its own. */
+  const reopened = (patch: Pick<Tab, "generation" | "title" | "url">) =>
+    f.tabs.replaceCurrent({ tabs: [{ ...row, ...patch }], layout, complete: true });
+  return { ...f, end, move, reopened, row, run, tabId };
 }
 
 it("notes where an agent's page goes, and leaves telling the Home to that page", async () => {
@@ -890,6 +898,86 @@ it("does not bring back a tab the Home ended while an agent's page of it runs on
     await f.move("https://agent.example/again", "Agent Again");
     expect(f.tabs.strip.ordered).toEqual([]);
     expect(f.tabs.deviceTabs!.records.size).toBe(0);
+  } finally {
+    f.detach();
+  }
+});
+
+it("does not take a tab opened again elsewhere back to where an agent's page still is", async () => {
+  const f = await agentPage();
+  try {
+    const again = { generation: 3, title: "Again", url: "https://again.example/" };
+    f.reopened(again);
+    // The Home ends the page over another connection, and it can go on until then.
+    await f.move("https://agent.example/late", "Late");
+    expect(f.tabs.get(f.tabId)).toMatchObject(again);
+    expect(f.tabs.deviceTabs!.records.get(f.tabId)).toMatchObject({ tab: again });
+    await f.end();
+    expect(f.tabs.get(f.tabId)).toMatchObject(again);
+    expect(f.sync).not.toHaveBeenCalled();
+  } finally {
+    f.detach();
+  }
+});
+
+it("keeps where an agent's page is when the disk still has its tab from before", async () => {
+  const f = await agentPage(3);
+  try {
+    // Another client of the same phone, which reads the disk only now.
+    f.tabs.clear();
+    const before = { generation: 1, title: "Before", url: "https://before.example/" };
+    f.tabs.restoreDeviceTabs(
+      SavedTabsSchema.parse({
+        tabs: [],
+        layout: { revision: 0, items: [] },
+        records: [{ closed: false, tab: { ...f.row, ...before } }],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    const moved = { generation: 3, title: "Agent Moved", url: "https://agent.example/moved" };
+    expect(f.tabs.get(f.tabId)).toMatchObject(moved);
+  } finally {
+    f.detach();
+  }
+});
+
+it("tells each agent's page from its tab opened again, also as another one moves", async () => {
+  const f = await agentPage();
+  try {
+    const { tabId } = await f.run();
+    const list = (revision: number, patch: Partial<Tab> = {}) =>
+      f.tabs.replaceCurrent({
+        tabs: [f.row, { ...f.row, tabId, ...patch }],
+        layout: {
+          revision,
+          items: [f.tabId, tabId].map((each) => ({ kind: "tab" as const, tabId: each })),
+        },
+        complete: true,
+      });
+    list(3);
+    const again = { generation: 3, title: "Again", url: "https://again.example/" };
+    list(4, again);
+    await f.move("https://agent.example/on", "On");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.tabs.get(f.tabId)?.title).toBe("On");
+    expect(f.tabs.get(tabId)).toMatchObject(again);
+  } finally {
+    f.detach();
+  }
+});
+
+it("follows the Home where an agent's page of a tab opened again came before the list", async () => {
+  const f = await agentPage();
+  try {
+    f.reopened({ generation: 3, title: "Agent Moved", url: "https://agent.example/moved" });
+    const on = { title: "On", url: "https://agent.example/on" };
+    await f.move(on.url, on.title);
+    f.reopened({ generation: 3, ...on });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.tabs.get(f.tabId)).toMatchObject({ generation: 3, ...on });
+    await f.end();
+    expect(f.tabs.get(f.tabId)).toMatchObject({ generation: 3, ...on });
+    expect(f.sync).not.toHaveBeenCalled();
   } finally {
     f.detach();
   }

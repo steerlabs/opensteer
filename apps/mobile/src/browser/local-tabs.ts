@@ -41,6 +41,8 @@ type Binding = {
   readonly closeHeard: Map<TabId, () => void>;
 };
 const bindings = new WeakMap<HostClient, Binding>();
+/** The generation of its tab that each agent's page was first seen with, as long as it runs. */
+const agentPages = new WeakMap<PhoneBrowserManager, Map<TabId, number>>();
 
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -429,6 +431,8 @@ export function bindLocalTabs(
   const own = store.useDeviceTabs({ runnerId: manager.runnerId });
   const current = () => bindings.get(client) === binding;
   const pages = new Map<TabId, () => void>();
+  const agents = agentPages.get(manager) ?? new Map<TabId, number>();
+  agentPages.set(manager, agents);
   const closing = new Map<TabId, Promise<void>>();
 
   /** Ends the page of a tab that is gone, or was closed and opened again elsewhere since. */
@@ -458,16 +462,25 @@ export function bindLocalTabs(
         stop();
         pages.delete(tabId);
       }
+    for (const tabId of agents.keys())
+      if (!running.some((page) => page.surfaceId === tabId && page.managed)) agents.delete(tabId);
     for (const page of running) {
       const tabId = page.surfaceId as TabId;
       // An agent's page: the Home runs it, and lists its tab or has ended it. Only where it went
       // is noted here.
       if (page.managed) {
         const record = own.records.get(tabId);
+        if (record && !agents.has(tabId)) agents.set(tabId, record.tab.generation);
         if (record?.closed === false) {
           const { tab } = record;
-          const now = { ...whereabouts(page, tab), generation: tab.generation };
-          store.updateDeviceTabs(() => own.note(tab, now));
+          const met = agents.get(tabId)!;
+          // Opened again elsewhere since: only the Home knows whether this page is still the old one.
+          const now: Pick<Tab, "url" | "title" | "generation"> =
+            met < tab.generation
+              ? (own.home.rows.get(tabId) ?? tab)
+              : { ...whereabouts(page, tab), generation: met };
+          const { url, title, generation = 1 } = now;
+          store.updateDeviceTabs(() => own.note(tab, { url, title, generation }));
         }
         continue;
       }
