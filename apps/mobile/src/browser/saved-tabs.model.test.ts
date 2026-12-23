@@ -542,6 +542,7 @@ class FakePhoneBrowser {
       documentId: `doc-${tab.tabId}-${tab.nativeGeneration}`,
       geometryRevision: 1,
       dialog: null,
+      dialogDefault: "",
       offlineStanding: "online",
       offlineStandingUntil: null,
     };
@@ -1672,6 +1673,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
 }
 
 describe("saved tabs random-order model", () => {
+  const startSeed = Number(process.env.SAVED_TABS_MODEL_START ?? 10_000);
   const totalRuns = Number(process.env.SAVED_TABS_MODEL_RUNS ?? 2_000);
   const stepsPerRun = Number(process.env.SAVED_TABS_MODEL_STEPS ?? 45);
 
@@ -1981,10 +1983,9 @@ describe("saved tabs random-order model", () => {
     `holds all invariants across shard %i/4 of ${totalRuns} random orders (capability on & off)`,
     async (shard) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const capability = shard % 2 === 0;
       for (let i = shard; i < totalRuns; i += shardCount) {
-        const seed = 10_000 + i;
-        await runOrder(seed, stepsPerRun, capability);
+        const seed = startSeed + i;
+        await runOrder(seed, stepsPerRun, seed % 2 === 0);
       }
     },
   );

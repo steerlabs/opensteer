@@ -503,7 +503,11 @@ export function bindLocalTabs(
   let inFlight: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryMs = 0;
-  const reported = new Map<TabId, string>();
+  type Reported = { readonly key: string; readonly url?: string; readonly title?: string };
+  const reported = new Map<TabId, Reported>();
+  const lastHomeObj = new Map<TabId, Tab>();
+  const lastHomeTag = new Map<TabId, string>();
+  const lastRecTag = new Map<TabId, string>();
   const acknowledged = new Set<TabId>();
   const closing = new Map<TabId, Promise<void>>();
   function closeFromHost(tabId: TabId) {
@@ -521,7 +525,7 @@ export function bindLocalTabs(
     return closed;
   }
   function reapOutlived() {
-    if (!current() || !connected) return;
+    if (!current()) return;
     for (const tabId of [...watched.keys(), ...starting])
       if (outlived(client, tabId)) void closeFromHost(tabId)?.catch(() => undefined);
   }
@@ -551,19 +555,26 @@ export function bindLocalTabs(
         .map((p) => [p.tabId, p]),
     );
     for (const id of reported.keys()) if (!records.records.has(id)) reported.delete(id);
+    for (const id of lastHomeObj.keys()) {
+      if (!records.records.has(id)) {
+        lastHomeObj.delete(id);
+        lastHomeTag.delete(id);
+        lastRecTag.delete(id);
+      }
+    }
     const tabs: LocalTabDescriptor[] = [];
     const closedTabs: { tabId: TabId; generation: number }[] = [];
     for (const rec of records.records.values()) {
       const { tabId } = rec.tab;
       if (rec.closed) {
         if (
-          reported.get(tabId) !== `closed:${rec.tab.generation}` &&
+          reported.get(tabId)?.key !== `closed:${rec.tab.generation}` &&
           closedTabs.length < tabsMaxPerMutation
         )
           closedTabs.push({ tabId, generation: rec.tab.generation });
         continue;
       }
-      if (starting.has(tabId) || closing.has(tabId) || homeManaged.has(tabId)) continue;
+      if (starting.has(tabId) || closing.has(tabId)) continue;
       if (rec.at !== undefined && !listedOnHome?.has(tabId)) continue;
       if (allowedProfiles && rec.tab.profile && !allowedProfiles.has(rec.tab.profile.profileId))
         continue;
@@ -575,7 +586,8 @@ export function bindLocalTabs(
         generation: rec.tab.generation,
         ...(rec.afterTabId && !live?.openerTabId ? { openerTabId: rec.afterTabId } : {}),
       };
-      if (tabs.length < tabsMaxPerMutation && reported.get(tabId) !== pageKey(tab)) tabs.push(tab);
+      if (tabs.length < tabsMaxPerMutation && reported.get(tabId)?.key !== pageKey(tab))
+        tabs.push(tab);
     }
     return { tabs, closedTabs, receipts: [...acknowledged].slice(0, tabsMaxPerMutation) };
   }
@@ -603,8 +615,10 @@ export function bindLocalTabs(
         );
         if (!current() || signal.aborted) return;
         retryMs = 0;
-        for (const tab of tabs) reported.set(tab.tabId, pageKey(tab));
-        for (const { tabId, generation } of closedTabs) reported.set(tabId, `closed:${generation}`);
+        for (const tab of tabs)
+          reported.set(tab.tabId, { key: pageKey(tab), url: tab.url, title: tab.title });
+        for (const { tabId, generation } of closedTabs)
+          reported.set(tabId, { key: `closed:${generation}` });
         for (const id of receipts) acknowledged.delete(id);
         for (const id of result.closeTabIds) {
           if (!store.get(id) || outlived(client, id)) await closeFromHost(id);
@@ -627,21 +641,57 @@ export function bindLocalTabs(
     dirty = true;
     schedule();
   }
+  function reconcileHome() {
+    if (!current()) return;
+    for (const [tabId, rec] of records.records) {
+      if (rec.closed) continue;
+      const recTag = `${rec.tab.url}\0${rec.tab.title}`;
+      if (lastRecTag.get(tabId) !== recTag) {
+        lastRecTag.set(tabId, recTag);
+        lastHomeTag.delete(tabId);
+      }
+      const homeRow = records.homeRows?.get(tabId);
+      if (!homeRow || homeRow === lastHomeObj.get(tabId)) continue;
+      lastHomeObj.set(tabId, homeRow);
+      const homeTag = `${homeRow.url ?? ""}\0${homeRow.title}`;
+      if (lastHomeTag.get(tabId) === homeTag) continue;
+      lastHomeTag.set(tabId, homeTag);
+      const sent = reported.get(tabId);
+      if (sent?.url !== undefined && (homeRow.url !== sent.url || homeRow.title !== sent.title)) {
+        reported.delete(tabId);
+        send();
+      }
+    }
+  }
   function noteManaged() {
     if (!current()) return;
     for (const tabId of homeManaged) {
       const view = manager.getTabPresentation(tabId);
       const existing = store.get(tabId);
       if (!view || view.isGuest || !existing) continue;
-      records.note(
-        tabId,
-        viewUrl(view, existing.url),
-        view.title || existing.title,
-        existing,
-        existing.generation ?? 1,
-        records.homeLayout,
-        true,
-      );
+      const url = openableUrl(viewUrl(view, existing.url));
+      const title = (view.title || existing.title).slice(0, 1024);
+      const generation = existing.generation ?? 1;
+      const standing = records.homeRows?.get(tabId);
+      if (standing && !lastHomeObj.has(tabId)) lastHomeObj.set(tabId, standing);
+      records.note(tabId, url, title, existing, generation, records.homeLayout, true);
+      const rec = records.records.get(tabId);
+      if (rec && !rec.closed) {
+        // Home already drives this page; mark as reported so only a disagreeing arrival re-declares.
+        const descriptor: LocalTabDescriptor = {
+          tabId,
+          profileId: rec.tab.profile?.profileId ?? null,
+          url: openableUrl(rec.tab.url),
+          title: rec.tab.title.slice(0, 1024),
+          generation: rec.tab.generation,
+          ...(rec.afterTabId ? { openerTabId: rec.afterTabId } : {}),
+        };
+        reported.set(tabId, {
+          key: pageKey(descriptor),
+          url: descriptor.url,
+          title: descriptor.title,
+        });
+      }
     }
   }
   function update() {
@@ -672,8 +722,11 @@ export function bindLocalTabs(
           if (current() && store.get(tabId)) publishLocalTab(client, manager, tabId);
         });
         const stopHost = store.subscribeTab(tabId, () => {
-          if (!current() || !connected) return;
-          if ((store.complete && !store.syncing && !store.get(tabId)) || outlived(client, tabId))
+          if (!current()) return;
+          if (
+            outlived(client, tabId) ||
+            (connected && store.complete && !store.syncing && !store.get(tabId))
+          )
             void closeFromHost(tabId)?.catch(() => undefined);
         });
         watched.set(tabId, () => {
@@ -702,6 +755,8 @@ export function bindLocalTabs(
       inFlight?.abort();
       inFlight = undefined;
       reported.clear();
+      lastHomeObj.clear();
+      lastHomeTag.clear();
       if (connected) {
         reapOutlived();
         update();
@@ -732,7 +787,10 @@ export function bindLocalTabs(
       send();
       return true;
     }),
-    records.subscribe(send),
+    records.subscribe((home) => {
+      reconcileHome();
+      if (!home) send();
+    }),
     store.subscribe(() => {
       if (homeManaged.size) noteManaged();
     }),
@@ -759,7 +817,17 @@ export function bindLocalTabs(
     clearTimeout(timer);
     timer = undefined;
     dirty = false;
-    for (const map of [reported, acknowledged, starting, homeManaged, closeReceipts]) map.clear();
+    for (const map of [
+      reported,
+      lastHomeObj,
+      lastHomeTag,
+      lastRecTag,
+      acknowledged,
+      starting,
+      homeManaged,
+      closeReceipts,
+    ])
+      map.clear();
     for (const stop of stops) stop?.();
     for (const stop of watched.values()) stop();
     watched.clear();

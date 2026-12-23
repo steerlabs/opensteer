@@ -144,7 +144,7 @@ export function settle(
 /** This phone's own tab records and last consistent Home list, overlaid once at `#publish`. */
 export class DeviceTabs {
   readonly records = new Map<TabId, DeviceTabRecord>();
-  readonly #listeners = new Set<() => void>();
+  readonly #listeners = new Set<(home?: boolean) => void>();
   readonly #closeSettled = new Set<(tabId: TabId) => void>();
   #closedBeforeRestore: Map<TabId, number> | null = new Map();
   #homeList?: { readonly rows: ReadonlyMap<TabId, Tab>; readonly layout: TabLayout } | undefined;
@@ -152,6 +152,7 @@ export class DeviceTabs {
   #complete?: () => boolean;
   #publish?: () => void;
   #restoreHome?: (tabs: readonly Tab[], layout: TabLayout) => void;
+  homeRows?: ReadonlyMap<TabId, Tab> | undefined;
   homeLayout?: TabLayout | undefined;
   deviceId: DeviceId | null = null;
   runnerId: string | null = null;
@@ -163,7 +164,7 @@ export class DeviceTabs {
     const rec = this.records.get(tabId);
     return rec !== undefined && !rec.closed;
   }
-  subscribe(fn: () => void) {
+  subscribe(fn: (home?: boolean) => void) {
     this.#listeners.add(fn);
     return () => this.#listeners.delete(fn);
   }
@@ -182,8 +183,8 @@ export class DeviceTabs {
     this.#publish = publish;
     this.#restoreHome = restoreHome;
   }
-  #notify() {
-    for (const fn of this.#listeners) fn();
+  #notify(home?: boolean) {
+    for (const fn of this.#listeners) fn(home);
   }
   #changed() {
     this.#publish?.();
@@ -356,6 +357,7 @@ export class DeviceTabs {
     this.records.clear();
     this.#closedBeforeRestore = new Map();
     this.#homeList = undefined;
+    this.homeRows = undefined;
     this.homeLayout = undefined;
     this.deviceId = null;
   }
@@ -369,22 +371,29 @@ export class DeviceTabs {
     localClosed?: ReadonlyMap<TabId, number>,
   ): { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout } {
     const firstHomeLayout = this.homeLayout === undefined && homeLayout !== undefined;
+    const prevHomeRows = this.homeRows;
+    this.homeRows = homeRows;
     this.homeLayout = homeLayout;
     const own: OwnDevice = { deviceId: this.deviceId, runnerId: this.runnerId };
     const homeIds = homeLayout ? new Set(tabLayoutIds(homeLayout)) : undefined;
     const settledClosed: TabId[] = [];
     const gone: TabId[] = [];
+    let homeRowArrived = false;
     for (const [tabId, rec] of this.records) {
+      const homeRow = homeRows.get(tabId);
       const inLayout = homeIds !== undefined && homeIds.has(tabId);
-      const next = settle(rec, homeRows.get(tabId), homeLayout, own, inLayout);
+      const next = settle(rec, homeRow, homeLayout, own, inLayout);
       if (!next) {
         this.records.delete(tabId);
         this.#livePatches?.delete(tabId);
         if (rec.closed) settledClosed.push(tabId);
         if (homeLayout && !inLayout) gone.push(tabId);
-      } else if (next !== rec) {
-        this.records.set(tabId, next);
-        if (next.tab.generation > rec.tab.generation) this.#livePatches?.delete(tabId);
+      } else {
+        if (next !== rec) {
+          this.records.set(tabId, next);
+          if (next.tab.generation > rec.tab.generation) this.#livePatches?.delete(tabId);
+        }
+        if (!next.closed && homeRow && homeRow !== prevHomeRows?.get(tabId)) homeRowArrived = true;
       }
     }
     if (this.#complete?.() && homeLayout && matchesLayout(homeRows, homeLayout)) {
@@ -412,6 +421,7 @@ export class DeviceTabs {
     }
     for (const tabId of settledClosed) for (const fn of this.#closeSettled) fn(tabId);
     if (firstHomeLayout && this.records.size) this.#notify();
+    else if (homeRowArrived) this.#notify(true);
     if (!this.records.size) return { rows, layout };
 
     const closedIds = new Set<TabId>();

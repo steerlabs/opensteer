@@ -846,3 +846,47 @@ it("remembers a Home-started saved page in records without declaring it to Home"
     f.detach();
   }
 });
+
+it("re-declares once when a disagreeing Home row arrives, without looping on a normalizing Home", async () => {
+  const f = await fixture(true);
+  try {
+    const target = {
+      kind: "page" as const,
+      profileId: f.binding.profileId,
+      url: "https://site.example/current",
+    };
+    const { tabId, opened } = openOnPhone(f.host, target)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    const row = f.tabs.get(tabId)!;
+    f.tabs.replaceCurrent({
+      tabs: [{ ...row, url: "https://site.example/current", title: row.title }],
+      layout: { revision: 2, items: [{ kind: "tab", tabId }] },
+      complete: true,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.sync).toHaveBeenCalledOnce();
+
+    // A stale request from a dead connection overwrote Home -> Home sends a changed row -> self-heal once.
+    f.tabs.replaceRows([{ ...row, url: "https://site.example/stale", title: "Stale" }], true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.sync).toHaveBeenCalledTimes(2);
+    expect(f.sync.mock.calls[1]![0].tabs[0]?.url).toBe("https://site.example/current");
+
+    // A Home that stores the URL slightly differently (e.g. normalized) causes at most one re-send, never a loop.
+    f.sync.mockImplementation(async () => ({
+      tabs: [{ ...row, url: "https://site.example/current/", title: row.title }],
+      layout: { revision: 3, items: [{ kind: "tab", tabId }] },
+      closeTabIds: [],
+    }));
+    f.tabs.replaceRows([{ ...row, url: "https://site.example/current/", title: row.title }], true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.sync).toHaveBeenCalledTimes(3);
+    f.tabs.replaceRows([{ ...row, url: "https://site.example/current/", title: row.title }], true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.sync).toHaveBeenCalledTimes(3);
+  } finally {
+    f.detach();
+  }
+});
