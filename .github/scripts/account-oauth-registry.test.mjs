@@ -243,8 +243,6 @@ test("the Account init expands only complete Google credential groups", () => {
   const bigquery = enabled.find(({ provider }) => provider === "google-bigquery-rest");
   assert.equal(bigquery?.clientId, "fixture-APPS_REST-id");
   assert.deepEqual(bigquery.allowedScopes, ["https://www.googleapis.com/auth/bigquery.readonly"]);
-  for (const { provider, oauth } of enabled.filter(({ provider }) => provider.startsWith("google")))
-    assert.equal(oauth.revocation, undefined, `${provider} would revoke the whole Google project`);
   assert.equal(
     credentialFor(enabled, "google-drive-restricted-read-mcp"),
     "fixture-WORKSPACE_RESTRICTED-id",

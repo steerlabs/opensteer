@@ -154,8 +154,8 @@ const androidSource = (p) =>
   p.startsWith("packages/browser-core/test-vectors/") ||
   p === "apps/mobile/modules/phone-browser/index.ts" ||
   p === "apps/mobile/modules/phone-browser/types.ts";
-// Real Electron contract smokes (capture lifecycle, update network): run on full runs and whenever
-// Electron or what a smoke imports changes; unrelated PRs skip them completely.
+// Real Electron contract smokes (capture lifecycle, update network, keychain startup): run on full
+// runs and whenever Electron or what a smoke imports changes; unrelated PRs skip them completely.
 const electronContractEntries = [
   "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts",
   "apps/desktop/scripts/electron-update-network-smoke.ts",
@@ -167,6 +167,14 @@ const electronContractInputs = [
   "apps/desktop/src/supervisor/local-browser-runtime.ts",
   "apps/desktop/src/app/app-protocol.ts",
   ...electronContractEntries,
+  // The keychain startup test runs the app itself, so it names what it is about, not all it imports.
+  "apps/desktop/scripts/test-electron-keychain-startup.ts",
+  "apps/desktop/scripts/test-support/stand-in-keychain.cjs",
+  "apps/desktop/scripts/electron-smoke-banner.ts",
+  "apps/desktop/src/main.ts",
+  "apps/desktop/src/secrets",
+  "apps/desktop/src/app/quit-question.ts",
+  "packages/client/src/auth/native-oauth.ts",
   "apps/desktop/scripts/tsup.electron-capture-lifecycle.config.ts",
   "apps/desktop/scripts/tsup.electron-update-network.config.ts",
   "apps/desktop/scripts/test-support/smoke-guard.ts",

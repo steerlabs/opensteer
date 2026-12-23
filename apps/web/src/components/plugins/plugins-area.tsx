@@ -311,9 +311,23 @@ function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
   );
 }
 
+type Installed = Extract<
+  Awaited<ReturnType<typeof installPlugin>>,
+  { readonly status: "installed" }
+>;
+/** A plugin just installed opens on its page, with the account it needs asked for over it. */
+function useOpenInstalled() {
+  const { openPluginConnect } = useShell();
+  const navigate = useNavigate();
+  return ({ needs, pluginId }: Installed) => {
+    if (needs) openPluginConnect({ target: needs, installed: true });
+    void navigate(pluginPath(pluginId));
+  };
+}
+
 function PluginCatalog() {
   const { hostClient } = useShell();
-  const navigate = useNavigate();
+  const openInstalled = useOpenInstalled();
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
@@ -408,7 +422,7 @@ function PluginCatalog() {
         <InstallCatalogEntry
           entry={adding}
           onClose={() => setAdding(null)}
-          onInstalled={(pluginId) => void navigate(pluginPath(pluginId))}
+          onInstalled={openInstalled}
         />
       ) : null}
     </div>
@@ -422,7 +436,7 @@ function InstallCatalogEntry({
 }: {
   readonly entry: PluginCatalogEntryView;
   readonly onClose: () => void;
-  readonly onInstalled: (pluginId: string) => void;
+  readonly onInstalled: (installed: Installed) => void;
 }) {
   const { hostClient } = useShell();
   const [pending, setPending] = useState(false);
@@ -455,7 +469,7 @@ function InstallCatalogEntry({
                 () => installPlugin(hostClient, { kind: "catalog", catalogId: entry.id }),
               )
                 .then((result) => {
-                  if (result.status === "installed") onInstalled(result.pluginId);
+                  if (result.status === "installed") onInstalled(result);
                   else setError(result.message);
                 })
                 .catch((reason: unknown) => setError(failureWords(reason)))
@@ -475,9 +489,6 @@ function InstallCatalogEntry({
         </div>
         <p className="settings-footnote">
           It runs sandboxed with no access to your accounts until you connect one.
-          {entry.auth.length
-            ? ` It connects with ${entry.auth.map(({ label }) => label.toLocaleLowerCase()).join(" or ")}.`
-            : ""}
         </p>
         <SettingsError message={error} />
       </div>
@@ -493,7 +504,7 @@ const addressKinds = [
 
 function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
   const { hostClient } = useShell();
-  const navigate = useNavigate();
+  const openInstalled = useOpenInstalled();
   const [kind, setKind] = useState<(typeof addressKinds)[number]["value"]>("mcp");
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
@@ -527,7 +538,7 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
                 () => installPlugin(hostClient, { kind, url: url.trim(), name: name.trim() }),
               )
                 .then((result) => {
-                  if (result.status === "installed") void navigate(pluginPath(result.pluginId));
+                  if (result.status === "installed") openInstalled(result);
                   else setError(`It didn't build: ${result.message}`);
                 })
                 .catch((reason: unknown) => setError(failureWords(reason)))
