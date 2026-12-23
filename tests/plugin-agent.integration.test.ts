@@ -3668,6 +3668,8 @@ test("a new version's tools are listed with just the accounts agents may use wit
   // While the plugin asks first, only the account allowed on its own is left; while it is off, none.
   await ruleFor(id, "ask", all);
   expect(await ranWith()).toEqual([work]);
+  await ruleFor(id, "allow", { kind: "selected", names: [] }, work);
+  expect(await ranWith()).toEqual([]);
   await ruleFor(id, "refuse", all);
   expect(await ranWith()).toEqual([]);
 }, 60_000);

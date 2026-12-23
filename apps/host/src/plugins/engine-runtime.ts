@@ -634,27 +634,26 @@ export async function startEngine(
          * The Home lists a plugin's tools by itself, with accounts it chose a moment ago. A rule
          * saved since then counts.
          */
-        const listing = <A, E, R>(
-          input: { app: string } & HostContext,
-          work: Effect.Effect<A, E, R>,
-        ) =>
+        const inspect = (input: Parameters<typeof nativeRuntime.inspect>[0]) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
             if (request?.operation === "prepareTools") {
               const refused = () => new RuntimeProtocolFailed({ reason: "unrecognized" });
+              const userAccounts = userAccountIds(Redacted.value(input.accounts));
               const { allowed, accountAccess } = yield* callback("authorize", {
                 ...request.context,
                 operation: "background",
                 plugin: input.app,
+                userAccounts,
               }).pipe(Effect.mapError(refused));
-              const accounts = userAccountIds(Redacted.value(input.accounts)).map((id) => ({ id }));
+              const accounts = userAccounts.map((id) => ({ id }));
               const { chosen } = scopedAccountLinks(
                 { chosen: { cardinality: "many", accounts } },
                 accountAccess?.[input.app],
               );
               if (!allowed || chosen?.accounts.length !== accounts.length) return yield* refused();
             }
-            return yield* work;
+            return yield* nativeRuntime.inspect(input);
           });
         /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */
         const withHome = <I extends { readonly app: string; readonly build: string }>(
@@ -668,8 +667,7 @@ export async function startEngine(
           );
         const runtime = runtimeAdapter({
           ...nativeRuntime,
-          index: (input) => listing(input, nativeRuntime.index(input)),
-          inspect: (input) => listing(input, nativeRuntime.inspect(input)),
+          inspect,
           call: (input) =>
             Effect.flatMap(withHome(input), (input) =>
               dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
