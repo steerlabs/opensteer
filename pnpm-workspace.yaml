@@ -6,30 +6,35 @@ packages:
 
 catalog:
   "@agentclientprotocol/sdk": 2.2.0
-  "@config-plugins/react-native-webrtc": 15.0.2
-  react-native-webrtc: 155.0.1
-  fflate: 0.8.3
   "@anthropic-ai/claude-agent-sdk": 0.3.295
-  "@cursor/sdk": 1.6.1
   "@better-auth/core": 1.7.17
-  "@earendil-works/pi-coding-agent": 1.10.0
   "@better-auth/oauth-provider": 1.7.17
   "@better-auth/sso": 1.7.17
   "@better-auth/utils": 0.5.1
   "@better-fetch/fetch": 1.3.3
+  "@config-plugins/react-native-webrtc": 15.0.2
+  "@cursor/sdk": 1.6.1
+  "@earendil-works/pi-coding-agent": 1.10.0
   "@fastify/compress": 9.3.0
   "@fastify/websocket": 11.3.0
   "@google-cloud/storage": 9.0.0
-  google-auth-library: 11.3.4
   "@openai/codex": 0.178.0
+  "@opencode/cli": 2.5.1
   "@types/node": 26.2.0
   "@types/pg": 8.21.0
   "@types/ws": 8.18.1
+  better-auth: 1.7.17
+  better-call: 1.4.5
   fastify: 5.12.9
+  fflate: 0.8.3
+  google-auth-library: 11.3.4
+  jose: 6.2.8
   kysely: 0.29.4
+  nanostores: 1.4.2
   pg: 8.23.0
   react: 19.3.0
   react-dom: 19.3.0
+  react-native-webrtc: 155.0.1
   sharp: 0.35.5
   tsup: 8.5.1
   tsx: 4.23.11
@@ -39,11 +44,40 @@ catalog:
   ws: 8.23.1
   yaml: 2.9.0
   zod: 4.6.7
-  better-auth: 1.7.17
-  better-call: 1.4.5
-  jose: 6.2.8
-  nanostores: 1.4.2
-  "@opencode/cli": 2.5.1
+
+overrides:
+  "@effect/platform-node": 4.1.4
+  "@effect/platform-node-shared": 4.1.4
+  "@hono/node-server@>=2.0.0 <2.1.6": 2.1.11
+  "@vitest/mocker@<4.1.12": 4.1.12
+  "cross-spawn@>=7.0.0 <7.1.0": 7.1.2
+  "decode-uri-component@<=0.5.0": 0.5.1
+  effect: 4.1.4
+  "fast-xml-parser@<=5.12.0": 5.12.1
+  "fflate@>=0.8.0 <0.8.3": 0.8.3
+  "glob@>=13.0.5 <=14.0.5": 14.0.7
+  "hono@>=4.5.1 <=4.13.15": 4.13.23
+  "ip-address@<=10.7.3": 10.7.7
+  "minimatch@>=7.4.0 <=11.0.7": 11.0.10
+  "node-forge@<=1.4.2": 1.4.4
+  # The broad undici overrides narrow OpenAI’s >=5 <9 peer to 6.x. Pi supplies 8.x.
+  "openai@7.59.0>undici": 8.14.1
+  "plist@<5.0.1": 5.0.1
+  "postcss>source-map-js": 1.2.2
+  "qs@>=6.7.0 <=6.16.0": 6.17.1
+  # css-select 5 needs domutils 3, which has no patched release.
+  "react-native-svg>css-select": 7.0.0
+  "terser@>=5.0.0 <5.51.3": 5.51.4
+  "undici@>=6.0.0 <6.29.2": 6.29.2
+  "undici@>=7.0.0 <7.30.5": 7.30.5
+  "undici@>=8.0.0 <8.14.1": 8.14.1
+  # Vitest pins its own Vite; keep every copy on the patched release.
+  "vite@<8.4.4": 8.4.4
+  "vitest@>=2.1.0 <4.1.11": 4.1.12
+  # Keep transitive production dependency copies on patched releases.
+  "workerd@<1.20261214.1": 1.20261214.1
+  "ws@>=7.0.0 <7.5.14": 7.5.14
+  "ws@>=8.0.0 <8.23.0": 8.23.1
 
 # @expo/ui and react-native-reanimated typings import React's but do not declare
 # @types/react, so they took whichever version pnpm hoisted: the web's when an
@@ -64,63 +98,30 @@ packageExtensions:
         optional: true
 
 patchedDependencies:
-  "@better-auth/oauth-provider@1.7.17": patches/@better-auth__oauth-provider@1.7.17.patch
-  "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch
-  "@opencode-ai/codemode@0.0.0-dev-19272": patches/plugin-engine-@opencode-ai__codemode@0.0.0-dev-19272.patch
   "@alchemy.run/cloudflare-runtime@2.0.0-beta.80": patches/plugin-engine-@alchemy.run__cloudflare-runtime@2.0.0-beta.80.patch
-  "@cloudflare/worker-bundler@0.2.4": patches/plugin-engine-@cloudflare__worker-bundler@0.2.4.patch
+  "@better-auth/oauth-provider@1.7.17": patches/@better-auth__oauth-provider@1.7.17.patch
   "@cfworker/json-schema@4.1.1": patches/plugin-engine-@cfworker__json-schema@4.1.1.patch
+  "@cloudflare/worker-bundler@0.2.4": patches/plugin-engine-@cloudflare__worker-bundler@0.2.4.patch
+  "@opencode-ai/codemode@0.0.0-dev-19272": patches/plugin-engine-@opencode-ai__codemode@0.0.0-dev-19272.patch
   "@swagger-api/apidom-ns-openapi-3-1@1.11.6": patches/plugin-engine-@swagger-api__apidom-ns-openapi-3-1@1.11.6.patch
-  "tailwindcss-iso@1.0.7": patches/plugin-engine-tailwindcss-iso@1.0.7.patch
+  "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch
   expo-notifications@58.1.6: patches/expo-notifications@58.1.6.patch
   expo-symbols@58.0.4: patches/expo-symbols@58.0.4.patch
   playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   react-native-screens@4.30.0: patches/react-native-screens@4.30.0.patch
   react-native-webrtc@155.0.1: patches/react-native-webrtc@155.0.1.patch
-
-overrides:
-  effect: 4.1.4
-  "@effect/platform-node": 4.1.4
-  "@effect/platform-node-shared": 4.1.4
-  "undici@>=6.0.0 <6.29.2": 6.29.2
-  "undici@>=7.0.0 <7.30.5": 7.30.5
-  "undici@>=8.0.0 <8.14.1": 8.14.1
-  # The broad undici overrides narrow OpenAI’s >=5 <9 peer to 6.x. Pi supplies 8.x.
-  "openai@7.59.0>undici": 8.14.1
-  "postcss>source-map-js": 1.2.2
-  # Vitest pins its own Vite; keep every copy on the patched release.
-  "vite@<8.4.4": 8.4.4
-  # Keep transitive production dependency copies on patched releases.
-  "workerd@<1.20261214.1": 1.20261214.1
-  "fflate@>=0.8.0 <0.8.3": 0.8.3
-  "ws@>=7.0.0 <7.5.14": 7.5.14
-  "ws@>=8.0.0 <8.23.0": 8.23.1
-  "cross-spawn@>=7.0.0 <7.1.0": 7.1.2
-  "decode-uri-component@<=0.5.0": 0.5.1
-  "node-forge@<=1.4.2": 1.4.4
-  "qs@>=6.7.0 <=6.16.0": 6.17.1
-  "hono@>=4.5.1 <=4.13.15": 4.13.23
-  "@hono/node-server@>=2.0.0 <2.1.6": 2.1.11
-  "ip-address@<=10.7.3": 10.7.7
-  "minimatch@>=7.4.0 <=11.0.7": 11.0.10
-  "glob@>=13.0.5 <=14.0.5": 14.0.7
-  "fast-xml-parser@<=5.12.0": 5.12.1
-  "plist@<5.0.1": 5.0.1
-  # css-select 5 needs domutils 3, which has no patched release.
-  "react-native-svg>css-select": 7.0.0
-  "terser@>=5.0.0 <5.51.3": 5.51.4
-  "@vitest/mocker@<4.1.12": 4.1.12
-  "vitest@>=2.1.0 <4.1.11": 4.1.12
+  react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch
+  "tailwindcss-iso@1.0.7": patches/plugin-engine-tailwindcss-iso@1.0.7.patch
 
 # app-builder-lib (desktop release tooling) names Windows and DMG builders as peers;
 # neither target is built from the root.
 peerDependencyRules:
+  # These transitive build tools use APIs exercised by the imported build.
+  allowedVersions:
+    "@cloudflare/unenv-preset>unenv": "2.0.0-rc.25"
+    "capnp-es>typescript": "7.0.2"
   ignoreMissing:
     # The imported Node services never load the optional Redis adapter.
     - redis
     - dmg-builder
     - electron-builder-squirrel-windows
-  # These transitive build tools use APIs exercised by the imported build.
-  allowedVersions:
-    "capnp-es>typescript": "7.0.2"
-    "@cloudflare/unenv-preset>unenv": "2.0.0-rc.25"

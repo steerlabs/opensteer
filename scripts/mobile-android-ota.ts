@@ -184,7 +184,6 @@ export interface ExpectedAndroidBundle {
 }
 
 const blocked = new Set([
-  "CAMERA",
   "BLUETOOTH",
   "BLUETOOTH_ADMIN",
   "BLUETOOTH_CONNECT",

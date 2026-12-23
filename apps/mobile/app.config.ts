@@ -75,11 +75,13 @@ assertReleaseEnvironment();
 const applicationId = "com.opensteer.mobile";
 const photosPermission =
   "Agents you allow can read photo and album details while Opensteer is open. They cannot view, change or delete your photos. Photos you choose to attach are shared separately.";
-// Opensteer itself never opens the camera, but a website open in its browser can ask to (a photo
-// or video to upload, a video call), and iOS then shows this sentence. WebRTC's config plugin
-// writes the same key, so both are given this one.
+// iOS shows this sentence for both uses: Camera on a message's `+`, and a website open in the phone's
+// browser that asks to (a photo to upload, a video call), which asks the person again for each site.
+// Every config plugin that writes the same key is given this one.
 const cameraPermission =
-  "Websites you open in Opensteer can use the camera when you choose to take a photo or video.";
+  "Opensteer uses the camera to take photos for your messages. Websites you open can use it only when you let them.";
+const microphonePermission =
+  "Opensteer uses the microphone while you dictate a message or talk to Opensteer.";
 // Saving an image from a conversation or a website (the share sheet's Save Image, a page's Add to
 // Photos) adds it to the library.
 const photosAddPermission = "Opensteer saves photos you choose to download to your Photo Library.";
@@ -304,8 +306,7 @@ const config: ExpoConfig = {
       NSLocalNetworkUsageDescription:
         "Opensteer uses the local network to connect to your computer.",
       NSMotionUsageDescription: motionPermission,
-      NSMicrophoneUsageDescription:
-        "Opensteer uses the microphone while you dictate a message or talk to Opensteer.",
+      NSMicrophoneUsageDescription: microphonePermission,
       NSCalendarsFullAccessUsageDescription:
         "Agents you allow can read your calendar, and change it if you let them, while Opensteer is open.",
       NSRemindersFullAccessUsageDescription:
@@ -366,9 +367,7 @@ const config: ExpoConfig = {
     package: applicationId,
     // WebRTC's plugin requests video/overlay/Bluetooth permissions indiscriminately.
     // Audio uses OS media routing and never discovers or selects Bluetooth devices.
-    // Nothing in Opensteer opens the camera, so CAMERA is blocked on Android too.
     blockedPermissions: [
-      "android.permission.CAMERA",
       "android.permission.BLUETOOTH",
       "android.permission.BLUETOOTH_ADMIN",
       "android.permission.BLUETOOTH_CONNECT",
@@ -424,9 +423,21 @@ const config: ExpoConfig = {
       "expo-image-picker",
       {
         photosPermission,
-        cameraPermission: false,
+        cameraPermission,
       },
     ],
+    // Photos only: no barcode scanner, which would bring ML Kit to Android. It writes the
+    // microphone's sentence too, over the one above unless it is given it.
+    [
+      "expo-camera",
+      {
+        barcodeScannerEnabled: false,
+        cameraPermission,
+        microphonePermission,
+        recordAudioAndroid: false,
+      },
+    ],
+    "./plugins/with-android-camera.cjs",
     [
       "expo-notifications",
       {

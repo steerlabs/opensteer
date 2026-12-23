@@ -1,0 +1,51 @@
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+index 1b5c4c9f83159f15f710851e52558944b592d113..246eaa85512692fafce58c668052b5c98b00d0fd 100644
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+@@ -151,7 +151,9 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
+             if (requestedResource.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                 androidPermission = Manifest.permission.RECORD_AUDIO;
+             } else if (requestedResource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+-                androidPermission = Manifest.permission.CAMERA;
++                // The app holds CAMERA for its own photos. A page here is never asked about,
++                // so it must not be handed the live camera because the app has it.
++                continue;
+             } else if(requestedResource.equals(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+                 if (mAllowsProtectedMedia) {
+                   grantedPermissions.add(requestedResource);
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
+index 89b0aeb19a945e13a40c282d0f6191d1316a349e..f0e32473b79c0876e22a8a6a43db7cc8e5c79bf1 100644
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
+@@ -43,6 +43,7 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+ 
+     public static final int PICKER = 1;
+     public static final int FILE_DOWNLOAD_PERMISSION_REQUEST = 1;
++    public static final int CAMERA_PERMISSION_REQUEST = 2;
+ 
+     final private ReactApplicationContext mContext;
+ 
+@@ -208,6 +209,23 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+     }
+ 
+     public boolean startPhotoPickerIntent(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled) {
++        // An app that declares CAMERA cannot open the camera app for a file field until it is
++        // granted, so the person is asked first. A refusal leaves them the file picker.
++        if (needsCameraPermission() && (acceptsImages(acceptTypes) || acceptsVideo(acceptTypes))) {
++            getPermissionAwareActivity().requestPermissions(
++                    new String[]{Manifest.permission.CAMERA},
++                    CAMERA_PERMISSION_REQUEST,
++                    (requestCode, permissions, grantResults) -> {
++                        if (requestCode != CAMERA_PERMISSION_REQUEST) return false;
++                        openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled && !needsCameraPermission());
++                        return true;
++                    });
++            return true;
++        }
++        return openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled);
++    }
++
++    private boolean openPicker(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled) {
+         mFilePathCallback = callback;
+         Activity activity = mContext.getCurrentActivity();
+ 

@@ -278,7 +278,7 @@ describe("AAB verification", () => {
       verifyAndroidManifest(manifest.replace(from, to), expected, resources),
     ).rejects.toThrow(reason);
   });
-  it.each(["CAMERA", "BLUETOOTH", "BLUETOOTH_ADMIN", "BLUETOOTH_CONNECT", "SYSTEM_ALERT_WINDOW"])(
+  it.each(["BLUETOOTH", "BLUETOOTH_ADMIN", "BLUETOOTH_CONNECT", "SYSTEM_ALERT_WINDOW"])(
     "rejects merged %s",
     async (permission) => {
       for (const tag of ["uses-permission", "uses-permission-sdk-23"]) {
