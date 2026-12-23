@@ -237,15 +237,11 @@ export class BrowserToolHandlers {
       );
     if (caller.kind !== "connection" && !this.#ports.review)
       throw refused("forbidden", "The person cannot review a script here. Nothing ran.");
-    const target = await this.#target(caller, { tabId, profileId }, "browser_use");
+    const target = await this.#target(caller, { tabId, profileId });
     if (caller.kind !== "connection") {
       const script = taskScriptReview(this.#ports.review!, "browser_use", call, code);
       const check = async () => {
-        const fresh = await this.#target(
-          caller,
-          { tabId, profileId: target.profileId },
-          "browser_use",
-        );
+        const fresh = await this.#target(caller, { tabId, profileId: target.profileId });
         if (
           fresh.runnerId !== target.runnerId ||
           fresh.generation !== target.generation ||
@@ -334,7 +330,7 @@ export class BrowserToolHandlers {
   async browser_connect({ caller, input, operationKey, hold }: ToolCall<"browser_connect">) {
     const connection = requireConnection(caller);
     const { tabId, profileId, reason } = input;
-    const target = await this.#target(connection, { tabId, profileId }, "browser_connect");
+    const target = await this.#target(connection, { tabId, profileId });
     const pooled = await this.#pooledTarget(connection, target);
     const where = target.operation.device ? ` on ${target.operation.device.name}` : "";
     const outcome = await requireDirectWork(this.#ports.agentWork).run({
@@ -527,7 +523,6 @@ export class BrowserToolHandlers {
   async #target(
     caller: AgentCaller,
     place: { readonly tabId?: string | undefined; readonly profileId?: string | undefined },
-    tool: "browser_use" | "browser_connect",
   ): Promise<BrowserTarget> {
     const grant =
       caller.kind === "connection"
@@ -579,7 +574,7 @@ export class BrowserToolHandlers {
         throw refused(
           "conflict",
           "This Home has no browser profile yet.",
-          `Create one with opensteer_command ${createProfileCommand}, then call ${tool} again.`,
+          `opensteer_command ${createProfileCommand} creates a browser profile.`,
         );
       throw noneShared();
     } else {

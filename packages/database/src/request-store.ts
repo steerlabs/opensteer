@@ -3010,6 +3010,7 @@ export class RequestStore {
   async markToolDelivered(
     requestId: RequestId,
     claims: Parameters<typeof assertActiveGrant>[1],
+    read?: { revision: string; signal?: AbortSignal | undefined },
   ): Promise<"delivered" | "already-delivered" | "refused"> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const run = await transaction
@@ -3043,7 +3044,19 @@ export class RequestStore {
         })
         .where("requestId", "=", requestId)
         .where("status", "=", "waiting")
+        .$if(!!read, (query) =>
+          query.where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("requests")
+                .select("id")
+                .where("id", "=", requestId)
+                .where("revision", "=", read!.revision),
+            ),
+          ),
+        )
         .executeTakeFirst();
+      read?.signal?.throwIfAborted();
       if (updated.numUpdatedRows === 1n) return "delivered";
       const existing = await transaction
         .selectFrom("requestContinuations")
