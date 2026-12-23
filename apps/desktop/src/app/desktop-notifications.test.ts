@@ -147,7 +147,6 @@ describe("DesktopNotificationService", () => {
     };
 
     const shown: DesktopNotificationTarget[] = [];
-    const notifiedHomes: string[] = [];
     const scheduled: Array<{ readonly run: () => void; readonly delayMs: number }> = [];
     const reverifyHome = vi.fn(async () => ({
       currentApiVersion: hostApiVersion + 1,
@@ -160,7 +159,6 @@ describe("DesktopNotificationService", () => {
         { deploymentId: homeB, signedOut: false },
       ],
       selectedDeploymentId: () => selected,
-      onNotification: (deploymentId) => notifiedHomes.push(deploymentId),
       presenter: {
         show: (target) => {
           shown.push(target);
@@ -215,7 +213,6 @@ describe("DesktopNotificationService", () => {
       type: "text",
     });
     expect(shown).toHaveLength(1);
-    expect(notifiedHomes).toEqual([homeA]);
     expect(shown[0]).toMatchObject({
       body: "Finished the build",
       deploymentId: homeA,

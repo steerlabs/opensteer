@@ -25,7 +25,7 @@ import {
   HttpHostClient,
   hostMessageOutbox,
   createMessageOutboxStorage,
-  enqueueDraftReply,
+  enqueueDraft,
   messageStorageFingerprint,
   type HostClient,
 } from "@opensteer/client/host";
@@ -63,7 +63,7 @@ import { createDeploymentCredentials } from "./deployment-credentials.js";
 import { getMobileMediaHost } from "../browser/media-host-registry.js";
 import { createHostNetwork } from "../platform/host-network.js";
 import { phoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
-import { newTaskDraftKey, threadDraftRevision } from "./thread-drafts.js";
+import { threadDraftRevision } from "./thread-drafts.js";
 import { offlineAttachment as fixture } from "../../test-support/offline-attachment.js";
 import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
@@ -3435,7 +3435,7 @@ describe("MobileClient per-deployment sign out", () => {
  * - J2: a Host that cannot be told holds up or undoes the sign-out, or the
  *   person is never told the Host still lists the iPhone.
  */
-describe("MobileClient other computers' attention", () => {
+describe("MobileClient other computers' names", () => {
   const otherComputer = () =>
     asInput(
       testDeploymentConnection({
@@ -3445,8 +3445,11 @@ describe("MobileClient other computers' attention", () => {
       }),
     );
 
-  it.each([false, true])("reads scoped attention for a verified computer (%s)", async (devices) => {
-    const input = vi.fn(async () => ({ ok: true, data: { needsYou: 1, unread: false } }));
+  it.each([false, true])("reads a verified computer's name (%s)", async (devices) => {
+    const input = vi.fn(async () => ({
+      ok: true,
+      data: { homeName: "Mac mini" },
+    }));
     const port = testPort({
       held: true,
       verification: { status: "compatible", capabilities: devices ? ["devices-v1"] : [] },
@@ -3462,7 +3465,7 @@ describe("MobileClient other computers' attention", () => {
     await client.catalog.upsertAndSelect(connectComputer(1));
     await client.catalog.upsert(otherComputer());
     await client.initialize();
-    await client.readAttention(otherId);
+    await client.readHomeName(otherId);
     expect(input).toHaveBeenCalledWith({ deviceAccessRequests: "include" });
     client.dispose();
   });
@@ -3479,14 +3482,10 @@ describe("MobileClient other computers' attention", () => {
     expect(selection.deploymentId).toBe(serverId);
     const before = port.attached.length;
 
-    expect(await client.readAttention(serverId)).toBeNull();
+    expect(await client.readHomeName(serverId)).toBeNull();
     expect(port.attached).toHaveLength(before);
 
-    await expect(client.readAttention(otherId)).resolves.toEqual({
-      homeName: "Mac mini",
-      needsYou: expect.any(Number),
-      unread: expect.any(Boolean),
-    });
+    await expect(client.readHomeName(otherId)).resolves.toBe("Mac mini");
     expect(port.attached.slice(before).map(({ deploymentId }) => deploymentId)).toEqual([otherId]);
     expect(port.disposed).toEqual([otherId]);
     expect(client.getSnapshot().selection.deploymentId).toBe(selection.deploymentId);
@@ -3514,7 +3513,7 @@ describe("MobileClient other computers' attention", () => {
     await client.catalog.upsert(otherComputer());
     await client.initialize();
     await settle();
-    await expect(client.readAttention(otherId, 20)).resolves.toBeNull();
+    await expect(client.readHomeName(otherId, 20)).resolves.toBeNull();
     expect(port.disposed).toEqual([otherId]);
     client.dispose();
 
@@ -3522,7 +3521,7 @@ describe("MobileClient other computers' attention", () => {
     const second = open(signedOut.factory).client;
     await second.catalog.upsert(otherComputer());
     await second.initialize();
-    await expect(second.readAttention(otherId)).resolves.toBeNull();
+    await expect(second.readHomeName(otherId)).resolves.toBeNull();
     expect(signedOut.attached).toEqual([]);
     second.dispose();
   });
@@ -6452,7 +6451,7 @@ describe("mobile offline attachment", () => {
     idempotencyKey: id,
   });
 
-  it("sends a pre-upgrade reply, first message and queue after a new Host session", async () => {
+  it("sends a pre-upgrade reply and queue after a new Host session", async () => {
     const { client, selection, verifyEpoch, threadId, deploymentId, files } = await fixture(
       true,
       true,
@@ -6467,14 +6466,7 @@ describe("mobile offline attachment", () => {
     const { drafts } = client;
     await drafts.writeDraft(deploymentId, viewerId, threadId, "reply");
     const revision = threadDraftRevision(drafts.readDraft(deploymentId, viewerId, threadId))!;
-    await drafts.bindReply(saved, threadId, revision);
-    const draftKey = newTaskDraftKey("home");
-    await drafts.claimTaskStart(deploymentId, viewerId, draftKey, {
-      threadId: draftKey,
-      ownerScope: key,
-      text: "first",
-      idempotencyKey: "first",
-    });
+    await drafts.bindSend(saved, threadId, revision);
     const folder = "/private/message-outbox";
     await files.ensureDirectory(folder);
     // Write the shipped record format independently of the current scope builder.
@@ -6511,29 +6503,18 @@ describe("mobile offline attachment", () => {
     await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
     expect(host.getSnapshot().sessionId).not.toBe(previousSession);
     const scope = host.connection.getSnapshot().scope!;
-    const reply = await enqueueDraftReply(outbox, scope, message(threadId, "reply"), {
+    const reply = await enqueueDraft(outbox, scope, message(threadId, "reply"), {
+      target: threadId,
       revision,
       assertCurrent: () => expect(clientScopeKey(host.connection.getSnapshot().scope)).toBe(key),
-      bindDraft: () => drafts.bindReply(scope, threadId, revision),
-    });
-    const held = await drafts.bindTaskStartLogin(
-      deploymentId,
-      viewerId,
-      draftKey,
-      "first",
-      clientScopeKey(scope)!,
-    );
-    expect(held?.ownerScope).toBe(key);
-    await outbox.enqueue(message(threadId, held!.idempotencyKey), {
-      expectedLogin: scope,
-      handoff: true,
+      bindDraft: () => drafts.bindSend(scope, threadId, revision),
     });
     await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
     expect(
       dispatch.mock.calls.map(
         ([command]) => command.type === "thread.sendMessage" && command.idempotencyKey,
       ),
-    ).toEqual(["queued", "offline", reply, "first"]);
+    ).toEqual(["queued", "offline", reply]);
   });
 
   it.each(["connection", "sidebar", "open"] as const)(
@@ -7301,7 +7282,7 @@ describe("mobile verification boundary", () => {
         await client.catalog.upsert(connectComputer(1));
         await client.catalog.upsert(asInput(testDeploymentConnection({ deploymentId: otherId })));
         await client.initialize();
-        if (path === "attention") expect(await client.readAttention(serverId)).toBeNull();
+        if (path === "attention") expect(await client.readHomeName(serverId)).toBeNull();
         else if (path === "revoke")
           await expect(client.signOut(serverId)).rejects.toMatchObject({
             reason: "identity-mismatch",

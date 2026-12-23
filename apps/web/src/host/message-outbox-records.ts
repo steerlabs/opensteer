@@ -75,17 +75,12 @@ export async function mutateBrowserMessageRecord(
   });
   return committed;
 }
-export async function browserTaskStartKeys(): Promise<string[]> {
+/** Earlier versions journalled a new task here in steps; its words are still in its draft. */
+export async function forgetTaskStartJournals(): Promise<void> {
   const db = await database();
-  return new Promise((resolve, reject) => {
-    const request = db
-      .transaction("scopes", "readonly")
-      .objectStore("scopes")
-      .getAllKeys(IDBKeyRange.bound("task-start:", "task-start;"));
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () =>
-      resolve(request.result.filter((key): key is string => typeof key === "string"));
-  });
+  db.transaction("scopes", "readwrite")
+    .objectStore("scopes")
+    .delete(IDBKeyRange.bound("task-start:", "task-start;"));
 }
 const localLocks = new KeyedMutationQueue();
 const changeSignal = "opensteer:message-outbox:changed";

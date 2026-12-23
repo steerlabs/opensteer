@@ -170,22 +170,25 @@ describe("the roster", () => {
       ...patch,
     }) as AgentOperationView;
 
-  it("puts who asks first, then who works, then who was stopped, then a failure, then the rest, newest first", () => {
-    const asking = connection({ label: "Asker", clientName: "Asker" });
-    const working = connection({ label: "Worker", clientName: "Worker" });
+  it("keeps every agent in its place, the newest added first, and says what each does", () => {
+    const added = (minute: number) => `2026-12-01T10:0${minute}:00.000Z`;
+    const asking = connection({ label: "Asker", clientName: "Asker", createdAt: added(3) });
+    const working = connection({ label: "Worker", clientName: "Worker", createdAt: added(5) });
     const failed = connection({
       label: "Claude Code",
       clientName: "Claude Code",
+      createdAt: added(4),
       latestOperation: settled({
         state: "failed",
         outcome: "failed",
         failure: { from: "work", words: "Couldn’t click “Export PDF”" },
       }),
     });
-    const quiet = connection({ lastUsedAt: "2026-12-09T11:00:00.000Z" });
+    const quiet = connection({ createdAt: added(6), lastUsedAt: "2026-12-09T11:00:00.000Z" });
     const older = connection({
       label: "Cursor",
       clientName: "Cursor",
+      createdAt: added(1),
       lastUsedAt: "2026-12-08T11:00:00.000Z",
     });
     const gone = connection({ label: "Gone", clientName: "Gone", state: "stopped" });
@@ -193,6 +196,7 @@ describe("the roster", () => {
     const stopped = connection({
       label: "Errand",
       clientName: "Errand",
+      createdAt: added(2),
       stoppedAt: "2026-12-09T11:40:00.000Z",
       latestOperation: settled({}, "2026-12-09T11:30:00.000Z"),
     });
@@ -202,48 +206,51 @@ describe("the roster", () => {
         connectionId,
         state,
         places: [helium],
-        action: state === "needs-you" ? "Send the reply?" : "Using Helium",
-        actionParts: [state === "needs-you" ? "Send the reply?" : "Using Helium"],
+        action: state === "asking" ? "Send the reply?" : "Using Helium",
+        actionParts: [state === "asking" ? "Send the reply?" : "Using Helium"],
         waiting: null,
         lastActivityAt: "2026-12-09T11:59:30.000Z",
       }) as ConnectedAgentNow;
     const roster = connectedAgentRoster({
       connections: [older, quiet, failed, working, asking, gone, chat, stopped],
-      now: [live(asking.id, "needs-you"), live(working.id, "working"), live(stopped.id, "working")],
+      now: [live(asking.id, "asking"), live(working.id, "working"), live(stopped.id, "working")],
       clock: now,
     });
     expect(roster.map(({ name, state }) => [name, state])).toEqual([
-      ["Asker", "asking"],
-      ["Worker", "working"],
-      ["Errand", "stopped"],
-      ["Claude Code", "failed"],
       ["Codex", "quiet"],
+      ["Worker", "working"],
+      ["Claude Code", "failed"],
+      ["Asker", "asking"],
+      ["Errand", "stopped"],
       ["Cursor", "quiet"],
     ]);
-    expect(roster[0]).toMatchObject({
+    const said = (id: string) => roster.find(({ connectionId }) => connectionId === id);
+    expect(said(asking.id)).toMatchObject({
       connectionId: asking.id,
       headline: "Send the reply?",
       place: "Helium",
       distinction: null,
     });
-    expect(roster[1]).toMatchObject({
+    expect(said(working.id)).toMatchObject({
       headline: "Using Helium",
       lastUsedAt: "2026-12-09T11:59:30.000Z",
     });
-    expect(roster[2]).toMatchObject({
+    expect(said(stopped.id)).toMatchObject({
       headline: "Stopped by you",
       detailParts: null,
       place: "Helium",
       lastUsedAt: "2026-12-09T11:30:00.000Z",
     });
-    expect(roster[3]).toMatchObject({
+    expect(said(failed.id)).toMatchObject({
       headline: "Couldn’t use Helium",
       detailParts: [{ name: "Couldn’t click “Export PDF”" }],
       place: "Helium",
       lastUsedAt: "2026-12-09T11:48:00.000Z",
     });
-    expect(plainSentence(roster[3]!.placeParts, { quoteNames: false })).toBe("Helium · Studio Mac");
-    expect(roster[4]).toMatchObject({ headline: null, place: null });
+    expect(plainSentence(said(failed.id)!.placeParts, { quoteNames: false })).toBe(
+      "Helium · Studio Mac",
+    );
+    expect(said(quiet.id)).toMatchObject({ headline: null, place: null });
   });
 
   it("tells two same-named agents apart on their lines", () => {

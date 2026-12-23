@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { BrandMark } from "./brand.js";
 import { SetupFrame } from "./first-run/setup-frame.js";
 import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 /**
  * The card behind every screen that runs before the shell exists: first run,
@@ -76,10 +77,9 @@ export function OnboardingCard({
 export function ErrorNotice({ message }: { readonly message?: string | null }) {
   if (!message) return null;
   return (
-    <p aria-live="assertive" className="notice notice--error" role="alert">
-      <Icon name="alert-circle" />
+    <InlineFailure>
       <span>{message}</span>
-    </p>
+    </InlineFailure>
   );
 }
 

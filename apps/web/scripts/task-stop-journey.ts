@@ -1,9 +1,8 @@
 /**
  * Failure checklist: Stop leaving a "Paused · Resume" control the person must find before
  * anything they write runs; a message written after Stop waiting for a Resume nobody offers;
- * held messages starting behind the person's back; Resume missing from the composer while a
- * Stop holds work, or offered when it holds nothing; Enter on an empty field doing nothing
- * while Resume is offered; a stopped turn that does not say it stopped.
+ * held messages starting behind the person's back; Resume missing from the composer after a
+ * Stop; Enter on an empty field doing nothing while Resume is offered; a stopped turn that does not say it stopped.
  * Runs the production web app against MockHostClient in headless Chromium.
  */
 import { execFileSync } from "node:child_process";
@@ -95,7 +94,8 @@ try {
   await step(page, "01-running-offers-stop-then-queue", async () => {
     await button(page, "Stop the task").waitFor();
     await write(page, "Also compare delivery fees");
-    await button(page, "Queue message").click();
+    // Send gives it to the agent at once; this one waits for the reply to end.
+    await page.keyboard.press("ControlOrMeta+Enter");
     await settled(page, { waiting: 1 });
     const observed = await state(page);
     expectThat(observed, observed.runs === 1 && observed.paused === false, "not queued behind");
@@ -122,24 +122,35 @@ try {
     return observed;
   });
 
-  await step(page, "03-writing-again-runs-the-held-message-then-this-one", async () => {
+  // Replies long enough to be stopped.
+  await page.evaluate(() => Reflect.set(Reflect.get(window, "opensteerMock"), "latencyMs", 2500));
+
+  await step(page, "03-writing-again-runs-the-held-message-with-this-one", async () => {
     await write(page, "Carry on with the cheapest two");
     // Writing gives Send its place back; Resume is only for an empty field.
     const resumeWhileWriting = await button(page, "Resume").count();
     await page.keyboard.press("Enter");
-    await settled(page, { paused: false, runs: 1, waiting: 1 });
+    await settled(page, { paused: false, runs: 1, waiting: 0 });
     await page.locator(".queued__paused").waitFor({ state: "hidden" });
-    const status = await page.locator(".queued__status").first().innerText();
-    const observed = { ...(await state(page)), resumeWhileWriting, status };
+    const order = await page.evaluate(() => {
+      const text = document.querySelector(".transcript")?.textContent ?? "";
+      return ["Also compare delivery fees", "Carry on with the cheapest two"].map((words) =>
+        text.indexOf(words),
+      );
+    });
+    const observed = { ...(await state(page)), resumeWhileWriting, order };
     expectThat(
       observed,
-      resumeWhileWriting === 0 && status === "Up next",
+      resumeWhileWriting === 0 && order[0]! >= 0 && order[0]! < order[1]!,
       "the person's message did not release what the Stop held",
     );
     return observed;
   });
 
   await step(page, "04-enter-on-an-empty-field-resumes", async () => {
+    await write(page, "Then list the airports");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settled(page, { waiting: 1 });
     await button(page, "Stop the task").click();
     await settled(page, { paused: true, runs: 0, waiting: 1 });
     await button(page, "Resume").waitFor();
@@ -152,10 +163,12 @@ try {
   await step(page, "05-stop-holding-nothing-just-takes-the-next-message", async () => {
     await button(page, "Stop the task").click();
     await settled(page, { runs: 0, waiting: 0 });
-    await button(page, "Send message").waitFor();
+    // Resume goes on with the stopped reply; writing something else sends that instead.
+    await button(page, "Resume").waitFor();
     const resumes = await page.getByRole("button", { name: "Resume", exact: true }).count();
     const queued = await page.locator(".queued").count();
     await write(page, "One more thing");
+    await button(page, "Resume").waitFor({ state: "hidden" });
     await page.keyboard.press("Enter");
     await settled(page, { paused: false, runs: 1 });
     const bubbles = page.locator(".transcript").getByText("One more thing", { exact: true });
@@ -168,8 +181,8 @@ try {
     const observed = { ...(await state(page)), resumes, queued, shown, stopped };
     expectThat(
       observed,
-      resumes === 0 && queued === 0 && shown === 1 && stopped >= 2,
-      "a Stop that held nothing still showed Resume or a queue, the message twice, or no stop",
+      resumes === 1 && queued === 0 && shown === 1 && stopped >= 2,
+      "a Stop that held nothing showed no one Resume, a queue, the message twice, or no stop",
     );
     return observed;
   });

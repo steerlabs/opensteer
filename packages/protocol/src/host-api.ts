@@ -54,6 +54,8 @@ import {
 import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
+  FileSearchAnswerSchema,
+  FileSearchInputSchema,
   TranscriptFileOpenInputSchema,
   TranscriptFileOpenSchema,
   TranscriptFileContentInputSchema,
@@ -140,6 +142,8 @@ import {
   MessageIdSchema,
   MessageRevisionViewSchema,
   MessageViewSchema,
+  ModelDefaultSchema,
+  ModelIdSchema,
   ModelPreferenceEntrySchema,
   ModelSelectionSchema,
   NotificationInstallationIdSchema,
@@ -163,7 +167,7 @@ import {
   ThreadAccessModeSchema,
   ThreadIdSchema,
   ThreadInputEditLeaseViewSchema,
-  ThreadInputPolicySchema,
+  MessageExecutionSchema,
   ThreadInputViewSchema,
   ThreadVisitSchema,
   IsoDateTimeSchema,
@@ -216,13 +220,7 @@ import {
 } from "@opensteer/triggers/models";
 import { AutomationSecretMapSchema, AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
-import {
-  UiBuildIdSchema,
-  UiBuildSchema,
-  UiPlatformSchema,
-  UiStateSchema,
-  uiUpdateRequestMax,
-} from "./ui-builds.js";
+import { UiBuildIdSchema, UiBuildSchema, UiPlatformSchema, UiStateSchema } from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
 import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
@@ -418,6 +416,7 @@ const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
 
 const harnessRecordSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
+  extraModelIds: z.array(z.string()).optional(),
   modelSettings: HarnessModelSettingsMapViewSchema.optional(),
   config: z.unknown(),
   driverKind: z.string().min(1),
@@ -460,10 +459,28 @@ export const ComputerAppSetupListResponseSchema = z.object({
     .max(1_000),
 });
 
+const ThreadStartSchema = z.strictObject({
+  type: z.literal("thread.start"),
+  idempotencyKey: idempotencyKeySchema,
+  content: MessageContentSchema,
+  execution: MessageExecutionSchema.optional(),
+  environmentId: EnvironmentIdSchema.optional(),
+  folder: ThreadFolderSchema.optional(),
+  groupId: TaskGroupIdSchema.optional(),
+  parentThreadId: ThreadIdSchema.optional(),
+  title: ThreadTitleSchema.optional(),
+  origin: MessageOriginSchema.optional(),
+});
+export const AgentThreadStartSchema = ThreadStartSchema.extend({
+  content: TextMessageContentSchema,
+});
+
 const ThreadSendMessageSchema = z
   .strictObject({
     content: MessageContentSchema,
-    delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
+    /** `auto` joins the reply under way where it can. Released apps queue, also by leaving it out. */
+    delivery: z.enum(["auto", "queue", "steer"]).default("queue"),
+    execution: MessageExecutionSchema.optional(),
     compaction: CompactionSendChoiceSchema.optional(),
     freshContext: z.boolean().optional(),
     idempotencyKey: idempotencyKeySchema,
@@ -473,8 +490,8 @@ const ThreadSendMessageSchema = z
     type: z.literal("thread.sendMessage"),
     quotedMessageId: MessageIdSchema.optional(),
   })
-  .refine((command) => !command.freshContext || command.delivery === "queue", {
-    message: "freshContext requires queue delivery",
+  .refine((command) => !command.freshContext || command.delivery !== "steer", {
+    message: "freshContext cannot steer a reply",
     path: ["freshContext"],
   });
 
@@ -482,10 +499,11 @@ const ThreadSendMessageSchema = z
 // pass places through task delegation, where reach is checked for both tasks.
 export const AgentThreadSendMessageSchema = ThreadSendMessageSchema.safeExtend({
   content: TextMessageContentSchema,
+  delivery: ThreadSendMessageSchema.shape.delivery.removeDefault().default("auto"),
 });
 
 // A review is bound both to the exact immutable build and to what it replaces.
-export const InterfaceReviewProposalSchema = z.strictObject({
+export const InterfaceChoiceSchema = z.strictObject({
   type: z.literal("ui.activate"),
   expectedActiveBuildId: UiBuildIdSchema.nullable(),
   idempotencyKey: idempotencyKeySchema,
@@ -730,30 +748,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("attachment.upload.discard"),
   }),
 
-  z.strictObject({
-    accessMode: ThreadAccessModeSchema.optional(),
-    environmentId: EnvironmentIdSchema,
-    /** Optional working folder for this task (relative to Agent home, or absolute). */
-    folder: ThreadFolderSchema.optional(),
-    /**
-     * The person's group a new top-level task starts in; a task under another has none. Sent
-     * only to a Home advertising `task-groups-v1`.
-     */
-    groupId: TaskGroupIdSchema.optional(),
-    harnessInstanceId: HarnessInstanceIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    modelSelection: ModelSelectionSchema,
-    parentThreadId: ThreadIdSchema.optional(),
-    /**
-     * `title` is the first line of the message that will start the Thread, for
-     * background naming to replace with a generated name. Absent, `title` is a name
-     * someone chose and nothing replaces it. Sent only to a Host that
-     * advertises `thread-titles-v1`.
-     */
-    generateTitle: z.literal(true).optional(),
-    title: ThreadTitleSchema,
-    type: z.literal("thread.create"),
-  }),
   /**
    * A person names a Thread. Nothing replaces the name afterwards, even when
    * it is the title the Thread already had. Sent only to a Host that
@@ -773,19 +767,28 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.icon.set"),
   }),
   ThreadSendMessageSchema.safeExtend({
-    /**
-     * Retired: the model 0.1.942 apps chose at Send. A Home accepts it and runs a waiting message
-     * on its task's choice when it starts.
-     */
+    /** Retired: the model a 0.1.942 app chose at Send. Accepted and left out. */
     taskModel: z
       .strictObject({
         harnessInstanceId: HarnessInstanceIdSchema,
         modelSelection: ModelSelectionSchema.omit({ nativeModelId: true }),
       })
       .optional(),
-  }).refine((command) => !command.taskModel || command.delivery === "queue", {
-    message: "taskModel requires queue delivery",
-    path: ["taskModel"],
+  }),
+  ThreadStartSchema,
+  /** A task with no message yet, which released apps send their first message to. */
+  z.strictObject({
+    accessMode: ThreadAccessModeSchema.optional(),
+    environmentId: EnvironmentIdSchema,
+    folder: ThreadFolderSchema.optional(),
+    groupId: TaskGroupIdSchema.optional(),
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    modelSelection: ModelSelectionSchema,
+    parentThreadId: ThreadIdSchema.optional(),
+    generateTitle: z.literal(true).optional(),
+    title: ThreadTitleSchema,
+    type: z.literal("thread.create"),
   }),
   z.strictObject({
     assignmentId: AssignmentIdSchema,
@@ -842,8 +845,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   /**
    * Replaces a waiting message's content in place and ends the lease. Accepted
    * when `leaseId` is the live lease or no device holds one, and the message is
-   * still at `expectedRevision` (0 when never edited). Non-text parts may only be
-   * kept or removed.
+   * still at `expectedRevision` (0 when never edited). Files this person uploaded can be
+   * added; places may only be kept or removed. The message keeps its own `execution`.
    */
   z.strictObject({
     content: MessageContentSchema,
@@ -854,8 +857,13 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     type: z.literal("thread.input.edit"),
   }),
+  /**
+   * Goes on after a stop. Without `runId`, releases a held queue. With it, continues that Run:
+   * the task's latest one, stopped, failed or out of usage, with nothing waiting.
+   */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
+    runId: RunIdSchema.optional(),
     threadId: ThreadIdSchema,
     type: z.literal("thread.inputQueue.resume"),
   }),
@@ -871,6 +879,36 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     type: z.literal("thread.stop.recheck"),
+  }),
+  /** Ends what a task left running after its replies, and nothing else of the task. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.backgroundWork.stop"),
+  }),
+  z.strictObject({
+    type: z.literal("thread.fork"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    messageId: MessageIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("thread.rewind"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    messageId: MessageIdSchema,
+    expectedRevision: SequenceSchema,
+  }),
+  z.strictObject({
+    type: z.literal("thread.reminder"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    until: IsoDateTimeSchema.nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("thread.markUnread"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
   }),
   z.strictObject({
     type: z.literal("thread.visit"),
@@ -992,6 +1030,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("ui.publish"),
+    fromBuildId: UiBuildIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     platform: UiPlatformSchema,
     path: z
@@ -1004,14 +1043,13 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     activate: z
       .boolean()
       .optional()
-      .describe("Stage for owner review by default. Only a direct owner action can activate."),
+      .describe("Publish without switching by default. Only a direct owner action can activate."),
   }),
-  InterfaceReviewProposalSchema.partial({ expectedActiveBuildId: true }),
-  // Starts a task that rebuilds the active web interface on this Home's source and publishes it.
-  // A phone layout depends on no source, so it has no update.
+  InterfaceChoiceSchema.partial({ expectedActiveBuildId: true }),
+  /** Starts a task that updates the custom interface: the button of an interface from before this. */
   z.strictObject({
     type: z.literal("ui.update"),
-    request: z.string().trim().min(1).max(uiUpdateRequestMax).optional(),
+    request: z.string().trim().min(1).max(1600).optional(),
     expectedActiveBuildId: UiBuildIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     platform: z.literal("web"),
@@ -1032,10 +1070,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     expectedVersion: OwnerProfileViewSchema.shape.version,
   }),
   z.strictObject({
+    /** The session a released app had the person agree to leave. Now the task goes on by itself. */
     continuation: z
-      .strictObject({
-        expectedProviderSessionId: ProviderSessionIdSchema.nullable(),
-      })
+      .strictObject({ expectedProviderSessionId: ProviderSessionIdSchema.nullable() })
       .optional(),
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1058,6 +1095,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       accessMode: ThreadAccessModeSchema.optional(),
       idempotencyKey: idempotencyKeySchema,
       allowedModels: AllowedModelsSchema.nullable().optional(),
+      defaultModel: ModelDefaultSchema.nullable().optional(),
       favorite: z
         .strictObject({
           entry: ModelPreferenceEntrySchema,
@@ -1076,11 +1114,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     .refine(
       (value) =>
         value.allowedModels !== undefined ||
+        value.defaultModel !== undefined ||
         value.accessMode !== undefined ||
         value.favorite !== undefined ||
         value.hiddenModel !== undefined ||
         value.selection !== undefined,
-      "Choose an access mode, model limits, favorite, hidden model, or execution selection",
+      "Choose an access mode, model limits, default model, favorite, hidden model, or execution selection",
     ),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1137,6 +1176,14 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     nativeModelId: z.string().trim().min(1).max(255),
     settings: HarnessModelSettingsSchema.nullable(),
     type: z.literal("harness.model.configure"),
+  }),
+  // Models the account can run that its engine does not list, as the engine spells them.
+  z.strictObject({
+    environmentId: EnvironmentIdSchema,
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    modelIds: z.array(ModelIdSchema).max(64),
+    type: z.literal("harness.extraModels.set"),
   }),
   z.strictObject({
     accentColor: HarnessAccentColorSchema.nullable().optional(),
@@ -1771,12 +1818,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     asOfSequence: SequenceSchema,
     thread: ThreadViewSchema,
-    type: z.literal("thread.create"),
-    wasDuplicate: z.boolean(),
-  }),
-  z.object({
-    asOfSequence: SequenceSchema,
-    thread: ThreadViewSchema,
     type: z.literal("thread.rename"),
   }),
   z.object({
@@ -1798,6 +1839,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     proven: z.boolean(),
     type: z.literal("thread.stop.recheck"),
   }),
+  z.object({ type: z.literal("thread.backgroundWork.stop") }),
   z.object({ input: ThreadInputViewSchema, type: z.literal("thread.input.cancel") }),
   z.object({ type: z.literal("thread.input.move") }),
   z.object({
@@ -1817,6 +1859,21 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({ input: ThreadInputViewSchema, type: z.literal("thread.input.steer") }),
   z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    type: z.literal("thread.create"),
+    wasDuplicate: z.boolean(),
+  }),
+  z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    input: ThreadInputViewSchema,
+    message: MessageViewSchema,
+    run: RunViewSchema.nullable(),
+    type: z.literal("thread.start"),
+    wasDuplicate: z.boolean(),
+  }),
+  z.object({
     input: ThreadInputViewSchema,
     message: MessageViewSchema,
     run: RunViewSchema.nullable(),
@@ -1833,6 +1890,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     thread: ThreadViewSchema,
     type: z.literal("thread.execution.update"),
   }),
+  z.object({ type: z.literal("thread.fork"), threadId: ThreadIdSchema }),
+  z.object({ type: z.literal("thread.rewind"), content: MessageContentSchema }),
+  z.object({ type: z.literal("thread.reminder"), threadId: ThreadIdSchema }),
+  z.object({ type: z.literal("thread.markUnread"), threadId: ThreadIdSchema }),
   z.object({ type: z.literal("thread.visit"), ...ThreadVisitSchema.shape }),
   z.object({
     type: z.literal("thread.place"),
@@ -1921,6 +1982,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ install: HarnessInstallStateSchema, type: z.literal("harness.install") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.rename") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.model.configure") }),
+  z.object({ harness: harnessRecordSchema, type: z.literal("harness.extraModels.set") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.enabled.set") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.default.set") }),
   z.object({ type: z.literal("harness.delete") }),
@@ -2139,6 +2201,7 @@ const declaration = <Payload extends z.ZodType, Success extends z.ZodType>(
 
 // Named groups keep TypeScript declaration serialization below its size limit.
 const hostApiGroup1 = defineRpc({
+  /** What a Home says of itself to an app that shows another one: its name, and what waits there. */
   "attention.get": declaration(
     "POST",
     z.strictObject(deviceAccessRequestsInput),
@@ -2618,6 +2681,22 @@ const hostApiGroup4 = defineRpc({
       .refine((input) => !(input.active && input.done), "Active work is never Done"),
     TaskPageSchema,
   ),
+  "tasks.search": declaration(
+    "GET",
+    z.strictObject({ query: z.string().trim().min(1).max(256) }),
+    z.object({
+      matches: z
+        .array(
+          z.object({
+            threadId: ThreadIdSchema,
+            messageId: MessageIdSchema,
+            title: z.string(),
+            excerpt: z.string(),
+          }),
+        )
+        .max(40),
+    }),
+  ),
   "tasks.page": declaration(
     "GET",
     z
@@ -2652,6 +2731,7 @@ const hostApiGroup4 = defineRpc({
   /** Personal only: signed addresses for image files on the hosting computer. */
   "asset.urls": declaration("POST", AssetUrlsInputSchema, AssetUrlsSchema),
   "file.open": declaration("POST", TranscriptFileOpenInputSchema, TranscriptFileOpenSchema),
+  "file.search": declaration("POST", FileSearchInputSchema, FileSearchAnswerSchema),
   "file.content": declaration(
     "GET",
     TranscriptFileContentInputSchema,
@@ -2673,6 +2753,12 @@ const hostApiGroup4 = defineRpc({
       threadId: ThreadIdSchema,
       window: DurableWindowSchema,
     }),
+  ),
+  /** The latest output of what a task left running, from its computer. */
+  "thread.backgroundWork.get": declaration(
+    "GET",
+    z.strictObject({ threadId: ThreadIdSchema }),
+    z.object({ output: z.array(z.object({ id: z.string(), text: z.string() })) }),
   ),
   "thread.browserUsage.get": declaration(
     "POST",
@@ -2933,6 +3019,7 @@ const workspaceHostApi = defineRpc({
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
   "ui.get": declaration(
     "GET",
+    /** Retired: the build whose picture a review showed. */
     z.strictObject({ previewBuildId: UiBuildIdSchema.optional() }),
     UiStateSchema,
   ),
@@ -3003,6 +3090,17 @@ export const hostFeatureCapabilities: Readonly<
   "command mainComputer.restore.resume": "restore-resume-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
+  // These shipped together. An older Home starts a task with `thread.create`.
+  "command thread.start": "message-execution-v1",
+  "command thread.fork": "message-execution-v1",
+  "command thread.rewind": "message-execution-v1",
+  "command thread.reminder": "message-execution-v1",
+  "command thread.markUnread": "message-execution-v1",
+  "command thread.backgroundWork.stop": "message-execution-v1",
+  "rpc thread.backgroundWork.get": "message-execution-v1",
+  "rpc tasks.search": "message-execution-v1",
+  "rpc file.search": "message-execution-v1",
+  "command harness.extraModels.set": "message-execution-v1",
 };
 
 export interface HostApiServerContext {

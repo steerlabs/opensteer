@@ -1,9 +1,13 @@
-import type { HarnessAccentColor, ModelPreferenceEntry } from "@opensteer/core";
+import type { HarnessAccentColor, ModelPreferenceEntry, ThreadAccessMode } from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
   HarnessSubProvider,
   HarnessUpdateRequiredModel,
 } from "@opensteer/protocol";
+import { accessModeConflict } from "./access-modes.js";
+import { engineAccessMode } from "./composer-execution.js";
+import { observedAccountConnection } from "./connection-usage.js";
+import { planLimits, type PlanLimit } from "./conversation-meter.js";
 import { usageLimitReached } from "./usage-notice.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import {
@@ -22,7 +26,7 @@ import {
   type ExecutionRoute,
   type ExecutionStatus,
 } from "./model-catalog.js";
-import { isModelNew } from "./model-search.js";
+import { isModelNew, rankModelPickerSearch } from "./model-search.js";
 import { modelSettings, type ModelSetting } from "./model-options.js";
 import { groupModelsBySubProvider, splitLegacyModels } from "./sub-providers.js";
 import { automaticallyRunnable, type ThreadPlacementOption } from "./thread-placement.js";
@@ -96,7 +100,7 @@ export function blockedPlacementRecovery(
           computerName,
           detail: placement.detail,
           kind: "refresh",
-          label: "Check again",
+          label: "Try again",
         };
       }
       return {
@@ -142,6 +146,10 @@ export interface ExecutionMenuModel {
   readonly isNew: boolean;
   readonly isDefault: boolean;
   readonly isDefaultAlias: boolean;
+  /** The mode it would run in, where its engine cannot keep the one in force. */
+  readonly accessMode: ThreadAccessMode | null;
+  /** Why it cannot be picked now: drawn greyed out, saying so. */
+  readonly unavailable: string | null;
 }
 
 export interface ExecutionMenuSubProviderGroup {
@@ -154,6 +162,57 @@ export interface ExecutionMenuSubProviderGroup {
   readonly signedOut: boolean;
 }
 
+/** Models an engine on one computer is too old for. They are no choice until it is updated there. */
+export interface ExecutionMenuUpdate {
+  readonly key: string;
+  readonly environmentId: string;
+  readonly engineName: string;
+  readonly models: readonly HarnessUpdateRequiredModel[];
+  /** "Claude Opus 6 needs Claude Code 2.2.0 or later." */
+  readonly words: string;
+}
+
+/** Which newer models wait on a newer engine, in one sentence. */
+export function updateRequiredWords(
+  engineName: string,
+  models: readonly HarnessUpdateRequiredModel[],
+): string {
+  const [first] = models;
+  if (models.length === 1 && first)
+    return `${first.displayName} needs ${engineName} ${first.minVersion} or later.`;
+  return `${models.map((model) => model.displayName).join(", ")} need a newer ${engineName}.`;
+}
+
+/** One entry for each engine on each computer, whose accounts all wait on the same update. */
+function updatesRequired(
+  placements: readonly ThreadPlacementOption[],
+  query: string,
+): ExecutionMenuUpdate[] {
+  const updates = new Map<string, ExecutionMenuUpdate>();
+  const showWhere = spansWorkLocations(placements);
+  for (const placement of placements) {
+    const { driverKind, engineName, environmentId, updateRequiredModels = [] } = placement;
+    const key = `${environmentId}/${driverKind}`;
+    if (updates.has(key)) continue;
+    const models = rankModelPickerSearch(updateRequiredModels, query, (model) => ({
+      driverKind,
+      name: model.displayName,
+      providerDisplayName: engineName,
+      slug: model.modelId,
+    }));
+    if (models.length === 0) continue;
+    const words = updateRequiredWords(engineName, models);
+    updates.set(key, {
+      engineName,
+      environmentId,
+      key,
+      models,
+      words: showWhere ? `${placement.whereLabel}: ${words}` : words,
+    });
+  }
+  return [...updates.values()];
+}
+
 export interface ExecutionMenuFreshness {
   readonly capturedAt: string | null;
   readonly lastReadyAt: string | null;
@@ -164,6 +223,8 @@ export interface ExecutionMenuFreshness {
 export interface ExecutionMenuInput {
   readonly placements: readonly ThreadPlacementOption[];
   readonly history: readonly ExecutionSelection[];
+  /** How much the work may do, which every engine is measured against; none rules nothing out. */
+  readonly accessMode?: ThreadAccessMode | undefined;
   /** The choice in force, whether or not it can run right now. */
   readonly selection: ExecutionSelection | null;
   /** The AI being looked at (`driverKind` or `FAVORITES_BROWSER_ID`); null for the one in use, else the first that can run. */
@@ -210,10 +271,12 @@ export interface ExecutionMenu {
   /** Legacy models outside sub-providers (plus grouped legacy models) folded behind "Show more". */
   readonly legacyModels: readonly ExecutionMenuModel[];
   readonly legacyCount: number;
+  /** Models the browsed account lists but cannot run now, each saying why. */
+  readonly unavailableModels: readonly ExecutionMenuModel[];
   /** All runnable favorited models across placements, in pinned order. */
   readonly favorites: readonly ExecutionMenuModel[];
-  /** Models that require upgrading the engine CLI (kept cleanly separate from runnable models). */
-  readonly updateRequiredModels: readonly HarnessUpdateRequiredModel[];
+  /** Models a newer engine would run: the browsed account's, or while searching every match. */
+  readonly updatesRequired: readonly ExecutionMenuUpdate[];
   /** Dynamic "Default (<model>)" alias when declared by the browsed account (e.g. fx, kiro). */
   readonly defaultAlias: ExecutionMenuModel | null;
   /** Freshness and retention status of the browsed account's catalog. */
@@ -266,6 +329,17 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
     return map.get(id) ?? id;
   };
 
+  const pickable = ({ model, placement }: ExecutionRoute) => {
+    const wanted = input.accessMode;
+    const mode = wanted ? engineAccessMode(wanted, placement) : null;
+    return {
+      accessMode: mode === wanted ? null : mode,
+      unavailable:
+        model.unavailableReason ??
+        (wanted && mode === null ? accessModeConflict(wanted, placement) : null),
+    };
+  };
+
   const toRow = (
     route: ExecutionRoute,
     description: string | null,
@@ -275,6 +349,7 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
       readonly isDefaultAlias?: boolean;
     },
   ): ExecutionMenuModel => ({
+    ...pickable(route),
     checked: overrides?.checked ?? isCurrent(route),
     description,
     isDefault: route.model.isDefault === true,
@@ -389,6 +464,12 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
           })
           .map((model) => toRow({ model, placement: account }, model.description ?? null))
       : [];
+  const unavailableModels =
+    browsingFavorites || !account?.available
+      ? []
+      : (account.unavailableModels ?? []).map((model) =>
+          toRow({ model, placement: account }, model.description ?? null),
+        );
 
   // Resolve optional defaultAlias row ("Default (<model>)") from the filtered
   // visible models so hiding the underlying non-current default model hides its
@@ -526,9 +607,15 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
     settings: settingsVisible ? modelSettings(current.model, selection.modelSelection.options) : [],
     subProviderGroups,
     unavailable: rows.filter((candidate) => candidate.status !== "ready"),
+    unavailableModels,
     ungroupedLegacyModels,
     ungroupedModels,
-    updateRequiredModels: browsingFavorites ? [] : (account?.updateRequiredModels ?? []),
+    updatesRequired:
+      query !== ""
+        ? updatesRequired(placements, query)
+        : browsingFavorites || !account
+          ? []
+          : updatesRequired([account], ""),
     visibleItems,
   };
 }
@@ -537,8 +624,10 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
 export interface ExecutionAccountChoice {
   readonly placement: ThreadPlacementOption;
   readonly title: string;
-  /** Plan and what is left of it, where it runs when that tells it apart, or why it cannot run. */
+  /** Its plan, where it runs when that tells it apart, or why it cannot run. */
   readonly detail: string | null;
+  /** What is spent of its plan: the session's, the week's and each model's limit. */
+  readonly limits: readonly PlanLimit[];
   readonly selected: boolean;
   /** Its plan has run out for this model until it resets. */
   readonly exhausted: boolean;
@@ -569,13 +658,18 @@ export function executionAccounts(
       twins.length > 1 && where === null && placement.accountName !== title
         ? placement.accountName
         : null;
+    const exhausted = usageLimitReached(placement, model, now);
     return {
       detail: placement.available
-        ? [where, name, placementAccountDetail(placement, now, model)]
+        ? [where, name, placementAccountDetail(placement), exhausted ? "Limit reached" : null]
             .filter(Boolean)
             .join(" · ") || null
         : [where, placement.detail].filter(Boolean).join(" · "),
-      exhausted: usageLimitReached(placement, model, now),
+      exhausted,
+      limits:
+        placement.source?.quota === "windows"
+          ? planLimits(observedAccountConnection(placement.observedConnections), now)
+          : [],
       placement,
       selected: samePlacement(placement, anchor),
       title,

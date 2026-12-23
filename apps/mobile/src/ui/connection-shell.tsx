@@ -1,9 +1,5 @@
 import type { ClientConnection } from "@opensteer/client/connections";
-import {
-  clientIssueActions,
-  presentClientIssue,
-  type ClientIssue,
-} from "@opensteer/client/feedback";
+import { feedbackActions, presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { MobileClient, MobileClientState } from "../client/mobile-client.js";
@@ -159,12 +155,12 @@ function pillAction(
   if (kind === "retry")
     return {
       accessibilityLabel: "Try connecting now",
-      label: clientIssueActions.retry,
+      label: feedbackActions.tryAgain,
       onPress: () => retryConnection(session.connection),
     };
   if (kind === "sign-in")
     return {
-      label: clientIssueActions.signIn,
+      label: feedbackActions.signIn,
       onPress: () => void session.signIn().catch(() => undefined),
     };
   return update;

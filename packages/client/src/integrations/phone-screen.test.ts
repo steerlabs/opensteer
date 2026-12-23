@@ -40,7 +40,7 @@ describe("a Mac-driven phone's status", () => {
       ["Not connected", true],
       ["Not plugged in or not on the same Wi‑Fi", false],
       ["Alex’s MacBook Pro is offline", false],
-      ["Ready", false],
+      ["Awake", false],
     ]);
   });
 
@@ -83,12 +83,12 @@ describe("a Mac-driven phone's status", () => {
         },
       });
     expect(phoneScreenStatus(phone)).toEqual({
-      label: "Ready",
+      label: "Awake",
       fix: null,
       tone: "online",
       needsSetup: false,
     });
-    expect(because("driver-offline")).toMatchObject({ label: "Offline", tone: "offline" });
+    expect(because("driver-offline")).toMatchObject({ label: "Asleep", tone: "offline" });
     expect(because("driver-stopped")?.label).toBe("Stopped on the phone");
     expect(because("permission-required")).toEqual({
       label: "Needs setup",

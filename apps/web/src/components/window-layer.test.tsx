@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { Dialog } from "./dialog.js";
 import { Popover } from "./popover.js";
-import { ToastProvider, useToast } from "./toast.js";
+import { PopUpProvider, usePopUps } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -79,17 +79,17 @@ it("draws a menu after the app", () => {
   expectAfterTheApp(app, document.querySelector(".popover"));
 });
 
-it("draws a toast after the app", () => {
+it("draws a pop-up after the app", () => {
   function Confirm() {
-    const toast = useToast();
-    useEffect(() => toast.success("Saved"), [toast]);
+    const popUps = usePopUps();
+    useEffect(() => popUps.done("Saved"), [popUps]);
     return null;
   }
   const app = renderInApp(
-    <ToastProvider>
+    <PopUpProvider>
       <Confirm />
-    </ToastProvider>,
+    </PopUpProvider>,
   );
-  expectAfterTheApp(app, document.querySelector(".toast-layer"));
-  expect(document.querySelector(".toast")?.textContent).toContain("Saved");
+  expectAfterTheApp(app, document.querySelector(".pop-ups"));
+  expect(document.querySelector(".pop-up")?.textContent).toContain("Saved");
 });

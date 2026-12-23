@@ -1,3 +1,4 @@
+import { AcpCommandCatalog } from "../command.js";
 import { acpAcceptsImages, fxSteering } from "../session-capabilities.js";
 import { harnessMinimumVersion, OpensteerError } from "@opensteer/core";
 import {
@@ -55,7 +56,10 @@ export async function withAgent<T>(
     version: AcpProtocolVersion,
   ) => Promise<T>,
   loginElicitation?: AcpProtocolHandlers["elicitation"],
-  options?: { readonly protocolLogger?: ProviderProtocolLogger },
+  options?: {
+    readonly protocolLogger?: ProviderProtocolLogger;
+    readonly update?: AcpProtocolHandlers["update"];
+  },
 ): Promise<T> {
   signal.throwIfAborted();
   const initialVersion: AcpProtocolVersion = preferred === 1 ? 1 : 2;
@@ -83,7 +87,7 @@ export async function withAgent<T>(
           message: "Agent inspection cannot read files.",
         });
       },
-      update: () => undefined,
+      update: options?.update ?? (() => undefined),
     },
     negotiate: true,
     process: child,
@@ -115,7 +119,10 @@ export async function withAgent<T>(
         });
       }
       const suffix = stderrTail ? ` (${stderrTail.slice(0, 400)})` : "";
-      throw new AgentInitializationError(`ACP initialization failed.${suffix}`, { cause: error });
+      throw new AgentInitializationError(
+        `ACP initialization failed: ${error instanceof Error ? error.message : String(error)}${suffix}`,
+        { cause: error },
+      );
     }
     const negotiatedVersion: AcpProtocolVersion = info.protocolVersion === 2 ? 2 : 1;
     try {
@@ -245,29 +252,38 @@ export async function inspectAgent(
   custom: readonly string[],
   integration: AgentIntegration,
 ) {
-  return withAgent(launch, signal, preferred, async (client, info, version) => {
-    const session = await client
-      .newSession({ additionalDirectories: [], cwd: launch.cwd, mcpServers: [] }, signal)
-      .catch((error: unknown) => {
-        if (needsLogin(error)) return undefined;
-        throw error;
-      });
-    if (!session) return { methods: info.authMethods, models: undefined, version };
-    try {
-      const acceptsImages = acpAcceptsImages(info);
-      const models = discoverModels(session, id, custom, integration).map((model) => ({
-        ...model,
-        acceptsImages,
-      }));
-      return {
-        logoutSupported: canLogout(info, version),
-        methods: info.authMethods,
-        models,
-        steering: integration === "fx" && fxSteering(info),
-        version,
-      };
-    } finally {
-      await closeAcpSessionBestEffort(client, session.sessionId);
-    }
-  });
+  const advertised = new AcpCommandCatalog();
+  return withAgent(
+    launch,
+    signal,
+    preferred,
+    async (client, info, version) => {
+      const session = await client
+        .newSession({ additionalDirectories: [], cwd: launch.cwd, mcpServers: [] }, signal)
+        .catch((error: unknown) => {
+          if (needsLogin(error)) return undefined;
+          throw error;
+        });
+      if (!session) return { methods: info.authMethods, models: undefined, version };
+      try {
+        const acceptsImages = acpAcceptsImages(info);
+        const models = discoverModels(session, id, custom, integration).map((model) => ({
+          ...model,
+          acceptsImages,
+        }));
+        return {
+          commands: advertised.get(session.sessionId),
+          logoutSupported: canLogout(info, version),
+          methods: info.authMethods,
+          models,
+          steering: integration === "fx" && fxSteering(info),
+          version,
+        };
+      } finally {
+        await closeAcpSessionBestEffort(client, session.sessionId);
+      }
+    },
+    undefined,
+    { update: advertised.update },
+  );
 }

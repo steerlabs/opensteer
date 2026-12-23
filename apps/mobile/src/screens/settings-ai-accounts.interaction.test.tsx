@@ -298,7 +298,7 @@ const press = async (label: string) => {
 };
 
 const type = async (label: string, value: string) => {
-  const field = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+  const field = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
   expect(field, label).not.toBeNull();
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
@@ -354,6 +354,24 @@ describe("what an account's row can do on a phone", () => {
     );
   });
 
+  it("adds a model the engine does not list, and shows it among the account's models", async () => {
+    const { id } = codex();
+    await act(async () => form.onAction(id, menu("extra-models")));
+    const save = () =>
+      [...document.querySelectorAll("button")].find((each) => each.textContent === "Save")!;
+    expect(save().disabled).toBe(true);
+    await type("Other model IDs", "gpt-9-sol, gpt-9-luna gpt-9-sol");
+    await act(async () => save().click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(codex().extraModelIds).toEqual(["gpt-9-sol", "gpt-9-luna"]);
+    expect(document.querySelector("section")).toBeNull();
+    await act(async () => row().models!.onToggle());
+    await act(async () => row().models!.more?.onPress());
+    expect(row().models!.rows.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["gpt-9-sol", "gpt-9-luna"]),
+    );
+  });
+
   it("signs a working account in again, first in its menu", async () => {
     expect(row().primary).toBeNull();
     expect(row().menu[0]).toEqual({ id: "sign-in", label: "Sign in again" });
@@ -404,7 +422,7 @@ describe("what an account's row can do on a phone", () => {
     });
     const { environmentId } = codex();
     expect(form.computer).toMatchObject({ refreshable: true, refreshing: false });
-    expect(form.computer?.status).toMatch(/^Online/u);
+    expect(form.computer?.status).toMatch(/^Awake/u);
     await act(async () => form.computer?.onRefreshAll());
     expect(refresh).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ environmentId, force: true }),
@@ -412,7 +430,7 @@ describe("what an account's row can do on a phone", () => {
     expect(refresh.mock.calls[0]![0]).not.toHaveProperty("harnessInstanceId");
     await act(async () => client.setEnvironmentConnected(environmentId, false));
     expect(form.computer).toMatchObject({ refreshable: false });
-    expect(form.computer?.status).toMatch(/^Offline/u);
+    expect(form.computer?.status).toMatch(/^Asleep/u);
   });
 
   it("reads a plan's limits as what is left of them, and when each starts over", () => {
@@ -587,7 +605,7 @@ describe("accounts on the AI settings page", () => {
     const row = form.groups
       .find((group) => group.driverKind === "cursor")
       ?.rows.find((candidate) => candidate.id === cursor.id);
-    expect(row?.primary?.label).toBe("Check again");
+    expect(row?.primary?.label).toBe("Try again");
     expect(row?.line).toBe("Sign in required");
     const { rpc } = client;
     const refresh = vi.fn(rpc["harness.catalog.refresh"]);

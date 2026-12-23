@@ -5,9 +5,34 @@ import {
   projectMessageOutbox,
   sameTranscript,
   type MessageOutbox,
+  type MessageOutboxSnapshot,
+  type StoredMessage,
 } from "../host/message-outbox.js";
 
 const noSubscribe = () => () => {};
+const noStarts: Pick<MessageOutboxSnapshot, "started"> & {
+  readonly rows: readonly StoredMessage[];
+} = { rows: [], started: new Map() };
+
+/**
+ * The new tasks this device still holds, for Home to draw, and the task each finished start
+ * became. It redraws only when one of them changes.
+ */
+export function useTaskStarts(outbox: MessageOutbox | null): typeof noStarts {
+  const last = useRef(noStarts);
+  const read = useCallback(() => {
+    if (!outbox) return noStarts;
+    const { messages, started } = outbox.getSnapshot();
+    const rows = messages.filter(({ command }) => command.type === "thread.start");
+    const held = last.current;
+    return held.started === started &&
+      held.rows.length === rows.length &&
+      held.rows.every((row, index) => row === rows[index])
+      ? held
+      : (last.current = { rows, started });
+  }, [outbox]);
+  return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
+}
 
 /**
  * One task's transcript with this device's waiting messages drawn in it. It

@@ -135,6 +135,11 @@ function event<T extends string, S extends z.ZodType>(type: T, data: S) {
 }
 
 const known = z.discriminatedUnion("type", [
+  event(
+    "shell.exited",
+    z.looseObject({ id, status: z.string(), exit: z.number().int().optional() }),
+  ),
+  event("shell.deleted", z.looseObject({ id })),
   event("server.connected", z.looseObject({ stream: id })),
   event("session.created", session.extend({ parentID: id.optional() })),
   event("session.execution.started", session),

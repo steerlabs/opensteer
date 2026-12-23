@@ -498,16 +498,16 @@ export function presentMessageRejection(issue?: ClientIssue): string {
   );
 }
 
-export function presentActionFailure(error: unknown, _context?: string): string {
-  const issue = clientIssue(error, { operation: "action", label: "complete this action" });
-  return issue ? presentClientIssue(issue).title : "";
+/** `action` is the whole verb phrase, as "Couldn’t {action}." says it: "close this tab". */
+export function presentActionFailure(error: unknown, action: string): string {
+  const issue = clientIssue(error, { operation: "action", label: action });
+  return issue ? failureSentence(presentClientIssue(issue)) : "";
 }
 
 export function presentReadFailure(error: unknown, resource: string): string {
   const issue = clientIssue(error, { operation: "read", label: resource });
   if (!issue) return "";
-  const { title, detail } = presentClientIssue(issue);
-  return detail ? `${title}${title.endsWith(".") ? "" : "."} ${detail}` : title;
+  return failureSentence(presentClientIssue(issue));
 }
 export function presentDeliveryActions(): {
   readonly edit: string;
@@ -703,14 +703,47 @@ export function presentConnectionDetail(
       return presentClientIssue(issue);
   }
 }
-export const clientIssueActions = {
-  retry: "Retry",
-  tryNow: "Try now",
+/** The words on the one thing to do about what a notice says, the same on every screen. */
+export const feedbackActions = {
   tryAgain: "Try again",
   signIn: "Sign in",
   update: "Update",
   reload: "Reload",
   check: "Check",
+  undo: "Undo",
+  close: "Close",
+  openTask: "Open task",
+  answer: "Answer",
 } as const;
+
+/** The label of what a presented issue offers; null when it offers nothing. */
+export function issueActionLabel(action: ClientIssuePresentation["action"]): string | null {
+  switch (action) {
+    case "retry":
+      return feedbackActions.tryAgain;
+    case "sign-in":
+      return feedbackActions.signIn;
+    case "update":
+      return feedbackActions.update;
+    case "reload":
+      return feedbackActions.reload;
+    case "check":
+      return feedbackActions.check;
+    case null:
+      return null;
+  }
+}
+
+/** A failure as every notice says it: what happened, then why when that is known. */
+export interface FailureWords {
+  readonly title: string;
+  readonly detail: string | null;
+}
+
+/** Both sentences on one line, for a failure said beside its control. */
+export function failureSentence({ title, detail }: FailureWords): string {
+  if (!detail) return title;
+  return `${title}${/[.!?…]$/u.test(title) ? "" : "."} ${detail}`;
+}
 
 export const clientReadPlaceholderLabel = "Not loaded yet";

@@ -26,7 +26,7 @@ const stripTab = (key: string) => element<HTMLElement>(`.tab-strip__tab[data-pla
 const shown = () => new URLSearchParams(history.at(-1)!.search).get("tab");
 /** A task of the person's that needs nobody, to open beside a tab. */
 const quietTask = () =>
-  taskList(client.getSnapshot()).open.find((row) => row.tone !== "needs-you" && !row.done)!;
+  taskList(client.getSnapshot()).open.find((row) => row.tone !== "asking" && !row.done)!;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -165,32 +165,16 @@ describe("the tab strip", () => {
   });
 });
 
-describe("an ask, announced once", () => {
-  it("leaves the sidebar's restore bare and puts one dot on the conversation's toggle", async () => {
-    putAway();
+describe("a task that asks", () => {
+  it("is marked in the list alone, never again on the bars and buttons around it", async () => {
     const [page] = pages();
-    const task = quietTask();
-    expect(taskAttention(client.getSnapshot()).length).toBeGreaterThan(0);
-    await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
-    const restore = element(".tab-strip .sidebar__restore");
-    expect(restore.getAttribute("aria-label")).toBe("Show sidebar");
-    expect(restore.querySelector(".side-needs, .attention-dot")).toBeNull();
-    // Open, the dot stands beside the name's chevron; the toggle carries none.
-    expect(element(".conv-header__menu .attention-dot")).toBeTruthy();
-    expect(document.querySelector(".chat-toggle .attention-dot")).toBeNull();
-    await click(element(".chat-toggle__main"));
-    await until("The conversation never went away", () =>
-      expect(element(".chat-toggle__main").getAttribute("aria-expanded")).toBe("false"),
-    );
-    // The conversation put away is inert and unseen: the toggle's dot is the only one shown.
-    const seen = [...document.querySelectorAll(".attention-dot")].filter(
-      (dot) => !dot.closest("[inert]"),
-    );
-    expect(seen).toHaveLength(1);
-    expect(element(".chat-toggle__main .attention-dot")).toBeTruthy();
-    expect(element(".chat-toggle__main").getAttribute("aria-label")).toBe(
-      "Show the conversation, a task is asking something",
-    );
+    const [asking] = taskAttention(client.getSnapshot());
+    expect(asking).toBeDefined();
+    await mount(`/tasks/${quietTask().threadId}${tabSearch(page!)}`);
+    const row = element(`.side-task[data-thread-id="${asking!.threadId}"]`);
+    expect(row.querySelectorAll(".task-state--asking")).toHaveLength(1);
+    expect(element(".chat-toggle__main").getAttribute("aria-label")).toBe("Hide the conversation");
+    expect(document.querySelector(".conv-header .task-state--asking")).toBeNull();
   });
 });
 
@@ -235,21 +219,9 @@ describe("the task switcher", () => {
     expect(shown()).toBe(page!.key);
   });
 
-  it("shows the attention dot when the hidden open task is asking", async () => {
-    putAway();
-    const [page] = pages();
-    const [asking] = taskAttention(client.getSnapshot());
-    expect(asking).toBeDefined();
-    await mount(`/tasks/${asking!.threadId}${tabSearch(page!)}`);
-    // Dock closed: the hidden task is asking, so the closed toggle carries the dot.
-    await click(element(".chat-toggle__main"));
-    expect(document.querySelector(".chat-toggle .attention-dot")).toBeTruthy();
-  });
-
-  it("shows the attention dot and opens the task switcher on Home with the sidebar put away", async () => {
+  it("opens on Home with the sidebar put away", async () => {
     putAway();
     await mount("/");
-    expect(document.querySelector(".conv-header--area .attention-dot")).toBeTruthy();
     await click(element(".conv-header--area .conv-header__menu"));
     expect(document.querySelector(".task-switcher")).toBeTruthy();
   });

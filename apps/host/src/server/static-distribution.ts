@@ -14,8 +14,8 @@ import {
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
+  uiFailedCookie,
   uiSafeModeCookieName,
-  uiPreviewFile,
   type UiBuildFile,
 } from "@opensteer/protocol";
 import type { UiBuildService } from "../ui/ui-build-service.js";
@@ -244,11 +244,28 @@ export class HostStaticDistribution {
   }
 }
 
+// An external script runs before the build even when its own JavaScript fails to parse.
+export const startScript = `(() => {
+  const key = document.currentScript.dataset.interface;
+  document.documentElement.dataset.customInterface = key;
+  if (history.state?.nativeOAuthQuery) {
+    location.replace("/?" + history.state.nativeOAuthQuery);
+    return;
+  }
+  // Measured from the last script's arrival: a slow connection is not a build that fails.
+  addEventListener("load", () => setTimeout(() => {
+    if (document.getElementById("root")?.firstElementChild) return;
+    document.cookie = "${uiFailedCookie}=" + key + "; Path=/; SameSite=Lax; Max-Age=31536000";
+    location.reload();
+  }, 15000));
+})();`;
+
 export function registerStaticDistribution(
   app: FastifyInstance,
   stock: HostStaticDistribution,
   published?: {
     readonly service: UiBuildService;
+    readonly auth: Pick<import("../identity/auth.js").HostAuthenticator, "authenticateSession">;
     /** The Host's public origin is HTTPS, wherever TLS ends (a proxy in front included). */
     readonly secureCookies: boolean;
   },
@@ -258,9 +275,9 @@ export function registerStaticDistribution(
     applyStaticSecurityHeaders(reply);
     const rawUrl = request.raw.url ?? request.url;
     const requested = boundedStaticPath(rawUrl);
-    if (requested === null || requested === uiPreviewFile || reservedApiPath(requested))
-      return reply.code(404).send();
+    if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
 
+    if (isServiceWorkerScript(request)) return reply.code(404).send();
     const stockFile = stock.file(requested);
     if (hostReleasePaths.has(requested))
       return stockFile ? sendStaticFile(request, reply, stockFile) : reply.code(404).send();
@@ -268,29 +285,59 @@ export function registerStaticDistribution(
     // to the standard interface, so it is always the stock file, whatever a build holds there.
     const hashed = hashedAsset(requested);
     if (hashed && stockFile) return sendStaticFile(request, reply, stockFile);
-    const safeMode = published
-      ? staticSafeMode(request, reply, published.secureCookies || secureBrowserRequest(request))
-      : false;
 
+    if (requested === "opensteer-start.js")
+      return reply.header("cache-control", "no-store").type("text/javascript").send(startScript);
+    const safeMode =
+      published &&
+      staticSafeMode(request, reply, published.secureCookies || secureBrowserRequest(request));
+    const asset =
+      !requested.toLowerCase().endsWith(".html") &&
+      (hashed || requested.startsWith("assets/") || !!path.extname(requested));
+    const system =
+      /^(recover|mcp-authorization|plugin-authorization|auth|sign-in|settings\/external-agents\/waiting)(\/|$)/iu.test(
+        requested,
+      ) ||
+      (requested === "index.html" &&
+        new URL(rawUrl, "http://home").searchParams.has("response_type"));
+    const session =
+      !asset &&
+      !system &&
+      !safeMode &&
+      published &&
+      (await published.auth.authenticateSession(request.headers).catch(() => null));
     const web =
-      ui && !safeMode
+      ui && (asset || session)
         ? await ui.web().catch((error: unknown) => {
             request.log.warn({ err: error }, "Could not read the active interface build");
             return null;
           })
         : null;
     const active = web?.active;
-    let custom = active?.files.get(requested);
-    if (!custom && hashed) {
-      custom = web?.kept.find((build) => build.files.has(requested))?.files.get(requested);
-      if (!custom) return reply.code(404).send();
+    if (asset) {
+      const file =
+        active?.files.get(requested) ??
+        (hashed ? web?.kept.find((b) => b.files.has(requested))?.files.get(requested) : undefined);
+      if (file && ui) return sendUiBuildFile(ui, request, reply, file, "revalidate");
+      if (stockFile) return sendStaticFile(request, reply, stockFile);
+      if (hashed || requested.startsWith("assets/")) return reply.code(404).send();
     }
-    if (!custom && !active && stockFile) return sendStaticFile(request, reply, stockFile);
-    if (!custom && requested.startsWith("assets/")) return reply.code(404).send();
-    custom ??= active?.files.get("index.html");
-    if (custom && ui) {
-      if (isServiceWorkerScript(request)) return reply.code(404).send();
-      return sendUiBuildFile(ui, request, reply, custom, "revalidate");
+    const failed = request.headers.cookie
+      ?.split(/; */u)
+      .includes(uiFailedCookie + "=" + active?.key);
+    if (active && ui && !failed && !asset) {
+      const file = active.files.get(requested) ?? active.files.get("index.html");
+      if (file) {
+        const html = await readFile(ui.blobPath(file.sha256), "utf8").catch(() => null);
+        if (html !== null) {
+          const script =
+            '<script data-interface="' + active.key + '" src="/opensteer-start.js"></script>';
+          return reply
+            .header("cache-control", "no-store")
+            .type("text/html")
+            .send(html.replace(/^(?:\s*<!doctype[^>]*>)?/iu, (doctype) => doctype + script));
+        }
+      }
     }
     const index = stock.file("index.html");
     return index ? sendStaticFile(request, reply, index) : reply.code(404).send();

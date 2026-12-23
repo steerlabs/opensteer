@@ -1,3 +1,5 @@
+import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
+export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
   applyDeviceAccessRules,
   deviceAccessRulesMigrationName,
@@ -201,6 +203,16 @@ import { applyRestorePause, restorePauseMigrationName } from "./restore-pause-mi
 export { restorePauseMigrationName };
 import { applyRunStartProof, runStartProofMigrationName } from "./run-start-proof-migration.js";
 export { runStartProofMigrationName };
+export const messageExecutionMigrationName = "0250_message_execution_contract";
+export const backgroundWorkMigrationName = "0254_background_work";
+export const taskListMigrationName = "0255_task_list";
+import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migration.js";
+export { extraModelsMigrationName };
+import {
+  applyWaitingCountContract,
+  waitingCountContractMigrationName,
+} from "./waiting-count-contract-migration.js";
+export { waitingCountContractMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -992,7 +1004,7 @@ export function migrationProvider(options?: {
               [browserPoolMigrationName]: { up: applyBrowserPool },
               "0107_needs_you_counts_requests": {
                 /**
-                 * A Home that used teams counted its teammates' asks in Needs you, and those
+                 * A Home that used teams counted its teammates' asks as waiting, and those
                  * rows no longer list: the count is what the list shows, Requests alone, and the
                  * pending count with it, so neither can sit below the other. A database still
                  * converting gets the same: one past its count stage keeps this, one before it
@@ -1916,6 +1928,53 @@ export function migrationProvider(options?: {
               [mainComputerStatusFeedMigrationName]: { up: applyMainComputerStatusFeed },
               [restorePauseMigrationName]: { up: applyRestorePause },
               [runStartProofMigrationName]: { up: applyRunStartProof },
+              [messageExecutionMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table thread_inputs rename column task_model to execution;
+                    drop index if exists delegations_outstanding_parent, delegations_outstanding_child;
+                    create index delegations_outstanding_parent on delegations(parent_thread_id, child_thread_id)
+                      where status = 'open' or ((status in ('completed','failed') or result_run_id is not null) and result_status = 'pending');
+                    create index delegations_outstanding_child on delegations(child_thread_id, parent_thread_id)
+                      where status = 'open' or ((status in ('completed','failed') or result_run_id is not null) and result_status = 'pending');
+                    alter view thread_work_inputs rename column task_model to execution;
+                    update provider_sessions s set active = false
+                    from threads t where t.id = s.thread_id and t.starts_fresh and s.active
+                    and not exists (select 1 from runs r where r.provider_session_id = s.id
+                      and r.status in ('starting','running','waiting'));
+                    alter table threads drop column starts_fresh;
+                    update commands set payload = payload - 'continuation'
+                    where type = 'thread.execution.update' and payload ? 'continuation';
+                  `.execute(database);
+                },
+              },
+              [extraModelsMigrationName]: { up: applyExtraModels },
+              [waitingCountContractMigrationName]: { up: applyWaitingCountContract },
+              [uiSelectionMigrationName]: { up: applyUiSelection },
+              [backgroundWorkMigrationName]: {
+                async up(database) {
+                  await sql`alter table threads add column background_work jsonb`.execute(database);
+                },
+              },
+              [taskListMigrationName]: {
+                async up(database) {
+                  await sql`alter table threads add column task_list jsonb`.execute(database);
+                },
+              },
+              ["0256_task_history"]: {
+                async up(database) {
+                  await sql`
+                    alter table runs add column native_turn_id text;
+                    alter table threads add column forked_from jsonb, add column fork_after_message_id text,
+                      add column rewind_ordinal integer not null default 0,
+                      add column marked_unread_at timestamptz, add column snoozed_until timestamptz;
+                    create index threads_due_reminders on threads(snoozed_until) where snoozed_until is not null;
+                    create index messages_conversation_search on messages using gin (
+                      jsonb_to_tsvector('simple', jsonb_path_query_array(content, '$[*] ? (@.type == "text").text'), '["string"]')
+                    ) where published and kind <> 'continuation'
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

@@ -2027,10 +2027,10 @@ describe("RequestSheetScreen opened from a link", () => {
 
   it("starts a paused task's sign-in in the same sheet for the affected account", async () => {
     const { container, dispatch, goBack, target } = await open(settled, false, "signed-out");
-    await vi.waitFor(() => expect(container.textContent).toContain("Check again"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Try again"));
     // One line at most and the ways forward: never the old "run a task with this account".
     expect(container.textContent).not.toContain("run a task with this account");
-    expect(container.textContent).toContain("Dismiss");
+    expect(container.textContent).toContain("Close");
     await click("Sign in");
     expect(container.textContent).toContain("Sign in to " + target!.engineName);
     expect(container.textContent).not.toContain("Nested modal");
@@ -2040,7 +2040,7 @@ describe("RequestSheetScreen opened from a link", () => {
 
   it("says still signed out only after a check that read the account", async () => {
     const { container, host, target } = await open(settled, false, "signed-out");
-    await vi.waitFor(() => expect(container.textContent).toContain("Check again"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Try again"));
     // The account reads signed out here too.
     const ready = host
       .getSnapshot()
@@ -2071,11 +2071,11 @@ describe("RequestSheetScreen opened from a link", () => {
           name === "harness.catalog.refresh" ? refresh : Reflect.get(target, name, receiver),
       }),
     });
-    await click("Check again");
+    await click("Try again");
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(button("Check again").disabled).toBe(false));
+    await vi.waitFor(() => expect(button("Try again").disabled).toBe(false));
     expect(container.textContent).not.toContain("Still signed out.");
-    await click("Check again");
+    await click("Try again");
     await vi.waitFor(() => expect(container.textContent).toContain("Still signed out."));
     expect(refresh).toHaveBeenCalledTimes(2);
   });

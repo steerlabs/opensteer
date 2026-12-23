@@ -13,7 +13,7 @@ import { paintedStageBox } from "../../media/media-stream-canvas.js";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { WindowLayer } from "../window-layer.js";
 import { usePoint } from "./point.js";
 import type { Picked } from "./submit.js";
@@ -198,7 +198,7 @@ export function ViewerPoint({
 }) {
   const open = usePoint();
   const { hostClient } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   const [frame, setFrame] = useState<Frame | null>(null);
   const closeFrame = useCallback(() => {
     setFrame((current) => {
@@ -252,7 +252,7 @@ export function ViewerPoint({
         };
       });
     } catch {
-      toast.error("Wait for a live picture, then try again.");
+      popUps.failed("Wait for a live picture, then try again.");
     }
   };
   return (
@@ -289,7 +289,7 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
   const drag = useRef<{ start: PointPosition; end: PointPosition; pointer: number } | null>(null);
   const frameRequest = useRef(0);
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
+  const popUps = usePopUps();
 
   /** Reads the screen once: on open, on resize, and when a drag starts. Never per move. */
   const measure = () => {
@@ -453,7 +453,7 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
           ...(place ? { place } : {}),
         });
     } catch {
-      toast.error("Couldn’t use this area. Try selecting it again.");
+      popUps.failed("Couldn’t use this area. Try selecting it again.");
     } finally {
       close();
     }

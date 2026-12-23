@@ -46,6 +46,7 @@ import { agentViewPath } from "../../workspace/navigation.js";
 import { useOptionalWorkspace } from "../../workspace/workspace-context.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { SentenceText } from "../../../ui/address-text.js";
+import { InlineFailure, Notice } from "../../notice.js";
 
 interface Edit {
   readonly revision: number;
@@ -109,7 +110,7 @@ export function ConnectedAgentPage({
       return (
         <>
           {back}
-          <p className="notice notice--error" role="alert">
+          <InlineFailure>
             {agentWords("agent.readFailed")}{" "}
             <button
               className="btn btn--small"
@@ -118,7 +119,7 @@ export function ConnectedAgentPage({
             >
               {agentWords("common.tryAgain")}
             </button>
-          </p>
+          </InlineFailure>
         </>
       );
     return (
@@ -227,8 +228,7 @@ export function ConnectedAgentPage({
         />
         {showConnectedAgentStatus(detail.row) ? <StatusNotice status={detail.status} /> : null}
         {detail.uncertain ? (
-          <p className="notice connected-agent__uncertain" role="alert">
-            <Icon name="alert-circle" />
+          <Notice live>
             <span>
               <strong>{detail.uncertain.label}</strong>
               <br />
@@ -238,17 +238,13 @@ export function ConnectedAgentPage({
                 detail.uncertain.detail
               )}
             </span>
-          </p>
+          </Notice>
         ) : null}
         {agents.conflict === connection.id ? (
-          <p className="notice" role="status">
-            {agentWords("agent.conflict")}
-          </p>
+          <Notice live>{agentWords("agent.conflict")}</Notice>
         ) : null}
         {detail.legacy && detail.row.phase === "active" ? (
-          <p className="notice" role="note">
-            {agentWords("agent.legacy")}
-          </p>
+          <Notice live>{agentWords("agent.legacy")}</Notice>
         ) : null}
         {chat ? (
           <ChatFactsSection
@@ -624,7 +620,7 @@ function AgentName({
 
 function StatusNotice({ status }: { readonly status: ConnectedAgentStatus }) {
   return (
-    <div className="notice connected-agent__status" role="status">
+    <Notice live>
       <span aria-hidden className={`status-dot status-dot--${dotTone(status.tone)}`} />
       <div>
         <strong className="connected-agent__status-label">
@@ -644,7 +640,7 @@ function StatusNotice({ status }: { readonly status: ConnectedAgentStatus }) {
           </ol>
         ) : null}
       </div>
-    </div>
+    </Notice>
   );
 }
 

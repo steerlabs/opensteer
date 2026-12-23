@@ -161,8 +161,8 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
       { timeout: 25_000 },
     );
 
-    // The person creates the task on the laptop, through the same door as their app.
-    const created = await host.api["commands.dispatch"]({
+    const created = await host.store.createThread({
+      createdBy: host.ownerId,
       environmentId: laptopEnvironmentId,
       harnessInstanceId,
       idempotencyKey: "away-task",
@@ -172,11 +172,8 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
         providerId: ModelProviderIdSchema.parse("native"),
       },
       title: "Away task",
-      type: "thread.create",
     });
-    if (!created.ok || created.data.type !== "thread.create")
-      throw new Error(`Task creation failed: ${JSON.stringify(created)}`);
-    const threadId = created.data.thread.id;
+    const threadId = created.thread.id;
 
     await writeFile(join(agentHomePath, "AGENTS.md"), "# Home rules\nVersion one ✓\n");
     const first = await turn(host, laptop, threadId, "First message");
@@ -246,15 +243,18 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
     const relativeOnAway = await host.api["commands.dispatch"]({
       environmentId: laptopEnvironmentId,
       folder: "taxes-2026",
-      harnessInstanceId,
       idempotencyKey: "away-relative-folder",
-      modelSelection: {
-        modelId: ModelIdSchema.parse("test-model"),
-        options: {},
-        providerId: ModelProviderIdSchema.parse("native"),
-      },
       title: "Relative folder on away",
-      type: "thread.create",
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: "Start task" }],
+      execution: {
+        harnessInstanceId,
+        modelSelection: {
+          modelId: ModelIdSchema.parse("test-model"),
+          options: {},
+          providerId: ModelProviderIdSchema.parse("native"),
+        },
+      },
     });
     expect(relativeOnAway).toMatchObject({
       ok: false,
@@ -268,7 +268,8 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
     const remoteRepo = join(root, "laptop-repo");
     await mkdir(remoteRepo);
     await writeFile(join(remoteRepo, "AGENTS.md"), "# Laptop repo rules\n");
-    const absoluteOnAway = await host.api["commands.dispatch"]({
+    const absoluteOnAway = await host.store.createThread({
+      createdBy: host.ownerId,
       accessMode: "full-access",
       environmentId: laptopEnvironmentId,
       folder: remoteRepo,
@@ -280,16 +281,8 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
         providerId: ModelProviderIdSchema.parse("native"),
       },
       title: "Absolute folder on away",
-      type: "thread.create",
     });
-    if (!absoluteOnAway.ok || absoluteOnAway.data.type !== "thread.create")
-      throw new Error(`Away absolute-folder task failed: ${JSON.stringify(absoluteOnAway)}`);
-    const folderTurn = await turn(
-      host,
-      laptop,
-      absoluteOnAway.data.thread.id,
-      "Inspect laptop repo",
-    );
+    const folderTurn = await turn(host, laptop, absoluteOnAway.thread.id, "Inspect laptop repo");
     expect(folderTurn.command.folder).toBe(remoteRepo);
     expect(folderTurn.context.workspacePath).toBe(remoteRepo);
     expect(folderTurn.context.writableRoots).toEqual([remoteRepo, awayWorkspace]);

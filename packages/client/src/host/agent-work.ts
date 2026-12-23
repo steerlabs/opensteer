@@ -444,7 +444,7 @@ export function agentQuestionShare(
 }
 
 /**
- * What a connected agent asks, in one line: an operation's question in the Home's words, else its
+ * What a Request that no task's row says asks, in one line: an operation's question in the Home's words, else its
  * own question's only prompt, else the Request's title.
  */
 export function agentRequestQuestion(

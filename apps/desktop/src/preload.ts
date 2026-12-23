@@ -258,6 +258,16 @@ async function invoke<T>(channel: string, input?: unknown): Promise<T> {
   }) as Promise<T>;
 }
 
+// A network request or preload call can precede a failed first render.
+if (location.hostname.startsWith("home-ui-")) {
+  const mounted = new MutationObserver(() => {
+    if (!document.getElementById("root")?.firstElementChild) return;
+    mounted.disconnect();
+    void invoke(desktopBridgeChannels.interfaceMounted).catch(() => undefined);
+  });
+  mounted.observe(document, { subtree: true, childList: true });
+}
+
 /** An access operation: nothing on success, its sentence thrown on a refusal made on purpose. */
 async function invokeAccess(channel: string, input?: unknown): Promise<void> {
   settleDesktopAccessAnswer(await invoke(channel, input));

@@ -128,7 +128,7 @@ export function PausedTaskBody(props: {
           <AnswerPill
             busy={pendingId === "paused-check"}
             disabled={blocked}
-            label="Check again"
+            label="Try again"
             onPress={() =>
               void props.onCheckAgain(checkAgain).then((read) => {
                 if (read) setChecked(true);

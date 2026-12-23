@@ -1173,8 +1173,6 @@ export function desktopPreviewBridge(
           {
             data: {
               homeName: previewHomeNames[summaryOf.name] ?? null,
-              needsYou: 0,
-              unread: false,
             },
             ok: true,
           },

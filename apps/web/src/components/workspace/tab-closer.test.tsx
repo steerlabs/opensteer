@@ -9,7 +9,7 @@ import {
   type ClientConnectionState,
 } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
-import { ToastProvider, toastHintMs } from "../toast.js";
+import { PopUpProvider, popUpHintMs } from "../pop-up.js";
 import { localSession } from "../use-action.js";
 import {
   TabCloserProvider,
@@ -103,11 +103,11 @@ function setup(
   root = createRoot(node);
   act(() =>
     root!.render(
-      <ToastProvider>
+      <PopUpProvider>
         <TabCloserProvider hostClient={hostClient}>
           <Row guard={guard} />
         </TabCloserProvider>
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   return {
@@ -237,7 +237,7 @@ describe("⌘W on a pinned tab", () => {
   it("asks again once what it said has gone", async () => {
     const view = pinnedTab();
     await act(async () => view.button("⌘W")!.click());
-    await pass(toastHintMs + 10);
+    await pass(popUpHintMs + 10);
     expect(said()).toBe(0);
     await act(async () => view.button("⌘W")!.click());
     expect(view.hostClient.closeTabs).not.toHaveBeenCalled();

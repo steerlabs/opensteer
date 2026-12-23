@@ -63,6 +63,7 @@ export interface CursorSdkSessionSendInput {
 }
 
 export interface CursorSdkSessionHandle {
+  readonly exited?: Promise<string>;
   readonly agentId: string;
   readonly close: () => Promise<void>;
   readonly isAlive: () => boolean;
@@ -217,7 +218,7 @@ export class CursorSdkWorkerProcess {
   #alive = true;
   #closing = false;
   #nextId = 1;
-  #exitHandled: Promise<void>;
+  readonly exited: Promise<string>;
 
   private constructor(
     supervised: SupervisedProcess,
@@ -256,7 +257,7 @@ export class CursorSdkWorkerProcess {
       }
     })();
 
-    this.#exitHandled = supervised.exited.then(async (exit) => {
+    this.exited = supervised.exited.then(async (exit) => {
       this.#alive = false;
       await stdoutDrain.catch(() => undefined);
       const stderrTail = await waitForStderrTail(this.#stderr, 250).catch(() => "");
@@ -276,6 +277,7 @@ export class CursorSdkWorkerProcess {
         this.#runs.delete(sendId);
         run.done.reject(failure);
       }
+      return message;
     });
   }
 
@@ -406,7 +408,7 @@ export class CursorSdkWorkerProcess {
 
   async close(): Promise<void> {
     if (this.#closing) {
-      await this.#exitHandled.catch(() => undefined);
+      await this.exited.catch(() => undefined);
       return;
     }
     this.#closing = true;
@@ -419,7 +421,7 @@ export class CursorSdkWorkerProcess {
       if (this.#alive) {
         await this.#process.terminate(workerShutdownGraceMs).catch(() => undefined);
       }
-      await this.#exitHandled.catch(() => undefined);
+      await this.exited.catch(() => undefined);
     }
   }
 
@@ -556,6 +558,7 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
     let closed = false;
     return {
       agentId: opened.agentId,
+      exited: worker.exited,
       isAlive: () => !closed && worker.isAlive(),
       send: async (sendInput) => {
         const sendId = worker.nextId();

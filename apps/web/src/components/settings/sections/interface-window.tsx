@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DeploymentId } from "@opensteer/core";
-import { uiSafeModeCookieName, type UiBuild } from "@opensteer/protocol";
+import { uiFailedCookie, uiSafeModeCookieName, type UiBuild } from "@opensteer/protocol";
 import type { DesktopStandardUiReason } from "@opensteer/protocol/desktop";
 import { desktopBridge } from "../../../desktop/desktop-bridge.js";
 import { useShell } from "../../app-shell.js";
@@ -14,6 +14,11 @@ export function inSafeMode(): boolean {
   );
 }
 
+export function failedHere(build: UiBuild) {
+  return document.cookie
+    .split(/; */u)
+    .includes(uiFailedCookie + "=" + build.buildId + "." + build.activation);
+}
 function leaveSafeModeUrl(): string {
   const url = new URL(window.location.href);
   url.searchParams.set("safe-mode", "0");
@@ -29,8 +34,7 @@ const reasons = {
   unsaved:
     "This Mac is using Standard. Opensteer hasn’t confirmed the change for desktop and web. Try again in Interface settings when connected.",
   blocked: "Finish setup or sign in before switching.",
-  failed:
-    "Custom couldn’t start. Try again here, review another version or use Standard on desktop and web.",
+  failed: "Custom couldn’t start. Try again or use Standard.",
 };
 
 /** The document tells us what is running. Desktop can explain why it stayed on Standard. */
@@ -61,14 +65,16 @@ export function useWindowRecovery(active: UiBuild | null | undefined) {
   if (inSafeMode())
     return {
       title: "This browser is using Standard",
-      detail: active?.compatible
-        ? "Leave safe mode to use your custom interface in this browser."
-        : "Safe mode is on for this browser session.",
       action: (
         <a className="btn btn--small" href={leaveSafeModeUrl()}>
           Leave safe mode
         </a>
       ),
+    };
+  if (!desktop && active?.compatible && failedHere(active))
+    return {
+      title: "Custom couldn’t start",
+      action: <UseCustomHere build={active} retry />,
     };
   if (!active || !buildId) return null;
   const reason =
@@ -77,11 +83,7 @@ export function useWindowRecovery(active: UiBuild | null | undefined) {
       : null;
   return {
     title: "This window is using Standard",
-    detail: reason
-      ? reasons[reason]
-      : desktop?.openHomeUi
-        ? "Custom is selected for desktop and web. You can switch this window without changing other devices."
-        : "Custom is selected for desktop and web. Turn off View → Standard for this session to use it here.",
+    detail: reason ? reasons[reason] : "Custom is selected for desktop and web.",
     action:
       desktop?.openHomeUi && reason !== "blocked" ? (
         <UseCustomHere key={buildId} build={active} retry={reason === "failed"} />
@@ -98,7 +100,9 @@ export async function openCustomHere(
 ): Promise<WindowIssue | null> {
   const desktop = desktopBridge();
   if (!desktop) {
+    document.cookie = uiFailedCookie + "=; Path=/; Max-Age=0";
     if (inSafeMode()) window.location.replace(leaveSafeModeUrl());
+    else window.location.reload();
     return null;
   }
   if (!desktop.openHomeUi) {

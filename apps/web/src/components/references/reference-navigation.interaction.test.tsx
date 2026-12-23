@@ -10,7 +10,7 @@ import { TranscriptFileController, type HostClient } from "@opensteer/client/hos
 import { MockHostClient } from "@opensteer/client/mock";
 import { ReferenceStore } from "@opensteer/client/references";
 import { Markdown } from "../markdown.js";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import type { WorkspaceNavigation } from "../workspace/navigation.js";
 import { WorkspaceProvider } from "../workspace/workspace-context.js";
 import { PersonalReferences } from "./reference-scope.js";
@@ -83,13 +83,13 @@ function mountPersonal(client: HostClient, threadId: string, words: ReactNode) {
       {
         path: "*",
         element: (
-          <WorkspaceProvider attention={0} nav={nav} openDrawer={() => undefined}>
-            <ToastProvider>
+          <WorkspaceProvider nav={nav} openDrawer={() => undefined}>
+            <PopUpProvider>
               <PersonalReferences client={client} threadId={threadId}>
                 {words}
               </PersonalReferences>
               <Where />
-            </ToastProvider>
+            </PopUpProvider>
           </WorkspaceProvider>
         ),
       },
@@ -181,7 +181,7 @@ it("opens unloaded targets at their parent, keeps the gone visibly gone, and ret
   // The request's first lookup fails: the chip stays a link and says so.
   await act(async () => chip(container, "the ask").click());
   await vi.waitFor(
-    () => expect(document.body.textContent).toContain("Couldn't open this. Try again."),
+    () => expect(document.body.textContent).toContain("Couldn’t open this. Try again."),
     { timeout: 1000 },
   );
   expect(chip(container, "the ask").getAttribute("data-reference-state")).toBe("failed");

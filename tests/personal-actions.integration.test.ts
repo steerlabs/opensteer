@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createId, RequestIdSchema } from "../packages/core/src/index.js";
+import { createId, ModelSelectionSchema, RequestIdSchema } from "../packages/core/src/index.js";
 import { personalDeploymentOwner } from "../packages/database/src/index.js";
 import { cloneTestDatabase } from "../packages/database/src/test-database.test-support.js";
 import { HarnessRegistry } from "../packages/harness/src/index.js";
@@ -17,6 +17,7 @@ import {
 } from "../packages/protocol/src/index.js";
 import { chromium, type Page } from "playwright-core";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { askSearchParam } from "../apps/web/src/components/workspace/paths.js";
 import { buildTestWeb } from "../apps/host/src/runtime/web-distribution.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import { RunFileRelay } from "../apps/host/src/agents/run-file-relay.js";
@@ -25,7 +26,7 @@ import {
   testNativeFsHelperBinary,
 } from "../apps/host/src/threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../apps/host/src/threads/rooted-file-reader.js";
-import { writeStamp, writePreview } from "../apps/host/src/ui/ui-builds.test-support.js";
+import { writeStamp } from "../apps/host/src/ui/ui-builds.test-support.js";
 import {
   commandHome,
   type CommandHomeOptions,
@@ -76,7 +77,7 @@ async function withRequestPage(
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(origin + "/?needs-you=" + requestId);
+    await page.goto(`${origin}/?${askSearchParam}=${requestId}`);
     await check(page);
     expect(errors).toEqual([]);
   } finally {
@@ -140,7 +141,6 @@ it("keeps Standard active until the person confirms the requested interface buil
     const folder = join(host.agentHome.path, path);
     await mkdir(folder, { recursive: true });
     await writeStamp(folder);
-    await writePreview(folder);
     await writeFile(
       join(folder, "index.html"),
       "<!doctype html><title>Test</title><p>Selected interface test only</p>",
@@ -187,14 +187,7 @@ it("keeps Standard active until the person confirms the requested interface buil
       ).platforms.web.active;
     expect(await active()).toBeNull();
     await withRequestPage(host, requestId, async (page) => {
-      await page.getByRole("button", { name: "Review interface", exact: true }).click();
-      const restore = page.getByRole("button", { name: "Restore interface", exact: true });
-      await restore.waitFor();
-      expect(await active()).toBeNull();
-      expect(
-        (await call(client, "opensteer_request_read", { requestId })).structuredContent,
-      ).toMatchObject({ request: { status: "pending", waitingFor: "person-action" } });
-      await restore.click();
+      await page.getByRole("button", { name: "Use this interface", exact: true }).click();
       await page.getByText("Selected interface test only").waitFor();
     });
     const outcome = await call(client, "opensteer_request_read", { requestId, waitMs: 10_000 });
@@ -504,18 +497,20 @@ it.each([
       mode === "live" ? "authentication-required" : "ready",
     );
     if (mode !== "live") {
-      const created = await runtime.api["commands.dispatch"]({
-        type: "thread.create",
+      const created = await store.createThread({
+        createdBy: ownerId,
         environmentId,
         harnessInstanceId,
         idempotencyKey: randomUUID(),
         title: "Waiting for Muse",
-        modelSelection: { modelId: "muse-test", options: {}, providerId: "meta" },
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "muse-test",
+          options: {},
+          providerId: "meta",
+        }),
       });
-      if (!created.ok) throw new Error(created.error.message);
-      if (created.data.type !== "thread.create") throw new Error("Unexpected result");
       const warning = (await store.requests.createHomeAuthRequest({
-        originatingThreadId: created.data.thread.id,
+        originatingThreadId: created.thread.id,
         requestedBy: ownerId,
         harnessId: "muse",
         harnessLabel: "Account 1",

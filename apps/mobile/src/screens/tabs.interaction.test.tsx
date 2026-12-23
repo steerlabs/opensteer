@@ -740,17 +740,17 @@ describe("one mixed grid", () => {
     expect(marks("Le Petit Jardin")).toMatchObject({ dataset: { acting: "false" } });
   });
 
-  // Build the new architecture's question waits on the person, so its mark says so.
+  // Build the new architecture's question waits on the person, which its own row and task say.
   it("opens an agent's task from its mark, named by its task and state, and the card its tab", async () => {
     const { container, host } = await mount();
     const line = card(container, "Le Petit Jardin");
     const mark = [...line.querySelectorAll("button")].find(
-      (each) => each.getAttribute("aria-label") === "Build the new architecture, Asking",
+      (each) => each.getAttribute("aria-label") === "Build the new architecture, Holds this tab",
     );
     expect(mark).toBeDefined();
-    // The mark is its own control over the picture, not inside the press, and says what it waits for.
+    // The mark is its own control over the picture, not inside the press.
     expect(row(container, "Le Petit Jardin").contains(mark!)).toBe(false);
-    expect(mark!.textContent).toBe("Needs you");
+    expect(mark!.textContent).toBe("");
     // Everything else the tab can do is in the menu holding its card opens.
     expect(container.querySelector('[aria-label="Le Petit Jardin actions"]')).not.toBeNull();
     await press(mark!);
@@ -1485,7 +1485,7 @@ describe("the tab sheet over a tab", () => {
     const line = row(container, "Le Petit Jardin").parentElement!;
     await press(
       [...line.querySelectorAll("button")].find(
-        (each) => each.getAttribute("aria-label") === "Build the new architecture, Asking",
+        (each) => each.getAttribute("aria-label") === "Build the new architecture, Holds this tab",
       )!,
     );
     expect(harness.dispatch).toEqual([
@@ -1513,7 +1513,7 @@ describe("the tab sheet over a tab", () => {
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
-    await press(button(container, "Build the new architecture, Asking"));
+    await press(button(container, "Build the new architecture, Holds this tab"));
     expect(harness.goBack).toBe(1);
     expect(pushes()).toEqual([]);
     await press(scope(container, "All tabs"));

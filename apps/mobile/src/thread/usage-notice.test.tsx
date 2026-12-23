@@ -29,6 +29,11 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (styles: object) => styles },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+}));
+vi.mock("../ui/motion.js", () => ({ enter: undefined, exit: undefined }));
+vi.mock("../ui/action-line.js", () => ({ useSaidOnce: () => undefined }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -64,9 +69,7 @@ it("keeps a dismissed limit hidden across launches, and says the next one", asyn
     act(() => container.querySelector<HTMLButtonElement>("button")?.click());
     expect(open).toHaveBeenCalledOnce();
 
-    act(() =>
-      container.querySelector<HTMLButtonElement>('[aria-label="Dismiss usage notice"]')?.click(),
-    );
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click());
     expect(container.textContent).toBe("");
 
     await launch();

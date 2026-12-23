@@ -147,13 +147,13 @@ export const Viewfinder = memo(function Viewfinder({
       </button>
       {pictureFailed ? (
         <button
-          aria-label={`Retry the picture of ${name}`}
+          aria-label={`Try the picture of ${name} again`}
           className="viewfinder__retry"
           onClick={() => {
             setPictureFailed(false);
             setPictureAttempt((attempt) => attempt + 1);
           }}
-          title="Retry"
+          title="Try again"
           type="button"
         >
           <Icon name="repeat" />

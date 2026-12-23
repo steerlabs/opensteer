@@ -1006,10 +1006,10 @@ integration("Runs that outlive their connection", () => {
     for (const mutation of [
       {
         environmentId: active.environmentId,
-        harnessInstanceId: active.harnessInstanceId,
-        modelSelection,
         title: "Refuse during preparation",
-        type: "thread.create" as const,
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId: active.harnessInstanceId, modelSelection },
       },
       {
         harnessInstanceId: active.harnessInstanceId,

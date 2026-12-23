@@ -28,7 +28,7 @@ const shell = vi.hoisted(() => ({
     },
     dispatch: vi.fn(),
   },
-  reportActionError: vi.fn(),
+  reportFailure: vi.fn(),
   snapshot: {
     browserProfiles: [{ id: "personal", name: "Personal", revision: 1 }],
   },
@@ -68,7 +68,7 @@ it("keeps a failed approval beside the selected profile and retries without an e
     "Couldn't confirm your answer was sent.",
   );
   expect(selected()).not.toBeNull();
-  expect(shell.reportActionError).not.toHaveBeenCalled();
+  expect(shell.reportFailure).not.toHaveBeenCalled();
   await act(async () => submit().click());
   expect(shell.hostClient.dispatch).toHaveBeenCalledTimes(2);
   expect(container.querySelector('[role="alert"]')).toBeNull();

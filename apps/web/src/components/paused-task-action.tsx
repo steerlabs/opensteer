@@ -85,7 +85,7 @@ export function PausedTaskAction({
         ) : null}
         {checkAgain ? (
           <button className="btn" disabled={blocked} onClick={() => void check()} type="button">
-            {busy === "check" ? "Checking…" : "Check again"}
+            {busy === "check" ? "Checking…" : "Try again"}
           </button>
         ) : null}
         <button

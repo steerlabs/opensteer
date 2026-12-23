@@ -123,7 +123,7 @@ async function editAccess(page: HTMLElement) {
   await act(async () => edit()!.click());
 }
 const status = (container: HTMLElement) =>
-  container.querySelector(".connected-agent__status")?.textContent ?? "";
+  container.querySelector(".connected-agent__status-label")?.closest(".notice")?.textContent ?? "";
 
 describe("Connected agents list", () => {
   it("says who is connected and what each can use, then the disconnected ones with their outcome", async () => {
@@ -131,15 +131,15 @@ describe("Connected agents list", () => {
     const page = await mount(host);
     await vi.waitFor(() => expect(page.textContent).toContain("Grok"));
     expect(page.querySelector("h1")?.textContent).toBe("Connected agents");
-    // The person's own list: names plain, most recently used first; one that has done nothing
-    // this app knows of says what it can use.
+    // The person's own list: names plain, the newest added first; one that has done nothing this
+    // app knows of says what it can use.
     expect(rows(page, "Connected")).toEqual([
-      ["Claude Code", "Tasks · Auto"],
-      ["Errand", "Nothing chosen · Supervised"],
       ["Grok", "Shopping profile · Supervised"],
       ["Claude", "Everything · Full access"],
-      ["ChatGPT", "Nothing chosen · Supervised"],
       ["Trip planner", "Tasks · Auto"],
+      ["Errand", "Nothing chosen · Supervised"],
+      ["Claude Code", "Tasks · Auto"],
+      ["ChatGPT", "Nothing chosen · Supervised"],
     ]);
     // Disconnected agents stay out of the way until asked for.
     expect(rows(page, "Disconnected")).toEqual([]);
@@ -168,7 +168,7 @@ describe("Connected agents list", () => {
         : row(id)?.querySelector(".agent-row__end .agent-row__dot--asking")
           ? "asking"
           : null;
-    await act(async () => host!.mockAgentWork({ livePanel: "needs-you" }));
+    await act(async () => host!.mockAgentWork({ livePanel: "asking" }));
     await vi.waitFor(() => expect(dot(chatgpt)).toBe("working"));
     expect(row(chatgpt)?.querySelector(".agent-row__mark .working-ring")).not.toBeNull();
     expect(dot(claude)).toBe("asking");
@@ -433,9 +433,7 @@ describe("one connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("Shop helper"));
     expect(status(page)).toContain("Stopping its work");
     expect(status(page)).toContain("“Shop helper” already can’t use anything");
-    expect(page.querySelector(".connected-agent__uncertain")?.textContent).toContain(
-      "Check its last action",
-    );
+    expect(page.textContent).toContain("Check its last action");
     expect(page.textContent).not.toContain("Remove from list");
     expect(page.textContent).not.toContain("Disconnect “Shop helper”");
   });
@@ -444,7 +442,7 @@ describe("one connected agent", () => {
     host = seeded();
     const page = await mount(host, `${base}/${oldNotes}`);
     await vi.waitFor(() => expect(status(page)).toContain("Disconnected"));
-    expect(page.querySelector(".connected-agent__uncertain")).toBeNull();
+    expect(page.textContent).not.toContain("Check its last action");
     expect(buttonNamed(page, "Remove from list")).toBeTruthy();
   });
 

@@ -145,7 +145,6 @@ export interface DesktopNotificationServiceOptions {
   readonly selectedDeploymentId: () => DeploymentId | null;
   readonly isEnabled?: (deploymentId: DeploymentId) => boolean;
   readonly localDeviceId?: (deploymentId: DeploymentId) => string | null;
-  readonly onNotification?: (deploymentId: DeploymentId) => void;
   readonly presenter: Pick<DesktopNotificationPresenter, "show">;
   readonly transport: DesktopNotificationTransport;
   readonly schedule?: (run: () => void, delayMs: number) => () => void;
@@ -464,7 +463,6 @@ export class DesktopNotificationService {
     }
     const frame = HostToClientMessageSchema.safeParse(parsedJson);
     if (!frame.success || frame.data.type !== "host.notification") return;
-    this.#options.onNotification?.(deploymentId);
     const notification = frame.data.notification;
     if (
       notification.kind === "device-connected" &&

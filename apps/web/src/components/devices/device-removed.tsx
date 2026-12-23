@@ -157,7 +157,7 @@ export function DeviceSignInScreen({
               onClick={retry}
               type="button"
             >
-              Retry
+              Try again
             </button>
           </>
         ) : (

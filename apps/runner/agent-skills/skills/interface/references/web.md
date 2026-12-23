@@ -1,28 +1,14 @@
 # Web and desktop interface
 
-A build must keep Settings → General → Interface, the task review notice and the Home's recovery controls reachable. An applied build is served before sign-in, so personal data and credentials stay out of its files and screenshot.
+Keep the app mounted in `#root`, the startup and consent routes intact and Settings → General → Interface reachable. Files contain no personal data or credentials. A custom build acts as the signed-in owner.
 
-## Source
+## Build and publish
 
-- `opensteer_state` with `area: "ui"` gives the Home's `sourceRevision` and `platforms.web`; check it again right before publishing. A build needs the correct source revision.
-- The repository lives at `<Agent home>/ui/opensteer` on the Home computer, cloned from `https://github.com/steerlabs/opensteer` on first use, with a custom branch from the Home's revision. It keeps the commits of every proposal and is needed for future updates; never overwrite an existing checkout.
-- An update starts from the saved custom commit (`active.review.customRevision`, or the `custom` branch for older builds), in a separate checkout on a new branch, with the new Opensteer revision integrated. Keep the old branch, unpublished work and other previews. Missing source, a blocker or a meaningful design choice goes to the person with `ask_person` in this task.
-
-## Build
-
-From the checkout root, `git update-ref refs/opensteer/upstream <sourceRevision>` records the actual upstream base. Then `pnpm install --frozen-lockfile`, `pnpm --filter @opensteer/web typecheck`, commit the proposal on its branch with a clean working tree, and build into a fresh folder in Agent home:
-
-```sh
-pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist-<unique>" --emptyOutDir
-```
-
-- The build writes `opensteer-interface.json` with the upstream and custom revisions; never edit it.
-- The output root needs `opensteer-preview.png`, a representative screenshot of the proposed commit with sample data (at most 2 MiB and 16 megapixels). The dev app's `VITE_OPENSTEER_USE_MOCK=true` provides sample data; mock mode stays out of the production build.
-- Content-hashed filenames under `assets/` let an open tab still load chunks after a switch.
-
-## Publish
-
-`opensteer_command` with `type: "ui.publish"`, `platform: "web"`, the output folder's Agent home relative `path` and `activate: false`. Publish an update from the task that made the previous build, or its delegate, to keep that build's connections. The draft then appears in `opensteer_state`; even a conflict-free build waits for the person's approval.
+1. Read `opensteer_state` with `area: "ui"`. The base is the exact Home `sourceRevision`. The saved commit is `platforms.web.active.customRevision`.
+2. Keep the source on the main computer in `<Agent home>/ui/opensteer`, cloned from https://github.com/steerlabs/opensteer. Fetch the base if necessary. The Home keeps an automatic merge as `<Agent home>/ui/updates/<commit>.bundle`. If the saved commit is missing, fetch its release, then `git fetch ../updates/<commit>.bundle refs/heads/interface`.
+3. Work on a separate branch in a separate checkout. Keep uncommitted work intact. Merge the Home revision, resolve conflicts and check the result. Commit and retain the commit in `ui/opensteer`. Ask the person about any missing source or unresolved design choice.
+4. From a clean tree, run `pnpm install --frozen-lockfile`, then `OPENSTEER_INTERFACE_BASE=<sourceRevision> pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist-<unique>" --emptyOutDir`. Keep the generated stamp and hashed asset names.
+5. Publish the folder relative to Agent home with `ui.publish`, platform `web`, `activate: false` and the source `fromBuildId` when applicable. Ask for the exact switch as described in the skill.
 
 ## Runtime
 
@@ -32,11 +18,7 @@ an iframe. Both act as the signed-in person. A call answers `{ version, result }
 is `completed` with the tool's `value`, or `refused`, `failed`, `unknown` (it may have taken
 effect: read before trying again) or `pending`, with a `reason` (a refusal's `code` too).
 
-If the window shows **Standard here**, open **View → Interface Settings…** for the
-reason and a local retry. **View → Use Standard Interface…** switches desktop and
-web together after confirmation. **Restore Custom Interface…** opens the previous
-version for review. Browser recovery is local to the session. Use `/?safe-mode=1`
-to enter and `/?safe-mode=0` to leave.
+**View → Use Standard…** works even if the app cannot mount. **Use Custom** returns to the previous selection. In a browser use `/?safe-mode=1` to enter Standard and `/?safe-mode=0` to leave.
 
 ## Let Voice understand a custom page
 

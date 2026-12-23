@@ -57,7 +57,6 @@ import {
 } from "@opensteer/agent-tools/tools";
 import { ThreadReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import {
-  needsYouPage,
   TriggerStore,
   dispatchNodeStop,
   TabStore,
@@ -499,7 +498,7 @@ describeStore("agents answering task questions", (it) => {
     });
   });
 
-  it("delivers the parent's answer to the waiting Run with agent attribution and clears Needs you", async ({
+  it("delivers the parent's answer to the waiting Run with agent attribution and leaves nothing waiting", async ({
     storeFixture,
   }) => {
     const s = await questionTask(storeFixture, "question-answer");
@@ -529,7 +528,10 @@ describeStore("agents answering task questions", (it) => {
         title: s.f.thread.title,
       },
     });
-    expect((await needsYouPage(storeFixture.database, { userId: s.f.userId })).entries).toEqual([]);
+    expect(
+      (await storeFixture.store.requests.waitingOnUserPage({ userId: s.f.userId, limit: 100 }))
+        .requests,
+    ).toEqual([]);
     expect(
       await storeFixture.database
         .selectFrom("runs")
@@ -747,41 +749,50 @@ describeStore("agents answering task questions", (it) => {
     expect((await storeFixture.store.requests.get(s.request.id))?.status).toBe("fulfilled");
   });
 
-  it("queues one Host-authored notice and cancels it if the question settles before it is taken", async ({
-    storeFixture,
-  }) => {
-    const s = await questionTask(storeFixture, "question-notice");
-    await Promise.all([
-      deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false),
-      deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false),
-    ]);
-    expect(
-      await storeFixture.database
+  for (const paused of [true, false])
+    it(`delivers one question and only withdraws it while pending (paused: ${paused})`, async ({
+      storeFixture,
+    }) => {
+      const s = await questionTask(storeFixture, "question-notice");
+      if (paused)
+        await storeFixture.database
+          .updateTable("threads")
+          .set({ inputQueuePaused: true, inputQueuePausedBy: s.f.userId })
+          .where("id", "=", s.f.thread.id)
+          .execute();
+      await Promise.all([
+        deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false),
+        deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false),
+      ]);
+      expect(
+        await storeFixture.database
+          .selectFrom("taskQuestionNotices")
+          .select("messageId")
+          .where("requestId", "=", s.request.id)
+          .execute(),
+      ).toEqual([{ messageId: expect.any(String) }]);
+      const row = await storeFixture.database
         .selectFrom("taskQuestionNotices")
-        .select("messageId")
+        .innerJoin("messages", "messages.id", "taskQuestionNotices.messageId")
+        .selectAll("messages")
         .where("requestId", "=", s.request.id)
-        .execute(),
-    ).toEqual([{ messageId: expect.any(String) }]);
-    const row = await storeFixture.database
-      .selectFrom("taskQuestionNotices")
-      .innerJoin("messages", "messages.id", "taskQuestionNotices.messageId")
-      .selectAll("messages")
-      .where("requestId", "=", s.request.id)
-      .executeTakeFirstOrThrow();
-    expect(row.author).toMatchObject({ kind: "platform", cause: "task-question" });
-    expect(JSON.stringify(row.content)).toContain("opensteer_request_answer");
-    await s.respond();
-    await s.dispatch();
-    await cancelSettledTaskQuestionNotice(storeFixture.database, s.request.id);
-    expect(
-      await storeFixture.database
-        .selectFrom("threadInputs")
-        .select("state")
-        .where("messageId", "=", row.id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ state: "cancelled" });
-    await deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false);
-  });
+        .executeTakeFirstOrThrow();
+      expect(row.author).toMatchObject({ kind: "platform", cause: "task-question" });
+      expect(JSON.stringify(row.content)).toContain("opensteer_request_answer");
+      const notice = () =>
+        storeFixture.database
+          .selectFrom("threadInputs")
+          .select(["state", "runId"])
+          .where("messageId", "=", row.id)
+          .executeTakeFirstOrThrow();
+      const claimed = { state: "claimed", runId: s.f.runId };
+      expect(await notice()).toEqual(paused ? { state: "pending", runId: null } : claimed);
+      await s.respond();
+      await s.dispatch();
+      await cancelSettledTaskQuestionNotice(storeFixture.database, s.request.id);
+      expect(await notice()).toEqual(paused ? { state: "cancelled", runId: null } : claimed);
+      await deliverTaskQuestionNotice(storeFixture.database, s.request.id, () => false);
+    });
 
   it("delivers a waiting parent's question through opensteer_task_wait without a second notice", async ({
     storeFixture,
@@ -1607,14 +1618,21 @@ describeStore("shaped agent task tools", (it) => {
       s.status(),
       storeFixture.store.drainAssignmentReturn(s.assignmentId),
     ]);
-    expect(read.result).toBe("42");
-    expect(await s.returns()).toEqual([]);
+    const returns = await s.returns();
     const row = await storeFixture.database
       .selectFrom("delegations")
       .select(["resultStatus", "resultReason"])
       .where("id", "=", s.assignmentId)
       .executeTakeFirstOrThrow();
-    expect(row).toEqual({ resultStatus: "delivered", resultReason: "read-by-assigner" });
+    if ("delivery" in read && read.delivery === "returned-here") {
+      expect(read.result).toBe("42");
+      expect(returns).toEqual([]);
+      expect(row).toEqual({ resultStatus: "delivered", resultReason: "read-by-assigner" });
+    } else {
+      expect(read).toMatchObject({ delivery: "inbox-claimed", result: null });
+      expect(returns).toEqual([expect.objectContaining({ state: "claimed", runId: s.f.runId })]);
+      expect(row).toEqual({ resultStatus: "delivered", resultReason: null });
+    }
   });
 
   it("does not consume a result for another caller", async ({ storeFixture }) => {
@@ -2271,10 +2289,57 @@ describeStore("shaped agent task tools", (it) => {
     expect((await s.read()).thread).toMatchObject({ title: "New title", doneAt: null });
   });
 
-  it("keeps the created task if the initial message fails and retries on that task", async ({
+  it("keeps a forced access mode local to the task and remembers a genuine change", async ({
     storeFixture,
   }) => {
-    const f = await storeFixture.startRunFixture("partial-create");
+    const f = await storeFixture.startRunFixture("forced-mode");
+    const { store } = storeFixture;
+    const { threads } = setup(storeFixture, f);
+    await storeFixture.recordReadyHarnessCatalog(f.environmentId, f.harnessInstance);
+    const person = { kind: "person" as const, userId: f.userId };
+    const selection = {
+      harnessInstanceId: f.harnessInstance.id,
+      modelSelection: testModelSelection,
+    };
+    const preferences = () => store.getExecutionPreferences(f.userId);
+    const start = (accessMode?: "approval-required" | "full-access") =>
+      threads.start(person, {
+        type: "thread.start",
+        idempotencyKey: randomUUID(),
+        environmentId: f.environmentId,
+        content: [{ type: "text", text: "New task" }],
+        ...(accessMode ? { execution: { ...selection, accessMode } } : {}),
+      });
+    const send = () =>
+      threads.sendMessage(person, {
+        type: "thread.sendMessage",
+        threadId: f.thread.id,
+        idempotencyKey: randomUUID(),
+        delivery: "queue",
+        content: [{ type: "text", text: "Next turn" }],
+        execution: { ...selection, accessMode: "approval-required" },
+      });
+    const modes = vi
+      .spyOn(threads.options.runners, "harnessAccessModes")
+      .mockReturnValue(["approval-required"]);
+    await start("approval-required");
+    expect((await preferences()).accessMode).toBe("approval-required");
+    modes.mockReturnValue(ThreadAccessModeSchema.options);
+    await start("full-access");
+    expect((await preferences()).accessMode).toBe("full-access");
+    modes.mockReturnValue(["approval-required"]);
+    expect((await start("approval-required")).thread.accessMode).toBe("approval-required");
+    await send();
+    expect(await preferences()).toMatchObject({ accessMode: "full-access", history: [selection] });
+    modes.mockReturnValue(ThreadAccessModeSchema.options);
+    expect((await start()).thread.accessMode).toBe("full-access");
+    await send();
+    expect((await preferences()).accessMode).toBe("approval-required");
+    expect((await start()).thread.accessMode).toBe("approval-required");
+  });
+
+  it("replays a standalone start after the acknowledgement is lost", async ({ storeFixture }) => {
+    const f = await storeFixture.startRunFixture("standalone-replay");
     const s = setup(storeFixture, f);
     const input = opensteer_task_create.input.parse({
       message: "Start this task",
@@ -2285,32 +2350,33 @@ describeStore("shaped agent task tools", (it) => {
       operationKey: randomUUID(),
       input: { ...input, create: true as const },
     };
-    const sends = vi
-      .spyOn(s.threads, "sendInput")
-      .mockRejectedValueOnce(new OpensteerError({ code: "conflict", message: "Not ready" }));
-    const created = await s.product.opensteer_task_delegate(call);
-    expect(opensteer_task_create.output.parse(productToolOutput(created))).toMatchObject({
-      taskId: created.threadId,
-      disposition: "unconfirmed",
-      runId: null,
-      next: expect.stringContaining("Task created"),
+    const start = s.commands.startThread.bind(s.commands);
+    const accepted = vi.spyOn(s.commands, "startThread").mockImplementationOnce(async (...args) => {
+      await start(...args);
+      throw new Error("Lost the response");
     });
+    await expect(s.product.opensteer_task_delegate(call)).rejects.toThrow(/may have happened/);
+    expect(accepted).toHaveBeenCalledTimes(1);
+    // The caller supplies the same operation key again. The Home has a committed receipt.
     const retry = await s.product.opensteer_task_delegate(call);
-    expect(sends).toHaveBeenCalledTimes(2);
-    expect(retry).toMatchObject({
-      threadId: created.threadId,
+    expect(opensteer_task_create.output.parse(productToolOutput(retry))).toMatchObject({
+      taskId: retry.threadId,
       initialMessageId: expect.any(String),
+      disposition: "run-queued",
     });
-    expect(await s.product.opensteer_task_delegate(call)).toMatchObject({
-      threadId: created.threadId,
+    await expect(s.product.opensteer_task_delegate(call)).resolves.toMatchObject({
+      threadId: retry.threadId,
       initialMessageId: "initialMessageId" in retry && retry.initialMessageId,
     });
+    await expect(
+      s.product.opensteer_task_delegate({ ...call, input: { ...call.input, message: "Other" } }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("keeps the task and does not repeat an initial send whose outcome is unknown", async ({
+  it("never repeats a standalone start whose outcome the door cannot confirm", async ({
     storeFixture,
   }) => {
-    const f = await storeFixture.startRunFixture("uncertain-create");
+    const f = await storeFixture.startRunFixture("standalone-unknown");
     const s = setup(storeFixture, f);
     const input = opensteer_task_create.input.parse({ message: "Start this task" });
     const call = {
@@ -2318,13 +2384,11 @@ describeStore("shaped agent task tools", (it) => {
       operationKey: randomUUID(),
       input: { ...input, create: true as const },
     };
-    const sends = vi
-      .spyOn(s.threads, "sendInput")
+    const starts = vi
+      .spyOn(s.commands, "startThread")
       .mockRejectedValueOnce(new Error("Lost the response"));
-    const first = await s.product.opensteer_task_delegate(call);
-    const retry = await s.product.opensteer_task_delegate(call);
-    expect(retry).toMatchObject({ threadId: first.threadId, disposition: "unconfirmed" });
-    expect(sends).toHaveBeenCalledTimes(1);
+    await expect(s.product.opensteer_task_delegate(call)).rejects.toThrow(/may have happened/);
+    expect(starts).toHaveBeenCalledTimes(1);
   });
 
   it("separates unconfirmed stops from interrupted Runs", async ({ storeFixture }) => {
@@ -3442,7 +3506,7 @@ describeStore("person tools from delegated work", (it) => {
     expect(await above(topCaller)).toEqual([f.thread.id]);
   });
 
-  it("lets a Run inside the delegator message the person in its own task and ask them through Needs you", async ({
+  it("lets a Run inside the delegator message the person in its own task and ask them there", async ({
     storeFixture,
   }) => {
     const { f, s, delegate, worker } = await delegation(storeFixture, "reach-person");
@@ -3473,13 +3537,13 @@ describeStore("person tools from delegated work", (it) => {
       operationKey: randomUUID(),
     });
     expect(asked.status).toBe("pending");
-    const entry = (await needsYouPage(storeFixture.database, { userId: f.userId })).entries.find(
-      ({ request }) => request.id === asked.requestId,
-    );
+    const entry = (
+      await storeFixture.store.requests.waitingOnUserPage({ userId: f.userId, limit: 100 })
+    ).requests.find(({ request }) => request.id === asked.requestId);
     // It reaches the person under the task they find in their list.
     expect(entry).toMatchObject({
       request: { originatingThreadId: inside.threadId },
-      navigation: { kind: "task", threadId: f.thread.id },
+      assignments: [{ parentThreadId: f.thread.id }],
     });
   });
 

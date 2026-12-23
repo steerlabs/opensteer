@@ -85,7 +85,7 @@ describe("a tab a connected agent uses", () => {
     await act(async () => goTo!(`/${tabSearch(tabOf(grok))}`));
     await vi.waitFor(() => expect(document.querySelector(".place")).not.toBeNull());
     expect(document.querySelector(".place [role=status] button")).toBeNull();
-    expect(button("Answer")).toBeUndefined();
+    expect(document.querySelector(".place")!.textContent).not.toContain("Answer");
     await vi.waitFor(() => expect(marks(grok).length).toBeGreaterThan(0));
     // Not at work while it waits on the person: no ring.
     expect(marks(grok)[0]!.querySelector(".working-ring")).toBeNull();
@@ -130,7 +130,7 @@ describe("what a connected agent asks the person itself", () => {
     await act(async () => button("Open the page")!.click());
     await vi.waitFor(() => expect(document.querySelector(".place--page")).not.toBeNull());
     // Nothing is drawn over the page; the agent's mark on the tab leads back to the question.
-    expect(button("Answer")).toBeUndefined();
+    expect(document.querySelector(".place")!.textContent).not.toContain("Answer");
     const mark = () =>
       document.querySelector<HTMLButtonElement>(
         `.occupant-mark--agent[data-connection-id="${claude}"]`,
@@ -292,7 +292,7 @@ describe("who a connected agent is", () => {
 
   it("says when verification was withdrawn and offers Disconnect once", async () => {
     const container = await agentPage(8);
-    expect(container.querySelector(".agent-who__notice")?.textContent).toMatch(
+    expect(container.querySelector(".agent-who__notice-title")?.textContent).toMatch(
       /^No longer verified since /u,
     );
     expect(container.querySelector(".agent-who--verified")).toBeNull();

@@ -1,8 +1,12 @@
 import {
-  assertDraftReplyLogin,
+  assertDraftLogin,
   changedTaskDraft,
+  DraftPickSchema,
+  keptPick,
+  samePick,
   messageStorageFingerprint,
   WorkspaceDraftTargetSchema,
+  type DraftPick,
 } from "@opensteer/client/host";
 import { withPlace } from "@opensteer/client/composer-shelf";
 import {
@@ -10,8 +14,7 @@ import {
   mutateBrowserMessageRecord,
   storageUnavailable,
 } from "../host/message-outbox-records.js";
-import { SavedTaskStartSchema, retireTaskStarts } from "./home/task-start.js";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import {
   ContentPartSchema,
@@ -69,16 +72,15 @@ const DraftSchema = z.object({
   /** Why a send was refused after its composer closed, until the draft is opened. */
   refusal: z.string().optional(),
   recoveredSendKeys: z.array(z.string().max(255)).max(40).optional(),
-  startGeneration: z.string().optional(),
-  startPending: z.boolean().optional(),
-  startScope: z.string().optional(),
-  start: SavedTaskStartSchema.optional().catch(undefined),
+  /** The AI picked for this message. Alone it is kept, but it is nothing written. */
+  pick: DraftPickSchema.optional().catch(undefined),
   text: z.string(),
   updatedAt: z.number(),
 });
 
 export type DraftFile = z.infer<typeof FileSchema>;
-export type ComposerDraft = Omit<z.infer<typeof DraftSchema>, "files" | "places"> & {
+export type ComposerDraft = Omit<z.infer<typeof DraftSchema>, "files" | "pick" | "places"> & {
+  readonly pick?: DraftPick | undefined;
   readonly files: readonly DraftFile[];
   readonly places?: readonly PlaceContentPart[] | undefined;
 };
@@ -103,6 +105,7 @@ export interface ReturnedToDraft {
   readonly quote?: z.infer<typeof QuoteSchema> | null;
   /** Why it came back, shown when the draft is read. */
   readonly reason?: string;
+  readonly pick?: DraftPick | undefined;
 }
 
 export interface TaskDraftRow {
@@ -154,11 +157,6 @@ export function holdsContent(draft: ComposerDraft): boolean {
   );
 }
 
-function holdsTaskStart(draft: ComposerDraft): boolean {
-  // An older draft can have a journal without an explicit pending flag.
-  return Boolean(draft.start || (draft.startGeneration && draft.startPending !== false));
-}
-
 /** Whether two drafts say the same thing; being looked at is not an edit. */
 function sameDraft(first: ComposerDraft, second: ComposerDraft): boolean {
   const content = ({ updatedAt: _updatedAt, revision: _revision, ...draft }: ComposerDraft) =>
@@ -186,7 +184,6 @@ export type DraftStorage = Pick<Storage, "getItem" | "key" | "removeItem" | "set
 export function createComposerDraftStore(
   resolveStorage: () => DraftStorage | null,
   now: () => number = Date.now,
-  onRetire?: (key: string) => void,
 ) {
   /** Drafts storage refused: they last until this window closes. */
   const unsaved = new Map<string, string>();
@@ -291,11 +288,7 @@ export function createComposerDraftStore(
       revision: revision ?? globalThis.crypto.randomUUID(),
       replyScope: revision ? draft.replyScope : undefined,
     };
-    const value = JSON.stringify(
-      key.includes(":task:") && !draft.startGeneration && holdsContent(draft)
-        ? { ...revised, startGeneration: globalThis.crypto.randomUUID(), startPending: false }
-        : revised,
-    );
+    const value = JSON.stringify(revised);
     try {
       const store = storage();
       if (!store) throw new Error("No storage.");
@@ -308,15 +301,13 @@ export function createComposerDraftStore(
     }
   };
 
-  const clear = (key: string, retire = true): boolean => {
+  const clear = (key: string, pick?: DraftPick): boolean => {
     const recoveredSendKeys = read(key)?.recoveredSendKeys;
-    const saved = recoveredSendKeys?.length
-      ? write(key, { text: "", files: [], quote: null, updatedAt: now(), recoveredSendKeys }, false)
-      : remove(key);
-    if (saved) {
-      publish();
-      if (retire && key.includes(":task:")) onRetire?.(key);
-    }
+    const saved =
+      recoveredSendKeys?.length || pick
+        ? write(key, { ...blank(), updatedAt: now(), recoveredSendKeys, pick }, false)
+        : remove(key);
+    if (saved) publish();
     return saved;
   };
 
@@ -327,8 +318,7 @@ export function createComposerDraftStore(
     for (const key of keys(start)) {
       const draft = read(key);
       const name = key.slice(start.length);
-      if (!draft || (!holdsContent(draft) && !(name.startsWith("task:") && holdsTaskStart(draft))))
-        continue;
+      if (!draft || !holdsContent(draft)) continue;
       const open = opened.has(key);
       if (name.startsWith("thread:")) {
         if (!open) replies.add(decodeURIComponent(name.slice("thread:".length)));
@@ -343,19 +333,6 @@ export function createComposerDraftStore(
     }
     tasks.sort((first, second) => second.updatedAt - first.updatedAt);
     return tasks.length === 0 && replies.size === 0 ? emptyIndex : { replies, tasks };
-  };
-
-  const matches = (held: ComposerDraft, expected: ComposerDraft): boolean => {
-    if (expected.revision && expected.revision !== held.revision) return false;
-    if (expected.startGeneration && expected.startGeneration !== held.startGeneration) return false;
-    const revision = ({
-      startGeneration: _generation,
-      startPending: _pending,
-      startScope: _scope,
-      editReserved: _reserved,
-      ...draft
-    }: ComposerDraft) => draft;
-    return sameDraft(revision(held), revision(expected));
   };
 
   const durableDraft = (key: string): ComposerDraft | null => {
@@ -376,20 +353,27 @@ export function createComposerDraftStore(
         ? editId
         : null;
     },
-    bindReply(key: string, scope: string, revision: string): void {
+    /** The login that sends this revision, so another one never sends it again. */
+    bindSend(key: string, scope: string, revision: string): void {
       const draft = durableDraft(key);
       if (draft?.revision !== revision) throw changedTaskDraft();
-      assertDraftReplyLogin(draft.replyScope, scope);
+      assertDraftLogin(draft.replyScope, scope);
       if (
         draft.replyScope === undefined &&
         !write(key, { ...draft, replyScope: scope }, false, true)
       )
         throw storageUnavailable();
     },
-    durableTaskStartGeneration(key: string): string | undefined {
-      const store = storage();
-      if (!store) throw new Error("No draft storage.");
-      return parse(store.getItem(key))?.startGeneration;
+    /** Replaces the pick while it still is `expected`. It is no part of the draft's revision. */
+    writePick(key: string, pick: DraftPick | undefined, expected: DraftPick | undefined): boolean {
+      const held = read(key);
+      if (!samePick(held?.pick, expected)) return false;
+      const saved =
+        pick || (held && (holdsContent(held) || held.editReserved || held.recoveredSendKeys))
+          ? write(key, { ...(held ?? blank()), pick }, true, held !== null)
+          : remove(key);
+      publishContent();
+      return saved;
     },
     /** Forgets every draft on this device; signing out leaves nothing behind. */
     clearAll(): void {
@@ -421,67 +405,6 @@ export function createComposerDraftStore(
         if (receive && receivers.get(key) === receive) receivers.delete(key);
         publish();
       };
-    },
-
-    taskStartGeneration(key: string, scope?: string, expectedRevision?: string): string | null {
-      const source = read(key);
-      if (expectedRevision !== undefined && source?.revision !== expectedRevision) return null;
-      const current = source ?? blank();
-      if (current.startScope !== undefined && current.startScope !== scope) return null;
-      if (
-        current.startGeneration &&
-        current.startPending &&
-        current.startScope === scope &&
-        !unsaved.has(key)
-      )
-        return current.startGeneration;
-      const startGeneration =
-        current.startGeneration ??
-        (current.updatedAt ? `legacy:${current.updatedAt}` : globalThis.crypto.randomUUID());
-      if (
-        !write(
-          key,
-          { ...current, startGeneration, startPending: true, startScope: scope },
-          false,
-          true,
-        )
-      )
-        return null;
-      publish();
-      return startGeneration;
-    },
-
-    finishTaskStart(
-      key: string,
-      generation: string,
-      submitted?: ComposerDraft,
-      preserveDraft = false,
-    ): "cleared" | "kept" | "unavailable" {
-      const draft = read(key);
-      if (draft?.startGeneration !== generation) return "kept";
-      const sameRevision = submitted && matches(draft, submitted);
-      if (preserveDraft && !sameRevision) return "kept";
-      if (!holdsContent(draft) || (!preserveDraft && sameRevision))
-        return clear(key) ? "cleared" : "unavailable";
-      if (
-        !write(
-          key,
-          {
-            ...draft,
-            start: undefined,
-            editId: undefined,
-            editReserved: undefined,
-            startGeneration: undefined,
-            startPending: undefined,
-            startScope: undefined,
-          },
-          false,
-        )
-      )
-        return "unavailable";
-      publish();
-      onRetire?.(key);
-      return "kept";
     },
 
     read,
@@ -521,6 +444,7 @@ export function createComposerDraftStore(
         ...(returned.files?.length ? { files: [...returned.files, ...draft.files] } : {}),
         ...(places ? { places } : {}),
         quote: returned.quote ?? draft.quote,
+        pick: draft.pick ?? returned.pick,
         ...(returned.reason === undefined ? {} : { refusal: returned.reason }),
         text: returned.edit(draft.text),
         updatedAt: now(),
@@ -566,19 +490,10 @@ export function createComposerDraftStore(
       });
       if (!holdsContent(draft)) {
         if (current === null) return true;
-        const preserveStart = key.includes(":task:") && holdsTaskStart(draft);
         let saved = true;
-        if (preserveStart || draft.editReserved || draft.recoveredSendKeys?.length) {
+        if (draft.pick || draft.editReserved || draft.recoveredSendKeys?.length) {
           saved = write(key, {
             ...draft,
-            ...(preserveStart
-              ? {}
-              : {
-                  startGeneration: undefined,
-                  start: undefined,
-                  startPending: undefined,
-                  startScope: undefined,
-                }),
             text: "",
             files: [],
             places: [],
@@ -592,7 +507,6 @@ export function createComposerDraftStore(
         }
         if (!open || refusal !== undefined || (key.includes(":thread:") && heldContent)) publish();
         else if (heldContent) publishContent();
-        if (saved && !preserveStart && key.includes(":task:")) onRetire?.(key);
         return saved;
       }
       if (current !== null && sameDraft(draft, current) && !unsaved.has(key)) return true;
@@ -644,18 +558,28 @@ export function transactionalComposerDrafts(
       transaction((store) => store.reserveEdit(...args)),
     update: (...args: Parameters<typeof drafts.update>) => write((store) => store.update(...args)),
     clear: (...args: Parameters<typeof drafts.clear>) => write((store) => store.clear(...args)),
-    discard: (key: string, revision: string | undefined, retire = true) =>
+    writePick: (...args: Parameters<typeof drafts.writePick>) =>
+      write((store) => store.writePick(...args)),
+    discard: (key: string, revision: string | undefined) =>
       handoff<"discarded" | "queued" | "changed" | "unavailable">(key, (receipt) => {
         const draft = drafts.read(key);
         if (draft?.revision !== revision) return ["changed", false];
         if (draft?.revision === receipt) return ["queued", false];
-        const cleared = drafts.clear(key, retire);
+        const cleared = drafts.clear(key);
         return [cleared ? "discarded" : "unavailable", cleared];
       }).catch(() => "unavailable" as const),
-    consumeReply: (key: string, revision: string, assertCurrent: () => void) =>
+    /** Clears the revision the outbox now holds. A pick made since it was sent is for the next one. */
+    consume: (
+      key: string,
+      revision: string,
+      assertCurrent: () => void,
+      sent: DraftPick | undefined,
+    ) =>
       handoff(key, () => {
         assertCurrent();
-        const cleared = drafts.durableDraft(key)?.revision === revision && drafts.clear(key);
+        const held = drafts.durableDraft(key);
+        const later = samePick(held?.pick, sent) ? undefined : held?.pick;
+        const cleared = held?.revision === revision && drafts.clear(key, later);
         return [cleared, cleared];
       }).catch(() => false),
     clearAll: () => transaction((store) => store.clearAll()),
@@ -666,59 +590,38 @@ export function transactionalComposerDrafts(
         drafts.read(key)?.revision !== receipt && drafts.handBack(key, returned, expectedEditId),
         false,
       ]),
-    taskStartGeneration: (...args: Parameters<typeof drafts.taskStartGeneration>) =>
-      transaction((store) => store.taskStartGeneration(...args)),
-    finishTaskStart: (...args: Parameters<typeof drafts.finishTaskStart>) =>
-      handoff(args[0], (receipt) => {
-        const outcome = drafts.finishTaskStart(...args);
-        return [outcome, drafts.read(args[0])?.revision !== receipt];
-      }),
   };
 }
 
-export const composerDrafts = transactionalComposerDrafts(
-  createComposerDraftStore(
-    browserStorage,
-    Date.now,
-    (key) => void cleanTaskStartJournals(key).catch(() => {}),
-  ),
-);
+export const composerDrafts = transactionalComposerDrafts(createComposerDraftStore(browserStorage));
 
-export async function reserveComposerTaskStart(
-  drafts: typeof composerDrafts,
-  key: string,
-  scope: string,
-  revision: string,
-  assertLogin: () => void,
-) {
-  const generation = await drafts.transaction((store) => {
-    assertLogin();
-    return store.taskStartGeneration(key, scope, revision);
-  });
-  if (!generation) throw changedTaskDraft("draft-superseded");
-  const assertCurrent = () => {
-    assertLogin();
-    const draft = drafts.durableDraft(key);
-    if (draft?.startGeneration !== generation || draft.revision !== revision)
-      throw changedTaskDraft("draft-superseded");
-  };
-  const beginCreation = async <T>(start: () => Promise<T>): Promise<T> => {
-    const launched = await drafts.transaction(() => {
-      assertCurrent();
-      const pending = start();
-      void pending.catch(() => {});
-      return { pending };
-    });
-    return launched.pending;
-  };
-  return { generation, assertCurrent, beginCreation };
-}
-
-export function cleanTaskStartJournals(onlyDraft?: string, discardedGeneration?: string) {
-  return retireTaskStarts(
-    composerDrafts.durableTaskStartGeneration,
-    onlyDraft,
-    discardedGeneration,
+/** The AI picked in one draft, and how a picker replaces it. */
+export function useDraftPick(key: string | null) {
+  const read = useCallback(() => {
+    const pick = key ? composerDrafts.read(key)?.pick : undefined;
+    return pick ? JSON.stringify(pick) : null;
+  }, [key]);
+  const saved = useSyncExternalStore(composerDrafts.subscribeContent, read, read);
+  // On screen as it is picked, while it is being saved.
+  const [saving, setSaving] = useState<{ key: string; pick: DraftPick | undefined } | null>(null);
+  return useMemo(
+    () => ({
+      pick:
+        saving && saving.key === key
+          ? saving.pick
+          : saved === null
+            ? undefined
+            : (JSON.parse(saved) as DraftPick),
+      write: (next: DraftPick | undefined, expected: DraftPick | undefined) => {
+        if (!key) return;
+        const change = { key, pick: next && keptPick(next) };
+        setSaving(change);
+        void composerDrafts
+          .writePick(key, change.pick, expected)
+          .finally(() => setSaving((current) => (current === change ? null : current)));
+      },
+    }),
+    [key, saved, saving],
   );
 }
 

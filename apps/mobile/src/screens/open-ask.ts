@@ -1,4 +1,4 @@
-import { askTarget, type AttentionTarget } from "@opensteer/client/host";
+import { askTarget, type RequestTarget } from "@opensteer/client/host";
 import type { Request } from "@opensteer/core";
 
 /**
@@ -28,8 +28,8 @@ export type AskRoute =
       readonly params: { readonly deploymentId: string; readonly requestId: string };
     };
 
-/** Where Needs you sends the person for `target` (`attentionTarget`). */
-export function attentionRoute(deploymentId: string, target: AttentionTarget): AskRoute {
+/** Where `target` (`waitingTarget`) is answered. */
+export function targetRoute(deploymentId: string, target: RequestTarget): AskRoute {
   switch (target.kind) {
     case "task":
       return {
@@ -51,5 +51,5 @@ export function askRoute(
   deploymentId: string,
   request: Pick<Request, "id" | "originatingThreadId" | "originatingConnectionId">,
 ): AskRoute {
-  return attentionRoute(deploymentId, askTarget(request));
+  return targetRoute(deploymentId, askTarget(request));
 }

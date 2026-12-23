@@ -138,25 +138,6 @@ describe("Settings → Interface", () => {
     expect(button("Use standard interface")).toBeNull();
   });
 
-  it("keeps the recovery command compatible with a Home from before review", async () => {
-    const host = await home(true);
-    answering(host, (mobile) => {
-      delete mobile["supportsReview"];
-    });
-    const dispatch = vi.spyOn(host, "dispatch");
-    await render(host);
-    await vi.waitFor(() => expect(button("Use standard interface")).not.toBeNull());
-    await act(async () => button("Use standard interface")!.click());
-    await act(async () => button("Use Standard on all phones")!.click());
-    await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "ui.activate",
-      platform: "mobile",
-      buildId: null,
-      idempotencyKey: expect.any(String),
-    });
-  });
-
   it("reviews a staged sidebar, cancels, then applies it only to this Home’s phones", async () => {
     const host = await home(false);
     const draft = host.phoneInterface.publish(mockPhoneLayout);
@@ -164,7 +145,7 @@ describe("Settings → Interface", () => {
     answering(host, (mobile) => {
       if (!mobile["active"])
         mobile["builds"] = [
-          { ...draft, draft: true, review: { replaces: null, sidebar: mockPhoneLayout.sidebar } },
+          { ...draft, used: false, replaces: null, sidebar: mockPhoneLayout.sidebar },
         ];
     });
     const dispatch = vi.spyOn(host, "dispatch");
@@ -197,7 +178,7 @@ describe("Settings → Interface", () => {
       if (!mobile["active"])
         mobile["builds"] = [
           { ...draft, buildId: "uib_00000000-0000-4000-8000-000000000001" },
-          { ...draft, draft: true, review: { replaces: null, sidebar: mockPhoneLayout.sidebar } },
+          { ...draft, used: false, replaces: null, sidebar: mockPhoneLayout.sidebar },
         ];
     });
     const dispatch = vi.spyOn(host, "dispatch");

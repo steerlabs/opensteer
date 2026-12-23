@@ -109,10 +109,7 @@ interface LoadedRunStretch {
 async function loadRunStretch(
   transaction: Transaction<DatabaseSchema>,
   run: { readonly id: RunId; readonly threadId: ThreadId },
-  options: {
-    readonly terminalMessageId?: MessageId | null;
-    readonly needToolEvidence: (terminal: StretchMessage) => boolean;
-  },
+  options: { readonly terminalMessageId?: MessageId | null },
 ): Promise<LoadedRunStretch | null> {
   const terminal = await readRunTerminalReply(transaction, run, options.terminalMessageId);
   if (!terminal) return null;
@@ -190,7 +187,7 @@ async function loadRunStretch(
     };
   }
 
-  if (!options.needToolEvidence(terminal)) {
+  if (!isThinReply(assistantEntry(terminal).text)) {
     return {
       terminal,
       byId,
@@ -262,8 +259,10 @@ async function loadRunStretch(
           stepKind: item.view.step?.kind,
         });
         break;
-      case "node":
+      // Where the agent was, not something it did.
       case "place":
+        break;
+      case "node":
       case "request":
         entries.push({ kind: "work" });
         break;
@@ -301,15 +300,7 @@ export async function runAnswers(
   run: { readonly id: RunId; readonly threadId: ThreadId },
   options: { readonly terminalMessageId?: MessageId | null } = {},
 ): Promise<readonly RunReplyMessage[]> {
-  const loaded = await loadRunStretch(transaction, run, {
-    ...(options.terminalMessageId !== undefined
-      ? { terminalMessageId: options.terminalMessageId }
-      : {}),
-    needToolEvidence: (terminal) => {
-      const entry = assistantEntry(terminal);
-      return isThinReply(entry.text, entry.hasRichParts);
-    },
-  });
+  const loaded = await loadRunStretch(transaction, run, options);
   if (!loaded) return [];
   const retained = retainedAnswerIds(loaded.entries, loaded.terminal.id, {
     allowThinHeuristic: loaded.hasToolEvidence,
@@ -338,13 +329,7 @@ export async function runNotificationAnswer(
   run: { readonly id: RunId; readonly threadId: ThreadId },
   terminalMessageId: MessageId,
 ): Promise<RunReplyMessage | null> {
-  const loaded = await loadRunStretch(transaction, run, {
-    terminalMessageId,
-    needToolEvidence: (terminal) => {
-      const entry = assistantEntry(terminal);
-      return isThinReply(entry.text, entry.hasRichParts);
-    },
-  });
+  const loaded = await loadRunStretch(transaction, run, { terminalMessageId });
   if (!loaded) return null;
   if (!loaded.hasToolEvidence) {
     return {

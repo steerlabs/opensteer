@@ -32,7 +32,7 @@ import { DrawerButton } from "./place-stage.js";
 import { useTaskMark, useTaskStanding } from "./task-directory.js";
 import { LivePlace } from "./viewfinder.js";
 import { useBarYield } from "./bar-yield.js";
-import { OtherTaskDot, TaskSwitcher } from "./task-switcher.js";
+import { TaskSwitcher } from "./task-switcher.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -136,11 +136,7 @@ export function ConversationHeader({
       ) : null}
       <div className="conv-header__bar" ref={barRef}>
         {/* In Work the place's own bar carries the way back to the sidebar. */}
-        {work ? null : drawer ? (
-          <DrawerButton countYield={barRanks.count} />
-        ) : (
-          <SidebarRestoreButton />
-        )}
+        {work ? null : drawer ? <DrawerButton /> : <SidebarRestoreButton />}
         <span className="conv-header__mark" data-yield={barRanks.mark}>
           {voice ? (
             <Icon className="voice-mark" name="waveform" />
@@ -181,7 +177,6 @@ export function ConversationHeader({
                   {title}
                 </span>
                 <Icon className="conv-header__chevron" name="chevron-down" />
-                <OtherTaskDot hostClient={hostClient} threadId={threadId} />
               </button>
             )}
           </h1>
@@ -204,9 +199,6 @@ export function ConversationHeader({
           ) : null}
         </div>
         <div className="conv-header__end">
-          {/* Only a state that asks something of the reader is said in words; the
-              mark shows the rest. */}
-          {tone === "needs-you" ? <span className="conv-header__state">Asking</span> : null}
           {runId === null || pageOpen ? null : (
             <span className="conv-header__yield" data-yield={barRanks.picture}>
               <LivePlace
@@ -313,11 +305,10 @@ export function ConversationHeader({
 /**
  * What gives way first when the bar runs out of room, after the name has
  * truncated to its floor: the tasks' glance (the sidebar lists them), Find
- * (offered under the name instead), the needs-you count (the sidebar shows it),
- * the mark, and last the Run page's picture, which then stands above the
+ * (offered under the name instead), the mark, and last the Run page's picture, which then stands above the
  * conversation as its named row.
  */
-const barRanks = { family: 1, find: 2, count: 3, mark: 4, picture: 5 } as const;
+const barRanks = { family: 1, find: 2, mark: 3, picture: 4 } as const;
 
 const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
 const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
@@ -377,7 +368,7 @@ function TaskMenu({
   readonly title: string;
 }) {
   const { onChangeIcon, onRename, threadId } = task;
-  const { hostClient, reportActionError, setTaskDone } = useShell();
+  const { hostClient, reportFailure, setTaskDone } = useShell();
   const selectFacts = useCallback(
     (snapshot: HostSnapshot) => taskActionFacts(snapshot, threadId),
     [threadId],
@@ -410,7 +401,7 @@ function TaskMenu({
             onClick={() => {
               const result = review.confirm();
               onDone();
-              void result.catch(reportActionError);
+              void result.catch(reportFailure(voice ? "stop this call" : "stop this task"));
             }}
             type="button"
           >
@@ -468,7 +459,9 @@ function TaskMenu({
                 ? hostClient.stopRun(threadId, stopTarget?.id)
                 : hostClient.stopTask(threadId);
               onDone();
-              void result.catch(reportActionError).finally(() => setStopping(false));
+              void result
+                .catch(reportFailure(voice ? "stop this call" : "stop this task"))
+                .finally(() => setStopping(false));
             }}
             type="button"
           >
@@ -632,7 +625,6 @@ export function AreaHeader({
               >
                 <span className="conv-header__name">{title}</span>
                 <Icon className="conv-header__chevron" name="chevron-down" />
-                {hostClient ? <OtherTaskDot hostClient={hostClient} threadId={null} /> : null}
               </button>
             ) : (
               <span className="conv-header__name conv-header__name--static">{title}</span>

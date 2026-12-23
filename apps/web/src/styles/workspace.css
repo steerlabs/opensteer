@@ -770,20 +770,7 @@
   }
 }
 
-/* One quiet dot: another task needs the person. Never a count. */
-.attention-dot {
-  display: inline-block;
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--amber);
-  box-shadow: 0 0 0 2px var(--ground);
-  pointer-events: none;
-}
-
-/* The sidebar's way in: the drawer below 1200px, with the count of tasks
-   asking the person something, or back from being put away, a quiet icon alone. */
+/* The sidebar's way in: the drawer below 1200px, or back from being put away. */
 .drawer-btn {
   display: inline-flex;
   flex: none;
@@ -923,27 +910,25 @@
   width: 12px;
   height: 12px;
 }
+/* A question waits: one dot, the same in every list. */
+.task-state__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+}
 .task-state__disc {
   display: grid;
   place-items: center;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--amber);
-  color: var(--ink-on-ember);
-  font: 800 10px/1 var(--font-sans);
-}
-.task-state--failed .task-state__disc {
   background: var(--red);
+  color: var(--ink-on-ember);
 }
 .task-state__disc svg {
   width: 12px;
   height: 12px;
-}
-.task-request-mark {
-  position: relative;
-  display: inline-grid;
-  flex: none;
 }
 .task-badge {
   position: absolute;
@@ -959,12 +944,7 @@
   width: 9px;
   height: 9px;
 }
-.task-badge .task-state__disc {
-  width: 9px;
-  height: 9px;
-  font-size: 7px;
-}
-.task-badge .task-state__disc svg {
+.task-badge :is(.task-state__disc, .task-state__disc svg) {
   width: 9px;
   height: 9px;
 }
@@ -1453,41 +1433,6 @@
   color: var(--muted);
 }
 
-/* The count of questions waiting for the person: an amber "!" and a number, nothing else. */
-.side-needs {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-4);
-  height: 22px;
-  padding: 0 calc(var(--space-8) - 1px) 0 calc(var(--space-4) - 1px);
-  border: 1px solid var(--amber-line);
-  border-radius: var(--radius-full);
-  background: var(--amber-wash);
-  box-shadow: var(--edge-tint);
-  color: var(--amber-text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-heavy);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
-.side-needs__bang {
-  display: grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--amber);
-  color: #1b120e;
-  font: 800 10px/1 var(--font-sans);
-}
-
-.side-needs--inline {
-  height: 20px;
-  padding-right: var(--space-6);
-}
-
 .side-list {
   margin: 0;
   padding: 0;
@@ -1706,18 +1651,6 @@
   color: var(--red-text);
 }
 
-/* A task asking something: an amber dot for its state, its name a step
-   bolder, and the ask itself under it in amber. */
-.side-task--needs-you .side-task__title {
-  font-weight: var(--weight-bold);
-}
-
-:is(.side-task, .side-group) .task-state--needs-you .task-state__disc {
-  width: 8px;
-  height: 8px;
-  font-size: 0;
-}
-
 .side-done__count {
   flex: none;
   padding-right: var(--space-10);
@@ -1868,7 +1801,7 @@
 }
 
 /* The title's centre is half its 1.32 line height below the top padding. */
-.side-task--grouped.has-ask {
+.side-task--grouped.has-line {
   --branch-center: calc(var(--space-6) + 0.66 * var(--text-lg));
 }
 
@@ -2024,11 +1957,11 @@
   border-top: 1px solid var(--line);
 }
 
-.side-task.has-ask .side-task__main {
+.side-task.has-line .side-task__main {
   align-items: flex-start;
 }
 
-.side-task.has-ask .task-mark {
+.side-task.has-line .task-mark {
   margin-top: 1px;
 }
 
@@ -2054,8 +1987,7 @@
 .side-task__title,
 .side-tab__title,
 .side-task__origin,
-.side-task__work,
-.side-task__ask {
+.side-task__work {
   mask-image: linear-gradient(to right, var(--mask-ink) calc(100% - var(--space-24)), transparent);
 }
 
@@ -2074,17 +2006,12 @@
   color: var(--muted);
 }
 
-.side-task__ask,
 .side-task__work,
 .side-task__origin {
   overflow: hidden;
   font-size: var(--text-sm);
   line-height: 1.36;
   white-space: nowrap;
-}
-
-.side-task__ask {
-  color: var(--amber-text);
 }
 
 .side-task__origin,
@@ -2370,7 +2297,6 @@
 :is(.side-tab__state, .tab-strip__state) :is(.task-state, .task-state__disc) {
   width: 10px;
   height: 10px;
-  font-size: 8px;
 }
 
 :is(.side-tab__state, .tab-strip__state) .working-ring {
@@ -3406,10 +3332,6 @@
 
 .task-switcher__new .kbd {
   margin-left: auto;
-}
-
-.conv-header__menu .attention-dot {
-  margin-left: var(--space-2);
 }
 
 .conversation-menu__actions {
@@ -5638,23 +5560,7 @@ html[data-row-sorting] * {
   width: 100%;
   min-width: 0;
 }
-.thread-title-editor__error {
-  color: var(--red);
-  font-size: var(--text-sm);
-  font-weight: normal;
-}
 
-/* Said in words only when the task asks something of the reader. */
-.conv-header__state {
-  flex: none;
-  padding: 2px var(--space-8);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--amber) 14%, transparent);
-  color: var(--amber-text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-bold);
-  white-space: nowrap;
-}
 .conv-header:not(.conv-header--area) .conv-header__text {
   flex: 0 1 max-content;
 }
@@ -5716,13 +5622,6 @@ html[data-row-sorting] * {
   margin-left: calc(-1 * var(--space-8));
 }
 
-.task-family-button__attention {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--amber);
-}
-
 .task-family-button__automations--separated {
   border-left: 1px solid var(--line-strong);
   padding-left: var(--space-8);
@@ -5734,10 +5633,8 @@ html[data-row-sorting] * {
   height: 14px;
 }
 
-/* A narrow bar keeps the task's connection status. The badge says when the
-   reader is needed, and the transcript holds other reasons for waiting. */
+/* A narrow bar keeps the task's connection status. The transcript holds other reasons for waiting. */
 @container conv-header-bar (max-width: 479px) {
-  .conv-header__state,
   .conv-header__cause:not(:has(.thread__connection-label)),
   .thread__connection-name,
   .task-family-button__automations--separated {
@@ -5796,10 +5693,6 @@ html[data-row-sorting] * {
 
 .task-family__state {
   flex: none;
-}
-
-.task-family__state[data-needs-you] .task-line__state {
-  color: var(--amber);
 }
 
 .task-family__toggle {
@@ -5937,7 +5830,7 @@ html[data-row-sorting] * {
 }
 
 /* What the Home itself asks, answered on Home above the composer. */
-.home-asks {
+.asks-in-place {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);

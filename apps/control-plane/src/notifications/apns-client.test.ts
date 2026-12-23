@@ -86,7 +86,7 @@ describe("ApnsClient", () => {
     expect(request?.headers["apns-expiration"]).toBe(String(expiresAt.getTime() / 1_000));
     expect(JSON.parse(request?.body ?? "{}")).toMatchObject({
       aps: {
-        alert: { body: "Opensteer needs you", title: "Opensteer" },
+        alert: { body: "Input needed", title: "Opensteer" },
         "thread-id": `${deploymentId}:${threadId}`,
       },
       deploymentId,
@@ -110,7 +110,7 @@ describe("ApnsClient", () => {
     expect(Buffer.byteLength(request.body)).toBeLessThanOrEqual(4096);
     const payload = JSON.parse(request.body);
     expect(payload.aps).toEqual({
-      alert: { body: "Opensteer needs you", title: "Opensteer" },
+      alert: { body: "Input needed", title: "Opensteer" },
       sound: "default",
       "mutable-content": 1,
       "thread-id": `${message.data.deploymentId}:${message.data.threadId}`,

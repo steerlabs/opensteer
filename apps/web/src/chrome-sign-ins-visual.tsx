@@ -32,7 +32,7 @@ import { ConnectChrome } from "./components/chrome/connect-chrome.js";
 import { InputSurface } from "./components/input-surface.js";
 import { SurfaceMenu } from "./components/surface-menu.js";
 import { SettingsShell, SettingsSectionRoute } from "./components/settings/settings-shell.js";
-import { ToastProvider, useToast } from "./components/toast.js";
+import { PopUpProvider, usePopUps } from "./components/pop-up.js";
 
 /**
  * Visual QA for Chrome sign-ins, on the preview's own mock so every answer is
@@ -91,9 +91,6 @@ const noOp = () => undefined;
 function useShellContext(): ShellContext {
   const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
   return {
-    createThreadAndSend: async () => {
-      throw new Error("Tasks don’t start in this preview.");
-    },
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: null,
@@ -106,11 +103,9 @@ function useShellContext(): ShellContext {
     refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
-    openInterfaceReview: noOp,
     openPluginConnect: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot: { ...snapshot, connection: "connected" },
   };
@@ -146,7 +141,7 @@ function CardView() {
 }
 
 function ToolbarView() {
-  const toast = useToast();
+  const popUps = usePopUps();
   const url = `${site}/opensteer/opensteer/pulls`;
   const pageSite = browserSiteForUrl(url);
   const [menuButton, setMenuButton] = useState<HTMLButtonElement | null>(null);
@@ -192,7 +187,7 @@ function ToolbarView() {
           client={client}
           environment={environment}
           onClose={() => setSigningIn(false)}
-          onSignedIn={(outcome) => toast.success(signedInMessage(outcome))}
+          onSignedIn={(outcome) => popUps.done(signedInMessage(outcome))}
           sessionId="bss_preview"
           site={pageSite}
           url={url}
@@ -241,8 +236,8 @@ const container = document.getElementById("root");
 if (!container) throw new Error("Missing root");
 createRoot(container).render(
   <ChromeConnectEnvironmentContext.Provider value={environment}>
-    <ToastProvider>
+    <PopUpProvider>
       <App />
-    </ToastProvider>
+    </PopUpProvider>
   </ChromeConnectEnvironmentContext.Provider>,
 );

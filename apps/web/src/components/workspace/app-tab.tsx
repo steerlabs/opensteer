@@ -6,7 +6,7 @@ import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-f
 import { ShareButton } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
 import { pluginPath } from "../plugins/plugins-area.js";
-import { useToastToolbar } from "../toast.js";
+import { usePopUpToolbar } from "../pop-up.js";
 import { useTabCloser } from "./tab-closer.js";
 import { conversationAt, type TaskDirectory } from "./task-directory.js";
 import { TaskMark } from "./task-mark.js";
@@ -117,7 +117,7 @@ function AppTabBar({
   readonly place: PlaceItem;
   readonly trailing: ReactNode;
 }) {
-  const toolbarRef = useToastToolbar();
+  const toolbarRef = usePopUpToolbar();
   const requestClose = useTabCloser();
   return (
     <header className="computer-watch__bar surface-row" ref={toolbarRef}>

@@ -1,3 +1,4 @@
+import { desktopBridgeVersion } from "@opensteer/deployment-authority";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -27,6 +28,7 @@ const BuildRecordSchema = z.object({
   deploymentId: DeploymentIdSchema,
   buildId: UiBuildIdSchema,
   files: z.array(UiBuildFileSchema),
+  bridge: z.number().optional(),
   usedAt: z.number(),
 });
 type BuildRecord = z.infer<typeof BuildRecordSchema>;
@@ -113,7 +115,12 @@ export class HomeUiBuildCache {
   load(deploymentId: DeploymentId, buildId: UiBuildId): Promise<HomeUiCachedBuild | null> {
     return this.#serially(async () => {
       const record = await this.#record(deploymentId, buildId);
-      if (!record || !(await this.#verified(record.files))) return null;
+      if (
+        !record ||
+        (record.bridge ?? 1) > desktopBridgeVersion ||
+        !(await this.#verified(record.files))
+      )
+        return null;
       await this.#writeRecord({ ...record, usedAt: this.#now() });
       return new HomeUiCachedBuild(deploymentId, buildId, record.files, this.#blobs);
     });
@@ -161,6 +168,7 @@ export class HomeUiBuildCache {
       await this.#writeRecord({
         deploymentId,
         buildId: manifest.buildId,
+        bridge: manifest.desktopBridgeVersion,
         files: manifest.files,
         usedAt: this.#now(),
       });

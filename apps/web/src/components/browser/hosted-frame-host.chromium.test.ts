@@ -636,7 +636,7 @@ it("carries a failure from the current recovery port and a button retry from the
         body:
           new URL(route.request().url()).origin === "https://app.example"
             ? "<main></main><output></output>"
-            : `<button>Retry</button><script>
+            : `<button>Try again</button><script>
  const reply=new MessageChannel();
  parent.postMessage({os:"browser",t:"open",reason:"unreachable"},"https://app.example",[reply.port1]);
  reply.port2.postMessage("startup");
@@ -647,7 +647,7 @@ it("carries a failure from the current recovery port and a button retry from the
     await page.goto("https://app.example/");
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
     await page.locator("output").filter({ hasText: "unreachable" }).waitFor();
-    await page.frameLocator("iframe").getByText("Retry").click();
+    await page.frameLocator("iframe").getByText("Try again").click();
     await page.locator("output").filter({ hasText: "startup!" }).waitFor();
     expect(await page.locator("output").textContent()).toBe("unreachable startup startup! ");
   } finally {

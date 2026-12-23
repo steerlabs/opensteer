@@ -119,6 +119,7 @@ const registry = agentCommandRegistry({
   plugins: ranFor("command", "agentCommand") as never,
   tabs: ranFor("command"),
   threads: ranFor(
+    "start",
     "create",
     "write",
     "sendMessage",
@@ -213,7 +214,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
         const answersOnly =
           row.faces.every((_, index) => row.answersAsk?.faces.includes(index)) ||
           (agent.kind === "connection" && type === "request.respond");
-        const dedicated = holder.scope === "selected" && type === "thread.create";
+        const dedicated = holder.scope === "selected" && type === "thread.start";
         const listed = commandHolds(type, holder) && !dedicated && !answersOnly;
         if (
           commandMark(type, holder)?.answer !== expected ||
@@ -240,7 +241,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
       for (const [name, agent] of agents) {
         const holder = holderFor(agent);
         const direct =
-          commandHolds(type, holder) && !(holder.scope === "selected" && type === "thread.create");
+          commandHolds(type, holder) && !(holder.scope === "selected" && type === "thread.start");
         const outcomes = new Set([
           await did(agent, command, true),
           await did(agent, command, false),

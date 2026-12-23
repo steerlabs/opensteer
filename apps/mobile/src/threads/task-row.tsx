@@ -1,5 +1,9 @@
+import { useReportFailure } from "../ui/pop-up.js";
+import { markTaskUnread, remindTask, reminderChoices } from "@opensteer/client/host";
 import { runTerminationUnprovenCode } from "@opensteer/core";
 import { useTaskUsageLimitLabel } from "@opensteer/client/react";
+import { Sheet } from "../ui/sheet.js";
+import { TextInput } from "react-native";
 import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   heldThread,
@@ -44,7 +48,7 @@ import { useReducedMotion } from "react-native-reanimated";
 import { menuItemAt, menuItemId } from "../ui/menu-items.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
-import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
+import { ActionLine, RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useWorkspaceRow } from "../voice/workspace-items.js";
@@ -57,12 +61,12 @@ import { useWorkspaceRow } from "../voice/workspace-items.js";
  * reading size and regular weight, bright while it wants the reader (asking, or finished and
  * unread) and soft otherwise. One small mark in a fixed leading column says its state, so every
  * title starts on the same edge: an amber dot while it asks something, the working spinner while
- * it works, an ember dot once it finished unread, nothing once read. A task that asks says what
- * in one muted line under its title; no other row has a second line.
+ * it works, an ember dot once it finished unread, nothing once read. Only a task
+ * with work under way has a second line, which says it.
  *
  * Full, as search and Done draw it: its subject mark, title and state — an amber dot while it
  * asks something, a spinner, waiting or failure words, with a separate unread dot and finished
- * time — and what it asks, in amber, under its title.
+ * time. What it asks is in the task, and read out with the row.
  *
  * Setting a finished task aside, or bringing one back, is a long press: the
  * same native menu a task's bubble in a conversation opens, and an action a
@@ -140,8 +144,8 @@ export interface TaskRowProps {
   readonly origin?: readonly SentencePart[] | undefined;
   /**
    * The calm form, for a list read at a glance (Tasks, the drawer): the title on the ground
-   * with one mark of state in a leading column, and a second line only for what an asking task
-   * asks. No subject mark, no time, no words of state.
+   * with one mark of state in a leading column, and a second line only for its work under way.
+   * No subject mark, no time, no words of state.
    */
   readonly plain?: boolean | undefined;
   readonly branch?: TaskBranch | undefined;
@@ -156,9 +160,40 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const branchColor = branch?.active ? styles.activeBranch : styles.idleBranch;
   const menu = useRef<MenuComponentRef>(null);
   const move = shelfMove(row);
-  const more = props.menu ?? noMore;
+  const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
+  const [custom, setCustom] = useState("");
+  const [past, setPast] = useState(false);
+  const client = props.hostClient;
+  const remindable = client?.getSnapshot().messageExecutionAvailable === true;
+  const reportFailure = useReportFailure();
+  const change = (action: Promise<unknown>, words: string) => {
+    chooseReminder(null);
+    void action.catch(reportFailure(words));
+  };
+  const more: readonly TaskMenuItem[] = [
+    ...(props.menu ?? noMore),
+    ...(remindable && client && !row.unread
+      ? [
+          {
+            title: "Mark unread",
+            onPress: () => change(markTaskUnread(client, row.threadId), "mark this task unread"),
+          },
+        ]
+      : []),
+    ...(remindable && client && !row.done
+      ? [
+          {
+            title: row.snoozedUntil ? "Wake now" : "Remind me…",
+            onPress: () =>
+              row.snoozedUntil
+                ? change(remindTask(client, row.threadId, null), "wake this task")
+                : chooseReminder(reminderChoices(new Date())),
+          },
+        ]
+      : []),
+  ];
   const held = move !== null || more.length > 0;
-  const asking = row.tone === "needs-you";
+  const asking = row.tone === "asking";
   const plain = props.plain === true;
   // The native menu sizes itself to what it holds, so a row inside it is
   // given the width the list gave the row.
@@ -168,8 +203,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   // Done or Reopen from a menu or a swipe answers here, in the second line's place.
   const line = useTaskDoneLine(props.hostClient, row.threadId);
   const ask = asking ? askOf(props.ask ?? null, row) : null;
-  const said = ask ?? row.workLine;
-  const subtitle = line === null ? said : line;
+  const subtitle = line ?? row.workLine;
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
   // What a screen reader hears of a limit changes with the words beside it, when the limit resets.
@@ -245,7 +279,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         <View style={[styles.plainSecond, branch && styles.groupSecond]}>
           <RowSubtitle line={line} subtitle={null} />
         </View>
-      ) : ask === null ? null : (
+      ) : row.workLine === null ? null : (
         <View style={[styles.plainSecond, branch && styles.groupSecond]}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
@@ -253,7 +287,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
             role="secondary"
             tone="muted"
           >
-            {ask}
+            {row.workLine}
           </AppText>
         </View>
       )}
@@ -298,10 +332,9 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
               maxFontSizeMultiplier={controlFontScaleLimit}
               numberOfLines={1}
               role="caption"
-              style={ask === null ? undefined : styles.ask}
-              tone={ask === null ? "muted" : "default"}
+              tone="muted"
             >
-              {said}
+              {row.workLine}
             </AppText>
           ) : (
             <RowSubtitle line={line} subtitle={null} />
@@ -342,18 +375,69 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   ) : (
     content
   );
-  return props.rowWidth === undefined ? (
-    <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}>{wrapped}</View>
-  ) : (
-    wrapped
+  return (
+    <>
+      {reminders && client ? (
+        <Sheet
+          title="Remind me"
+          open
+          onClose={() => {
+            chooseReminder(null);
+            setPast(false);
+          }}
+        >
+          {reminders.map(({ until, label }) => (
+            <Pressable
+              key={until}
+              accessibilityRole="button"
+              style={{ paddingVertical: space[12] }}
+              onPress={() => change(remindTask(client, row.threadId, until), "set this reminder")}
+            >
+              <AppText>{label}</AppText>
+            </Pressable>
+          ))}
+          <TextInput
+            value={custom}
+            onChangeText={setCustom}
+            placeholder="YYYY-MM-DD HH:MM"
+            placeholderTextColor={color.muted}
+            style={{ color: color.text, paddingVertical: space[12] }}
+            accessibilityLabel="Custom date and time"
+          />
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const at = new Date(custom.trim().replace(" ", "T"));
+              const ahead = at > new Date();
+              setPast(!ahead);
+              if (ahead)
+                change(remindTask(client, row.threadId, at.toISOString()), "set this reminder");
+            }}
+          >
+            <AppText>Set custom reminder</AppText>
+          </Pressable>
+          {past ? (
+            <ActionLine
+              line={{ key: "past", text: "Choose a time that is still to come.", tone: "danger" }}
+            />
+          ) : null}
+        </Sheet>
+      ) : null}
+      {props.rowWidth === undefined ? (
+        <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}>
+          {wrapped}
+        </View>
+      ) : (
+        wrapped
+      )}
+    </>
   );
 }, sameTaskRowProps);
 
 /**
  * State in its own words; unread is never used as task identity. A task with
  * nothing to say draws nothing, so its title keeps the row's width. A task that
- * asks something wears an amber dot: the ask under its title says the rest, and
- * the title keeps the width.
+ * asks something wears an amber dot: the question itself is in the task.
  */
 export function TaskRowState(
   props: Pick<TaskRowProps, "drafted" | "live" | "row" | "shelf" | "time">,
@@ -365,7 +449,7 @@ export function TaskRowState(
   const limit = useTaskUsageLimitLabel(row);
   // Once the pill says the connection is interrupted, "working" holds still.
   const tone =
-    row.tone === "needs-you" ? (
+    row.tone === "asking" ? (
       <AskingDot />
     ) : row.tone === "working" ? (
       reducedMotion || !live || !foreground ? (
@@ -403,7 +487,7 @@ export function TaskRowState(
   );
 }
 
-/** Something asked of the reader, beside the amber words that say what. */
+/** Something asked of the reader. */
 export function AskingDot(): ReactNode {
   return <View style={styles.asking} />;
 }
@@ -420,7 +504,7 @@ export function PlainMark(props: {
   const { live, row } = props;
   const reducedMotion = useReducedMotion();
   const foreground = useAppForeground();
-  if (row.tone === "needs-you") return <View style={[styles.plainDot, styles.askingFill]} />;
+  if (row.tone === "asking") return <View style={[styles.plainDot, styles.askingFill]} />;
   if (row.tone === "working" || row.tone === "waiting")
     return reducedMotion || !live || !foreground || row.tone === "waiting" ? (
       <Symbol name="circle.dotted" size={14} tint={color.ember} />
@@ -431,7 +515,7 @@ export function PlainMark(props: {
   return null;
 }
 
-/** What an asking row says under its title: its caller's ask, its own line, or that it waits. */
+/** What an asking row is read out with: its caller's ask, its own line, or that it waits. */
 function askOf(ask: string | null, row: TaskRow): string {
   const said = ask ?? row.line;
   return said.trim() === "" ? askFallback : said;
@@ -458,7 +542,7 @@ export function DraftPen(): ReactNode {
 
 /** Unread work and questions read bright; settled work the reader has seen steps back. */
 function titleStyle(row: TaskRow, selected: boolean): { readonly color: string } {
-  if (row.tone === "needs-you") return styles.strong;
+  if (row.tone === "asking") return styles.strong;
   if (row.unread) return styles.bright;
   return row.quiet && !selected ? styles.quiet : styles.title;
 }
@@ -609,7 +693,6 @@ export function setTaskDone(
 const styles = StyleSheet.create({
   bright: { color: color.text },
   askingFill: { backgroundColor: color.amber },
-  ask: { color: color.amber },
   grow: { flex: 1, minWidth: 0 },
   state: { alignItems: "center", flexDirection: "row", gap: space[8], flexShrink: 0 },
   workCount: { alignItems: "center", flexDirection: "row", gap: space[4] },

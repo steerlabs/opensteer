@@ -13,13 +13,13 @@ data class PreviewNotificationFields(
 object PreviewNotification {
   fun generic(kind: String?): String =
     when (kind) {
-      "request-opened" -> "Opensteer needs you"
+      "request-opened" -> "Input needed"
       "reply-published" -> "Opensteer replied"
       "run-failed" -> "Opensteer couldn't finish"
       "device-connected" -> "A new device connected"
       "team-message" -> "New team message"
       "team-notice" -> "New team notice"
-      "team-agent-needs-you" -> "Your agent needs you"
+      "team-agent-needs-you" -> "Your agent is asking"
       "team-agent-completed" -> "Your agent replied to your team"
       "team-ready" -> "Your team is ready"
       "report-published" -> "An agent shared an update"

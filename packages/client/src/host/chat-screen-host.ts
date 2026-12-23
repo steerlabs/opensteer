@@ -53,6 +53,7 @@ export const chatScreenHooks = {
     "Reads the connections and each agent's latest steps (connections.activity), again when the Home says that agent did more, for the list of agents; sends nothing.",
   useLiveTasks:
     "Reads the tasks' live state the Home pushes for every task (the snapshot's task directory), so a chat's Stop ends when its Run does; sends nothing.",
+  useAsksWithoutRow: "Reads the asks no task's row tells of, from the snapshot; sends nothing.",
   useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",
   useAgentPluginOptions: "Reads which plugins a grant may name; sends nothing.",
   useAgentSignIns:

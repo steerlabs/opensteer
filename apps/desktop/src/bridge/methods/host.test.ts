@@ -62,7 +62,8 @@ describe("host bridge methods", () => {
       { requestId: "req-1" },
       [expect.anything()],
     );
-    expect(booted).toHaveBeenCalledWith(originA);
+    // Only a mounted app counts as booted (registration.test.ts), not one that asks for a port.
+    expect(booted).not.toHaveBeenCalled();
 
     // Naming Home B is refused before openMediaPort is called.
     openMediaPort.mockClear();

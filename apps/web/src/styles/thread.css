@@ -24,7 +24,7 @@
 
 /* Only the transcript can slide under the composer. A running task, request
    or notice between them keeps its own space and its full hit area. */
-.thread__body:has(> .running-now-slot:empty:last-child):has(
+.thread__body:has(> .composer-notices:empty):has(> .running-now-slot:empty:last-child):has(
     ~ .composer-dock > .input-surface[data-standalone]:first-child
   ) {
   --composer-overlap: var(--space-20);
@@ -212,77 +212,6 @@
 .input-surface {
   max-width: var(--composer-max-width);
   margin: 0 auto;
-}
-
-.input-surface__done {
-  margin: 0 0 var(--space-6);
-  padding-inline: var(--space-12);
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-/* The main computer is asleep: why Approve, answers and Stop wait. */
-.input-surface__away {
-  margin: var(--space-6) 0;
-  padding-inline: var(--space-12);
-  color: var(--amber-text);
-  font-size: var(--text-md);
-}
-
-/* A long idle conversation: one quiet row tucked under the composer's top
-   edge, saying Send summarizes first, with the one way to keep everything. */
-.compaction-strip {
-  --tuck: var(--space-16);
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  margin: 0 var(--space-16) calc(var(--tuck) * -1);
-  padding: var(--space-4) var(--space-4) calc(var(--tuck) + var(--space-4)) var(--space-12);
-  border: 1px solid var(--rim-plate);
-  border-bottom: 0;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  background: var(--fill-plate);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  animation: rise-in var(--duration-med) var(--ease-out);
-}
-
-/* Under a docked request the strip is the drawer's next notice, edge to edge. */
-:is(.request-stack--docked ~ div, .thread__body:has(.request-stack--docked) ~ .composer-dock)
-  .compaction-strip {
-  margin-inline: var(--request-inset);
-  border-top-color: var(--line);
-  border-radius: 0;
-  background: var(--sheen) var(--fill-float);
-}
-
-.compaction-strip > .icon {
-  flex: none;
-  width: 13px;
-  height: 13px;
-}
-
-.compaction-strip__route {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.compaction-strip__route svg {
-  width: 14px;
-  height: 14px;
-}
-
-.compaction-strip__text {
-  flex: 1;
-  min-width: 0;
-  line-height: 1.35;
-  text-wrap: pretty;
-}
-
-.compaction-strip > .btn {
-  flex: none;
-  font-size: var(--text-sm);
 }
 
 .composer-dock {
@@ -864,23 +793,6 @@ label.action-row input {
   flex: 1;
 }
 
-.question__failure {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-6);
-  font-size: var(--text-md);
-  line-height: 1.4;
-  color: var(--red-text);
-}
-
-.question__failure svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin-top: 2px;
-  color: var(--red);
-}
-
 /* On its own, as on a call, the card brings a quiet field for a typed answer. */
 .question__field {
   border: 1px solid var(--line-strong);
@@ -1026,112 +938,6 @@ label.action-row input {
 /* The usage-limit line, under the composer it belongs to and at its measure:
    muted words, at most one quiet action, a way to dismiss it, and no surface
    of its own to sit behind the composer's corners. */
-/* Offers Opensteer Passwords at the end of a conversation: a quiet plate that
-   reads as part of the reply above it, never as something waiting on the person. */
-.passwords-suggestion {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  align-self: flex-start;
-  width: fit-content;
-  max-width: 100%;
-  /* Reads as part of the reply: closer to it than the rows' own gap. */
-  margin-top: calc(var(--space-10) * -1);
-  padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-plate);
-  box-shadow: var(--edge-plate);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  line-height: 1.35;
-  animation: rise-in var(--duration-med) var(--ease-out);
-}
-
-.passwords-suggestion > svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--ember);
-}
-
-.passwords-suggestion__text {
-  min-width: 0;
-  min-height: var(--control-height-sm);
-  display: flex;
-  align-items: center;
-}
-
-.passwords-suggestion__text > span {
-  min-width: 0;
-}
-
-.passwords-suggestion__text strong {
-  color: var(--text);
-  font-weight: var(--weight-medium);
-}
-
-.usage-notice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  width: 100%;
-  max-width: var(--composer-max-width);
-  min-height: 24px;
-  margin: 0 auto;
-  padding-left: var(--space-14);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.35;
-}
-
-.usage-notice__text {
-  min-width: 0;
-}
-
-.usage-notice__action {
-  flex: none;
-  color: var(--text-soft);
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 3px;
-}
-
-.usage-notice__action:hover:not(:disabled) {
-  color: var(--text);
-}
-
-.usage-notice__action:disabled {
-  opacity: 0.5;
-}
-
-.usage-notice__dismiss {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: var(--control-height-sm);
-  height: var(--control-height-sm);
-  margin-left: auto;
-  border-radius: var(--radius-full);
-  color: var(--muted-dim);
-}
-
-.usage-notice__dismiss:hover {
-  color: var(--text);
-  background-color: var(--fill-quiet);
-}
-
-.usage-notice__dismiss svg {
-  width: 13px;
-  height: 13px;
-}
-
-@media (pointer: coarse) {
-  .usage-notice__dismiss {
-    width: var(--touch-target);
-    height: var(--touch-target);
-  }
-}
 
 .composer {
   max-width: var(--composer-max-width);
@@ -1193,23 +999,98 @@ label.action-row input {
   flex: 1;
 }
 
-.composer__error {
-  display: flex;
-  align-items: flex-start;
+/* How full the conversation is: a ring beside the AI's name, and the plan limit that is near. */
+.context-meter {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
   gap: var(--space-6);
-  margin: var(--space-4) var(--space-14) 0;
-  color: var(--red-text);
-  font-size: var(--text-md);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+  min-width: var(--control-height);
+  height: var(--control-height);
+  margin-left: auto;
+  padding: 0 var(--space-6);
+  justify-content: center;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
-.composer__error svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin-top: 2px;
-  color: var(--red);
+.context-meter:hover,
+.context-meter[aria-expanded="true"] {
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+}
+
+[data-fold-row] > .context-meter + .exec-controls {
+  margin-left: 0;
+}
+
+.context-meter__ring {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+}
+
+.context-meter__ring circle {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 6;
+}
+
+.context-meter__ring .context-meter__fill {
+  stroke: var(--text-soft);
+}
+
+.context-meter__ring.is-low .context-meter__fill {
+  stroke: var(--amber);
+}
+
+.context-meter__ring.is-out .context-meter__fill {
+  stroke: var(--red);
+}
+
+.context-meter__near.is-low {
+  color: var(--amber-text);
+}
+
+.context-meter__near.is-out {
+  color: var(--red-text);
+}
+
+.context-meter__panel {
+  display: grid;
+  gap: var(--space-14);
+  width: min(300px, calc(100vw - 2 * var(--space-24)));
+  padding: var(--space-8) var(--space-10);
+}
+
+.context-meter__panel section {
+  display: grid;
+  gap: var(--space-8);
+}
+
+.context-meter__panel section + section {
+  padding-top: var(--space-14);
+  border-top: 1px solid var(--line);
+}
+
+.context-meter__panel .btn {
+  justify-self: start;
+}
+
+.context-meter__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+
+.context-meter__row .ai-usage__words {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- Fold to fit ----
@@ -1307,6 +1188,27 @@ label.action-row input {
 .composer__send svg {
   width: 15px;
   height: 15px;
+}
+
+/* Beside Send while the agent works: the same target, quieter and narrower. */
+.composer__send-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 36px;
+  margin-left: calc(-1 * var(--space-6));
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+}
+
+.composer__send-more:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.composer__send-more svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* Resume is Send's disc carrying a play mark, filled as Stop's square is. */
@@ -1915,39 +1817,6 @@ fieldset.action-panel {
 
 /* ---- Home: quoting, review, reading position, find ---- */
 
-/* The review step, in the place the picker was. */
-.switch-review {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  max-width: 34ch;
-  padding: var(--space-12);
-}
-
-.switch-review__title {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
-}
-
-.switch-review__body {
-  margin: 0;
-  color: var(--muted);
-}
-
-.switch-review__detail {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.switch-review__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-8);
-  justify-content: flex-end;
-}
-
 /* Offered, never taken: arriving work does not move a reader who is elsewhere. */
 .transcript__jump {
   position: absolute;
@@ -2362,6 +2231,13 @@ fieldset.action-panel {
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
+}
+.execution-model__mode {
+  color: var(--muted);
+}
+.execution-model .picker__row[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
 }
 .execution-model__new {
   flex: none;
@@ -2788,6 +2664,10 @@ fieldset.action-panel {
 }
 .execution-menu__bottom-account {
   color: var(--muted);
+}
+/* An account's plan limits, under its name. */
+.execution-menu__limits {
+  padding: 0 var(--space-10) var(--space-10) calc(var(--space-10) + 24px);
 }
 .execution-menu__exhausted {
   color: var(--red-text);

@@ -1,5 +1,6 @@
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import "./connection.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import {
   MessageIdSchema,
   OpensteerError,
@@ -12,7 +13,7 @@ import type { ThreadMessagePage } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
-import { keptMessageSql, messageViewFromRow } from "./thread-row-mappers.js";
+import { messageMatches, keptMessageSql, messageViewFromRow } from "./thread-row-mappers.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { boundedSerializedPrefix, serializedArrayBytes } from "./message-window.js";
 const historyCursorSchema = z.strictObject({
@@ -104,10 +105,7 @@ export async function readThreadHistory(
         .where("messages.threadId", "=", input.threadId)
         .where(sql<boolean>`messages.published`)
         .where(keptMessageSql());
-      if (search)
-        visible = visible.where(
-          sql<boolean>`jsonb_to_tsvector('simple', jsonb_path_query_array(messages.content, '$[*] ? (@.type == "text").text'), '["string"]') @@ plainto_tsquery('simple', ${search})`,
-        );
+      if (search) visible = visible.where(messageMatches(search));
       const listed = visible.selectAll("messages").select("threadInputs.policy");
       let rows;
       if (input.aroundMessageId) {
@@ -189,4 +187,36 @@ export async function readThreadHistory(
     },
     "repeatable read",
   );
+}
+
+// Limit before extracting text. In particular a common word needn't rank a million messages.
+export function searchTaskMessages(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  query: string,
+) {
+  return withPersonalReadTransaction(database, async (tx) => {
+    await requirePersonalOwner(tx, ownerId);
+    return tx
+      .selectFrom("messages")
+      .innerJoin("threads", "threads.id", "messages.threadId")
+      .where("threads.createdBy", "=", ownerId)
+      .where("threads.removedAt", "is", null)
+      .where(sidebarTaskSql())
+      .where(sql<boolean>`messages.published and messages.kind <> 'continuation'`)
+      .where(keptMessageSql())
+      .where(messageMatches(query))
+      .select([
+        "threads.title",
+        "messages.threadId",
+        "messages.id as messageId",
+        sql<string>`left(ts_headline('simple', (
+          select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
+          where part->>'type'='text'
+        ), plainto_tsquery('simple', ${query}),
+        'StartSel="", StopSel="", MaxFragments=2, MinWords=4, MaxWords=12'), 320)`.as("excerpt"),
+      ])
+      .limit(40)
+      .execute();
+  });
 }

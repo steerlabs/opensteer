@@ -2,6 +2,7 @@ import { terminationGraceMs, killSettleMs } from "./termination.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
+import { readFile, readdir, readlink } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -267,8 +268,8 @@ function pidFromIdentity(identity: string): number {
  *
  * A Run's engine may hang in its own shutdown, leave descendants behind when
  * its leader exits, or start one that detaches into a session of its own. None
- * of that may outlive the Run, because the Runner starts the Thread's next
- * execution only once this proves the previous one gone. A Runner that died
+ * of that may outlive its scope. A warm session keeps that scope across
+ * replies until the task stops or the Runner retires the session. A Runner that died
  * leaves its executions running; the next boot of the same installation reaps
  * them before it accepts work. One Runner holds an installation's data
  * directory at a time, so a scope from another boot of it is always a dead one.
@@ -423,6 +424,53 @@ export class ExecutionContainment {
     }
     if (proof === "proven") this.#noted.delete(scope);
     return proof;
+  }
+
+  /** Detached servers can outlast the command whose terminal the provider closed. */
+  async listeningPort(executionId: string): Promise<number | undefined> {
+    if (!this.#list || process.platform === "win32") return;
+    const scope = this.scope(executionId);
+    const scan = normalizeInventory(await this.#list(executionScopeVariable));
+    if (scan.incomplete) throw new Error("Could not check listening servers on this computer");
+    const members = membersOf(
+      scan.processes,
+      (candidate) => candidate === scope,
+      this.#noted.get(scope) ?? new Set(),
+    );
+    const pids = members.map((member) => member.pid).filter((pid) => pid !== process.pid);
+    if (!pids.length) return;
+    if (process.platform === "darwin") {
+      const result = await execFileAsync(
+        "/usr/sbin/lsof",
+        ["-nP", "-a", "-p", pids.join(","), "-iTCP", "-sTCP:LISTEN", "-Fn"],
+        { timeout: 2000 },
+      ).catch((error: unknown) => {
+        // lsof exits 1 for an empty selection. Timeouts give us no answer.
+        if (error instanceof Error && "code" in error && error.code === 1) return undefined;
+        throw error;
+      });
+      const port = result?.stdout.match(/^n.*:(\d+)$/mu)?.[1];
+      return port ? Number(port) : undefined;
+    }
+    if (process.platform !== "linux") return;
+    const listening = new Map<string, number>();
+    for (const table of ["tcp", "tcp6"]) {
+      const data = await readFile("/proc/net/" + table, "utf8").catch(() => "");
+      for (const row of data.trim().split("\n")) {
+        const fields = row.trim().split(/\s+/u);
+        if (fields[3] === "0A" && fields[9] && fields[1])
+          listening.set(fields[9], parseInt(fields[1].split(":")[1]!, 16));
+      }
+    }
+    for (const pid of pids) {
+      const dir = "/proc/" + pid + "/fd";
+      for (const fd of await readdir(dir).catch(() => [])) {
+        const link = await readlink(dir + "/" + fd).catch(() => "");
+        const inode = /^socket:\[(\d+)\]$/u.exec(link)?.[1];
+        if (inode && listening.has(inode)) return listening.get(inode);
+      }
+    }
+    return;
   }
 
   /**

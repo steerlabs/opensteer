@@ -50,6 +50,7 @@ import {
 import {
   AcpHarnessAdapter,
   closeAcpSessionBestEffort,
+  AcpCommandCatalog,
   createAcpProtocolClient,
   normalizeAcpUpdate,
   type AcpErrorContext,
@@ -147,7 +148,6 @@ import {
 import { readAntigravityUsage } from "./usage.js";
 
 const initializeDeadlineMs = 20_000;
-const cancelTimeoutMs = 15_000;
 const inactivityTimeoutMs = 15 * 60_000;
 const authenticationLifetimeMs = 5 * 60_000;
 const maxTextGenerationOutputChars = 128_000;
@@ -289,6 +289,7 @@ function setupMethods(sourceId: string) {
 }
 
 async function startProtocol(input: {
+  readonly catalog?: AcpCommandCatalog;
   readonly launch: HarnessProcessLaunch;
   readonly onAuthorizationUrl?: (url: string) => Promise<void> | void;
   readonly protocolLogDirectory?: string;
@@ -321,7 +322,7 @@ async function startProtocol(input: {
           message: "ACP probe file reads are disabled",
         });
       },
-      update: () => undefined,
+      update: input.catalog?.update ?? (() => undefined),
     },
     process,
     protocolLogger,
@@ -1033,7 +1034,6 @@ export function antigravitySessionPolicy(
       auto: "auto",
       "full-access": "default",
     },
-    cancel: { behavior: "wait-for-prompt", timeoutMs: cancelTimeoutMs },
     clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
     clientInfo: antigravityClientInfo,
     eagerAuthentication: true,
@@ -1200,7 +1200,9 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         providerState: context.providerState,
         runtime,
       });
+      const catalog = new AcpCommandCatalog();
       owned = await startProtocol({
+        catalog,
         launch: { ...launch, cwd: scratch },
         protocolVersion: runtime.protocolVersion,
         sessionKey: "inspect",
@@ -1262,6 +1264,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         tokenPath: launch.profile.tokenPath,
       }).catch(() => undefined);
       return {
+        commands: catalog.get(sessionId),
         connections: [
           {
             authKind: source.authKind,

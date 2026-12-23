@@ -1,15 +1,16 @@
+import { useShowsAsks } from "./asks-in-view.js";
 import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
 import { commandRequestView, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
-import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { assertMessageLogin, enqueueDraft, hostMessageOutbox } from "@opensteer/client/host";
+import { presentClientIssue, feedbackActions } from "@opensteer/client/feedback";
 import { browserNoticeDismissals } from "./usage-notice.js";
 import { compactionKeepLabel, compactionOfferText } from "@opensteer/client/host";
 import { isPluginRequest } from "@opensteer/client/plugins";
 import { ThreadPluginAction } from "./plugins/plugin-request-action.js";
 import {
   useCompactionOffer,
-  type ThreadHandoffController,
+  type TaskExecutionControl,
   useConnectedAgents,
   useHostSelector,
   useRequestAsker,
@@ -25,7 +26,15 @@ import {
   type TaskMark as ResolvedTaskMark,
 } from "@opensteer/client/host";
 import { assignmentTitle } from "@opensteer/client/host";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { RequestDetail } from "./request-detail.js";
 import { useScrollEdges } from "./workspace/scroll-edges.js";
 import { requestFieldAnswerProblem, type Request, type RequestResponse } from "@opensteer/core";
@@ -34,19 +43,18 @@ import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { ChoiceRows } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
-import { personalReferenceCandidates } from "./composer-reference-picker.js";
+import { personalReferenceCandidates, type ComposerFiles } from "./composer-reference-picker.js";
 import {
   Composer,
   type ComposerRecipient,
   type ComposerRestore,
   type ComposerSubmission,
 } from "./composer.js";
-import { EngineMark } from "./model-picker.js";
 import { Icon, type IconName } from "./icon.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { useComposerContext } from "./workspace/composer-context.js";
 import { useOptionalWorkspace } from "./workspace/workspace-context.js";
-import { TaskMark, TaskBadge } from "./workspace/task-mark.js";
+import { TaskMark } from "./workspace/task-mark.js";
 import { sendMessageCommand, storageUnavailable } from "../host/message-outbox.js";
 import { ActionLine } from "./action-line.js";
 import { OperationRequestPanel, useOperationRequest } from "./agent-work.js";
@@ -83,17 +91,21 @@ import {
 import { AnswerField, QuestionBody, untitledQuestion } from "./question-answer.js";
 import { SentenceText } from "../ui/address-text.js";
 import { useAnswersInComposer, useQuestionSessionKey } from "./question-session.js";
+import { ComposerNotice, ComposerNoticeArea } from "./composer-notices.js";
 
 export function InputSurface({
   autoContext = false,
   variant = "work",
+  commands,
   composerHidden = false,
   voiceHidden = false,
   disabled,
+  files = null,
   readOnly = false,
   footerExtras,
-  handoff,
+  execution = null,
   inputRef,
+  lastMessage,
   onEscape,
   onResume,
   onStop,
@@ -119,7 +131,14 @@ export function InputSurface({
   disabled: boolean;
   readOnly?: boolean;
   footerExtras?: ReactNode;
-  handoff?: ThreadHandoffController;
+  /** What the next message runs on, picked in this composer. */
+  execution?: TaskExecutionControl | null;
+  /** See `Composer`'s `commands`. */
+  commands?: ComponentProps<typeof Composer>["commands"];
+  /** See `Composer`'s `files`. */
+  files?: ComposerFiles | null;
+  /** See `Composer`'s `lastMessage`. */
+  lastMessage?: (() => string | null) | undefined;
   /** See `Composer`'s `inputRef`. */
   inputRef?: React.RefObject<HTMLElement | null> | undefined;
   /** Escape in the field: back to the open request's answers, when one is docked. */
@@ -196,7 +215,8 @@ export function InputSurface({
     `${deploymentId}/${userId}/${threadId}`,
     browserNoticeDismissals("opensteer.usage-notices.dismissed"),
   );
-  const summarize = compactionOffer.visible && !handoff?.notice;
+  const freshContext = execution?.freshContext === true;
+  const summarize = compactionOffer.visible && !freshContext && !execution?.execution;
   const sendMessage = async (
     body: string,
     {
@@ -205,7 +225,9 @@ export function InputSurface({
       idempotencyKey,
       quotedMessageId,
       compaction,
+      delivery,
       draftRevision,
+      pick,
       scope,
     }: ComposerSubmission,
   ) => {
@@ -215,35 +237,31 @@ export function InputSurface({
     const login = clientScopeKey(scope)!;
     const assertCurrent = () => {
       assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
-      composerDrafts.bindReply(draftKey, login, draftRevision);
+      composerDrafts.bindSend(draftKey, login, draftRevision);
     };
-    if (handoff?.notice) {
-      assertCurrent();
-      await handoff.commit();
-    }
-    const id = await enqueueDraftReply(
+    const id = await enqueueDraft(
       outbox,
       scope,
       sendMessageCommand(threadId, {
         attachments,
-        ...(handoff?.freshContext
-          ? { freshContext: true }
-          : compaction && !handoff?.selection
-            ? { compaction }
-            : {}),
+        ...(freshContext ? { freshContext } : compaction ? { compaction } : {}),
         body,
+        delivery,
+        execution: execution?.execution,
         ...(places.length > 0 ? { places } : {}),
         idempotencyKey,
         ...(quotedMessageId ? { quotedMessageId } : {}),
       }),
-      { revision: draftRevision, assertCurrent, draftKey },
+      { target: threadId, revision: draftRevision, assertCurrent, draftKey },
     );
-    if (handoff?.freshContext) handoff.cancel();
-    const cleared = await composerDrafts.consumeReply(draftKey, draftRevision, () => {
-      assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
-    });
+    const cleared = await composerDrafts.consume(
+      draftKey,
+      draftRevision,
+      () => assertMessageLogin(scope, hostClient.connection.getSnapshot().scope),
+      pick,
+    );
     if (cleared) void outbox.forgetHandoff(scope, id).catch(() => {});
-    return { replyCleared: cleared };
+    return cleared;
   };
 
   const dock = useRequestDock(hostClient, threadId, requests ?? noRequests);
@@ -257,132 +275,123 @@ export function InputSurface({
   if (done && !quietTasksAvailable) {
     return (
       <div className="input-surface">
-        <p>
-          This task is Done ·{" "}
-          <button
-            className="btn btn--ghost"
-            type="button"
-            disabled={reopen.running}
-            onClick={() => void reopen.run()}
-          >
-            <strong>Reopen</strong>
-          </button>
-        </p>
-        {reopen.line ? <ActionLine line={reopen.line} /> : null}
+        <ComposerNotice
+          about="ended"
+          action={{ disabled: reopen.running, label: "Reopen", run: () => void reopen.run() }}
+          detail={reopen.line?.text}
+          icon="check"
+          title="This task is Done."
+        />
       </div>
     );
   }
   return (
     <div
       className="input-surface"
-      data-standalone={
-        (!docked && !messageHidden && !done && !summarize && !handoff?.notice) || undefined
-      }
+      data-standalone={(!docked && !messageHidden) || undefined}
       ref={rootRef}
     >
-      {done ? <p className="input-surface__done">Done · Sending reopens it</p> : null}
-      {docked ? (
-        <RequestStack
-          composer
-          // The composer, or the field answering, is right below unless a form takes its place
-          // or the away line sits between them.
-          docked={!(composerHidden || dock.composerHidden) && awayLine === null}
-          disabled={disabled || readOnly || awayLine !== null}
-          items={dock.items}
-          onOpen={dock.setOpenId}
-          openId={dock.openId}
-          scope={threadId}
-        />
-      ) : null}
-      {awayLine && ((docked && dock.items.length > 0) || (answering && asked)) ? (
-        <p className="input-surface__away" role="status">
-          {awayLine}
-        </p>
-      ) : null}
-      {composerHidden || (docked && dock.composerHidden) ? null : (
-        <VoiceDock hidden={voiceHidden} />
-      )}
-      {answering && asked ? (
-        <AnswerField
-          composer
-          disabled={disabled || readOnly || awayLine !== null}
-          key={asked.surface.request.id}
-          onEscape={
-            onEscape ??
-            (docked && dock.items.length > 0 ? () => focusOpenRequest(rootRef.current) : undefined)
-          }
-          onStop={onStop}
-          request={asked.surface.request}
-          running={running}
-          {...(stopLabel === undefined ? {} : { stopLabel })}
-          stopping={stopping}
-        />
-      ) : null}
-      <div hidden={messageHidden}>
-        {handoff?.notice ? (
-          <div className="compaction-strip" role="status">
-            {handoff.route ? (
-              <span className="compaction-strip__route" aria-hidden>
-                <EngineMark driverKind={handoff.route.fromDriver} />→
-                <EngineMark driverKind={handoff.route.toDriver} />
-              </span>
-            ) : (
-              <Icon name="history" />
-            )}
-            <span className="compaction-strip__text">{handoff.notice}</span>
-            <button className="btn btn--ghost btn--small" type="button" onClick={handoff.cancel}>
-              Undo
-            </button>
-          </div>
-        ) : summarize ? (
-          <div className="compaction-strip" role="status">
-            <Icon name="history" />
-            <span className="compaction-strip__text">{compactionOfferText}</span>
-            <button
-              className="btn btn--ghost btn--small"
-              type="button"
-              onClick={compactionOffer.dismiss}
-            >
-              {compactionKeepLabel}
-            </button>
-          </div>
+      <ComposerNoticeArea>
+        {done ? (
+          <ComposerNotice about="ended" detail="Sending reopens it." icon="check" title="Done." />
         ) : null}
-        <Composer
-          summarizeFirst={summarize}
-          connection={hostClient.connection}
-          dictationScope={`${deploymentId}/${userId}/${threadId}`}
-          draftKey={draftKey}
-          hidden={messageHidden}
-          variant={variant}
-          placeContext={placeContext}
-          attachments={attachmentTarget}
-          disabled={false}
-          readOnly={readOnly}
-          footerExtras={footerExtras}
-          inputRef={inputRef}
-          onEscape={
-            onEscape ??
-            (docked && dock.items.length > 0 ? () => focusOpenRequest(rootRef.current) : undefined)
-          }
-          // Beside anything but a question, what is typed is an ordinary message.
-          onSend={sendMessage}
-          onStop={onStop}
-          onResume={onResume}
-          placeholder={placeholder}
-          recipient={recipient}
-          references={(query) => personalReferenceCandidates(hostClient, query)}
-          restore={restoredDraft}
-          running={running}
-          stopping={stopping}
-          {...(stopLabel === undefined ? {} : { stopLabel })}
-          sendBlocked={
-            outbox
-              ? (handoff?.blocked ?? sendBlocked)
-              : presentClientIssue({ code: "storage-unavailable" }).title
-          }
-          voice={voice ? <VoiceButton /> : undefined}
-        />
-      </div>
+        {docked ? (
+          <RequestStack
+            composer
+            // The composer, or the field answering, is right below unless a form takes its place
+            // or the away line sits between them.
+            docked={!(composerHidden || dock.composerHidden) && awayLine === null}
+            disabled={disabled || readOnly || awayLine !== null}
+            items={dock.items}
+            onOpen={dock.setOpenId}
+            openId={dock.openId}
+            scope={threadId}
+          />
+        ) : null}
+        {awayLine && ((docked && dock.items.length > 0) || (answering && asked)) ? (
+          <ComposerNotice about="away" title={awayLine} tone="waiting" />
+        ) : null}
+        {composerHidden || (docked && dock.composerHidden) ? null : (
+          <VoiceDock hidden={voiceHidden} />
+        )}
+        {answering && asked ? (
+          <AnswerField
+            composer
+            disabled={disabled || readOnly || awayLine !== null}
+            key={asked.surface.request.id}
+            onEscape={
+              onEscape ??
+              (docked && dock.items.length > 0
+                ? () => focusOpenRequest(rootRef.current)
+                : undefined)
+            }
+            onStop={onStop}
+            request={asked.surface.request}
+            running={running}
+            {...(stopLabel === undefined ? {} : { stopLabel })}
+            stopping={stopping}
+          />
+        ) : null}
+        <div hidden={messageHidden}>
+          {freshContext ? (
+            <ComposerNotice
+              about="next"
+              action={{
+                label: feedbackActions.undo,
+                run: () => execution?.setFreshContext(false),
+              }}
+              detail="The transcript stays here."
+              icon="history"
+              title="Your next message starts without earlier messages."
+            />
+          ) : summarize ? (
+            <ComposerNotice
+              about="next"
+              action={{ label: compactionKeepLabel, run: compactionOffer.dismiss }}
+              icon="history"
+              title={compactionOfferText}
+            />
+          ) : null}
+          <Composer
+            summarizeFirst={summarize}
+            connection={hostClient.connection}
+            dictationScope={`${deploymentId}/${userId}/${threadId}`}
+            draftKey={draftKey}
+            hidden={messageHidden}
+            variant={variant}
+            placeContext={placeContext}
+            attachments={attachmentTarget}
+            disabled={false}
+            readOnly={readOnly}
+            footerExtras={footerExtras}
+            inputRef={inputRef}
+            onEscape={
+              onEscape ??
+              (docked && dock.items.length > 0
+                ? () => focusOpenRequest(rootRef.current)
+                : undefined)
+            }
+            // Beside anything but a question, what is typed is an ordinary message.
+            onSend={sendMessage}
+            lastMessage={lastMessage}
+            onStop={onStop}
+            onResume={onResume}
+            placeholder={placeholder}
+            recipient={recipient}
+            references={(query) => personalReferenceCandidates(hostClient, query)}
+            commands={commands}
+            files={files}
+            restore={restoredDraft}
+            running={running}
+            stopping={stopping}
+            {...(stopLabel === undefined ? {} : { stopLabel })}
+            sendBlocked={
+              outbox ? sendBlocked : presentClientIssue({ code: "storage-unavailable" }).title
+            }
+            voice={voice ? <VoiceButton /> : undefined}
+          />
+        </div>
+      </ComposerNoticeArea>
     </div>
   );
 }
@@ -570,6 +579,7 @@ export function RequestStack({
     items.findIndex((item) => item.surface.request.id === openId),
   );
   const open = items[index];
+  useShowsAsks(useMemo(() => items.map(({ surface }) => surface.request.id), [items]));
   const className = docked ? "request-stack request-stack--docked" : "request-stack";
   if (!open) return null;
   if (folded)
@@ -631,10 +641,7 @@ function RequestCard({
       className="request-card__who"
       to={`/tasks/${encodeURIComponent(item.source.threadId)}`}
     >
-      <span className="task-request-mark">
-        <TaskMark size={16} mark={item.source.mark} />
-        <TaskBadge state="needs-you" />
-      </span>
+      <TaskMark size={16} mark={item.source.mark} />
       <span className="request-card__name">{item.source.title}</span>
       <Icon className="request-card__go" name="chevron-right" />
     </AreaLink>
@@ -788,10 +795,7 @@ function RequestRow({
       type="button"
     >
       {item.source ? (
-        <span aria-hidden className="task-request-mark">
-          <TaskMark size={16} mark={item.source.mark} />
-          <TaskBadge state="needs-you" />
-        </span>
+        <TaskMark size={16} mark={item.source.mark} />
       ) : asker ? (
         <EngineDotMark dot="needs" />
       ) : icon ? (
@@ -913,7 +917,7 @@ function RequestPanel({
   useScrollEdges(contentRef);
   return (
     <fieldset
-      aria-label={asker ? `${asker.title} asks: ${title}` : "Opensteer needs your input"}
+      aria-label={asker ? `${asker.title} asks: ${title}` : title}
       className={icon ? "action-panel action-panel--icon" : "action-panel"}
       data-request-id={request.id}
       disabled={disabled}

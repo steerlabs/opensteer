@@ -1,8 +1,6 @@
 import { useDockFocus } from "../shell/use-dock-focus.js";
-import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { hostMessageOutbox } from "@opensteer/client/host";
 import { useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
@@ -11,33 +9,24 @@ import { DictationBar, DictationMic, DictationStatus } from "../dictation/contro
 import { dictationView } from "@opensteer/client/dictation";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
-import {
-  activeReferenceQuery,
-  clearReference,
-  ComposerReferencePicker,
-  insertReference,
-  personalReferenceSections,
-  referenceMenuOption,
-} from "../ui/composer-reference-picker.js";
+import { ComposerPicker, referenceMenuOption } from "../ui/composer-reference-picker.js";
 import {
   accountGettingReady,
-  accessModeConflict,
+  accessModeLabel,
   canStartTaskOnComputer,
   isPlacementPending,
   placementForSelection,
   pageStarters,
   preparingPlacement,
-  resolveComposerExecution,
   usageLimitNotice,
-  type ComposerExecutionState,
   type ExecutionSelection,
   type HostClient,
-  type HostSnapshot,
+  type NewTaskExecution,
   type TaskStarter,
   type ThreadPlacementOption,
   type PlaceItem,
 } from "@opensteer/client/host";
-import { attachmentMaxBytes, type PlaceContentPart, type ThreadAccessMode } from "@opensteer/core";
+import { attachmentMaxBytes } from "@opensteer/core";
 import { useIsFocused } from "@react-navigation/native";
 import {
   use,
@@ -63,17 +52,7 @@ import {
 } from "react-native";
 import { KeyboardEvents, useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import type {
-  TaskStartRecord,
-  TaskStartParameters,
-  ThreadDraftQuote,
-  ThreadDraftStore,
-} from "../client/thread-drafts.js";
-import {
-  copyFirstMessageDraftFileToThread,
-  type AttachmentDraftScope,
-  type FirstMessageAttachmentDraftScope,
-} from "../platform/attachment-draft-files.js";
+import type { ThreadDraftQuote, ThreadDraftStore } from "../client/thread-drafts.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import { exit, move } from "../ui/motion.js";
 import { useHomeStage } from "../home/home-stage.js";
@@ -99,62 +78,27 @@ import { PlaceSheet } from "./shelf/place-sheet.js";
 import { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } from "./shelf/place-menu.js";
 import { askAbout, RestMark } from "./shelf/shelf-lane.js";
 import { useComposerShelf, type DraftPlaces } from "./shelf/use-composer-shelf.js";
-import {
-  attachmentKey,
-  draftAttachmentPart,
-  forgetDraftFiles,
-  type DraftAttachments,
-} from "./draft-attachments.js";
+import { attachmentKey, draftAttachmentPart, type DraftAttachments } from "./draft-attachments.js";
 import {
   beginFirstMessagePickerAttempt,
   cancelFirstMessagePickerAttempt,
 } from "./first-message-picker-attempt.js";
 import { type ActionLineValue } from "../ui/action-line.js";
+import { ComposerNotice } from "./composer-notice.js";
 
 /**
  * A first message: words written before the task they start exists.
  *
  * Home's composer is a new task's first message: a real draft and a real
- * choice of AI, kept on this phone under a reserved key until the Host has
- * made the task, and then handed to that task's own composer, which sends it
- * exactly as written under the key it was claimed with.
+ * choice of AI, kept on this phone under a reserved key until Send moves the
+ * whole of it to the outbox, which starts the task with it.
  */
 
-/** Which AI a first message would start its task on. */
-export interface FirstMessageExecution extends ComposerExecutionState {
-  readonly accessMode: ThreadAccessMode;
-  readonly accessReason: string | null;
-}
-
-export function firstMessageExecution(
-  snapshot: Pick<HostSnapshot, "environments" | "executionPreferences" | "harnesses"> &
-    Partial<Pick<HostSnapshot, "machines">>,
-  chosen: ExecutionSelection | null = null,
-  chosenEnvironmentId: string | null = null,
-): FirstMessageExecution {
-  const resolved = resolveComposerExecution({
-    chosen,
-    chosenEnvironmentId,
-    environments: snapshot.environments,
-    executionPreferences: snapshot.executionPreferences,
-    harnesses: snapshot.harnesses,
-    ...(snapshot.machines ? { machines: snapshot.machines } : {}),
-  });
-  return {
-    ...resolved,
-    accessMode: snapshot.executionPreferences.accessMode,
-    accessReason:
-      resolved.selectedPlacement === null
-        ? null
-        : accessModeConflict(snapshot.executionPreferences.accessMode, resolved.selectedPlacement),
-  };
-}
-
-/** The chosen model as the reader knows it, falling back to its own id. */
-export function executionLabel(
+/** The chosen model as its account lists it, if it does. */
+export function listedModelName(
   placements: readonly ThreadPlacementOption[],
   selection: ExecutionSelection,
-): string {
+): string | undefined {
   const placement = placements.find(
     (candidate) =>
       candidate.environmentId === selection.environmentId &&
@@ -165,7 +109,7 @@ export function executionLabel(
       candidate.providerId === selection.modelSelection.providerId &&
       candidate.modelId === selection.modelSelection.modelId,
   );
-  return model?.displayName ?? selection.modelSelection.modelId;
+  return model?.displayName;
 }
 
 /**
@@ -187,7 +131,7 @@ export function firstMessageBlocker(input: {
   readonly attachmentsReady: boolean;
   /** The first accounts read has landed; before it, none listed means not known yet. */
   readonly accountsKnown?: boolean;
-  readonly execution: FirstMessageExecution;
+  readonly execution: NewTaskExecution;
 }): FirstMessageBlocker | null {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
   const { blocked, blockedPlacement, computers, placements, runnable, selection } = input.execution;
@@ -263,167 +207,6 @@ export function firstMessageBlocker(input: {
   return null;
 }
 
-/**
- * Writes the message to this phone under the first message's own key, before
- * anything is asked of the Host, and reads back exactly what was written. The
- * files it carries leave the strip: they are the message's now.
- */
-export async function claimFirstMessage(input: {
-  /** The places the message includes: what Ask, `+`, `@` or the places sheet put on it. */
-  readonly places?: readonly PlaceContentPart[];
-  readonly deploymentId: string;
-  readonly draftKey: string;
-  readonly draftRevision: string | null;
-  readonly drafts: ThreadDraftStore;
-  readonly idempotencyKey: string;
-  readonly quote: ThreadDraftQuote | null;
-  readonly ownerScope: string;
-  readonly staged: DraftAttachments;
-  readonly start?: TaskStartParameters;
-  readonly text: string;
-  readonly userId: string;
-}): Promise<TaskStartRecord> {
-  const carried = input.staged.items;
-  const attachments = carried.flatMap((item) => {
-    const part = draftAttachmentPart(item);
-    return part === null ? [] : [part];
-  });
-  if (attachments.length !== carried.length) {
-    throw new Error("Waiting for your files to finish uploading.");
-  }
-  await input.drafts.claimTaskStart(
-    input.deploymentId,
-    input.userId,
-    input.draftKey,
-    {
-      ...(attachments.length > 0
-        ? { attachments, localUris: carried.map((item) => item.localUri) }
-        : {}),
-      ...(input.places?.length ? { places: [...input.places] } : {}),
-      idempotencyKey: input.idempotencyKey,
-      ownerScope: input.ownerScope,
-      // Only the source id travels: the Host resolves the quoted update under
-      // this reader's authority, never from an excerpt.
-      ...(input.quote === null ? {} : { quotedMessageId: input.quote.messageId }),
-      ...(input.start === undefined ? {} : { start: input.start }),
-      text: input.text,
-      threadId: input.draftKey,
-    },
-    input.draftRevision,
-  );
-  const claimed = input.drafts.readTaskStart(input.deploymentId, input.userId, input.draftKey);
-  if (claimed === null) throw new Error("Your message was not saved on this phone.");
-  input.staged.release(carried.map(attachmentKey));
-  return claimed;
-}
-
-/**
- * Hands a claimed first message to the Thread it started, whose composer
- * sends it as it opens, under the very same key.
- *
- * That Thread's composer will open, upload and delete these files under its
- * own id, so it gets copies of its own. Each copy names the same destination
- * every time and the originals are kept until the Thread holds the message: a
- * failure anywhere here is retried, not lost. Answers with the message as the
- * Thread now owes it.
- */
-export async function handOverFirstMessage(input: {
-  readonly claimed: TaskStartRecord;
-  readonly scope: ClientScope;
-  readonly hostClient: HostClient;
-  readonly deploymentId: string;
-  readonly draftKey: string;
-  readonly drafts: ThreadDraftStore;
-  readonly files: FirstMessageAttachmentDraftScope;
-  /**
-   * Leave the source screen. Called once the destination holds the message
-   * and before the source's copy is cleared: cleared first, the source would
-   * draw its empty starter again for a frame on the way out. It may wait for
-   * the source to finish showing what was sent before it leaves.
-   */
-  readonly onReady: () => void | Promise<void>;
-  readonly threadId: string;
-  readonly userId: string;
-}): Promise<TaskStartRecord> {
-  const { claimed, deploymentId, drafts, scope, threadId, userId } = input;
-  const scopeKey = clientScopeKey(scope);
-  const assertCurrent = () => {
-    if (
-      claimed.ownerScope !== scopeKey ||
-      clientScopeKey(input.hostClient.connection.getSnapshot().scope) !== scopeKey ||
-      drafts.readTaskStart(deploymentId, userId, input.draftKey)?.idempotencyKey !==
-        claimed.idempotencyKey
-    )
-      throw new Error("This message belongs to another sign-in.");
-  };
-  const outbox = hostMessageOutbox(input.hostClient);
-  if (!outbox) throw new Error("Message storage is unavailable.");
-  assertCurrent();
-  const firstUris = claimed.localUris;
-  let threadUris: (string | null)[] | undefined;
-  if (!(await outbox.hasHandoff(scope, claimed.idempotencyKey))) {
-    assertCurrent();
-    const threadFiles: AttachmentDraftScope = { deploymentId, threadId, userId };
-    threadUris = firstUris && (await copyFiles(input.files, threadFiles, firstUris));
-    assertCurrent();
-    await outbox.enqueue(
-      {
-        type: "thread.sendMessage",
-        threadId,
-        delivery: claimed.delivery,
-        idempotencyKey: claimed.idempotencyKey,
-        content: [
-          ...(claimed.text ? [{ type: "text" as const, text: claimed.text }] : []),
-          ...(claimed.places ?? []),
-          ...(claimed.attachments ?? []),
-        ],
-        ...(claimed.compaction ? { compaction: claimed.compaction } : {}),
-        ...(claimed.quotedMessageId ? { quotedMessageId: claimed.quotedMessageId } : {}),
-      },
-      {
-        assertCurrent,
-        expectedLogin: scope,
-        handoff: true,
-        ...(threadUris ? { localAttachmentUris: threadUris } : {}),
-      },
-    );
-  }
-  assertCurrent();
-  const owed = { ...claimed, threadId, ...(threadUris ? { localUris: threadUris } : {}) };
-  await input.onReady();
-  const cleared = await drafts.clearTaskStart(
-    deploymentId,
-    userId,
-    input.draftKey,
-    claimed.idempotencyKey,
-  );
-  if (cleared) {
-    forgetDraftFiles(input.files, firstUris ?? []);
-    await outbox.forgetHandoff(scope, claimed.idempotencyKey).catch(() => {});
-  }
-  return owed;
-}
-
-/**
- * The Thread's own copies of the files, in the message's order. One at a
- * time, so a phone low on space fails on one file rather than part of every
- * file. A null stays null: that file is the Host's alone and travels by
- * reference.
- */
-async function copyFiles(
-  from: FirstMessageAttachmentDraftScope,
-  to: AttachmentDraftScope,
-  localUris: readonly (string | null)[],
-): Promise<(string | null)[]> {
-  const copied: (string | null)[] = [];
-  for (const localUri of localUris) {
-    copied.push(
-      localUri === null ? null : await copyFirstMessageDraftFileToThread(from, to, localUri),
-    );
-  }
-  return copied;
-}
-
 interface FirstMessageInvitation {
   readonly title: string;
   readonly context: ReactNode;
@@ -469,8 +252,9 @@ export function FirstMessageComposer(props: {
   readonly children: ReactNode;
   /** The draft store and key backing this first message, so dictation saves durably. */
   readonly draft?: { readonly drafts: ThreadDraftStore; readonly key: string } | undefined;
-  readonly held: boolean;
-  readonly execution: FirstMessageExecution;
+  readonly execution: NewTaskExecution;
+  /** The folder the task starts in, whose files `@` finds; Agent home without one. */
+  readonly folder?: string | null | undefined;
   /** Where the references an `@` offers come from; none before the computer has answered. */
   readonly hostClient: HostClient | null;
   /** Whether files can be added: not while nothing can upload them. */
@@ -516,7 +300,7 @@ export function FirstMessageComposer(props: {
    * already lays the pane out below it, and beside a page there is none.
    */
   readonly topInset?: number | undefined;
-  /** The message is sent: what scrolls is the task it starts, not the invitation. */
+  /** The message is on its way: what scrolls is the task it starts, not the invitation. */
   readonly started?: boolean;
   /** Home's composer: with nothing written, its circle starts Voice. */
   readonly voice?: boolean;
@@ -525,7 +309,8 @@ export function FirstMessageComposer(props: {
 }): ReactNode {
   const stage = useHomeStage();
   const stacked = useStackedLayout();
-  const { blocker, held, sending, staged } = props;
+  const { blocker, sending, staged } = props;
+  const started = props.started === true;
   const places = props.places ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -533,7 +318,7 @@ export function FirstMessageComposer(props: {
     deploymentId: props.usageScope.deploymentId,
     draftKey: props.draft?.key ?? "new-task",
     drafts: props.draft?.drafts,
-    inactive: held || props.started === true,
+    inactive: started,
     inputRef: props.inputRef,
     onCommitFallback: props.onChangeText,
     text: props.text,
@@ -557,9 +342,9 @@ export function FirstMessageComposer(props: {
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
-  const actionable = written && !held && !sending && (blocker === null || blocker.choose);
+  const actionable = written && !started && !sending && (blocker === null || blocker.choose);
   const canSend =
-    actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
+    actionable || (dictating && !started && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
 
   // Only the outcome of the picker opened by this Send may finish it. A later
@@ -683,7 +468,7 @@ export function FirstMessageComposer(props: {
   };
   const latestSubmit = useRef({
     attachments: staged.items.length,
-    blocked: held || sending || (blocker !== null && !blocker.choose),
+    blocked: started || sending || (blocker !== null && !blocker.choose),
     choose: blocker?.choose === true,
     chooseThenSend,
     onSend: props.onSend,
@@ -692,7 +477,7 @@ export function FirstMessageComposer(props: {
   });
   latestSubmit.current = {
     attachments: staged.items.length,
-    blocked: held || sending || (blocker !== null && !blocker.choose),
+    blocked: started || sending || (blocker !== null && !blocker.choose),
     choose: blocker?.choose === true,
     chooseThenSend,
     onSend: props.onSend,
@@ -741,22 +526,22 @@ export function FirstMessageComposer(props: {
       ? []
       : [
           {
-            disabled: held,
+            disabled: started,
             icon: "photo",
             id: "attach-photo",
             label: "Photo Library…",
             onPress: () => void staged.pick("photo"),
           },
           {
-            disabled: held,
+            disabled: started,
             icon: "paperclip",
             id: "attach-file",
             label: "Choose File…",
             onPress: () => void staged.pick("file"),
           },
-          referenceMenuOption(props.inputRef, held || dictating),
+          referenceMenuOption(props.inputRef, started || dictating),
         ],
-    placeMenuOptions(places, recent, () => setSheetOpen(true), held),
+    placeMenuOptions(places, recent, () => setSheetOpen(true), started),
     [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
   ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
@@ -764,8 +549,6 @@ export function FirstMessageComposer(props: {
   const [caret, setCaret] = useState(props.text.length);
   const field = useDockFocus(props.tabDock === true && focused, props.inputRef);
   const fieldFocused = field.focused;
-  const referenceQuery =
-    fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
   // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
   // with the draft's first line in it and the `+` counting what else it carries. A page it
   // picked up by itself is only its mark in the capsule's lane. What it carries opens it, without
@@ -800,11 +583,11 @@ export function FirstMessageComposer(props: {
         onPick={pickStarter}
         page={auto !== null}
         stacked={stacked}
-        visible={!open && !holds && !held && !props.started}
+        visible={!open && !holds && !started}
       />
     ) : null;
   const topInset = props.topInset ?? 0;
-  const paddingTop = topInset + (props.started || props.list ? space[8] : space[12]);
+  const paddingTop = topInset + (started || props.list ? space[8] : space[12]);
   // The stage's own height, the pane's less what stands over it, sizes the question.
   const [paneHeight, setPaneHeight] = useState(0);
   const measurePane = useCallback((event: LayoutChangeEvent) => {
@@ -817,7 +600,7 @@ export function FirstMessageComposer(props: {
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const viewport = paneHeight - topInset;
   const aboveKeyboard = viewport - (props.avoidKeyboard ? keyboardHeight : 0);
-  const invitation = props.started || props.list ? undefined : props.invitation;
+  const invitation = started || props.list ? undefined : props.invitation;
   const short = invitation?.context != null && paneHeight > 0 && aboveKeyboard < shortDraftHeight;
   // Restore the question on blur so it can follow the keyboard down. The reported height
   // stays at its full value until the last frame, even for a keyboard belonging to Search.
@@ -868,7 +651,7 @@ export function FirstMessageComposer(props: {
     <ComposerPills
       accessMode={props.execution.accessMode}
       accessModes={placement?.accessModes ?? null}
-      disabledReason={held || sending ? "Wait for the current change to finish." : null}
+      disabledReason={started || sending ? "Wait for the current change to finish." : null}
       blockedReason={
         props.execution.accessReason ??
         (props.execution.blocked === null || executionPending ? null : props.blocker?.reason)
@@ -884,7 +667,11 @@ export function FirstMessageComposer(props: {
             : "Agent unavailable")
       }
       model={model}
-      modelLabel={props.selectionLabel}
+      modelLabel={
+        props.execution.accessMode === props.execution.keptAccessMode
+          ? props.selectionLabel
+          : `${props.selectionLabel} · ${accessModeLabel(props.execution.accessMode)}`
+      }
       modelOptions={selection?.modelSelection.options ?? {}}
       onOpenModel={chooseManually}
       onPresent={noop}
@@ -906,36 +693,36 @@ export function FirstMessageComposer(props: {
             onOpen={chooseManually}
           />
           {blocker?.reason == null ? null : (
-            <AppText role="caption" style={styles.reason} tone="muted">
-              {blocker.reason}
-            </AppText>
+            <ComposerNotice tone="waiting">{blocker.reason}</ComposerNotice>
           )}
-          {referenceQuery === null || props.hostClient === null ? null : (
-            <ComposerReferencePicker
+          {props.hostClient === null ? null : (
+            <ComposerPicker
+              caret={caret}
+              commands={placement?.commands}
+              editor={props.inputRef}
+              files={
+                props.execution.environmentId
+                  ? {
+                      computer: props.execution.computers.selected?.name ?? null,
+                      place: {
+                        environmentId: props.execution.environmentId,
+                        ...(props.folder ? { folder: props.folder } : {}),
+                      },
+                    }
+                  : null
+              }
               hostClient={props.hostClient}
-              onPick={(row) => {
-                if (row.kind === "place") {
-                  clearReference(props.inputRef.current, referenceQuery, caret);
-                  places?.add([row.place]);
-                } else insertReference(props.inputRef.current, referenceQuery, caret, row.markdown);
-              }}
-              sections={[
-                placeReferenceSection(places, referenceQuery.query),
-                ...personalReferenceSections(
-                  props.hostClient.getSnapshot(),
-                  referenceQuery.query,
-                  null,
-                ),
-              ]}
+              onPlace={(place) => places?.add([place])}
+              placeSection={(query) => placeReferenceSection(places, query)}
+              text={fieldFocused && !dictating && !started ? displayedText : null}
+              threadId={null}
             />
           )}
           {sheetOpen && places !== null ? (
             <PlaceSheet onClose={() => setSheetOpen(false)} places={places} />
           ) : null}
           {dictationError === null ? null : (
-            <AppText role="secondary" style={styles.reason} tone="danger">
-              {dictationError}
-            </AppText>
+            <ComposerNotice tone="failed">{dictationError}</ComposerNotice>
           )}
           {props.draft === undefined ? null : (
             <DictationRecovery
@@ -970,7 +757,7 @@ export function FirstMessageComposer(props: {
               restActionCount={Number(micSlot) + Number(shownCircle !== null || waitingForVoice)}
               shelf={
                 <ComposerShelf
-                  disabled={held}
+                  disabled={started}
                   hostClient={props.hostClient}
                   onDismissNotice={() => {
                     staged.dismissNotice();
@@ -1009,14 +796,14 @@ export function FirstMessageComposer(props: {
                       controller={speech.controller}
                       snapshot={speech.snapshot}
                       owner={owner}
-                      disabled={held || sending || props.started === true}
+                      disabled={started || sending}
                       onStart={speech.start}
                     />
                   ) : null}
                   {shownCircle === null ? null : shownCircle === "voice" ? (
                     // With nothing typed the circle is voice where it exists, as in a
                     // thread's own bar, rather than a Send that cannot be pressed.
-                    <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
+                    <VoiceMic disabled={started} face="disc" onLine={props.onVoiceLine} />
                   ) : (
                     <ComposerAction
                       // What was sent already shows it is on its way; the circle does not repeat it.
@@ -1040,12 +827,12 @@ export function FirstMessageComposer(props: {
                   open={open}
                   {...(fieldFocused && menu.held ? { onTouchStart: menu.settle } : {})}
                   onPress={() => {
-                    if (held) menu.settle();
+                    if (started) menu.settle();
                     else props.inputRef.current?.focus();
                   }}
                   accessibilityLabel="Message"
                   autoFocus={props.autoFocus ?? false}
-                  editable={!held}
+                  editable={!started}
                   maxImageBytes={attachmentMaxBytes}
                   onBlur={field.onBlur}
                   onChangeText={changeText}
@@ -1094,7 +881,7 @@ export function FirstMessageComposer(props: {
             styles.content,
             {
               // The stage's own share below the invitation keeps it off the dock.
-              paddingBottom: clearance + (props.started ? space[24] : 0),
+              paddingBottom: clearance + (started ? space[24] : 0),
               paddingLeft: stage.paddingLeft,
               paddingRight: stage.paddingRight,
               // Once sent, it starts where the task's transcript starts.
@@ -1103,7 +890,7 @@ export function FirstMessageComposer(props: {
           ]}
           keyboardDismissMode="interactive"
           // The stage keeps its place and its invitation rises with the dock instead.
-          keyboardLiftBehavior={props.started ? "always" : "never"}
+          keyboardLiftBehavior={started ? "always" : "never"}
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
           onTouchStart={menu.held ? menu.settle : undefined}
@@ -1111,7 +898,7 @@ export function FirstMessageComposer(props: {
           refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}
         >
-          {props.started ? (
+          {started ? (
             props.children
           ) : props.list ? (
             <>

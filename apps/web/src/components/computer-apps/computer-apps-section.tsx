@@ -42,6 +42,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { act, failureWords, runRead } from "../use-action.js";
 
 import { type ComputerUseLocalActions } from "./computer-use-section.js";
+import { InlineFailure } from "../notice.js";
 
 export function useComputerAppData(hostClient: HostClient, revision: number, enabled = true) {
   const [result, setResult] = useState<{
@@ -628,17 +629,11 @@ function AppRow({
               pending={pending}
             />
           ) : null}
-          {error ? (
-            <p className="notice notice--error" role="alert">
-              {error}
-            </p>
-          ) : null}
+          {error ? <InlineFailure>{error}</InlineFailure> : null}
         </div>
       ) : error ? (
         <div className="computer-apps__body">
-          <p className="notice notice--error" role="alert">
-            {error}
-          </p>
+          <InlineFailure>{error}</InlineFailure>
         </div>
       ) : null}
     </div>

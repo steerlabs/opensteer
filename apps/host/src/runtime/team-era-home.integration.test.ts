@@ -1,6 +1,7 @@
 import { createId, SequenceSchema, type ThreadId } from "@opensteer/core";
 import {
   migrationProvider,
+  waitingCountContractMigrationName,
   personTaskReader,
   readAgentThreadActivity,
   readAgentThreadRecent,
@@ -75,7 +76,10 @@ async function writeRows(
       [messages.waiting, "awaiting-approval", false],
     ] as const
   ).toSorted(([left], [right]) => left.localeCompare(right));
-  // In the Home's lock order. The previous release counted both asks in Needs you.
+  // In the Home's lock order. The release before kept a second count, with both asks in it.
+  await sql`alter table client_sync_state add column needs_you_count integer not null default 0`.execute(
+    database,
+  );
   await sql`update client_sync_state set needs_you_count=needs_you_count+2`.execute(database);
   await sql`update threads set team_id=${teamId}, channel_id=${channelId}, thread_root_id=1
     where id=${threadId}`.execute(database);
@@ -142,20 +146,19 @@ it("keeps a Home that used teams working: its old rows read without error and ev
     // release before. A migration runs once; the test must not need later ones (like 0108) twice.
     const migrations = await migrationProvider().getMigrations();
     await migrations["0107_needs_you_counts_requests"]!.up(store.database as never);
+    await migrations[waitingCountContractMigrationName]!.up(store.database as never);
 
     // What a client reads at startup.
     const shell = data(await host.api["personal.shell.get"]({}));
-    const attention = data(await host.api["attention.get"]({}));
     // The task a teammate's ask opened is listed with the person's other running tasks.
     expect(JSON.stringify(shell)).toContain(threadId);
     data(await host.api["tasks.page"]({ active: true }));
     data(await host.api["tasks.page"]({}));
 
-    // Needs you: the count is the rows it shows.
-    const needsYou = data(await host.api["needsYou.get"]({}));
-    expect(needsYou.entries).toEqual([]);
-    expect(needsYou.count).toBe(needsYou.entries.length);
-    expect(attention.needsYou).toBe(needsYou.entries.length);
+    // What waits for the person: the count is the rows the list holds.
+    const asks = data(await host.api["requests.list"]({}));
+    expect(asks.requests).toEqual([]);
+    expect(shell.counts.pendingRequestCount).toBe(asks.requests.length);
     expect(JSON.stringify(shell)).not.toContain("team-member");
 
     // Opening the task: the teammate's text shows, without a team author or source.

@@ -17,11 +17,14 @@ import type { ModelSelection } from "@opensteer/core";
 import type { HarnessModelDescriptor, HostApiClient } from "@opensteer/protocol";
 
 import {
+  freshDrafts,
   mobile,
   navigation,
   ThreadSettingsScreen,
   NewThreadScreen,
 } from "./thread-settings.test-support.js";
+import { newTaskDraftKey } from "../client/thread-drafts.js";
+import { homeDraftId } from "../home/home-draft.js";
 // Import the Node fixture at runtime so Expo's TypeScript program does not
 // merge its native globals into the Host/Runner programs.
 interface InspectionStack {
@@ -88,7 +91,10 @@ integration("Expo external engine sign-in recovery", () => {
       await expect
         .poll(() => client!.getSnapshot().connection, { timeout: 10_000 })
         .toBe("connected");
+      // The existing task's pane activates it before the person opens settings over it.
+      if (context === "existing") client.activateThread(threadId);
       mobile.hostClient = client;
+      const drafts = await freshDrafts();
       const rpc = client.rpc;
       const refresh = vi.fn(rpc["harness.catalog.refresh"]);
       Object.defineProperty(client, "rpc", {
@@ -137,7 +143,7 @@ integration("Expo external engine sign-in recovery", () => {
       });
       // Opening the picker may trigger at most a passive environment-wide
       // revalidation (without targeting a single account); explicit refresh
-      // only fires when the person taps "Check again".
+      // only fires when the person taps "Try again".
       expect(
         refresh.mock.calls.filter(([arg]) => arg.harnessInstanceId !== undefined),
       ).toHaveLength(0);
@@ -147,7 +153,7 @@ integration("Expo external engine sign-in recovery", () => {
       expect(engine).toBeDefined();
       await act(async () => engine!.click());
       expect(document.body.textContent).toContain("Cursor");
-      const checkAgain = button("Check again");
+      const checkAgain = button("Try again");
       expect(checkAgain).toBeDefined();
       const before = container.innerHTML;
       await writeFile(state, "happy");
@@ -182,16 +188,15 @@ integration("Expo external engine sign-in recovery", () => {
       const selectable = button(model.displayName)!;
       const after = container.innerHTML;
       await act(async () => selectable.click());
-      if (context === "new") {
-        await act(async () => {
-          await expect
-            .poll(
-              () => client!.getSnapshot().executionPreferences.history[0]?.modelSelection.modelId,
-              { timeout: 10_000 },
-            )
-            .toBe(model.modelId);
-        });
-      }
+      // The pick is the draft's own until it is sent.
+      const pick = drafts.readDraft(
+        "test-deployment",
+        client.getSnapshot().user!.id,
+        context === "new" ? newTaskDraftKey(homeDraftId) : threadId,
+      )?.pick;
+      if (context === "new") expect(pick?.selection?.modelSelection.modelId).toBe(model.modelId);
+      // The task runs on this model already, so picking it again is no pick.
+      else expect(pick).toBeUndefined();
       if (navigation.goBack.mock.calls.length === 0) {
         const done = button("Done");
         if (done) await act(async () => done.click());

@@ -14,6 +14,7 @@ import {
 } from "@opensteer/core";
 import {
   assertFreshProviderSessionContext,
+  engineCommands,
   attachLabSubProviders,
   compatibleEndpointFailureDetail,
   compatibleEndpointHost,
@@ -77,6 +78,7 @@ import {
   opencodeProviderId,
   opencodeSetupMethods,
   opencodeSource,
+  opencodeLocalSourceId,
   opencodeSources,
   opencodeZenSourceId,
 } from "./sources.js";
@@ -133,6 +135,12 @@ export interface OpencodeHarnessDependencies {
 export class OpencodeHarnessDriver implements HarnessDriver {
   readonly kind = HarnessIdSchema.parse("opencode");
   readonly sources = opencodeSources;
+  readonly environmentVariables = [
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+  ] as const;
   /**
    * Three modes, each an explicit `permission` table. `auto` is not declared:
    * it needs a routine/non-routine judgement, and OpenCode's rules are per tool
@@ -255,9 +263,12 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         status: "unavailable",
       };
     }
-    if (context.providerState.kind !== "isolated") {
-      return { detail: opencodeIsolatedProfileDetail, status: "unavailable" };
-    }
+    const ambient = context.providerState.kind === "ambient";
+    if (ambient !== (context.sourceId === opencodeLocalSourceId))
+      return {
+        detail: "Choose OpenCode on this computer to use the local CLI configuration.",
+        status: "unavailable",
+      };
     if (context.sourceId === opencodeCompatibleSourceId && config.baseUrl === undefined) {
       return {
         detail: "This account has no base URL for its OpenAI-compatible endpoint",
@@ -265,12 +276,15 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       };
     }
     const providerId = opencodeProviderId(context.sourceId);
-    const apiKey = await readOpencodeAuthKey(context.providerState, providerId);
+    const apiKey = ambient
+      ? undefined
+      : await readOpencodeAuthKey(context.providerState, providerId);
     // OpenCode Zen answers its free models with no credential at all
     // (`request.body.apiKey: "public"`), so an unkeyed Zen account is a working
     // account rather than one waiting to be signed in. A compatible endpoint
     // decides for itself: discovery below asks it without a key.
     if (
+      !ambient &&
       apiKey === undefined &&
       context.sourceId !== opencodeZenSourceId &&
       context.sourceId !== opencodeCompatibleSourceId
@@ -377,20 +391,22 @@ export class OpencodeHarnessDriver implements HarnessDriver {
     let lease: OpencodeServerLease | undefined;
     try {
       await mkdir(inspectConfigHome, { mode: 0o700, recursive: true });
-      await writeOpencodeConfigurationFile(
-        inspectConfigHome,
-        opencodeInspectionConfiguration({
-          baseUrl: config.baseUrl,
-          providerId,
-          sourceId: context.sourceId,
-        }),
-      );
+      if (!ambient)
+        await writeOpencodeConfigurationFile(
+          inspectConfigHome,
+          opencodeInspectionConfiguration({
+            baseUrl: config.baseUrl,
+            providerId,
+            sourceId: context.sourceId,
+          }),
+        );
       lease = await owner.acquire({
         mode: "inspect",
         shared: true,
         signal: context.signal,
         buildOptions: () => ({
           ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
+          ambient,
           cacheHome: opencodeCacheHome(context.providerState),
           transport: this.#dependencies.transport,
           configHome: inspectConfigHome,
@@ -414,7 +430,9 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       let available: ModelInfo[] = [];
       while (!available.length) {
         try {
-          available = (await bounded.models()).filter((model) => model.providerID === providerId);
+          available = (await bounded.models()).filter(
+            (model) => ambient || model.providerID === providerId,
+          );
           if (!available.length) await delay(250, undefined, { signal });
         } catch (error) {
           if (context.signal.aborted || !signal.aborted) throw error;
@@ -430,6 +448,12 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           status: "unavailable",
         };
       }
+      if (ambient && !enabled.length)
+        return {
+          status: "authentication-required",
+          detail:
+            "OpenCode has no enabled models. Sign in with OpenCode on this computer and refresh.",
+        };
       if (enabled.length === 0) {
         return {
           connections: [
@@ -445,7 +469,21 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           status: "authentication-required",
         };
       }
-      const catalog = opencodeCatalogModels(enabled, defaultModel?.id, context.sourceId);
+      const catalog = opencodeCatalogModels(
+        enabled,
+        defaultModel?.id,
+        context.sourceId,
+        defaultModel?.providerID,
+      );
+      const [commands, skills] = await Promise.all([
+        api.commands().catch(() => []),
+        api.skills().catch(() => []),
+      ]);
+      const inventory = engineCommands([
+        { name: "compact" },
+        ...commands.map((c) => ({ name: c.name, description: c.description })),
+        ...skills.map((c) => ({ kind: "skill", name: c.name, description: c.description })),
+      ]);
       if (catalog.models.length === 0) {
         return {
           detail: `OpenCode reported no models for ${opencodeConnectionLabel(source.label, config.baseUrl)}`,
@@ -454,10 +492,11 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         };
       }
       return {
+        commands: inventory,
         completeness: catalog.completeness,
         connections: [
           {
-            authKind: "api-key",
+            ...(ambient ? {} : { authKind: "api-key" as const }),
             connectionSlot: "primary",
             label: opencodeConnectionLabel(source.label, config.baseUrl),
             ...(apiKey === undefined ? {} : { logoutSupported: true }),
@@ -467,9 +506,13 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
         models: catalog.models,
         ...(catalog.subProviders.length > 0 ? { subProviders: catalog.subProviders } : {}),
-        lightModel: opencodeLightModel(enabled, providerId, context.sourceId),
+        ...(!ambient
+          ? { lightModel: opencodeLightModel(enabled, providerId, context.sourceId) }
+          : {}),
         setupMethods: opencodeSetupMethods(context.sourceId),
-        workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
+        ...(!ambient
+          ? { workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key") }
+          : {}),
         status: "ready",
       };
     } catch (error) {
@@ -612,12 +655,16 @@ function opencodeCatalogModels(
   models: readonly ModelInfo[],
   defaultModelId: string | undefined,
   sourceId: string,
+  defaultProvider?: string,
 ) {
+  const ambient = sourceId === opencodeLocalSourceId;
   const descriptors: HarnessModelDescriptor[] = [];
   const canonicalIndexes = new Map<string, number>();
   for (const model of models) {
     if (model.enabled === false) continue;
-    const reference = canonicalModelReference(model.id, sourceId);
+    const reference = ambient
+      ? { modelId: model.id, providerId: model.providerID }
+      : canonicalModelReference(model.id, sourceId);
     const modelId = ModelIdSchema.safeParse(reference.modelId);
     const providerId = ModelProviderIdSchema.safeParse(reference.providerId);
     if (!modelId.success || !providerId.success) continue;
@@ -632,12 +679,12 @@ function opencodeCatalogModels(
       ...(model.limit?.context === undefined ? {} : { contextWindow: model.limit.context }),
       ...(model.limit?.output === undefined ? {} : { maxOutputTokens: model.limit.output }),
       displayName: model.name ?? modelDisplayName(reference.modelId),
-      isDefault: model.id === defaultModelId,
+      isDefault: model.id === defaultModelId && (!ambient || defaultProvider === model.providerID),
       modelId: modelId.data,
       // The gateway's own spelling is what a Run must send back, always,
       // even when it equals the canonical id: the canonical pair only
       // groups this model with the same model served elsewhere.
-      nativeModelId: model.id,
+      nativeModelId: ambient ? model.providerID + "/" + model.id : model.id,
       options:
         variants.length > 0
           ? [

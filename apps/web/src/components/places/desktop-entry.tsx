@@ -760,7 +760,7 @@ export function DesktopChooser({
         <>
           {ready ? null : (
             <button className="btn btn--ghost" disabled={pending} onClick={check} type="button">
-              Check again
+              Try again
             </button>
           )}
           {row.opens ? (
