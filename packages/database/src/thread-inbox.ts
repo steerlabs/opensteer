@@ -4214,7 +4214,8 @@ async function startRunOnTaskChoice(
     transition !== "replace" ||
     !session ||
     thread.startsFresh ||
-    !session.resumable ||
+    // Its own account opened it: nothing the person chose, so nothing the thread has to say.
+    (!session.resumable && session.harnessInstanceId === thread.harnessInstanceId) ||
     session.personalContext !== lineage.personalContext
   )
     return { run: started };
