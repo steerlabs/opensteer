@@ -102,7 +102,6 @@ export const Composer = memo(function Composer(props: {
   readonly menu: ComposerMenu;
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
-  readonly variant?: "conversation" | "work";
   /** What this Thread may do without asking, named in AI settings. */
   readonly accessMode: ThreadAccessMode;
   /** The modes this Thread's engine can enforce, or null while it has not said. */

@@ -2048,7 +2048,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   stoppedByLimit={usageLimit !== null}
                   menu={composerMenu}
                   observed={showing}
-                  variant={conversational ? "conversation" : "work"}
                   voice={false}
                   accessMode={thread.accessMode}
                   accessModes={placement?.accessModes ?? null}
