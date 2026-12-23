@@ -33,8 +33,9 @@ import {
   HttpHostClient,
   type WebSocketClient,
 } from "../packages/client/src/host/host-session-client.js";
+import type { RunEntry } from "../packages/client/src/host/client.js";
 import { hostApi } from "../packages/protocol/src/host-api.js";
-import { runPages } from "../packages/client/src/host/surfaces.js";
+import { replyPlaces, type NamedPlace } from "../packages/client/src/host/surfaces.js";
 import { WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
 import {
   startPersonBrowser,
@@ -502,21 +503,28 @@ run("Browser Sessions through a whole deployment", () => {
     const phases: {
       phase: string;
       session: ReturnType<typeof session> | null;
-      pagesA: ReturnType<typeof runPages>;
-      pagesB: ReturnType<typeof runPages>;
+      pagesA: readonly (NamedPlace & { readonly acting: boolean })[];
+      pagesB: readonly (NamedPlace & { readonly acting: boolean })[];
     }[] = [];
     const runtimeRows = () =>
       [...(stack.host.browser.pageInventory(sessionId)?.records.values() ?? [])].map((row) => ({
         ...row,
         occupants: stack.host.browser.tabOccupants(owner.id, sessionId, row.id),
       }));
-    const pagesFor = (runIds: string[]) =>
-      runPages(client.getSnapshot().browserUses, client.getSnapshot(), runIds).map((page) => ({
+    const pagesFor = (runIds: string[]) => {
+      const snapshot = client.getSnapshot();
+      const turn = {
+        responseRuns: runIds.map((runId) => ({ runId }) as RunEntry),
+        runId: runIds[0] ?? null,
+        work: [],
+      };
+      return replyPlaces(turn, snapshot.browserUses, snapshot).map((page) => ({
         ...page,
         acting: client
           .placeActivity(page.key)
           .some((activity) => runIds.includes(activity.runId) && activity.expiresAt > clock.now()),
       }));
+    };
     const note = (phase: string) => {
       const current = session();
       const unrelatedTab = runtimeRows().find((tab) => tab.id === unrelated.surfaceId);
@@ -531,7 +539,7 @@ run("Browser Sessions through a whole deployment", () => {
       const pagesB = pagesFor([runB]);
       expect(
         [...pagesA, ...pagesB].some(
-          (page) => page.destination.tabId === unrelated.surfaceId || page.title === "www.sixt.com",
+          (page) => page.key === unrelated.surfaceId || page.title === "www.sixt.com",
         ),
       ).toBe(false);
       phases.push({ phase, session: current ?? null, pagesA, pagesB });
@@ -667,7 +675,7 @@ run("Browser Sessions through a whole deployment", () => {
     expect(concurrent.pagesB).toMatchObject([{ title: "Charles Babbage", acting: true }]);
     const combined = pagesFor([runA, runB]);
     expect(combined).toHaveLength(2);
-    expect(combined.find((page) => page.destination.tabId === babbage.surfaceId)?.acting).toBe(
+    expect(combined.find((page) => page.key === babbage.surfaceId)?.acting).toBe(
       true,
     );
     await stack.interruptRun(threadB, runB);
@@ -711,8 +719,8 @@ run("Browser Sessions through a whole deployment", () => {
       "The stopped browser must leave the live inventory",
     );
     const ended = note("browser ended; exact recorded labels survive");
-    expect(ended.pagesA.every((page) => !page.ended && !page.acting)).toBe(true);
-    expect(ended.pagesA.find((page) => page.destination.tabId === adaId)?.title).toBe(
+    expect(ended.pagesA.every((page) => page.destination !== null && !page.acting)).toBe(true);
+    expect(ended.pagesA.find((page) => page.key === adaId)?.title).toBe(
       "Ada Lovelace — updated",
     );
     const directory =
