@@ -879,6 +879,11 @@ export function createAgentHelper(documentId: string) {
           button: 0,
           buttons,
           detail: count,
+          // As WebKit gives a finger's: from the page's first line. Without its window it counts none
+          // of the page's scroll into `offsetX` and `pageX`.
+          screenX: x + scrollX,
+          screenY: y + scrollY,
+          view: window,
         };
         return element.dispatchEvent(
           type.startsWith("pointer")
