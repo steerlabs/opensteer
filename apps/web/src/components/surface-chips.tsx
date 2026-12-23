@@ -1,5 +1,6 @@
 import {
   placeDetail,
+  placeEnding,
   placesCount,
   placesHeading,
   type NamedPlace,
@@ -12,39 +13,38 @@ import { Popover } from "./popover.js";
 import { PlaceMark } from "./workspace/place-mark.js";
 import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 
-/** A place in words: its title, its site, and that it can no longer be opened. */
-export function placeWords(place: NamedPlace, closed = place.destination === null): string {
-  return [place.title, place.site, closed ? closedWord(place) : null].filter(Boolean).join(", ");
+/** A place in words: its title, its site, and why it can no longer be opened. */
+export function placeWords(place: NamedPlace, ending = placeEnding(place)): string {
+  return [place.title, place.site, ending?.toLowerCase()].filter(Boolean).join(", ");
 }
 /** What hovering a place says: all of what it may have cut off, or why it opens nothing. */
-export function placeTooltip(place: NamedPlace, closed = place.destination === null): string {
-  if (!closed) return [place.title, place.site].filter(Boolean).join(" · ");
-  return place.icon.kind === "site"
+export function placeTooltip(place: NamedPlace, ending = placeEnding(place)): string {
+  if (ending === null) return [place.title, place.site].filter(Boolean).join(" · ");
+  return ending === "Closed"
     ? "This page was closed"
     : `The agent finished with this ${place.icon.kind === "phone" ? "phone" : "app"}`;
 }
-const closedWord = (place: NamedPlace) => (place.icon.kind === "site" ? "closed" : "finished");
 
 /**
  * One page, app or phone a message names, as a chip that opens exactly it in the stage. A closed
  * one stays, muted, and opens nothing; nothing else is put in its place.
  */
 export function PlaceChip({
-  closed,
+  naming = false,
   place,
 }: {
-  /** Whether it can no longer be opened; false for one that only names what it was. */
-  readonly closed?: boolean;
+  /** It only names what was included, and never opened anything. */
+  readonly naming?: boolean;
   readonly place: NamedPlace;
 }) {
   const hostClient = useContext(TranscriptHostClientContext);
-  const ended = closed ?? place.destination === null;
+  const ending = naming ? null : placeEnding(place);
   return (
     <SurfaceLink
-      className={`surface-chip${ended ? " surface-chip--ended" : ""}`}
+      className={`surface-chip${ending ? " surface-chip--ended" : ""}`}
       destination={place.destination}
-      label={placeWords(place, ended)}
-      title={placeTooltip(place, ended)}
+      label={placeWords(place, ending)}
+      title={placeTooltip(place, ending)}
     >
       <PlaceMark hostClient={hostClient} icon={place.icon} />
       <span className="surface-chip__title">{place.title}</span>
@@ -175,18 +175,12 @@ export function ReplyPlaces({ places }: { readonly places: readonly NamedPlace[]
 }
 
 /** One place in the list: its icon, its title and where it is, each on a line of its own. */
-function PlaceRow({
-  onOpen,
-  place,
-}: {
-  readonly onOpen: () => void;
-  readonly place: NamedPlace;
-}) {
+function PlaceRow({ onOpen, place }: { readonly onOpen: () => void; readonly place: NamedPlace }) {
   const detail = placeDetail(place);
-  const ended = place.destination === null;
+  const ending = placeEnding(place);
   return (
     <SurfaceLink
-      className={`place-row${ended ? " place-row--ended" : ""}`}
+      className={`place-row${ending ? " place-row--ended" : ""}`}
       destination={place.destination}
       label={placeWords(place)}
       onOpen={onOpen}
@@ -197,7 +191,7 @@ function PlaceRow({
         <span className="place-row__title">{place.title}</span>
         {detail ? <span className="place-row__detail">{detail}</span> : null}
       </span>
-      {ended ? <span className="place-row__state">Closed</span> : null}
+      {ending ? <span className="place-row__state">{ending}</span> : null}
     </SurfaceLink>
   );
 }

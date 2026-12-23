@@ -20,7 +20,6 @@ import type {
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import {
-  color,
   controlFontScaleLimit,
   material,
   pillHeight,

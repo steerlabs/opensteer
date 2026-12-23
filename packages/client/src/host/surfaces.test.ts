@@ -19,6 +19,7 @@ import {
   liveWork,
   messagePages,
   placeDetail,
+  placeEnding,
   placesCount,
   placesHeading,
   recordedPlace,
@@ -334,6 +335,7 @@ it("lists one place per tab, of its kind, from place entries, steps and page usa
     ["app", false],
   ]);
   expect(places.map(placeDetail)).toEqual([null, "App", "Phone", null, "App"]);
+  expect(places.map(placeEnding)).toEqual([null, null, null, "Closed", "Finished"]);
   expect(placesCount(places)).toBe("2 pages, 2 apps, 1 phone");
   expect(placesHeading(places)).toBe("Pages, apps and phones");
   expect([placesCount(places.slice(0, 1)), placesHeading(places.slice(0, 1))]).toEqual([

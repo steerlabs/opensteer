@@ -1,5 +1,6 @@
 import {
   placeDetail,
+  placeEnding,
   type HostClient,
   type NamedPlace,
   type TabDestination,
@@ -26,7 +27,7 @@ export function placeWords(place: NamedPlace): string {
   return [
     place.title,
     place.site === place.title ? null : place.site,
-    place.destination === null ? "closed" : null,
+    placeEnding(place)?.toLowerCase() ?? null,
   ]
     .filter((part) => part !== null)
     .join(", ");
@@ -46,12 +47,13 @@ export function PlaceRow(props: {
   const { destination } = place;
   const detail = placeDetail(place);
   const stacked = useStackedLayout();
+  const ending = placeEnding(place);
   const state =
-    destination === null ? (
+    ending === null ? null : (
       <AppText numberOfLines={1} role="secondary" tone="muted">
-        Closed
+        {ending}
       </AppText>
-    ) : null;
+    );
   return (
     <Pressable
       accessibilityHint={destination === null ? undefined : placeHint(place)}

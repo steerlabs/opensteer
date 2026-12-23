@@ -65,7 +65,9 @@ function draw() {
   const container = document.createElement("div");
   root = createRoot(container);
   const render = () =>
-    act(() => root!.render(<PlaceTile hostClient={{} as HostClient} place={{ ...place }} size={40} />));
+    act(() =>
+      root!.render(<PlaceTile hostClient={{} as HostClient} place={{ ...place }} size={40} />),
+    );
   render();
   return {
     face: () => {
@@ -75,7 +77,9 @@ function draw() {
     initial: () => container.querySelector("b")?.textContent,
     press: (words: string) =>
       act(() =>
-        [...container.querySelectorAll("button")].find((each) => each.textContent === words)!.click(),
+        [...container.querySelectorAll("button")]
+          .find((each) => each.textContent === words)!
+          .click(),
       ),
     render,
   };

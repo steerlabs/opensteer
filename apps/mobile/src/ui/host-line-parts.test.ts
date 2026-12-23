@@ -55,7 +55,12 @@ describe("what a one-line host draws in its room", () => {
   });
 
   it("draws it all in exactly the room its words take, though its pieces' rounded widths add up to more", () => {
-    const widths: Record<string, number> = { "label:0": 58.67, ellipsis: 11, kept: 69, whole: 126.33 };
+    const widths: Record<string, number> = {
+      "label:0": 58.67,
+      ellipsis: 11,
+      kept: 69,
+      whole: 126.33,
+    };
     expect(
       planHostLine({
         oneLine: true,

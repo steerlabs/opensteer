@@ -1257,7 +1257,9 @@ describe("page rail", () => {
       expect(stops[0]!.textContent).toContain("Notes");
       expect(stops[1]!.textContent).toContain("Pixel 7");
       f.draw([run, app, phone], native, false, []);
-      expect(f.container.querySelector(".reply-places")?.textContent).toBe("1 app, 1 phone");
+      expect(f.container.querySelector(".reply-places__words")?.textContent).toBe(
+        "1 app, 1 phone",
+      );
     } finally {
       f.client.dispose();
     }

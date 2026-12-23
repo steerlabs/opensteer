@@ -291,6 +291,12 @@ export function placeDetail({ icon, site, title }: NamedPlace): string | null {
   return icon.kind === "phone" ? "Phone" : "App";
 }
 
+/** Why a place opens nothing: its page closed, or the agent finished with the app or phone. */
+export function placeEnding(place: NamedPlace): "Closed" | "Finished" | null {
+  if (place.destination !== null) return null;
+  return place.icon.kind === "site" ? "Closed" : "Finished";
+}
+
 const placeKinds = [
   { heading: "pages", kinds: ["site"], one: "page" },
   { heading: "apps", kinds: ["app", "opensteer-app"], one: "app" },

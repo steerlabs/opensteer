@@ -1465,7 +1465,14 @@ describe("native page rail", () => {
     vi.spyOn(client, "getSnapshot").mockReturnValue({ ...client.getSnapshot(), browserUses });
     const open = vi.fn();
     const list = vi.fn();
-    return { client, tab, stop, list, open, surfaces: { hostClient: client, list, open, threadId } };
+    return {
+      client,
+      tab,
+      stop,
+      list,
+      open,
+      surfaces: { hostClient: client, list, open, threadId },
+    };
   }
   it("presses the exact destination, and names an ended page without opening it", async () => {
     const f = fixture();

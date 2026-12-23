@@ -957,8 +957,8 @@ function TurnView({
   const placesShown = !turn.continued && turnState(turn) === "settled";
   const placesUnderOutcome = placesShown && outcome && turn.reply === null;
   const places = placesShown ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null;
-  // They end the reply's own line of actions; without a last word they stand under the turn.
-  const placesInReply = places !== null && turn.answerId !== undefined;
+  // They lead the reply's own line of actions; without a last word they stand under the turn.
+  const placesInReply = places !== null && !placesUnderOutcome && turn.answerId !== undefined;
   return (
     <div className="turn" data-run-id={turn.runId ?? undefined}>
       {!turn.continued && turn.run?.executionChange ? (
@@ -982,7 +982,7 @@ function TurnView({
       {placesInReply || placesUnderOutcome ? null : places}
       {renderTask?.(turn.assignments)}
       {turn.run && outcome ? <RunOutcome run={turn.run} /> : null}
-      {placesUnderOutcome && !placesInReply ? places : null}
+      {placesUnderOutcome ? places : null}
     </div>
   );
 }
@@ -2205,7 +2205,7 @@ function SubagentMessage({
 
 /* ---- Messages ---- */
 
-/** What the turn used, for its last word to end its line of actions with. */
+/** What the turn used, for its last word to lead its line of actions with. */
 const ReplyUsed = createContext<ReactNode>(null);
 
 function Reply({
@@ -2601,8 +2601,8 @@ function MessagePlaces({
             : `app:${part.machineId}:${part.app.bundleId}`;
         return (
           <PlaceChip
-            closed={false}
             key={key}
+            naming
             place={{
               destination: null,
               icon:

@@ -175,8 +175,17 @@ describe("a reply's live picture belongs to its working Run", () => {
     ...document.querySelectorAll<HTMLButtonElement>(".conv-header .viewfinder"),
   ];
   const picture = () => pictures()[0] ?? null;
-  const chipTitles = (row: Element) =>
-    [...row.querySelectorAll(".reply-places__words")].map((title) => title.textContent);
+  const placeRows = () => [
+    ...document.querySelectorAll<HTMLElement>(".popover--places .place-row"),
+  ];
+  const rowTitle = (row: Element) => row.querySelector(".place-row__title")?.textContent;
+  /** The row of `title` in the list a settled reply's pill opens. */
+  async function usedPlace(title: string, within: ParentNode = element(".transcript")) {
+    const pill = within.querySelector<HTMLElement>(".reply-places");
+    expect(pill, "The settled reply never offered what it used").not.toBeNull();
+    if (pill!.getAttribute("aria-expanded") === "false") await click(pill!);
+    return placeRows().find((row) => rowTitle(row) === title);
+  }
   const browserPlaces = () =>
     placeList(client.getSnapshot()).filter(
       (item) => item.kind === "page" && item.availability === "ready",
@@ -231,9 +240,7 @@ describe("a reply's live picture belongs to its working Run", () => {
     );
     expect(picture()).toBeNull();
     // The page stays a chip under the reply that used it, where it was.
-    expect(
-      [...document.querySelectorAll(".transcript .reply-places__words")].map((t) => t.textContent),
-    ).toContain(place.title);
+    expect(await usedPlace(place.title)).toBeDefined();
   });
 
   it("shows one live picture in the header, hides it for the same stage and restores it", async () => {
@@ -281,39 +288,29 @@ describe("a reply's live picture belongs to its working Run", () => {
       { timeout: 1500 },
     );
     const pill = element(".transcript .reply-places");
-    expect(pill.textContent).toBe("5 pages");
+    // The run also works in Slack, as the mock has it.
+    expect(pill.querySelector(".reply-places__words")?.textContent).toBe("5 pages, 1 app");
     expect(pill.querySelectorAll(".place-tile")).toHaveLength(3);
-    await click(pill);
-    const rows = () => [...document.querySelectorAll<HTMLElement>(".popover--places .place-row")];
-    expect(rows().map((row) => row.querySelector(".place-row__title")?.textContent)).toEqual(
-      [first, ...others].map((place) => place.title),
+    const second = await usedPlace(others[0]!.title);
+    expect(placeRows().map(rowTitle)).toEqual(
+      expect.arrayContaining([first, ...others].map((place) => place.title)),
     );
     // Opening one leaves the list behind it.
-    await click(rows()[1]!);
-    expect(rows()).toHaveLength(0);
+    await click(second!);
+    expect(placeRows()).toHaveLength(0);
     expect(element(".place").getAttribute("data-place-key")).toBe(others[0]!.key);
   });
 
-  it("closing its page keeps the card, then Run end hands off to its muted chip", async () => {
+  it("closing its page keeps the card, then Run end hands off to its muted row", async () => {
     await mount(`/tasks/${task}`);
     const { home, place } = await workingIn("Coffee shortlist");
     await act(async () => client.closeTabs([place.key]));
     expect(picture()?.dataset.placeKey).toBe(place.key);
     await act(async () => client.stopRun(home));
     expect(picture()).toBeNull();
-    expect(document.querySelector(".transcript .reply-places--ended")).not.toBeNull();
-    await vi.waitFor(
-      () =>
-        expect(
-          document.querySelector(".transcript .reply-places--ended"),
-          "Closed page chip never settled",
-        ).not.toBeNull(),
-      { timeout: 1500 },
-    );
-    const chip = [...document.querySelectorAll(".transcript .reply-places")].find((candidate) =>
-      candidate.textContent?.includes(place.title),
-    );
-    expect(chip?.classList.contains("reply-places--ended")).toBe(true);
+    const row = await usedPlace(place.title);
+    expect(row?.classList.contains("place-row--ended")).toBe(true);
+    expect(row?.querySelector(".place-row__state")?.textContent).toBe("Closed");
   });
 
   it("a stopped reply keeps its pages under how it ended", async () => {
@@ -333,29 +330,19 @@ describe("a reply's live picture belongs to its working Run", () => {
     )!;
     const row = stopped.nextElementSibling!;
     expect(row.classList.contains("surface-chips")).toBe(true);
-    expect(chipTitles(row)).toContain(place.title);
+    expect(await usedPlace(place.title, row)).toBeDefined();
   });
 
-  it("a closed tab keeps its card and later mutes its chip", async () => {
+  it("a closed tab keeps its card and later mutes its row", async () => {
     await mount(`/tasks/${task}`);
     const { home, place } = await workingIn("Your reading list");
     await act(async () => client.closeTabs([place.key]));
     expect(picture()?.dataset.placeKey).toBe(place.key);
     await act(async () => client.stopRun(home));
     expect(picture()).toBeNull();
-    expect(document.querySelector(".transcript .reply-places--ended")).not.toBeNull();
-    await vi.waitFor(
-      () =>
-        expect(
-          document.querySelector(".transcript .reply-places--ended"),
-          "Closed page chip never settled",
-        ).not.toBeNull(),
-      { timeout: 1500 },
-    );
-    const chip = [...document.querySelectorAll(".transcript .reply-places")].find((candidate) =>
-      candidate.textContent?.includes(place.title),
-    );
-    expect(chip?.classList.contains("reply-places--ended")).toBe(true);
+    const row = await usedPlace(place.title);
+    expect(row?.classList.contains("place-row--ended")).toBe(true);
+    expect(row?.querySelector(".place-row__state")?.textContent).toBe("Closed");
   });
 
   it("closing a previous page leaves the current card alone", async () => {

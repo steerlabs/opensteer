@@ -215,15 +215,17 @@ describe("the sheet of what a reply used", () => {
             />,
           );
           expect(frame.height).toBeLessThanOrEqual(phone.window.height - phone.insets.top - 10);
-          const rows = places.map(
-            ({ title }) => container.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!,
+          const rows = places.map(({ title }) =>
+            container.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!,
           );
           const tiles = [...container.querySelectorAll('[data-testid="tile"]')];
           for (const [index, row] of rows.entries()) {
             const { height, width, x } = frames.frame(row);
             expect(height).toBeGreaterThanOrEqual(44);
             expect(x + width).toBeLessThanOrEqual(phone.window.width - phone.insets.right + 0.5);
-            expect(reachable(frames, row, phone.window), `row ${index} can't be reached`).toBe(true);
+            expect(reachable(frames, row, phone.window), `row ${index} can't be reached`).toBe(
+              true,
+            );
             expect(inside(frames.frame(tiles[index]!), frames.frame(row))).toBe(true);
             // The bar's title and every icon stand on one edge.
             expect(frames.frame(tiles[index]!).x).toBeCloseTo(

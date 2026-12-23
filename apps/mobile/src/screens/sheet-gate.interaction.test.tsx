@@ -101,7 +101,14 @@ vi.mock("react-native-reanimated", () => ({
   Easing: { bezier: () => null },
   ReduceMotion: {},
 }));
-vi.mock("react-native-safe-area-context", hollow);
+vi.mock("react-native-safe-area-context", async () => {
+  const { createContext } = await import("react");
+  return {
+    SafeAreaInsetsContext: createContext(null),
+    useSafeAreaFrame: () => ({ height: 844, width: 390, x: 0, y: 0 }),
+    useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
+  };
+});
 vi.mock("react-native-worklets", hollow);
 vi.mock("../theme.js", async () => (await import("../../test-support/tab-screen-mocks.js")).theme);
 vi.mock("../client/mobile-client.js", hollow);

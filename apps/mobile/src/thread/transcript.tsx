@@ -1646,9 +1646,7 @@ function AssistantMessage(props: {
             <View style={body ? styles.markAfter : null}>
               <MessageMore reportId={props.message.id} text={body} />
             </View>
-            {props.used === undefined ? null : (
-              <View style={styles.markUsed}>{props.used}</View>
-            )}
+            {props.used === undefined ? null : <View style={styles.markUsed}>{props.used}</View>}
           </View>
         )}
       </View>

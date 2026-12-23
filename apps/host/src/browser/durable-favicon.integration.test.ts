@@ -1099,10 +1099,29 @@ integration("Durable tab icons", () => {
     ).toBe(true);
     steps.push({ step: "icon served after Host restart", status: restartedIcon.status });
 
+    // Beside the Guest page, one that browses with a profile of the person's.
+    const profile = await restarted.store.createBrowserProfile({
+      homeRunnerId: runtime.runnerId,
+      ownerId: host.ownerId,
+      name: "Kept",
+      idempotencyKey: "kept-profile",
+    });
+    await new TabStore(db).recordPage({
+      id: TabIdSchema.parse("page-kept"),
+      ownerId: host.ownerId,
+      computerId: DeviceIdSchema.parse(runtime.runnerId),
+      kind: "page",
+      title: "Kept",
+      url: urlTwo,
+      favicon: iconA,
+      openedBy: "person",
+      profileId: profile.id,
+      profileName: profile.name,
+    });
     const closedTab = await testRpcData(
       host.origin,
       "commands.dispatch",
-      { type: "tab.close", tabIds: ["page-a"], idempotencyKey: "icon-close" },
+      { type: "tab.close", tabIds: ["page-a", "page-kept"], idempotencyKey: "icon-close" },
       { headers: host.ownerHeaders },
     );
     expect(closedTab.type).toBe("tab.close");
@@ -1121,12 +1140,14 @@ integration("Durable tab icons", () => {
       );
       return { body: await answer.text(), status: answer.status };
     };
-    const last = await lastIcon("page-a", host.ownerHeaders);
-    expect(JSON.parse(last.body)).toMatchObject({ data: { favicon: iconA } });
-    expect((await lastIcon("page-a", stranger.headers)).status).toBe(401);
-    expect(JSON.parse((await lastIcon("page-gone", host.ownerHeaders)).body)).toMatchObject({
-      data: { favicon: null },
-    });
+    const kept = await lastIcon("page-kept", host.ownerHeaders);
+    expect(JSON.parse(kept.body)).toMatchObject({ data: { favicon: iconA } });
+    expect((await lastIcon("page-kept", stranger.headers)).status).toBe(401);
+    // A closed Guest page leaves none behind, and a tab that never was has none.
+    for (const tabId of ["page-a", "page-gone"])
+      expect(JSON.parse((await lastIcon(tabId, host.ownerHeaders)).body)).toMatchObject({
+        data: { favicon: null },
+      });
 
     const directory = process.env.OPENSTEER_BROWSER_PRESENCE_ARTIFACT_DIR;
     if (directory) {

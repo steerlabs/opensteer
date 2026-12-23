@@ -83,8 +83,7 @@ export function planHostLine(input: {
     width("kept");
   // The whole line is asked for its own width: each piece's is rounded up to a pixel, so together
   // they come out wider than a line given exactly the room its words take.
-  if (fits(width("whole")))
-    return { after: "whole", before: true, dropped: 0, kind: "line" };
+  if (fits(width("whole"))) return { after: "whole", before: true, dropped: 0, kind: "line" };
   if (fits(host(0)))
     return {
       after: width("after") > 0 && room - host(0) >= 3 * width("ellipsis") ? "stump" : "none",

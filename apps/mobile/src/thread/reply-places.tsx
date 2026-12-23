@@ -10,14 +10,7 @@ import { useHostSelector } from "@opensteer/client/react";
 import { useContext, useMemo, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
-import {
-  color,
-  controlFontScaleLimit,
-  pillHeight,
-  radius,
-  space,
-  touchTarget,
-} from "../theme.js";
+import { color, controlFontScaleLimit, pillHeight, radius, space, touchTarget } from "../theme.js";
 import { usePressScale } from "../ui/press-scale.js";
 import { AppText } from "../ui/primitives.js";
 import { placeHint, placeWords } from "./place-row.js";
@@ -46,10 +39,7 @@ export function ReplyPlaces(props: {
   const surfaces = useContext(TranscriptSurfacesContext);
   if (surfaces === null || props.turn.runId === null) return null;
   return (
-    <UsedPlaces
-      surfaces={surfaces}
-      turn={surfaces.turns?.get(props.turnKey ?? "") ?? props.turn}
-    />
+    <UsedPlaces surfaces={surfaces} turn={surfaces.turns?.get(props.turnKey ?? "") ?? props.turn} />
   );
 }
 
@@ -82,11 +72,7 @@ function UsedPlaces(props: {
         }}
         onPressIn={press.onPressIn}
         onPressOut={press.onPressOut}
-        style={({ pressed }) => [
-          styles.pill,
-          pressed && styles.pressed,
-          closed && styles.closed,
-        ]}
+        style={({ pressed }) => [styles.pill, pressed && styles.pressed, closed && styles.closed]}
       >
         <View style={styles.icons}>
           {places.slice(0, shownIcons).map((place, index) => (

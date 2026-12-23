@@ -1,6 +1,7 @@
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import type { MediaSubscribeTarget } from "@opensteer/media";
-import type { HostSnapshot } from "@opensteer/client/host";
+import type { HostSnapshot, NamedPlace } from "@opensteer/client/host";
+import { placeWords } from "./place-row.js";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
@@ -3651,16 +3652,23 @@ describe("surfaces belonging to one reply", () => {
     };
     const host = fakeHost(initial);
     const { container } = await mount(host, threadId);
-    const chipsFor = (reply: MessageEntry): string[] => {
+    /** What the reply's one pill hands its sheet. */
+    const listedFor = (reply: MessageEntry): string[] => {
       const row = [...container.querySelectorAll<HTMLElement>("[data-row]")].find((item) =>
         item.textContent?.includes(reply.body),
       );
       if (!row) throw new Error(`Missing reply: ${reply.body}`);
-      return [...row.querySelectorAll("button[aria-description]")].map(
-        (chip) => chip.getAttribute("aria-label") ?? "",
-      );
+      harness.navigate.mockClear();
+      const pill = row.querySelector<HTMLElement>('[aria-label="1 page, 1 app, 1 phone used"]')!;
+      act(() => pill.click());
+      const [screen, { places }] = harness.navigate.mock.calls[0]! as [
+        string,
+        { places: readonly NamedPlace[] },
+      ];
+      expect(screen).toBe("ReplyPlaces");
+      return places.map((place) => placeWords(place));
     };
-    expect(chipsFor(first)).toEqual([
+    expect(listedFor(first)).toEqual([
       "Shared page, example.com, closed",
       "First phone, finished",
       "Notes, finished",
@@ -3710,12 +3718,12 @@ describe("surfaces belonging to one reply", () => {
     });
     await settle();
 
-    expect(chipsFor(first)).toEqual([
+    expect(listedFor(first)).toEqual([
       "Shared page, example.com, closed",
       "First phone, finished",
       "Notes, finished",
     ]);
-    expect(chipsFor(second)).toEqual([
+    expect(listedFor(second)).toEqual([
       "Shared page, example.com, closed",
       "Second phone, finished",
       "Calendar, finished",

@@ -91,9 +91,9 @@ vi.mock("../ui/shimmer.js", () => ({
 }));
 vi.mock("./place-tile.js", () => ({ PlaceTile: () => null }));
 vi.mock("./shelf/place-mark.js", () => ({
-  PlaceMark: (props: { readonly icon: { readonly kind: string; readonly ref?: string | null } }) => (
-    <i data-icon={props.icon.kind} data-ref={props.icon.ref} />
-  ),
+  PlaceMark: (props: {
+    readonly icon: { readonly kind: string; readonly ref?: string | null };
+  }) => <i data-icon={props.icon.kind} data-ref={props.icon.ref} />,
 }));
 
 function flatten(style: unknown): Record<string, unknown> {
