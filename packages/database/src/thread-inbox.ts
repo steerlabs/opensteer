@@ -3299,6 +3299,11 @@ export async function enqueueThreadInputInTransaction(
       environmentId: selected.environmentId,
       harnessInstanceId: selected.harnessInstanceId,
       modelSelection: selected.modelSelection,
+      recordedCatalog: await getHarnessCatalog(
+        transaction,
+        selected.environmentId,
+        selected.harnessInstanceId,
+      ),
       // A queued batch or restart hands the message to the attempt's `run.execute`.
       steering: route === "native",
     });

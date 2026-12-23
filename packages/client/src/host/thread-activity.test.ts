@@ -108,7 +108,8 @@ describe("threadStartHold", () => {
 
 describe("threadStartWait", () => {
   // What holds a Run now comes first: an unconfirmed stop, then its computer offline or stopped.
-  const environment = (state: { connected?: boolean; agentsStoppedSince?: string | null }) =>
+  type State = { connected?: boolean; wakes?: true; agentsStoppedSince?: string | null };
+  const environment = (state: State) =>
     ({
       capabilities: [],
       connected: state.connected ?? true,
@@ -120,13 +121,10 @@ describe("threadStartWait", () => {
       name: "Cloud Computer",
       runnerId: "rnr_cc",
       status: "connected",
-      can: { executeTasks: true },
+      can: { executeTasks: true, ...(state.wakes ? { wakeWorkspace: true } : {}) },
       agentsStoppedSince: state.agentsStoppedSince ?? null,
     }) as unknown as EnvironmentSummary;
-  const wait = (
-    reason: "previous-stop-unconfirmed" | null,
-    state: { connected?: boolean; agentsStoppedSince?: string | null },
-  ) =>
+  const wait = (reason: "previous-stop-unconfirmed" | null, state: State) =>
     threadStartWait({
       environments: [environment(state)],
       runQueue: [{ ...run("queued"), ...(reason ? { startHoldReason: reason } : {}) }],
@@ -138,14 +136,20 @@ describe("threadStartWait", () => {
         harnessLabel: "OpenCode",
         runStartHoldReason: reason,
       },
-    })?.kind ?? null;
+    }) ?? null;
   it.each([
     ["previous-stop-unconfirmed", {}, "stop-unconfirmed"],
     ["previous-stop-unconfirmed", { connected: false }, "stop-unconfirmed"],
     [null, { agentsStoppedSince: "2026-11-25T10:00:00.000Z" }, "agents-stopped"],
     [null, { connected: false }, "computer-offline"],
+    [null, { connected: false, wakes: true }, "computer-waking"],
     [null, {}, null],
   ] as const)("a Run held %s on a computer %j reads as %s", (reason, state, kind) => {
-    expect(wait(reason, state)).toBe(kind);
+    expect(wait(reason, state)?.kind ?? null).toBe(kind);
+  });
+  it("says that queued work wakes a sleeping Cloud Computer", () => {
+    expect(wait(null, { connected: false, wakes: true })?.label).toBe(
+      "Waking Cloud Computer. This starts once it connects.",
+    );
   });
 });

@@ -1618,7 +1618,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       commands,
       runners: {
         canRunHarness: () => true,
-        isAvailable: () => true,
+        takesWork: () => true,
         harnessAccessModes: () => undefined,
         identityForEnvironment: () => undefined,
         attachmentInputFailure: () => null,
@@ -1647,6 +1647,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         readablePlaces: async (_owner: unknown, references: readonly unknown[]) => [...references],
       },
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       canRunHarness: () => true,
     } as unknown as ConstructorParameters<typeof ProductToolHandlers>[0]);
 

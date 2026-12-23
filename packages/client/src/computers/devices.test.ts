@@ -446,6 +446,11 @@ it("projects asleep devices with calm status and explanation in devicesView and 
   });
   expect(view.devices[0]?.status).toMatch(/^Asleep/u);
 
+  // A Cloud Computer sleeps too, and its Home wakes it for work.
+  expect(deviceAsleepDetail({ ...sleeping, device: { form: "server", platform: "linux" } })).toBe(
+    "A task or an agent’s SSH connection wakes it.",
+  );
+
   // Online device ignores stale asleepSince.
   const awake = { ...sleeping, status: "online" as const };
   expect(isDeviceAsleep(awake)).toBe(false);

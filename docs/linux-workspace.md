@@ -259,20 +259,21 @@ gives it at least two hours between scheduled light passes.
 For a new task, pick your Cloud Computer. On mobile, open the picker in
 **+**. Choosing a computer or opening a draft leaves it asleep.
 
-- When the composer shows the AI account, model and access mode,
-  **Wake and send** starts Linux and waits up to three minutes for the same
-  computer and AI to reconnect. Keep the draft open and the app in front.
-  A changed draft or AI choice requires a new Send. **Cancel send** leaves
-  the draft in place. The computer may still wake and incur charges.
-- To start the computer without sending, choose **Wake computer**. For an
-  optional Linux workspace, choose **Wake Linux**. Wait for the AI account
-  to reconnect before sending. If there's no wake option, use Settings.
+- Send the task as usual. It waits in the queue, and Opensteer wakes the
+  computer for it. This can incur charges. The task starts once the computer
+  connects, so you can close the app.
+- To start the computer without a task, choose **Wake computer**. For an
+  optional Linux workspace, choose **Wake Linux**. If the computer is shown
+  as offline rather than asleep, wake it before you send.
 
-A connected MCP agent with permission to create tasks on your Cloud
-Computer can also wake it and incur charges. If Linux takes longer than
-25 seconds to become ready, the agent can retry the same request with
-the same `operationKey`. A wake timeout leaves the task uncreated.
-A manual stop still requires you to start the computer.
+Agents can wake it too, and incur charges: a connected agent that may create
+tasks on it, an agent that hands work to it, and an agent's SSH connection
+from another of your computers. An SSH connection waits up to three minutes
+for the computer. Opensteer keeps asking for the wake while work waits, every
+five minutes once the request was accepted.
+
+After a manual stop nothing wakes it. A task sent before the stop waits until
+you start the computer, and new ones are refused until then.
 
 For SSH or T3 Code without a [wake shortcut](#wake-from-ssh-or-t3-code),
 or after a manual stop, choose **Wake computer** or **Start computer** in

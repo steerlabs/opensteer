@@ -94,7 +94,7 @@ import {
   admitWatchControlRequestInTransaction,
   type AdmissionMode,
 } from "./run-tool-admission.js";
-import { type DurableWindow } from "@opensteer/protocol";
+import { type DurableWindow, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { type Transaction, type Kysely, sql } from "kysely";
 import {
   findCommandByIdempotency,
@@ -288,6 +288,7 @@ export interface EnqueueThreadInputRequest {
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
+    readonly recordedCatalog: HarnessInstanceCatalog | null;
     readonly steering: boolean;
   }) => void;
 }

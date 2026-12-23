@@ -651,7 +651,13 @@ export function renderMachineAccessNotice(
               ? "Windows"
               : "Linux";
         const status =
-          machine.status === "online" ? "online" : machine.lastSeenAt ? "offline" : "never seen";
+          machine.status === "online"
+            ? "online"
+            : machine.status === "asleep"
+              ? "asleep, connecting wakes it"
+              : machine.lastSeenAt
+                ? "offline"
+                : "never seen";
         const details = [
           platform,
           status,
