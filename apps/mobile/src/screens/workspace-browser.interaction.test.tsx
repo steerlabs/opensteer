@@ -23,7 +23,13 @@ import { AccessibilityInfo, Alert, I18nManager } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
-import { BrowserPageContentPartSchema, TabIdSchema, type Tab, type TabId } from "@opensteer/core";
+import {
+  BrowserPageContentPartSchema,
+  noBrowserSessionId,
+  TabIdSchema,
+  type Tab,
+  type TabId,
+} from "@opensteer/core";
 import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
   MemoryPrivateFilesystem,
@@ -5423,6 +5429,17 @@ describe("a page this phone draws itself", () => {
     });
     return { ...opened, manager, host, native, tabId };
   }
+
+  it("asks about a page this phone shows by itself, named by its tab", async () => {
+    await openLocal();
+    act(() => askMenu().click());
+    const [page] = state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places ?? [];
+    expect(page).toMatchObject({
+      sessionId: noBrowserSessionId,
+      tabId: listedPage.id,
+      url: listedPage.url,
+    });
+  });
 
   it("asks where a new tab goes before this phone makes one, offline too", async () => {
     const { native } = await openDeviceGuest();

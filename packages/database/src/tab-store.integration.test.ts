@@ -1,13 +1,17 @@
 import {
+  BrowserPageContentPartSchema,
   DeviceIdSchema,
   RunnerIdSchema,
   TabIdSchema,
   WindowIdSchema,
   createId,
   isRaisedBeforeEffect,
+  noBrowserSessionId,
   pinnedTabIds,
   pinnedTabsMax,
   tabLayoutIds,
+  type AgentGrant,
+  type BrowserProfileId,
   type PageBinding,
   type TabId,
   type TabTarget,
@@ -21,6 +25,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { OpensteerStore } from "./store.js";
+import { grantedContent, ungrantedPlaceText } from "./agent-grant-targets.js";
 import { createBrowserSession, listBrowserSessions } from "./browser-session-store.js";
 import {
   TabStore,
@@ -1899,5 +1904,78 @@ integration("workspace tabs", () => {
       .execute();
     expect(JSON.stringify(allCommands)).not.toContain(secretGuestUrl);
     expect(JSON.stringify(allCommands)).not.toContain(secretGuestTitle);
+  });
+
+  it("knows an included page by the session it was seen in, else by its tab, and only for its owner", async () => {
+    const { tabs, write, ownerId, computerId, database, legacy } = await fixture();
+    const store = new OpensteerStore(legacy);
+    const profileId = createId("browserProfile");
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        id: profileId,
+        ownerId,
+        name: "Work",
+        storageEngine: "wkwebview",
+        archivedAt: null,
+      })
+      .execute();
+    const sessionId = createBrowserSessionId();
+    await store.createBrowserSession({
+      id: sessionId,
+      runnerId: computerId,
+      ownerId,
+      origin: "person",
+      opener: { kind: "person", userId: ownerId },
+      placementKey: "test",
+      profileId,
+      runtimeId: "test",
+    });
+    const page = { profileId, profileName: "Work", url: "https://shop.example/cart" };
+    const own = write("page", page);
+    const streamed = id();
+    await openTab(tabs, own, "own");
+    await openTab(
+      tabs,
+      write("page", {
+        ...page,
+        id: streamed,
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: streamed },
+      }),
+      "streamed",
+    );
+    const find = (tabId: string, seenIn: string = noBrowserSessionId, owner = ownerId) =>
+      store.findIncludedPage(
+        BrowserPageContentPartSchema.parse({
+          type: "browser-page",
+          sessionId: seenIn,
+          tabId,
+          title: "Cart",
+          url: page.url,
+        }),
+        owner,
+      );
+    // A page a phone shows by itself: its tab, its profile, and no session.
+    expect(await find(own.id)).toEqual({ profileId, session: null });
+    // A streamed one named only by its tab is still the session it is in.
+    expect(await find(streamed)).toMatchObject({ profileId, session: { id: sessionId } });
+    // Named by its session, as apps before this do, whatever became of the tab.
+    expect(await find("tab-gone", sessionId)).toMatchObject({ session: { id: sessionId } });
+    expect(await find("tab-gone")).toBeNull();
+    expect(await find(own.id, noBrowserSessionId, createId("user"))).toBeNull();
+    await tabs.close(ownerId, [own.id], "close-own");
+    expect(await find(own.id)).toBeNull();
+
+    // A connected agent reads the page only when its grant names the profile the tab is in.
+    const part = { type: "browser-page", sessionId: noBrowserSessionId, tabId: streamed };
+    const grant = (granted: BrowserProfileId): AgentGrant => ({
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "browser-profile", profileId: granted }],
+    });
+    expect(await grantedContent(database, grant(profileId), [part])).toEqual([part]);
+    expect(await grantedContent(database, grant(createId("browserProfile")), [part])).toEqual([
+      { type: "text", text: ungrantedPlaceText },
+    ]);
   });
 });

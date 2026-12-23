@@ -328,8 +328,7 @@ function NewTask(
         }
       : undefined,
   );
-  const attachmentsReady =
-    !places.reading && staged.items.every((item) => draftAttachmentPart(item) !== null);
+  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker = away
     ? { choose: false, reason: away.title }
     : scopeKey === null && phase !== "ready"

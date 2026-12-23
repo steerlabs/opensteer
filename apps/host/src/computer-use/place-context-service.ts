@@ -39,19 +39,16 @@ export class PlaceContextService {
   }
 
   /**
-   * A person's message names its Mac apps and phones; it never uses them. So
-   * the sender must own each computer, and nothing about its use is asked:
-   * the conversation's agent asks for access, or finds the computer offline
-   * or the phone busy, when it acts. A refusal here would drop the whole
-   * message for a place the person only pointed at.
+   * A person's message names its pages, Mac apps and phones; it never uses
+   * them. So the sender must own each computer, and nothing about its use is
+   * asked: the conversation's agent asks for access, or finds the page closed,
+   * the computer offline or the phone busy, when it acts. A refusal here would
+   * drop the whole message for a place the person only pointed at.
    */
   async assertIncludable(input: {
     readonly ownerId: UserId;
     readonly parts: readonly ContentPart[];
-    readonly threadId: ThreadId;
   }): Promise<void> {
-    const pages = input.parts.filter((part) => part.type === "browser-page");
-    if (pages.length) await this.#dependencies.browser.assertPagesUsable({ ...input, pages });
     const native = input.parts.filter(
       (part) => part.type === "computer-app" || part.type === "phone",
     );

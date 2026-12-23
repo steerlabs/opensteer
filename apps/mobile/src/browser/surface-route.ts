@@ -1,9 +1,8 @@
-import type { BrowserTabSummary } from "@opensteer/client/host";
 import {
   browserPagePart,
-  pageSiteLabel,
   browserTabTitle,
-  type BrowserSessionSummary,
+  pageSiteLabel,
+  type BrowserTabSummary,
 } from "@opensteer/client/host";
 import {
   TabIdSchema,
@@ -95,26 +94,21 @@ export function pageSite(url: string): string | null {
 }
 
 /**
- * The page a person is looking at, as a message includes it: the exact tab,
- * and the title and address they saw. Null for a page with no web address,
- * which there is nothing to ask about.
+ * The page a person is looking at, as a message includes it: its tab, the session a streamed one
+ * is seen in, and the title and address they saw. Null for a page with no web address, which there
+ * is nothing to ask about.
  */
 export function viewedPage(
-  session: Pick<BrowserSessionSummary, "id">,
+  sessionId: string | null,
   tab: BrowserTabSummary,
 ): BrowserPageContentPart | null {
   if (tab.navigationFailed || pageSite(tab.url) === null) return null;
-  try {
-    return browserPagePart({
-      sessionId: session.id,
-      tabId: tab.id,
-      title: browserTabTitle(tab),
-      url: tab.url,
-    });
-  } catch {
-    // A browser the Host never named as one cannot be included.
-    return null;
-  }
+  return browserPagePart({
+    sessionId: sessionId ?? undefined,
+    tabId: tab.id,
+    title: browserTabTitle(tab),
+    url: tab.url,
+  });
 }
 
 /** One page, whatever its title becomes: its browser, its tab and its address. */

@@ -989,6 +989,12 @@ export class OpensteerStore {
       options,
     );
   }
+  findIncludedPage(
+    page: Parameters<typeof browserSessionStore.findIncludedPage>[1],
+    ownerId: UserId,
+  ): Promise<browserSessionStore.IncludedPageRecord | null> {
+    return browserSessionStore.findIncludedPage(this.#database, page, ownerId);
+  }
   async listBrowserSessions(
     ownerId: UserId,
     options?: Parameters<typeof browserSessionStore.listBrowserSessions>[2],

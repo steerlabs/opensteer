@@ -17973,6 +17973,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
 
     tabReopenAvailable: true,
     tabPinsAvailable: true,
+    pageByTabAvailable: true,
     browserProfileManageAvailable: true,
     programmableAppsAvailable: true,
     searchSuggestionsAvailable: true,
