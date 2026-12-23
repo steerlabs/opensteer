@@ -2756,33 +2756,25 @@ export class BrowserService {
   }
 
   /**
-   * What forwarding a page to a task must prove: its owner still has the page, and the task may use
-   * the browser it is in. A page no session holds now is checked by its profile; opening it is
-   * checked again there.
+   * What forwarding a page to a task must prove: the task may use the browser it is open in. One no
+   * browser at the Home holds, such as a page only the person's phone shows, has nothing to use.
    */
   async assertPagesUsable(input: {
     readonly ownerId: UserId;
     readonly threadId: ThreadId;
-    readonly pages: readonly Pick<
-      BrowserPageContentPart,
-      "sessionId" | "tabId" | "title" | "url"
-    >[];
+    readonly pages: readonly BrowserPageContentPart[];
   }): Promise<void> {
-    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
     for (const page of input.pages) {
       const known = await this.#repository.findIncludedPage(page, input.ownerId);
-      if (!known) {
-        const label = page.title || browserPageSite(page.url) || "this page";
+      if (!known?.session)
         throw new OpensteerError({
           code: "forbidden",
-          message: `This message includes the browser page "${label}", which you can no longer see. Remove the page and send the message again.`,
+          message: `The page "${page.title || browserPageSite(page.url) || "this page"}" is not open in a browser this task can use. Put its address in the message instead.`,
         });
-      }
-      if (known.session) await this.agentMayAccessSession(agent, known.session);
-      else
-        await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
-          profileId: known.profileId,
-        });
+      await this.agentMayAccessSession(
+        { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId },
+        known.session,
+      );
     }
   }
 

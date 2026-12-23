@@ -1705,8 +1705,6 @@ async function personBrowserThread(
 }
 
 export interface IncludedPageRecord {
-  /** Null for Guest. */
-  readonly profileId: BrowserProfileId | null;
   /** Null for a page no session holds now, such as one a phone shows by itself. */
   readonly session: BrowserSessionRecord | null;
 }
@@ -1721,10 +1719,10 @@ export async function findIncludedPage(
   ownerId: UserId,
 ): Promise<IncludedPageRecord | null> {
   const seenIn = await getBrowserSessionForOwner(database, page.sessionId, ownerId);
-  if (seenIn) return { profileId: seenIn.profileId, session: seenIn };
+  if (seenIn) return { session: seenIn };
   const tab = await database
     .selectFrom("personalTabs")
-    .select(["pageBinding", "profileId"])
+    .select("pageBinding")
     .where("ownerId", "=", ownerId)
     .where("id", "=", page.tabId as string as TabId)
     .where("kind", "=", "page")
@@ -1732,7 +1730,6 @@ export async function findIncludedPage(
     .executeTakeFirst(databaseOperationOptions());
   if (!tab) return null;
   return {
-    profileId: tab.profileId,
     session: tab.pageBinding
       ? await getBrowserSessionForOwner(database, tab.pageBinding.sessionId, ownerId)
       : null,

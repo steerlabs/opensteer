@@ -1925,7 +1925,7 @@ integration("workspace tabs", () => {
       id: sessionId,
       runnerId: computerId,
       ownerId,
-      origin: "person",
+      origin: "agent",
       opener: { kind: "person", userId: ownerId },
       placementKey: "test",
       profileId,
@@ -1955,10 +1955,10 @@ integration("workspace tabs", () => {
         }),
         owner,
       );
-    // A page a phone shows by itself: its tab, its profile, and no session.
-    expect(await find(own.id)).toEqual({ profileId, session: null });
+    // A page a phone shows by itself: its tab, and no session.
+    expect(await find(own.id)).toEqual({ session: null });
     // A streamed one named only by its tab is still the session it is in.
-    expect(await find(streamed)).toMatchObject({ profileId, session: { id: sessionId } });
+    expect(await find(streamed)).toMatchObject({ session: { id: sessionId } });
     // Named by its session, as apps before this do, whatever became of the tab.
     expect(await find("tab-gone", sessionId)).toMatchObject({ session: { id: sessionId } });
     expect(await find("tab-gone")).toBeNull();

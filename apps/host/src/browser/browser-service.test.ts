@@ -6674,6 +6674,15 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     return this.#ownsSession(session, ownerId) ? session : null;
   }
 
+  /** Pages named by their tab alone are the tab store's own test. */
+  async findIncludedPage(
+    page: { readonly sessionId: BrowserSessionId },
+    ownerId: UserId,
+  ): Promise<{ readonly session: BrowserSessionRecord } | null> {
+    const session = await this.getBrowserSessionForOwner(page.sessionId, ownerId);
+    return session && { session };
+  }
+
   /** Fresh sessions belong to the personal owner; archived profiles' sessions are excluded as in Postgres. */
   #ownsSession(session: BrowserSessionRecord, ownerId: UserId): boolean {
     if (session.profileId === null) return ownerId === this.#ownerId;
