@@ -1132,12 +1132,25 @@ describe("a device's own copy of the tabs", () => {
     expect(store.strip.ordered).toEqual(["a"]);
   });
 
-  it("ends a tab the Home answers it has closed", () => {
+  it("ends a tab that was closed elsewhere before the answer that took it in arrived", () => {
+    const store = makeStore();
+    store.seed(list(4, page("a")));
+    store.updateDeviceTabs((d) => opened(d, page("new")));
+    store.replaceCurrent(list(6, page("a")));
+    expect(store.strip.ordered).toEqual(["a", "new"]);
+    const told = { tabs: [{ tabId: page("new").tabId, generation: 1 }], closedTabs: [] };
+    store.updateDeviceTabs((d) =>
+      d.answered(told, { layout: layout(5, "a", "new"), closeTabIds: [] }),
+    );
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("ends a tab the Home refuses, though it still lists it", () => {
     const store = makeStore();
     store.seed(list(4, page("a"), page("b")));
     store.updateDeviceTabs((d) => d.note(page("a"), { url: here, title: "Here", generation: 1 }));
     const told = { tabs: [{ tabId: page("a").tabId, generation: 1 }], closedTabs: [] };
-    const answer = { layout: layout(5, "b"), closeTabIds: [page("a").tabId] };
+    const answer = { layout: layout(5, "a", "b"), closeTabIds: [page("a").tabId] };
     store.applyLocalSync(answer, []);
     store.updateDeviceTabs((d) => d.answered(told, answer));
     expect(store.strip.ordered).toEqual(["b"]);
