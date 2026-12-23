@@ -282,7 +282,7 @@ async function turnOffIphoneScreen() {
   expect(phoneHasApp(iphone()!)).toBe(true);
   // The iPhone is as its app is: online, though its screen is now not connected.
   const status = document.querySelector(".computer-header__facts .computer-status");
-  expect(status?.textContent).toBe("Online");
+  expect(status?.textContent).toBe("Awake");
   expect(status?.querySelector(".computer-status__dot--online")).not.toBeNull();
   expect(button("Turn off screen control")).toBeUndefined();
   const detached = dispatch.mock.calls.filter(([{ type }]) => type === "phone.screen.detach");

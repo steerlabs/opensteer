@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { DeploymentStatusInfo } from "@opensteer/protocol/desktop";
-import type { ComputerFacts } from "../../desktop/computer-facts.js";
 import type { PlaceRow } from "../../desktop/places.js";
 import { AppUpdateAction } from "../app-update.js";
 import { PlaceUpdate } from "./place-update.js";
@@ -57,7 +56,6 @@ export function PlaceList({ busy = false, label, onCheck, onOpen, rows }: PlaceL
                   <span className="place-row__name">{row.name}</span>
                   <span className="place-row__detail">{row.detail}</span>
                 </span>
-                {row.facts ? <PlaceSignals facts={row.facts} /> : null}
                 <PlaceStatus status={row.status} />
               </button>
             </div>
@@ -78,7 +76,7 @@ export function PlaceList({ busy = false, label, onCheck, onOpen, rows }: PlaceL
                     </button>
                   ) : null}
                   <button className="btn btn--small" onClick={onCheck} type="button">
-                    Check again
+                    Try again
                   </button>
                 </div>
               </div>
@@ -87,33 +85,6 @@ export function PlaceList({ busy = false, label, onCheck, onOpen, rows }: PlaceL
         );
       })}
     </ul>
-  );
-}
-
-/** What waits for the person there, in the sidebar's own marks. */
-function PlaceSignals({ facts }: { readonly facts: ComputerFacts }) {
-  return (
-    <>
-      {facts.needsYou ? (
-        <span
-          aria-label={`${facts.needsYou} waiting for your answer`}
-          className="side-needs place-row__needs"
-          title={`${facts.needsYou} waiting for your answer`}
-        >
-          <span aria-hidden className="side-needs__bang">
-            !
-          </span>
-          <span aria-hidden>{facts.needsYou}</span>
-        </span>
-      ) : null}
-      {facts.unread && !facts.needsYou ? (
-        <span
-          aria-label="Unread task results"
-          className="task-row__unread"
-          title="Unread task results"
-        />
-      ) : null}
-    </>
   );
 }
 

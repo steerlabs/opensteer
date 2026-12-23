@@ -25,6 +25,7 @@ import {
   type IphoneSetupWords,
 } from "./iphone-setup-words.js";
 import { PhoneScreenFinishFooter, phoneScreenFinishStage } from "./phone-screen-finish.js";
+import { InlineFailure } from "../notice.js";
 
 type Status = DesktopIphoneSetupStatus;
 type Candidate = Status["candidates"][number];
@@ -176,7 +177,7 @@ export function AddIphoneDialog({
               onClick={() => setup.send("retry", () => port.retry({ setupId: status.setupId }))}
               type="button"
             >
-              Check again
+              Try again
             </button>
           ) : null;
         return {
@@ -669,9 +670,9 @@ function HowTo({ words }: { readonly words: IphoneSetupWords }) {
 
 function SendFailed({ words }: { readonly words: IphoneSetupWords }) {
   return (
-    <p className="notice notice--error iphone-setup__notice" role="alert">
+    <InlineFailure>
       {words.title}. {words.detail}
-    </p>
+    </InlineFailure>
   );
 }
 

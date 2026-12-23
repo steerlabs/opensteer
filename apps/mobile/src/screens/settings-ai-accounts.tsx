@@ -1,3 +1,4 @@
+import { deviceWords } from "@opensteer/client/computers";
 import {
   accountAppearanceRequest,
   accountRefreshRequest,
@@ -24,7 +25,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import { useExtraModels, useHostSelector, useUnreadableResources } from "@opensteer/client/react";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   isModelFavorite,
@@ -43,7 +44,7 @@ import { Alert, Linking, StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
 import { accentColorValue } from "../thread/settings/provider-brand.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
-import { Field, PrimaryButton } from "../ui/primitives.js";
+import { AppText, Field, PrimaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { AccentField } from "./add-account-form.js";
 import type {
@@ -56,7 +57,7 @@ import { useAccountSignIn } from "./use-account-sign-in.js";
 
 /** Everything an account's row offers, with the words the web has for each. */
 export interface AccountAction {
-  readonly id: Exclude<AiEngineAction["id"], "models">;
+  readonly id: Exclude<AiEngineAction["id"], "models"> | "extra-models";
   readonly label: string;
 }
 
@@ -105,7 +106,7 @@ export interface AccountRow extends Omit<AiAccountRow, "menu" | "primary"> {
 /** The computer whose accounts are shown, and looking at all of them again. */
 export interface AccountsComputer {
   readonly name: string;
-  /** "Online · Checked 2m ago". */
+  /** "Awake · Checked 2m ago". */
   readonly status: string;
   readonly refreshable: boolean;
   readonly refreshing: boolean;
@@ -335,6 +336,7 @@ export function useAiAccounts(
     readonly all: boolean;
   } | null>(null);
   const [editing, setEditing] = useState<HarnessSummary | null>(null);
+  const [addingModels, setAddingModels] = useState<HarnessSummary | null>(null);
   const signIn = useAccountSignIn(
     host,
     (outcome) => {
@@ -728,6 +730,9 @@ export function useAiAccounts(
       case "rename":
         setEditing(account.profile);
         return;
+      case "extra-models":
+        setAddingModels(account.profile);
+        return;
       case "toggle-enabled":
         run(harnessInstanceId, turn, {
           enabled: !account.profile.enabled,
@@ -822,7 +827,13 @@ export function useAiAccounts(
             id: profile.id,
             isDefault: profile.isDefault,
             line: row.line,
-            menu: actions.menu.flatMap(offered),
+            menu: [
+              ...actions.menu.flatMap(offered),
+              ...(host.getSnapshot().messageExecutionAvailable &&
+              actions.menu.some(({ id }) => id === "rename")
+                ? [{ id: "extra-models" as const, label: "Other model IDs" }]
+                : []),
+            ],
             models: accountModels(profile, catalog),
             name: row.name,
             primary: offered(actions.primary)[0] ?? null,
@@ -842,7 +853,12 @@ export function useAiAccounts(
                 run(everyAccount, refreshModels, { environmentId: environment.id, force: true }),
               refreshable: environment.connected && busyId === null,
               refreshing: busyId === everyAccount,
-              status: [environment.connected ? "Online" : "Offline", checkedAge(environment)]
+              status: [
+                deviceWords(
+                  environment.connected ? "devices.status.awake" : "devices.status.asleepNow",
+                ),
+                checkedAge(environment),
+              ]
                 .filter((part) => part !== null)
                 .join(" · "),
             },
@@ -896,7 +912,14 @@ export function useAiAccounts(
       },
     },
     sheet:
-      editing === null ? (
+      addingModels !== null ? (
+        <ExtraModelsSheet
+          account={addingModels}
+          host={host}
+          key={addingModels.id}
+          onClose={() => setAddingModels(null)}
+        />
+      ) : editing === null ? (
         signIn.sheet
       ) : (
         <AppearanceSheet
@@ -978,6 +1001,54 @@ function AppearanceSheet(props: {
           label="Name"
         />
         <AccentField accent={accent} onChange={setAccent} />
+      </View>
+    </Sheet>
+  );
+}
+
+/** Models the account runs that its engine does not list. */
+function ExtraModelsSheet(props: {
+  readonly account: HarnessSummary;
+  readonly host: HostClient;
+  readonly onClose: () => void;
+}): ReactNode {
+  const extra = useExtraModels(props.host, props.account);
+  const save = (): void => {
+    if (extra.changed) extra.save(props.onClose);
+  };
+  return (
+    <Sheet
+      footer={
+        <PrimaryButton
+          disabled={extra.saving || !extra.changed}
+          label={extra.saving ? "Saving…" : "Save"}
+          onPress={save}
+        />
+      }
+      onClose={props.onClose}
+      open
+      title={extra.title}
+    >
+      <View style={styles.appearance}>
+        <Field
+          input={{
+            autoCapitalize: "none",
+            autoCorrect: false,
+            onChangeText: extra.change,
+            onSubmitEditing: save,
+            returnKeyType: "done",
+            value: extra.value,
+          }}
+          label={extra.title}
+        />
+        <AppText role="secondary" tone="muted">
+          {extra.note}
+        </AppText>
+        {extra.error === null ? null : (
+          <AppText role="secondary" tone="danger">
+            {extra.error}
+          </AppText>
+        )}
       </View>
     </Sheet>
   );

@@ -19,7 +19,6 @@ import {
   createDatabase,
   createMemoryPass,
   environmentsToWake,
-  needsYouPage,
   recordLeaseRenewed,
   recordTransferCompleted,
   settleSealedHomeWork,
@@ -401,6 +400,12 @@ async function finish(
       updatedAt: new Date(),
     })
     .where("messageId", "=", run.seedInputId)
+    .execute();
+  // Mirror syncTranscriptMessage when simulating delivery to the Runner.
+  await f.database
+    .updateTable("messages")
+    .set({ published: true })
+    .where("id", "=", run.seedInputId)
     .execute();
 }
 /** A Run's own caller, as the Run's tool token would name it once its Runner holds it. */
@@ -1684,7 +1689,7 @@ describeStore("managed memory passes", (it) => {
     expect(delegated.thread.listed).toBe(false);
   });
   for (const mode of ["live", "durable"] as const)
-    it(`presents an unassigned hidden worker's ${mode} Request in Needs you, preserving worker authority and denying other readers`, async ({
+    it(`presents an unassigned hidden worker's ${mode} Request as waiting, preserving worker authority and denying other readers`, async ({
       storeFixture: f,
     }) => {
       const base = await fixture(f, `request-${mode}`);
@@ -1753,15 +1758,19 @@ describeStore("managed memory passes", (it) => {
                 },
               },
       });
-      const waiting = (await needsYouPage(f.database, { userId: base.userId, limit: 100 })).entries
-        .filter((entry) => entry.kind === "request")
-        .find(({ request }) => request.id === opened.request.id)!;
+      // It is asked in the pass's own background job, which no task list shows.
+      const waiting = (
+        await f.store.requests.waitingOnUserPage({ userId: base.userId, limit: 100 })
+      ).requests.find(({ request }) => request.id === opened.request.id)!;
       expect(waiting).toMatchObject({
-        navigation: { kind: "task", threadId: light.anchorThreadId, purpose: "background-job" },
+        presentation: null,
         request: { originatingThreadId: light.anchorThreadId, originatingRunId: admitted.run.id },
       });
       await expect(
-        needsYouPage(f.database, { userId: await f.store.createUser("Denied"), limit: 100 }),
+        f.store.requests.waitingOnUserPage({
+          userId: await f.store.createUser("Denied"),
+          limit: 100,
+        }),
       ).rejects.toMatchObject({ code: "forbidden" });
       expect(binding.requestedBy).toBe(base.userId);
     });
@@ -2718,8 +2727,21 @@ describeStore("managed memory passes", (it) => {
       }),
     ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
 
-    // Nightly ranks no usable deep model here, so it ends with the remembered model.
+    // Nightly uses Claude's catalog default at high effort before the remembered choice.
     const nightlyTick = await tick(f, base, nightly.trigger);
+    expect(
+      await instance.admissionSelection(nightlyTick.occurrence.id, nightly.anchorThread!),
+    ).toEqual({
+      harnessInstanceId: claude.id,
+      harnessRevision: claude.runtimeRevision,
+      modelSelection: {
+        providerId: "anthropic",
+        modelId: "claude-haiku-5-5",
+        nativeModelId: "claude-haiku-5-5",
+        options: { effort: "high" },
+      },
+    });
+    await exclude(claude.id);
     expect(
       await instance.admissionSelection(nightlyTick.occurrence.id, nightly.anchorThread!),
     ).toEqual({
@@ -2729,7 +2751,7 @@ describeStore("managed memory passes", (it) => {
     });
     expect((await role(f, base.userId, "memory-nightly")).trigger.waitingReason).toBeNull();
     // the remembered model is an original, never an override: excluding its account drops it.
-    await exclude(base.thread.harnessInstanceId);
+    await exclude(claude.id, base.thread.harnessInstanceId);
     await expect(
       instance.admissionSelection(nightlyTick.occurrence.id, nightly.anchorThread!),
     ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
@@ -2769,11 +2791,11 @@ describeStore("managed memory passes", (it) => {
         {
           ...claudeCatalog,
           models: [
-            ...claudeCatalog.models,
+            ...claudeCatalog.models.map((model) => ({ ...model, isDefault: false })),
             {
               ...claudeCatalog.models[0]!,
               displayName: "Claude Opus 5.5",
-              isDefault: false,
+              isDefault: true,
               modelId: ModelSelectionSchema.shape.modelId.parse("claude-opus-5-5"),
               nativeModelId: "claude-opus-5-5",
             },
@@ -2878,7 +2900,7 @@ describeStore("managed memory passes", (it) => {
       base.userId,
     );
     expect(restricted.light).toBeNull();
-    expect(restricted.deep?.harnessInstanceId).toBe(base.harnessInstance.id);
+    expect(restricted.deep?.harnessInstanceId).toBe(claude.id);
     const restrictedService = new MemoryPassService({
       store: f.store,
       runners: fullAccessOnly,
@@ -2892,7 +2914,7 @@ describeStore("managed memory passes", (it) => {
     ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
     expect(
       await restrictedService.admissionSelection(nightlyTick.occurrence.id, nightly.anchorThread!),
-    ).toMatchObject({ harnessInstanceId: base.harnessInstance.id });
+    ).toMatchObject({ harnessInstanceId: claude.id });
     await f.database
       .updateTable("threads")
       .set({ accessMode: "full-access" })
@@ -2912,8 +2934,12 @@ describeStore("managed memory passes", (it) => {
       .execute();
     await f.store.recordHarnessCatalogs({
       environmentId: base.environmentId,
-      expectedRevisions: new Map([[base.harnessInstance.id, base.harnessInstance.runtimeRevision]]),
+      expectedRevisions: new Map([
+        [base.harnessInstance.id, base.harnessInstance.runtimeRevision],
+        [claude.id, claude.runtimeRevision],
+      ]),
       catalogs: [
+        { ...claudeCatalog, models: [] },
         {
           ...base.catalog,
           models: [],
@@ -2925,8 +2951,11 @@ describeStore("managed memory passes", (it) => {
     ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
     await f.store.recordHarnessCatalogs({
       environmentId: base.environmentId,
-      expectedRevisions: new Map([[base.harnessInstance.id, base.harnessInstance.runtimeRevision]]),
-      catalogs: [base.catalog],
+      expectedRevisions: new Map([
+        [base.harnessInstance.id, base.harnessInstance.runtimeRevision],
+        [claude.id, claude.runtimeRevision],
+      ]),
+      catalogs: [base.catalog, claudeCatalog],
     });
     await instance.admissionSelection(nightlyTick.occurrence.id, nightly.anchorThread!);
     expect((await role(f, base.userId, "memory-nightly")).trigger).toMatchObject({

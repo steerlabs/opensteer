@@ -1,6 +1,7 @@
 import { attachmentNativeImageMediaTypes, OpensteerError } from "@opensteer/core";
 import {
   harnessTurnPreamble,
+  slashInput,
   nativeImageBase64Budget,
   nativeImageNeedsPreparation,
   prepareNativeImage,
@@ -67,6 +68,7 @@ export async function opencodePromptInput(
       });
     }
   }
+  if (reportPrompt && slashInput(inputs[0])) text.push(text.shift()!);
   return { text: text.join("\n\n"), ...(files.length ? { files } : {}) };
 }
 

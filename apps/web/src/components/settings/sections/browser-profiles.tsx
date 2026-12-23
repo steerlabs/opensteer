@@ -22,6 +22,7 @@ import { Popover } from "../../popover.js";
 import { ProfileHomeControl } from "../../profile-home-control.js";
 import { Icon } from "../../icon.js";
 import { ProfileAvatar } from "../../workspace/identity.js";
+import { InlineFailure } from "../../notice.js";
 
 /**
  * Settings → Browser profiles. Each profile is its own browser with its own
@@ -192,11 +193,7 @@ function NewProfileForm({
           {pending ? "Creating…" : "Create profile"}
         </button>
       </form>
-      {error ? (
-        <p className="settings-item__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </>
   );
 }
@@ -413,11 +410,7 @@ function BrowserProfileRow({
           </div>
         </div>
       ) : null}
-      {error ? (
-        <p className="settings-item__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </div>
   );
 }

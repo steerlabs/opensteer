@@ -5,6 +5,7 @@ const isNotDone = (error: unknown) => error instanceof ActionNotDone;
 import {
   changedTaskDraft,
   sameWorkspaceTarget,
+  type DraftPick,
   type WorkspaceDraftTarget,
 } from "@opensteer/client/host";
 import {
@@ -34,6 +35,7 @@ import {
   type ReactNode,
 } from "react";
 import { type ArtifactContentPart, type PlaceContentPart } from "@opensteer/core";
+import type { HarnessCommand } from "@opensteer/protocol";
 import type { PendingSubmission } from "../host/message-outbox.js";
 import { mutationIdempotencyKey, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { collectComposerTokens, type ComposerSnapshot } from "@opensteer/client/references";
@@ -43,7 +45,11 @@ import {
   type ComposerChange,
   type ComposerEditorControl,
 } from "./composer-editor.js";
-import { useReferencePicker, type ComposerLinkCandidate } from "./composer-reference-picker.js";
+import {
+  useReferencePicker,
+  type ComposerFiles,
+  type ComposerLinkCandidate,
+} from "./composer-reference-picker.js";
 import type { ComposerContext, ContextChip } from "./workspace/composer-context.js";
 import { AttachMenu } from "./workspace/place-picker.js";
 import { useFocusRescue } from "./workspace/occupant-marks.js";
@@ -56,7 +62,9 @@ import {
 import { composerDrafts, type ReturnedToDraft } from "./composer-drafts.js";
 import { composerFold, FoldRow, FoldToFit } from "./fold-to-fit.js";
 import { Icon } from "./icon.js";
+import { Popover } from "./popover.js";
 import { canvasFont, textWidth } from "./text-width.js";
+import { ComposerNotice } from "./composer-notices.js";
 
 /**
  * A message this one answers, named by its exact source id. The excerpt and
@@ -74,6 +82,10 @@ export interface ComposerQuote {
 
 /** What a send carries beside its words. */
 export interface ComposerSubmission {
+  /** `auto` reaches the agent while it works; `queue` waits for its reply to end. */
+  readonly delivery: "auto" | "queue";
+  /** The draft's pick as it was sent, to clear with the draft. */
+  readonly pick?: DraftPick | undefined;
   readonly scope: ClientScope | null;
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   /** The places the message includes — pages, Mac apps, phones — as the draft held them. */
@@ -85,6 +97,12 @@ export interface ComposerSubmission {
   /** The exact source message this one answers, when the reader quoted one. */
   readonly quotedMessageId?: string;
 }
+
+/** What to do with a message written while the agent works, on its button's menu. */
+const sendChoices = [
+  { delivery: "auto", detail: "It reads this while it works", keys: "↵", label: "Send now" },
+  { delivery: "queue", detail: "Wait for this reply to end", keys: "⌘↵", label: "Queue" },
+] as const;
 
 /** A message handed back to the composer, such as a queued one taken back to be reworded. */
 export interface ComposerRestore {
@@ -120,6 +138,10 @@ interface ComposerProps {
    * its Markdown link. Without it `@` offers places only.
    */
   references?: ((query: string) => readonly ComposerLinkCandidate[]) | null | undefined;
+  /** The chosen engine's commands and skills, which `/` lists at the start of the message. */
+  commands?: readonly HarnessCommand[] | undefined;
+  /** The task's folder, whose files `@` finds. */
+  files?: ComposerFiles | null | undefined;
   /** Where attached files are uploaded; without it the composer takes words only. */
   attachments?: AttachmentTarget | null | undefined;
   autoFocus?: boolean;
@@ -155,21 +177,17 @@ interface ComposerProps {
   onEscape?: (() => void) | undefined;
   onReloadDraft?: () => void;
   /**
-   * Keeps or sends the message. A rejection from `act` is said in the
-   * action owner's words; anything else as a message this device couldn't keep.
+   * Keeps the message on this device, which sends it. False leaves the draft as it is. A
+   * rejection from `act` is said in the action owner's words; anything else as a message this
+   * device couldn't keep.
    */
-  onSend: (
-    body: string,
-    submission: ComposerSubmission,
-  ) => Promise<
-    | void
-    | { readonly draftGeneration: string; readonly preserveDraft?: true }
-    | { readonly replyCleared: boolean }
-  >;
+  onSend: (body: string, submission: ComposerSubmission) => Promise<boolean | void>;
+  /** The person's last message, which Up brings back into an empty field. */
+  lastMessage?: (() => string | null) | undefined;
   onStop?: (() => Promise<void>) | undefined;
   /**
-   * Sends on what a Stop held. Offered in Send's place, and by Enter, while
-   * nothing runs and nothing is written: writing a message releases it too.
+   * Goes on after a stop or a failure. Offered in Send's place, and by Enter, while
+   * nothing runs and nothing is written: writing a message goes on too.
    */
   onResume?: (() => Promise<void>) | undefined;
   placeholder: string;
@@ -222,6 +240,8 @@ export function Composer({
   autoFocus,
   placeContext = null,
   references = null,
+  commands,
+  files,
   disabled = false,
   connection,
   readOnly = false,
@@ -233,6 +253,7 @@ export function Composer({
   onHoldingChange,
   onEscape,
   onSend,
+  lastMessage,
   onReloadDraft,
   summarizeFirst = false,
   onStop,
@@ -534,7 +555,11 @@ export function Composer({
     });
   }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote, workspaceTarget]);
 
-  const submit = async (scope: ClientScope | null, text: string) => {
+  const submit = async (
+    scope: ClientScope | null,
+    text: string,
+    delivery: ComposerSubmission["delivery"],
+  ) => {
     const body = text.trim();
     const carried = staged.items;
     if (disabled || readOnly || submittingRef.current || !canSend) return;
@@ -543,7 +568,6 @@ export function Composer({
     const parts = carried.flatMap((item) => (item.part ? [item.part] : []));
     if (parts.length !== carried.length) return;
     const carriedQuote = quote;
-    const isTaskDraft = draftKey?.includes(":task:") === true;
     const places = context?.parts() ?? [];
     const submission: PendingSubmission = {
       ...(summarizeFirst ? { compaction: "compactFirst" as const } : {}),
@@ -580,7 +604,9 @@ export function Composer({
         )
           throw changedTaskDraft();
         sourceEditId = source?.editId;
-        const result = await onSend(submission.body, {
+        const kept = await onSend(submission.body, {
+          delivery,
+          pick: source?.pick,
           scope,
           attachments: submission.attachments,
           places: submission.places ?? [],
@@ -589,27 +615,9 @@ export function Composer({
           ...(source?.revision ? { draftRevision: source.revision } : {}),
           ...(submission.quotedMessageId ? { quotedMessageId: submission.quotedMessageId } : {}),
         });
-        if (result && "replyCleared" in result && !result.replyCleared) return;
-        if (draftKey && result && "draftGeneration" in result) {
-          const submitted = latestDraft.current === text ? (source ?? undefined) : undefined;
-          const finished = await composerDrafts.finishTaskStart(
-            draftKey,
-            result.draftGeneration,
-            submitted,
-            result.preserveDraft,
-          );
-          if (finished === "unavailable") {
-            setDraftUnsaved(true);
-            return;
-          }
-          if (result.preserveDraft) {
-            setError("The previous task started. Start again to send this draft.");
-            return;
-          }
-          if (finished !== "cleared") return;
-        }
+        if (kept === false) return;
         const sameText = latestDraft.current.trim() === text.trim();
-        if (draftKey && !result && sameText && source?.revision) {
+        if (draftKey && kept === undefined && sameText && source?.revision) {
           await composerDrafts.transaction((store) => {
             if (store.durableDraft(draftKey)?.revision === source.revision) store.clear(draftKey);
           });
@@ -640,7 +648,7 @@ export function Composer({
                 "issue" in error.outcome &&
                 error.outcome.issue?.code === "draft-changed"),
           );
-        } else if (draftKey && !isTaskDraft && reason && sourceEditId)
+        } else if (draftKey && reason && sourceEditId)
           void composerDrafts
             .handBack(draftKey, { edit: (current) => current, reason }, sourceEditId)
             .catch(() => {});
@@ -654,7 +662,7 @@ export function Composer({
 
   const latestSubmit = useRef(submit);
   latestSubmit.current = submit;
-  const finishAndSend = async () => {
+  const finishAndSend = async (delivery: ComposerSubmission["delivery"] = "auto") => {
     if (waitingSend.current) return;
     const scope = connection?.getSnapshot().scope ?? null;
     waitingSend.current = true;
@@ -666,7 +674,7 @@ export function Composer({
           ? await editor.flushPendingInput(editor.readSnapshot().generation).catch(() => null)
           : null;
         if (typed?.composing) return;
-        await latestSubmit.current(scope, typed?.text ?? latestDraft.current);
+        await latestSubmit.current(scope, typed?.text ?? latestDraft.current, delivery);
         return;
       }
       const finish = dictation ? await dictation.stop(owner) : { kind: "idle" as const };
@@ -681,6 +689,7 @@ export function Composer({
       await latestSubmit.current(
         scope,
         finish.kind === "committed" ? finish.text : latestDraft.current,
+        delivery,
       );
     } finally {
       waitingSend.current = false;
@@ -719,8 +728,10 @@ export function Composer({
 
   const allPlaces = context?.places ?? noPlaces;
   const picker = useReferencePicker({
+    commands,
     editor: editorRef,
     field: fieldRef,
+    files,
     hostClient: placeContext?.hostClient ?? null,
     links: references,
     places: placeContext ? (query) => pickablePlaces(allPlaces, query) : null,
@@ -753,7 +764,20 @@ export function Composer({
     if (event.key === "Enter" && !event.shiftKey) {
       if (resumable && !dictating && editorRef.current?.readSnapshot().text.trim() === "")
         void resume();
-      else void finishAndSend();
+      else void finishAndSend(canQueue && (event.metaKey || event.ctrlKey) ? "queue" : "auto");
+      return true;
+    }
+    if (
+      event.key === "ArrowUp" &&
+      !(event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) &&
+      !dictating &&
+      latestDraft.current === "" &&
+      editorRef.current
+    ) {
+      const last = lastMessage?.();
+      if (!last) return false;
+      editorRef.current.replace({ start: 0, end: 0 }, last);
+      editorRef.current.setSelection({ start: last.length, end: last.length });
       return true;
     }
     if (event.key === "Escape" && dictating) {
@@ -763,6 +787,11 @@ export function Composer({
     }
     if (event.key === "Escape" && onEscape) {
       onEscape();
+      return true;
+    }
+    // With nothing else open to close, Escape stops the reply.
+    if (event.key === "Escape" && running && onStop) {
+      void stop();
       return true;
     }
     return false;
@@ -847,11 +876,10 @@ export function Composer({
   );
 
   const showStop = running && onStop !== undefined;
-  // Sent while a turn runs, work waits in its queue; in a conversation the
-  // message joins the reply under way, so it is simply sent.
-  const queues = running && variant === "work";
+  // Sent while a turn runs, a message reaches the agent where it is; its menu can make it wait.
+  const canQueue = running && variant === "work" && hasContent;
   // While a turn runs the slot belongs to Stop; the send arrow comes back the
-  // moment there is something to queue, so a reader is never left without
+  // moment there is something to send, so a reader is never left without
   // either control.
   // Until an AI is chosen, choosing one is the composer's primary action; the
   // draft can still be written meanwhile.
@@ -938,13 +966,14 @@ export function Composer({
         <Icon name="microphone" />
       </button>
     ) : null;
-  const picks = placeContext !== null || references !== null;
+  const picks = placeContext !== null || references !== null || Boolean(files || commands?.length);
   const shown = useMemo(() => shownText(displayedText), [displayedText]);
   const foldText =
     variant === "conversation" ? shown || placeholderFloor(recipient, placeholder) : undefined;
   const fieldAttributes = useMemo(
     () => ({
       "aria-label": "Message",
+      "aria-activedescendant": picker.activeId,
       "aria-autocomplete": picks ? "list" : undefined,
       "aria-controls": picker.expanded ? "composer-mention-list" : undefined,
       "aria-expanded": picks ? String(picker.expanded) : undefined,
@@ -956,7 +985,7 @@ export function Composer({
       // this page" form shows only where it fits; the attached page says the same.
       "data-fold-text": foldText,
     }),
-    [foldText, picker.expanded, picks, variant],
+    [foldText, picker.activeId, picker.expanded, picks, variant],
   );
   const handleFieldRef = useCallback(
     (element: HTMLElement | null) => {
@@ -1021,7 +1050,7 @@ export function Composer({
           className="composer__send composer__resume"
           disabled={resuming || disabled || readOnly}
           onClick={() => void resume()}
-          title="Resume: send what waited when you stopped"
+          title="Resume"
           type="button"
         >
           <Icon name="play" />
@@ -1029,19 +1058,32 @@ export function Composer({
       ) : null}
       {showSend ? (
         <button
-          aria-label={summarizeFirst ? "Summarize and send" : queues ? "Queue message" : sendLabel}
+          aria-label={summarizeFirst ? "Summarize and send" : sendLabel}
           aria-describedby={blockedBy ? blockedById : undefined}
           className="composer__send"
           disabled={!canSend}
-          onClick={() => void finishAndSend()}
+          onClick={(event) =>
+            void finishAndSend(canQueue && (event.metaKey || event.ctrlKey) ? "queue" : "auto")
+          }
           title={
             blockedBy ??
-            (summarizeFirst ? "Summarize and send" : queues ? "Queue message" : sendLabel)
+            (summarizeFirst
+              ? "Summarize and send"
+              : canQueue
+                ? `${sendLabel} (⌘↵ queues it)`
+                : sendLabel)
           }
           type="button"
         >
           <Icon name="send" />
         </button>
+      ) : null}
+      {showSend && canQueue ? (
+        <SendChoice
+          disabled={!canSend}
+          onChoose={(delivery) => void finishAndSend(delivery)}
+          returnFocusTo={fieldRef}
+        />
       ) : null}
       {blockedBy ? (
         <span className="visually-hidden" id={blockedById}>
@@ -1084,9 +1126,7 @@ export function Composer({
         />
       ) : null}
       {sendBlocked !== null && !settingsRequired ? (
-        <p className="composer__notice" role="status">
-          {sendBlocked}
-        </p>
+        <ComposerNotice about="blocked" title={sendBlocked} />
       ) : null}
       <ComposerShelf
         disabled={disabled || readOnly}
@@ -1103,27 +1143,25 @@ export function Composer({
         shelf={shelf}
       />
       {draftUnsaved ? (
-        <p className="composer__error" role="status">
-          <Icon name="alert-circle" />
-          <span>This draft is not being saved. It stays here until this window closes.</span>
-        </p>
+        <ComposerNotice
+          about="unsaved"
+          detail="It stays here until this window closes."
+          title="This draft is not being saved."
+          tone="waiting"
+        />
       ) : null}
       {error ? (
-        <p aria-live="assertive" className="composer__error" role="alert">
-          <Icon name="alert-circle" />
-          <span>{error}</span>
-          {staleDraft && onReloadDraft ? (
-            <button className="btn btn--small btn--ghost" type="button" onClick={onReloadDraft}>
-              Reload draft
-            </button>
-          ) : null}
-        </p>
+        <ComposerNotice
+          about="failed"
+          action={
+            staleDraft && onReloadDraft ? { label: "Reload draft", run: onReloadDraft } : null
+          }
+          title={error}
+          tone="failed"
+        />
       ) : null}
       {context?.error ? (
-        <p className="composer__error" role="alert">
-          <Icon name="alert-circle" />
-          <span>{context.error}</span>
-        </p>
+        <ComposerNotice about="context" title={context.error} tone="failed" />
       ) : null}
       {variant === "conversation" ? (
         // Chat's field sits between Attach and the controls while what it
@@ -1142,6 +1180,66 @@ export function Composer({
         </div>
       )}
     </div>
+  );
+}
+
+/** The menu beside Send while the agent works: reach it now, or wait for its reply to end. */
+function SendChoice({
+  disabled,
+  onChoose,
+  returnFocusTo,
+}: {
+  readonly disabled: boolean;
+  readonly onChoose: (delivery: ComposerSubmission["delivery"]) => void;
+  readonly returnFocusTo: { readonly current: HTMLElement | null };
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement | null>(null);
+  return (
+    <>
+      <button
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="More ways to send"
+        className="composer__send-more"
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+        ref={ref}
+        title="More ways to send"
+        type="button"
+      >
+        <Icon name="chevron-down" />
+      </button>
+      {open && ref.current ? (
+        <Popover
+          align="end"
+          anchor={ref.current}
+          label="More ways to send"
+          onClose={() => setOpen(false)}
+          role="menu"
+        >
+          {sendChoices.map(({ delivery, detail, keys, label }) => (
+            <button
+              className="picker__row"
+              key={delivery}
+              onClick={() => {
+                setOpen(false);
+                returnFocusTo.current?.focus();
+                onChoose(delivery);
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <span className="picker__label-stack">
+                <span className="picker__label">{label}</span>
+                <span className="picker__detail">{detail}</span>
+              </span>
+              <kbd className="kbd">{keys}</kbd>
+            </button>
+          ))}
+        </Popover>
+      ) : null}
+    </>
   );
 }
 
@@ -1171,7 +1269,10 @@ function StopButton({
       aria-label={label}
       className="composer__stop"
       disabled={disabled}
-      onClick={onStop}
+      onClick={(event) => {
+        // Stop takes Send's place as the box empties: the second click of a double click on Send.
+        if (event.detail < 2) onStop();
+      }}
       ref={ref}
       title={reason ?? "Stop"}
       type="button"

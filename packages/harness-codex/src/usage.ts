@@ -62,6 +62,7 @@ const CodexTokenUsageUpdatedSchema = z.looseObject({
 
 export interface CodexTokenUsageUpdate {
   readonly last: CodexTokenCounts;
+  readonly contextWindow: number | undefined;
   readonly threadId: string;
   readonly total: CodexTokenCounts;
   readonly turnId: string;
@@ -75,7 +76,13 @@ export function parseCodexTokenUsageUpdate(params: unknown): CodexTokenUsageUpda
     });
   }
   const { threadId, tokenUsage, turnId } = parsed.data;
-  return { last: tokenUsage.last, threadId, total: tokenUsage.total, turnId };
+  return {
+    contextWindow: tokenUsage.modelContextWindow || undefined,
+    last: tokenUsage.last,
+    threadId,
+    total: tokenUsage.total,
+    turnId,
+  };
 }
 
 const countFields = [

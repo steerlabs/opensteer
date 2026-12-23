@@ -1,14 +1,19 @@
 export { storageUnavailable } from "./message-outbox-records.js";
-import { browserMessageRecords } from "./message-outbox-records.js";
+import { browserMessageRecords, forgetTaskStartJournals } from "./message-outbox-records.js";
 import { hostApi } from "@opensteer/protocol";
 import {
   createMessageOutboxStorage,
-  draftReplySendKey,
+  draftSendKey,
+  heldThread,
   initializeMessageOutbox,
   messageDraftParts,
+  type DraftPick,
+  type ExecutionSelection,
   type HostClient,
   type MessageRecordStorage,
   type PendingSendCommand,
+  type PendingStartCommand,
+  type SentExecution,
   type StoredMessage,
 } from "@opensteer/client/host";
 import type { ClientScope } from "@opensteer/client/connections";
@@ -18,10 +23,12 @@ import {
   type CompactionSendChoice,
   type ContentPart,
   type PlaceContentPart,
+  type ThreadAccessMode,
 } from "@opensteer/core";
 import {
   composerDraftKey,
   composerDrafts,
+  homeDraftId,
   type createComposerDraftStore,
 } from "../components/composer-drafts.js";
 
@@ -31,6 +38,7 @@ export function initializeBrowserMessageOutbox(
   client: HostClient,
   records: MessageRecordStorage = browserMessageRecords(),
 ): void {
+  void forgetTaskStartJournals().catch(() => {});
   const storage = createMessageOutboxStorage(records);
   initializeMessageOutbox(client, {
     storage,
@@ -46,7 +54,14 @@ export function initializeBrowserMessageOutbox(
     drafts: {
       restore: (scope, entry, isCurrent) =>
         composerDrafts.transaction((drafts) =>
-          isCurrent() ? restoreComposerDraft(drafts, scope, entry) : "occupied",
+          isCurrent()
+            ? restoreComposerDraft(
+                drafts,
+                scope,
+                entry,
+                (threadId) => heldThread(client.getSnapshot(), threadId)?.environmentId,
+              )
+            : "occupied",
         ),
     },
   });
@@ -76,31 +91,43 @@ function browserLegacyMessages(scope: ClientScope) {
   });
 }
 
+/** The pick a message carried, as a draft holds it. A task's own computer is not part of one. */
+function sentPick(execution: SentExecution | undefined, environmentId: string | undefined) {
+  if (!execution || !environmentId) return undefined;
+  const { accessMode, harnessInstanceId, modelSelection } = execution;
+  return {
+    selection: { environmentId, harnessInstanceId, modelSelection },
+    ...(accessMode ? { accessMode } : {}),
+  } satisfies DraftPick;
+}
+
 /**
- * Edit's hand-back: the message goes above the words already in its thread's
- * draft, with its files, places and quote; nothing of the draft is lost.
+ * Edit's hand-back: the message goes above the words already in the draft it
+ * was written in, with its files, places, quote and AI; nothing of the draft is lost.
  */
 export function restoreComposerDraft(
   drafts: ComposerDraftStore,
   scope: ClientScope,
   entry: StoredMessage,
+  environmentOf: (threadId: string) => string | undefined,
 ): "restored" | "occupied" {
+  const { command } = entry;
+  const start = command.type === "thread.start";
+  const quotedMessageId = start ? undefined : command.quotedMessageId;
   const key = composerDraftKey(
     { deploymentId: scope.deploymentId, userId: scope.viewerId },
-    { kind: "thread", threadId: entry.command.threadId },
+    start ? { kind: "task", draftId: homeDraftId } : { kind: "thread", threadId: command.threadId },
   );
   const held = drafts.read(key);
   if (held?.recoveredSendKeys?.includes(entry.localId)) return "restored";
   const sameReply =
     held?.revision &&
-    draftReplySendKey(scope, entry.command.threadId, held.revision) === entry.localId;
-  if (
-    held?.quote &&
-    entry.command.quotedMessageId &&
-    held.quote.messageId !== entry.command.quotedMessageId
-  )
-    return "occupied";
-  const parts = messageDraftParts(entry.command.content);
+    draftSendKey(scope, start ? key : command.threadId, held.revision) === entry.localId;
+  if (held?.quote && quotedMessageId && held.quote.messageId !== quotedMessageId) return "occupied";
+  const parts = messageDraftParts(command.content);
+  const pick =
+    held?.pick ??
+    sentPick(command.execution, start ? command.environmentId : environmentOf(command.threadId));
   const above = (text: string) =>
     sameReply ? text : text.trim() ? `${parts.body}\n\n${text}` : parts.body;
   const places = sameReply ? [] : parts.places;
@@ -117,9 +144,7 @@ export function restoreComposerDraft(
     }));
   const quote =
     held?.quote ??
-    (entry.command.quotedMessageId
-      ? { messageId: entry.command.quotedMessageId, attribution: "", excerpt: "" }
-      : null);
+    (quotedMessageId ? { messageId: quotedMessageId, attribution: "", excerpt: "" } : null);
   const restored = drafts.restore(
     key,
     {
@@ -128,6 +153,7 @@ export function restoreComposerDraft(
       places: [...places, ...(held?.places ?? [])],
       editId: held?.editId,
       quote,
+      pick,
       updatedAt: Date.now(),
       recoveredSendKeys: [...(held?.recoveredSendKeys ?? []), entry.localId].slice(-40),
     },
@@ -142,6 +168,9 @@ export function restoreComposerDraft(
  * fixed together. Sending it again under that key is the same message.
  */
 export interface PendingSubmission {
+  /** `auto` reaches the agent while it works; `queue` waits for its reply to end. */
+  readonly delivery?: "auto" | "queue";
+  readonly execution?: SentExecution | undefined;
   readonly freshContext?: boolean;
   readonly compaction?: CompactionSendChoice;
   readonly places?: readonly PlaceContentPart[];
@@ -153,6 +182,42 @@ export interface PendingSubmission {
   readonly quotedMessageId?: string;
 }
 
+function submissionContent(submission: PendingSubmission) {
+  const text = submission.body.trim();
+  return MessageContentSchema.parse(
+    submission.content ?? [
+      ...(text ? [{ text, type: "text" as const }] : []),
+      ...(submission.places ?? []),
+      ...submission.attachments,
+    ],
+  );
+}
+
+/** Where and on what a new task starts. */
+export interface TaskStartChoice {
+  readonly selection: ExecutionSelection;
+  readonly accessMode: ThreadAccessMode;
+  readonly folder?: string | null | undefined;
+  readonly groupId?: string | null | undefined;
+}
+
+/** A new task and its first message as the one command the Home takes them in. */
+export function startTaskCommand(
+  submission: PendingSubmission,
+  { accessMode, folder, groupId, selection }: TaskStartChoice,
+): PendingStartCommand {
+  const { environmentId, harnessInstanceId, modelSelection } = selection;
+  return {
+    content: submissionContent(submission),
+    environmentId,
+    execution: { accessMode, harnessInstanceId, modelSelection },
+    ...(folder ? { folder } : {}),
+    ...(groupId ? { groupId } : {}),
+    idempotencyKey: submission.idempotencyKey,
+    type: "thread.start",
+  };
+}
+
 /**
  * The exact command a message is sent as: its words, the places it includes,
  * then its files in the order they were added. An attachments-only message
@@ -162,21 +227,15 @@ export function sendMessageCommand(
   threadId: string,
   submission: PendingSubmission,
 ): PendingSendCommand {
-  const text = submission.body.trim();
   return {
-    content: MessageContentSchema.parse(
-      submission.content ?? [
-        ...(text ? [{ text, type: "text" as const }] : []),
-        ...(submission.places ?? []),
-        ...submission.attachments,
-      ],
-    ),
+    content: submissionContent(submission),
+    ...(submission.execution ? { execution: submission.execution } : {}),
     ...(submission.freshContext
       ? { freshContext: true }
       : submission.compaction
         ? { compaction: submission.compaction }
         : {}),
-    delivery: "queue",
+    delivery: submission.delivery ?? "auto",
     idempotencyKey: submission.idempotencyKey,
     // Only the source id travels: the Host looks the quoted message up under
     // this reader's authority rather than trusting an excerpt a client wrote.

@@ -29,7 +29,16 @@ export const ExecutionSelectionViewSchema = z.object({
 export type ExecutionSelection = z.infer<typeof ExecutionSelectionSchema>;
 
 /** A task message keeps its model on the chosen account. The task owns its computer. */
-export type TaskMessageModel = Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">;
+export const MessageExecutionSchema = ExecutionSelectionSchema.omit({ environmentId: true }).extend(
+  {
+    accessMode: ThreadAccessModeSchema.optional(),
+  },
+);
+export type MessageExecution = z.infer<typeof MessageExecutionSchema>;
+export const MessageExecutionViewSchema = z.object({
+  ...MessageExecutionSchema.shape,
+  modelSelection: ModelSelectionViewSchema,
+});
 
 /**
  * A person-scoped model reference (pinned favorite or hidden model) keyed by
@@ -44,6 +53,17 @@ const modelPreferenceEntryShape = {
 export const ModelPreferenceEntrySchema = z.strictObject(modelPreferenceEntryShape);
 export const ModelPreferenceEntryViewSchema = z.object(modelPreferenceEntryShape);
 export type ModelPreferenceEntry = z.infer<typeof ModelPreferenceEntrySchema>;
+
+/** The model new tasks start on, on whichever computer has an account of its engine. */
+export const ModelDefaultSchema = z.strictObject({
+  driverKind: HarnessIdSchema,
+  modelSelection: ModelSelectionSchema,
+});
+export const ModelDefaultViewSchema = z.object({
+  driverKind: HarnessIdSchema,
+  modelSelection: ModelSelectionViewSchema,
+});
+export type ModelDefault = z.infer<typeof ModelDefaultSchema>;
 
 /** A provider entry includes its future models. A model entry names the canonical pair. */
 const allowedModelLimit = 500;
@@ -117,7 +137,7 @@ export const executionHiddenModelsLimit = 512;
  *
  * `history` is most recent first and holds one entry per distinct choice
  * (work location, account, model): the first entry is the selection a new
- * Thread starts from; the first entry naming a model is the account that
+ * Thread starts from without a `defaultModel`; the first entry naming a model is the account that
  * model lands on when picked; the first entry naming a model on an account
  * carries the option values that model comes back with there. History is a hint about
  * intent. The Home applies allowedModels to every catalog and rechecks
@@ -127,6 +147,8 @@ const executionPreferencesShape = {
   allowedModels: AllowedModelsSchema.optional(),
   /** The access mode a new Thread starts in. */
   accessMode: ThreadAccessModeSchema,
+  /** Absent, a new task starts on the newest choice in `history`. */
+  defaultModel: ModelDefaultSchema.optional(),
   favorites: z.array(ModelPreferenceEntrySchema).max(executionFavoritesLimit).default([]),
   hiddenModels: z.array(ModelPreferenceEntrySchema).max(executionHiddenModelsLimit).default([]),
   history: z.array(ExecutionSelectionSchema).max(executionHistoryLimit),
@@ -139,6 +161,7 @@ export const ExecutionPreferencesViewSchema = z.object({
     .min(1)
     .max(allowedModelLimit)
     .optional(),
+  defaultModel: ModelDefaultViewSchema.optional(),
   favorites: z.array(ModelPreferenceEntryViewSchema).max(executionFavoritesLimit).default([]),
   hiddenModels: z.array(ModelPreferenceEntryViewSchema).max(executionHiddenModelsLimit).default([]),
   history: z.array(ExecutionSelectionViewSchema).max(executionHistoryLimit),
@@ -152,9 +175,10 @@ export const emptyExecutionPreferences: ExecutionPreferences = {
   history: [],
 };
 
-/** An explicit change. Omission keeps a setting and null clears a model restriction. */
+/** An explicit change. Omission keeps a setting; null clears a model restriction or default. */
 export interface ExecutionChoice {
   readonly allowedModels?: AllowedModels | null;
+  readonly defaultModel?: ModelDefault | null;
   readonly accessMode?: ThreadAccessMode;
   readonly favorite?: { readonly entry: ModelPreferenceEntry; readonly pinned: boolean };
   readonly hiddenModel?: { readonly entry: ModelPreferenceEntry; readonly hidden: boolean };
@@ -213,6 +237,8 @@ export function rememberExecutionChoice(
     : preferences.history;
   const allowedModels =
     choice.allowedModels === undefined ? preferences.allowedModels : choice.allowedModels;
+  const defaultModel =
+    choice.defaultModel === undefined ? preferences.defaultModel : choice.defaultModel;
   let favorites = preferences.favorites;
   let hiddenModels = preferences.hiddenModels;
   if (choice.favorite) {
@@ -245,5 +271,6 @@ export function rememberExecutionChoice(
     hiddenModels,
     history,
     ...(allowedModels ? { allowedModels } : {}),
+    ...(defaultModel ? { defaultModel } : {}),
   };
 }

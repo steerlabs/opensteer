@@ -3,7 +3,6 @@ import {
   type RequestId,
   runTerminationUnprovenCode,
   type ThreadId,
-  utf8Prefix,
 } from "@opensteer/core";
 import { sql, type Insertable } from "kysely";
 import {
@@ -17,39 +16,6 @@ import { publishThreadSummary } from "./thread-status.js";
 
 type Tx = PersonalMutationTransaction;
 
-function attentionChanged(
-  mutation: PersonalMutation,
-  id: string,
-  value: {
-    readonly kind: PersonalAttentionTable["kind"];
-    readonly threadId: ThreadId | null;
-    readonly revision: string;
-    readonly title: string | null;
-    readonly preview?: string | null;
-  } | null,
-) {
-  if (!value) {
-    mutation.change({
-      scopeKey: "shell",
-      entityKind: "attention",
-      entityId: id,
-      operation: "remove",
-    });
-    return;
-  }
-  mutation.change(
-    { scopeKey: "shell", entityKind: "attention", entityId: id, operation: "upsert" },
-    () => ({
-      id,
-      kind: value.kind,
-      threadId: value.threadId,
-      revision: value.revision,
-      title: utf8Prefix(value.title || "Request", 240),
-      ...(value.preview ? { preview: utf8Prefix(value.preview, 500) } : {}),
-    }),
-  );
-}
-
 async function writeAttention(tx: Tx, id: string, row: Insertable<PersonalAttentionTable> | null) {
   if (row) {
     await tx
@@ -61,7 +27,6 @@ async function writeAttention(tx: Tx, id: string, row: Insertable<PersonalAttent
           threadId: row.threadId,
           sortAt: row.sortAt,
           expiresAt: row.expiresAt,
-          revision: row.revision,
         }),
       )
       .execute();
@@ -90,11 +55,10 @@ function stageAttention(
 
 /**
  * A pending Request's asker presentation (its node's title and the node it sits within) is read
- * with the Request list; when those change, its attention row moves forward so readers reread.
- * The move is stored on the attention row, so a repair reads the same revision as the feed.
+ * with the Request list; when those change, the list's revision moves so readers reread.
  * Driven from pending Requests, so a node's history is never scanned.
  */
-export async function republishAskerAttention(
+export async function republishAskerRequests(
   tx: Tx,
   mutation: PersonalMutation,
   nodeId: ExecutionNodeId,
@@ -102,39 +66,15 @@ export async function republishAskerAttention(
   childrenToo: boolean,
 ) {
   const sits = childrenToo ? sql`or node.parent_node_id=${nodeId}` : sql``;
-  const asking = (
-    await sql<{ id: RequestId; originatingThreadId: ThreadId | null; title: string | null }>`
+  const asking = await sql`
     with pending as materialized (
-      select id,originating_node_id,originating_thread_id,presentation from requests
+      select originating_node_id from requests
       where status='pending' and originating_node_id is not null
     )
-    select pending.id,pending.originating_thread_id as "originatingThreadId",
-      left(pending.presentation->>'title',192) as title
-    from pending join execution_nodes node on node.id=pending.originating_node_id
-    where node.id=${nodeId} ${sits}
-  `.execute(tx)
-  ).rows;
-  if (!asking.length) return;
-  mutation.pendingRequestsChanged();
-  for (const request of asking) {
-    const id = `request:${request.id}`;
-    // Written with the commit's other attention rows, in their order; a row this commit
-    // already writes carries this revision.
-    if (mutation.attentionKind(id) === undefined)
-      mutation.stageAttention(id, "request", async () => {
-        await tx
-          .updateTable("personalAttention")
-          .set({ revision: mutation.sequence })
-          .where("id", "=", id)
-          .execute();
-      });
-    attentionChanged(mutation, id, {
-      kind: "request",
-      threadId: request.originatingThreadId,
-      revision: mutation.sequence,
-      title: request.title,
-    });
-  }
+    select 1 from pending join execution_nodes node on node.id=pending.originating_node_id
+    where node.id=${nodeId} ${sits} limit 1
+  `.execute(tx);
+  if (asking.rows.length) mutation.pendingRequestsChanged();
 }
 
 /**
@@ -203,16 +143,7 @@ export async function refreshRequestAttention(
 ) {
   const source = await tx
     .selectFrom("requests")
-    .select([
-      "id",
-      "kind",
-      "status",
-      "originatingThreadId",
-      "originatingRunId",
-      "createdAt",
-      "revision",
-    ])
-    .select(sql<string | null>`left(presentation->>'title',192)`.as("title"))
+    .select(["id", "kind", "status", "originatingThreadId", "originatingRunId", "createdAt"])
     .where("id", "=", requestId)
     .executeTakeFirst();
   if (!source) throw new Error("The Request must be refreshed before deleting its source");
@@ -223,7 +154,6 @@ export async function refreshRequestAttention(
   if (delta) {
     if (source.originatingThreadId) mutation.touchThread(source.originatingThreadId);
     mutation.count("pendingRequestCount", delta);
-    mutation.count("needsYouCount", delta);
   }
   if (pending || previous) {
     mutation.pendingRequestsChanged();
@@ -239,20 +169,6 @@ export async function refreshRequestAttention(
             threadId: source.originatingThreadId,
             sortAt: source.createdAt,
             expiresAt: null,
-            revision: mutation.sequence,
-          }
-        : null,
-    );
-    attentionChanged(
-      mutation,
-      id,
-      pending
-        ? {
-            kind: "request",
-            threadId: source.originatingThreadId,
-            // The staged attention row's revision, which a snapshot reads back.
-            revision: mutation.sequence,
-            title: source.title,
           }
         : null,
     );
@@ -270,8 +186,8 @@ export async function refreshRequestAttention(
 
 export const unreadTaskSql = sql<boolean>`(select ${sidebarTaskSql("t")} and status<>'archived'
     and removed_at is null
-    and greatest(latest_run_completed_at, latest_direct_message_at) is not null
-    and (last_visited_at is null or greatest(latest_run_completed_at, latest_direct_message_at)>last_visited_at)
+    and greatest(latest_run_completed_at, latest_direct_message_at,marked_unread_at) is not null
+    and (last_visited_at is null or greatest(latest_run_completed_at, latest_direct_message_at,marked_unread_at)>last_visited_at)
   from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
   where t.id=threads.id)`;
 
@@ -308,7 +224,7 @@ export async function refreshLatestRunCompletion(
   onlyCompletion = false,
 ): Promise<{ readonly latestRunCompletedAt: Date | null } | undefined> {
   const completion = sql<Date | null>`(select ${runNewsAt("runs")}
-      from runs where thread_id=${threadId} and maintenance is null order by run_ordinal desc limit 1)`;
+      from runs where thread_id=${threadId} and maintenance is null and run_ordinal >= threads.rewind_ordinal order by run_ordinal desc limit 1)`;
   const changed = await tx
     .updateTable("threads")
     .set({ latestRunCompletedAt: completion, revision: mutation.sequence })
@@ -321,38 +237,4 @@ export async function refreshLatestRunCompletion(
   if (delta) mutation.count("unreadTaskCount", delta);
   if (delta || changed) await publishThreadSummary(tx, threadId);
   return changed;
-}
-
-export async function readAttentionKeys(
-  tx: Tx,
-  input: {
-    readonly before?: { readonly at: string; readonly id: string };
-    readonly limit: number;
-  },
-) {
-  const limit = Math.max(1, Math.min(input.limit, 50)) + 1;
-  const seek = input.before
-    ? sql`and (attention.sort_at,attention.id)<(${input.before.at}::timestamptz,${input.before.id})`
-    : sql``;
-  // Only Requests: an attention row of a kind this release no longer has is left out.
-  return (
-    await sql<{
-      id: string;
-      kind: PersonalAttentionTable["kind"];
-      at: string;
-      requestId: RequestId | null;
-      threadId: ThreadId | null;
-      revision: string;
-      title: string | null;
-    }>`
-    select attention.id,attention.kind,attention.request_id,
-      to_char(attention.sort_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at,
-      attention.thread_id,greatest(request.revision,attention.revision)::text as revision,
-      left(request.presentation->>'title',192) as title
-    from personal_attention attention
-    left join requests request on request.id=attention.request_id
-    where attention.kind='request' ${seek}
-    order by attention.sort_at desc,attention.id desc limit ${limit}
-  `.execute(tx)
-  ).rows;
 }

@@ -1,9 +1,13 @@
+import { recoverLostRunTransaction } from "./run-recovery.js";
+import { setThreadLimitRecovery, admitUsageLimitResume } from "./usage-limit-recovery-store.js";
+import { threadPathLinks, jsonValue } from "./store-primitives.js";
 import { cancelAssignmentInTransaction } from "./assignment-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import {
   createId,
+  harnessUsageLimitFailureCode,
   ModelSelectionSchema,
   type AssignmentId,
   type MessageId,
@@ -37,9 +41,17 @@ function byDeadline<T>(promise: Promise<T>, message: string) {
     timeoutError: () => new Error(message),
   });
 }
-async function deliveryFixture(storeFixture: StoreFixture, suffix: string) {
+async function deliveryFixture(storeFixture: StoreFixture, suffix: string, steering = true) {
   const { store, database } = storeFixture;
   const f = await storeFixture.startRunFixture(suffix);
+  if (!steering)
+    await database
+      .updateTable("runners")
+      .set({
+        moduleDescriptors: sql`jsonb_set(module_descriptors, '{agents,harnessDrivers,0,steering}', 'false')`,
+      })
+      .where("id", "=", f.runnerId)
+      .execute();
   const authority: ThreadCallerAuthority = {
     kind: "run",
     userId: f.userId,
@@ -699,6 +711,190 @@ describeStore("Assignment result delivery", (it) => {
     expect(input.state).not.toBe("cancelled");
   });
 
+  it("keeps a child's assignment open through session recovery after a Runner restart", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "restart-child");
+    const child = await s.delegate("Survive restart");
+    await s.database
+      .updateTable("providerSessions")
+      .set({ providerSessionReference: "child-session" })
+      .where("threadId", "=", child.thread.id)
+      .execute();
+    const outcome = await commitPersonalMutation(s.database, (tx) =>
+      recoverLostRunTransaction(tx, {
+        runId: child.run.id,
+        links: threadPathLinks,
+        mayStillRun: false,
+        now: new Date(),
+        failure: {
+          status: "failed",
+          code: "runner_lost",
+          message: "The computer restarted.",
+          retryable: false,
+        },
+      }),
+    );
+    expect(outcome.status).toBe("recovered");
+    expect(
+      await s.database
+        .selectFrom("delegations")
+        .select("status")
+        .where("id", "=", child.assignment.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "open" });
+    expect(await s.returns()).toEqual([]);
+  });
+
+  it("keeps the same assignment when the child changes model mid-reply", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "switch-child");
+    const child = await s.delegate("Change model");
+    const modelSelection = ModelSelectionSchema.parse({
+      ...testModelSelection,
+      modelId: "other-model",
+    });
+    const sent = await s.store.enqueueThreadInput({
+      requestedBy: s.f.userId,
+      threadId: child.thread.id,
+      source: { kind: "human" },
+      policy: "auto",
+      idempotencyKey: "switch-child",
+      content: [{ type: "text", text: "Continue on this model" }],
+      execution: { harnessInstanceId: child.run.harnessInstanceId, modelSelection },
+    });
+    await child.emit({ ordinal: 1, type: "run.interrupted", data: { status: "interrupted" } });
+    await s.store.drainAssignmentReturn(child.assignment.id);
+    expect(await s.returns()).toEqual([]);
+    const command = await s.database
+      .selectFrom("runs")
+      .innerJoin("commands", "commands.runId", "runs.id")
+      .select("commands.id")
+      .where("runs.seedInputId", "=", sent.message.id)
+      .where("commands.type", "=", "run.execute")
+      .executeTakeFirstOrThrow();
+    await s.store.claimCommand(command.id, "switch-child-next");
+    const next = await s.store.loadRunDispatchContext(command.id);
+    expect(next.run.modelSelection).toEqual(modelSelection);
+    expect(
+      await s.database
+        .selectFrom("runs")
+        .select("assignmentId")
+        .where("id", "=", next.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ assignmentId: child.assignment.id });
+  });
+
+  it.for(["nested", "cancel", "resume"] as const)(
+    "reports a child's usage limit only after recovery is settled (%s)",
+    async (action, { storeFixture }) => {
+      const s = await deliveryFixture(storeFixture, "limit-" + action);
+      await s.store.notificationState.setUsageLimitRecoveryPolicy({
+        userId: s.f.userId,
+        policy: { autoResume: true },
+      });
+      const child = await s.delegate("Reach limit");
+      const target = { threadId: child.thread.id, runId: child.run.id, requestedBy: s.f.userId };
+      const resetAt = new Date(Date.now() + 3600000).toISOString();
+      if (action === "cancel")
+        await s.database
+          .updateTable("threads")
+          .set({ parentThreadId: null })
+          .where("id", "=", child.thread.id)
+          .execute();
+      if (action === "resume")
+        await s.database
+          .updateTable("threads")
+          .set({
+            limitRecovery: jsonValue({
+              runId: child.run.id,
+              requestId: "own",
+              autoResume: true,
+              resetAt,
+            }),
+          })
+          .where("id", "=", child.thread.id)
+          .execute();
+      await child.emit({
+        ordinal: 1,
+        type: "run.failed",
+        data: {
+          status: "failed",
+          code: harnessUsageLimitFailureCode,
+          usageLimitResetAt: resetAt,
+          message: "Hit the limit.",
+          retryable: false,
+        },
+      });
+      const status = () =>
+        s.database
+          .selectFrom("delegations")
+          .select(["status", "resultStatus"])
+          .where("id", "=", child.assignment.id)
+          .executeTakeFirstOrThrow();
+      if (action !== "nested") {
+        expect(await status()).toEqual({ status: "open", resultStatus: "pending" });
+        await s.store.drainAssignmentReturn(child.assignment.id);
+        expect(await s.returns()).toEqual([]);
+        if (action === "cancel") {
+          await setThreadLimitRecovery(s.database, {
+            ...target,
+            resetAt,
+            idempotencyKey: "cancel-schedule",
+            autoResume: false,
+          });
+        } else {
+          const past = new Date(Date.now() - 1000).toISOString();
+          await sql`update threads set usage_limit_reset_at = ${past}, limit_recovery=jsonb_set(limit_recovery,'{resetAt}',to_jsonb(${past}::text)) where id=${child.thread.id}`.execute(
+            s.database,
+          );
+          expect(await admitUsageLimitResume(s.database, { ...target, resetAt: past })).toBe(true);
+          const next = await s.database
+            .selectFrom("runs")
+            .innerJoin("commands", "commands.runId", "runs.id")
+            .select(["commands.id", "runs.assignmentId"])
+            .where("runs.threadId", "=", child.thread.id)
+            .where("commands.type", "=", "run.execute")
+            .where("runs.status", "=", "queued")
+            .executeTakeFirstOrThrow();
+          expect(next.assignmentId).toBe(child.assignment.id);
+          await s.store.claimCommand(next.id, "resumed-child");
+          await s.store.failCommand(next.id, "Permanent failure");
+        }
+      }
+      await s.store.drainAssignmentReturn(child.assignment.id);
+      await s.store.drainAssignmentReturn(child.assignment.id);
+      expect(await status()).toEqual({ status: "failed", resultStatus: "delivered" });
+      expect(await s.returns()).toHaveLength(1);
+    },
+  );
+
+  it("starts in the parent's folder and hands a stopped child's result into a busy reply", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-stopped");
+    await s.database
+      .updateTable("threads")
+      .set({ folder: "project" })
+      .where("id", "=", s.f.thread.id)
+      .execute();
+    const child = await s.delegate("Check project");
+    expect(child.thread.folder).toBe("project");
+    await child.emit({ ordinal: 1, type: "run.interrupted", data: { status: "interrupted" } });
+    await s.store.drainAssignmentReturn(child.assignment.id);
+    const [returned] = await s.returns();
+    expect(returned?.state).toBe("claimed");
+    expect(JSON.stringify(returned?.content)).toContain("Task cancelled");
+    expect(
+      await s.database
+        .selectFrom("threadInputs")
+        .select(["runId", "steerCommandId"])
+        .where("messageId", "=", returned!.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ runId: s.f.run.id, steerCommandId: expect.any(String) });
+  });
+
   it("delivers child questions and results to the running assigner across a model change", async ({
     storeFixture,
   }) => {
@@ -732,7 +928,6 @@ describeStore("Assignment result delivery", (it) => {
       .select("messageId")
       .where("requestId", "=", requestId)
       .executeTakeFirstOrThrow();
-    await worker.background();
     if (!notice.messageId) throw new Error("The question notice has no message");
     await worker.receive(notice.messageId, "Approve the follow-up");
     const next = await s.store.enqueueThreadInput({
@@ -760,7 +955,6 @@ describeStore("Assignment result delivery", (it) => {
     await s.store.succeedCommand(command.id);
     await child.reply(2, "The child found the answer.");
     await child.emit({ ordinal: 3, type: "run.completed", data: { status: "completed" } });
-    await worker.background();
     await expect(s.store.drainAssignmentReturn(child.assignment.id)).resolves.toBe("settled");
     const returned = await s.database
       .selectFrom("delegations")
@@ -856,7 +1050,7 @@ describeStore("Assignment result delivery", (it) => {
   });
   for (const kind of ["trigger", "watch"] as const) {
     it(`groups ${kind} siblings by their occurrence or observation`, async ({ storeFixture }) => {
-      const s = await deliveryFixture(storeFixture, `return-${kind}-groups`);
+      const s = await deliveryFixture(storeFixture, `return-${kind}-groups`, false);
       const occurrence =
         kind === "trigger" ? await s.startTriggerOccurrence(s.f, "return-first") : null;
       const nextOccurrence =
@@ -920,7 +1114,7 @@ describeStore("Assignment result delivery", (it) => {
   it("joins three settled siblings, bounds their notice, and seals it when taken", async ({
     storeFixture,
   }) => {
-    const s = await deliveryFixture(storeFixture, "grouped-returns");
+    const s = await deliveryFixture(storeFixture, "grouped-returns", false);
     const tasks = [];
     const longResult = `Long result ${'🙂"\n'.repeat(20_000)}`;
     for (const title of ["First worker", "Second worker", "Third worker", "Late worker"])
@@ -990,7 +1184,7 @@ describeStore("Assignment result delivery", (it) => {
   it("keeps every result when sibling returns race, and reading removes only its member", async ({
     storeFixture,
   }) => {
-    const s = await deliveryFixture(storeFixture, "return-races");
+    const s = await deliveryFixture(storeFixture, "return-races", false);
     const a = await s.delegate("First result");
     const b = await s.delegate("Second result");
     await a.settle("Answer A");

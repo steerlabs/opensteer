@@ -135,7 +135,7 @@ import { pageSite, viewedPage, type TabRoute } from "./surface-route.js";
 import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
 import { ToolbarDock, useNativeBarAway, usePlaceAction } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
-import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
+import { PlaceVoiceDock } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { headBarGap, pageBarRoom } from "./toolbar-model.js";
@@ -196,8 +196,8 @@ export interface PageDevice {
  * while a page loads, fails or comes back, on this phone or streamed. It sits
  * under the page, and over it where the page has a regular width; beside
  * iPhone Duo's vertical bar only the address does, and the rest stand in that
- * column. While an agent in the tab waits on the person, a banner at the
- * page's foot says so, with Answer.
+ * column. While an agent in the tab waits on the person, its row and its
+ * pop-up say so.
  *
  * Unless a Thread is beside it, the bar floats over the page, shrinks to a
  * small pill as the person reads down and returns as they head back, whether
@@ -704,14 +704,13 @@ export function BrowserPage(props: {
   const pair = props.pair ?? null;
   // Every unpaired page has its bar float over it. A page on this phone scrolls under the bar; a
   // streamed page keeps one size beneath it, the bar resting over its foot (or above its head)
-  // until the person reads down. Its question then stands on the bar's glass, never in its room.
+  // until the person reads down.
   // Hosted frames size themselves and do not report scroll to the native toolbar.
   const floats = !props.hosted && barFloats({ paired: pair !== null });
-  const banner = usePlaceBanner(hostClient, floats ? null : tabId, lifted);
-  // Where the page rests: its place, less the banner's room at its foot.
+  // Where the page rests: its place.
   const rested = useMemo(
-    () => ({ height: Math.max(0, room.height - banner.height), width: room.width }),
-    [room.height, room.width, banner.height],
+    () => ({ height: room.height, width: room.width }),
+    [room.height, room.width],
   );
   const supportsMobile = viewer?.mobileViewport !== undefined;
   const siteMode = useDesktopSite(hostClient, tabId);
@@ -1503,11 +1502,10 @@ export function BrowserPage(props: {
   // Where a streamed page stands. It cannot scroll beneath the status bar, nor the band a floating
   // head stands in, so it starts below them (`streamTop`). Under a floating head it rests below
   // the bar and rises into its room as the bar shrinks (`pageHead`); a floating foot covers the
-  // page's own foot until then (`pageFoot`). A standing bar covers nothing, and only the place's
-  // question takes room at its foot. The page's size changes with none of them.
+  // page's own foot until then (`pageFoot`). A standing bar covers nothing. The page's size changes with none of them.
   const streamTop = top ? band.under : pageTop;
   const pageHead = floats && top ? Math.max(0, headRegion - band.under) : 0;
-  const pageFoot = floats ? (keyboardOpen ? 0 : footHeight) : banner.height;
+  const pageFoot = floats && !keyboardOpen ? footHeight : 0;
   const clear = { height: Math.max(0, room.height - pageHead - pageFoot), width: rested.width };
   const { progress: barProgress, reduceMotion: barReduceMotion } = floating;
   const pictureTop = useDerivedValue(
@@ -1540,12 +1538,7 @@ export function BrowserPage(props: {
 
   const label = site === null ? title : `${title}, ${site}`;
   const expandBase = site ?? title;
-  const expandLabel =
-    standing === "needs-you"
-      ? `${expandBase}, agent asking`
-      : standing === "acting"
-        ? `${expandBase}, agent working`
-        : expandBase;
+  const expandLabel = standing === "acting" ? `${expandBase}, agent working` : expandBase;
   const pageDialog =
     dialog === null ? null : (
       <PageDialog
@@ -1675,7 +1668,6 @@ export function BrowserPage(props: {
                   />
                 </Animated.View>
               ) : null}
-              <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
               <PlaceVoiceDock />
             </>,
           )}
@@ -1733,7 +1725,7 @@ export function BrowserPage(props: {
             style={styles.stage}
             testID="page-stage"
           >
-            <TabSwipeStage swipe={swipe} restingHeight={room.height} bannerInset={banner.reserve}>
+            <TabSwipeStage swipe={swipe} restingHeight={room.height}>
               {session === null ? (
                 <View style={styles.pending} pointerEvents="box-none" testID="pending-page">
                   {props.pendingStatus ?? (
@@ -1937,7 +1929,6 @@ export function BrowserPage(props: {
                 </Pressable>
               </Animated.View>
             ) : null}
-            {banner.row}
           </View>
         </GestureDetector>
         {ready && tab !== undefined && !dialog && !signingIn ? (
@@ -1972,7 +1963,6 @@ export function BrowserPage(props: {
       {floats && !keyboardOpen
         ? footEdge(
             <>
-              <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
               <PlaceVoiceDock />
             </>,
           )

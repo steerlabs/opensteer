@@ -37,6 +37,7 @@ import { requestAbortSignal } from "./request-abort-signal.js";
 export const hostApiScopes = {
   "personal.shell.get": "session",
   "personal.readiness.get": "session",
+  "tasks.search": "session",
   "tasks.page": "session",
   "thread.snapshot.get": "session",
   "thread.items.page": "session",
@@ -138,8 +139,10 @@ export const hostApiScopes = {
   "sessions.list": "session",
   "asset.urls": "session",
   "file.open": "session",
+  "file.search": "session",
   "file.content": "session",
   "thread.assignments.list": "session",
+  "thread.backgroundWork.get": "session",
   "thread.browserUsage.get": "session",
   "thread.inputQueue.get": "session",
   "thread.message.revisions.list": "session",

@@ -8,7 +8,6 @@ import {
 } from "./places.js";
 import { TabBootstrapSchema } from "./tabs.js";
 import { HostTabsSchema } from "./tabs.js";
-import { NeedsYouPageSchema } from "./needs-you.js";
 import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
 import {
@@ -154,7 +153,6 @@ export const DeploymentSnapshotSchema = z
       active: z.lazy(() => TaskPageSchema),
       done: z.lazy(() => TaskPageSchema),
     }),
-    needsYou: z.lazy(() => NeedsYouPageSchema),
     resources: z.object({ tabs: TabBootstrapSchema, browser: HostedBrowserBootstrapSchema }),
     messages: z.array(MessageViewSchema).max(deploymentSnapshotMaxMessages),
     messageWindows: z.array(ThreadMessageWindowSchema).max(deploymentSnapshotMaxThreads),
@@ -400,7 +398,7 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("host.plugin-engine"),
   }),
   // A pending Request opened, changed or ended somewhere on this Host. It names
-  // nothing: clients reread the deployment Needs-you page.
+  // nothing: clients reread what waits.
 
   z.object({
     ...clientMessageBase,

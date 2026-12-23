@@ -465,10 +465,10 @@ describeStore("a task runs on its own environment's computer", (it) => {
     });
     const everything = await connect({ scope: "everything" });
     const create = (environmentId: EnvironmentId, harnessInstanceId: string) => ({
-      type: "thread.create" as const,
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: "Start task" }],
+      execution: { harnessInstanceId, modelSelection: testModelSelection },
       environmentId,
-      harnessInstanceId,
-      modelSelection: testModelSelection,
       title: "From an agent",
       idempotencyKey: randomUUID(),
     });

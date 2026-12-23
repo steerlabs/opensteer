@@ -1442,6 +1442,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         .map((e) => e.data.callId);
       expect(startedToolIds).not.toContain(`${childSessionId}:child-cmd`);
       expect(startedToolIds).not.toContain("plan-1");
+      expect(
+        events.some(
+          (event) => event.type === "tool.started" && event.data.tool.name === "update_plan",
+        ),
+      ).toBe(true);
 
       // 4. client_view_file was repaired to completed (isError: false)!
       const viewCompleted = events.find(
@@ -1453,7 +1458,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       const cmdCompleted = events.find(
         (e) => e.type === "tool.completed" && e.data.callId === "cmd-fail",
       );
-      expect(cmdCompleted).toMatchObject({ data: { callId: "cmd-fail", isError: true } });
+      expect(cmdCompleted).toMatchObject({
+        data: { callId: "cmd-fail", isError: true, output: { exitCode: 2 } },
+      });
 
       // 6. Native invoke_subagent bridged cleanly into node.started + node.completed!
       expect(events.some((e) => e.type === "node.started" && e.data.title === "Helper")).toBe(true);

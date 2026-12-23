@@ -3928,7 +3928,7 @@ async function createRequestInTransaction(
       await enqueueChannelConversationStatus(transaction, {
         conversationId: target.conversationId,
         // One line and a link: what is asked, and every answer, stay in Opensteer.
-        text: `This task needs you: ${links.threadUrl(run.threadId)}`,
+        text: `Waiting for an answer: ${links.threadUrl(run.threadId)}`,
       });
     }
   }
@@ -4622,7 +4622,7 @@ async function waitingRequestPresentations(
 ): Promise<ReadonlyMap<RequestId, WaitingRequestPresentation>> {
   const outermost = new Map(
     requests.flatMap((request) => {
-      // A Request of no task shows where it is: in Needs You, not inside a task.
+      // A Request of no task shows where it is, not inside a task.
       const threadId = held.get(request.id)?.at(-1)?.parentThreadId ?? request.originatingThreadId;
       return threadId === null ? [] : [[request.id, threadId] as const];
     }),

@@ -693,16 +693,6 @@ html.sidebar-drawer-open body {
   }
 }
 
-/* ---- Shell error banner ---- */
-
-.shell-error {
-  flex: none;
-  margin: var(--space-12) var(--space-16) 0;
-  align-items: center;
-  background: color-mix(in srgb, var(--red) 10%, var(--surface-elevated));
-  animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
 .shell-error__message {
   flex: 1;
   min-width: 0;
@@ -732,10 +722,6 @@ html.sidebar-drawer-open body {
   flex-wrap: wrap;
   color: var(--text);
   font-weight: var(--weight-bold);
-}
-
-.shell-operation.notice--error .shell-operation__title {
-  color: inherit;
 }
 
 .shell-operation__detail {
@@ -1068,10 +1054,4 @@ html.sidebar-drawer-open body {
 }
 .workspace-icon-picker__default:hover {
   background-color: var(--fill-plate-hover);
-}
-.workspace-icon-picker__error {
-  max-width: 316px;
-  padding: 0 6px;
-  color: var(--red-text);
-  font-size: var(--text-sm);
 }

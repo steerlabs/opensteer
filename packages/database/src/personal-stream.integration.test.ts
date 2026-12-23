@@ -125,7 +125,7 @@ test.each(["feed", "receipt"] as const)(
     try {
       const initial = await database
         .selectFrom("clientSyncState")
-        .select(["sequence", "pendingRequestCount", "needsYouCount"])
+        .select(["sequence", "pendingRequestCount"])
         .executeTakeFirstOrThrow();
       const output = {
         text: "fixture-secret-marker",
@@ -225,7 +225,7 @@ test.each(["feed", "receipt"] as const)(
       expect(
         await database
           .selectFrom("clientSyncState")
-          .select(["sequence", "pendingRequestCount", "needsYouCount"])
+          .select(["sequence", "pendingRequestCount"])
           .executeTakeFirstOrThrow(),
       ).toEqual(initial);
       expect({ wakes, reactions }).toEqual({ wakes: 0, reactions: 0 });

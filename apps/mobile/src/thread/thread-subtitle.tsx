@@ -78,7 +78,7 @@ export function ThreadSubtitle(props: {
         <BarControl>
           <Pressable accessibilityRole="button" onPress={props.onRetry} style={styles.retry}>
             <AppText role="caption" tone="soft">
-              Retry
+              Try again
             </AppText>
           </Pressable>
         </BarControl>

@@ -27,9 +27,9 @@ import { computerConnectionTargetInTransaction } from "./computer-connection-wri
 import { lockDeviceAccess } from "./device-access-lock.js";
 import { integrationConnectionFromRow } from "./integration-connections.js";
 import { IntegrationPlatformStore } from "./integration-platform-store.js";
-import { needsYouPage } from "./needs-you-store.js";
 import { NotificationStore } from "./notification-store.js";
 import { requestFromRow } from "./request-persistence.js";
+import { RequestStore } from "./request-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { TabStore } from "./tab-store.js";
@@ -215,7 +215,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
     const answers: unknown[] = [];
     const notifications = new NotificationStore(database);
     let notificationCount = 0;
-    // A task with a question for the person, so Needs you and notifications name it.
+    // A task with a question for the person, so its list and notifications name it.
     const asking = await storeFixture.startRunFixture("outside-asking");
     const askRequestId = createId("request") as RequestId;
     await storeFixture.openLiveRequest(asking, askRequestId);
@@ -290,7 +290,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
         title: name,
       });
       answers.push(ThreadSchema.parse(await store.getThreadForOwner(thread.id, fixture.userId)));
-      // A task renamed to it, as Needs you then names that task. A title longer than a title may
+      // A task renamed to it, as the list of what waits then names that task. A title longer than a title may
       // be is refused where it arrives, never stored.
       const rename = store.renameThread({
         threadId: asking.threadId,
@@ -300,7 +300,9 @@ describeStore("a name from outside enters the Home clean", (it) => {
       });
       if (Array.from(name).length > 240) await expect(rename).rejects.toThrow();
       else await rename;
-      answers.push(await needsYouPage(database, { userId: asking.userId }));
+      answers.push(
+        await new RequestStore(database).waitingOnUserPage({ userId: asking.userId, limit: 100 }),
+      );
       const decided = await notifications.decide({
         type: "requestChanged",
         kind: "harness.approval",

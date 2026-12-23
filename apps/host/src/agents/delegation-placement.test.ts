@@ -1,4 +1,11 @@
-import { createId, HarnessIdSchema, ModelSelectionSchema, type Thread } from "@opensteer/core";
+import {
+  AllowedModelsSchema,
+  createId,
+  DelegationModelChoiceSchema,
+  HarnessIdSchema,
+  ModelSelectionSchema,
+  type Thread,
+} from "@opensteer/core";
 import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database";
 import { HarnessInstanceCatalogSchema, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -166,9 +173,7 @@ describe("delegationPlacement on another machine", () => {
       modelSelection: parent.modelSelection,
     });
   });
-  it("refuses a target that offers the model but not the parent's option value", async () => {
-    // Options travel with the work like the model does; the target engine's
-    // catalog decides whether it still offers them.
+  it("runs at the target's default when it does not have the parent's option value", async () => {
     const target = harness("First party");
     const store = placementStore(
       [target],
@@ -192,11 +197,46 @@ describe("delegationPlacement on another machine", () => {
         },
         parent,
       ),
-    ).rejects.toMatchObject({
-      code: "bad_request",
-      message:
-        "First party on Build machine: Model option effort is not available for gpt-5.6-sol; it takes low",
+    ).resolves.toEqual({
+      harnessInstanceId: target.id,
+      modelSelection: { ...modelSelection, options: {} },
     });
+  });
+  it("passes a model no account lists to the parent's engine, within the person's limits", async () => {
+    const target = harness("First party");
+    const store = placementStore(
+      [target],
+      new Map([[target.id, catalog(target.id, "gpt-5.6-mini")]]),
+    );
+    const environment = { id: environmentId, name: "Build machine" };
+    await expect(place(store, environment, thread())).resolves.toEqual({
+      harnessInstanceId: target.id,
+      modelSelection,
+    });
+    store.getAllowedModels = async () =>
+      AllowedModelsSchema.parse([{ providerId: "openai", modelId: "gpt-5.6-mini" }]);
+    await expect(place(store, environment, thread())).rejects.toThrow(
+      /does not offer openai\/gpt-5\.6-sol \(This model is disabled in AI settings\.\)/u,
+    );
+  });
+  it("says what an account offers when a named model is another lab's", async () => {
+    const target = harness("First party");
+    const store = placementStore(
+      [target],
+      new Map([[target.id, catalog(target.id, modelSelection.modelId)]]),
+    );
+    await expect(
+      delegationPlacement(store, {
+        environment: { id: environmentId, name: "Build machine" },
+        existingThread: null,
+        harnessInstanceId: target.id,
+        model: DelegationModelChoiceSchema.parse({
+          modelId: "claude-opus-5-6",
+          providerId: "anthropic",
+        }),
+        parent: thread(),
+      }),
+    ).rejects.toThrow(/no anthropic models\); it offers openai\/gpt-5\.6-sol/u);
   });
   it("keeps a delegation on the parent's own account when that account qualifies", async () => {
     // The work continues where it started: an account that is already running
@@ -396,8 +436,12 @@ function place(
 function placementStore(
   harnesses: readonly HarnessInstanceRecord[],
   catalogs: ReadonlyMap<HarnessInstanceRecord["id"], HarnessInstanceCatalog>,
-): Pick<OpensteerStore, "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"> {
+): Pick<
+  OpensteerStore,
+  "getAllowedModels" | "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"
+> {
   return {
+    getAllowedModels: async () => undefined,
     getHarnessCatalog: vi.fn(async (_environmentId, harnessInstanceId) => {
       return catalogs.get(harnessInstanceId) ?? null;
     }),

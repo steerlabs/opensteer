@@ -103,8 +103,8 @@ export class SubagentNodes {
     return this.#live.get(key)?.originCallId;
   }
 
-  /** The kind and completion flag of the running node, if one is. */
-  state(key: string): Readonly<Pick<LiveNode, "kind" | "awaited">> | undefined {
+  /** The running node’s kind, completion flag and latest answer. */
+  state(key: string): Readonly<Pick<LiveNode, "kind" | "awaited" | "result">> | undefined {
     return this.#live.get(key);
   }
 

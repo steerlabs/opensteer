@@ -128,12 +128,7 @@ function createPortTestHarness(url: string) {
     await act(async () =>
       root.render(
         <MemoryRouter>
-          <WorkspaceProvider
-            attention={0}
-            nav={nav}
-            openDrawer={() => undefined}
-            openWebLink={openWebLink}
-          >
+          <WorkspaceProvider nav={nav} openDrawer={() => undefined} openWebLink={openWebLink}>
             <AppFrame
               hostClient={hostClient}
               retry={() => {}}

@@ -495,7 +495,6 @@ describe("Host signing keys", () => {
           "voice-run-v1",
           "thread-titles-v1",
           "message-origin-v1",
-          "task-message-model-v1",
           "task-marks-v1",
           "task-family-v1",
           "transcript-deferred-work-v1",
@@ -509,6 +508,7 @@ describe("Host signing keys", () => {
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
           "restore-resume-v1",
+          "message-execution-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",
@@ -657,7 +657,6 @@ describe("Host signing keys", () => {
           "voice-run-v1",
           "thread-titles-v1",
           "message-origin-v1",
-          "task-message-model-v1",
           "task-marks-v1",
           "task-family-v1",
           "transcript-deferred-work-v1",
@@ -671,6 +670,7 @@ describe("Host signing keys", () => {
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
           "restore-resume-v1",
+          "message-execution-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",
@@ -2337,15 +2337,23 @@ describe("Thread input command boundary", () => {
     });
   }
 
-  it("defaults human messages to queue and forwards explicit steer", async () => {
-    const enqueueThreadInput = vi.fn(async (input: { readonly policy: "queue" | "steer" }) =>
-      messageResult(input.policy),
+  it("queues a message that says no delivery, as released apps send it, and forwards auto and steer", async () => {
+    const enqueueThreadInput = vi.fn(
+      async (input: { readonly policy: "auto" | "queue" | "steer" }) =>
+        messageResult(input.policy === "auto" ? "queue" : input.policy),
     );
     const app = await boundaryServer({ enqueueThreadInput });
     try {
-      const queued = await injectRpcRequest(app, "commands.dispatch", {
+      const unsaid = await injectRpcRequest(app, "commands.dispatch", {
         content: [{ text: "hello", type: "text" }],
-        idempotencyKey: "human-default-queue",
+        idempotencyKey: "human-default",
+        threadId,
+        type: "thread.sendMessage",
+      });
+      const joining = await injectRpcRequest(app, "commands.dispatch", {
+        content: [{ text: "hello", type: "text" }],
+        delivery: "auto",
+        idempotencyKey: "human-auto",
         threadId,
         type: "thread.sendMessage",
       });
@@ -2357,7 +2365,8 @@ describe("Thread input command boundary", () => {
         type: "thread.sendMessage",
       });
 
-      expect(queued.statusCode, queued.body).toBe(200);
+      expect(unsaid.statusCode, unsaid.body).toBe(200);
+      expect(joining.statusCode, joining.body).toBe(200);
       expect(steered.statusCode, steered.body).toBe(200);
       expect(enqueueThreadInput).toHaveBeenNthCalledWith(
         1,
@@ -2365,6 +2374,10 @@ describe("Thread input command boundary", () => {
       );
       expect(enqueueThreadInput).toHaveBeenNthCalledWith(
         2,
+        expect.objectContaining({ policy: "auto", requestedBy: ownerId }),
+      );
+      expect(enqueueThreadInput).toHaveBeenNthCalledWith(
+        3,
         expect.objectContaining({ policy: "steer", requestedBy: ownerId }),
       );
     } finally {
@@ -2607,29 +2620,59 @@ describe("durable harness catalogs", () => {
       sourceId: "native",
       stateKind: options.stateKind ?? ("isolated" as const),
     };
-    const createThread = vi.fn(async (input: { readonly modelSelection: unknown }) => ({
-      thread: {
-        accessMode: "full-access" as const,
-        continuationIdentity: null,
-        createdAt: "2026-09-15T09:00:00.000Z",
-        createdBy: ownerId,
-        environmentId,
-        harnessInstanceId,
-        id: createId("thread"),
-        lineageRootThreadId: createId("thread"),
-        modelSelection: input.modelSelection,
-        listed: true,
-        parentThreadId: null,
-        pendingRequests: 0,
-        inputQueuePaused: false,
-        status: "idle" as const,
-        title: "Created",
-        updatedAt: "2026-09-15T09:00:00.000Z",
-        purpose: "task" as const,
-      },
-      asOfSequence: "0",
-      wasDuplicate: false,
-    }));
+    const messageId = createId("message");
+    const startThread = vi.fn(
+      async ({ creation: input }: { creation: { readonly modelSelection: unknown } }) => ({
+        run: null,
+
+        input: {
+          assignmentId: null,
+          cancelReason: null,
+          causalChainId: createId("causalChain"),
+          createdAt: "2026-09-15T09:00:00.000Z",
+          deliveredAt: null,
+          messageId,
+          policy: "queue",
+          replyTarget: null,
+          runId: null,
+          state: "pending",
+          threadId,
+          updatedAt: "2026-09-15T09:00:00.000Z",
+        },
+        message: {
+          author: { kind: "human", displayName: "Person", principalId: "person", userId: ownerId },
+          content: [{ type: "text", text: "Hello" }],
+          createdAt: "2026-09-15T09:00:00.000Z",
+          id: messageId,
+          kind: "input",
+          runId: null,
+          sequence: "1",
+          threadId,
+        },
+
+        thread: {
+          accessMode: "full-access" as const,
+          continuationIdentity: null,
+          createdAt: "2026-09-15T09:00:00.000Z",
+          createdBy: ownerId,
+          environmentId,
+          harnessInstanceId,
+          id: createId("thread"),
+          lineageRootThreadId: createId("thread"),
+          modelSelection: input.modelSelection,
+          listed: true,
+          parentThreadId: null,
+          pendingRequests: 0,
+          inputQueuePaused: false,
+          status: "idle" as const,
+          title: "Created",
+          updatedAt: "2026-09-15T09:00:00.000Z",
+          purpose: "task" as const,
+        },
+        asOfSequence: "0",
+        wasDuplicate: false,
+      }),
+    );
     const stored = options.catalog
       ? [
           {
@@ -2754,7 +2797,7 @@ describe("durable harness catalogs", () => {
       // The enrollment creator is the person a user-owned Runner belongs to;
       // a Deployment-owned Runner names nobody.
       environmentRunnerOwner: async () => options.runnerOwner ?? null,
-      findThreadCreationByIdempotency: async () => null,
+      listEnvironments: async () => [environment],
       getEnvironment: async () => environment,
       getExecutionPreferences: async () => executionPreferences,
       getAgentHomeSettings: async () => ({ settings: {}, file: { status: "missing" as const } }),
@@ -2781,6 +2824,7 @@ describe("durable harness catalogs", () => {
           { purpose: "task" as const, muted: false, revision: "0" },
         ],
       },
+      getAllowedModels: async () => undefined,
       listEnvironmentsForUser: async () => (options.visibleToUser === false ? [] : [environment]),
       listHarnessCatalogs,
       listHarnessInstances: async () => [harness],
@@ -2799,8 +2843,10 @@ describe("durable harness catalogs", () => {
       }),
       recordHarnessCatalogs,
       clearThreadStartHold: async () => false,
+      stopBackgroundWork: async () => undefined,
       confirmThreadUnconfirmedStop: async () => false,
       readThreadUnconfirmedStop: async () => null,
+      findThreadCreationByIdempotency: async () => undefined,
       rememberExecutionChoice: rememberChoice,
       removeHarnessInstance,
       updateHarnessInstance,
@@ -2860,7 +2906,7 @@ describe("durable harness catalogs", () => {
     return {
       authenticateSession,
       createHarnessInstance: store.createHarnessInstance,
-      createThread,
+      startThread,
       lowerStandardCdpTaskMode,
       rememberExecutionChoice: rememberChoice,
       updateThreadAccessMode,
@@ -2912,7 +2958,11 @@ describe("durable harness catalogs", () => {
             tabs: [],
           }),
         } as never,
-        commands: { createThread, updateThreadAccessMode } as never,
+        commands: {
+          withInputAdmission: (_user: unknown, _key: string, run: () => Promise<unknown>) => run(),
+          startThread,
+          updateThreadAccessMode,
+        } as never,
         credentials: {} as never,
         discovery: testDiscovery,
         harnessAuthenticationCoordinator: new HarnessAuthenticationCoordinator({
@@ -3017,7 +3067,7 @@ describe("durable harness catalogs", () => {
   });
 
   it("refuses a Thread the engine cannot be held to, naming the engine and the mode", async () => {
-    const { createThread, server } = harnessCatalogServer({
+    const { startThread, server } = harnessCatalogServer({
       accessModes: ["approval-required", "full-access"],
       catalog: readyCatalog,
       connected: true,
@@ -3026,27 +3076,29 @@ describe("durable harness catalogs", () => {
     const app = await server;
     try {
       const refused = await injectRpcRequest(app, "commands.dispatch", {
-        accessMode: "auto",
         environmentId,
-        harnessInstanceId,
         idempotencyKey: "mode-the-engine-refuses",
-        modelSelection,
         title: "Auto on an engine that cannot",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { accessMode: "auto", harnessInstanceId, modelSelection },
       });
 
       expect(refused.statusCode).toBe(400);
       expect(refused.json()).toMatchObject({
-        error: { message: "Native cannot enforce the auto access mode" },
+        error: {
+          message:
+            "Native cannot enforce the auto access mode. Available modes: approval-required, full-access",
+        },
       });
-      expect(createThread).not.toHaveBeenCalled();
+      expect(startThread).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }
   });
 
   it("admits a mode the engine advertises", async () => {
-    const { createThread, server } = harnessCatalogServer({
+    const { startThread, server } = harnessCatalogServer({
       accessModes: ["approval-required", "full-access"],
       catalog: readyCatalog,
       connected: true,
@@ -3055,18 +3107,19 @@ describe("durable harness catalogs", () => {
     const app = await server;
     try {
       const created = await injectRpcRequest(app, "commands.dispatch", {
-        accessMode: "approval-required",
         environmentId,
-        harnessInstanceId,
         idempotencyKey: "mode-the-engine-enforces",
-        modelSelection,
         title: "Supervised",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { accessMode: "approval-required", harnessInstanceId, modelSelection },
       });
 
       expect(created.statusCode).toBe(200);
-      expect(createThread).toHaveBeenCalledWith(
-        expect.objectContaining({ accessMode: "approval-required" }),
+      expect(startThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          creation: expect.objectContaining({ accessMode: "approval-required" }),
+        }),
       );
     } finally {
       await app.close();
@@ -3091,7 +3144,10 @@ describe("durable harness catalogs", () => {
 
       expect(refused.statusCode).toBe(400);
       expect(refused.json()).toMatchObject({
-        error: { message: "Native cannot enforce the auto-accept-edits access mode" },
+        error: {
+          message:
+            "Native cannot enforce the auto-accept-edits access mode. Available modes: approval-required, full-access",
+        },
       });
       expect(updateThreadAccessMode).not.toHaveBeenCalled();
     } finally {
@@ -3120,7 +3176,10 @@ describe("durable harness catalogs", () => {
 
       expect(refused.statusCode).toBe(400);
       expect(refused.json()).toMatchObject({
-        error: { message: "Native cannot enforce the full-access access mode" },
+        error: {
+          message:
+            "Native cannot enforce the full-access access mode. Available modes: approval-required",
+        },
       });
       expect(updateThreadExecutionSelection).not.toHaveBeenCalled();
     } finally {
@@ -3156,7 +3215,7 @@ describe("durable harness catalogs", () => {
   });
 
   it("refuses a disconnected hosting computer despite its durable catalog", async () => {
-    const { createThread, server } = harnessCatalogServer({
+    const { startThread, server } = harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
       environmentKind: "main",
@@ -3165,21 +3224,21 @@ describe("durable harness catalogs", () => {
     try {
       const created = await injectRpcRequest(app, "commands.dispatch", {
         environmentId,
-        harnessInstanceId,
         idempotencyKey: "managed-while-disconnected",
-        modelSelection,
         title: "Disconnected Runner",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId, modelSelection },
       });
       expect(created.statusCode).toBe(409);
-      expect(createThread).not.toHaveBeenCalled();
+      expect(startThread).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }
   });
 
   it("refuses a hosting computer that has never reported a catalog", async () => {
-    const { createThread, server } = harnessCatalogServer({
+    const { startThread, server } = harnessCatalogServer({
       connected: false,
       environmentKind: "main",
     });
@@ -3187,21 +3246,21 @@ describe("durable harness catalogs", () => {
     try {
       const refused = await injectRpcRequest(app, "commands.dispatch", {
         environmentId,
-        harnessInstanceId,
         idempotencyKey: "managed-never-seen",
-        modelSelection,
         title: "Never seen",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId, modelSelection },
       });
       expect(refused.statusCode).toBe(409);
-      expect(createThread).not.toHaveBeenCalled();
+      expect(startThread).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }
   });
 
   it("keeps the hosting computer closed while its Runner is away", async () => {
-    const { createThread, server } = harnessCatalogServer({
+    const { startThread, server } = harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
       environmentKind: "main",
@@ -3210,15 +3269,15 @@ describe("durable harness catalogs", () => {
     try {
       const refused = await injectRpcRequest(app, "commands.dispatch", {
         environmentId,
-        harnessInstanceId,
         idempotencyKey: "self-host-while-away",
-        modelSelection,
         title: "Laptop is closed",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId, modelSelection },
       });
       expect(refused.statusCode).toBe(409);
       expect(refused.json()).toMatchObject({ error: { retryable: true } });
-      expect(createThread).not.toHaveBeenCalled();
+      expect(startThread).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }

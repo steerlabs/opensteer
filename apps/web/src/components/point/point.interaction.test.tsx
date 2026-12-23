@@ -14,8 +14,8 @@ import { setPaintedStageBox } from "../../media/media-stream-canvas.js";
 import { pointDraft } from "./submit.js";
 import { freezeFrame } from "./viewer-point.js";
 import {
-  client,
   click,
+  client,
   deferred,
   goTo,
   history,
@@ -25,6 +25,7 @@ import {
   tabSearch,
   typeInto,
   until,
+  watchStarts,
   write,
 } from "../workspace/workspace.interaction.test-support.js";
 
@@ -155,7 +156,7 @@ function pointSettings() {
 
 it("keeps picks local and independent until Ask and discards them on dismissal", async () => {
   await mount("/", { shell, strict: true });
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const reserve = vi.spyOn(client, "createAttachment");
   await pick();
   await pick();
@@ -188,7 +189,7 @@ it("offers a browser pick only for a live, unprotected picture", async () => {
 
 it("starts one ordinary task on send and opens it", async () => {
   await mount("/", { shell });
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const reserve = vi.spyOn(client, "createAttachment");
   const field = await pick();
   await write(field, "Check this");
@@ -206,7 +207,7 @@ it("starts one ordinary task on send and opens it", async () => {
 
 it("keeps the Point draft and starts it on the computer picked in its footer", async () => {
   await mount("/", { shell });
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const laptop = client
     .getSnapshot()
     .environments.find((env) => env.name === "Alex's MacBook Pro")!;
@@ -226,10 +227,7 @@ it("keeps the Point draft and starts it on the computer picked in its footer", a
   expect(field.value).toBe("Check this on my laptop");
   expect(send().disabled).toBe(false);
   await submit(field);
-  expect(create).toHaveBeenCalledWith(
-    expect.objectContaining({ environmentId: laptop.id }),
-    expect.anything(),
-  );
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ environmentId: laptop.id }));
 });
 
 it("in the workspace follows up in the open task instead of starting another", async () => {
@@ -239,7 +237,7 @@ it("in the workspace follows up in the open task instead of starting another", a
   await act(async () => {
     await goTo!(path);
   });
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const reserve = vi.spyOn(client, "createAttachment");
   const field = await pick(true);
   expect(destination().getAttribute("aria-label")).toBe(`Send to: ${task.title}`);
@@ -334,13 +332,13 @@ it("sends selected text as a quote ahead of the question, even on a model that c
   const reserve = vi.spyOn(client, "createAttachment");
   // A picture waits for a model that can see it...
   await pick();
-  expect(card()!.querySelector(".composer__notice")?.textContent).toBe(
+  expect(card()!.querySelector(".composer-notice")?.textContent).toBe(
     "This model can’t see images. Choose another model or task.",
   );
   const field = await pick(false, { label: "Notes", selectedText: "First line\nSecond line" });
   await click(card()!.querySelector("button[aria-label='Remove Notes']")!);
   // ...and the words of a page or an app do not.
-  expect(card()!.querySelector(".composer__notice")).toBeNull();
+  expect(card()!.querySelector(".composer-notice")).toBeNull();
   expect(field.placeholder).toBe("Ask about this text…");
   const quote = card()!.querySelector<HTMLElement>(".point-quote")!;
   expect(quote.querySelector(".shelf-piece__title")?.textContent).toBe("“First line”");
@@ -532,7 +530,7 @@ it("sends a picture and quote from the floating panel through the open task's ou
   expect(panel.document.querySelector<HTMLButtonElement>(".composer__send")!.disabled).toBe(false);
   await submit(field);
   expect(enqueue).toHaveBeenCalledOnce();
-  expect(enqueue.mock.calls[0]![0].threadId).toBe(task.threadId);
+  expect(enqueue.mock.calls[0]![0]).toMatchObject({ threadId: task.threadId });
   expect(sent(enqueue)).toMatchObject({
     files: 1,
     text: expect.stringContaining("Second selection"),
@@ -620,7 +618,7 @@ it("reuses the upload after a failed send, renews the key on edits and cleans up
       image: new Blob(["example"], { type: "image/jpeg" }),
     },
   ];
-  const send = (body: string) => draft.send(picks, body, { threadId: task.threadId }, vi.fn());
+  const send = (body: string) => draft.send(picks, body, { threadId: task.threadId });
   await expect(send("Which one?")).rejects.toThrow("offline");
   await expect(send("Which one?")).rejects.toThrow("offline");
   await expect(send("Who sent it?")).rejects.toThrow("offline");
@@ -638,7 +636,7 @@ it("refuses a pick for an unavailable destination before reserving any files", a
   const reserve = vi.spyOn(client, "createAttachment");
   const image = new Blob(["sensitive"], { type: "image/jpeg" });
   await expect(
-    draft.send([{ id: "one", image, label: "Mail" }], "Check", { threadId: "gone" }, vi.fn()),
+    draft.send([{ id: "one", image, label: "Mail" }], "Check", { threadId: "gone" }),
   ).rejects.toThrow("available personal task");
   expect(reserve).not.toHaveBeenCalled();
   draft.dispose();

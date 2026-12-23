@@ -1,6 +1,5 @@
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { isPlaceContentPart } from "@opensteer/core";
-import { publishedMessagePredicate } from "./message-visibility.js";
 import {
   placeContentLabel,
   MessageQuoteSchema,
@@ -21,10 +20,9 @@ export async function resolveMessageQuote(
   const row = await transaction
     .selectFrom("messages")
     .innerJoin("threads", "threads.id", "messages.threadId")
-    .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
     .selectAll("messages")
     .where("messages.id", "=", messageId)
-    .where(publishedMessagePredicate("threadInputs"))
+    .where("messages.published", "=", true)
     .executeTakeFirst();
   if (!row || isRetiredMessageRow(row))
     throw new OpensteerError({

@@ -249,9 +249,8 @@ integration("Task naming through the Runner", () => {
     expect(conversationTokens(namingProcess)).toEqual([false]);
     expect(conversationTokens(capture)).toContain(true);
     expect(
-      capture.filter(
-        (line) =>
-          line.method === "initialize" && line.params?.clientInfo?.name === "opensteer_titles",
+      namingProcess.filter(
+        (line) => line.method === "initialize" && line.params?.clientInfo?.name === "Opensteer",
       ),
     ).toHaveLength(1);
   });

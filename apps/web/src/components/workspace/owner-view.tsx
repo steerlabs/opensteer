@@ -30,7 +30,7 @@ import {
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
-import { useToast, useToastToolbar } from "../toast.js";
+import { usePopUps, usePopUpToolbar } from "../pop-up.js";
 import { ownerViewReadiness, ownerViewRecovery } from "./owner-views.js";
 import { useTabCloser } from "./tab-closer.js";
 import { useWorkspace } from "./workspace-context.js";
@@ -77,8 +77,8 @@ export function OwnerView({
   const generation = source?.generation ?? 0;
   useOwnerViewRemoval(hostClient, viewId, generation, reconnect?.removed);
   const { localMachine, nav } = useWorkspace();
-  const toast = useToast();
-  const toolbarRef = useToastToolbar();
+  const popUps = usePopUps();
+  const toolbarRef = usePopUpToolbar();
   const stageRef = useRef<HTMLDivElement>(null);
   const requestClose = useTabCloser();
   const select = useCallback(
@@ -178,7 +178,7 @@ export function OwnerView({
       const words = reason
         ? computerReasonWords(reason, { machine: machineName, phone, target: targetName })
         : failureWords(error);
-      if (words) toast.error(words);
+      if (words) popUps.failed(words);
     } finally {
       if (mounted.current) setReopening(false);
     }
@@ -206,10 +206,10 @@ export function OwnerView({
           "permission-required": "Allow computer use on this Mac and try again.",
           unavailable: `${targetName} couldn’t be brought forward. Try again.`,
         };
-        toast.error(words[result.reason]);
+        popUps.failed(words[result.reason]);
       }
     } catch {
-      toast.error(`${targetName} couldn’t be brought forward. Try again.`);
+      popUps.failed(`${targetName} couldn’t be brought forward. Try again.`);
     }
   };
 
@@ -450,7 +450,7 @@ function ChooseWindowAgain({
   const [opening, setOpening] = useState(false);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const popupId = useId();
-  const toast = useToast();
+  const popUps = usePopUps();
   const choose = async () => {
     setWindows(await hostClient.listComputerAppWindows(machineId, app).catch(() => []));
   };
@@ -465,7 +465,7 @@ function ChooseWindowAgain({
       onChosen(tab.tabId);
     } catch (error) {
       const words = failureWords(error);
-      if (words) toast.error(words);
+      if (words) popUps.failed(words);
     } finally {
       setOpening(false);
       setWindows(null);

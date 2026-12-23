@@ -13,12 +13,15 @@ import {
   routePreferenceEntry,
   splitLegacyModels,
   type EnvironmentSummary,
+  type HarnessSummary,
   type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
+import { useExtraModels } from "@opensteer/client/react";
 import { Icon } from "../../icon.js";
 import { providerLabel } from "../../provider-brand.js";
 import { outcomeWords, runAction } from "../../use-action.js";
+import { SettingsError, SettingsRow } from "../primitives.js";
 
 type ReadyCatalog = Extract<
   EnvironmentSummary["harnessCatalogs"][number],
@@ -257,6 +260,52 @@ export function AccountModels({
         ) : null}
       </div>
     </ModelsCard>
+  );
+}
+
+/** Models the account runs that its engine does not list. */
+export function ExtraModels({
+  account,
+  client,
+}: {
+  readonly account: HarnessSummary;
+  readonly client: HostClient;
+}) {
+  const extra = useExtraModels(client, account);
+  return (
+    <form
+      className="card"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (extra.changed) extra.save();
+      }}
+    >
+      <SettingsRow
+        title={extra.title}
+        detail={extra.note}
+        action={
+          <>
+            <input
+              aria-label={extra.title}
+              autoComplete="off"
+              className="text-input"
+              onChange={(event) => extra.change(event.target.value)}
+              placeholder="model-id"
+              spellCheck={false}
+              value={extra.value}
+            />
+            <button
+              className="btn btn--small"
+              disabled={extra.saving || !extra.changed}
+              type="submit"
+            >
+              Save
+            </button>
+          </>
+        }
+      />
+      <SettingsError message={extra.error} />
+    </form>
   );
 }
 

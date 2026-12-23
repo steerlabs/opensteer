@@ -4,9 +4,16 @@ import {
   MessageRevisionViewSchema,
   ThreadInputQueueViewSchema,
   createId,
+  ModelSelectionSchema,
   type ThreadInputQueue,
 } from "@opensteer/core";
-import { messageRevisionRows, waitingInputs } from "./waiting-inputs.js";
+import {
+  messageRevisionRows,
+  waitingInputs,
+  waitingMove,
+  waitingSwitches,
+  type WaitingInput,
+} from "./waiting-inputs.js";
 
 const threadId = createId("thread");
 const viewerId = createId("user");
@@ -136,5 +143,44 @@ it("names each version for its history: another person's original, then the pers
     { by: "You", current: true, device: "Alex's iPhone", original: false, text: "Version 2" },
     { by: "You", current: false, device: "Chrome on Mac", original: false, text: "Version 1" },
     { by: "Maya", current: false, device: null, original: true, text: "Version 0" },
+  ]);
+});
+
+it("moves a message one place, by the message it then stands in front of", () => {
+  const line = ["a", "b", "c"].map((messageId) => ({ messageId }) as WaitingInput);
+  expect(waitingMove(line, "a", "earlier")).toBeUndefined();
+  expect(waitingMove(line, "b", "earlier")).toBe("a");
+  expect(waitingMove(line, "a", "later")).toBe("c");
+  // Null is the back of the line.
+  expect(waitingMove(line, "b", "later")).toBeNull();
+  expect(waitingMove(line, "c", "later")).toBeUndefined();
+  expect(waitingMove(line, "gone", "earlier")).toBeUndefined();
+});
+
+it("names the AI a message switches to only where it differs from what runs before it", () => {
+  const model = (modelId: string) =>
+    ModelSelectionSchema.parse({ modelId, options: {}, providerId: "p" });
+  const task = {
+    accessMode: "full-access" as const,
+    environmentId: "env",
+    harnessInstanceId: createId("harnessInstance"),
+    modelSelection: model("sonnet"),
+  };
+  const muse = { harnessInstanceId: createId("harnessInstance"), modelSelection: model("muse") };
+  const { accessMode: _own, environmentId: _here, ...own } = task;
+  const switches = waitingSwitches(
+    [
+      { key: "own", execution: own },
+      { key: "plain", execution: null },
+      { key: "muse", execution: { ...muse, accessMode: "approval-required" } },
+      { key: "same", execution: { ...muse, accessMode: "approval-required" } },
+      { key: "back", execution: { ...own, accessMode: "full-access" } },
+    ],
+    task,
+    [],
+  );
+  expect([...switches]).toEqual([
+    ["muse", "muse · Supervised"],
+    ["back", "sonnet · Full access"],
   ]);
 });

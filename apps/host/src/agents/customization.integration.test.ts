@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ModelSelectionSchema, ThreadIdSchema } from "@opensteer/core";
+import { ModelSelectionSchema } from "@opensteer/core";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
@@ -143,41 +143,35 @@ integration("End-to-end customization vertical stack (task naming and thread fol
       });
     }, waitOptions);
 
-    // Create a task in folder "taxes-2026" and send a message; verify cwd, the AGENTS.md Opensteer hands it, and naming instructions.
-    const folderThread = await client.createThread({
-      accessMode: "full-access",
-      environmentId: active.environmentId,
-      folder: "taxes-2026",
-      generateTitle: true,
-      harnessInstanceId: active.harnessInstanceId,
-      idempotencyKey: `folder-${randomUUID()}`,
-      modelSelection: taskModel,
-      title: "Sort 2026 receipts",
-    });
+    const startTask = async (text: string, options: { folder?: string; title?: string }) => {
+      const started = await client!.dispatch({
+        type: "thread.start",
+        content: [{ type: "text", text }],
+        environmentId: active.environmentId,
+        execution: {
+          accessMode: "full-access",
+          harnessInstanceId: active.harnessInstanceId,
+          modelSelection: taskModel,
+        },
+        idempotencyKey: randomUUID(),
+        ...options,
+      });
+      if (started.type !== "thread.start" || !started.run) throw new Error("Expected a task Run");
+      const runId = started.run.id;
+      await vi.waitFor(async () => {
+        const run = await active.host.store.database
+          .selectFrom("runs")
+          .select("status")
+          .where("id", "=", runId)
+          .executeTakeFirstOrThrow();
+        expect(run.status).toBe("completed");
+      }, waitOptions);
+      return started.thread;
+    };
+    const folderThread = await startTask("Sort 2026 receipts", { folder: "taxes-2026" });
     expect(folderThread.folder).toBe("taxes-2026");
-
-    const folderTurn = await active.sendMessage({
-      text: "Sort 2026 receipts",
-      threadId: ThreadIdSchema.parse(folderThread.id),
-    });
-    expect(folderTurn.status).toBe("completed");
-
-    // Create a default task (no folder) and verify cwd stays at Agent home.
-    const defaultThread = await client.createThread({
-      accessMode: "full-access",
-      environmentId: active.environmentId,
-      harnessInstanceId: active.harnessInstanceId,
-      idempotencyKey: `default-${randomUUID()}`,
-      modelSelection: taskModel,
-      title: "General task",
-    });
+    const defaultThread = await startTask("Hello from default home", { title: "General task" });
     expect(defaultThread.folder ?? null).toBeNull();
-
-    const defaultTurn = await active.sendMessage({
-      text: "Hello from default home",
-      threadId: ThreadIdSchema.parse(defaultThread.id),
-    });
-    expect(defaultTurn.status).toBe("completed");
 
     // Wait for background task naming to fire on the folder task and inspect captured Codex requests.
     await vi.waitFor(async () => {

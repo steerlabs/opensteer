@@ -4539,7 +4539,115 @@ describe("RunnerRuntime", () => {
     },
   );
 
-  it("keeps a shared-engine session warm only when its Run left nothing running, and retires one that became unusable", async () => {
+  it.each(["proven", "unknown"] as const)(
+    "ends a finished Run's work on Stop, with %s proof",
+    async (proof) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const stop = vi.fn(async () => undefined);
+      const driver = new FakeHarnessDriver("background-test", (context) => {
+        context.onBackgroundWork?.({
+          type: "running",
+          kind: "command",
+          id: "server",
+          label: "serve",
+        });
+        return Object.assign(new FakeHarnessSession(), {
+          engineProcess: "shared" as const,
+          releaseForReuse: async () => true,
+          stop,
+        });
+      });
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "task-work",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      runtime.setHostBackgroundWork(true);
+      const command = executeCommand(environmentId, driver.kind);
+      const messages: RunnerOperationalReport[] = [];
+      const sink: RunnerMessageSink = { send: async (report) => void messages.push(report) };
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, sink);
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
+        );
+        expect(stop).not.toHaveBeenCalled();
+        expect(runtime.idleForUpdate()).toBe(false);
+        expect(messages).toContainEqual(
+          expect.objectContaining({
+            type: "runner.background-work",
+            items: [{ id: "server", kind: "command", label: "serve" }],
+          }),
+        );
+        if (proof === "unknown")
+          vi.spyOn(containment, "terminate").mockImplementation(async (_scope, stopEngine) => {
+            await stopEngine?.();
+            return "unknown";
+          });
+        await runtime.stopBackgroundWork(createId("thread"), 1);
+        expect(stop).not.toHaveBeenCalled();
+        for (let n = 0; n < 2; n++) await runtime.stopBackgroundWork(command.context.threadId, 1);
+        expect(stop).toHaveBeenCalledOnce();
+        expect(messages.at(-1)).toMatchObject({ type: "runner.background-work", items: [] });
+        expect(messages.at(-2)).toMatchObject({
+          type: "runner.background-report",
+          threadId: command.context.threadId,
+          runId: command.context.runId,
+          text: expect.stringMatching(
+            proof === "proven" ? /^Stopped with the task\.\n- serve$/u : /could not be confirmed/u,
+          ),
+          wakes: false,
+        });
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it("keeps an interrupted healthy shared session after proving that no task process remains", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const held = new HeldHarnessSession();
+    const session = Object.assign(held, {
+      engineProcess: "shared" as const,
+      releaseForReuse: async () => true,
+    });
+    const interrupt = held.interrupt.bind(held);
+    vi.spyOn(held, "interrupt").mockImplementationOnce(async () => {
+      held.publish({ type: "run.interrupted", data: { status: "interrupted" } });
+      await interrupt();
+    });
+    const driver = new FakeHarnessDriver("warm-interrupted", () => session);
+    driver.capabilities = { ...driver.capabilities, warmReuse: true };
+    registry.registerDriver(driver);
+    const containment = new ExecutionContainment({
+      bootId: "warm-interrupted",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    const runtime = configuredRuntime({ environmentId, registry, containment });
+    const command = executeCommand(environmentId, driver.kind);
+    const messages: RunnerOperationalReport[] = [];
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
+      await waitUntil(() => hasEvent(messages, "run.started"));
+      expect(runtime.stopRunLocally(command.context.runId)).toBe(true);
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
+      expect(driver.context?.signal.aborted).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("retires shared-engine sessions with unexplained processes or an unusable engine", async () => {
     const registry = new HarnessRegistry();
     const environmentId = createId("environment");
     const sessions: (FakeHarnessSession & { usable: boolean })[] = [];
@@ -6897,8 +7005,12 @@ describe("RunnerRuntime", () => {
           (message) => message.type === "runner.event" && message.event.type === "run.failed",
         );
         expect(failures).toHaveLength(1);
+        const ownerMessage =
+          "The reply failed. AI engine resumed a different provider session. Check the last action before trying again.";
         expect(failures[0]).toMatchObject({
-          event: { data: { message: "AI engine resumed a different provider session" } },
+          event: {
+            data: { message: "AI engine resumed a different provider session", ownerMessage },
+          },
         });
         // A failed Run leaves one line in the Runner's log, with nothing of its inputs.
         expect(logger.error.mock.calls.filter(([message]) => message === "run.failed")).toEqual([
@@ -6906,7 +7018,7 @@ describe("RunnerRuntime", () => {
             "run.failed",
             {
               code: "runner_execution_error",
-              detail: "AI engine resumed a different provider session",
+              detail: ownerMessage,
               driverKind: command.context.harness.driverKind,
               harnessInstanceId: command.context.harnessInstanceId,
               runId: command.context.runId,

@@ -115,16 +115,21 @@ describeStore("a person's message with a file to a sleeping computer", (it) => {
       platform: "linux",
       acceptsImages: true,
     });
-    const created = await threads.create({ kind: "person", userId: f.userId }, {
-      type: "thread.create",
-      accessMode: "approval-required",
-      environmentId: f.environmentId,
-      harnessInstanceId: f.harnessInstance.id,
-      idempotencyKey: "photo-task",
-      modelSelection: testModelSelection,
-      title: "Photo",
-    } as never);
-    await send(await upload("photo.jpg", "image/jpeg"), created.thread.id);
+    await threads.start(
+      { kind: "person", userId: f.userId },
+      {
+        type: "thread.start",
+        content: [{ type: "text", text: "What is this?" }, await upload("photo.jpg", "image/jpeg")],
+        environmentId: f.environmentId,
+        execution: {
+          accessMode: "approval-required",
+          harnessInstanceId: f.harnessInstance.id,
+          modelSelection: testModelSelection,
+        },
+        idempotencyKey: createId("command"),
+        title: "Photo",
+      },
+    );
     expect(await waiting()).toEqual(["run.execute"]);
     await send(await upload("report.pdf", "application/pdf"));
     expect(await waiting()).toEqual(["run.execute", "run.execute"]);

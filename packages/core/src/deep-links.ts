@@ -175,8 +175,11 @@ export function parseMobileOpenDeepLink(value: string): {
   }
 }
 
-/** Needs you, opened on one ask when the alert was about one (an ask outside any task). */
-export function buildMobileNeedsYouDeepLink(
+/**
+ * An ask outside any task, such as a connected agent's. The path keeps the name apps on API 80
+ * read; one that names no ask opens the Home.
+ */
+export function buildMobileAskDeepLink(
   deploymentId: DeploymentId,
   requestId: RequestId | null = null,
 ): string {
@@ -184,7 +187,7 @@ export function buildMobileNeedsYouDeepLink(
   return requestId === null ? link : `${link}?requestId=${RequestIdSchema.parse(requestId)}`;
 }
 
-export function parseMobileNeedsYouDeepLink(
+export function parseMobileAskDeepLink(
   value: string,
 ): { readonly deploymentId: DeploymentId; readonly requestId?: RequestId } | null {
   if (!mobileRoute(value).startsWith("/deployments/")) return null;

@@ -10,6 +10,7 @@ import { outcomeWords, runAction } from "./use-action.js";
 import { CredentialForm } from "./credential-form.js";
 import { ErrorNotice, OnboardingCard, StartupFailure } from "./onboarding-card.js";
 import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 interface AsyncFormProps {
   readonly error: string | null;
@@ -88,12 +89,11 @@ export function PasswordRecovery({
       titleId="password-recovery-heading"
     >
       {!token ? (
-        <p className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>
             This sign-in address is incomplete. Make a new one on the computer Opensteer runs on.
           </span>
-        </p>
+        </InlineFailure>
       ) : (
         <form className="onboarding__form" onSubmit={(event) => void submit(event)}>
           <ErrorNotice message={error} />

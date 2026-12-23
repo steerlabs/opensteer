@@ -5,6 +5,7 @@ import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opens
 import { useCallback, useEffect, useRef, useState } from "react";
 import { act, failureWords, runRead } from "../use-action.js";
 import { Icon } from "../icon.js";
+import { InlineFailure } from "../notice.js";
 
 type AgentAccessLevel = "off" | IntegrationAccess;
 
@@ -241,7 +242,7 @@ export function ComputerAppAgentAccess({
             </label>
           )}
           {currentView?.error ? (
-            <div className="notice notice--error" role="alert">
+            <InlineFailure>
               <span>{currentView.error}</span>{" "}
               <button
                 className="btn btn--ghost btn--small"
@@ -249,9 +250,9 @@ export function ComputerAppAgentAccess({
                 onClick={() => void load().catch(() => undefined)}
                 type="button"
               >
-                Retry
+                Try again
               </button>
-            </div>
+            </InlineFailure>
           ) : null}
         </div>
       ) : null}

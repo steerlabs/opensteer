@@ -81,7 +81,7 @@ const state = vi.hoisted(() => {
     openDeployment,
     portalOrigin: "https://portal.example.com",
     signInRequired: true,
-    readAttention: vi.fn(async () => null),
+    readHomeName: vi.fn(async () => null),
     refreshDirectory,
     remove: vi.fn(async () => undefined),
     // As the client does: an account sign-in is under way in its state until it ends.
@@ -170,7 +170,7 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("@opensteer/client/react", () => ({
-  useHostSelector: () => ({ homeName: null, needsYou: 0, unread: false }),
+  useHostSelector: () => null,
 }));
 vi.mock("../iphone-apps/context.js", () => ({
   useIphoneApps: () => null,

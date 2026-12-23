@@ -7,6 +7,7 @@ import {
   type PhoneScreenDriverSummary,
 } from "@opensteer/protocol";
 import { deviceReasonLabel } from "../host/device-projection.js";
+import { deviceWords } from "../computers/devices-copy.js";
 
 /**
  * A phone whose screen a Mac drives, as every client words it. Setup happens on
@@ -192,7 +193,12 @@ export function phoneScreenStatus(machine: MachineSummary): PhoneScreenStatus | 
   const reason = display.control.reason;
   switch (reason?.kind) {
     case undefined:
-      return { label: "Ready", fix: null, tone: "online", needsSetup: false };
+      return {
+        label: deviceWords("devices.status.awake"),
+        fix: null,
+        tone: "online",
+        needsSetup: false,
+      };
     case "driver-offline":
       return {
         label: multiple
@@ -320,16 +326,20 @@ function androidScreenStatus(machine: MachineSummary): PhoneScreenStatus {
   ): PhoneScreenStatus => ({ label, fix, tone, needsSetup });
   switch (reason?.kind) {
     case undefined:
-      return status("Ready", "online");
+      return status(deviceWords("devices.status.awake"), "online");
     case "driver-offline":
     case "not-connected":
       return status(
-        "Offline",
+        deviceWords("devices.status.asleepNow"),
         "offline",
         `Screen control comes back when ${name} is on and connected to the internet.`,
       );
     case "driver-asleep":
-      return status("Asleep", "waiting", `Screen control comes back when ${name} wakes.`);
+      return status(
+        deviceWords("devices.status.asleepNow"),
+        "waiting",
+        `Screen control comes back when ${name} wakes.`,
+      );
     case "driver-stopped":
       return status(
         "Stopped on the phone",

@@ -36,7 +36,7 @@ export function DesktopTelemetryGroup({
   };
 
   return (
-    <SettingsGroup plain heading="Privacy" headingId="settings-general-privacy">
+    <SettingsGroup heading="Privacy" headingId="settings-general-privacy">
       <SettingsRow
         title="Share anonymous usage and crash counts"
         detail={

@@ -2,7 +2,7 @@ import type { ClientConnection } from "@opensteer/client/connections";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useMemo, type ReactElement, type ReactNode } from "react";
-import { I18nManager, Platform, Pressable, StyleSheet, View } from "react-native";
+import { I18nManager, Pressable, StyleSheet, View } from "react-native";
 import {
   color,
   controlFontScaleLimit,
@@ -17,7 +17,6 @@ import { useLiquidGlass } from "../ui/glass.js";
 import { AppText } from "../ui/primitives.js";
 import { useConnectionInBar } from "../ui/shell-gate.js";
 import { Symbol } from "../ui/symbol.js";
-import { useVoiceAction } from "../voice/use-voice-action.js";
 
 export interface ScopeFilter {
   readonly agents: boolean;
@@ -75,13 +74,11 @@ function StackTitle({
   hasAction,
   ...props
 }: TitleProps & { readonly hasAction: boolean }): ReactElement {
-  // UIKit keeps a custom title at its reported width. Leave space for Talk
-  // beside Menu/Back and for both edges of each glass button group.
-  const voice = useVoiceAction();
+  // UIKit keeps a custom title at its reported width. Leave space for both
+  // edges of each glass button group.
   const glass = useLiquidGlass();
-  const leading = Platform.OS === "ios" && voice ? barItemWidth : 0;
   const insets = glass ? (hasAction ? 4 : 2) * barGlassInset : 0;
-  const maxWidth = useBarTitleWidth(leading + insets + (hasAction ? barItemWidth : 0));
+  const maxWidth = useBarTitleWidth(insets + (hasAction ? barItemWidth : 0));
   return (
     <View style={{ maxWidth }}>
       <Title {...props} stackWidth={maxWidth} />

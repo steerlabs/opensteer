@@ -144,6 +144,55 @@ img.ProseMirror-separator {
   color: var(--text-soft);
 }
 
+/* A found file: its name whole, then as much of its folder as fits. */
+.file-pick__name {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-pick__folder,
+.command-pick__detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-list__note {
+  padding: var(--space-6) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* The engine's commands need the width: a name, what it takes and what it does. */
+.mention-list.mention-list--commands {
+  width: 100%;
+}
+
+.command-pick__name {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-pick__hint,
+.command-pick__kind {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.command-pick__kind {
+  flex: none;
+}
+
 /* A waiting message edited in place: the field grows with its words inside
    the bubble or card, which keep their own size limits. */
 .waiting-edit__entry {
@@ -154,6 +203,11 @@ img.ProseMirror-separator {
 .waiting-edit__field {
   min-width: 0;
   caret-color: var(--ember);
+}
+
+/* The bubble around it wears the ring. */
+.waiting-edit__field:focus-visible {
+  outline: none;
 }
 
 @media (pointer: coarse) {

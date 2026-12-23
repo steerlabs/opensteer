@@ -27,6 +27,9 @@ import { OptionRow } from "../option-row.js";
 import { cloudComputerPath, useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute } from "./device-routes.js";
+import { InlineFailure, Notice } from "../notice.js";
+import { feedbackActions } from "@opensteer/client/feedback";
+import { ComposerNotice } from "../composer-notices.js";
 
 /** The own name of the computer the agents run on, as its row under Computers says it. */
 export function useMainComputerName(): string {
@@ -94,18 +97,8 @@ export function MainComputerCard({
   );
 }
 
-/**
- * Moving or paused, in one calm block: where the card was, and above the composer. A move says
- * its honest step, and offers Stop for as long as it can still be stopped.
- */
-export function MainComputerHoldStatus({
-  compact = false,
-  hold,
-}: {
-  /** Above the composer: says what happens to what is sent meanwhile. */
-  readonly compact?: boolean;
-  readonly hold: MainComputerHoldView;
-}) {
+/** Stopping a move that can still be stopped, after the person says so in a dialog. */
+function useStopMove() {
   const { hostClient } = useShell();
   const name = useMainComputerName();
   const [confirming, setConfirming] = useState(false);
@@ -129,7 +122,47 @@ export function MainComputerHoldStatus({
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  const resume = (restoreId: string) => {
+  return {
+    ask: () => setConfirming(true),
+    dialog: confirming ? (
+      <Dialog
+        labelledBy={titleId}
+        narrow
+        onClose={() => {
+          if (!pending) setConfirming(false);
+        }}
+        title={<span id={titleId}>{mainComputerWords("move.stopTitle")}</span>}
+        footer={
+          <>
+            <button
+              className="btn btn--ghost"
+              disabled={pending}
+              onClick={() => setConfirming(false)}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button className="btn btn--danger" disabled={pending} onClick={stop} type="button">
+              {pending ? mainComputerWords("move.stopping") : mainComputerWords("move.stop")}
+            </button>
+          </>
+        }
+      >
+        <p>{mainComputerWords("move.stopDetail", { name })}</p>
+        <InlineFailure>{error}</InlineFailure>
+      </Dialog>
+    ) : null,
+  };
+}
+
+/** Resuming a Home restored from a backup, which stays paused until its owner says so. */
+function useResumeRestore(hold: MainComputerHoldView | null) {
+  const { hostClient } = useShell();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const restoreId = hold?.kind === "paused" ? hold.restoreId : undefined;
+  if (restoreId === undefined) return null;
+  const run = () => {
     if (pending) return;
     setPending(true);
     setError(null);
@@ -138,88 +171,82 @@ export function MainComputerHoldStatus({
       { label: "resume Opensteer", done: "resumed", happened: "Opensteer resumed" },
       () =>
         hostClient.dispatch({
-          type: "mainComputer.restore.resume",
-          restoreId,
           idempotencyKey: mutationIdempotencyKey("main-computer-restore-resume"),
+          restoreId,
+          type: "mainComputer.restore.resume",
         }),
     )
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  const restoreId = hold.kind === "paused" ? hold.restoreId : undefined;
+  return { error, pending, run };
+}
+
+/** Moving or paused, where the main computer's card was: the honest step, and Stop while it can. */
+export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHoldView }) {
+  const stopMove = useStopMove();
+  const resume = useResumeRestore(hold);
   const moving = hold.kind === "moving";
   return (
-    <div
-      className={compact ? "main-hold main-hold--compact" : "main-hold"}
-      data-hold={hold.kind}
-      role="status"
-    >
+    <div className="main-hold" data-hold={hold.kind} role="status">
       <span aria-hidden className="main-hold__glyph">
         {moving ? <span className="spinner" /> : <Icon name="pause" />}
       </span>
       <span className="main-hold__text">
         <span className="main-hold__title">{hold.title}</span>
-        <span className="main-hold__detail">
-          {moving ? hold.step : hold.detail}
-          {compact && moving ? ` · ${mainComputerWords("move.heldDetail")}` : null}
-        </span>
+        <span className="main-hold__detail">{moving ? hold.step : hold.detail}</span>
+        <InlineFailure>{resume?.error}</InlineFailure>
       </span>
-      {restoreId && error ? <span role="alert">{error}</span> : null}
-      {restoreId ? (
+      {resume ? (
         <button
-          type="button"
-          disabled={pending}
           className="btn main-hold__stop"
-          onClick={() => resume(restoreId)}
+          disabled={resume.pending}
+          onClick={resume.run}
+          type="button"
         >
           Resume
         </button>
       ) : null}
       {moving && hold.canStop ? (
-        <button className="btn main-hold__stop" onClick={() => setConfirming(true)} type="button">
+        <button className="btn main-hold__stop" onClick={stopMove.ask} type="button">
           {mainComputerWords("move.stop")}
         </button>
       ) : null}
-      {confirming ? (
-        <Dialog
-          labelledBy={titleId}
-          narrow
-          onClose={() => {
-            if (!pending) setConfirming(false);
-          }}
-          title={<span id={titleId}>{mainComputerWords("move.stopTitle")}</span>}
-          footer={
-            <>
-              <button
-                className="btn btn--ghost"
-                disabled={pending}
-                onClick={() => setConfirming(false)}
-                type="button"
-              >
-                Cancel
-              </button>
-              <button className="btn btn--danger" disabled={pending} onClick={stop} type="button">
-                {pending ? mainComputerWords("move.stopping") : mainComputerWords("move.stop")}
-              </button>
-            </>
-          }
-        >
-          <p>{mainComputerWords("move.stopDetail", { name })}</p>
-          {error ? (
-            <p className="settings-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </Dialog>
-      ) : null}
+      {stopMove.dialog}
     </div>
   );
 }
 
-/** Above a composer while Opensteer moves or is paused: what is sent waits, and says so. */
+/** Above a message box while Opensteer moves or is paused: what is sent waits, and says so. */
 export function MainComputerHeldNotice() {
   const hold = useMainComputerHold();
-  return hold ? <MainComputerHoldStatus compact hold={hold} /> : null;
+  const stopMove = useStopMove();
+  const resume = useResumeRestore(hold);
+  if (!hold) return null;
+  const moving = hold.kind === "moving";
+  return (
+    <>
+      <ComposerNotice
+        about="computer"
+        action={
+          moving && hold.canStop
+            ? { label: mainComputerWords("move.stop"), run: stopMove.ask }
+            : resume
+              ? { label: "Resume", run: resume.run }
+              : null
+        }
+        detail={
+          moving
+            ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
+            : (resume?.error ?? hold.detail)
+        }
+        icon={moving ? <span className="spinner" /> : "pause"}
+        title={hold.title}
+        tone="waiting"
+      />
+      {stopMove.dialog}
+    </>
+  );
 }
 
 /**
@@ -380,11 +407,7 @@ export function ChangeMainComputerDialog({
             </ul>
           </section>
         ) : null}
-        {error ? (
-          <p className="settings-error" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {error ? <InlineFailure>{error}</InlineFailure> : null}
       </div>
     </Dialog>
   );
@@ -417,12 +440,11 @@ export function MainComputerMovedNotice({ home }: { readonly home: HomeKindFact 
     }
   };
   return (
-    <div className="notice main-moved" role="status">
-      <Icon name="check-circle" />
+    <Notice live>
       <div>{line}</div>
       <button className="btn btn--ghost" onClick={dismiss} type="button">
-        OK
+        {feedbackActions.close}
       </button>
-    </div>
+    </Notice>
   );
 }

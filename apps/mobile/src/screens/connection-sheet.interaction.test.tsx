@@ -30,7 +30,7 @@ vi.mock("@opensteer/client/react", () => ({
   useClientConnection: () => ({ lastConnectedAt: null, route: null, trying: false }),
 }));
 vi.mock("@opensteer/client/feedback", () => ({
-  clientIssueActions: { signIn: "Sign in", tryNow: "Try now", update: "Update" },
+  feedbackActions: { signIn: "Sign in", tryAgain: "Try again", update: "Update" },
   presentClientIssue: () => ({ title: "Offline" }),
   presentConnectionDetail: () => ({ detail: "Messages wait here.", title: "Offline" }),
 }));

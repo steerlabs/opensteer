@@ -106,7 +106,7 @@ export class ComputerUseStops {
             "failed",
             deadline.signal.aborted
               ? "Opensteer didn’t answer."
-              : presentActionFailure(error, "Opensteer couldn’t stop it."),
+              : presentActionFailure(error, "stop it"),
           ),
       )
       .finally(() => clearTimeout(timer));

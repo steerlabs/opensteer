@@ -1,6 +1,6 @@
 import { createId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { askRoute, attentionRoute } from "./open-ask.js";
+import { askRoute, targetRoute } from "./open-ask.js";
 
 const deploymentId = "dep_phone";
 const requestId = createId("request");
@@ -9,21 +9,21 @@ const connectionId = createId("agentConnection");
 
 describe("where the phone opens an ask", () => {
   it("opens a task's ask in the task, at the Request", () => {
-    expect(attentionRoute(deploymentId, { kind: "task", threadId, requestId })).toEqual({
+    expect(targetRoute(deploymentId, { kind: "task", threadId, requestId })).toEqual({
       name: "Thread",
       params: { deploymentId, threadId, requestId },
     });
   });
 
   it("opens a connected agent's ask in its agent view, at the Request", () => {
-    expect(attentionRoute(deploymentId, { kind: "agent", connectionId, requestId })).toEqual({
+    expect(targetRoute(deploymentId, { kind: "agent", connectionId, requestId })).toEqual({
       name: "AgentView",
       params: { deploymentId, connectionId, requestId },
     });
   });
 
   it("opens the Home's own ask in the Request's sheet", () => {
-    expect(attentionRoute(deploymentId, { kind: "home", requestId })).toEqual({
+    expect(targetRoute(deploymentId, { kind: "home", requestId })).toEqual({
       name: "RequestSheet",
       params: { deploymentId, requestId },
     });

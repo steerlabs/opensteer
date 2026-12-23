@@ -20,6 +20,19 @@ export interface ActionLineValue {
   readonly haptic?: "warning" | "error" | null;
 }
 
+/** An outcome is said and felt once, not again when its words are re-rendered. */
+export function useSaidOnce(line: ActionLineValue): void {
+  const said = useRef(line);
+  said.current = line;
+  useEffect(() => {
+    const { haptic, text } = said.current;
+    void AccessibilityInfo.announceForAccessibility(text);
+    if (haptic === "warning")
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    if (haptic === "error") void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+  }, [line.key]);
+}
+
 /**
  * The answer to a tap, next to where it happened: never a box, a toast or a banner. Its words
  * are a sentence a person needs, so they wrap whole at every text size and are never cut; the
@@ -31,16 +44,7 @@ export const ActionLine = memo(function ActionLine(props: {
   readonly onDismiss?: (() => void) | undefined;
 }): ReactNode {
   const { key, text } = props.line;
-  // Said and felt once per outcome, not again when its words are re-rendered.
-  const said = useRef(props.line);
-  said.current = props.line;
-  useEffect(() => {
-    const { haptic, text } = said.current;
-    void AccessibilityInfo.announceForAccessibility(text);
-    if (haptic === "warning")
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    if (haptic === "error") void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-  }, [key]);
+  useSaidOnce(props.line);
   const link = props.line.link ?? null;
   const words = (
     <AppText role="caption" style={styles.words} tone={props.line.tone}>

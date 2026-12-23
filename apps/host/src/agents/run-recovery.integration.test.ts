@@ -1712,17 +1712,10 @@ integration.sequential("Run recovery acceptance", () => {
   it("18. leaves a healthy second Personal Deployment's Run and binding untouched", async () => {
     const current = await start();
     const companion = await current.active.startAdditionalPersonal();
-    const created = await companion.api["commands.dispatch"]({
-      type: "thread.create",
-      idempotencyKey: randomUUID(),
+    const healthyThreadId = await companion.createThread({
       title: "Healthy companion task",
-      environmentId: companion.environmentId,
-      harnessInstanceId: companion.harnessInstanceId,
       modelSelection: selection,
     });
-    if (!created.ok || created.data.type !== "thread.create")
-      throw new Error("Companion thread creation failed");
-    const healthyThreadId = created.data.thread.id;
     const { runId } = await held(current);
     const queued = await companion.queueMessage({
       threadId: healthyThreadId,

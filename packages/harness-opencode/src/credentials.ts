@@ -16,6 +16,8 @@ const OpencodeAuthDocumentSchema = z.record(
 );
 
 function opencodeProfileHome(providerState: HarnessProviderState): string {
+  if (providerState.kind === "ambient")
+    return join(providerState.profileDirectory ?? providerState.store.directory, "opencode");
   const home = providerState.kind === "isolated" ? providerState.providerHomeDirectory : undefined;
   if (!home)
     throw new OpensteerError({ code: "bad_request", message: opencodeIsolatedProfileDetail });
@@ -60,7 +62,9 @@ function legacyAuthFile(providerState: HarnessProviderState) {
 
 type OpencodeAuthDocument = z.infer<typeof OpencodeAuthDocumentSchema>;
 const managedProviders = new Set(
-  opencodeSources.map((source) => opencodeProviderId(source.sourceId)),
+  opencodeSources
+    .filter((source) => source.stateKinds.includes("isolated"))
+    .map((source) => opencodeProviderId(source.sourceId)),
 );
 
 function parseDocument(stored: string): OpencodeAuthDocument {
@@ -127,6 +131,7 @@ async function accessDocument<T>(
 }
 
 export function migrateOpencodeAuthFile(state: HarnessProviderState): Promise<void> {
+  if (state.kind === "ambient") return Promise.resolve();
   return accessDocument(state, () => undefined);
 }
 
@@ -174,6 +179,13 @@ export async function syncCredentials(
   state: HarnessProviderState,
   onSecret: (secret: string) => void,
 ): Promise<void> {
+  if (state.kind === "ambient") {
+    // The person's own sign-in is only read, so that none of it reaches a log or a message.
+    for (const { value } of await api.credentials())
+      for (const secret of Object.values(value))
+        if (typeof secret === "string" && secret !== value.type) onSecret(secret);
+    return;
+  }
   const home = opencodeDataHome(state);
   const previous = syncs.get(home) ?? Promise.resolve();
   const current = previous

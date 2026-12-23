@@ -348,6 +348,9 @@ export const SettingsLayerContext = createContext<SettingsLayer | null>(null);
 /** The address Settings shows, while it is open; only the dialog's routes read it. */
 export const SettingsAddressContext = createContext<Location | null>(null);
 
+/** Where Settings fills the window instead of lying over the middle of it (dialogs.css). */
+export const settingsFillQuery = "(max-width: 900px)";
+
 /** Whether Settings is open over the workspace this is part of. */
 export function useSettingsOpen(): boolean {
   return useContext(SettingsLayerContext)?.open ?? false;

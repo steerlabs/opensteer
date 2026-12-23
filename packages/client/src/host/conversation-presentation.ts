@@ -1,5 +1,6 @@
-import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
 import {
+  backgroundEndedCause,
+  backgroundWakeCause,
   recoveryNoteCauses,
   usageLimitContinuationCause,
   type AnsweredQuestion,
@@ -24,7 +25,7 @@ export function earlierPage(idleLabel: string, state: EarlierPageState) {
     accessibilityLabel: disabled
       ? `Loading ${subject}`
       : failed
-        ? `Retry loading ${subject}`
+        ? `Try loading ${subject} again`
         : idleLabel,
     issue: failed ? `Couldn’t load ${subject}.` : null,
   };
@@ -50,12 +51,6 @@ export function incomingMessagePreview(message: MessageEntry): {
     message.author.kind === "platform" && recoveryNoteCauses.has(message.author.cause);
   if ((!recovery && message.messageKind !== "input") || message.author.kind === "human") {
     return { text: message.body, truncated: false };
-  }
-  // Both clients use the regular input card. Keep the original instructions inspectable
-  // behind Show more without repeating build identifiers and agent instructions in the thread.
-  if (message.author.kind === "platform" && message.author.cause === uiUpdateCause) {
-    const details = message.body.lastIndexOf("\n\n" + uiUpdateDetails + "\n");
-    if (details > 0) return { text: message.body.slice(0, details), truncated: true };
   }
   return boundedPreview(message.body.trimEnd(), 720, 8);
 }
@@ -121,6 +116,18 @@ export function messageFoldLines(message: MessageEntry, viewerUserId: string | n
   return message.author.kind === "human" && message.author.userId === viewerUserId ? 20 : 5;
 }
 
+/** What Opensteer noted about a task, in words meant for its agent: one line the reader can open. */
+export function isPlatformNote(
+  author: MessageAuthor,
+): author is Extract<MessageAuthor, { kind: "platform" }> {
+  return (
+    author.kind === "platform" &&
+    (author.cause === "run-recovery" ||
+      author.cause === backgroundWakeCause ||
+      author.cause === backgroundEndedCause)
+  );
+}
+
 /**
  * What a sender did, where the message doesn't show it. A `report` starts no
  * turn and draws no reply, so it must not read as a message awaiting an answer.
@@ -130,6 +137,10 @@ export function incomingMessageAction(message: MessageEntry): string | null {
     return message.author.cause === usageLimitContinuationCause
       ? "resumed after usage limit"
       : "resumed this task";
+  if (message.author.kind === "platform" && message.author.cause === backgroundWakeCause)
+    return "went on after background work";
+  if (message.author.kind === "platform" && message.author.cause === backgroundEndedCause)
+    return "ended background work";
   return message.policy === "report" ? "left a note" : null;
 }
 

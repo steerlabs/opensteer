@@ -19,6 +19,7 @@ import {
   EnvironmentIdSchema,
   OpensteerError,
   raisedBeforeEffect,
+  canonicalModelReference,
   DeviceIdSchema,
   type AuthSessionId,
   type EnvironmentId,
@@ -27,7 +28,9 @@ import {
   hostApi,
   BrowserProfileSchema,
   PendingBrowserProfileDeletionSchema,
+  HarnessModelDescriptorSchema,
   HarnessModelSettingsMapSchema,
+  type HarnessModelDescriptor,
   type HostApiCommand,
   type HostApiCommandOutput,
 } from "@opensteer/protocol";
@@ -79,6 +82,7 @@ const coreTypes = [
   "settings.usageLimitRecovery.set",
   "execution.preferences.remember",
   "harness.model.configure",
+  "harness.extraModels.set",
   "harness.rename",
   "harness.enabled.set",
   "harness.default.set",
@@ -125,6 +129,19 @@ export function isAdministrationCommand(
   command: HostApiCommand,
 ): command is CoreAdministrationCommand {
   return coreTypes.some((type) => command.type === type);
+}
+/** The ids as the picker lists them. The engine gets the spelling the person gave. */
+function extraModels(modelIds: readonly string[], sourceId: string): HarnessModelDescriptor[] {
+  return [...new Set(modelIds)].map((id) => {
+    const model = canonicalModelReference(id, sourceId);
+    return HarnessModelDescriptorSchema.parse({
+      ...model,
+      ...(model.modelId === id ? {} : { nativeModelId: id }),
+      displayName: id.slice(0, 120),
+      isDefault: false,
+      options: [],
+    });
+  });
 }
 export class AdministrationService {
   readonly #mutations = new KeyedMutationQueue();
@@ -454,6 +471,7 @@ export class AdministrationService {
             ...(command.allowedModels === undefined
               ? {}
               : { allowedModels: command.allowedModels }),
+            ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.accessMode === undefined
               ? {}
               : {
@@ -540,6 +558,7 @@ export class AdministrationService {
           type: command.type,
         };
       }
+      case "harness.extraModels.set":
       case "harness.rename":
       case "harness.enabled.set": {
         const environment = await this.admitHarnessManagement(actor, command.environmentId);
@@ -563,6 +582,9 @@ export class AdministrationService {
                 ...(command.accentColor === undefined ? {} : { accentColor: command.accentColor }),
                 name: command.name,
               }
+            : {}),
+          ...(command.type === "harness.extraModels.set"
+            ? { extraModels: extraModels(command.modelIds, current.sourceId) }
             : {}),
         });
         if (command.type === "harness.enabled.set") {

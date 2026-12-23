@@ -23,8 +23,8 @@ import { NativeBrowserOverlay } from "../native-browser-overlays.js";
 import { WindowLayer } from "../window-layer.js";
 import { Icon } from "../icon.js";
 import { SiteMark } from "../site-mark.js";
-import { useToast } from "../toast.js";
-import { act, toastFailure } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { act, popUpFailure } from "../use-action.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { OwnAppMark } from "../apps/app-cover.js";
@@ -62,7 +62,7 @@ export function useOmnibox(options: {
   readonly onEmptyDown?: () => void;
 }) {
   const { hostClient, inputRef, index, choice } = options;
-  const toast = useToast();
+  const popUps = usePopUps();
   const listId = useId();
   const viewer = useHostSelector(hostClient, (snapshot) =>
     JSON.stringify([snapshot.deploymentId, snapshot.user?.id, snapshot.session]),
@@ -222,7 +222,7 @@ export function useOmnibox(options: {
       hostClient,
       { label: "remove this", done: "removed", happened: "it was removed" },
       () => hostClient.browserHistory.remove(historyProfileId, historyUrl),
-    ).catch((error: unknown) => toastFailure(toast)(error));
+    ).catch((error: unknown) => popUpFailure(popUps)(error));
     setHighlight(null);
     setFrozen(null);
     setCompletion(null);
