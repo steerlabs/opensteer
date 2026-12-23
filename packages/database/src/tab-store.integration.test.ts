@@ -1932,9 +1932,17 @@ integration("workspace tabs", () => {
       runtimeId: "test",
     });
     const page = { profileId, profileName: "Work", url: "https://shop.example/cart" };
-    const own = write("page", page);
+    const own = id();
     const streamed = id();
-    await openTab(tabs, own, "own");
+    await syncLocal(
+      tabs,
+      {
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        tabs: [{ ...page, tabId: own, title: "Cart" }],
+      },
+      "own",
+    );
     await openTab(
       tabs,
       write("page", {
@@ -1958,15 +1966,15 @@ integration("workspace tabs", () => {
         )
       )?.id ?? null;
     // Named by its tab: a page a phone shows by itself is in no session, a streamed one in its own.
-    expect(await find(own.id)).toBeNull();
+    expect(await find(own)).toBeNull();
     expect(await find(streamed)).toBe(sessionId);
     expect(await find(streamed, noBrowserSessionId, createId("user"))).toBeNull();
     // Named by its session, as apps before this do, whatever became of the tab, and never by both.
     expect(await find("tab-gone", sessionId)).toBe(sessionId);
     expect(await find(streamed, createBrowserSessionId())).toBeNull();
-    await tabs.close(ownerId, [own.id], "close-own");
-    expect(await store.ownedPageTabs(ownerId, [own.id, streamed, "tab-gone"])).toEqual(
-      new Set([own.id, streamed]),
+    await tabs.close(ownerId, [own], "close-own");
+    expect(await store.ownedPageTabs(ownerId, [own, streamed, "tab-gone"])).toEqual(
+      new Set([own, streamed]),
     );
     expect(await store.ownedPageTabs(createId("user"), [streamed])).toEqual(new Set());
 
