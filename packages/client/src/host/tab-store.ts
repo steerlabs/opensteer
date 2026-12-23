@@ -144,7 +144,12 @@ export class TabStore implements TabsReadModel {
   deviceTabs: DeviceTabs | undefined;
 
   useDeviceTabs(id: { runnerId?: string | null; deviceId?: DeviceId | null } = {}): DeviceTabs {
-    return Object.assign((this.deviceTabs ??= new DeviceTabs()), id);
+    const tabs = (this.deviceTabs ??= new DeviceTabs());
+    const { runnerId, deviceId } = tabs;
+    Object.assign(tabs, id);
+    // Which tabs are this device's follows from who it is.
+    if (tabs.runnerId !== runnerId || tabs.deviceId !== deviceId) this.#publish();
+    return tabs;
   }
   updateDeviceTabs<T>(update: (tabs: DeviceTabs) => T): T | undefined {
     const result = this.deviceTabs && update(this.deviceTabs);

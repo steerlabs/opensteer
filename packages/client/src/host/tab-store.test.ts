@@ -1,4 +1,11 @@
-import { TabSchema, createId, type Tab, type TabId, type TabLayout } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  TabSchema,
+  createId,
+  type Tab,
+  type TabId,
+  type TabLayout,
+} from "@opensteer/core";
 import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -717,18 +724,41 @@ describe("a device's own copy of the tabs", () => {
     expect(settle(closed, a, layout(9, "a"), true)).toBe(closed);
   });
 
+  const away = {
+    state: "unavailable",
+    unavailableCode: "computer-offline",
+    unavailableReason: "This computer is offline.",
+  } as const;
+
   it("shows this phone's own tabs within reach while the Home cannot reach the phone", () => {
-    const away = {
-      state: "unavailable",
-      unavailableCode: "computer-offline",
-      unavailableReason: "This computer is offline.",
-    } as const;
     const mac = { computerId: createId("device"), name: "Mac" };
     const store = makeStore();
     store.useDeviceTabs({ runnerId: computer.computerId });
-    store.seed(list(1, page("own", away), page("mac", { ...away, computer: mac })));
+    const guest = tab("guest", "Guest", { profile: null });
+    const others = page("mac", { ...away, computer: mac });
+    store.seed(list(1, page("own", away), { ...guest, ...away }, others));
     expect(store.get("own")).toEqual(page("own"));
+    // Nothing is kept of a Guest tab whose page does not run, and it opens here all the same.
+    expect(store.get("guest")).toEqual({ ...guest, generation: 1 });
     expect(store.get("mac")).toMatchObject(away);
+    // Nor once the Home began another history, before its list is here again.
+    store.clear(true);
+    expect(store.get("own")).toEqual(page("own"));
+  });
+
+  it("shows its own tabs within reach as soon as it learns which device it is", () => {
+    const store = makeStore();
+    store.useDeviceTabs({ runnerId: createId("runner") });
+    const deviceId = DeviceIdSchema.parse(createId("device"));
+    const own = page("own", { computer: { computerId: deviceId, name: "Phone" } });
+    store.seed(list(1, { ...own, ...away }));
+    expect(store.get("own")?.state).toBe("unavailable");
+    const heard = vi.fn();
+    store.subscribeTab("own", heard);
+    store.useDeviceTabs({ deviceId });
+    expect(store.get("own")).toEqual(own);
+    store.useDeviceTabs({ deviceId });
+    expect(heard).toHaveBeenCalledOnce();
   });
 
   it("keeps a tab a command opened, or opened again, while a layout arrives before its row", () => {

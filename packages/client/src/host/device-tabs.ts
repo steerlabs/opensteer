@@ -236,7 +236,6 @@ export class DeviceTabs {
   /** Lays this phone's tabs over the Home's list. `shown` are the rows drawn until now. */
   overlay(home: HomeTabs, shown: ReadonlyMap<TabId, Tab>): Pick<HomeTabs, "rows" | "layout"> {
     this.#hear(home);
-    if (!this.records.size) return home;
     const listed = new Set(tabLayoutIds(home.layout));
     const records = [...this.records.values()];
     const closed = records.flatMap((record) => (record.closed ? [record.tab.tabId] : []));
@@ -250,13 +249,16 @@ export class DeviceTabs {
 
     const rows = new Map(home.rows);
     for (const tabId of closed) rows.delete(tabId);
+    // One with no record, as a Guest's whose page does not run, is where the Home has it.
+    const unkept = [...home.rows.values()].filter(
+      (row) => row.kind === "page" && this.owns(row) && !this.records.has(row.tabId),
+    );
     let groups: Map<TabId, Tab["groupId"]> | undefined;
-    for (const { tab } of open) {
+    for (const tab of [...open.map((record) => record.tab), ...unkept]) {
       const { tabId } = tab;
       const row = home.rows.get(tabId);
-      const next = row
-        ? asHere(row, tab)
-        : { ...tab, groupId: (groups ??= groupsOf(items)).get(tabId) ?? null };
+      const placed = row ?? { ...tab, groupId: (groups ??= groupsOf(items)).get(tabId) ?? null };
+      const next = asHere(placed, tab);
       if (next === row) continue;
       const was = shown.get(tabId);
       rows.set(tabId, was && sameTabFields(was, next) ? was : next);
@@ -338,8 +340,8 @@ export class DeviceTabs {
   }
 }
 
-/** The Home's row of a tab of this phone, with what the phone knows better. */
-function asHere(row: Tab, { url, title, generation }: OpenRecord["tab"]): Tab {
+/** A tab of this phone as the Home has it, with what the phone knows better. */
+function asHere(row: Tab, { url, title, generation = 1 }: Tab): Tab {
   const away = row.state === "unavailable";
   const same = row.url === url && row.title === title && (row.generation ?? 1) === generation;
   if (same && !away) return row;
