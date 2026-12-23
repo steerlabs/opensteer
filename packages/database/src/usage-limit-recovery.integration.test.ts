@@ -20,7 +20,6 @@ import {
   mainComputerStatusFeedMigrationName,
   restorePauseMigrationName,
   runStartProofMigrationName,
-  waitingCloudComputerMigrationName,
   migrateToLatest,
   pluginInstallationsMigrationName,
   taskGroupPinsMigrationName,
@@ -883,7 +882,6 @@ describeStore(
         { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
         { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
         { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
-        { migrationName: waitingCloudComputerMigrationName, direction: "Up", status: "Success" },
       ]);
 
       expect(
