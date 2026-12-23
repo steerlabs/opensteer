@@ -412,20 +412,15 @@ export class PhoneBrowserManager {
     return this.#local.onLocalPageEnded(keeps);
   }
 
-  listLocalTabs(): readonly LocalPhoneTabPresentation[] {
-    return [...this.#tabs.values()]
-      .filter((tab) => tab.deviceOwned && this.#localStanding(tab) !== "offline-expired")
-      .map((tab) => this.getTabPresentation(tab.id)!);
-  }
-
-  /** Saved-profile pages started here by Home or an agent (remembered, never declared). */
-  listManagedSavedTabs(): readonly LocalPhoneTabPresentation[] {
-    return [...this.#tabs.values()]
-      .filter((tab) => !tab.deviceOwned && this.#localStanding(tab) !== "offline-expired")
-      .flatMap((tab) => {
-        const view = this.getTabPresentation(tab.id);
-        return view && !view.isGuest ? [view] : [];
-      });
+  listLocalTabs(
+    includeManaged = false,
+  ): readonly (LocalPhoneTabPresentation & { readonly managed?: true })[] {
+    return [...this.#tabs.values()].flatMap((tab) => {
+      if (this.#localStanding(tab) === "offline-expired") return [];
+      const view = this.getTabPresentation(tab.id);
+      if (!view || (!tab.deviceOwned && (!includeManaged || view.isGuest))) return [];
+      return [tab.deviceOwned ? view : { ...view, managed: true as const }];
+    });
   }
 
   /** What each page running here shows now. */

@@ -576,11 +576,14 @@ class FakePhoneBrowser {
       }));
   }
 
-  /** Pages started by the Home or an agent in a saved profile on this phone. */
-  listManagedSavedTabs(): readonly LocalPhoneTabPresentation[] {
-    return [...this.tabs.values()]
-      .filter((tab) => !tab.deviceOwned && tab.profileId !== null)
-      .map((tab) => this.#presentation(tab));
+  listLocalTabs(
+    includeManaged = false,
+  ): readonly (LocalPhoneTabPresentation & { readonly managed?: true })[] {
+    return [...this.tabs.values()].flatMap((tab) => {
+      if (!tab.deviceOwned && (!includeManaged || tab.profileId === null)) return [];
+      const view = this.#presentation(tab);
+      return [tab.deviceOwned ? view : { ...view, managed: true as const }];
+    });
   }
 
   takeLocalClosures(): TabId[] {
