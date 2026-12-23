@@ -1416,7 +1416,7 @@ const WorkRowView = memo(function WorkRowView(props: {
   readonly live: boolean;
   readonly onOpenStep: (entryId: string) => void;
   readonly row: WorkRow;
-  /** For the turn's last word: what the reply still opens, trailing its actions. */
+  /** For the turn's last word: what the reply used, trailing its actions. */
   readonly used?: ReactNode;
 }): ReactNode {
   const { row } = props;
@@ -1607,7 +1607,7 @@ function AssistantMessage(props: {
   /** The turn's finished last word, which is what a person came to copy. */
   readonly answer: boolean;
   readonly message: MessageEntry;
-  /** What the finished reply still opens, trailing its actions. */
+  /** What the finished reply used, trailing its actions. */
   readonly used?: ReactNode;
 }): ReactNode {
   const scope = useContext(TaskScopeContext);
