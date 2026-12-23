@@ -101,7 +101,7 @@ function Title({
   const status = useBarConnectionStatus(connection);
   useConnectionInBar(connection);
   return (
-    <View style={styles.lines}>
+    <>
       <Name {...name} short={status !== null} />
       {status === null ? null : (
         <Pressable
@@ -122,7 +122,7 @@ function Title({
           </AppText>
         </Pressable>
       )}
-    </View>
+    </>
   );
 }
 
@@ -300,7 +300,6 @@ export function tabFilterHeading({
 const backSlop = { left: space[8], right: space[8], top: space[12] };
 
 const styles = StyleSheet.create({
-  lines: { alignItems: "flex-start", flexShrink: 1, justifyContent: "center", minWidth: 0 },
   short: { minHeight: 0 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
   inlineTitle: { flex: 1, minWidth: 0 },

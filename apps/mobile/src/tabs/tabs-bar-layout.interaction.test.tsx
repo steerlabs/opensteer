@@ -416,8 +416,8 @@ describe("Tabs at the largest text size", () => {
       expect(frames.cut(count)).toBe(false);
       const name = frames.texts().find(({ words }) => words === label)!.element;
       expect(frames.shown(name).length).toBeGreaterThan(0);
-      const line = container.querySelector('[aria-label*="MacBook Pro"]');
-      expect(line !== null).toBe(away);
+      const line = frames.texts().find(({ words }) => words.includes("MacBook Pro"))?.element;
+      expect(line !== undefined).toBe(away);
       if (line) {
         // Under the name, inside the same room, and the two no taller than a task's two lines.
         const said = frames.frame(line);
