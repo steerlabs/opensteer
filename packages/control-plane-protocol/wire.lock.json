@@ -1090,1270 +1090,6 @@
     ],
     "additionalProperties": false
   },
-  "BrowserPoolHostBootCompleteRequestSchema": {
-    "type": "object",
-    "properties": {
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "bootstrapToken": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_.-]{1,2048}$"
-      },
-      "hostKey": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-      },
-      "relayKey": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-      }
-    },
-    "required": [
-      "generation",
-      "bootstrapToken",
-      "hostKey",
-      "relayKey"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostBootCompleteResponseSchema": {
-    "type": "object",
-    "properties": {
-      "completed": {
-        "type": "boolean",
-        "const": true
-      }
-    },
-    "required": [
-      "completed"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostBootRequestSchema": {
-    "type": "object",
-    "properties": {
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "bootstrapToken": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_.-]{1,2048}$"
-      }
-    },
-    "required": [
-      "generation",
-      "bootstrapToken"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostBootResponseSchema": {
-    "type": "object",
-    "properties": {
-      "hostId": {
-        "type": "string",
-        "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "profileDiskName": {
-        "type": "string",
-        "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$"
-      },
-      "release": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$"
-          },
-          "installerUrl": {
-            "type": "string",
-            "maxLength": 2048,
-            "format": "uri"
-          },
-          "installerSha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "artifacts": {
-            "type": "object",
-            "properties": {
-              "agentUrl": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "agentSha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "relayUrl": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "relaySha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "rootfsUrl": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "rootfsSha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "kernelUrl": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "kernelSha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "egressUrl": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "egressSha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              }
-            },
-            "required": [
-              "agentUrl",
-              "agentSha256",
-              "relayUrl",
-              "relaySha256",
-              "rootfsUrl",
-              "rootfsSha256",
-              "kernelUrl",
-              "kernelSha256",
-              "egressUrl",
-              "egressSha256"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "version",
-          "installerUrl",
-          "installerSha256",
-          "artifacts"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "required": [
-      "hostId",
-      "generation",
-      "profileDiskName",
-      "release"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostCheckSchema": {
-    "oneOf": [
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "const": "orphan"
-          }
-        },
-        "required": [
-          "operation"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "const": "begin-provider-write"
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "write": {
-            "type": "object",
-            "properties": {
-              "token": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "create-disk",
-                  "create",
-                  "power-on"
-                ]
-              },
-              "generation": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "serverRef": {
-                "type": "string",
-                "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-              },
-              "diskName": {
-                "type": "string",
-                "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$"
-              },
-              "recoverAfter": {
-                "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-              },
-              "dispatched": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "token",
-              "kind",
-              "generation"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "operation",
-          "revision",
-          "write"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "const": "finish-provider-write"
-          },
-          "token": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          }
-        },
-        "required": [
-          "operation",
-          "token"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "recover-provider-write",
-              "send-provider-write"
-            ]
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "token": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          }
-        },
-        "required": [
-          "operation",
-          "revision",
-          "token"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "mutate",
-              "create"
-            ]
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "operation",
-          "revision"
-        ],
-        "additionalProperties": false
-      }
-    ]
-  },
-  "BrowserPoolHostDesiredPageSchema": {
-    "type": "object",
-    "properties": {
-      "after": {
-        "type": "string",
-        "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "limit": {
-        "default": 100,
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 500
-      }
-    },
-    "additionalProperties": false
-  },
-  "BrowserPoolHostDesiredResponseSchema": {
-    "type": "object",
-    "properties": {
-      "next": {
-        "type": "string",
-        "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "hosts": {
-        "maxItems": 10000,
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-            },
-            "generation": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "revision": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "state": {
-              "type": "string",
-              "enum": [
-                "active",
-                "draining",
-                "deleted"
-              ]
-            },
-            "machineType": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9-]{0,62}$"
-            },
-            "profileDiskName": {
-              "type": "string",
-              "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$"
-            },
-            "profileDiskSizeGb": {
-              "type": "integer",
-              "minimum": 10,
-              "maximum": 65536
-            },
-            "profileDiskRef": {
-              "type": "string",
-              "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-            },
-            "agentPort": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535
-            },
-            "relayPort": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535
-            },
-            "release": {
-              "type": "object",
-              "properties": {
-                "version": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$"
-                },
-                "installerUrl": {
-                  "type": "string",
-                  "maxLength": 2048,
-                  "format": "uri"
-                },
-                "installerSha256": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                "artifacts": {
-                  "type": "object",
-                  "properties": {
-                    "agentUrl": {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    "agentSha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    },
-                    "relayUrl": {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    "relaySha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    },
-                    "rootfsUrl": {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    "rootfsSha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    },
-                    "kernelUrl": {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    "kernelSha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    },
-                    "egressUrl": {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    "egressSha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    }
-                  },
-                  "required": [
-                    "agentUrl",
-                    "agentSha256",
-                    "relayUrl",
-                    "relaySha256",
-                    "rootfsUrl",
-                    "rootfsSha256",
-                    "kernelUrl",
-                    "kernelSha256",
-                    "egressUrl",
-                    "egressSha256"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "version",
-                "installerUrl",
-                "installerSha256",
-                "artifacts"
-              ],
-              "additionalProperties": false
-            },
-            "providerServerRef": {
-              "type": "string",
-              "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-            },
-            "previousProviderServerRef": {
-              "type": "string",
-              "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-            },
-            "internalIp": {
-              "type": "string",
-              "format": "ipv4",
-              "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
-            },
-            "enrolled": {
-              "type": "boolean"
-            },
-            "everEnrolled": {
-              "type": "boolean"
-            },
-            "autoReplaceCount": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 10
-            },
-            "bootstrapToken": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_.-]{1,2048}$"
-            },
-            "hostKey": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-            },
-            "pendingProviderWrites": {
-              "maxItems": 4,
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "token": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  },
-                  "kind": {
-                    "type": "string",
-                    "enum": [
-                      "create-disk",
-                      "create",
-                      "power-on"
-                    ]
-                  },
-                  "generation": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "serverRef": {
-                    "type": "string",
-                    "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-                  },
-                  "diskName": {
-                    "type": "string",
-                    "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$"
-                  },
-                  "recoverAfter": {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                  },
-                  "dispatched": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "token",
-                  "kind",
-                  "generation"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "readinessStartedAt": {
-              "type": "string",
-              "format": "date-time",
-              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-            },
-            "liveSlotCount": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            }
-          },
-          "required": [
-            "id",
-            "generation",
-            "revision",
-            "state",
-            "machineType",
-            "profileDiskName",
-            "profileDiskSizeGb",
-            "agentPort",
-            "relayPort",
-            "release",
-            "enrolled",
-            "everEnrolled",
-            "autoReplaceCount",
-            "liveSlotCount"
-          ],
-          "additionalProperties": false
-        }
-      }
-    },
-    "required": [
-      "hosts"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostReplaceUnreadyRequestSchema": {
-    "type": "object",
-    "properties": {
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      }
-    },
-    "required": [
-      "revision",
-      "generation"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostReplaceUnreadyResponseSchema": {
-    "type": "object",
-    "properties": {
-      "replaced": {
-        "type": "boolean"
-      },
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      }
-    },
-    "required": [
-      "replaced"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostReportSchema": {
-    "type": "object",
-    "properties": {
-      "id": {
-        "type": "string",
-        "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "generation": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "phase": {
-        "type": "string",
-        "enum": [
-          "provisioning",
-          "booting",
-          "ready",
-          "deleting",
-          "deleted",
-          "failed"
-        ]
-      },
-      "providerServerRef": {
-        "anyOf": [
-          {
-            "type": "string",
-            "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "profileDiskRef": {
-        "anyOf": [
-          {
-            "type": "string",
-            "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "internalIp": {
-        "anyOf": [
-          {
-            "type": "string",
-            "format": "ipv4",
-            "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "lastError": {
-        "anyOf": [
-          {
-            "type": "string",
-            "enum": [
-              "A bootstrap token is required to create this pool host.",
-              "The provider has a newer pool host generation.",
-              "The pool host has more than one server for this generation.",
-              "The pool host did not become ready before its deadline.",
-              "The pool host did not enrol before its deadline after automatic replacement retries.",
-              "The pool host provider operation failed.",
-              "The pool host still holds active browser slots."
-            ]
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "required": [
-      "id",
-      "generation",
-      "revision",
-      "phase",
-      "providerServerRef",
-      "profileDiskRef",
-      "internalIp",
-      "lastError"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolHostSlotEgressRequestSchema": {
-    "type": "object",
-    "properties": {
-      "v": {
-        "type": "number",
-        "const": 1
-      },
-      "hostId": {
-        "type": "string",
-        "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "slotId": {
-        "type": "string",
-        "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "issuedAt": {
-        "type": "string",
-        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
-      },
-      "nonce": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_-]{22}$"
-      },
-      "signature": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9+/]{86}==$"
-      }
-    },
-    "required": [
-      "v",
-      "hostId",
-      "slotId",
-      "issuedAt",
-      "nonce",
-      "signature"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolSlotBumpTermRequestSchema": {
-    "type": "object",
-    "properties": {
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "expectedTerm": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      }
-    },
-    "required": [
-      "revision",
-      "expectedTerm"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolSlotBumpTermResponseSchema": {
-    "type": "object",
-    "properties": {
-      "bumped": {
-        "type": "boolean"
-      },
-      "term": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      }
-    },
-    "required": [
-      "bumped"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolSlotCheckSchema": {
-    "oneOf": [
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "const": "begin-agent-write"
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "write": {
-            "type": "object",
-            "properties": {
-              "token": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "create",
-                  "replace-key",
-                  "delete"
-                ]
-              },
-              "term": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "hostId": {
-                "type": "string",
-                "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              },
-              "recoverAfter": {
-                "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-              },
-              "dispatched": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "token",
-              "kind",
-              "term",
-              "hostId"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "operation",
-          "revision",
-          "write"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "const": "finish-agent-write"
-          },
-          "token": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          }
-        },
-        "required": [
-          "operation",
-          "token"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "recover-agent-write",
-              "send-agent-write"
-            ]
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "token": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          }
-        },
-        "required": [
-          "operation",
-          "revision",
-          "token"
-        ],
-        "additionalProperties": false
-      }
-    ]
-  },
-  "BrowserPoolSlotDesiredPageSchema": {
-    "type": "object",
-    "properties": {
-      "after": {
-        "type": "string",
-        "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "limit": {
-        "default": 100,
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 500
-      }
-    }
-  },
-  "BrowserPoolSlotDesiredResponseSchema": {
-    "type": "object",
-    "properties": {
-      "next": {
-        "type": "string",
-        "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "slots": {
-        "maxItems": 10000,
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "slotId": {
-              "type": "string",
-              "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-            },
-            "hostId": {
-              "type": "string",
-              "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-            },
-            "hostGeneration": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "hostInternalIp": {
-              "type": "string",
-              "format": "ipv4",
-              "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
-            },
-            "hostKey": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-            },
-            "term": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "appliedTerm": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "appliedHostGeneration": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "revision": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "state": {
-              "type": "string",
-              "enum": [
-                "active",
-                "deleting",
-                "deleted"
-              ]
-            },
-            "phase": {
-              "type": "string",
-              "enum": [
-                "preparing",
-                "ready",
-                "deleting",
-                "deleted",
-                "failed"
-              ]
-            },
-            "keys": {
-              "type": "object",
-              "properties": {
-                "homeKey": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-                },
-                "relayKey": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-                },
-                "ticketKey": {
-                  "type": "object",
-                  "properties": {
-                    "keyId": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9._:-]{1,64}$"
-                    },
-                    "spki": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-                    }
-                  },
-                  "required": [
-                    "keyId",
-                    "spki"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "homeKey",
-                "relayKey",
-                "ticketKey"
-              ],
-              "additionalProperties": false
-            },
-            "guest": {
-              "type": "object",
-              "properties": {
-                "vcpus": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 32
-                },
-                "memoryMib": {
-                  "type": "integer",
-                  "minimum": 256,
-                  "maximum": 65536
-                },
-                "profileMib": {
-                  "type": "integer",
-                  "minimum": 64,
-                  "maximum": 1048576
-                }
-              },
-              "required": [
-                "vcpus",
-                "memoryMib",
-                "profileMib"
-              ],
-              "additionalProperties": false
-            },
-            "controlKey": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-            },
-            "slotErased": {
-              "type": "boolean"
-            },
-            "profileErased": {
-              "type": "boolean"
-            },
-            "credentialsErased": {
-              "type": "boolean"
-            },
-            "failedAt": {
-              "type": "string",
-              "format": "date-time",
-              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-            },
-            "pendingAgentWrites": {
-              "maxItems": 4,
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "token": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  },
-                  "kind": {
-                    "type": "string",
-                    "enum": [
-                      "create",
-                      "replace-key",
-                      "delete"
-                    ]
-                  },
-                  "term": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "hostId": {
-                    "type": "string",
-                    "pattern": "^ph_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-                  },
-                  "recoverAfter": {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                  },
-                  "dispatched": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "token",
-                  "kind",
-                  "term",
-                  "hostId"
-                ],
-                "additionalProperties": false
-              }
-            }
-          },
-          "required": [
-            "slotId",
-            "hostId",
-            "hostGeneration",
-            "hostInternalIp",
-            "hostKey",
-            "term",
-            "revision",
-            "state",
-            "phase",
-            "guest",
-            "slotErased",
-            "profileErased",
-            "credentialsErased"
-          ],
-          "additionalProperties": false
-        }
-      }
-    },
-    "required": [
-      "slots"
-    ],
-    "additionalProperties": false
-  },
-  "BrowserPoolSlotReportSchema": {
-    "type": "object",
-    "properties": {
-      "slotId": {
-        "type": "string",
-        "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "hostGeneration": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "revision": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "term": {
-        "type": "integer",
-        "exclusiveMinimum": 0,
-        "maximum": 9007199254740991
-      },
-      "phase": {
-        "type": "string",
-        "enum": [
-          "preparing",
-          "ready",
-          "deleting",
-          "deleted",
-          "failed"
-        ]
-      },
-      "controlKey": {
-        "anyOf": [
-          {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "slotErased": {
-        "type": "boolean"
-      },
-      "profileErased": {
-        "type": "boolean"
-      },
-      "credentialsErased": {
-        "type": "boolean"
-      },
-      "lastError": {
-        "anyOf": [
-          {
-            "type": "string",
-            "enum": [
-              "The pool host rejected the slot administration request.",
-              "The pool host reported a newer term for this browser slot.",
-              "This host's profile disk is full."
-            ]
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "attemptToken": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      }
-    },
-    "required": [
-      "slotId",
-      "hostGeneration",
-      "revision",
-      "term",
-      "phase",
-      "controlKey",
-      "slotErased",
-      "profileErased",
-      "credentialsErased",
-      "lastError"
-    ],
-    "additionalProperties": false
-  },
   "CancelHostedAppRequestSchema": {
     "type": "object",
     "properties": {
@@ -3169,31 +1905,6 @@
         "type": "string",
         "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
       },
-      "egress": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "pattern": "^https:\\/\\/(?:\\[[a-fA-F0-9:.]+\\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?\\/?(?![\\s\\S])"
-          },
-          "username": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          },
-          "password": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          }
-        },
-        "required": [
-          "url",
-          "username",
-          "password"
-        ],
-        "additionalProperties": false
-      },
       "managedHome": {
         "type": "object",
         "properties": {
@@ -3229,33 +1940,6 @@
           "cloudComputerId",
           "generation",
           "oidc"
-        ],
-        "additionalProperties": false
-      },
-      "browserPool": {
-        "type": "boolean"
-      },
-      "browserPoolNetwork": {
-        "type": "object",
-        "properties": {
-          "cidr": {
-            "type": "string"
-          },
-          "agentPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          },
-          "relayPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          }
-        },
-        "required": [
-          "cidr",
-          "agentPort",
-          "relayPort"
         ],
         "additionalProperties": false
       },
@@ -3926,37 +2610,6 @@
       "computers"
     ]
   },
-  "CloudComputerEgressResponseSchema": {
-    "type": "object",
-    "properties": {
-      "egress": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "pattern": "^https:\\/\\/(?:\\[[a-fA-F0-9:.]+\\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?\\/?(?![\\s\\S])"
-          },
-          "username": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          },
-          "password": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          }
-        },
-        "required": [
-          "url",
-          "username",
-          "password"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "additionalProperties": false
-  },
   "CloudComputerLeaseSchema": {
     "type": "object",
     "properties": {
@@ -4051,19 +2704,10 @@
         "type": "string",
         "format": "uuid",
         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-      },
-      "poolNetwork": {
-        "type": "string"
-      },
-      "poolAdminPort": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 65535
       }
     },
     "required": [
-      "holder",
-      "poolNetwork"
+      "holder"
     ],
     "additionalProperties": false
   },
@@ -4216,6 +2860,10 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "left": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "status": {
                   "type": "string",
@@ -4401,6 +3049,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "status": {
                   "type": "string",
                   "const": "waiting-for-opensteer"
@@ -4555,6 +3207,10 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "left": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "status": {
                   "type": "string",
@@ -4941,6 +3597,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "reason": {
                   "type": "string",
                   "minLength": 1,
@@ -5124,6 +3784,10 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "left": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "reason": {
                   "type": "string",
@@ -5309,6 +3973,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "status": {
                   "type": "string",
                   "const": "deleted"
@@ -5460,39 +4128,6 @@
     },
     "required": [
       "plan"
-    ],
-    "additionalProperties": false
-  },
-  "CloudComputerPoolNetworkResponseSchema": {
-    "type": "object",
-    "properties": {
-      "browserPoolNetwork": {
-        "type": "object",
-        "properties": {
-          "cidr": {
-            "type": "string"
-          },
-          "agentPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          },
-          "relayPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          }
-        },
-        "required": [
-          "cidr",
-          "agentPort",
-          "relayPort"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "required": [
-      "browserPoolNetwork"
     ],
     "additionalProperties": false
   },
@@ -5848,34 +4483,6 @@
         ],
         "additionalProperties": false
       },
-      "browserPool": {
-        "type": "boolean",
-        "const": true
-      },
-      "browserPoolNetwork": {
-        "type": "object",
-        "properties": {
-          "cidr": {
-            "type": "string"
-          },
-          "agentPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          },
-          "relayPort": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          }
-        },
-        "required": [
-          "cidr",
-          "agentPort",
-          "relayPort"
-        ],
-        "additionalProperties": false
-      },
       "ipv6Enabled": {
         "type": "boolean"
       },
@@ -5894,8 +4501,6 @@
       "setupCodeDigest",
       "release",
       "managedHome",
-      "browserPool",
-      "browserPoolNetwork",
       "ipv6Enabled",
       "storage"
     ],
@@ -12813,6 +11418,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "status": {
                   "type": "string",
                   "const": "preparing"
@@ -12997,6 +11606,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "status": {
                   "type": "string",
                   "const": "waiting-for-opensteer"
@@ -13151,6 +11764,10 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "left": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "status": {
                   "type": "string",
@@ -13537,6 +12154,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "reason": {
                   "type": "string",
                   "minLength": 1,
@@ -13721,6 +12342,10 @@
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                 },
+                "left": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "reason": {
                   "type": "string",
                   "minLength": 1,
@@ -13904,6 +12529,10 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "left": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "status": {
                   "type": "string",
@@ -14531,170 +13160,6 @@
       "main-computer-lease-ended",
       "main-computer-clock-wrong"
     ]
-  },
-  "ManagedBrowserPoolRegistrationRequestSchema": {
-    "type": "object",
-    "properties": {
-      "document": {
-        "type": "object",
-        "properties": {
-          "purpose": {
-            "type": "string",
-            "const": "opensteer-managed-browser-pool-registration"
-          },
-          "documentVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "cloudComputerId": {
-            "type": "string",
-            "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-          },
-          "issuedAt": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          },
-          "keys": {
-            "type": "object",
-            "properties": {
-              "homeKey": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-              },
-              "relayKey": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-              },
-              "ticketKey": {
-                "type": "object",
-                "properties": {
-                  "keyId": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9._:-]{1,64}$"
-                  },
-                  "spki": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-                  }
-                },
-                "required": [
-                  "keyId",
-                  "spki"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "homeKey",
-              "relayKey",
-              "ticketKey"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "purpose",
-          "documentVersion",
-          "cloudComputerId",
-          "issuedAt",
-          "keys"
-        ],
-        "additionalProperties": false
-      },
-      "signature": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_-]{86}$"
-      }
-    },
-    "required": [
-      "document",
-      "signature"
-    ],
-    "additionalProperties": false
-  },
-  "ManagedBrowserPoolTargetResponseSchema": {
-    "type": "object",
-    "properties": {
-      "status": {
-        "type": "string",
-        "enum": [
-          "unregistered",
-          "preparing",
-          "ready",
-          "failed"
-        ]
-      },
-      "target": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "managed-pool"
-          },
-          "agentUrl": {
-            "type": "string",
-            "format": "uri"
-          },
-          "slotId": {
-            "type": "string",
-            "pattern": "^bps_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-          },
-          "term": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "agentKey": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-          },
-          "hostKey": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-          },
-          "relay": {
-            "type": "object",
-            "properties": {
-              "host": {
-                "type": "string",
-                "format": "ipv4",
-                "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
-              },
-              "port": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 65535
-              },
-              "relayHostKey": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9+/]{40,200}={0,2}$"
-              }
-            },
-            "required": [
-              "host",
-              "port",
-              "relayHostKey"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "kind",
-          "agentUrl",
-          "slotId",
-          "term",
-          "agentKey",
-          "hostKey",
-          "relay"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "required": [
-      "status"
-    ],
-    "additionalProperties": false
   },
   "ManagedHomeClaimAuthoritySchema": {
     "type": "object",

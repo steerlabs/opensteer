@@ -151,12 +151,13 @@ export * from "./browser-tab-picture.js";
 export * from "./tab-preview.js";
 export * from "./browser-view-state.js";
 export * from "./media-targets.js";
-export * from "./browser-sleep.js";
+
 export {
   browserTabReturnOf,
   noteKey,
   tabViewerStands,
   tabAskStep,
+  slowPictureWords,
   tabWakingWords,
   tabAsleepAfterAnswer,
   type TabAsk,

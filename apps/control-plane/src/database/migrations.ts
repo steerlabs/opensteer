@@ -1,3 +1,5 @@
+import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
+import { cloudComputerInvitationMigration } from "../cloud-computers/invitations.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
@@ -729,6 +731,34 @@ const migrationProvider = {
             on public.account_host_browser_grants (account_session_id)`.execute(db);
         },
       },
+      "0074_cloud_browsers": cloudBrowserMigration,
+      "0075_cloud_computer_invitations": cloudComputerInvitationMigration,
+      "0076_left_cloud_computers": {
+        // When Opensteer moved off this computer. It is then kept as one whose billing lapsed is.
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table cloud_computers add column left_at timestamptz
+          `.execute(db);
+        },
+      },
+      "0077_lock_session_refresh_tokens_in_order": {
+        async up(db) {
+          // The trigger names legacy grants. ON DELETE SET NULL then touches every token
+          // for this session, so take them all in id order before either write.
+          await sql`create or replace function public.name_legacy_app_grants() returns trigger
+            language plpgsql as $$
+            begin
+              perform 1 from public.oauth_refresh_token
+                where session_id = old.id order by id for no key update;
+              update public.oauth_refresh_token
+                set authorization_code_id = 'legacy:' || client_id || ':' || old.id
+                where session_id = old.id and authorization_code_id is null;
+              return old;
+            end
+            $$`.execute(db);
+        },
+      },
     };
   },
 };
@@ -782,10 +812,15 @@ export async function migrateControlPlaneTo(
 function assertMigrationSucceeded(result: MigrationResultSet): void {
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure) {
-    throw new Error(
-      `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`,
-      { cause: result.error },
-    );
+    const cause = result.error;
+    const message = `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`;
+    if (cause instanceof Error && "code" in cause && cause.code === "55P03") {
+      throw new Error(
+        `${message} waiting for a database lock. Check blocking transactions and retry startup.`,
+        { cause },
+      );
+    }
+    throw new Error(message, { cause });
   }
 }
 

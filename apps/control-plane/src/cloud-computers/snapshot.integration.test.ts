@@ -3,7 +3,6 @@ import {
   accountCloudComputerPath,
   cloudComputerDeleteConfirmation,
   cloudComputerBootPath,
-  cloudComputerPoolNetworkPath,
   CloudComputerBootResponseSchema,
   CloudComputerSnapshotBootSchema,
   GoogleComputeDiskRefSchema,
@@ -54,17 +53,6 @@ integration("enabling provider snapshots on an existing Account", () => {
     expect(legacy.diskSnapshots).toBe(false);
     expect(await freeComputerSlots(f.database, 3)).toBe(0);
 
-    // A Home installed before the switch still reaches its pool on maintenance.
-    const { clientId, clientSecret } = installed.managedHome!.oidc;
-    const network = await f.http({
-      method: "GET",
-      url: cloudComputerPoolNetworkPath(existing.id),
-      headers: {
-        authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
-      },
-    });
-    expect(network.statusCode).toBe(200);
-    expect(network.json()).toEqual({ browserPoolNetwork: installed.browserPoolNetwork });
     expect(await f.getDesired(existing.id, "google")).not.toHaveProperty("bootDiskRef");
     const view = await f.requestAs(existing.account, "GET", accountCloudComputerPath(existing.id));
     expect(view.json()).toMatchObject({ status: "ready", id: existing.id });
@@ -93,13 +81,11 @@ integration("enabling provider snapshots on an existing Account", () => {
     });
     const answer = CloudComputerBootResponseSchema.parse(response.json());
     expect(answer.backup.prefix).toBe(reserved.prefix);
-    expect(answer.browserPoolNetwork).toEqual(installed.browserPoolNetwork);
     expect((await f.boot(old)).json()).toEqual(answer);
 
     const next = await provision(fresh.id, 9);
     expect(next.bootDiskRef).toBeNull();
     const snapshot = CloudComputerSnapshotBootSchema.parse((await f.boot(next)).json());
-    expect(snapshot.browserPoolNetwork).toEqual(installed.browserPoolNetwork);
     expect(snapshot).not.toHaveProperty("backup");
     await expect(f.vault.read(fresh.id, 1)).rejects.toThrow("No test backup key");
   });
@@ -139,7 +125,6 @@ integration("provider snapshots", () => {
     const answer = CloudComputerSnapshotBootSchema.parse((await boot(computer)).json());
     expect(answer).not.toHaveProperty("backup");
     expect(answer).not.toHaveProperty("egress");
-    expect(answer.browserPoolNetwork.cidr).toBe("10.40.0.0/20");
     expect((await boot(computer)).json()).toEqual(answer);
     expect((await complete(computer)).statusCode).toBe(200);
     return answer;

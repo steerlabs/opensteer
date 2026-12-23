@@ -254,6 +254,7 @@ export function registerControlPlaneRoutes(
         deploymentId,
         grantRequest,
         principal.signedInAt,
+        principal,
       );
       void reply.header("cache-control", "no-store");
       return IssueAccountHostSessionGrantResponseSchema.parse(response);

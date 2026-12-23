@@ -1,12 +1,7 @@
+import { createHash } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { requireNoBrowserStandardCdpLease } from "./browser-standard-cdp-lease.js";
-import {
-  BrowserPoolAdmissionClosed,
-  bindBrowserPoolSession,
-  requireBrowserPoolAdmission,
-  type BrowserPoolTargetIdentity,
-} from "./browser-pool-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { itemView } from "./personal-sync-store.js";
@@ -59,7 +54,6 @@ import {
   browserUsageTabsPerRun,
 } from "@opensteer/protocol";
 import { type ExpressionBuilder, type Kysely, type Transaction, sql } from "kysely";
-import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { lockBrowserHistory } from "./browser-history-store.js";
 import {
@@ -489,47 +483,6 @@ export async function deleteBrowserProfile(
   });
 }
 
-/**
- * Marks live pooled sessions of `profileId` as `closing` inside the profile-deletion
- * transaction so Stop intent cannot be lost across a crash before Stop runs (never `closed`
- * without evidence, rule 3). Locks `browser_sessions` (rank 123) before `tab_layouts` (125)
- * and `browser_profiles` (159).
- */
-export async function markPooledProfileSessionsClosing(
-  transaction: Transaction<DatabaseSchema>,
-  profileId: BrowserProfileId,
-): Promise<void> {
-  const candidates = await transaction
-    .selectFrom("browserSessions")
-    .select("id")
-    .where("profileId", "=", profileId)
-    .where("state", "in", ["starting", "ready"])
-    .where(
-      sql<boolean>`(
-        exists (
-          select 1 from browser_pool_sessions own where own.session_id = browser_sessions.id
-        ) or exists (
-          select 1 from browser_pool_slots slot where slot.runner_id = browser_sessions.runner_id
-        )
-      )`,
-    )
-    .orderBy("id", "asc")
-    .forNoKeyUpdate()
-    .execute(databaseOperationOptions());
-  if (!candidates.length) return;
-  const now = new Date();
-  await transaction
-    .updateTable("browserSessions")
-    .set({ state: "closing", updatedAt: now })
-    .where(
-      "id",
-      "in",
-      candidates.map(({ id }) => id),
-    )
-    .where("state", "in", ["starting", "ready"])
-    .execute(databaseOperationOptions());
-}
-
 export async function deleteBrowserProfileInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -539,8 +492,6 @@ export async function deleteBrowserProfileInTransaction(
     readonly binding?: LocalProfileBinding;
     /** Pre-retired tab IDs when the caller already ran `removeProfileTabs` earlier in this transaction. */
     readonly retiredTabIds?: readonly TabId[];
-    /** True when the caller already ran `markPooledProfileSessionsClosing` earlier in this transaction. */
-    readonly pooledSessionsMarkedClosing?: boolean;
   },
 ): Promise<NativeProfileDeletionResult> {
   await assertPersonalOwner(transaction, input.ownerId);
@@ -557,11 +508,6 @@ export async function deleteBrowserProfileInTransaction(
   if (!owned) {
     throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
   }
-  // Persist Stop intent for pooled sessions before locking tab_layouts (125) and browser_profiles
-  // (159): lock order is browser_sessions (123) -> tab_layouts (125) -> personal_tabs (126) ->
-  // browser_profiles (159). Rows stay `closing` until the pool confirms their end with evidence.
-  if (!input.pooledSessionsMarkedClosing)
-    await markPooledProfileSessionsClosing(transaction, input.profileId);
   const live = await transaction
     .selectFrom("browserSessions")
     .select([
@@ -637,24 +583,12 @@ export async function createBrowserSession(
     readonly origin: "agent" | "trigger" | "person";
     readonly profileId: BrowserProfileId | null;
     readonly runtimeId: string;
-    readonly pooled?: true;
     /** Only the matching hosted profile bypasses the local storage check. */
     readonly hostedBrowserId?: string;
-    /** The Home is a pooled computer's (W11): an unpooled create is refused on its runner. */
-    readonly onPooledComputer?: true;
-    /** The runner served by this Home's pool (W11): an unpooled create on it is refused before any SQL. */
-    readonly pooledRunner?: RunnerId;
   },
 ): Promise<BrowserSessionRecord> {
-  if (!input.pooled && input.pooledRunner !== undefined && input.pooledRunner === input.runnerId) {
-    throw new BrowserPoolAdmissionClosed("The pooled browser is between states. Try again.");
-  }
   const profileId = input.profileId;
   return commitPersonalMutation(database, async (transaction, mutation) => {
-    const pool = input.pooled
-      ? await requireBrowserPoolAdmission(transaction, input.runnerId)
-      : undefined;
-
     await assertPersonalOwner(transaction, input.ownerId);
     if (profileId !== null) {
       await lockBrowserProfile(transaction, profileId);
@@ -711,30 +645,6 @@ export async function createBrowserSession(
       }
     }
     mutation.bumpResource("browser-placement");
-    if (!pool && input.onPooledComputer) {
-      // On a pooled computer a session is created bound or not at all (W11): the statement that
-      // writes an unpooled row is the one that refuses it on a runner the pool knows (its slot,
-      // or any session bound to it). A Home that is not pooled writes as it always did.
-      const inserted = await sql<BrowserSessionRecord>`
-        insert into browser_sessions (
-          tab_group_id, closed_at, runner_id, id, origin, opener, placement_key, profile_id,
-          runtime_id, state
-        )
-        select ${input.tabGroupId ?? input.id}, null, ${input.runnerId}, ${input.id},
-          ${input.origin}, ${input.opener ? JSON.stringify(input.opener) : null}::jsonb,
-          ${input.placementKey}, ${input.profileId}, ${input.runtimeId}, 'starting'
-        where not exists (select 1 from browser_pool_slots where runner_id = ${input.runnerId})
-          and not exists (
-            select 1 from browser_pool_sessions where runner_id = ${input.runnerId}
-          )
-        returning created_at, runner_id, id, origin, opener, placement_key, profile_id,
-          runtime_id, state, updated_at
-      `.execute(transaction);
-      const row = inserted.rows[0];
-      if (!row)
-        throw new BrowserPoolAdmissionClosed("The pooled browser is between states. Try again.");
-      return row;
-    }
     const created = await transaction
       .insertInto("browserSessions")
       .values({
@@ -762,14 +672,6 @@ export async function createBrowserSession(
         "updatedAt",
       ])
       .executeTakeFirstOrThrow(databaseOperationOptions());
-    // A pooled session belongs to the target it was admitted under (W1), from its first write.
-    if (pool)
-      await bindBrowserPoolSession(transaction, {
-        sessionId: input.id,
-        runnerId: input.runnerId,
-        slotId: pool.slotId,
-        term: pool.term,
-      });
     return created;
   });
 }
@@ -1295,19 +1197,10 @@ export async function attachBrowserSession(
     readonly agentBindingId: string;
     readonly ownerId: UserId;
     readonly sessionId: BrowserSessionId;
-    readonly pool?: BrowserPoolTargetIdentity;
   },
 ): Promise<boolean> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
-    if (input.pool) await requireBrowserPoolAdmission(transaction, input.pool.runnerId, input.pool);
     const session = await getBrowserSessionForOwner(transaction, input.sessionId, input.ownerId);
-    if (
-      input.pool &&
-      (session?.state !== "ready" ||
-        session.runnerId !== input.pool.runnerId ||
-        session.runtimeId !== input.pool.runtimeId)
-    )
-      throw new BrowserPoolAdmissionClosed();
     if (!session) return false;
     if (session?.profileId) {
       await lockBrowserProfile(transaction, session.profileId);
@@ -1871,45 +1764,12 @@ export async function listBrowserSessions(
   ownerId: UserId,
   options?: {
     readonly forAgent?: boolean;
-    readonly pooled?: boolean;
     readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
   },
 ): Promise<readonly BrowserSessionRecord[]> {
-  if (!options?.pooled) {
-    let query = database
-      .selectFrom("browserSessions")
-      .leftJoin("browserProfiles", "browserProfiles.id", "browserSessions.profileId")
-      .select([
-        "browserSessions.createdAt",
-        "browserSessions.runnerId",
-        "browserSessions.id",
-        "browserSessions.origin",
-        "browserSessions.opener",
-        "browserSessions.placementKey",
-        "browserSessions.profileId",
-        "browserSessions.runtimeId",
-        "browserSessions.state",
-        "browserSessions.updatedAt",
-      ])
-      .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent));
-    if (options?.ready) {
-      const { runnerId, profileId } = options.ready;
-      query = query
-        .where("browserSessions.state", "=", "ready")
-        .where("browserSessions.runnerId", "=", runnerId)
-        .where("browserSessions.profileId", profileId === null ? "is" : "=", profileId);
-    }
-    return query
-      .orderBy(
-        sql<number>`case when ${sql.ref("browserSessions.state")} in ('starting', 'ready', 'closing') then 0 else 1 end`,
-      )
-      .orderBy("browserSessions.createdAt", "desc")
-      .execute(databaseOperationOptions());
-  }
-  const rows = await database
+  let query = database
     .selectFrom("browserSessions")
     .leftJoin("browserProfiles", "browserProfiles.id", "browserSessions.profileId")
-    .leftJoin("browserPoolSessions", "browserPoolSessions.sessionId", "browserSessions.id")
     .select([
       "browserSessions.createdAt",
       "browserSessions.runnerId",
@@ -1921,40 +1781,21 @@ export async function listBrowserSessions(
       "browserSessions.runtimeId",
       "browserSessions.state",
       "browserSessions.updatedAt",
-      sql<boolean>`(
-        ${sql.ref("browserSessions.state")} = 'closing'
-        and ${sql.ref("browserPoolSessions.sessionId")} is not null
-        and not exists (
-          select 1 from browser_pool_slots slot
-          where slot.runner_id = ${sql.ref("browserPoolSessions.runnerId")}
-            and slot.slot_id = ${sql.ref("browserPoolSessions.slotId")}
-            and slot.term = ${sql.ref("browserPoolSessions.term")}
-        )
-      )`.as("closeUnconfirmed"),
     ])
-    .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent))
-    .where("browserPoolSessions.dismissedAt", "is", null)
+    .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent));
+  if (options?.ready) {
+    const { runnerId, profileId } = options.ready;
+    query = query
+      .where("browserSessions.state", "=", "ready")
+      .where("browserSessions.runnerId", "=", runnerId)
+      .where("browserSessions.profileId", profileId === null ? "is" : "=", profileId);
+  }
+  return query
     .orderBy(
-      sql<number>`case
-        when ${sql.ref("browserSessions.state")} in ('starting', 'ready') then 0
-        when ${sql.ref("browserSessions.state")} = 'closing'
-          and (
-            ${sql.ref("browserPoolSessions.sessionId")} is null
-            or exists (
-              select 1 from browser_pool_slots slot
-              where slot.runner_id = ${sql.ref("browserPoolSessions.runnerId")}
-                and slot.slot_id = ${sql.ref("browserPoolSessions.slotId")}
-                and slot.term = ${sql.ref("browserPoolSessions.term")}
-            )
-          ) then 0
-        else 1
-      end`,
+      sql<number>`case when ${sql.ref("browserSessions.state")} in ('starting', 'ready', 'closing') then 0 else 1 end`,
     )
     .orderBy("browserSessions.createdAt", "desc")
     .execute(databaseOperationOptions());
-  return rows.map(({ closeUnconfirmed, ...row }) =>
-    closeUnconfirmed ? { ...row, closeUnconfirmed: true as const } : row,
-  );
 }
 
 /**
@@ -2243,7 +2084,6 @@ export async function listActiveBrowserSessionsForAgent(
 export async function failActiveBrowserSessions(
   database: Kysely<DatabaseSchema>,
   placementKey?: string,
-  pooledRunner?: RunnerId,
   hostedBrowserId?: string,
 ): Promise<{
   readonly failed: number;
@@ -2269,33 +2109,6 @@ export async function failActiveBrowserSessions(
       .$if(placementKey !== undefined, (query) =>
         query.where("browserSessions.placementKey", "=", placementKey!),
       )
-      .$if(pooledRunner !== undefined, (query) =>
-        query.where(sql<boolean>`
-          not (
-            -- A pooled session a Stop left closing ends only with evidence about its own target
-            -- (W14): known by its own binding, whether or not a slot row exists today (mid-swap,
-            -- after a release). A restart decides no outcome for it.
-            browser_sessions.state = 'closing'
-            and exists (
-              select 1 from browser_pool_sessions own where own.session_id = browser_sessions.id
-            )
-          )
-          and not exists (
-            -- A pooled guest outlives the Home: its ready sessions are the pool's to reattach
-            -- or end with their note, whatever the slot's phase, and a closing one ends only
-            -- with the runtime's answer.
-            select 1 from browser_pool_slots slot
-            where slot.runner_id = ${pooledRunner!}
-              and slot.runner_id = browser_sessions.runner_id
-              and slot.runtime_id = browser_sessions.runtime_id
-              and (
-                browser_sessions.state = 'closing'
-                or (browser_sessions.origin in ('person', 'agent')
-                  and browser_sessions.state = 'ready')
-              )
-          )
-        `),
-      )
       .orderBy("browserSessions.id", "asc")
       .forNoKeyUpdate("browserSessions")
       .execute(databaseOperationOptions());
@@ -2317,53 +2130,6 @@ export async function failActiveBrowserSessions(
     const failed = await transactionalUpdate.returning("id").execute(databaseOperationOptions());
     if (failed.length > 0) {
       const failedIds = failed.map((session) => session.id);
-      if (pooledRunner !== undefined) {
-        // Any pooled session that already served an open tab gets its loss note if a restart
-        // sweep ever fails it (for example mid-swap when no slot row exists, X6).
-        const pooledFailed = await transaction
-          .selectFrom("browserPoolSessions")
-          .select("sessionId")
-          .where("sessionId", "in", failedIds)
-          .execute(databaseOperationOptions());
-        if (pooledFailed.length > 0) {
-          const owner = await transaction
-            .selectFrom("personalSettings")
-            .select("ownerId")
-            .executeTakeFirst(databaseOperationOptions());
-          if (owner?.ownerId) {
-            const tabs = await transaction
-              .selectFrom("personalTabs")
-              .select(["id", sql<BrowserSessionId>`page_binding->>'sessionId'`.as("sessionId")])
-              .where(
-                sql<string>`page_binding->>'sessionId'`,
-                "in",
-                pooledFailed.map(({ sessionId }) => sessionId),
-              )
-              .where("closedAt", "is", null)
-              .orderBy("id")
-              .execute(databaseOperationOptions());
-            if (tabs.length > 0) {
-              const noteId = randomUUID();
-              await transaction
-                .insertInto("browserPoolDocumentLosses")
-                .values(
-                  tabs.map((tab) => ({
-                    intentId: noteId,
-                    runnerId: pooledRunner,
-                    ownerId: owner.ownerId as UserId,
-                    sessionId: tab.sessionId,
-                    surfaceId: BrowserSurfaceIdSchema.parse(tab.id),
-                    documentId: null,
-                    reason: "home-restart",
-                    typed: null,
-                  })),
-                )
-                .onConflict((conflict) => conflict.columns(["intentId", "surfaceId"]).doNothing())
-                .execute(databaseOperationOptions());
-            }
-          }
-        }
-      }
       await transaction
         .deleteFrom("browserSessionAttachments")
         .where("sessionId", "in", failedIds)
@@ -2382,11 +2148,6 @@ export async function failActiveBrowserSessions(
   });
 }
 
-/**
- * A session's state, other than `closed` (W5): a pooled session is closed only by the pool's
- * writer, with evidence about its own target (`closeBrowserPoolSessions`), and any other by
- * `closeUnpooledBrowserSession`, which refuses a pooled one in its own statement.
- */
 export async function transitionBrowserSession(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -2398,15 +2159,10 @@ export async function transitionBrowserSession(
   readonly session: BrowserSessionRecord;
   readonly profileArchived: boolean;
 }> {
-  return writeBrowserSessionState(database, input, false);
+  return writeBrowserSessionState(database, input);
 }
 
-/**
- * Closes a session that is not pooled. The update itself checks that the session belongs to no
- * pool target and that its runner has no pooled slot, so no caller closes a pooled session here,
- * whatever it believes (W1, W5). A pooled session is refused (`conflict`).
- */
-export async function closeUnpooledBrowserSession(
+export async function closeBrowserSession(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly from?: readonly HostedBrowserSessionState[];
@@ -2416,7 +2172,7 @@ export async function closeUnpooledBrowserSession(
   readonly session: BrowserSessionRecord;
   readonly profileArchived: boolean;
 }> {
-  return writeBrowserSessionState(database, { ...input, state: "closed" }, true);
+  return writeBrowserSessionState(database, { ...input, state: "closed" });
 }
 
 async function writeBrowserSessionState(
@@ -2426,7 +2182,6 @@ async function writeBrowserSessionState(
     readonly sessionId: BrowserSessionId;
     readonly state: HostedBrowserSessionState;
   },
-  unpooledOnly: boolean,
 ): Promise<{
   readonly session: BrowserSessionRecord;
   readonly profileArchived: boolean;
@@ -2458,30 +2213,6 @@ async function writeBrowserSessionState(
       .where("state", "not in", ["closed", "failed"])
       .where("state", "!=", input.state);
     if (input.from) update = update.where("state", "in", [...input.from]);
-    if (input.state === "failed")
-      // A pooled session a Stop left `closing` ends only with evidence about its own target
-      // (W1, W14): no generic failure transition may take it out of teardown.
-      update = update.where(
-        sql<boolean>`not (
-          browser_sessions.state = 'closing'
-          and (
-            exists (
-              select 1 from browser_pool_sessions own where own.session_id = browser_sessions.id
-            )
-            or exists (
-              select 1 from browser_pool_slots slot where slot.runner_id = browser_sessions.runner_id
-            )
-          )
-        )`,
-      );
-    if (unpooledOnly)
-      update = update.where(
-        sql<boolean>`not exists (
-          select 1 from browser_pool_sessions own where own.session_id = browser_sessions.id
-        ) and not exists (
-          select 1 from browser_pool_slots slot where slot.runner_id = browser_sessions.runner_id
-        )`,
-      );
     const row = await update
       .returning([
         "createdAt",
@@ -2597,7 +2328,6 @@ export async function bindBrowserTabOpen(
     readonly binding: BrowserTabOpenBinding;
     readonly identityKey: string | null;
     readonly runnerId: RunnerId;
-    readonly pooled?: true;
     readonly closing?: AbortSignal;
   },
 ): Promise<void> {
@@ -2612,13 +2342,6 @@ export async function bindBrowserTabOpen(
         runnerId: input.runnerId,
       })
       .execute(databaseOperationOptions());
-  if (input.pooled)
-    return commitPersonalMutation(database, async (tx) => {
-      await requireBrowserPoolAdmission(tx, input.runnerId);
-      // Pending pooled opens can still have an uncertain outcome. Keep that
-      // evidence for park recovery instead of pruning it in the admission write.
-      await insert(tx);
-    });
   await insert(database);
   const now = Date.now();
   if (

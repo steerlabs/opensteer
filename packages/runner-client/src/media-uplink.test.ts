@@ -482,48 +482,16 @@ describe("keepRuntimeMediaPipe", () => {
     expect(runtime.opens).toHaveLength(8);
   });
 
-  it("reopens on request: the current pipe ends as if it closed, and a fresh one follows", async () => {
+  it("closes a pipe that finishes opening after shutdown", async () => {
     vi.useFakeTimers();
     const runtime = fakeRuntime();
-    const pipes: Array<RuntimeMediaPipe | null> = [];
-    const keeper = keepRuntimeMediaPipe({
-      bridge: runtime.bridge,
-      onPipe: (pipe) => pipes.push(pipe),
-      onRecord: () => undefined,
-    });
-    const first = runtime.pipe();
-    runtime.opens[0]!.resolve(first);
-    await vi.advanceTimersByTimeAsync(0);
-    keeper.reopen();
-    expect(pipes).toEqual([first, null]);
-    expect(runtime.closed).toEqual([first]);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(runtime.opens).toHaveLength(2);
-    const second = runtime.pipe();
-    runtime.opens[1]!.resolve(second);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(pipes).toEqual([first, null, second]);
 
-    keeper.close();
-    keeper.reopen();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(runtime.opens).toHaveLength(2);
-  });
-
-  it("opens nothing while the runtime is not ready, and opens at once when it is", async () => {
-    vi.useFakeTimers();
-    const runtime = fakeRuntime();
-    let ready = false;
     const keeper = keepRuntimeMediaPipe({
       bridge: runtime.bridge,
       onPipe: () => undefined,
       onRecord: () => undefined,
-      ready: () => ready,
     });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(runtime.opens).toHaveLength(0);
-    ready = true;
-    await vi.advanceTimersByTimeAsync(500);
+
     expect(runtime.opens).toHaveLength(1);
 
     // A pipe that opens after the keeper closed is closed, not handed on.

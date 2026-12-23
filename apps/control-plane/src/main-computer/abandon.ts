@@ -12,6 +12,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { lockAccountDeploymentCapacity } from "../account/account-deployment-capacity.js";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
+import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -183,7 +184,7 @@ async function decideAbandon(
   const pointingComputers = await tx
     .selectFrom("cloudComputers")
     .select("id")
-    .where("deploymentId", "=", deploymentId)
+    .where(provenToRun(deploymentId))
     .orderBy("id", "asc")
     .forNoKeyUpdate()
     .execute();

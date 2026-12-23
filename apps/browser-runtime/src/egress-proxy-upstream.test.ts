@@ -479,6 +479,14 @@ describe("browser egress upstream configuration", () => {
     );
   });
 
+  it("rejects a colon in the username but allows it in the password", async () => {
+    const upstream = { ...credentials, OPENSTEER_BROWSER_EGRESS_UPSTREAM_URL: validUrl };
+    await expect(readBrowserEgressUpstream(upstream)).resolves.toMatchObject({ authorization });
+    await expect(
+      readBrowserEgressUpstream({ ...upstream, OPENSTEER_BROWSER_EGRESS_UPSTREAM_USERNAME: "a:b" }),
+    ).rejects.toThrow("OPENSTEER_BROWSER_EGRESS_UPSTREAM_USERNAME cannot contain a colon.");
+  });
+
   it("rejects an unreadable credential file without returning its path or credential values", async () => {
     await expect(
       readBrowserEgressUpstream({

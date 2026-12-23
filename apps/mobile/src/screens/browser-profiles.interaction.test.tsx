@@ -1,7 +1,7 @@
 import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import { RunnerIdSchema } from "@opensteer/core";
-import { BrowserPreferences, type HostSnapshot } from "@opensteer/client/host";
+import { BrowserPreferences } from "@opensteer/client/host";
 import { tabStoreFixture } from "@opensteer/client/test-support";
 
 import type { ReactNode } from "react";
@@ -219,7 +219,6 @@ function host(manage = true, empty = false) {
       computerId: string;
       state: "pending-computer" | "pending-restart";
     }[],
-    browserPools: undefined as HostSnapshot["browserPools"],
     engineSignInProfiles: [] as { id: string; name: string; homeRunnerId: string }[],
     browserSessions: [],
     browserPlacements: [],
@@ -257,12 +256,6 @@ function host(manage = true, empty = false) {
     browserPreferences,
     dispatch,
     snapshot,
-    async setBrowserPools(browserPools: HostSnapshot["browserPools"]) {
-      await act(async () => {
-        snapshot = { ...snapshot, browserPools };
-        for (const listener of listeners) listener();
-      });
-    },
   };
 }
 
@@ -367,26 +360,6 @@ describe("mobile browser profiles", () => {
     snapshot.browserProfileDeletions = [];
     await repaint();
     expect(text()).not.toContain("Deleted profile");
-  });
-
-  it("updates the erasure row from a browser-pool-only snapshot", async () => {
-    const { snapshot, setBrowserPools } = host();
-    const machine = snapshot.machines[0]!;
-    machine.status = "online";
-    snapshot.browserProfileDeletions = [
-      { profileId: "bpr_deleted", computerId: machine.selfRunnerId, state: "pending-computer" },
-    ];
-    const parked = {
-      runnerId: machine.selfRunnerId,
-      phase: "parked" as const,
-      since: "2026-11-28T00:00:00Z",
-    };
-    snapshot.browserPools = [parked];
-    await render();
-    expect(text()).toContain("Will be erased when the browser next starts");
-    await setBrowserPools([{ ...parked, phase: "running" }]);
-    expect(text()).not.toContain("Will be erased when the browser next starts");
-    expect(text()).toContain("Not erased yet");
   });
 
   it("hides Rename and Delete on older Hosts", async () => {
