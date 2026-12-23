@@ -1682,6 +1682,22 @@ it.each(["waiting", "failed"])(
   },
 );
 
+it("waits for no apps while the Home is away", async () => {
+  const w = await setup({ choice: null });
+  visited(w, [["Work", "https://mail.example/"]]);
+  w.list.mockReturnValue(new Promise(() => undefined));
+  const { connection } = w.host;
+  vi.spyOn(connection, "getSnapshot").mockReturnValue({
+    ...connection.getSnapshot(),
+    issue: { code: "connection", reason: "unreachable" },
+    phase: "recovering",
+    showInterruption: true,
+  });
+  await w.render();
+  expect(sections()).toEqual(["Recent"]);
+  expect(container.querySelector('[aria-label="Not loaded yet"]')).toBeNull();
+});
+
 it.each(["unmount", "blur"])(
   "navigates nobody when the tab opens after the person left (%s)",
   async (leave) => {
