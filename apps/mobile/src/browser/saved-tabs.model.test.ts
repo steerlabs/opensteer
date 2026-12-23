@@ -263,9 +263,6 @@ class Order {
   }
   #hearLate(request: Request) {
     this.#late = this.#late.filter((held) => held !== request);
-    // Over an agent's page it stands until that page moves on, which nobody can promise here.
-    const { pages } = this.#browser;
-    if (request.input.tabs.some(({ tabId }) => pages.get(tabId)?.deviceOwned === false)) return;
     // Whether a tab exists was settled without it, one way or the other. Either end is right.
     const { closedTabs = [], closedTabIds = [], tabs } = request.input;
     for (const { tabId } of tabs) if (!this.#home.rows.has(tabId)) this.#unsure.add(tabId);
@@ -303,11 +300,13 @@ class Order {
   }
   #endOnHome(tabId: TabId) {
     this.#home.close(tabId);
+    this.#overtaken();
     this.#browser.endManaged(tabId);
     this.#live.delete(tabId);
   }
   #reopenOnHome(tabId: TabId) {
     this.#home.reopen(tabId, this.#url("reopened"), this.#title());
+    this.#overtaken();
     this.#live.add(tabId);
     const { generation } = this.#home.rows.get(tabId)!;
     // A close still to be told ends this one too: on an older Home, or where a restored one counts
@@ -316,6 +315,11 @@ class Order {
       record.closed && (!this.#home.generations || record.tab.generation >= generation);
     if (this.#known().some((record) => record.tab.tabId === tabId && told(record)))
       this.#unsure.add(tabId);
+  }
+  /** Closed in an earlier run, which is not read yet, and in use again now: either end is right. */
+  #usedAgain(tabId: TabId) {
+    const unread = this.#unread ? this.#saved() : [];
+    if (unread.some(({ closed, tab }) => closed && tab.tabId === tabId)) this.#unsure.add(tabId);
   }
   /** The app or the Home forgot something: what lives is what is left to say so. */
   #recount(records: readonly TabRecord[]) {
@@ -357,11 +361,10 @@ class Order {
   #saved = (): SavedTabs["records"] =>
     this.#disk ? SavedTabsSchema.parse(JSON.parse(this.#disk.json)).records : [];
   /** What this phone holds of its tabs, read from the disk already or not. */
-  #known(): readonly TabRecord[] {
-    const { records } = this.#store.deviceTabs!;
-    const unread = this.#unread ? this.#saved() : [];
-    return [...unread.filter(({ tab }) => !records.has(tab.tabId)), ...records.values()];
-  }
+  #known = (): readonly TabRecord[] => [
+    ...(this.#unread ? this.#saved() : []),
+    ...this.#store.deviceTabs!.records.values(),
+  ];
 
   /** Of a Guest tab nothing is saved but that it was closed, until the Home has heard so. */
   #leak() {
@@ -411,7 +414,10 @@ class Order {
       const row = this.#home.rows.get(tabId);
       if (
         (row && (row.closed || row.generation > was.generation)) ||
+        // Of before the Home was restored, when the tab had been opened again.
+        (records.get(tabId)?.tab.generation ?? 1) > was.generation ||
         this.#home.closedGuests.has(tabId) ||
+        this.#unsure.has(tabId) ||
         !this.#live.has(tabId)
       ) {
         if (!this.#browser.pages.has(tabId)) this.#running.delete(tabId);
@@ -481,8 +487,10 @@ class Order {
         const tabId = this.#some(this.#browser.opening.keys());
         if (!tabId) return;
         const works = this.#random.chance(0.7);
-        if (!works) this.#failed.add(tabId);
-        this.#browser.opening.get(tabId)!.end(works);
+        const opening = this.#browser.opening.get(tabId)!;
+        // One that was cancelled can look like one that failed, if its tab is open again by now.
+        if (!works || opening.cancelled) this.#failed.add(tabId);
+        opening.end(works);
         await turn();
         // A page that never came, of a tab nobody had heard of: a client replaced since knew nothing.
         const { records } = this.#store.deviceTabs!;
@@ -498,6 +506,7 @@ class Order {
         const again = atRest.filter((each) => this.#failed.has(each.tabId));
         const tab = this.#some(again.length && this.#random.chance(0.5) ? again : atRest);
         if (!tab || opening.has(tab.tabId)) return;
+        this.#usedAgain(tab.tabId);
         const { tabId, generation = 1, url = "" } = tab;
         const ready = this.#browser.readyLocalProfileIds().has(tab.profile!.profileId);
         this.#browser.slow = this.#random.chance(0.35);
@@ -606,14 +615,14 @@ class Order {
           return;
         const { tabId } = row;
         if (this.#browser.pages.get(tabId)?.deviceOwned || this.#browser.opening.has(tabId)) return;
-        // Closed in an earlier run, which nobody knows yet, and in use again now.
-        if (this.#known().some(({ tab, closed }) => closed && tab.tabId === tabId))
-          this.#unsure.add(tabId);
+        this.#usedAgain(tabId);
         const [url, title] = [this.#url("agent"), clean(this.#title())];
         this.#home.move(tabId, url, title);
         this.#browser.runForAgent(row, url, title);
         const { generation = 1 } = row;
-        if (this.#store.get(tabId)?.generation !== generation) this.#shown.delete(tabId);
+        const record = this.#store.deviceTabs!.records.get(tabId);
+        if (record?.closed !== false || record.tab.generation !== generation)
+          this.#shown.delete(tabId);
         else this.#shown.set(tabId, { generation, url, title });
         return `${tabId} to ${url}`;
       },
@@ -799,7 +808,9 @@ class Order {
         this.#live.add(tabId);
       }
       const { layout } = structuredClone({ layout: this.#home.layout });
-      const saved = { tabs: this.#home.open(), layout, records: [] };
+      const at = layout.revision;
+      const records = this.#home.open().map((tab) => ({ closed: false as const, tab, at }));
+      const saved = { tabs: [], layout, records };
       const { computerId: deviceId } = this.#home.phone;
       this.#disk = { json: JSON.stringify(SavedTabsSchema.parse(saved)), epoch: 1, deviceId };
     }
@@ -822,11 +833,15 @@ class Order {
       this.#detach();
     }
   }
-  /** Connected, with everything read, answered and heard. */
+  /**
+   * Connected, with everything read, answered and heard, and no agent at work: what overwrites the
+   * address of an agent's page stands until that page moves on or ends.
+   */
   async #rest() {
     if (this.#unread) this.#readDisk();
     if (!this.#online) this.#connect();
     for (const { end } of this.#browser.opening.values()) end(true);
+    for (const tabId of this.#browser.pages.keys()) this.#browser.endManaged(tabId);
     if (!this.#home.profiles.has(this.#other)) this.#browser.eraseProfile(this.#other);
     for (let round = 0; round < 8; round++) {
       await vi.advanceTimersByTimeAsync(2_100);

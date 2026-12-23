@@ -456,6 +456,8 @@ export class LocalTabViews {
     if (tab.state === "closed") {
       this.#presentations.delete(tab.id);
       this.#localIntents.delete(tab.id);
+      // The Home heard where an agent's page went from the page. Now this phone answers for its tab.
+      if (!tab.deviceOwned) this.scheduleSync();
     } else {
       const previous = this.#presentations.get(tab.id);
       const next = phoneTabPresentation(tab, session, offlineStanding);

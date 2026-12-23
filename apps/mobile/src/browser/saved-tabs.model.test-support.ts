@@ -333,7 +333,9 @@ export class ModelBrowser {
   }
   /** The Home ends the page of a tab it runs here itself. */
   endManaged(tabId: TabId) {
-    if (this.pages.get(tabId)?.deviceOwned === false) this.#end(tabId, false);
+    if (this.pages.get(tabId)?.deviceOwned !== false) return;
+    this.#end(tabId, false);
+    this.#changed(tabId);
   }
   /** As `window.close()` in the page. */
   endItself(tabId: TabId) {

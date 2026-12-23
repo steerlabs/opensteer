@@ -456,12 +456,15 @@ export function bindLocalTabs(
       }
     for (const page of running) {
       const tabId = page.surfaceId as TabId;
-      const tab = store.get(tabId);
-      // An agent's page: the Home runs it and lists its tab. Only where it went is noted here.
+      // An agent's page: the Home runs it, and lists its tab or has ended it. Only where it went
+      // is noted here.
       if (page.managed) {
-        const generation = tab?.generation ?? 1;
-        if (tab)
-          store.updateDeviceTabs(() => own.note(tab, { ...whereabouts(page, tab), generation }));
+        const record = own.records.get(tabId);
+        if (record?.closed === false) {
+          const { tab } = record;
+          const now = { ...whereabouts(page, tab), generation: tab.generation };
+          store.updateDeviceTabs(() => own.note(tab, now));
+        }
         continue;
       }
       if (!pages.has(tabId))
