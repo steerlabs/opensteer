@@ -153,6 +153,8 @@ mac:
     - /Contents/Resources/apple-data/
     - /Contents/Resources/personal-runtime/
     - /Contents/Resources/iphone-bridge/
+    - /Contents/Resources/home-exit/
+    - /Contents/Library/HelperTools/opensteer-home-exit$
     - /Contents/Resources/process-supervisor/
     - /Contents/Resources/runner/
     # Chromium `.pak` locale/resource packs are non-executable data already

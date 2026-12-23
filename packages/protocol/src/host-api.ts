@@ -1293,6 +1293,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     ]),
     type: z.literal("mainComputer.change.start"),
   }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("mainComputer.restore.resume"),
+    restoreId: z.string().uuid(),
+  }),
   /** Stops moving Opensteer; this computer stays the main computer. Agents never run it. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1963,6 +1968,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("mainComputer.change.cancel"),
     mainComputer: MainComputerStatusSchema,
   }),
+  z.object({ type: z.literal("mainComputer.restore.resume") }),
   z.object({ type: z.literal("connection.revoke") }),
   z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
   z.object({ type: z.literal("connection.remove") }),
@@ -2991,6 +2997,7 @@ export const hostFeatureCapabilities: Readonly<
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command phone.screen.attach": "unified-phones-v1",
   "command phone.screen.detach": "unified-phones-v1",
+  "command mainComputer.restore.resume": "restore-resume-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
 };

@@ -3,19 +3,21 @@ import { createReadStream, createWriteStream, constants as fsConstants } from "n
 import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
+import { startedDirectly } from "@opensteer/shared/processControl";
 import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
   exportDeployment,
+  prepareRestoredDeployment,
 } from "./deployment-transfer.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
+  deployment-transfer restored
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
@@ -126,6 +128,10 @@ export async function deploymentTransferMain(
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "restored" && rest.length === 0) {
+    await prepareRestoredDeployment(parseHostConfig(environment));
+    return 0;
+  }
   const { values } = parseArgs({
     args: rest,
     options: {
@@ -234,8 +240,7 @@ export async function deploymentTransferMain(
   }
 }
 
-const entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(entry).href) {
+if (startedDirectly(import.meta.url)) {
   deploymentTransferMain(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

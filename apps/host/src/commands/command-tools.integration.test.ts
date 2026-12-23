@@ -1,3 +1,4 @@
+import { agentToolHostRoutePath } from "@opensteer/protocol/agent-tool-relay";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RunFileRelay } from "../agents/run-file-relay.js";
@@ -264,8 +265,13 @@ it("wakes a direct connection on the outcome after approval removed the request 
 it("returns, waits or continues according to the originating task and only delivers a proposal outcome once", async () => {
   const close: (() => Promise<unknown>)[] = [];
   try {
-    const { host, runFor, call, rename } = await commandHome(close);
-    const client = await runFor("approval-required", "command-waits");
+    const { host, machine, task, mcp, call, rename } = await commandHome(close);
+    const { toolsToken } = await dispatchCallerRun(host, machine, {
+      key: "command-waits",
+      title: "command-waits",
+      threadId: await task("command-waits", "approval-required"),
+    });
+    const client = await mcp(new URL(hostInternalRoutePaths.mcp, host.origin), toolsToken);
     const ask = async (name: string, onPending: "return" | "notify" | "hold") => {
       const reply = await call(client, "opensteer_command", { ...rename(name), onPending });
       expect(reply.structuredContent, JSON.stringify(reply.content)).toMatchObject({
@@ -338,6 +344,19 @@ it("returns, waits or continues according to the originating task and only deliv
     await approve(plain.id);
     expect((await read(plain.id)).structuredContent).toMatchObject({
       request: { status: "approved-done" },
+    });
+    // A script can discard its result before the model sees it.
+    const relay = await fetch(new URL(agentToolHostRoutePath, host.origin), {
+      method: "POST",
+      headers: { authorization: `Bearer ${toolsToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        callId: randomUUID(),
+        name: "opensteer_request_read",
+        input: { requestId: plain.id, waitMs: 100 },
+      }),
+    });
+    expect(await relay.json()).toMatchObject({
+      structuredContent: { request: { status: "approved-done" } },
     });
     expect(await deliveries(plain.id)).toEqual([{ status: "waiting" }]);
   } finally {

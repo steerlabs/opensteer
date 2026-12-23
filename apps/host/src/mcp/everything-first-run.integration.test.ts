@@ -164,7 +164,7 @@ integration("a connected agent's first use of a fresh Home", () => {
         const answer = await agent.call(tool, tool === "browser_use" ? { code: "return 1" } : {});
         expect(errorOf(answer), JSON.stringify(answer)).toMatchObject({
           message: "This Home has no browser profile yet.",
-          next: `Create one with opensteer_command {"command":{"type":"browser.profile.create","input":{"name":"<a name>"}}}, then call ${tool} again.`,
+          next: `opensteer_command {"command":{"type":"browser.profile.create","input":{"name":"<a name>"}}} creates a browser profile.`,
         });
       }
 

@@ -482,6 +482,7 @@ export interface HostServerDependencies {
   ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
   /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
   readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
+  readonly resumeRestore?: (restoreId: string) => Promise<void>;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).
@@ -3426,6 +3427,12 @@ export async function createHostServer(
             "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
           retryable: false,
         });
+      case "mainComputer.restore.resume": {
+        if (readmit || !dependencies.resumeRestore)
+          throw new OpensteerError({ code: "not_found", message: "No restored Home is waiting." });
+        await dependencies.resumeRestore(command.restoreId);
+        return { type: command.type };
+      }
       case "mainComputer.change.start":
       case "mainComputer.change.cancel": {
         const mainComputer = dependencies.mainComputer;
@@ -4356,6 +4363,7 @@ export function advertisedCapabilities(
     "task-group-order-v1",
     "task-group-pins-v1",
     "usage-limit-recovery-v1",
+    "restore-resume-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

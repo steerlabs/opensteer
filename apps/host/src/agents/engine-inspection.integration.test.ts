@@ -213,21 +213,22 @@ integration("engine inspection sign-in lifecycle", () => {
       expect((await read())[0]?.catalog.status).toBe("authentication-required");
       await writeFile(state, "happy");
       const recordCatalogs = active.host.store.recordHarnessCatalogs.bind(active.host.store);
-      let blockReplacementWrites = false;
-      const capture = vi
-        .spyOn(active.host.store, "recordHarnessCatalogs")
-        .mockImplementation((input) =>
-          blockReplacementWrites
-            ? Promise.reject(new Error("Injected first replacement write failure"))
-            : recordCatalogs(input),
-        );
+      const capture = vi.spyOn(active.host.store, "recordHarnessCatalogs");
       if (invalidation === "refresh") {
         vi.spyOn(RunnerRegistry.prototype, "inspectHarnesses").mockRejectedValueOnce(
           new Error("Injected first replacement inspection failure"),
         );
         await expect(refresh()).rejects.toThrow("Internal server error");
       } else {
-        blockReplacementWrites = true;
+        // A retry from the first reconnect can finish after drop(). Only a new
+        // connection may supply the ready answer this test is waiting for.
+        let failedGeneration: number | undefined;
+        capture.mockImplementation(async (input) => {
+          failedGeneration ??= input.connectionGeneration;
+          if (input.connectionGeneration === failedGeneration)
+            throw new Error("Injected first replacement write failure");
+          return recordCatalogs(input);
+        });
         active.network.drop();
         await expect
           .poll(() => capture.mock.calls.length, {
@@ -236,7 +237,6 @@ integration("engine inspection sign-in lifecycle", () => {
           .toBeGreaterThan(0);
       }
       expect(await read()).toEqual([]);
-      blockReplacementWrites = false;
       const failedAt = new Date().toISOString();
       active.network.drop();
       await expect

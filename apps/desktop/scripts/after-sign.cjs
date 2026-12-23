@@ -277,6 +277,12 @@ async function verifySignedDesktopContents(context) {
       throw new Error(`Personal runtime Sharp library ${library} has the wrong architecture.`);
     }
   }
+  require("./home-exit-release.cjs").homeExitRelease(
+    join(appPath, "Contents"),
+    false,
+    isDesktopRelease(),
+    { architecture: appArchitectures },
+  );
   require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
     join(appPath, "Contents", "Resources", "iphone-bridge"),
     {

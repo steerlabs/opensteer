@@ -1089,6 +1089,13 @@ export const commandTable: CommandTable = {
     // Moving Opensteer pauses every agent: only the owner can start it.
     requiresHumanApproval: true,
   },
+  "mainComputer.restore.resume": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+  },
   "mainComputer.change.cancel": {
     family: "home",
     scope: "home",
