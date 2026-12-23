@@ -120,6 +120,7 @@ export type OwnerProfileView = z.infer<typeof OwnerProfileViewSchema>;
 export const PersonalSettingsViewSchema = z
   .object({
     ...PersonalSettingsSchema.shape,
+    aiSetup: PersonalSettingsSchema.shape.aiSetup.optional(),
     agentHome: z.object(PersonalSettingsSchema.shape.agentHome.shape),
     idleCompactionPolicy: IdleCompactionPolicyViewSchema.optional(),
     usageLimitRecovery: UsageLimitRecoveryPolicyViewSchema.optional(),

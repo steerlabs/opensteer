@@ -398,6 +398,15 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       },
       { timeout: 20000 },
     );
+    const setupTime = async (home: typeof store) =>
+      (
+        await home.database
+          .selectFrom("personalSettings")
+          .select("aiSetupDoneAt")
+          .executeTakeFirstOrThrow()
+      ).aiSetupDoneAt;
+    const originalSetup = await setupTime(store);
+    expect(originalSetup).not.toBeNull();
     const {
       thread: { id: threadId },
     } = await store.createThread({
@@ -500,6 +509,8 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       },
     );
 
+    expect(await setupTime(host.store)).toEqual(originalSetup);
+
     // A copy for a move or a backup is read on the Linux computer, as it is now.
     await writeFile(join(linuxHome, "AGENTS.md"), "edited on Linux\n");
     const exported = async () => {
@@ -595,6 +606,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
           .select(["agentHomeRebind", "agentHomePath"])
           .executeTakeFirstOrThrow();
         expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localHome });
+        expect(await setupTime(back.host.store)).toEqual(originalSetup);
         expect((await findPersonalSettings(back.host.store.database))?.agentHome.computerId).toBe(
           mac,
         );

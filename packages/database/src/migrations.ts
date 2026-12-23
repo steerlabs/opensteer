@@ -208,6 +208,8 @@ export const backgroundWorkMigrationName = "0254_background_work";
 export const taskListMigrationName = "0255_task_list";
 import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migration.js";
 export { extraModelsMigrationName };
+import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
+export { aiSetupMigrationName };
 import {
   applyWaitingCountContract,
   waitingCountContractMigrationName,
@@ -1975,6 +1977,7 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [aiSetupMigrationName]: { up: applyAiSetup },
             }
           : {}),
       };

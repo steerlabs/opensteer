@@ -1036,6 +1036,29 @@
       }
     },
     {
+      "type": "settings.aiSetup.finish",
+      "family": "settings",
+      "governs": "AI setup completion",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "the shared settings read returns setup completion",
+      "effect": {
+        "where": "database",
+        "why": "notification-state.ts:61: one settings write",
+        "ongoing": false
+      }
+    },
+    {
       "type": "settings.idleCompaction.set",
       "family": "settings",
       "governs": "Claude idle compaction policy",

@@ -954,7 +954,24 @@ const RootStack = createNativeStackNavigator({
           (require("./screens/setup-ai.js") as typeof import("./screens/setup-ai.js"))
             .SetupAiScreen,
       ),
-      options: flow("SetupAi", "Your AI", "done"),
+      options: ({ route, navigation }) =>
+        route.params && "add" in route.params && route.params.add
+          ? flow("SetupAi", "Add an AI", "done")({ navigation })
+          : {
+              presentation: screenPresentations.SetupAi,
+              title: "",
+              // Skip is the one way out; Android would stand a Back arrow beside it.
+              headerBackVisible: false,
+              ...headerActions({
+                right: {
+                  label: "Skip",
+                  // A second tap as this closes would go back from what is under it.
+                  onPress: () => {
+                    if (navigation.isFocused()) navigation.goBack();
+                  },
+                },
+              }),
+            },
     },
     // "Can't wake it?" under a computer that's asleep: what to try, as tall as what it says, over
     // the Welcome or the screen that can't reach it.

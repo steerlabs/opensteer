@@ -57,6 +57,7 @@ export function SetupPage() {
   }, [deploymentId, review]);
 
   const finish = () => {
+    void hostClient.finishAiSetup().catch(() => undefined);
     void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
     if (emitOnboardingTelemetryRef.current) {
       emitOnboardingTelemetryRef.current = false;

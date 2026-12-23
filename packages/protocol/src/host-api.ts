@@ -1018,6 +1018,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     timeZone: TimeZoneSchema,
   }),
   z.strictObject({
+    type: z.literal("settings.aiSetup.finish"),
+    idempotencyKey: idempotencyKeySchema,
+  }),
+  z.strictObject({
     type: z.literal("settings.idleCompaction.set"),
     idempotencyKey: idempotencyKeySchema,
     policy: IdleCompactionPolicySchema,
@@ -1927,6 +1931,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     registered: z.literal(true),
   }),
   z.object({ timeZone: TimeZoneSchema, type: z.literal("viewer.timeZone.update") }),
+  z.object({ type: z.literal("settings.aiSetup.finish") }),
   z.object({
     policy: IdleCompactionPolicyViewSchema,
     type: z.literal("settings.idleCompaction.set"),
@@ -3086,6 +3091,7 @@ export const hostFeatureCapabilities: Readonly<
   "command phone.screen.detach": "unified-phones-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
+  "command settings.aiSetup.finish": "ai-setup-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
   // These shipped together. An older Home starts a task with `thread.create`.
   "command thread.start": "message-execution-v1",

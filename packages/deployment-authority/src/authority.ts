@@ -289,6 +289,7 @@ export const HostCapabilitySchema = z.enum([
    * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
    */
   "usage-limit-recovery-v1",
+  "ai-setup-v1",
   "restore-resume-v1",
   /**
    * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it

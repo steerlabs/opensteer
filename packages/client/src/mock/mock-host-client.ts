@@ -3547,6 +3547,9 @@ async function executeMockCommand(
     // The preview's agents have no clock of the person's to keep.
     case "viewer.timeZone.update":
       return rpcSuccess({ timeZone: command.timeZone, type: command.type });
+    case "settings.aiSetup.finish":
+      client.finishAiSetup();
+      return rpcSuccess({ type: command.type });
     case "settings.idleCompaction.set":
       client.setIdleCompactionPolicy(command.policy);
       return rpcSuccess({ type: command.type, policy: command.policy });
@@ -6381,6 +6384,12 @@ export class MockHostClient implements HostClient {
     return thread;
   }
 
+  async finishAiSetup(): Promise<void> {
+    await this.dispatch({
+      type: "settings.aiSetup.finish",
+      idempotencyKey: `ai-setup:${Date.now()}`,
+    });
+  }
   async setIdleCompactionPolicy(
     policy: import("@opensteer/core").IdleCompactionPolicy,
   ): Promise<void> {
@@ -10787,8 +10796,15 @@ class MockHostState {
 
   private setAuthenticationCatalog(harness: HarnessSummary, ready: boolean): void {
     const catalog = mockAccountCatalog(harness, ready);
+    const settings = this.snapshot.personalSettings;
     this.update({
       ...this.snapshot,
+      personalSettings:
+        settings &&
+        catalog.status === "ready" &&
+        catalog.models.some((model) => !model.unavailableReason)
+          ? { ...settings, aiSetup: "done" }
+          : settings,
       environments: this.snapshot.environments.map((environment) =>
         environment.id === harness.environmentId
           ? {
@@ -16799,6 +16815,13 @@ class MockHostState {
     this.update(this.snapshot);
   }
 
+  finishAiSetup(): void {
+    if (this.snapshot.personalSettings)
+      this.update({
+        ...this.snapshot,
+        personalSettings: { ...this.snapshot.personalSettings, aiSetup: "done" },
+      });
+  }
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): void {
     if (this.snapshot.personalSettings)
       this.update({
@@ -17869,7 +17892,12 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     deploymentShape: { kind: "personal" },
     deploymentId: "dep_00000000-0000-4000-8000-000000000001",
     sessionId: createId("authSession"),
-    personalSettings: { ownerId: mockUserId, agentHome: mockPersonalFolder, voiceThreadId: null },
+    personalSettings: {
+      aiSetup: "done",
+      ownerId: mockUserId,
+      agentHome: mockPersonalFolder,
+      voiceThreadId: null,
+    },
     can: { createTasks: true, useVoice: true, manageComputers: true, managePrivateResources: true },
     environments: [
       {

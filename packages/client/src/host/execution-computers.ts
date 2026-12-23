@@ -366,14 +366,15 @@ export function resolveComposerExecution(
             .map(({ id }) => id),
         )
       : null;
-  const defaultPlacement = environmentTakingTasks
-    ? (placements.find(
+  // As the Home picks for new work (`selectionForExecutionComputer`): the default account, else
+  // any a default may use, so the first AI someone signs in to is the one a task starts on.
+  const usable = environmentTakingTasks
+    ? placements.filter(
         (option) =>
-          automaticallyRunnable(option) &&
-          option.defaultAccount &&
-          (mainIds === null || mainIds.has(option.environmentId)),
-      ) ?? null)
-    : null;
+          automaticallyRunnable(option) && (mainIds === null || mainIds.has(option.environmentId)),
+      )
+    : [];
+  const defaultPlacement = usable.find((option) => option.defaultAccount) ?? usable[0] ?? null;
   const selection = environmentTakingTasks
     ? composerExecutionSelection({
         chosen: activeChosen,

@@ -82,9 +82,7 @@ export function AiSettingsForm(
   return (
     <>
       <Button label="Choose account and model" onPress={() => props.onChooseModel?.()} />
-      {props.onSetUpAi ? (
-        <Button label="Set up AI plans" onPress={() => props.onSetUpAi?.()} />
-      ) : null}
+      {props.onSetUpAi ? <Button label="Add an AI" onPress={() => props.onSetUpAi?.()} /> : null}
       {props.aiAccounts ? (
         <Accounts
           form={props.aiAccounts}

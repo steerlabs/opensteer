@@ -1493,6 +1493,7 @@ export interface HostClient extends TabsClient {
 
   loadDoneTasks(deploymentId?: string): Promise<void>;
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
+  finishAiSetup(): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setUsageLimitRecoveryPolicy(
     policy: import("@opensteer/core").UsageLimitRecoveryPolicy,
