@@ -11,7 +11,7 @@ import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/hos
  * - the places to go (Tabs, Connected agents) lose their order, open the wrong
  *   place, or the one in front is not marked; a Tasks place comes back beside
  *   New task, though Home is a new task and the tasks are this list;
- * - Done or Scheduled go missing from the end of Recent, now that Home has no
+ * - Done or Scheduled go missing from the end of Tasks, now that Home has no
  *   links of its own to them;
  * - Tabs comes back as a list of tabs, or the places that moved to the Home's
  *   page (Automations, Apps) come back as rows of their own;
@@ -36,8 +36,8 @@ const harness = vi.hoisted(() => ({
   viewport: { top: -100, bottom: 5000 },
   /** The tabs open, in the Host's order. */
   order: [] as string[],
-  /** The tabs an agent is acting in right now. */
-  acting: new Set<string>(),
+  /** How many of them an agent is acting in right now. */
+  acting: 0,
   account: {
     available: true,
     detail: null,
@@ -358,14 +358,7 @@ vi.mock("@opensteer/client/react", async (load) => ({
   useAgentSignIns: () => harness.signIns,
   useTabStrip: () => ({ ordered: harness.order }),
   useTabsSyncing: () => false,
-}));
-// Each tab's occupants, as its acting dot reads them.
-vi.mock("@opensteer/client/host", async (load) => ({
-  ...(await load<typeof import("@opensteer/client/host")>()),
-  placeByKey: (_snapshot: unknown, key: string) =>
-    harness.order.includes(key)
-      ? { occupants: [{ acting: harness.acting.has(key), threadId: `thr_${key}` }] }
-      : undefined,
+  useActingTabCount: () => harness.acting,
 }));
 
 const { SidebarPanel } = await import("./sidebar-panel.js");
@@ -377,7 +370,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   harness.order = [];
-  harness.acting = new Set();
+  harness.acting = 0;
   harness.agents = [];
   harness.signIns = [];
   harness.viewport = { top: -100, bottom: 5000 };
@@ -805,7 +798,7 @@ describe("the Tabs row", () => {
 
   it("says how many open tabs an agent is acting in right now", async () => {
     harness.order = ["tab_a", "tab_b", "tab_c"];
-    harness.acting = new Set(["tab_a", "tab_c", "tab_gone"]);
+    harness.acting = 2;
     const { container } = await panel();
     const row = control(container, /^Tabs\b/u);
     expect(row.getAttribute("aria-label")).toBe("Tabs, 3 open, 2 with agents working");
@@ -821,7 +814,7 @@ describe("the Tabs row", () => {
 
   it("works the same docked beside the screens", async () => {
     harness.order = ["tab_a"];
-    harness.acting = new Set(["tab_a"]);
+    harness.acting = 1;
     const { actions: chosen, container } = await panel({
       destination: "Tabs",
       docked: true,
@@ -883,15 +876,15 @@ describe("the drawer's head and recent tasks", () => {
     expect(chosen.onHome).toHaveBeenCalledOnce();
   });
 
-  it("lists the open tasks plainly under Recent", async () => {
+  it("lists the open tasks plainly under Tasks", async () => {
     const { container } = await panel();
     const rows = [...container.querySelectorAll<HTMLElement>("[data-task]")];
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.dataset["plain"] === "true")).toBe(true);
-    expect(container.textContent).toContain("Recent");
+    expect(container.textContent).toContain("Tasks");
   });
 
-  it("lists the person's Pinned first, under its own heading, then Recent", async () => {
+  it("lists the person's Pinned first, under its own heading, then Tasks", async () => {
     const { container } = await panel({ pinned: true });
     const list = taskList((harness.host as MockHostClient).getSnapshot());
     expect(list.pinned).toHaveLength(1);
@@ -902,7 +895,7 @@ describe("the drawer's head and recent tasks", () => {
     const text = container.textContent ?? "";
     const [pinned] = listItemRows(list.pinned);
     expect(text.indexOf("Pinned")).toBeLessThan(text.indexOf(pinned!.title));
-    expect(text.indexOf(pinned!.title)).toBeLessThan(text.indexOf("Recent"));
+    expect(text.indexOf(pinned!.title)).toBeLessThan(text.indexOf("Tasks"));
     // Without a pinned task there is no Pinned heading at all.
     const plain = await panel();
     expect(plain.container.textContent).not.toContain("Pinned");
@@ -947,7 +940,7 @@ describe("the drawer's head and recent tasks", () => {
     ).toBe(true);
   });
 
-  it("ends Recent with Scheduled, which opens the tasks set to run on their own", async () => {
+  it("ends Tasks with Scheduled, which opens the tasks set to run on their own", async () => {
     const { actions: chosen, container } = await panel();
     const scheduled = control(container, /^Scheduled$/u);
     const lastTask = [...container.querySelectorAll("[data-task]")].at(-1)!;
@@ -993,7 +986,7 @@ describe("closing the drawer", () => {
     act(() => control(container, /^Tabs\b/u).click());
     expect(chosen.close).not.toHaveBeenCalled();
     const recent = [...container.querySelectorAll("span")].find(
-      (span) => span.textContent === "Recent",
+      (span) => span.textContent === "Tasks",
     )!;
     act(() => recent.click());
     expect(chosen.close).toHaveBeenCalledOnce();
@@ -1003,7 +996,7 @@ describe("closing the drawer", () => {
     const { actions: chosen, container } = await panel({ docked: true, width: 260 });
     expect(container.querySelector('[aria-label="Close"]')).toBeNull();
     const recent = [...container.querySelectorAll("span")].find(
-      (span) => span.textContent === "Recent",
+      (span) => span.textContent === "Tasks",
     )!;
     act(() => recent.click());
     expect(chosen.close).not.toHaveBeenCalled();
@@ -1133,7 +1126,7 @@ describe("task groups", () => {
     expect(menu(third!).dataset["menu"]).not.toContain("Move up");
   });
 
-  it("makes the first group from Recent, renames, starts in it, moves and confirms deletion", async () => {
+  it("makes the first group from Tasks, renames, starts in it, moves and confirms deletion", async () => {
     const host = await start();
     const { container, actions } = await panel({ host });
     await choose(container, /^Task list options$/, "create");
@@ -1202,7 +1195,7 @@ describe("task groups", () => {
     ).toEqual(expect.arrayContaining(tasks.map((row) => row.threadId)));
   });
 
-  it("pins a whole group among pinned tasks, and takes it and its tasks back to the top of Recent", async () => {
+  it("pins a whole group among pinned tasks, and takes it and its tasks back to the top of Tasks", async () => {
     const host = await start();
     const [first, second, third] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
     const id = await host.createTaskGroup("Sales", first!.threadId);
@@ -1211,11 +1204,11 @@ describe("task groups", () => {
     const { container } = await panel({ host });
     const place = (title: string) => container.textContent!.indexOf(title);
     const pinnedIds = () => taskList(host.getSnapshot()).pinned.map((item) => item.id);
-    expect(place("Recent")).toBeLessThan(place("Sales"));
+    expect(place("Tasks")).toBeLessThan(place("Sales"));
 
     await choose(container, /^More actions for Sales$/, "pin");
     await act(async () => vi.waitFor(() => expect(pinnedIds()).toEqual([id, third!.threadId])));
-    const drawn = ["Pinned", "Sales", first!.title, second!.title, third!.title, "Recent"];
+    const drawn = ["Pinned", "Sales", first!.title, second!.title, third!.title, "Tasks"];
     expect(drawn.filter((words) => place(words) < 0)).toEqual([]);
     expect([...drawn].sort((a, b) => place(a) - place(b))).toEqual(drawn);
     expect(container.querySelector('[data-choice="pin"]')).toBeNull();
@@ -1229,10 +1222,10 @@ describe("task groups", () => {
     await act(async () => vi.waitFor(() => expect(pinnedIds()).toEqual([third!.threadId, id])));
     await press(container, /^Sales, 2 tasks/);
     expect(place(first!.title)).toBe(-1);
-    expect(place("Sales")).toBeLessThan(place("Recent"));
+    expect(place("Sales")).toBeLessThan(place("Tasks"));
     await press(container, /^Sales, 2 tasks/);
 
-    // A task removed from it goes atop Recent: its person pinned the group.
+    // A task removed from it goes atop Tasks: its person pinned the group.
     await press(container, new RegExp(`^${second!.title}: Move to group$`));
     await press(container, /^Remove from group$/);
     await act(async () =>

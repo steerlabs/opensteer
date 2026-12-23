@@ -202,6 +202,8 @@ function activeView(
       detail,
       progress: { text: `Waiting for Opensteer to open on ${name}…`, percent: null },
     };
+  if (operation.state === "installing" && state?.preparing && input.failure === null)
+    return { headline, detail, progress: { text: "Getting ready to restart…", percent: 100 } };
   if (operation.state === "installing" || state === null || input.failure !== null)
     return { headline, detail, progress: { text: "Restarting…", percent: null } };
   if (operation.state === "pending")

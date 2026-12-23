@@ -162,6 +162,39 @@ describe("a group's fold", () => {
   });
 });
 
+it("wears a task's row: a mark, its name, then its count and state, stepping back as its tasks do", async () => {
+  await mount("/");
+  const quiet = taskList(client.getSnapshot())
+    .open.filter((task) => task.quiet && !task.done)
+    .slice(0, 2)
+    .map((task) => task.threadId);
+  expect(quiet).toHaveLength(2);
+  let groups!: Awaited<ReturnType<typeof grouped>>;
+  await act(async () => void (groups = await grouped(client)));
+  await settle();
+  await click(toggle("Sales"));
+  // A task in it asks the person something: the count, then its dot where a task's stands.
+  expect([...toggle("Sales").children].map((part) => part.className)).toEqual([
+    "task-mark task-mark--20",
+    "side-group__label",
+    "side-group__count",
+    "task-state task-state--asking",
+  ]);
+  expect(heading("Sales")!.classList.contains("is-quiet")).toBe(false);
+  // With only settled and seen tasks, it steps back with them; and forward for the open one.
+  await act(async () => {
+    for (const threadId of quiet)
+      await client.placeTask(threadId, { pinned: false, groupId: groups.hiring, after: null });
+  });
+  await until("Hiring never stepped back", () =>
+    expect(heading("Hiring")!.classList.contains("is-quiet")).toBe(true),
+  );
+  await act(async () => goTo!(`/tasks/${quiet[0]!}`));
+  await until("Hiring never stepped forward", () =>
+    expect(heading("Hiring")!.classList.contains("is-quiet")).toBe(false),
+  );
+});
+
 it("names a group once: a name another group has says so and waits", async () => {
   await mount("/");
   let groups!: Awaited<ReturnType<typeof grouped>>;
@@ -213,7 +246,7 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   await act(async () => goTo!("/"));
   await settle();
   expect(line()).toMatch(/ Add to group$/u);
-  expect(element(".side-list").firstElementChild).toBe(draftRow());
+  expect(element(".side-tasks-head").nextElementSibling).toBe(draftRow());
 });
 
 describe("where a new task goes", () => {
@@ -252,7 +285,7 @@ describe("where a new task goes", () => {
     await choose("Remove from group");
     expect(line()).toBe(`${before} Add to group`);
     expect(groupName()).toBe(button);
-    expect(element(".side-list").firstElementChild).toBe(draftRow());
+    expect(element(".side-tasks-head").nextElementSibling).toBe(draftRow());
 
     await choose("Hiring");
     await pressEnter(field);
@@ -374,7 +407,7 @@ describe("where a new task goes", () => {
     await act(async () => client.deleteTaskGroup(groups.sales));
     await settle();
     expect(line()).toMatch(/ Add to group$/u);
-    expect(element(".side-list").firstElementChild).toBe(draftRow());
+    expect(element(".side-tasks-head").nextElementSibling).toBe(draftRow());
   });
 
   it("offers the way out only of a group it is in, and never being in none as a choice", async () => {
@@ -435,13 +468,13 @@ const saying =
   };
 
 describe("a pinned group", () => {
-  /** The list as drawn: each task by ID, each group as `# name`, and the line under Pinned. */
+  /** The list as drawn: each task by ID, each group as `# name`, and the two headings. */
   const drawn = () =>
     [...element(".side-section--tasks .side-list").children].flatMap((entry) =>
       entry.matches(".side-pinned")
         ? ["Pinned"]
-        : entry.matches(".side-rule")
-          ? ["—"]
+        : entry.matches(".side-tasks-head")
+          ? ["Tasks"]
           : entry.matches(".side-group")
             ? [`# ${entry.querySelector(".side-group__name")!.textContent}`]
             : entry instanceof HTMLElement && entry.dataset.threadId
@@ -466,18 +499,25 @@ describe("a pinned group", () => {
     await act(async () => void (groups = await grouped(client)));
     await settle();
     const [first, second] = groups.tasks as [string, string];
-    expect(drawn().slice(0, 4)).toEqual(["# Hiring", "# Sales", first, second]);
+    expect(drawn().slice(0, 5)).toEqual(["Tasks", "# Hiring", "# Sales", first, second]);
 
     await chooseFor("Sales", "Pin");
     await until("Sales went to Pinned", () =>
-      expect(drawn().slice(0, 6)).toEqual(["Pinned", "# Sales", first, second, "—", "# Hiring"]),
+      expect(drawn().slice(0, 6)).toEqual([
+        "Pinned",
+        "# Sales",
+        first,
+        second,
+        "Tasks",
+        "# Hiring",
+      ]),
     );
     // The group is what was pinned: its tasks are in it, each with its own Pin.
     expect(taskList(client.getSnapshot()).open.filter(({ pinned }) => pinned).length).toBe(0);
     expect(row(first)!.classList.contains("side-task--grouped")).toBe(true);
 
     await click(toggle("Sales"));
-    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Sales", "—", "# Hiring"]);
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Sales", "Tasks", "# Hiring"]);
     await click(toggle("Sales"));
     await click(element('[aria-label="New task in Sales"]'));
     expect(line()).toMatch(/ in Sales$/u);
@@ -494,36 +534,36 @@ describe("a pinned group", () => {
 
     await chooseFor("Sales", "Unpin");
     await until("Pinned went with its last group", () => expect(drawn()).not.toContain("Pinned"));
-    expect(drawn().slice(0, 4)).toEqual(["# Sales", first, second, "# Hiring"]);
+    expect(drawn().slice(0, 5)).toEqual(["Tasks", "# Sales", first, second, "# Hiring"]);
   });
 
-  it("steps across the line under Pinned with ⌘↑ and ⌘↓, as a task does", async () => {
+  it("steps across the Tasks heading with ⌘↑ and ⌘↓, as a task does", async () => {
     await mount("/");
     let groups!: Awaited<ReturnType<typeof grouped>>;
     await act(async () => void (groups = await grouped(client)));
     await settle();
     // With nothing pinned there is no Pinned to step into: the menu pins.
     await step(toggle("Hiring"), "ArrowUp");
-    expect(drawn()[0]).toBe("# Hiring");
+    expect(drawn().slice(0, 2)).toEqual(["Tasks", "# Hiring"]);
 
     const [first] = groups.tasks as [string, string];
     await act(async () => client.placeTask(first, { pinned: true, after: null }));
     await until("the task went to Pinned", () =>
-      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", "# Hiring"]),
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", "# Hiring"]),
     );
     await step(toggle("Hiring"), "ArrowUp");
-    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "# Hiring", "—"]);
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "# Hiring", "Tasks"]);
     expect(announced()).toBe("In Pinned, 2 of 2");
     expect(taskList(client.getSnapshot()).groups[0]).toMatchObject({
       id: groups.hiring,
       pinned: true,
     });
     await step(toggle("Hiring"), "ArrowUp");
-    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Hiring", first, "—"]);
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Hiring", first, "Tasks"]);
     await step(toggle("Hiring"), "ArrowDown");
     await step(toggle("Hiring"), "ArrowDown");
-    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", "# Hiring"]);
-    expect(announced()).toMatch(/^In Recent, 1 of \d+$/u);
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", "# Hiring"]);
+    expect(announced()).toMatch(/^In Tasks, 1 of \d+$/u);
   });
 
   it("is not offered by a Home that pins none", async () => {
@@ -533,7 +573,7 @@ describe("a pinned group", () => {
     await act(async () => client.placeTask(groups.tasks[0]!, { pinned: true, after: null }));
     await settle();
     const before = drawn();
-    expect(before.slice(0, 4)).toEqual(["Pinned", groups.tasks[0], "—", "# Hiring"]);
+    expect(before.slice(0, 4)).toEqual(["Pinned", groups.tasks[0], "Tasks", "# Hiring"]);
     const move = vi.spyOn(client, "moveTaskGroup");
     await step(toggle("Hiring"), "ArrowUp");
     expect(move).not.toHaveBeenCalled();

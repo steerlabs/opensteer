@@ -1,5 +1,6 @@
 import { displayHost, pickablePlaces, placeItemKey } from "@opensteer/client/composer-shelf";
 import type { HostClient, PlaceItem } from "@opensteer/client/host";
+import { useListedPlaces } from "@opensteer/client/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -23,17 +24,18 @@ export function PlaceSheet(props: {
   readonly places: DraftPlaces;
 }): ReactNode {
   const { places } = props;
+  const listed = useListedPlaces(places.hostClient);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () =>
       new Set(
-        places.listed.flatMap((place) => {
+        listed.flatMap((place) => {
           const key = placeItemKey(place);
           return key !== null && places.includes(place) ? [key] : [];
         }),
       ),
   );
-  const shown = useMemo(() => pickablePlaces(places.listed, query), [places.listed, query]);
+  const shown = useMemo(() => pickablePlaces(listed, query), [listed, query]);
   const sections = useMemo(
     () =>
       [
@@ -52,7 +54,7 @@ export function PlaceSheet(props: {
     });
   const done = () => {
     const adding: PlaceItem[] = [];
-    for (const place of places.listed) {
+    for (const place of listed) {
       const key = placeItemKey(place);
       if (key === null) continue;
       const included = places.includes(place);

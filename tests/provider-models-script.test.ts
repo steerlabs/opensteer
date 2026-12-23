@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { modelMetadataSchema } from "../apps/runner/src/harness/model-metadata.js";
-import { importProviderModels } from "../scripts/provider-models.js";
+import { importProviderModels, newerProviderModels } from "../scripts/provider-models.js";
 
 const select = (id: string, values: readonly string[], extra = {}) => ({
   id,
@@ -174,6 +174,49 @@ it("moves an alias to the model that has it now, and keeps ours only while nobod
     "Six",
     undefined,
   ]);
+});
+
+it("leaves out a choice Claude Code does not have on that model", () => {
+  const levels = select("effort", ["low", "high", "max"]);
+  const fast = { id: "fastMode", label: "Fast Mode", type: "boolean" };
+  const { providers } = importProviderModels({
+    ...input,
+    providers: {
+      ...input.providers,
+      claudeAgent: {
+        profiles: { old: { capabilities: { optionDescriptors: [levels, fast] } } },
+        models: ["claude-opus-4-8", "claude-opus-4-5"].map((slug) => ({
+          slug,
+          name: slug,
+          status: "legacy",
+          profile: "old",
+        })),
+      },
+    },
+  });
+  const values = (index: number) =>
+    providers.claude.models[index]?.options?.map((option) =>
+      option.type === "select" ? option.values.map(({ value }) => value) : option.id,
+    );
+  expect(values(0)).toEqual([["low", "high", "max"], "fast"]);
+  expect(values(1)).toEqual([["low", "high"]]);
+});
+
+it("dates a change under the same T3 date a little later, and still takes the next one", () => {
+  const imported = importProviderModels(input);
+  const renamed = importProviderModels({
+    ...input,
+    providers: { ...input.providers, antigravity: claude },
+  });
+  expect(newerProviderModels(imported, imported)).toBeUndefined();
+  const changed = newerProviderModels(imported, renamed);
+  expect(changed?.updatedAt).toBe("2026-01-02T00:00:00.001Z");
+  // T3 still carries its own date, which must not read as older than ours.
+  expect(newerProviderModels(changed!, renamed)).toBeUndefined();
+  expect(newerProviderModels(changed!, imported)?.updatedAt).toBe("2026-01-02T00:00:00.002Z");
+  const next = { ...imported, updatedAt: "2026-01-02T00:00:01Z" };
+  expect(newerProviderModels(changed!, next)).toBe(next);
+  expect(() => newerProviderModels(next, imported)).toThrow("Refusing older model metadata");
 });
 
 it("fails closed on missing providers, profiles, incompatible schemas and duplicate IDs", () => {

@@ -1632,6 +1632,9 @@ export interface HostClient extends TabsClient {
   ): () => void;
   placeActivity(placeKey: string): readonly PlaceActivity[];
   subscribePlaceActivity(placeKey: string, listener: () => void): () => void;
+  /** Every place with an agent present now, and any change to them (`actingTabCount`). */
+  activePlaces(): Iterable<string>;
+  subscribeActivePlaces(listener: () => void): () => void;
   /** Newest ordered place.entered for this nonterminal Run, independent of loaded history. */
   runPlace(runId: string): import("./run-place.js").RunPlace | null;
   subscribeRunPlace(runId: string, listener: () => void): () => void;

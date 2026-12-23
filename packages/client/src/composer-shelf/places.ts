@@ -1,5 +1,6 @@
 import { DeviceIdSchema, PlaceContentPartSchema, type PlaceContentPart } from "@opensteer/core";
 import { browserPagePart } from "../host/pending-send.js";
+import type { HostSnapshot } from "../host/client.js";
 import type { PlaceItem } from "../host/places.js";
 
 /**
@@ -132,6 +133,21 @@ export function listedPlacePart(place: PlaceItem): PlaceContentPart | null {
     title: place.title,
     url: place.tab.url,
   });
+}
+
+/**
+ * Whether a message can take this place from a list now. An older Home knows a page only by its
+ * session, which a list does not tell.
+ */
+export function isListable(
+  place: PlaceItem,
+  home: Pick<HostSnapshot, "pageByTabAvailable">,
+): boolean {
+  return (
+    place.availability !== "unavailable" &&
+    (place.kind !== "page" || home.pageByTabAvailable !== false) &&
+    listedPlacePart(place) !== null
+  );
 }
 
 /** An app reference names the enrolled source computer, independently of where the task runs. */

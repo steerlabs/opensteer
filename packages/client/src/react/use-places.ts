@@ -1,11 +1,17 @@
 import { workspaceBrowsers } from "../host/browser-controller.js";
+import { isListable } from "../composer-shelf/places.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { TabId } from "@opensteer/core";
 import type { RunPlace } from "../host/run-place.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { placeList, placeByKey, type PlaceItem } from "../host/places.js";
 import { actingOccupants, type PlaceActivity } from "../host/place-activity.js";
-import { placeAgents, samePlaceAgents, type PlaceAgents } from "../host/place-agents.js";
+import {
+  actingTabCount,
+  placeAgents,
+  samePlaceAgents,
+  type PlaceAgents,
+} from "../host/place-agents.js";
 import { runPlaceDestination, runPlaceSessionId } from "../host/run-place.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
@@ -15,6 +21,16 @@ const noPlaces: readonly PlaceItem[] = [];
 /** Every listed tab as drawn, in layout order. */
 export function usePlaceList(hostClient: HostClient | null, enabled = true) {
   return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
+}
+const selectPagesNamed = (snapshot: HostSnapshot) => snapshot.pageByTabAvailable !== false;
+/** Every place a message can take from a list now, in the sidebar's order. */
+export function useListedPlaces(hostClient: HostClient | null, enabled = true) {
+  const places = usePlaceList(hostClient, enabled);
+  const pageByTabAvailable = useHostSelectorWhen(hostClient, enabled, selectPagesNamed, true);
+  return useMemo(
+    () => places.filter((place) => isListable(place, { pageByTabAvailable })),
+    [pageByTabAvailable, places],
+  );
 }
 function subscribePlace(hostClient: HostClient, key: string | null, listener: () => void) {
   if (key === null) return () => {};
@@ -70,6 +86,23 @@ function useActivitySource(hostClient: HostClient, placeKey: string) {
 export function usePlaceActivity(hostClient: HostClient, placeKey: string) {
   const { subscribe, getSnapshot } = useActivitySource(hostClient, placeKey);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** How many tabs an agent works in now, for any control that opens Tabs. */
+export function useActingTabCount(hostClient: HostClient): number {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const host = hostSnapshotStore(hostClient).subscribe(listener);
+      const activity = hostClient.subscribeActivePlaces(listener);
+      return () => {
+        host();
+        activity();
+      };
+    },
+    [hostClient],
+  );
+  const get = useCallback(() => actingTabCount(hostClient), [hostClient]);
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 type ActingTask = Pick<PlaceActivity, "threadId">;

@@ -259,7 +259,7 @@ it("opens only groups with matches and restores the collapsed list after search"
   }
 });
 
-it("lists a pinned group under Pinned, before Recent, and finds its tasks there", async () => {
+it("lists a pinned group under Pinned, before Tasks, and finds its tasks there", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   const [first, second, third] = taskList(client.getSnapshot()).open.filter((row) => !row.done);
@@ -277,13 +277,13 @@ it("lists a pinned group under Pinned, before Recent, and finds its tasks there"
   const place = (words: string) => node.textContent!.indexOf(words);
   try {
     await draw("");
-    const drawn = ["Pinned", second!.title, "Sales", first!.title, "Recent", third!.title];
+    const drawn = ["Pinned", second!.title, "Sales", first!.title, "Tasks", third!.title];
     expect(drawn.filter((words) => place(words) < 0)).toEqual([]);
     expect([...drawn].sort((a, b) => place(a) - place(b))).toEqual(drawn);
     await draw(first!.title);
     expect(node.textContent).toContain("Sales");
     expect(place("Pinned")).toBeLessThan(place(first!.title));
-    expect(node.textContent).not.toContain("Recent");
+    expect(node.textContent).not.toContain("Tasks");
   } finally {
     act(() => root.unmount());
     client.dispose();

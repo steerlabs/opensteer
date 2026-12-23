@@ -1,36 +1,5 @@
-import { actingOccupants, placeByKey, type HostClient } from "@opensteer/client/host";
-import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
-import type { TabId } from "@opensteer/core";
-import { useCallback, useSyncExternalStore } from "react";
-
-/** Open tabs an agent is acting in right now, read as each tab's acting dot reads it. */
-export function useTabsAtWork(hostClient: HostClient, tabIds: readonly TabId[]): number {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const releases = [
-        hostClient.getSnapshot().tabs.subscribe(listener),
-        ...tabIds.map((tabId) => hostClient.subscribePlaceActivity(tabId, listener)),
-      ];
-      return () => {
-        for (const release of releases) release();
-      };
-    },
-    [hostClient, tabIds],
-  );
-  const read = useCallback(() => {
-    const snapshot = hostClient.getSnapshot();
-    return tabIds.filter((tabId) => {
-      const place = placeByKey(snapshot, tabId);
-      return (
-        place !== undefined &&
-        actingOccupants(place.occupants, hostClient.placeActivity(tabId)).some(
-          (occupant) => occupant.acting,
-        )
-      );
-    }).length;
-  }, [hostClient, tabIds]);
-  return useSyncExternalStore(subscribe, read, read);
-}
+import type { HostClient } from "@opensteer/client/host";
+import { useActingTabCount, useTabStrip, useTabsSyncing } from "@opensteer/client/react";
 
 /** What a glance at Tabs says: how many are open, and in how many an agent is acting. */
 export interface TabsGlance {
@@ -41,10 +10,9 @@ export interface TabsGlance {
 
 /** Tabs at a glance, for any control that opens Tabs and says what is there. */
 export function useTabsGlance(hostClient: HostClient): TabsGlance {
-  const order = useTabStrip(hostClient).ordered;
-  const syncing = useTabsSyncing(hostClient) && order.length === 0;
-  const working = useTabsAtWork(hostClient, order);
-  return { open: syncing ? null : order.length, working };
+  const open = useTabStrip(hostClient).ordered.length;
+  const syncing = useTabsSyncing(hostClient) && open === 0;
+  return { open: syncing ? null : open, working: useActingTabCount(hostClient) };
 }
 
 /** "Tabs, 3 open, 1 with agents working": the name of a control that opens Tabs. */

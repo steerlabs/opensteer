@@ -4,10 +4,8 @@ import {
   composerShelf,
   isInlineImageType,
   listedPlacePart,
-  pickablePlaces,
   placeItemKey,
   placePartKey,
-  recentPlaces,
   withoutPlace,
   withPlace,
   type ComposerShelf,
@@ -16,8 +14,15 @@ import {
   type ShelfPlaceState,
   type ShelfTransfer,
 } from "@opensteer/client/composer-shelf";
-import type { HostClient, HostSnapshot, PlaceIcon, PlaceItem } from "@opensteer/client/host";
-import { useHostSelectorWhen, usePlaceList } from "@opensteer/client/react";
+import {
+  placeList,
+  sameItems,
+  type HostClient,
+  type HostSnapshot,
+  type PlaceIcon,
+  type PlaceItem,
+} from "@opensteer/client/host";
+import { useHostSelectorWhen } from "@opensteer/client/react";
 import type { BrowserPageContentPart, PlaceContentPart } from "@opensteer/core";
 import { useCallback, useMemo, useState } from "react";
 import { pageIdentity } from "../../browser/surface-route.js";
@@ -51,13 +56,13 @@ export interface ShelfPlace {
  * named as it was listed then. The page in front of the person (`offered`) is
  * included too, quietly, unless they take it off: that holds for this message
  * and this page only, and another page or the next message brings it back.
+ *
+ * Agents change tabs all day, and the whole bar is drawn again with what this
+ * gives, so it follows only the places the draft holds. Whatever offers the
+ * others (`+`, `@`, the sheet) follows them itself.
  */
 export interface DraftPlaces {
   readonly hostClient: HostClient | null;
-  /** Every place a message can carry now, in the sidebar's order. */
-  readonly listed: readonly PlaceItem[];
-  /** The few most likely meant, newest first. */
-  readonly recent: readonly PlaceItem[];
   /** What the shelf shows: the page in front first, then the draft's own. */
   readonly shown: readonly ShelfPlace[];
   /** How many places were chosen for this message. */
@@ -77,8 +82,7 @@ export interface DraftPlaces {
 }
 
 const noPlaces: readonly PlaceContentPart[] = [];
-/** An older Home knows a page only by its session, which a list does not tell. */
-const selectPagesNamed = (snapshot: HostSnapshot) => snapshot.pageByTabAvailable !== false;
+const noItems: readonly PlaceItem[] = [];
 const selectTabsKnown = (snapshot: HostSnapshot) => snapshot.loadedResources.includes("tab");
 
 export function useDraftPlaces(input: {
@@ -93,26 +97,6 @@ export function useDraftPlaces(input: {
   const { deploymentId, draftKey, drafts, hostClient, userId } = input;
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const chosen = drafts.readDraft(deploymentId, userId, draftKey)?.places ?? noPlaces;
-  const all = usePlaceList(hostClient);
-  const pagesNamed = useHostSelectorWhen(hostClient, true, selectPagesNamed, true);
-  const listed = useMemo(
-    () =>
-      pickablePlaces(all, "").filter(
-        (place) => (place.kind !== "page" || pagesNamed) && listedPlacePart(place) !== null,
-      ),
-    [all, pagesNamed],
-  );
-  const recent = useMemo(() => recentPlaces(listed), [listed]);
-  const byKey = useMemo(
-    () =>
-      new Map(
-        attachablePlaces(all).flatMap((place) => {
-          const key = placeItemKey(place);
-          return key === null ? [] : [[key, place] as const];
-        }),
-      ),
-    [all],
-  );
   const tabsKnown = useHostSelectorWhen(hostClient, true, selectTabsKnown, false);
   const [declined, setDeclined] = useState<string | null>(null);
 
@@ -124,6 +108,19 @@ export function useDraftPlaces(input: {
     !chosen.some((part) => placePartKey(part) === offeredKey)
       ? offered
       : null;
+
+  // The tabs the draft's places are, as they stand now.
+  const holds = auto !== null || chosen.length > 0;
+  const selectHeld = useCallback(
+    (snapshot: HostSnapshot) => {
+      const keys = new Set((auto === null ? chosen : [auto, ...chosen]).map(placePartKey));
+      return attachablePlaces(placeList(snapshot)).filter((place) =>
+        keys.has(placeItemKey(place) ?? ""),
+      );
+    },
+    [auto, chosen],
+  );
+  const held = useHostSelectorWhen(hostClient, holds, selectHeld, noItems, sameItems);
 
   const current = useCallback(
     () => drafts.readDraft(deploymentId, userId, draftKey)?.places ?? noPlaces,
@@ -195,13 +192,13 @@ export function useDraftPlaces(input: {
     [auto, current],
   );
 
-  const shown = useMemo(
-    (): readonly ShelfPlace[] => [
+  const shown = useMemo((): readonly ShelfPlace[] => {
+    const byKey = new Map(held.map((place) => [placeItemKey(place), place]));
+    return [
       ...(auto === null ? [] : [shownPart(auto, true, byKey, tabsKnown)]),
       ...chosen.map((part) => shownPart(part, false, byKey, tabsKnown)),
-    ],
-    [auto, byKey, chosen, tabsKnown],
-  );
+    ];
+  }, [auto, chosen, held, tabsKnown]);
 
   return useMemo(
     () => ({
@@ -211,8 +208,6 @@ export function useDraftPlaces(input: {
       chosen: chosen.length,
       hostClient,
       includes,
-      listed,
-      recent,
       remove,
       reset,
       restore,
@@ -226,8 +221,6 @@ export function useDraftPlaces(input: {
       chosen.length,
       hostClient,
       includes,
-      listed,
-      recent,
       remove,
       reset,
       restore,
@@ -241,7 +234,7 @@ export function useDraftPlaces(input: {
 function shownPart(
   part: PlaceContentPart,
   auto: boolean,
-  byKey: ReadonlyMap<string, PlaceItem>,
+  byKey: ReadonlyMap<string | null, PlaceItem>,
   tabsKnown: boolean,
 ): ShelfPlace {
   const key = placePartKey(part);

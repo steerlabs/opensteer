@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { placeOf, type PlaceItem } from "../host/places.js";
 import {
   attachablePlaces,
+  isListable,
   listedPlacePart,
   namedPlacePart,
   pickablePlaces,
@@ -112,6 +113,16 @@ describe("draft places", () => {
     expect(
       listedPlacePart(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank")),
     ).toBeNull();
+  });
+
+  it("takes no page from a list for a Home that knows one only by its session", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    const phone = place("phone-1", { kind: "phone", title: "" });
+    for (const home of [{}, { pageByTabAvailable: true }])
+      expect(isListable(listed, home)).toBe(true);
+    expect(isListable(listed, { pageByTabAvailable: false })).toBe(false);
+    expect(isListable(phone, { pageByTabAvailable: false })).toBe(true);
+    expect(isListable({ ...listed, availability: "unavailable" }, {})).toBe(false);
   });
 
   it("offers only places a message can carry, narrowed by title, site or computer", () => {
