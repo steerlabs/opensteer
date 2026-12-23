@@ -162,12 +162,8 @@ export async function issueCloudBrowser(tx: Tx, computerId: CloudComputerId, dep
       deploymentId,
       state: "first",
     })
-    .onConflict((conflict) =>
-      conflict
-        .column("computerId")
-        .where("state", "in", [sql.lit("first" as const), sql.lit("open" as const)])
-        .doNothing(),
-    )
+    // Without naming the index: which one says so changes when a computer may have a second browser.
+    .onConflict((conflict) => conflict.doNothing())
     .execute();
 }
 
@@ -213,7 +209,7 @@ export class CloudBrowsers {
               .where("browser", "=", action.browserId)
               .selectAll()
               .executeTakeFirst()
-          : this.#current(db, deploymentId).selectAll("b").executeTakeFirst(),
+          : this.#current(db, deploymentId, action.browserId).selectAll("b").executeTakeFirst(),
       ),
     );
   }
@@ -225,8 +221,7 @@ export class CloudBrowsers {
     if (options.deviceExit && options.controller)
       this.devices = new DeviceExits(db, options.now, async (tx, row, take) => {
         if (
-          !(await this.#current(tx, row.deploymentId)
-            .where("b.browser", "=", row.browser)
+          !(await this.#current(tx, row.deploymentId, row.browser)
             .select("c.id")
             .forNoKeyUpdate("c")
             .executeTakeFirst())
@@ -240,7 +235,8 @@ export class CloudBrowsers {
     this.options = options;
   }
 
-  #current(db: Db, deploymentId: string) {
+  /** The Home's browser of this id, or its main one. An id that is not its own finds nothing. */
+  #current(db: Db, deploymentId: string, browserId?: string) {
     return db
       .selectFrom("cloudComputerBrowsers as b")
       .innerJoin("cloudComputers as c", "c.id", "b.computerId")
@@ -251,16 +247,19 @@ export class CloudBrowsers {
       .where("c.bootstrapReceiptAt", "is not", null)
       .where("c.deletionRequestedAt", "is", null)
       .where("c.billingStatus", "=", "active")
-      .where("b.state", "in", ["first", "open"]);
+      .where("b.state", "in", ["first", "open"])
+      .where((eb) =>
+        browserId === undefined ? eb("b.main", "=", true) : eb("b.browser", "=", browserId),
+      );
   }
   /**
-   * Gives a suspended computer a browser that exists already, in place of its own that nobody has
-   * opened: one whose disk another browser service hands over, under the id written on that disk. It
-   * keeps the allocation of the one it replaces, which no browser service has seen. In two steps,
-   * because the browser service takes that disk only while nothing has asked it for the id. Without
-   * `key` it checks, writes nothing and answers the one the disk is restored under. With it, once the
-   * disk is there, the browser becomes the computer's, known as open, so nothing ever makes an empty
-   * one of its name. Repeating that answers the same; another key changes nothing.
+   * Gives a suspended computer a browser that exists already, in place of its main one that nobody
+   * has opened: one whose disk another browser service hands over, under the id written on that
+   * disk. It keeps the allocation of the one it replaces, which no browser service has seen. In two
+   * steps, because the browser service takes that disk only while nothing has asked it for the id.
+   * Without `key` it checks, writes nothing and answers the one the disk is restored under. With
+   * it, once the disk is there, the browser becomes the computer's, known as open, so nothing ever
+   * makes an empty one of its name. Repeating that answers the same; another key changes nothing.
    */
   async takeOver(computerId: CloudComputerId, browser: string, key?: string) {
     return this.db.transaction().execute(async (tx) => {
@@ -283,6 +282,7 @@ export class CloudBrowsers {
         .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
         .select("s.who")
         .where("b.computerId", "=", computerId)
+        .where("b.main", "=", true)
         .where("b.state", "in", ["first", "open"])
         .orderBy("s.browser")
         .orderBy("s.who")
@@ -295,7 +295,11 @@ export class CloudBrowsers {
         .where((eb) =>
           eb.or([
             eb("browser", "=", browser),
-            eb.and([eb("computerId", "=", computerId), eb("state", "in", ["first", "open"])]),
+            eb.and([
+              eb("computerId", "=", computerId),
+              eb("main", "=", true),
+              eb("state", "in", ["first", "open"]),
+            ]),
           ]),
         )
         .orderBy("browser")
@@ -352,21 +356,28 @@ export class CloudBrowsers {
       return { browser, key, taken: true };
     });
   }
-  /** The Home's browser, or null while there is none or nothing runs browsers yet. A suspended
+  /** The Home's main browser, or null while there is none or nothing runs browsers yet. A suspended
    * computer keeps its own: only opening it is refused. */
   async placement(deploymentId: string) {
-    return this.options.controller ? ((await this.#placed(deploymentId)) ?? null) : null;
+    const [main] = await this.list(deploymentId);
+    return main?.main ? { browserId: main.browserId } : null;
+  }
+  /** Every browser of the Home, the main one first. For a Home that keeps a list. */
+  async list(deploymentId: string) {
+    return this.options.controller ? this.#placed(deploymentId) : [];
   }
   #placed(deploymentId: string) {
     return this.db
       .selectFrom("cloudComputerBrowsers as b")
       .innerJoin("cloudComputers as c", "c.id", "b.computerId")
-      .select("b.browser as browserId")
+      .select(["b.browser as browserId", "b.main"])
       .where("b.deploymentId", "=", deploymentId)
       .whereRef("c.deploymentId", "=", "b.deploymentId")
       .where("c.bootstrapReceiptAt", "is not", null)
       .where("b.state", "in", ["first", "open"])
-      .executeTakeFirst();
+      .orderBy("b.main", "desc")
+      .orderBy("b.browser")
+      .execute();
   }
   /** For an app of the person's own, which comes without their Home: the computer they have now,
    * or the last one they had, and whether its browser can be opened. */
@@ -378,6 +389,7 @@ export class CloudBrowsers {
         join
           .onRef("b.computerId", "=", "c.id")
           .onRef("b.deploymentId", "=", "c.deploymentId")
+          .on("b.main", "=", true)
           .on("b.state", "in", ["first", "open"]),
       )
       .where("c.accountId", "=", accountId)
@@ -406,16 +418,19 @@ export class CloudBrowsers {
           : undefined,
     };
   }
+  /** Ends a sign-in, or the agents', in every browser of the Home. */
   async end(deploymentId: string, id: string | null) {
+    // One statement each: it locks its browser, and never holds two.
+    for (const { browserId } of await this.#placed(deploymentId)) await this.#end(browserId, id);
+  }
+  async #end(browser: string, id: string | null) {
     const who = id === null ? "agent" : this.options.who(id);
-    const row = await this.#placed(deploymentId);
-    if (!row) return;
     const now = this.options.now();
     // A tombstone also fences a first open that hasn't reached Account yet.
     await this.db
       .insertInto("cloudBrowserSignIns")
       .values({
-        browser: row.browserId,
+        browser,
         who,
         grantId: null,
         expiresAt: id === null ? new Date("9999-01-01") : now,
@@ -431,17 +446,24 @@ export class CloudBrowsers {
       .execute();
   }
 
-  async open(deploymentId: string, input: Person | null) {
+  async open(deploymentId: string, input: Person | null, browserId?: string) {
     return this.#operations.open(
-      (operation) => this.#open(operation, deploymentId, input),
+      (operation) => this.#open(operation, deploymentId, input, browserId),
       "home:" + deploymentId,
       !!input,
     );
   }
-  async #open(operation: BrowserOperation, deploymentId: string, input: Person | null) {
+  async #open(
+    operation: BrowserOperation,
+    deploymentId: string,
+    input: Person | null,
+    browserId?: string,
+  ) {
     const watch = input && "watch" in input ? input : undefined;
     const who = input ? this.options.who(input.deviceSessionId) : "agent";
-    const current = await this.#current(this.db, deploymentId).selectAll("b").executeTakeFirst();
+    const current = await this.#current(this.db, deploymentId, browserId)
+      .selectAll("b")
+      .executeTakeFirst();
     if (!current) return closed;
     if (watch && current.state === "first") return { asleep: true };
     const { browser, computerId, allocation } = current;
@@ -460,9 +482,8 @@ export class CloudBrowsers {
         .execute();
 
     const authorized = (tx: Tx) =>
-      this.#current(tx, deploymentId)
+      this.#current(tx, deploymentId, browser)
         .innerJoin("cloudBrowserSignIns as s", "s.browser", "b.browser")
-        .where("b.browser", "=", browser)
         .where("s.who", "=", who)
         .where("s.revokedAt", "is", null)
         .where("s.expiresAt", ">", this.options.now())

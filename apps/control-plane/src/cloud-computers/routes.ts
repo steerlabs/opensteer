@@ -1,5 +1,6 @@
 import type { Kysely } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { registerBrowserAppRoutes } from "./browser-app.js";
 import { browserOpenInput } from "./cloud-browser.js";
 import {
@@ -421,7 +422,13 @@ export function registerCloudComputerRoutes(
       if (action === "placement") {
         z.strictObject({}).parse(request.body);
         const hosted = await store.browsers.placement(deploymentId);
-        return { hosted, ...(hosted && store.browsers.devices ? { deviceExit: true } : {}) };
+        return {
+          hosted,
+          ...(hosted && store.browsers.devices ? { deviceExit: true } : {}),
+          ...(request.headers[homeKeepsBrowsersHeader] === "1"
+            ? { browsers: await store.browsers.list(deploymentId) }
+            : {}),
+        };
       }
       if (action === "end") {
         const { deviceSessionId } = z
@@ -430,10 +437,14 @@ export function registerCloudComputerRoutes(
         await store.browsers.end(deploymentId, deviceSessionId);
         return { queued: true };
       }
-      if (action === "agent") z.strictObject({}).parse(request.body);
+      const { browserId, ...input } = z
+        .looseObject({ browserId: z.string().min(1).max(255).optional() })
+        .parse(request.body);
+      if (action === "agent") z.strictObject({}).parse(input);
       const answer = await store.browsers.open(
         deploymentId,
-        action === "agent" ? null : browserOpenInput.parse(request.body),
+        action === "agent" ? null : browserOpenInput.parse(input),
+        browserId,
       );
       await requireHomeHost(request);
       if ("waiting" in answer) void reply.header("retry-after", "1");

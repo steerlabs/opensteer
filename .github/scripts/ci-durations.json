@@ -2178,6 +2178,7 @@
     "apps/control-plane/src/cloud-computers/left-computer.integration.test.ts": 15491,
     "apps/control-plane/src/cloud-computers/personal-linux.integration.test.ts": 6542,
     "apps/control-plane/src/cloud-computers/portal.integration.test.ts": 5436,
+    "apps/control-plane/src/cloud-computers/several-browsers.integration.test.ts": 4900,
     "apps/control-plane/src/cloud-computers/snapshot.integration.test.ts": 6743,
     "apps/control-plane/src/cloud-computers/workspace.integration.test.ts": 8706,
     "apps/control-plane/src/database/migrations.integration.test.ts": 52903,
