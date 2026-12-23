@@ -1157,8 +1157,38 @@ describe("a device's own copy of the tabs", () => {
     before.seed(list(4, page("a")));
     before.updateDeviceTabs((d) => opened(d, page("new")));
     const store = makeStore();
-    store.updateDeviceTabs((d) => d.closedByHome([page("new").tabId]));
+    store.updateDeviceTabs((d) => d.closedByHome([page("new").tabId], true));
     store.restoreDeviceTabs(before.deviceTabs!.saved()!);
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("keeps a close made here since, when a command's older answer names the same tab", () => {
+    const again = page("a", { generation: 3, url: "https://a.example/again" });
+    const store = makeStore();
+    store.useDeviceTabs({ runnerId: computer.computerId });
+    store.seed(list(4, page("a"), page("b")));
+    // Closed by a command whose answer is slow, then opened again elsewhere.
+    store.replaceCurrent(list(6, again, page("b")));
+    const answer = { layout: layout(5, "b"), closed: [page("a").tabId] };
+    const heard = vi.fn();
+    store.deviceTabs!.subscribe(heard);
+    store.applyCommand(answer);
+    // Its page here goes on.
+    expect(heard).not.toHaveBeenCalled();
+    expect(store.strip.ordered).toEqual(["a", "b"]);
+    store.updateDeviceTabs((d) => d.close(again));
+    store.applyCommand(answer);
+    expect(store.strip.ordered).toEqual(["b"]);
+    expect(owed(store)).toContainEqual(["closed", "a"]);
+  });
+
+  it("ends a tab closed by command that no list has shown yet, however late the answer", () => {
+    const store = makeStore();
+    store.seed(list(4, page("a")));
+    store.updateDeviceTabs((d) => opened(d, page("new")));
+    store.replaceCurrent(list(6, page("a")));
+    expect(store.strip.ordered).toEqual(["a", "new"]);
+    store.applyCommand({ layout: layout(6, "a"), closed: [page("new").tabId] });
     expect(store.strip.ordered).toEqual(["a"]);
   });
 

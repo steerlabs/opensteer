@@ -526,8 +526,8 @@ export class TabStore implements TabsReadModel {
    * this answer is still current after notifying subscribers.
    */
   applyCommand(effect: TabCommandEffect): boolean {
-    this.deviceTabs?.closedByHome(effect.closed ?? []);
     const newer = effect.layout.revision > this.#layout.revision;
+    this.deviceTabs?.closedByHome(effect.closed ?? [], newer);
     if (newer) {
       const rows = new Map(this.#ahead?.rows);
       for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);

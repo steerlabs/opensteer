@@ -94,6 +94,10 @@ class Order {
   /** Sent on a connection that dropped. The Home may still hear them, after newer ones. */
   #late: Request[] = [];
   #declared: TabSyncLocalInput[] = [];
+  /** When the reply to the command being sent arrives. */
+  #reply = Promise.resolve();
+  /** The Home closed these at a command, and its reply is still on the way. */
+  #replies: { readonly tabId: TabId; land(): Promise<void> }[] = [];
   readonly #reads = new Map<string, () => void>();
 
   constructor(seed: number) {
@@ -124,6 +128,7 @@ class Order {
     this.#store.useDeviceTabs({ runnerId: this.#runnerId });
     this.#listeners = new Set();
     this.#requests = [];
+    this.#replies = [];
     this.#reads.clear();
     this.#epoch = this.#disk?.epoch ?? this.#home.epoch;
     this.#snapshot = {
@@ -200,6 +205,8 @@ class Order {
   #newHistory() {
     this.#epoch = this.#home.epoch;
     this.#store.clear(true);
+    // The client takes no reply that was asked for in the history before.
+    this.#replies = [];
     this.#reads.clear();
     this.#detach();
     this.#snapshot = { ...this.#snapshot, loadedResources: [] };
@@ -242,7 +249,7 @@ class Order {
       const closed = command.tabIds.filter(this.#home.isOpen);
       for (const tabId of closed) this.#endOnHome(tabId);
       const { layout } = structuredClone({ layout: this.#home.layout });
-      return Promise.resolve({ type: "tab.close", closed, failed: [], layout } as never);
+      return this.#reply.then(() => ({ type: "tab.close", closed, failed: [], layout }) as never);
     }
     if (command.type !== "tab.reopen") throw new Error(`Unexpected ${command.type}`);
     this.#reopenOnHome(command.tabId!);
@@ -324,6 +331,8 @@ class Order {
       record.closed && (!this.#home.generations || record.tab.generation >= generation);
     if (this.#known().some((record) => record.tab.tabId === tabId && told(record)))
       this.#unsure.add(tabId);
+    // Opened after what was closed here, even where a restored Home counts it no higher.
+    else this.#closed.delete(tabId);
   }
   /** Closed in an earlier run, which is not read yet, and in use again now: either end is right. */
   #usedAgain(tabId: TabId) {
@@ -588,10 +597,33 @@ class Order {
         const tabId = this.#some([...this.#store.rows.keys()].filter(this.#home.isOpen));
         if (!tabId || !this.#online) return;
         const { generation } = this.#home.rows.get(tabId)!;
-        await this.#host.closeTabs([tabId]);
+        const reply = Promise.withResolvers<void>();
+        this.#reply = reply.promise;
+        const closing = this.#host.closeTabs([tabId]);
+        const land = async () => {
+          reply.resolve();
+          await closing;
+          // Opened again and closed once more here since: the later one tells, once it is heard of.
+          if (this.#replies.some((later) => later.tabId === tabId)) return;
+          if (generation >= (this.#closed.get(tabId) ?? 0)) this.#closed.set(tabId, generation);
+        };
+        if (this.#random.chance(0.5)) {
+          this.#replies.push({ tabId, land });
+          return `${tabId}, with a slow reply`;
+        }
+        await land();
         this.#end(tabId);
-        this.#closed.set(tabId, generation);
         return tabId;
+      },
+    ],
+    reply: [
+      6,
+      async () => {
+        const reply = this.#some(this.#replies);
+        if (!reply) return;
+        this.#replies = this.#replies.filter((held) => held !== reply);
+        await reply.land();
+        return `lands ${reply.tabId}`;
       },
     ],
     reopenHere: [
@@ -750,6 +782,7 @@ class Order {
         if (!back || this.#online) return "saved a backup";
         back();
         this.#restore = null;
+        this.#replies = [];
         for (const tabId of this.#browser.pages.keys()) this.#browser.endManaged(tabId);
         // The phone notices a Home it is attached to going back: its history is another one.
         this.#home.epoch++;
