@@ -18,7 +18,7 @@ import {
  */
 
 /**
- * One line of the sheet: a fixed heading (Pinned or Recent), a movable group, a task, or the end of a
+ * One line of the sheet: a fixed heading (Pinned or Tasks), a movable group, a task, or the end of a
  * group, which stands nowhere and takes no room: what is dropped below it goes just after the group.
  * A task in a group is not pinned, even where the group is.
  */
@@ -61,7 +61,7 @@ export type ArrangeLine =
 export type ArrangeList = Pick<TaskList, "pinned" | "items" | "open" | "groups">;
 
 const pinnedHeading = "arrange:pinned";
-const recentHeading = "arrange:recent";
+const tasksHeading = "arrange:tasks";
 
 /**
  * What a person can arrange of a list: its open tasks, Pinned first, and its groups; Done tasks
@@ -125,13 +125,13 @@ export function arrangeLines(list: ArrangeList): readonly ArrangeLine[] {
     });
   };
   part(pinnedHeading, true, list.pinned);
-  part(recentHeading, false, list.items);
+  part(tasksHeading, false, list.items);
   return lines;
 }
 
 /** What each part of the list is called, under its heading and as a move is said. */
 export function partTitle(pinned: boolean): string {
-  return pinned ? "Pinned" : "Recent";
+  return pinned ? "Pinned" : "Tasks";
 }
 
 /** Whether a task dropped directly below `line` lands in a group, and so stands indented. */

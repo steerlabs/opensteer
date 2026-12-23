@@ -10,7 +10,7 @@ import { flushSync } from "react-dom";
 import { typingTarget } from "../../ui-utils.js";
 import { rowPositions, type RowMotion } from "./row-motion.js";
 import { nearestSlot, nearestTile, type SortGeometry, type SortSlot } from "./row-sort.js";
-import { snapTop } from "./scroll-edges.js";
+import { restingTop, snapTop } from "./scroll-edges.js";
 
 /** How far a press travels before it lifts the row, as Chrome waits before dragging a tab. */
 const liftAfter = 6;
@@ -518,7 +518,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     }
     const present = elements as HTMLElement[];
     const boxes = present.map((element) => ({
-      top: element.offsetTop,
+      top: restingTop(element),
       height: element.offsetHeight,
     }));
     const rowGap = parseFloat(getComputedStyle(list).rowGap) || 0;
@@ -528,12 +528,17 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     // Where layout ends the rows: rows still sliding (a moving group's tabs folding
     // away) would overstate it. The lifted row is among them, so there is a last one.
     const foot = boxes[boxes.length - 1]!;
+    const centre = boxes[from]!.top + boxes[from]!.height / 2;
     current.geometry = {
       pick: lift,
       elements: present,
       slots,
-      centre: boxes[from]!.top + boxes[from]!.height / 2,
-      reach: [boxes[from]!.height / 2, foot.top + foot.height - boxes[from]!.height / 2],
+      centre,
+      // Up to the highest place it can land: a heading above that is never covered.
+      reach: [
+        Math.max(boxes[from]!.height / 2, Math.min(centre, ...slots.map(({ y }) => y))),
+        foot.top + foot.height - boxes[from]!.height / 2,
+      ],
       step: boxes[from]!.height + rowGap,
       bounds: (list.closest("nav") ?? list).getBoundingClientRect(),
     };

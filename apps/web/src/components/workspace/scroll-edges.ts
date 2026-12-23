@@ -7,9 +7,48 @@ const scrollingLinger = 800;
 const scrolledByPerson = new WeakSet<HTMLElement>();
 
 /**
+ * A list's own heading (`data-list-head`), where it has one among its rows: sticky, it stays at the
+ * edge of the list's window its rows are past, and covers what scrolls under it there.
+ */
+const headOf = (list: HTMLElement) => list.querySelector<HTMLElement>(":scope > [data-list-head]");
+
+/** The edge of the list's window its heading stands at, or null between them. */
+function headEdge(list: HTMLElement, head: HTMLElement): "top" | "bottom" | null {
+  // Whole pixels, while a scroll stops on fractions of one.
+  const top = head.offsetTop - list.scrollTop;
+  if (top < 1) return "top";
+  return top + head.offsetHeight > list.clientHeight - 1 ? "bottom" : null;
+}
+
+/** Where layout puts a row in its list, the list's heading where it would be were it not sticky. */
+export function restingTop(row: HTMLElement): number {
+  if (!row.hasAttribute("data-list-head")) return row.offsetTop;
+  row.style.position = "relative";
+  const top = row.offsetTop;
+  row.style.position = "";
+  return top;
+}
+
+/**
+ * Once other rows have taken the place of those under a list's heading: scrolled past the first of
+ * them, or with less than three rows' room for them, the list goes to its heading, so they show
+ * from their first.
+ */
+export function showFromHead(list: HTMLElement): void {
+  scrolledByPerson.delete(list);
+  const head = headOf(list);
+  if (!head) return;
+  const room = list.clientHeight - (head.offsetTop - list.scrollTop) - head.offsetHeight;
+  if (headEdge(list, head) === "top" || room < 4 * head.offsetHeight)
+    list.scrollTop = restingTop(head);
+}
+
+/**
  * Marks a scrolling list's edges that have more beyond them
  * (`data-more-above`, `data-more-below`), so its stylesheet draws a hairline
- * at only those, and marks it `data-scrolling` while it moves.
+ * at only those, and marks it `data-scrolling` while it moves. A list with a
+ * heading among its rows says which edge that stands at (`data-head-at`): the
+ * hairline there is the heading's.
  * Until the person scrolls it, the list keeps its current row (`aria-current`)
  * in view as the lists around it load and resize. Written straight to the
  * element: scrolling never renders React, and nothing here moves a list the
@@ -35,6 +74,10 @@ export function useScrollEdges(ref: RefObject<HTMLElement | null>): void {
       const below = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
       list.toggleAttribute("data-more-above", above);
       list.toggleAttribute("data-more-below", below);
+      const head = headOf(list);
+      const at = head && headEdge(list, head);
+      if (at) list.dataset.headAt = at;
+      else delete list.dataset.headAt;
     };
     const schedule = () => {
       if (frame === 0) frame = requestAnimationFrame(measure);
@@ -123,13 +166,16 @@ function windowHeight(list: HTMLElement): number {
   return bottom - top;
 }
 
-/** Where the list's window starts and ends on screen, inside its edge lines. */
+/** Where the list's window starts and ends on screen, inside its edge lines and its heading. */
 function windowEdges(list: HTMLElement): { readonly top: number; readonly bottom: number } {
   const box = list.getBoundingClientRect();
   const style = getComputedStyle(list);
+  const head = headOf(list);
+  const at = head && headEdge(list, head);
+  const covered = (edge: "top" | "bottom") => (at === edge ? head!.offsetHeight : 0);
   return {
-    top: box.top + (parseFloat(style.borderTopWidth) || 0),
-    bottom: box.bottom - (parseFloat(style.borderBottomWidth) || 0),
+    top: box.top + (parseFloat(style.borderTopWidth) || 0) + covered("top"),
+    bottom: box.bottom - (parseFloat(style.borderBottomWidth) || 0) - covered("bottom"),
   };
 }
 

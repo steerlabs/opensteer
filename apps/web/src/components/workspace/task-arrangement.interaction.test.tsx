@@ -2,16 +2,23 @@
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 import { listItemRows, taskList, type HostSnapshot } from "@opensteer/client/host";
-import { click, client, element, mount, until } from "./workspace.interaction.test-support.js";
+import {
+  click,
+  client,
+  element,
+  goTo,
+  mount,
+  until,
+} from "./workspace.interaction.test-support.js";
 
-/** The task list's rows as drawn: tasks by id, the Pinned heading and the line under Pinned. */
+/** The task list's rows as drawn: tasks by id, under the Pinned and Tasks headings. */
 const drawn = () =>
   [...document.querySelectorAll<HTMLElement>(".side-section--tasks .side-list > li")].flatMap(
     (row) =>
       row.matches(".side-pinned")
         ? ["Pinned"]
-        : row.matches(".side-rule")
-          ? ["—"]
+        : row.matches(".side-tasks-head")
+          ? ["Tasks"]
           : row.dataset.threadId
             ? [row.dataset.threadId]
             : [],
@@ -41,6 +48,15 @@ async function step(id: string, key: "ArrowUp" | "ArrowDown") {
   );
 }
 const announced = () => element(".side-section--tabs p[aria-live]").textContent;
+/** Chooses a view of Tasks from the choice beside its heading. */
+async function show(view: string) {
+  await click(element(".side-view-pick"));
+  const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+    (option) => option.querySelector(".picker__label")?.textContent === view,
+  );
+  if (!choice) throw new Error(`Missing the ${view} view`);
+  await click(choice);
+}
 /** The person asks a task something, as the composer sends it. */
 const ask = (threadId: string, text: string) =>
   client.dispatch({
@@ -58,22 +74,22 @@ describe("arranging tasks", () => {
     expect(drawn()).not.toContain("Pinned");
     await menu(third!, "pin");
     await until("The task never went to Pinned", () =>
-      expect(drawn().slice(0, 3)).toEqual(["Pinned", third, "—"]),
+      expect(drawn().slice(0, 3)).toEqual(["Pinned", third, "Tasks"]),
     );
     await menu(first!, "pin");
     await until("The second pin never headed Pinned", () =>
-      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, third, "—"]),
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, third, "Tasks"]),
     );
     // Held as the Home answered it: no step back once the answer lands.
     await act(async () => undefined);
-    expect(drawn().slice(0, 5)).toEqual(["Pinned", first, third, "—", second]);
+    expect(drawn().slice(0, 5)).toEqual(["Pinned", first, third, "Tasks", second]);
     await menu(third!, "unpin");
     await until("Unpinning never put it atop the rest", () =>
-      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", third]),
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", third]),
     );
     await menu(first!, "unpin");
     await until("Pinned never went away with its last task", () =>
-      expect(drawn().slice(0, 2)).toEqual([first, third]),
+      expect(drawn().slice(0, 3)).toEqual(["Tasks", first, third]),
     );
   });
 
@@ -82,29 +98,29 @@ describe("arranging tasks", () => {
     const [first, second] = openIds();
     await step(first!, "ArrowDown");
     expect(openIds().slice(0, 2)).toEqual([second, first]);
-    expect(drawn().slice(0, 2)).toEqual([second, first]);
+    expect(drawn().slice(0, 3)).toEqual(["Tasks", second, first]);
     expect(document.activeElement).toBe(element(".side-task__main", row(first!)));
-    expect(announced()).toMatch(/^In Recent, 2 of \d+$/u);
+    expect(announced()).toMatch(/^In Tasks, 2 of \d+$/u);
     await step(first!, "ArrowUp");
-    expect(drawn().slice(0, 2)).toEqual([first, second]);
+    expect(drawn().slice(0, 3)).toEqual(["Tasks", first, second]);
     // At the top of the list there is nowhere further up to go.
     await step(first!, "ArrowUp");
-    expect(drawn().slice(0, 2)).toEqual([first, second]);
+    expect(drawn().slice(0, 3)).toEqual(["Tasks", first, second]);
   });
 
-  it("steps a task across the line under Pinned, pinning or unpinning it", async () => {
+  it("steps a task across the Tasks heading, pinning or unpinning it", async () => {
     await mount("/");
     const [first, second, third] = openIds();
     await menu(first!, "pin");
     await menu(second!, "pin");
     await until("The tasks never went to Pinned", () =>
-      expect(drawn().slice(0, 4)).toEqual(["Pinned", second, first, "—"]),
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", second, first, "Tasks"]),
     );
     await step(first!, "ArrowDown");
-    expect(drawn().slice(0, 5)).toEqual(["Pinned", second, "—", first, third]);
-    expect(announced()).toMatch(/^In Recent, 1 of \d+$/u);
+    expect(drawn().slice(0, 5)).toEqual(["Pinned", second, "Tasks", first, third]);
+    expect(announced()).toMatch(/^In Tasks, 1 of \d+$/u);
     await step(first!, "ArrowUp");
-    expect(drawn().slice(0, 4)).toEqual(["Pinned", second, first, "—"]);
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", second, first, "Tasks"]);
     expect(announced()).toBe("In Pinned, 2 of 2");
     // With nothing left pinned there is no Pinned to step into: the menu pins.
     await menu(second!, "unpin");
@@ -139,7 +155,7 @@ describe("arranging tasks", () => {
     const [first] = openIds();
     await menu(first!, "pin");
     await until("The task never went to Pinned", () =>
-      expect(drawn().slice(0, 3)).toEqual(["Pinned", first, "—"]),
+      expect(drawn().slice(0, 3)).toEqual(["Pinned", first, "Tasks"]),
     );
     const source = client.getSnapshot().threads.find((thread) => thread.id === first)!;
     let fresh = "";
@@ -156,8 +172,61 @@ describe("arranging tasks", () => {
       await ask(fresh, "Find a quiet café near the office");
     });
     await until("The new task never showed atop the rest", () =>
-      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", fresh]),
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", fresh]),
     );
+  });
+
+  it("leaves Pinned as it is while Done or Scheduled takes Tasks' place under its heading", async () => {
+    await mount("/");
+    const [first, second] = openIds();
+    await menu(first!, "pin");
+    await until("The task never went to Pinned", () =>
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "Tasks", second]),
+    );
+    const pinned = row(first!);
+    const heading = element("#sidebar-tasks");
+    for (const view of ["Done", "Scheduled"]) {
+      await show(view);
+      expect(drawn().slice(0, 3)).toEqual(["Pinned", first, "Tasks"]);
+      expect(document.querySelector(`.side-task[data-thread-id="${second}"]`)).toBeNull();
+      expect(element(".side-section--tasks .side-list").getAttribute("aria-label")).toBe(
+        `Pinned and ${view}`,
+      );
+      // The same elements, not new ones drawn alike: nothing above the rows that changed flickers.
+      expect(row(first!)).toBe(pinned);
+      expect(element("#sidebar-tasks")).toBe(heading);
+    }
+    // It can still be unpinned there, and is then where it belongs: among the open tasks.
+    await menu(first!, "unpin");
+    await until("Pinned never went away", () => expect(drawn()).toEqual(["Tasks"]));
+    await show("Active");
+    expect(drawn().slice(0, 3)).toEqual(["Tasks", first, second]);
+  });
+
+  it("lists a Done task its pinned group still holds once, in Done as soon as that has it", async () => {
+    await mount("/");
+    const unread = taskList(client.getSnapshot()).open.find(
+      (entry) => entry.unread && entry.canBeDone && !entry.done,
+    )!;
+    expect(unread).toBeDefined();
+    const id = unread.threadId;
+    await act(async () => {
+      const group = await client.createTaskGroup("Sales", id);
+      await client.moveTaskGroup(group, { pinned: true, after: null });
+      await client.setTaskDone(id, true);
+    });
+    await until("The group never went to Pinned", () => expect(drawn()[0]).toBe("Pinned"));
+    await show("Done");
+    // Not yet read, Done does not have it: it stays in its group.
+    expect(drawn().slice(0, 3)).toEqual(["Pinned", id, "Tasks"]);
+    // Open, it is read. Its group would hold it while it is, and Done lists it too.
+    await act(async () => goTo!(`/tasks/${id}`));
+    await until("Done never listed the read task", () =>
+      expect(drawn().indexOf(id)).toBeGreaterThan(drawn().indexOf("Tasks")),
+    );
+    expect(drawn().filter((key) => key === id)).toHaveLength(1);
+    await show("Active");
+    expect(drawn().slice(0, 3)).toEqual(["Pinned", id, "Tasks"]);
   });
 
   it("offers no place to a Done task still listed: no Pin, and ⌘↓ leaves it be", async () => {

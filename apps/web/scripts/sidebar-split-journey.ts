@@ -1029,7 +1029,7 @@ try {
     "a Host update while the line is held renders the sidebar and leaves the drag whole",
     async () => {
       const threadId = await page
-        .locator(".side-section--tasks .side-list > li")
+        .locator(".side-section--tasks .side-list > li[data-thread-id]")
         .first()
         .getAttribute("data-thread-id");
       const title = "Renamed while the line was held";

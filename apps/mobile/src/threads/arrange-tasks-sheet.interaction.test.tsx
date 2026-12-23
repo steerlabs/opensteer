@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * - a screen reader can't move a task, pin it, or hear where it went;
  * - Done tasks are offered to arrange;
  * - a drop that was never sent stays drawn where it was dropped;
- * - Recent's older tasks can't be reached from the sheet.
+ * - Tasks' older tasks can't be reached from the sheet.
  */
 
 type Finished = (finished: boolean) => void;
@@ -317,9 +317,9 @@ const settle = () =>
   act(async () => vi.waitFor(() => expect(host.getSnapshot().taskPlacements).toBeUndefined()));
 
 describe("the arrange sheet", () => {
-  it("lists every open task under Pinned and Recent, in the list's order, and no Done one", () => {
+  it("lists every open task under Pinned and Tasks, in the list's order, and no Done one", () => {
     const { pinned, open } = order();
-    expect(drawnOrder()).toEqual(["arrange:pinned", ...pinned, "arrange:recent", ...open]);
+    expect(drawnOrder()).toEqual(["arrange:pinned", ...pinned, "arrange:tasks", ...open]);
     const done = taskList(host.getSnapshot()).done.map((row) => row.threadId);
     for (const id of done) expect(harness.styles.has(`arrange-line:${id}`)).toBe(false);
   });
@@ -351,7 +351,7 @@ describe("the arrange sheet", () => {
     await settle();
     land();
     expect(drawnOrder().slice(-open.length)).toEqual([second, third, first, ...open.slice(3)]);
-    expect(harness.announced.at(-1)).toBe(`In Recent, 3 of ${open.length}`);
+    expect(harness.announced.at(-1)).toBe(`In Tasks, 3 of ${open.length}`);
   });
 
   it("moves a whole group past a task and another group, keeping its members in order", async () => {
@@ -367,7 +367,7 @@ describe("the arrange sheet", () => {
     const key = `arrange:group:${sales}`;
     const handle = container.querySelector('[aria-label="Sales, group"]')!;
     expect(handle.getAttribute("data-value")).toBe(
-      `In Recent, 1 of ${taskList(host.getSnapshot()).items.length}`,
+      `In Tasks, 1 of ${taskList(host.getSnapshot()).items.length}`,
     );
     expect(handle.getAttribute("data-actions")).toBe("Move down,Pin");
     const pan = harness.pans.get("Sales, group")!;
@@ -389,7 +389,7 @@ describe("the arrange sheet", () => {
     land();
     expect(move).toHaveBeenCalledTimes(1);
     expect(place).not.toHaveBeenCalled();
-    const at = drawnOrder().indexOf("arrange:recent");
+    const at = drawnOrder().indexOf("arrange:tasks");
     expect(drawnOrder().slice(at + 1, at + 7)).toEqual([
       third,
       `arrange:group:${hiring}`,
@@ -398,7 +398,7 @@ describe("the arrange sheet", () => {
       first,
       second,
     ]);
-    expect(harness.announced.at(-1)).toMatch(/^In Recent, 3 of /);
+    expect(harness.announced.at(-1)).toMatch(/^In Tasks, 3 of /);
     await act(async () => harness.actions.get("Sales, group")!("decrement"));
     await settle();
     land();
@@ -413,7 +413,7 @@ describe("the arrange sheet", () => {
     ]);
   });
 
-  it("pins a whole group dragged above Recent's heading, where tasks still go in and out of it", async () => {
+  it("pins a whole group dragged above Tasks' heading, where tasks still go in and out of it", async () => {
     const [first, second, third] = order().open;
     const ops = await act(async () => host.createTaskGroup("Ops", first!));
     await act(async () => host.placeTask(second!, { pinned: false, groupId: ops, after: first! }));
@@ -442,7 +442,7 @@ describe("the arrange sheet", () => {
       key,
       first,
       second,
-      "arrange:recent",
+      "arrange:tasks",
       third,
     ]);
     // Its tasks stay its own: in it, and not pinned themselves.
@@ -453,8 +453,8 @@ describe("the arrange sheet", () => {
     expect(handle().getAttribute("data-value")).toBe("In Pinned, 1 of 1");
     expect(handle().getAttribute("data-actions")).toBe("Unpin");
 
-    // Up past Recent's heading: the upper half of the group's foot is in it, the lower just after.
-    const heading = standing(third!) - standing("arrange:recent");
+    // Up past Tasks' heading: the upper half of the group's foot is in it, the lower just after.
+    const heading = standing(third!) - standing("arrange:tasks");
     await drag(titleOf(third!), -heading - 10, () =>
       expect(place).toHaveBeenLastCalledWith(third, {
         pinned: false,
@@ -469,16 +469,16 @@ describe("the arrange sheet", () => {
     expect(harness.announced.at(-1)).toBe("In Pinned, 2 of 2");
     expect(order().pinned).toEqual([first, second, third]);
 
-    // Unpinned, it goes atop Recent, as a task does.
+    // Unpinned, it goes atop Tasks, as a task does.
     await act(async () => harness.actions.get("Ops, group")!("pin"));
     await settle();
     land();
     expect(move).toHaveBeenLastCalledWith(ops, { pinned: false, after: null });
-    expect(harness.announced.at(-1)).toMatch(/^In Recent, 1 of /);
+    expect(harness.announced.at(-1)).toMatch(/^In Tasks, 1 of /);
     expect(drawnOrder().slice(0, 6)).toEqual([
       "arrange:pinned",
       third,
-      "arrange:recent",
+      "arrange:tasks",
       key,
       first,
       second,
@@ -547,8 +547,8 @@ describe("the arrange sheet", () => {
     land();
   });
 
-  it("drops into an empty group, then into another group, then just after it in Recent", async () => {
-    // Groups made from no task stand atop Recent, so the first task stands right under Sales.
+  it("drops into an empty group, then into another group, then just after it in Tasks", async () => {
+    // Groups made from no task stand atop Tasks, so the first task stands right under Sales.
     const [sales, hiring] = await act(
       async () =>
         [await host.createTaskGroup("Sales"), await host.createTaskGroup("Hiring")] as const,
@@ -556,8 +556,8 @@ describe("the arrange sheet", () => {
     land();
     const task = order().open[0]!;
     const tasks = order().open.length;
-    expect(drawnOrder().slice(drawnOrder().indexOf("arrange:recent"), -tasks + 1)).toEqual([
-      "arrange:recent",
+    expect(drawnOrder().slice(drawnOrder().indexOf("arrange:tasks"), -tasks + 1)).toEqual([
+      "arrange:tasks",
       `arrange:group:${hiring}`,
       `arrange:group:${sales}`,
       task,
@@ -595,7 +595,7 @@ describe("the arrange sheet", () => {
     // Up past Sales' heading into Hiring.
     await drag(-57, { groupId: hiring, after: null }, "In Hiring, 1 of 1");
     // Down a quarter line: the lower half of Hiring's foot, just after the group.
-    await drag(13, { groupId: null, after: hiring }, `In Recent, 2 of ${tasks + 2}`);
+    await drag(13, { groupId: null, after: hiring }, `In Tasks, 2 of ${tasks + 2}`);
     expect(
       taskList(host.getSnapshot())
         .items.slice(0, 3)
@@ -627,11 +627,11 @@ describe("the arrange sheet", () => {
     });
     await settle();
     land();
-    expect(harness.announced.at(-1)).toBe(`In Recent, ${items.length + 1} of ${items.length + 1}`);
+    expect(harness.announced.at(-1)).toBe(`In Tasks, ${items.length + 1} of ${items.length + 1}`);
     expect(taskList(host.getSnapshot()).items.at(-1)?.id).toBe(task);
   });
 
-  it("pins a task dragged above Recent's heading", async () => {
+  it("pins a task dragged above Tasks' heading", async () => {
     const { open } = order();
     const task = open[1]!;
     const place = vi.spyOn(host, "placeTask");
@@ -685,11 +685,11 @@ describe("the arrange sheet", () => {
     const title = titleOf(task);
     const handle = container.querySelector(`[aria-label="${CSS.escape(title)}"]`)!;
     expect(handle.getAttribute("data-role")).toBe("adjustable");
-    expect(handle.getAttribute("data-value")).toBe(`In Recent, 1 of ${open.length}`);
-    // At the top of Recent it can go down, or into Pinned, not up.
+    expect(handle.getAttribute("data-value")).toBe(`In Tasks, 1 of ${open.length}`);
+    // At the top of Tasks it can go down, or into Pinned, not up.
     expect(handle.getAttribute("data-actions")).toBe("Move down,Pin");
     await act(async () => harness.actions.get(title)!("increment"));
-    expect(harness.announced.at(-1)).toBe(`In Recent, 2 of ${open.length}`);
+    expect(harness.announced.at(-1)).toBe(`In Tasks, 2 of ${open.length}`);
     await settle();
     expect(order().open.slice(0, 2)).toEqual([open[1], task]);
     await act(async () => harness.actions.get(title)!("pin"));
@@ -701,7 +701,7 @@ describe("the arrange sheet", () => {
     expect(order().pinned).toEqual([]);
     expect(order().open[0]).toBe(task);
     land();
-    expect(drawnOrder()).toEqual(["arrange:pinned", "arrange:recent", ...order().open]);
+    expect(drawnOrder()).toEqual(["arrange:pinned", "arrange:tasks", ...order().open]);
   });
 
   it("puts a drop it could not send back where the list has it", async () => {
@@ -723,7 +723,7 @@ describe("the arrange sheet", () => {
     expect(drawnOrder()).toEqual(before);
   });
 
-  it("offers Recent's older tasks a page at a time, and says when they can't be read", async () => {
+  it("offers Tasks' older tasks a page at a time, and says when they can't be read", async () => {
     const showMore = () =>
       [...container.querySelectorAll("button")].filter(
         (button) => button.textContent === "Show more",

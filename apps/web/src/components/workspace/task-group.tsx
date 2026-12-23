@@ -23,7 +23,7 @@ import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { usePopUps } from "../pop-up.js";
 import { runAction, popUpOutcome } from "../use-action.js";
 import { revealInList } from "./scroll-edges.js";
-import { TaskState } from "./task-mark.js";
+import { TaskMark, TaskState } from "./task-mark.js";
 import { useRowHold } from "./use-row-hold.js";
 import type { RowSortHandle } from "./use-row-sort.js";
 
@@ -106,8 +106,8 @@ export function TaskMoveHandle({
 }
 
 /**
- * A group's heading in the task list: its name and count, what it hides while collapsed, and its
- * menu. It takes plain values, so it draws again when one changes, not whenever a task works.
+ * A group's heading in the task list, in the columns of a task's row: its mark, its name, and at
+ * the end its count and what it hides while collapsed; then its menu. It takes plain values, so it draws again when one changes, not whenever a task works.
  */
 export const TaskGroupHeader = memo(function TaskGroupHeader({
   announce,
@@ -125,6 +125,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   onNewTask,
   pinnable,
   pinned,
+  quiet,
   sort,
   unread,
   working,
@@ -140,6 +141,8 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   /** The Home takes it into Pinned. */
   readonly pinnable: boolean;
   readonly pinned: boolean;
+  /** It steps back, as every task in it does. */
+  readonly quiet: boolean;
   /** The Home holds more open tasks than were read, so the group may too. */
   readonly hasMore: boolean;
   readonly hostClient: HostClient;
@@ -192,7 +195,14 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   );
   return (
     <li
-      className={`side-group${collapsed ? "" : " is-expanded"}${current ? " is-current" : ""}`}
+      className={[
+        "side-group",
+        collapsed ? "" : "is-expanded",
+        current ? "is-current" : "",
+        quiet ? "is-quiet" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-motion-key={groupId}
       data-task-group-id={groupId}
       onContextMenu={(event) => {
@@ -221,14 +231,15 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           title={name}
           type="button"
         >
-          <span aria-hidden className={collapsed ? "side-chevron" : "side-chevron is-expanded"}>
-            <Icon name="chevron-right" />
-          </span>
+          <TaskMark mark={groupMark} quiet={quiet} size={20} />
           <span className="side-group__label">
             <span className="side-group__name">{name}</span>
-            {collapsed && <HiddenState asking={asking} unread={unread} working={working} />}
+            <span aria-hidden className={collapsed ? "side-chevron" : "side-chevron is-expanded"}>
+              <Icon name="chevron-right" />
+            </span>
           </span>
           {collapsed && count ? <span className="side-group__count">{count}</span> : null}
+          {collapsed && <HiddenState asking={asking} unread={unread} working={working} />}
         </button>
       </h3>
       {arranging ? (
@@ -332,6 +343,8 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
 });
 
 const noGroups: readonly TaskGroupView[] = [];
+/** A group's own mark: a folder on the neutral tile, as its tasks wear theirs. */
+const groupMark = { icon: "folder", color: null } as const;
 
 /** What a collapsed group hides that the person would want to know, the most pressing thing first. */
 function HiddenState({ asking, unread, working }: TaskGroupState) {
