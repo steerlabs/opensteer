@@ -3788,6 +3788,8 @@ async function executeMockCommand(
           retryable: false,
         },
       };
+    case "mainComputer.restore.resume":
+      return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":
     case "mainComputer.change.cancel": {
       const mainComputer = client.mainComputerCommand(command);

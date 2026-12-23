@@ -140,6 +140,19 @@ export function DevicesSettingsController(): ReactNode {
   });
   const homeKind = home.kind;
   const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const resumeRestore = useScreenAction(host, "main-computer-restore-resume", {
+    label: "resume Opensteer",
+    done: "resumed",
+    happened: "Opensteer resumed",
+    execute: (restoreId: string) =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch({
+            type: "mainComputer.restore.resume",
+            restoreId,
+            idempotencyKey: mutationIdempotencyKey("main-computer-restore-resume"),
+          }),
+  });
   const stopMove = useScreenAction(host, "main-computer-change-cancel", {
     label: "stop moving Opensteer",
     done: "stopped",
@@ -274,7 +287,7 @@ export function DevicesSettingsController(): ReactNode {
 
   const answer =
     failure === null
-      ? settingsFooter(signOutDevice.line ?? stopMove.line)
+      ? settingsFooter(resumeRestore.line ?? signOutDevice.line ?? stopMove.line)
       : { text: failure, tone: "danger" as const };
   const mainName =
     snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
@@ -409,6 +422,7 @@ export function DevicesSettingsController(): ReactNode {
             computer: section.rows[0],
             onChange: () => setChanging(true),
             onStop: stop,
+            onResume: (id) => void resumeRestore.run(id),
           }),
         }
       : section,

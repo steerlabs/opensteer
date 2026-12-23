@@ -51,3 +51,13 @@ to take a backup and `sudo opensteer-home snapshots` to list recovery points.
 3. Run `sudo opensteer-home restore --source-stopped [SNAPSHOT_ID]`. Add `--replace`
    only to overwrite a claimed Home.
 4. Move DNS once `sudo opensteer-home status` reports healthy services.
+5. Sign in again and review queued tasks. A backup cannot show which tasks already ran
+   after it was taken. Cancel any you do not want to repeat. In Devices, choose **Resume**
+   to release queued work and restart automations and messaging. Missed schedule times
+   are skipped. Unsent replies in the backup have an unknown outcome and stay unsent.
+6. Reconnect agents and sign in on each device you still trust. Pair browser extensions
+   again. Tasks, files, memory and stored credentials remain as of the backup.
+
+The restore runs `node dist/deployment-transfer.js restored` in the isolated Host image
+before activating the new volumes. If this step fails, leave those volumes offline and
+repeat the restore. Ordinary restarts and moves do not run this command.
