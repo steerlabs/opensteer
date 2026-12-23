@@ -93,6 +93,19 @@ integration("Cloud browser lifetime", () => {
         .execute();
       await issueCloudBrowser(tx, id, home);
     });
+  it("has no route for a native app of the service’s owner while the settings name none", async () => {
+    for (const [method, path] of [
+      ["GET", "status"],
+      ["POST", "open"],
+    ] as const)
+      expect(
+        await f.http({
+          method,
+          url: "/v1/cloud-browser/" + path,
+          headers: { authorization: "Bearer a.b.c" },
+        }),
+      ).toMatchObject({ statusCode: 404 });
+  });
   it("takes no booting Home’s word for whose Opensteer it is", async () => {
     // Somebody's Opensteer, with its credential and its browser.
     const owner = await f.buy();

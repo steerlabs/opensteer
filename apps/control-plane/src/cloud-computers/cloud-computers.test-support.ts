@@ -121,6 +121,7 @@ export function cloudComputerFixture(
     maxConnections?: number;
     sales?: "invited";
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
+    browserApps?: readonly import("./browser-app.js").BrowserApp[];
   } = {},
 ) {
   const config = { ...defaultConfig, ...options };
@@ -164,6 +165,7 @@ export function cloudComputerFixture(
     authSecret,
     googleClientId: "test-client",
     googleClientSecret: "test-secret",
+    ...(options.browserApps ? { browserApps: options.browserApps } : {}),
   });
   const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url"));
   const vault = testBackupVault();
@@ -421,6 +423,7 @@ export function cloudComputerFixture(
           store: cloud,
           claims,
           kickBilling,
+          ...(options.browserApps ? { browserApps: { apps: options.browserApps, database } } : {}),
           stripeWebhookSecret: webhookSecret,
           verifyProvisioner: googleServiceAccountVerifier({
             audience: publicOrigin.origin,

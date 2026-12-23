@@ -189,6 +189,8 @@ export interface CloudBrowserTable {
   allocation: string;
   computerId: CloudComputerId;
   deploymentId: string;
+  /** The one a Home means when it names none. */
+  main: Generated<boolean>;
   state: "first" | "open" | "closing" | "closed";
   endpointId: Generated<string | null>;
   country: Generated<string | null>;

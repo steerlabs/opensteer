@@ -42,6 +42,7 @@ import {
 import { ControlPlaneNotificationStore } from "../notifications/notification-store.js";
 import { NotificationTokenCipher } from "../notifications/notification-token-cipher.js";
 import { ControlPlaneStore } from "../database/store.js";
+import { ensureBrowserApps } from "../cloud-computers/browser-app.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { googleServiceAccountVerifier } from "../cloud-computers/provisioner-verifier.js";
 import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
@@ -200,6 +201,14 @@ export async function startControlPlane(
       redirectUri: portalCallbackUri(config.portalOrigin),
       scopes: portalOAuthScopes,
     });
+    const paused = await ensureBrowserApps(database, config.publicOrigin, config.browserApps ?? []);
+    if (paused)
+      logAccountEvent(
+        console,
+        "account.browser_apps.paused",
+        {},
+        `${paused} native browser app(s) with sign-ins are not in OPENSTEER_ACCOUNT_BROWSER_APPS: paused here, nobody signed out`,
+      );
     // A Cloud Computer left waiting by an abandoned Opensteer installs a new one instead.
     const freshBoot = cloudComputers
       ? async (computerId: string) => {
@@ -254,6 +263,9 @@ export async function startControlPlane(
                     (await auth.api.signJWT({ body: { payload: claims } })).token,
                 }),
                 kickBilling: () => runBilling(),
+                ...(config.browserApps && workspaces?.browserController
+                  ? { browserApps: { apps: config.browserApps, database } }
+                  : {}),
                 stripeWebhookSecret: cloud.stripeWebhookSecret,
                 ...(config.websiteOrigin ? { websiteOrigin: config.websiteOrigin } : {}),
                 verifyProvisioner: googleServiceAccountVerifier({

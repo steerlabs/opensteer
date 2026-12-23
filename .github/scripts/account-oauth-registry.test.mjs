@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -251,6 +259,27 @@ test("the Account init expands only complete Google credential groups", () => {
     () => expand({ ...document, OPENSTEER_GOOGLE_APPS_REST_CLIENT_ID: "fixture-id" }),
     /Set both OPENSTEER_GOOGLE_APPS_REST_CLIENT_ID and OPENSTEER_GOOGLE_APPS_REST_CLIENT_SECRET/,
   );
+});
+
+test("the Account init mounts the owner's native browser apps only where the secret has them", () => {
+  const key = "OPENSTEER_ACCOUNT_BROWSER_APPS";
+  const apps = JSON.stringify([{ clientId: "example-browser" }]);
+  const document = { ...runtime, [registryKey]: JSON.stringify(registry) };
+  const mounted = (fields) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "account-browser-apps-"));
+    try {
+      const read = expandRuntimeSecrets(dir, JSON.stringify(fields));
+      const secrets = path.join(dir, "runtime", "secrets");
+      return Object.fromEntries(readdirSync(secrets).map((name) => [name, read(name)]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const without = mounted(document);
+  assert.equal(key in without, false);
+  assert.deepEqual(mounted({ ...document, [key]: apps }), { ...without, [key]: apps });
+  // Nothing else of the secret gets in by a name like it.
+  assert.deepEqual(mounted({ ...document, [`${key}_FILE`]: "x", [`${key}_OLD`]: "x" }), without);
 });
 
 test("refuses a registry the service would reject, without adding or printing a value", () => {
