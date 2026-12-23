@@ -84,10 +84,11 @@ function AddTabs(
   // A tab at work is used again and again: it keeps the place it had as the sheet opened.
   const usedAt = useRef(new Map<string, number>());
   const newest = useMemo(() => {
+    const name = (place: PlaceItem) => placeItemKey(place) ?? place.key;
     for (const place of listed)
-      if (!usedAt.current.has(place.key))
-        usedAt.current.set(place.key, Date.parse(place.tab.updatedAt) || 0);
-    const at = (place: PlaceItem) => usedAt.current.get(place.key) ?? 0;
+      if (!usedAt.current.has(name(place)))
+        usedAt.current.set(name(place), Date.parse(place.tab.updatedAt) || 0);
+    const at = (place: PlaceItem) => usedAt.current.get(name(place)) ?? 0;
     return [...listed].sort((left, right) => at(right) - at(left));
   }, [listed]);
   const shown = useMemo(() => pickablePlaces(newest, query), [newest, query]);

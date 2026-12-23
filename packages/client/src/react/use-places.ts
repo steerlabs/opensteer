@@ -1,5 +1,5 @@
 import { workspaceBrowsers } from "../host/browser-controller.js";
-import { isListable } from "../composer-shelf/places.js";
+import { isListable, namedOnce } from "../composer-shelf/places.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { TabId } from "@opensteer/core";
 import type { RunPlace } from "../host/run-place.js";
@@ -23,12 +23,12 @@ export function usePlaceList(hostClient: HostClient | null, enabled = true) {
   return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
 }
 const selectPagesNamed = (snapshot: HostSnapshot) => snapshot.pageByTabAvailable !== false;
-/** Every place a message can take from a list now, in the sidebar's order. */
+/** Everything a message can take from a list now, each once, in the sidebar's order. */
 export function useListedPlaces(hostClient: HostClient | null, enabled = true) {
   const places = usePlaceList(hostClient, enabled);
   const pageByTabAvailable = useHostSelectorWhen(hostClient, enabled, selectPagesNamed, true);
   return useMemo(
-    () => places.filter((place) => isListable(place, { pageByTabAvailable })),
+    () => namedOnce(places.filter((place) => isListable(place, { pageByTabAvailable }))),
     [pageByTabAvailable, places],
   );
 }

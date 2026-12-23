@@ -63,6 +63,21 @@ export function attachablePlaces(places: readonly PlaceItem[]): readonly PlaceIt
 }
 
 /**
+ * Each thing a message can name, once. A message names a Mac app and not one of its windows, so an
+ * app stands where its first window is listed and shows the window used last.
+ */
+export function namedOnce(places: readonly PlaceItem[]): readonly PlaceItem[] {
+  const usedAt = (place: PlaceItem) => Date.parse(place.tab.updatedAt) || 0;
+  const named = new Map<string, PlaceItem>();
+  for (const place of places) {
+    const key = placeItemKey(place) ?? place.key;
+    const held = named.get(key);
+    if (held === undefined || usedAt(place) > usedAt(held)) named.set(key, place);
+  }
+  return [...named.values()];
+}
+
+/**
  * The places a message can carry, in the sidebar's order, narrowed by what was
  * typed: a title, a site or the computer it is on.
  */

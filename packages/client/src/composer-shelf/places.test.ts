@@ -12,6 +12,7 @@ import {
   attachablePlaces,
   isListable,
   listedPlacePart,
+  namedOnce,
   namedPlacePart,
   pickablePlaces,
   placeItemKey,
@@ -24,7 +25,7 @@ import {
  * What `@` and Add tabs offer, and how a draft keeps the places it
  * carries. What can go wrong: a tab picked twice is carried twice; a newer
  * document of the same tab is added beside the old one; a published app or an
- * unavailable tab is offered.
+ * unavailable tab is offered; an app is offered once for each of its windows.
  */
 
 const mac = createId("runner");
@@ -95,6 +96,19 @@ describe("draft places", () => {
     expect(placePartKey(handset!)).toBe(placeItemKey(phone));
     expect(namedPlacePart(page("tab-a", "A", "2026-11-01T10:00:00.000Z"))).toBeNull();
     expect(listedPlacePart(phone)).toEqual(handset);
+  });
+
+  it("lists an app once, where it stands, as the window used last", () => {
+    const notes = (id: string, hour: number, bundleId = "com.apple.Notes") =>
+      place(id, {
+        appName: "Notes",
+        bundleId,
+        kind: "window",
+        updatedAt: `2026-11-01T1${hour}:00:00.000Z`,
+      });
+    const web = page("tab-web", "Harbour", "2026-11-01T19:00:00.000Z");
+    const listed = [notes("a", 1), web, notes("b", 3), notes("c", 2), notes("d", 0, "com.other")];
+    expect(namedOnce(listed).map(({ key }) => key)).toEqual(["b", "tab-web", "d"]);
   });
 
   it("names a listed page by its tab, and nothing for a blank one", () => {
