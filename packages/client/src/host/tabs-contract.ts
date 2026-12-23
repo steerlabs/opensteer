@@ -48,7 +48,10 @@ export interface TabsClient {
   /** Registers one locally-opened device page tab asynchronously into the Host's shared strip. */
   registerLocalTab(input: TabRegisterLocalInput): Promise<TabLocalSyncResult>;
   /** Declaratively syncs this device's local tabs & local closures into the Host's shared strip. */
-  syncLocalTabs(input: TabSyncLocalInput): Promise<TabLocalSyncResult>;
+  syncLocalTabs(
+    input: TabSyncLocalInput,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<TabLocalSyncResult>;
   /** Projects a locally-opened tab into `TabStore` at 0 ms without mutating Host `layout.revision`. */
   upsertLocalTab(tab: Tab, options?: LocalTabInsertOptions): void;
   /** Patches local tab metadata (title, url, loading, progress, navigationError) at 0 ms. */

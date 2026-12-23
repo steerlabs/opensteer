@@ -28,6 +28,7 @@ import {
   type PersonalStreamCache,
   type PersonalStreamCheckpoint,
 } from "./personal-stream-cache.js";
+import { SavedDeviceTabsSchema, withoutHome, type SavedDeviceTabs } from "./device-tabs.js";
 import {
   finalizedItemText,
   ThreadTranscriptStore,
@@ -94,6 +95,13 @@ export interface PersonalResourcePort {
   changed(revisions: PersonalResourceRevisions, reply?: boolean): void;
 }
 
+/** The open tabs, for a device that keeps its own copy of them (`SavedDeviceTabs`). */
+export interface PersonalTabsPort {
+  /** Null while there is nothing yet to keep. */
+  saved(): SavedDeviceTabs | null;
+  restore(saved: SavedDeviceTabs): void;
+}
+
 type Identity = ScopedPersonalIdentity;
 type Dirty = { readonly detail: ObservedDetail; readonly state: TranscriptState } | undefined;
 type DetailCheckpoint = {
@@ -108,7 +116,10 @@ type ShellCandidate = {
     readonly state: import("zod").infer<typeof PersonalShellSnapshotSchema>;
   };
   readonly details: ReadonlyMap<string, DetailCheckpoint>;
+  readonly tabs?: TabsRead | undefined;
 };
+/** What was saved of the tabs, if anything was. A read that failed is no answer: it is undefined. */
+type TabsRead = { readonly saved: SavedDeviceTabs | null };
 
 /** How long a subscription, or the socket's attach, waits for saved state before going without. */
 export const savedStartWaitMs = 150;
@@ -151,7 +162,7 @@ export class ScopedPersonalStream {
   readonly #whenQuiet: CheckpointQuietGate | undefined;
   #candidate: ShellCandidate | undefined;
   /** Arrived too late to supply this socket's cursor. Never settle it against that attach. */
-  #lateShell: ShellCandidate | undefined;
+  #lateShell: (ShellCandidate & { fence: number }) | undefined;
   /** Only login-bound storage can be read and shown before a socket attempt. */
   #startup: Promise<void> | "read" | undefined;
   #identity: ScopedPersonalIdentity | undefined;
@@ -181,8 +192,16 @@ export class ScopedPersonalStream {
   readonly cache: PersonalStreamCache | undefined;
   /** The Deployment a saved start is read for, also cleared when no viewer is known yet. */
   readonly #cacheDeploymentId: string | undefined;
-  /** The cache fence this stream's identity was confirmed under; its writes carry it. */
+  /**
+   * The cache fence this stream's identity was confirmed under, or its saved login's shell was
+   * saved under; its writes carry it. One that could not be read stays so: a later one could be
+   * newer than a sign-out.
+   */
   #fence: Promise<number> | undefined;
+  #fenced = false;
+  readonly #tabs: PersonalTabsPort | undefined;
+  /** Set once this viewer's saved tabs were taken in, and none are written before: the last save. */
+  #savedTabs: { value: string | undefined } | undefined;
 
   constructor(
     cache?: PersonalStreamCache,
@@ -192,8 +211,10 @@ export class ScopedPersonalStream {
     acceptDeferredWork?: () => boolean,
     whenQuiet?: CheckpointQuietGate,
     savedStart: SavedStartPolicy = "after-confirmation",
+    tabs?: PersonalTabsPort,
   ) {
     this.cache = cache;
+    this.#tabs = tabs;
     this.#whenQuiet = whenQuiet ?? cache?.whenQuiet;
     this.#resources = resources;
     this.#cacheDeploymentId = cacheDeploymentId;
@@ -293,11 +314,17 @@ export class ScopedPersonalStream {
     const shell = await this.cache.latestShell(this.#cacheDeploymentId).catch(() => null);
     if (!shell || this.#authority !== authority || this.#identity || (this.#send && !this.#startup))
       return;
-    const candidate = validShellCheckpoint(shell);
+    let candidate = validShellCheckpoint(shell);
     if (!candidate) return;
     if (this.#startup) {
+      if (this.#tabs) {
+        candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
+        if ((await this.cache.fence(candidate.identity)) !== shell.fence) return;
+        if (this.#authority !== authority || this.#identity) return;
+      }
+      this.#fence = Promise.resolve(shell.fence);
       if (this.#send) {
-        this.#lateShell = candidate;
+        this.#lateShell = { ...candidate, fence: shell.fence };
         return;
       }
       this.#candidate = candidate;
@@ -346,6 +373,7 @@ export class ScopedPersonalStream {
     this.disconnect();
     this.#send = send;
     this.#attachment++;
+    this.#fenced = false;
     const generation = ++this.#generation;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
@@ -404,14 +432,22 @@ export class ScopedPersonalStream {
     }
     this.shell.begin(++this.#generation, true);
     // A refusal also disconnects, then clears the viewer in the same turn.
-    if (this.#lateShell)
-      queueMicrotask(() => {
-        if (!this.#lateShell || this.#send) return;
-        this.#candidate = this.#lateShell;
-        this.#lateShell = undefined;
-        this.#installShell(this.#candidate);
-        this.#reconcile();
-      });
+    const late = this.#lateShell;
+    if (late)
+      void this.cache!.fence(late.identity)
+        .then((fence) => {
+          if (late !== this.#lateShell) return;
+          if (fence !== late.fence) {
+            this.#lateShell = undefined;
+            return;
+          }
+          if (this.#send) return;
+          this.#candidate = late;
+          this.#lateShell = undefined;
+          this.#installShell(late);
+          this.#reconcile();
+        })
+        .catch(() => undefined);
   }
 
   revokeDetails(affected: readonly PersonalSubscriptionId[]) {
@@ -462,12 +498,20 @@ export class ScopedPersonalStream {
    * Clears a viewer's saved state, durably against any other writer. With no viewer known yet (a
    * refusal before the saved start was read), the whole Deployment's, or everything this storage
    * holds when the Deployment is not known either. The cache orders it before any later fence.
+   * `next` is who the Host names now: a device that keeps the tabs still has them for that viewer.
    */
-  #purge(identity: ScopedPersonalIdentity | undefined) {
+  #purge(identity: ScopedPersonalIdentity | undefined, next?: ScopedPersonalIdentity) {
     if (!this.cache) return;
     this.#fence = undefined;
+    this.#fenced = false;
+    const same =
+      next !== undefined &&
+      next.deploymentId === identity?.deploymentId &&
+      next.viewerId === identity.viewerId;
+    // What was read is not read again: a tab that ended since would come back. It is only written.
+    this.#savedTabs = same && this.#savedTabs ? { value: undefined } : undefined;
     const cleared = identity
-      ? this.cache.removeViewer(identity)
+      ? this.cache[this.#tabs && same ? "removeHistory" : "removeViewer"](identity)
       : this.#cacheDeploymentId !== undefined
         ? this.cache.removeDeployment(this.#cacheDeploymentId)
         : this.cache.clear();
@@ -477,23 +521,91 @@ export class ScopedPersonalStream {
   /** This viewer is the socket's: its writes from now on carry the cache's current fence. */
   #confirm(identity: ScopedPersonalIdentity) {
     this.#lateShell = undefined;
-    const changed =
-      !this.#identity ||
-      this.#identity.deploymentId !== identity.deploymentId ||
-      this.#identity.viewerId !== identity.viewerId ||
-      this.#identity.epoch !== identity.epoch;
     this.#identity = identity;
-    if (changed) this.#fence = undefined;
-    void this.#takeFence(identity);
+    this.#takeFence(identity);
+    if (this.#tabs && !this.#savedTabs) {
+      const authority = this.#authority;
+      void this.#readTabs(identity).then((read) => {
+        if (authority === this.#authority) this.#showTabs(read);
+      });
+    }
   }
 
-  #takeFence(identity: ScopedPersonalIdentity): Promise<number> | undefined {
-    if (!this.cache) return;
-    const fence = (this.#fence ??= this.cache.fence(identity).catch(() => {
-      if (this.#fence === fence) this.#fence = undefined;
-      return -1;
-    }));
-    return fence;
+  async #readTabs(identity: Identity): Promise<TabsRead | undefined> {
+    if (!this.#tabs || !this.cache) return;
+    const scope = { ...identity, scopeKey: "tabs", format: personalCacheFormat } as const;
+    try {
+      const held = await this.cache.load(scope);
+      const read = SavedDeviceTabsSchema.safeParse(held?.kind === "tabs" ? held.state : null);
+      if (!read.success) return { saved: null };
+      return { saved: held!.scope.epoch === identity.epoch ? read.data : withoutHome(read.data) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  #showTabs(read: TabsRead | undefined) {
+    if (!this.#tabs || this.#savedTabs) return;
+    if (read) {
+      this.#savedTabs = { value: JSON.stringify(read.saved) };
+      if (read.saved) this.#tabs.restore(read.saved);
+    }
+    this.tabsChanged();
+  }
+
+  /** What a start without the Host would show of the tabs may differ now. */
+  tabsChanged() {
+    if (this.#tabs && this.#readIdentity()) this.#markDirty("tabs", undefined);
+  }
+
+  /**
+   * Written under a saved login too: what is done here with no Host must outlive this run. The
+   * storage still holds each write to that login and to its fence.
+   */
+  async #writeTabs() {
+    const identity = this.#readIdentity();
+    const authority = this.#authority;
+    const current = () => authority === this.#authority;
+    if (!identity || !this.#tabs || !this.cache) return;
+    // Nothing is written over a record that could not be read: it is read again first.
+    if (!this.#savedTabs) {
+      const read = await this.#readTabs(identity);
+      if (!current()) return;
+      if (!read) {
+        this.#dirty.set("tabs", undefined);
+        return;
+      }
+      this.#showTabs(read);
+    }
+    const saving = this.#saveTabs(identity, current);
+    if (!saving) return;
+    const written = await saving;
+    if (!current()) return;
+    if (written) this.#savedTabs = { value: written };
+    // Left for the next flush, without asking for one.
+    else this.#dirty.set("tabs", undefined);
+  }
+
+  /** Answers with what it wrote, if it did. Undefined when there is nothing new to write. */
+  #saveTabs(identity: Identity, current: () => boolean): Promise<string | false> | undefined {
+    const state = this.#tabs?.saved();
+    const value = JSON.stringify(state);
+    if (!state || !this.cache || value === this.#savedTabs?.value) return;
+    const scope = { ...identity, scopeKey: "tabs", format: personalCacheFormat } as const;
+    const session = this.#sessionId;
+    return Promise.resolve(this.#fence)
+      .then((fence = -1) =>
+        this.cache!.commit({ scope, kind: "tabs", state }, current, fence, session),
+      )
+      .then(
+        (written) => written && value,
+        () => false,
+      );
+  }
+
+  #takeFence(identity: ScopedPersonalIdentity) {
+    this.#fenced = true;
+    this.#fence = this.cache?.fence(identity).catch(() => -1);
   }
 
   setBackground(background: boolean) {
@@ -504,13 +616,19 @@ export class ScopedPersonalStream {
   }
 
   clear(removeCheckpoints: boolean) {
+    // The last of what was done here outlives this client. The storage still holds the write to
+    // this login and its fence.
+    const last = this.#savedTabs && !removeCheckpoints ? this.#readIdentity() : undefined;
+    if (last) void this.#saveTabs(last, () => true);
     this.#lateShell = undefined;
     this.disconnect();
     this.#authority++;
     this.#warmCheckpoint = undefined;
+    this.#savedTabs = undefined;
     const identity = this.#identity ?? this.#candidate?.identity;
     this.#identity = undefined;
     this.#fence = undefined;
+    this.#fenced = false;
     this.#sessionId = undefined;
     this.#candidate = undefined;
     this.#dirty.clear();
@@ -635,7 +753,7 @@ export class ScopedPersonalStream {
       previous.through !== null &&
       BigInt(frame.throughSequence) < BigInt(previous.through)
     ) {
-      this.#discardViewerCheckpoints();
+      this.#discardViewerCheckpoints(this.#identity, this.#identity);
       this.shell.resetHistory();
       for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
     }
@@ -650,7 +768,7 @@ export class ScopedPersonalStream {
           old.epoch !== epoch ||
           (this.#sessionId !== undefined && sessionId !== this.#sessionId))
       ) {
-        this.#discardViewerCheckpoints();
+        this.#discardViewerCheckpoints(old, frame.snapshot);
         for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
       }
       this.#confirm({ deploymentId, viewerId, epoch });
@@ -661,7 +779,10 @@ export class ScopedPersonalStream {
       frame.type === "host.synchronized" &&
       !this.#shellReady &&
       frame.throughSequence === previous.through;
-    if (firstCut) this.#shellReady = true;
+    if (firstCut) {
+      this.#shellReady = true;
+      if (this.#identity && !this.#fenced) this.#takeFence(this.#identity);
+    }
     // A frame that does not follow this cut breaks the Host's ordering; start the scope over.
     if (!this.shell.apply(frame)) {
       this.repairShell();
@@ -709,10 +830,10 @@ export class ScopedPersonalStream {
         // The incoming snapshot replaces the shell on its attach generation. Its identity
         // change lets the client forget the old viewer before publishing the replacement.
         if (this.#startup) {
-          this.#discardViewerCheckpoints(candidate.identity);
+          this.#discardViewerCheckpoints(candidate.identity, frame.snapshot);
           for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
         } else {
-          this.#purge(candidate.identity);
+          this.#purge(candidate.identity, frame.snapshot);
           for (const detail of this.#details.values()) delete detail.unconfirmed;
         }
         return;
@@ -725,6 +846,8 @@ export class ScopedPersonalStream {
   }
 
   #installShell(candidate: ShellCandidate) {
+    // Before the shell names a viewer, so whatever waits for one finds their tabs here.
+    this.#showTabs(candidate.tabs);
     this.shell.apply({
       type: "host.snapshot",
       scope: shellScope,
@@ -735,10 +858,10 @@ export class ScopedPersonalStream {
     });
   }
 
-  #discardViewerCheckpoints(identity = this.#identity) {
+  #discardViewerCheckpoints(identity: Identity, next: Identity) {
     this.#authority++;
     this.#warmCheckpoint = undefined;
-    this.#purge(identity);
+    this.#purge(identity, next);
     this.#dirty.clear();
     this.#cancelFlush();
     this.#early.length = 0;
@@ -1229,7 +1352,11 @@ export class ScopedPersonalStream {
     if (!this.cache || !this.#identity) return;
     // Only a synchronized cut is worth saving; a catch-up frame never replaces the last one marked.
     if (detail && !detail.transcript.getSnapshot().synchronized) return;
-    this.#dirty.set(scopeKey(scope), detail && { detail, state: detail.transcript.getSnapshot() });
+    this.#markDirty(scopeKey(scope), detail && { detail, state: detail.transcript.getSnapshot() });
+  }
+
+  #markDirty(key: PersonalCacheScope["scopeKey"], entry: Dirty) {
+    this.#dirty.set(key, entry);
     if (this.#background) {
       this.flushCheckpoints();
     } else if (!this.#quietRequest) {
@@ -1270,11 +1397,12 @@ export class ScopedPersonalStream {
       }
       return;
     }
+    if (this.#dirty.delete("tabs")) this.#enqueue("tabs", () => this.#writeTabs());
     const dirty = [...this.#dirty];
     this.#dirty.clear();
     const identity = this.#identity;
     if (!identity) return;
-    const written = this.#takeFence(identity);
+    const written = this.#fence;
     if (!written) return;
     for (const [key, entry] of dirty) {
       const checkpoint = this.#checkpointOf(entry);

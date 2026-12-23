@@ -59,6 +59,7 @@ const syncLocal = (tabs: TabStore, input: LocalTabSyncInput, key: string) =>
     asked: {
       runnerId: RunnerIdSchema.parse(input.computerId),
       tabs: input.tabs.map(({ profileName: _profileName, ...tab }) => tab),
+      ...(input.closedTabs ? { closedTabs: input.closedTabs } : {}),
       ...(input.closedTabIds ? { closedTabIds: [...input.closedTabIds] } : {}),
     },
   });
@@ -1550,6 +1551,38 @@ integration("workspace tabs", () => {
     expect(reopened.tabIds).toEqual([savedId]);
   });
 
+  it("ignores moves and closes of an older generation under the same layout lock", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+      database,
+    );
+    const tab = {
+      tabId: id(),
+      profileId,
+      profileName: "Work",
+      title: "Current",
+      url: "https://current.test/",
+    };
+    const target = { ownerId, computerId: DeviceIdSchema.parse(computerId) };
+    await syncLocal(tabs, { ...target, tabs: [tab] }, "first");
+    await tabs.close(ownerId, [tab.tabId], "close");
+    await tabs.reopen(ownerId, tab.tabId, "reopen");
+    await syncLocal(
+      tabs,
+      { ...target, tabs: [{ ...tab, title: "Old", generation: 1 }] },
+      "old-move",
+    );
+    const close = (generation: number) =>
+      syncLocal(
+        tabs,
+        { ...target, tabs: [], closedTabs: [{ tabId: tab.tabId, generation }] },
+        "close-" + generation,
+      );
+    expect((await close(1)).closedTabIds).toEqual([]);
+    expect(await tabs.get(ownerId, tab.tabId)).toMatchObject({ title: "Current", generation: 3 });
+    expect((await close(3)).closedTabIds).toEqual([tab.tabId]);
+  });
   it("declaratively registers and syncs local tabs via syncLocal without resurrecting closed or tombstoned tabs", async () => {
     const { tabs, ownerId, computerId, database } = await fixture();
     const profileId = createId("browserProfile");

@@ -4379,6 +4379,7 @@ export function advertisedCapabilities(
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",
     "tab-pins-v1",
+    "tab-close-generation-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()

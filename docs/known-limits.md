@@ -45,8 +45,12 @@ use their own backup and restore process.
 - [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
   must be online to fill them, even when you approve a request from your phone.
 - An iPhone screen added on a Mac appears separately until you link it from that iPhone's
-  device page. If the phone loses contact with your Home, an open tab in its own browser
-  can keep working locally for up to 30 minutes.
+  device page.
+- With no contact to your Home, a phone still lists the tabs it last knew, and those in its
+  own browser keep working. A tab on another computer opens when that computer is back.
+  The phone keeps no copy of Guest tabs, only that you closed one until your Home knows.
+  An update of the phone app can drop what you opened or closed since the phone last reached
+  your Home.
 
 ## Interrupted work
 

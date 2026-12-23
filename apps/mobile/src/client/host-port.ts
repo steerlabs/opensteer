@@ -106,6 +106,9 @@ export type MobileHostPortFactory = (input: {
 export function createNetworkHostPort(options: {
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
   readonly streamCache?: (deploymentId: DeploymentId) => PersonalStreamCache;
+  /** This phone's Runner in one Opensteer. Where asked for, its open tabs are kept with the cache. */
+  readonly localRunnerId?: (deploymentId: DeploymentId) => string | null;
+  readonly subscribeLocalRunner?: (listener: () => void) => () => void;
   /** How this phone proves the person present for one Opensteer, when the Home asks. */
   readonly presence?: (deploymentId: DeploymentId) => PresenceProver;
   readonly fetch: HostFetch;
@@ -191,6 +194,16 @@ export function createNetworkHostPort(options: {
       const client = new HttpHostClient({
         ...(assetRoute ? { assetRoute } : {}),
         ...(cache ? { streamCache: cache, cacheDeploymentId } : {}),
+        ...(options.localRunnerId
+          ? {
+              savedTabs: {
+                localRunnerId: () => options.localRunnerId!(cacheDeploymentId),
+                ...(options.subscribeLocalRunner
+                  ? { subscribe: options.subscribeLocalRunner }
+                  : {}),
+              },
+            }
+          : {}),
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
         ...(options.presence ? { presence: options.presence(cacheDeploymentId) } : {}),

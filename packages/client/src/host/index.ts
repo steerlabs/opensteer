@@ -90,6 +90,7 @@ export * from "./action-review.js";
 export * from "./tab-pins.js";
 export * from "./tab-strip.js";
 export * from "./tab-store.js";
+export * from "./device-tabs.js";
 export * from "./tabs-client.js";
 export * from "./apps.js";
 export * from "./plugin-data.js";

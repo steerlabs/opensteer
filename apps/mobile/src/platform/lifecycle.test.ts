@@ -109,9 +109,13 @@ describe("createMobileLifecycle", () => {
     const seen: string[] = [];
     lifecycle.onBackground(() => seen.push("background"));
     lifecycle.onForeground(() => seen.push("foreground"));
+    let saves = 0;
+    lifecycle.onInactive?.(() => saves++);
     expect(lifecycle.getSnapshot().visibility).toBe("foreground");
     appState.change("active");
     appState.change("inactive");
+    // The switcher can end the app from here with nothing more said.
+    expect(saves).toBe(1);
     appState.change("active");
     expect(seen).toEqual([]);
     appState.change("background");

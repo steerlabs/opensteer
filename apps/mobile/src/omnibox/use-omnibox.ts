@@ -33,7 +33,7 @@ import { DeviceIdSchema, type TabId } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { pageTargetFrom, useBrowserHere } from "../browser/browser-here.js";
-import { deviceOwnsTab } from "../browser/local-tabs.js";
+import { deviceOwnsTab, useBrowsing } from "../browser/local-tabs.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { unreadyIssue, useScreenRead } from "../ui/client-feedback.js";
@@ -47,7 +47,6 @@ const guest: BrowserIdentityChoice = { kind: "guest" };
 
 const selectLiveDeployment = (snapshot: HostSnapshot) =>
   snapshot.connection === "connected" && snapshot.user ? snapshot.deploymentId : null;
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
 const selectLayout = (snapshot: HostSnapshot) => snapshot.tabs.layout;
 const selectLoaded = (snapshot: HostSnapshot) => snapshot.loadedResources;
@@ -124,7 +123,7 @@ export function useOmnibox(config: {
   const { address, deploymentId, hostClient, onShow, only, query } = config;
   const here = useBrowserHere(hostClient, deploymentId);
   const hereId = useHereDeviceId(deploymentId);
-  const browsing = useHostSelector(hostClient, selectBrowsing) || here.local;
+  const browsing = useBrowsing(hostClient);
   const oneOff = useMemo(() => (only === null ? null : { identity: only }), [only]);
   const {
     hold,

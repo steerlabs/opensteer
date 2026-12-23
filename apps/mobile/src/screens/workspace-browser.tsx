@@ -105,8 +105,10 @@ import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
 import {
+  askAgain,
   localTabStarting,
   publishLocalTab,
+  useOpensHere,
   useOwnPage,
   useTabChrome,
 } from "../browser/local-tabs.js";
@@ -119,7 +121,6 @@ import { homeDraftId } from "../home/home-draft.js";
 import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
-import { useHereDeviceId } from "../computers/here-device.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { useRailDock } from "../shell/rail-dock.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
@@ -154,7 +155,7 @@ import { topRowRegion } from "../ui/top-band.js";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
-import { useConnectionReady } from "../ui/connection-live.js";
+import { retryConnection, useConnectionReady } from "../ui/connection-live.js";
 import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
@@ -319,20 +320,23 @@ function ResumePage(props: {
   const ready = useConnectionReady(hostClient.connection);
   const syncing = useTabsSyncing(hostClient);
   const { unreadable } = useUnreadableResources(hostClient, ["tab", "tab-layout"]);
-  const profileId = resumableProfile(useTabChrome(hostClient, tabId));
+  const tab = useTabChrome(hostClient, tabId);
+  const profileId = resumableProfile(tab);
+  const opensHere = useOpensHere(hostClient, tab);
   useLayoutEffect(() => {
     if (!focused || !navigation.isFocused()) return;
     // An incomplete inventory cannot establish absence. A failed read belongs on the grid,
     // which already offers a retry. Never activate an unrelated tab or reopen a closed one.
+    // A page this phone keeps waits for no Home: a list that then lacks it closes it as any other.
     if (userId === resume.userId && !unreadable) {
-      if (!ready || syncing) return;
+      if (!opensHere && (!ready || syncing)) return;
       if (profileId === resume.profileId) {
         navigation.setParams({ resume: undefined });
         return;
       }
     }
     navigation.goBack();
-  }, [focused, navigation, profileId, ready, resume, syncing, unreadable, userId]);
+  }, [focused, navigation, opensHere, profileId, ready, resume, syncing, unreadable, userId]);
   return (
     <Screen>
       {ready ? (
@@ -580,12 +584,11 @@ function ViewedTab(
 ): ReactNode {
   const { intent, localSessionId, ...rest } = props;
   const { tab, hostClient } = props;
-  const phoneManager = usePhoneBrowserManager();
   const own = useOwnPage(hostClient, tab, props.presence.shown);
-  const here = useHereDeviceId(props.route.deploymentId);
+  const onThisPhone =
+    tab.kind === "page" && hostClient.getSnapshot().tabs.deviceTabs?.owns(tab) === true;
   // The Home can only ask this phone for a page it keeps, so it waits for its browser instead.
-  const waking =
-    usePhoneBrowserStarting() && tab.kind === "page" && tab.computer.computerId === here;
+  const waking = usePhoneBrowserStarting() && onThisPhone;
   const starting = own || waking || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
@@ -602,7 +605,6 @@ function ViewedTab(
     last.current = null;
     retry();
   }, [retry]);
-  const onThisPhone = tab.kind === "page" && tab.computer.computerId === phoneManager?.runnerId;
   // Retain a remote viewer only while reactivating that exact page. On a
   // switch detach its input immediately and let the new tab own the toolbar.
   if (local || last.current?.surfaceId !== tab.tabId || state.status === "failed")
@@ -620,12 +622,23 @@ function ViewedTab(
         />
       </Screen>
     );
+  // With no Home there is nobody to ask for the page, and it says so instead of loading on.
+  const unasked = !local && !props.connected && state.status === "activating";
   const status =
     state.status === "failed" ? (
       <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
-    ) : state.status === "waiting" ? (
+    ) : state.status === "waiting" || unasked ? (
       <TabStatus
-        action={{ label: "Try again", onPress: reactivate }}
+        action={{
+          label: "Try again",
+          onPress: unasked
+            ? () => {
+                askAgain(hostClient, tab.tabId);
+                retryConnection(hostClient.connection);
+              }
+            : reactivate,
+        }}
+        delayed={unasked}
         detail={
           onThisPhone
             ? "This tab opens as soon as this phone is ready."
@@ -1363,11 +1376,6 @@ function renderLocalStatus(message: string, retry?: () => void): ReactNode {
   );
 }
 
-interface BrowserTabLocalSlice {
-  readonly admission: PhonePresentationAdmission | null;
-  readonly offlineExpired: boolean;
-}
-
 function sameAdmission(
   left: PhonePresentationAdmission | null,
   right: PhonePresentationAdmission | null,
@@ -1380,15 +1388,6 @@ function sameAdmission(
     left.runtimeId === right.runtimeId &&
     left.bindingId === right.bindingId &&
     left.targetControl === right.targetControl
-  );
-}
-
-function sameBrowserTabLocalSlice(
-  left: BrowserTabLocalSlice,
-  right: BrowserTabLocalSlice,
-): boolean {
-  return (
-    left.offlineExpired === right.offlineExpired && sameAdmission(left.admission, right.admission)
   );
 }
 
@@ -1424,20 +1423,11 @@ function BrowserTab(props: {
 }): ReactNode {
   const { hostClient, tabId } = props;
   const phoneManager = usePhoneBrowserManager();
-  const selectLocalSlice = useCallback(
-    (presentation: PhoneTabPresentation | null): BrowserTabLocalSlice => ({
-      admission: phoneManager?.localPresentation(props.deploymentId, tabId) ?? null,
-      offlineExpired: presentation?.offlineStanding === "offline-expired",
-    }),
+  const selectAdmission = useCallback(
+    () => phoneManager?.localPresentation(props.deploymentId, tabId) ?? null,
     [phoneManager, props.deploymentId, tabId],
   );
-  const localSlice = usePhoneTabSelector(
-    phoneManager,
-    tabId,
-    selectLocalSlice,
-    sameBrowserTabLocalSlice,
-  );
-  const local = localSlice.admission;
+  const local = usePhoneTabSelector(phoneManager, tabId, selectAdmission, sameAdmission);
   const navigation = useNavigation();
   const sessionId = local?.sessionId ?? props.sessionId;
 
@@ -1458,15 +1448,6 @@ function BrowserTab(props: {
   }
   const listed = useTabChrome(hostClient, tabId);
   const live = browserShowsPage(session, listed);
-  // Paused after a long time offline: this phone's own view is gone, but the page keeps its place
-  // with the calm cover that says so and Try again, rather than falling back to Opening…. A live
-  // session the Host still streams (an agent's tab) is shown instead of the cover; a session the
-  // Host listed before it went away streams nothing, so the cover stays.
-  const localExpired =
-    phoneManager !== null &&
-    local === null &&
-    !(live && props.connected) &&
-    localSlice.offlineExpired;
   const runnerId = session?.placement.runnerId ?? null;
   const selectElsewhere = useCallback(
     (snapshot: HostSnapshot) => deviceElsewhere(snapshot.machines, runnerId, props.hereId),
@@ -1525,8 +1506,7 @@ function BrowserTab(props: {
   // restored it elsewhere, so ask once where it is now.
   const asked = useRef<string | null>(null);
   const syncing = useTabsSyncing(hostClient);
-  const vanished =
-    sessionId !== undefined && session === null && local === null && !starting && !localExpired;
+  const vanished = sessionId !== undefined && session === null && local === null && !starting;
   const previous = useRef<{ tabId: TabId; session: BrowserSessionSummary } | null>(null);
   if (live && session && !local) previous.current = { tabId, session };
   const lastSession =
@@ -1628,9 +1608,8 @@ function BrowserTab(props: {
 
   // One page per tab: a new session under the same tab (the Host restoring it, a reconnect) is
   // followed in place, so the page, its address and this phone's own view never remount.
-  const page = (nativeContent: ReactNode, expired = false) => (
+  const page = (nativeContent: ReactNode) => (
     <BrowserPage
-      localExpired={expired}
       nativeContent={nativeContent}
       pendingStatus={
         props.pendingStatus ??
@@ -1683,7 +1662,6 @@ function BrowserTab(props: {
     );
   }
   if (starting) return page(<View style={styles.fill} />);
-  if (localExpired) return page(null, true);
   if (sessionId === undefined || lastSession) return page(undefined);
   if (vanished)
     return (
