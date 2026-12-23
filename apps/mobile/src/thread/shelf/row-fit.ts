@@ -8,7 +8,7 @@ export interface RowPiece {
 }
 
 /** How much of the next piece shows: enough to read as a piece cut off by the edge. */
-export const peek = 20;
+const peek = 20;
 /** A piece missing less than this at the edge still looks whole. */
 const cut = 6;
 /** Pieces closer than this read as one. */
@@ -45,4 +45,27 @@ export function fitRow(
   if (closer >= leastGap) return { gap: closer, widths };
   const lastEnd = room - peek + need - shelf.gap;
   return { gap: shelf.gap + (room + peek - lastEnd) / Math.max(1, next - 1), widths };
+}
+
+/**
+ * Where the row scrolls to for the piece at `index`, from `from`: no further than brings it into
+ * view, and then until the edge cuts the piece after it, so that the row still shows it goes on.
+ */
+export function revealAt(
+  pieces: readonly { readonly x: number; readonly width: number }[],
+  index: number,
+  from: number,
+  room: number,
+): number {
+  const last = pieces.at(-1)!;
+  const end = Math.max(0, last.x + last.width + shelf.inset - room);
+  const piece = pieces[index]!;
+  let at = Math.min(from, end);
+  if (piece.x + piece.width + shelf.inset > at + room)
+    at = piece.x + piece.width + shelf.inset - room;
+  else if (piece.x < at) at = Math.max(0, piece.x - shelf.inset);
+  // The first piece the edge does not show whole.
+  const next = pieces.find(({ width, x }) => x + width > at + room + cut);
+  if (next !== undefined) at = Math.max(at, next.x + peek - room);
+  return Math.min(at, end);
 }

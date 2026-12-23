@@ -405,6 +405,10 @@ function marginTopOf(style: unknown): number | undefined {
   }
   return undefined;
 }
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutGestures,
+);
 vi.mock("react-native-reanimated", () => {
   const View = (props: {
     readonly entering?: unknown;
@@ -656,6 +660,7 @@ vi.mock("../sidebar/sidebar-context.js", () => ({
   useSidebarVisible: () => false,
   useSidebarControl: () => null,
   useSidebarDocked: () => false,
+  useSidebarSwipe: () => null,
 }));
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,

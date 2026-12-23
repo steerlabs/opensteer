@@ -32,6 +32,10 @@ vi.mock("react-native", async () => {
       React.createElement("div", null, props.children),
   };
 });
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../../test-support/yoga-frames.js")).layoutGestures,
+);
 vi.mock("react-native-reanimated", async () => {
   const { layoutReanimated } = await import("../../../test-support/yoga-frames.js");
   return { ...layoutReanimated, LinearTransition: springChain };

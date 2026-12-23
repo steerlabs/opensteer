@@ -14,8 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What can go wrong: a place picked twice is sent twice, or is sent after it was
  * taken off; the page in front stays off for the next message,
  * or comes back for this one; a refused message loses its places; a photo is
- * drawn as a file row; failures and waits stack up as banners; with less movement asked for,
- * Android hides what is about to arrive and never shows it.
+ * drawn as a file row; failures and waits stack up as banners; a piece moved as it arrives stays
+ * faint on Android; a swipe back along the row opens the task list.
  */
 
 vi.mock("react-native", async () => {
@@ -29,7 +29,7 @@ vi.mock("react-native", async () => {
         : React.createElement("div", { "data-modal": "" }, props.children),
   };
 });
-const motion = vi.hoisted(() => ({ arrivals: 0, reduced: false }));
+const motion = vi.hoisted(() => ({ arrivals: 0, moves: 0, reduced: false }));
 vi.mock("react-native-reanimated", async () => {
   const { createElement } = await import("react");
   const { layoutReanimated } = await import("../../../test-support/yoga-frames.js");
@@ -38,14 +38,28 @@ vi.mock("react-native-reanimated", async () => {
     ...layoutReanimated,
     default: {
       ...layoutReanimated.default,
-      View: (props: Parameters<typeof View>[0] & { readonly entering?: unknown }) => {
+      View: (
+        props: Parameters<typeof View>[0] & {
+          readonly entering?: unknown;
+          readonly layout?: unknown;
+        },
+      ) => {
         if (props.entering !== undefined) motion.arrivals += 1;
+        if (props.layout !== undefined) motion.moves += 1;
         return createElement(View, props);
       },
     },
     useReducedMotion: () => motion.reduced,
   };
 });
+const swipes = vi.hoisted(() => ({ drawer: { handlerTag: 7 }, held: null as unknown }));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: (props: { readonly children?: ReactNode; readonly gesture: unknown }) => {
+    swipes.held = props.gesture;
+    return props.children;
+  },
+  useNativeGesture: (config: unknown) => config,
+}));
 vi.mock("react-native-safe-area-context", async () => {
   const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
   return {
@@ -79,6 +93,7 @@ vi.mock(
 const { createThreadDraftStore } = await import("../../client/thread-drafts.js");
 const { useComposerShelf, useDraftPlaces } = await import("./use-composer-shelf.js");
 const { ComposerShelf } = await import("./composer-shelf.js");
+const { SidebarSwipeContext } = await import("../../sidebar/sidebar-context.js");
 const { placeReferenceSection } = await import("./place-menu.js");
 type DraftPlaces = import("./use-composer-shelf.js").DraftPlaces;
 type DraftAttachments = import("../draft-attachments.js").DraftAttachments;
@@ -92,7 +107,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
   vi.restoreAllMocks();
-  Object.assign(motion, { arrivals: 0, reduced: false });
+  Object.assign(motion, { arrivals: 0, moves: 0, reduced: false });
 });
 
 const deploymentId = "dep_shelf";
@@ -463,17 +478,31 @@ describe("the shelf on a phone", () => {
     expect(removeReply).toHaveBeenCalledOnce();
   });
 
-  it("asks for no arrival when the person asked for less movement", async () => {
+  // An arrival cut short by a move is where Android leaves a piece faint.
+  it("moves a piece without arriving by the same means, and moves none for less movement", async () => {
     const { client } = await host();
     const staged = stagedFiles([attachment("roadmap.pdf")]);
     const shown = mount(<Shelf hostClient={client} places={null} staged={staged} />);
     expect(labelled(shown.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
-    expect(motion.arrivals).toBeGreaterThan(0);
+    expect(motion.moves).toBeGreaterThan(0);
+    expect(motion.arrivals).toBe(0);
 
-    Object.assign(motion, { arrivals: 0, reduced: true });
+    Object.assign(motion, { moves: 0, reduced: true });
     const still = mount(<Shelf hostClient={client} places={null} staged={staged} />);
     expect(labelled(still.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
-    expect(motion.arrivals).toBe(0);
+    expect(motion.moves).toBe(0);
+  });
+
+  it("keeps a swipe that begins on the row from the drawer under it", async () => {
+    const { client } = await host();
+    const shelf = (
+      <Shelf hostClient={client} places={null} staged={stagedFiles([attachment("roadmap.pdf")])} />
+    );
+    mount(<SidebarSwipeContext value={swipes.drawer as never}>{shelf}</SidebarSwipeContext>);
+    expect(swipes.held).toEqual({ block: swipes.drawer });
+    // Where there is no drawer, there is nothing to hold.
+    mount(shelf);
+    expect(swipes.held).toEqual({});
   });
 
   it("draws nothing for a draft that carries nothing", async () => {

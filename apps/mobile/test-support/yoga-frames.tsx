@@ -246,6 +246,13 @@ export const layoutReanimated = {
   withTiming: (value: unknown) => value,
 };
 
+/** `vi.mock("react-native-gesture-handler", ...)`: gestures no finger makes. */
+export const layoutGestures = {
+  GestureDetector: (props: { readonly children?: ReactNode }) => props.children,
+  useNativeGesture: () => ({}),
+  usePanGesture: () => ({}),
+};
+
 /* ------------------------------------------------------------------------- *
  * Laying the tree out
  * ------------------------------------------------------------------------- */

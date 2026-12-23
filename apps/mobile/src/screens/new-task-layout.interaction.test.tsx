@@ -57,6 +57,10 @@ vi.mock(
   "react-native",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
 );
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutGestures,
+);
 vi.mock("react-native-reanimated", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
   // Transitions are builders; at rest they change no frame.

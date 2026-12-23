@@ -1,6 +1,6 @@
 import type { ShelfImagePiece, ShelfStatus } from "@opensteer/client/composer-shelf";
 import type { HostClient } from "@opensteer/client/host";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   I18nManager,
   Image,
@@ -14,13 +14,23 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type ScrollViewInstance,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
-import Animated, { LayoutAnimationConfig, useReducedMotion } from "react-native-reanimated";
+import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
+import Animated, {
+  LayoutAnimationConfig,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { useSidebarSwipe } from "../../sidebar/sidebar-context.js";
 import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
-import { appear, exit, move } from "../../ui/motion.js";
+import { duration, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
-import { fitRow, peek, type RowPiece } from "./row-fit.js";
+import { fitRow, revealAt, type RowPiece } from "./row-fit.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
 import type { MobileComposerShelf } from "./use-composer-shelf.js";
 
@@ -29,7 +39,8 @@ import type { MobileComposerShelf } from "./use-composer-shelf.js";
  * above them for as long as it is carried: the update it answers, then one row of places, photos and files
  * that scrolls sideways and never wraps, then one line on anything that needs
  * the person. A piece added out of sight scrolls into view; while the row runs
- * past the bar's edge, that edge fades.
+ * past the bar's edge, that edge fades. A swipe that begins on the row is the
+ * row's, also at its start, where the task list would otherwise come in.
  */
 export function ComposerShelf(props: {
   readonly disabled: boolean;
@@ -43,11 +54,10 @@ export function ComposerShelf(props: {
 }): ReactNode {
   const { shelf: model } = props;
   const [previewing, setPreviewing] = useState<string | null>(null);
-  // With less movement asked for, nothing arrives: Android can leave a view whose arrival takes no
-  // time unseen.
   const reduceMotion = useReducedMotion();
-  const arrives = reduceMotion ? {} : { entering: appear };
-  const moves = reduceMotion ? {} : { ...arrives, exiting: exit, layout: move };
+  const moves = reduceMotion ? {} : { exiting: exit, layout: move };
+  const drawer = useSidebarSwipe();
+  const swipe = useNativeGesture(drawer === null ? {} : { block: drawer });
   const row = useRowScroll(
     model.pieces.map((piece) => piece.key),
     !reduceMotion,
@@ -62,7 +72,7 @@ export function ComposerShelf(props: {
   // still fading there would lie over the words and the `+`.
   return (
     <LayoutAnimationConfig skipExiting>
-      <Animated.View {...arrives}>
+      <Arriving>
         {model.reply === null ? null : (
           <View accessibilityLabel={model.reply.label} style={styles.reply}>
             <Symbol
@@ -105,57 +115,60 @@ export function ComposerShelf(props: {
         )}
         {model.pieces.length === 0 ? null : (
           <View style={styles.rowFrame}>
-            <ScrollView
-              accessibilityLabel="Included with your message"
-              contentContainerStyle={[styles.row, { gap: fit.gap }]}
-              horizontal
-              keyboardShouldPersistTaps="handled"
-              onContentSizeChange={row.onContentSizeChange}
-              onLayout={(event) => {
-                row.onLayout(event);
-                fit.onRow(event);
-              }}
-              onScroll={row.onScroll}
-              ref={row.ref}
-              scrollEventThrottle={32}
-              showsHorizontalScrollIndicator={false}
-              style={[styles.scroll, mirrored?.row]}
-            >
-              {model.pieces.map((piece) => (
-                <Animated.View
-                  {...moves}
-                  key={piece.key}
-                  onLayout={(event) => {
-                    row.onPieceLayout(piece.key, event);
-                    fit.onPiece(piece, event);
-                  }}
-                  style={fit.style(piece)}
-                >
-                  <View style={mirrored?.piece}>
-                    {piece.kind === "place" ? (
-                      <PlacePiece
-                        hostClient={props.hostClient}
-                        onRemove={props.onRemovePlace}
-                        piece={piece}
-                      />
-                    ) : piece.kind === "image" ? (
-                      <ImagePiece
-                        onPreview={setPreviewing}
-                        onRemove={props.onRemoveFile}
-                        onRetry={props.onRetry}
-                        piece={piece}
-                      />
-                    ) : (
-                      <FilePiece
-                        onRemove={props.onRemoveFile}
-                        onRetry={props.onRetry}
-                        piece={piece}
-                      />
-                    )}
-                  </View>
-                </Animated.View>
-              ))}
-            </ScrollView>
+            <GestureDetector gesture={swipe}>
+              <ScrollView
+                accessibilityLabel="Included with your message"
+                contentContainerStyle={[styles.row, { gap: fit.gap }]}
+                horizontal
+                keyboardShouldPersistTaps="handled"
+                onContentSizeChange={row.onContentSizeChange}
+                onLayout={(event) => {
+                  row.onLayout(event);
+                  fit.onRow(event);
+                }}
+                onScroll={row.onScroll}
+                onScrollBeginDrag={row.onScrollBeginDrag}
+                ref={row.ref}
+                scrollEventThrottle={32}
+                showsHorizontalScrollIndicator={false}
+                style={[styles.scroll, mirrored?.row]}
+              >
+                {model.pieces.map((piece) => (
+                  <Animated.View
+                    {...moves}
+                    key={piece.key}
+                    onLayout={(event) => {
+                      row.onPieceLayout(piece.key, event);
+                      fit.onPiece(piece, event);
+                    }}
+                    style={fit.style(piece)}
+                  >
+                    <Arriving style={mirrored?.piece}>
+                      {piece.kind === "place" ? (
+                        <PlacePiece
+                          hostClient={props.hostClient}
+                          onRemove={props.onRemovePlace}
+                          piece={piece}
+                        />
+                      ) : piece.kind === "image" ? (
+                        <ImagePiece
+                          onPreview={setPreviewing}
+                          onRemove={props.onRemoveFile}
+                          onRetry={props.onRetry}
+                          piece={piece}
+                        />
+                      ) : (
+                        <FilePiece
+                          onRemove={props.onRemoveFile}
+                          onRetry={props.onRetry}
+                          piece={piece}
+                        />
+                      )}
+                    </Arriving>
+                  </Animated.View>
+                ))}
+              </ScrollView>
+            </GestureDetector>
             {row.faded ? <View pointerEvents="none" style={styles.fade} /> : null}
           </View>
         )}
@@ -170,9 +183,25 @@ export function ComposerShelf(props: {
         {shown === undefined ? null : (
           <ShelfPreview onClose={() => setPreviewing(null)} piece={shown} />
         )}
-      </Animated.View>
+      </Arriving>
     </LayoutAnimationConfig>
   );
+}
+
+/**
+ * Fades in what the row gains, by a value of its own. An arrival on the view that also moves can be
+ * cut short by the move: Android then leaves the piece as faint as it was.
+ */
+function Arriving(props: {
+  readonly children: ReactNode;
+  readonly style?: StyleProp<ViewStyle>;
+}): ReactNode {
+  const seen = useSharedValue(0);
+  useEffect(() => {
+    seen.value = withTiming(1, { duration: duration.enter });
+  }, [seen]);
+  const fade = useAnimatedStyle(() => ({ opacity: seen.value }));
+  return <Animated.View style={[props.style, fade]}>{props.children}</Animated.View>;
 }
 
 /**
@@ -214,8 +243,9 @@ function useRowFit(pieces: MobileComposerShelf["pieces"]) {
 }
 
 /**
- * The row's scroll: whether it runs past its edge, and a piece added since the
- * last draw brought into view.
+ * The row's scroll: whether it runs past its edge, and the piece added last brought into view
+ * (`revealAt`). Pieces are still finding their widths as one is added, and the bar its own, so the
+ * row follows them from where it stood until the person scrolls it or it changes again.
  */
 function useRowScroll(keys: readonly string[], animated: boolean) {
   const ref = useRef<ScrollViewInstance | null>(null);
@@ -224,13 +254,13 @@ function useRowScroll(keys: readonly string[], animated: boolean) {
   const offset = useRef(0);
   const frames = useRef(new Map<string, { readonly x: number; readonly width: number }>());
   const seen = useRef<ReadonlySet<string> | null>(null);
-  const fresh = useRef<string | null>(null);
+  const fresh = useRef<{ readonly key: string; readonly from: number; at: number } | null>(null);
   const [faded, setFaded] = useState(false);
-  // What arrived since the last draw: the newest of it is brought into view once laid out.
   const before = seen.current;
   if (before === null || keys.length !== before.size || keys.some((key) => !before.has(key))) {
     const added = before === null ? [] : keys.filter((key) => !before.has(key));
-    if (added.length > 0) fresh.current = added[added.length - 1]!;
+    const from = offset.current;
+    fresh.current = added.length === 0 ? null : { at: from, from, key: added.at(-1)! };
     seen.current = new Set(keys);
   }
   const measure = () =>
@@ -238,20 +268,14 @@ function useRowScroll(keys: readonly string[], animated: boolean) {
       content.current > width.current + 1 && offset.current + width.current < content.current - 1,
     );
   const reveal = () => {
-    const key = fresh.current;
-    const frame = key === null ? undefined : frames.current.get(key);
-    if (frame === undefined || width.current === 0) return;
-    fresh.current = null;
-    // With another piece after it, that one is seen at the edge too.
-    const rest = key === keys.at(-1) ? shelf.inset : shelf.gap + peek;
-    const end = frame.x + frame.width + rest;
-    const x =
-      end > offset.current + width.current
-        ? end - width.current
-        : frame.x < offset.current
-          ? Math.max(0, frame.x - shelf.inset)
-          : null;
-    if (x !== null) ref.current?.scrollTo({ animated, x });
+    const piece = fresh.current;
+    const pieces = keys.map((key) => frames.current.get(key));
+    if (piece === null || width.current === 0) return;
+    if (!pieces.every((frame) => frame !== undefined)) return;
+    const x = revealAt(pieces, keys.indexOf(piece.key), piece.from, width.current);
+    if (Math.abs(x - piece.at) < 1) return;
+    piece.at = x;
+    ref.current?.scrollTo({ animated, x });
   };
   return {
     faded,
@@ -266,15 +290,19 @@ function useRowScroll(keys: readonly string[], animated: boolean) {
     onLayout: (event: LayoutChangeEvent) => {
       width.current = event.nativeEvent.layout.width;
       measure();
+      reveal();
     },
     onPieceLayout: (key: string, event: LayoutChangeEvent) => {
       const { width: pieceWidth, x } = event.nativeEvent.layout;
       frames.current.set(key, { width: pieceWidth, x });
-      if (key === fresh.current) reveal();
+      reveal();
     },
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       offset.current = event.nativeEvent.contentOffset.x;
       measure();
+    },
+    onScrollBeginDrag: () => {
+      fresh.current = null;
     },
   };
 }
