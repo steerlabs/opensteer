@@ -122,8 +122,8 @@ struct BrowserWireInput: Record, BrowserReference {
       residency: residency,
       canGoBack: canGoBack(tab),
       canGoForward: tab.webView?.canGoForward ?? false,
-      width: Double(tab.webView?.bounds.width ?? 0),
-      height: Double(tab.webView?.bounds.height ?? 0),
+      width: Double(tab.webView?.pageBounds.width ?? 0),
+      height: Double(tab.webView?.pageBounds.height ?? 0),
       pageColor: tab.pageColor
     )
   }
@@ -142,7 +142,7 @@ struct BrowserWireInput: Record, BrowserReference {
       "residency": residency,
       "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": canGoBack(tab),
       "canGoForward": tab.webView?.canGoForward ?? false,
-      "width": tab.webView?.bounds.width ?? 0, "height": tab.webView?.bounds.height ?? 0,
+      "width": tab.webView?.pageBounds.width ?? 0, "height": tab.webView?.pageBounds.height ?? 0,
       "pageColor": tab.pageColor as Any? ?? NSNull()]
     if includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion {
       result["history"] = tab.history as Any? ?? NSNull()

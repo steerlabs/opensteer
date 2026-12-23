@@ -347,7 +347,7 @@ import WebKit
           tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
           for cancel in pending { cancel(BrowserRefusal.notActionable) }
         }
-        self.activity(tab, kind: "person", pointer: ["x": point.x, "y": point.y])
+        self.activity(tab, kind: "person", pointer: tab.webView?.picturePlace(ofViewPoint: point))
       }
     }
     view.addGestureRecognizer(personInput)
@@ -885,7 +885,7 @@ import WebKit
   }
 
   func geometry(_ tab: PhoneBrowserTab) -> [String: Any] {
-    let size = tab.webView?.bounds.size ?? .zero
+    let size = tab.webView?.pageBounds.size ?? .zero
     let offset = tab.webView?.scrollView.contentOffset ?? .zero
     let inset = tab.webView?.scrollView.adjustedContentInset ?? .zero
     let keyboard: CGRect

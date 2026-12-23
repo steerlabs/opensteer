@@ -114,7 +114,7 @@ private struct PreviewFrameVerdict {
   func media(_ tab: PhoneBrowserTab, longSide: Int) async -> MediaProducerPicture? {
     guard !outstanding, pool.foreground, capturable(tab), let view = tab.webView else { return nil }
     let scale = view.window?.screen.scale ?? 1
-    let size = view.bounds.size
+    let size = view.pageBounds.size
     guard size.width >= 1, size.height >= 1 else { return nil }
     let viewport = pool.geometry(tab)["nativeViewport"] as? [String: Double]
     let document = tab.documentId
@@ -140,7 +140,7 @@ private struct PreviewFrameVerdict {
     let issued = input.epoch
     let document = tab.documentId
     let geometry = tab.geometryRevision
-    let image = try await snapshot(tab, width: view.bounds.width * (view.window?.screen.scale ?? 1), clip: input.clip,
+    let image = try await snapshot(tab, width: view.pageBounds.width * (view.window?.screen.scale ?? 1), clip: input.clip,
       maxPixels: 4 * 1024 * 1024, epoch: issued)
     let encoded = try await encode(image, format: input.format, quality: input.quality)
     let capture: PhoneBrowserAgentCapture = try pool.gate.perform(issued) {
@@ -281,10 +281,8 @@ private struct PreviewFrameVerdict {
     defer { previewInFlight = false }
     let tab = initial.tab
     guard let view = tab.webView, let scale = view.window?.screen.scale else { return .unavailable }
-    // A card shows the page, not the strips beside it that only the interface stands on.
-    let inset = view.scrollView.adjustedContentInset
-    let sides = UIEdgeInsets(top: 0, left: inset.left, bottom: 0, right: inset.right)
-    guard let layout = PreviewCapturePolicy.layout(bounds: view.bounds.inset(by: sides), screenScale: scale, maxWidth: maxWidth)
+    guard let layout = PreviewCapturePolicy.layout(
+      bounds: CGRect(origin: .zero, size: view.pageBounds.size), screenScale: scale, maxWidth: maxWidth)
       else { return .unavailable }
 
     let stillMatches = { () -> Bool in
@@ -487,13 +485,15 @@ private struct PreviewFrameVerdict {
     guard width.isFinite, width >= 1, width <= Double(MediaProducer.maxDimension) else { throw BrowserRefusal.tooLarge }
     let targetWidth = width.rounded(.up)
     configuration.snapshotWidth = NSNumber(value: targetWidth / (view.window?.screen.scale ?? 1))
+    let page = view.pageBounds
+    configuration.rect = page
     if let clip {
-      let rect = CGRect(x: clip.x, y: clip.y, width: clip.width, height: clip.height)
+      let rect = CGRect(x: page.minX + clip.x, y: clip.y, width: clip.width, height: clip.height)
       guard [clip.x, clip.y, clip.width, clip.height].allSatisfy(\.isFinite), clip.width > 0, clip.height > 0,
-        view.bounds.contains(rect) else { throw BrowserRefusal.invalidArgument }
+        page.contains(rect) else { throw BrowserRefusal.invalidArgument }
       configuration.rect = rect
     }
-    let snapshotSize = clip.map { CGSize(width: $0.width, height: $0.height) } ?? view.bounds.size
+    let snapshotSize = clip.map { CGSize(width: $0.width, height: $0.height) } ?? page.size
     let targetHeight = (snapshotSize.height * targetWidth / snapshotSize.width).rounded(.up)
     guard targetHeight.isFinite, targetHeight >= 1, targetHeight <= Double(MediaProducer.maxDimension),
       targetWidth * targetHeight <= Double(maxPixels) else { throw BrowserRefusal.tooLarge }

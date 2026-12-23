@@ -69,7 +69,7 @@ import WebKit
         "selector": action.selector as Any? ?? NSNull()]], frame: frame, epoch: input.epoch, timeoutMs: input.timeoutMs, authorization: authorization) as? Bool == true else {
         throw BrowserRefusal.notActionable
       }
-      activity(tab, kind: viewer ? "viewer" : "agent", pointer: ["x": action.x, "y": action.y], actorToken: input.actorToken)
+      activity(tab, kind: viewer ? "viewer" : "agent", pointer: view.picturePlace(ofPagePoint: CGPoint(x: action.x, y: action.y)), actorToken: input.actorToken)
       return ["submitted": true]
     case "scroll":
       return try gate.perform(input.epoch) {
@@ -141,13 +141,11 @@ import WebKit
     }
   }
 
+  /// `pointer` is a place in the page's picture (`picturePlace`).
   func activity(_ tab: PhoneBrowserTab, kind: String, pointer: [String: Double]? = nil, actorToken: String? = nil) {
     var body: [String: Any] = ["tabId": tab.id, "kind": kind, "at": Date().timeIntervalSince1970 * 1000]
     body["actorToken"] = actorToken
-    if let pointer, let view = tab.webView, view.bounds.width > 0, view.bounds.height > 0 {
-      body["pointer"] = ["x": max(0, min(1, (pointer["x"] ?? 0) / view.bounds.width)),
-        "y": max(0, min(1, (pointer["y"] ?? 0) / view.bounds.height))]
-    }
+    if let pointer, !pointer.isEmpty { body["pointer"] = pointer }
     emit?("activity", body)
   }
 

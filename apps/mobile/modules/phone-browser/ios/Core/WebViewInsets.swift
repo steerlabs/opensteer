@@ -2,6 +2,30 @@
 import WebKit
 
 extension WKWebView {
+  /// The page as anyone but the person holding the phone knows it: its picture, its size and every
+  /// point in it. The strips beside it (iPhone Duo's rail, a landscape cutout) are only this
+  /// phone's, so an agent and another screen never see or count them.
+  @MainActor var pageBounds: CGRect {
+    let inset = scrollView.adjustedContentInset
+    return bounds.inset(by: UIEdgeInsets(top: 0, left: inset.left, bottom: 0, right: inset.right))
+  }
+
+  /// A place in the page's picture, from 0 to 1, as a point of the page, whose first line stands
+  /// under what covers the picture's top; and back.
+  @MainActor func pagePoint(x: Double, y: Double) -> CGPoint {
+    CGPoint(x: x * pageBounds.width, y: y * pageBounds.height - scrollView.adjustedContentInset.top)
+  }
+
+  @MainActor func picturePlace(ofPagePoint point: CGPoint) -> [String: Double] {
+    picturePlace(ofViewPoint: CGPoint(x: point.x + pageBounds.minX, y: point.y + scrollView.adjustedContentInset.top))
+  }
+
+  @MainActor func picturePlace(ofViewPoint point: CGPoint) -> [String: Double] {
+    let page = pageBounds
+    guard page.width > 0, page.height > 0 else { return [:] }
+    return ["x": max(0, min(1, (point.x - page.minX) / page.width)), "y": max(0, min(1, point.y / page.height))]
+  }
+
   /// WebKit lays out the viewport around the bars. UIKit needs the same insets to make
   /// that viewport reachable at rest, including when the document fits on one screen. Beside
   /// iPhone Duo's vertical bar WebKit paints the page's own background under it, as Safari does.

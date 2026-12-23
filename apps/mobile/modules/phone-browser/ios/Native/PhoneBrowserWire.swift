@@ -272,13 +272,12 @@ struct BrowserHelperRefusal: CodedError {
           let x = message["x"] as? Double, let y = message["y"] as? Double, (0...1).contains(x), (0...1).contains(y),
           let view = tab.webView else { throw BrowserRefusal.unsupportedOperation }
         if message["action"] as? String == "down" { return }
-        // A viewer sees the whole view; the page counts from inside what covers its edges.
-        let inset = view.scrollView.adjustedContentInset
-        _ = try await invokeAgent(input, tab: tab, name: "tap", args: ["type": "pointer.tap", "x": x * view.bounds.width - inset.left,
-          "y": y * view.bounds.height - inset.top, "count": 1], timeout: 10000, viewer: true)
+        let point = view.pagePoint(x: x, y: y)
+        _ = try await invokeAgent(input, tab: tab, name: "tap", args: ["type": "pointer.tap", "x": point.x, "y": point.y,
+          "count": 1], timeout: 10000, viewer: true)
         _ = try await helper(tab, function: "editing", epoch: input.epoch,
           authorization: { _ = try self.authorize(input, viewer: true, checkGeometry: false) })
-        activity(tab, kind: "viewer", pointer: ["x": x * view.bounds.width, "y": y * view.bounds.height])
+        activity(tab, kind: "viewer", pointer: ["x": x, "y": y])
         return
       } else {
         primitive.action.kind = "scroll"; primitive.action.deltaX = message["deltaX"] as? Double ?? 0
