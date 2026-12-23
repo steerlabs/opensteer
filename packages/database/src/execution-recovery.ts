@@ -6,6 +6,7 @@ import { assertActiveGrant } from "./execution-authority.js";
 import { recordPersonWaited } from "./run-visibility.js";
 
 import { recoverLostRunTransaction } from "./run-recovery.js";
+import { attemptForBinding } from "./run-attempts.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import "./connection.js";
 import * as commandStore from "./command-store.js";
@@ -694,6 +695,8 @@ export async function attachRunnerExecutions(
             status: "failed",
           },
           links,
+          // This boot holds it, and refuses a task whose engine it has not seen end.
+          mayStillRun: false,
           now,
           runId: execution.runId,
         });
@@ -1069,6 +1072,12 @@ async function recoverLostExecutions(
     .$if(excludedRunIds.length > 0, (query) => query.where("runs.id", "not in", excludedRunIds))
     .orderBy("runs.id", "asc")
     .execute();
+  if (candidates.length === 0) return { revokedGrants: [] };
+  const runner = await database
+    .selectFrom("runners")
+    .select(["capabilities", "machineBootId"])
+    .where("id", "=", runnerId)
+    .executeTakeFirst();
   const revokedGrants: RevokedRunGrant[] = [];
   for (const candidate of candidates) {
     const recovered = await commitPersonalMutation(database, async (transaction) => {
@@ -1113,7 +1122,24 @@ async function recoverLostExecutions(
         };
       }
       const now = new Date(executionNow());
-      if (stoppedComputerName && session.runnerBootId !== runnerBootId) {
+      const restarted = session.runnerBootId !== runnerBootId;
+      const lost = restarted
+        ? await attemptForBinding(transaction, run.id, run.bindingGeneration)
+        : undefined;
+      // The same boot refuses a task whose engine it has not seen end.
+      const mayStillRun =
+        restarted &&
+        !earlierBootProvenContained({
+          attemptRunnerId: session.runnerId,
+          attemptRunnerBootId: session.runnerBootId,
+          attemptMachineBootId: lost?.machineBootId ?? null,
+          currentRunnerId: runnerId,
+          currentRunnerBootId: runnerBootId,
+          currentMachineBootId: runner?.machineBootId ?? null,
+          earlierBootsContained:
+            runner?.capabilities.includes("earlier-boots-contained-v1") ?? false,
+        });
+      if (stoppedComputerName && restarted) {
         await finalizeRunTransaction(transaction, {
           completedAt: now,
           failure: {
@@ -1123,6 +1149,7 @@ async function recoverLostExecutions(
             status: "failed",
           },
           links,
+          mayStillRun,
           queuedInputCancellation: "seed-input",
           runId: run.id,
           source: "host",
@@ -1132,7 +1159,7 @@ async function recoverLostExecutions(
       }
       const recovery = lostExecutionRecovery({
         expired: !session.leaseExpiresAt || session.leaseExpiresAt <= now,
-        restarted: session.runnerBootId !== runnerBootId,
+        restarted,
         runStatus: run.status,
         sessionStatus: session.status,
       });
@@ -1189,6 +1216,7 @@ async function recoverLostExecutions(
       return recoverLostRunTransaction(transaction, {
         failure: recovery.failure,
         links,
+        mayStillRun,
         now,
         runId: run.id,
       });
@@ -1543,6 +1571,7 @@ export async function recoverRunsWithExpiredExecutionBindings(
           status: "failed",
         },
         links,
+        mayStillRun: true,
         runId: run.id,
       });
       return {

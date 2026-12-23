@@ -2050,7 +2050,11 @@ export async function retryCommand(
   links: ChannelLinks,
   commandId: CommandRow["id"],
   error: unknown,
-  options?: { readonly provenNotStarted?: boolean | undefined },
+  options?: {
+    readonly provenNotStarted?: boolean | undefined;
+    /** What to say to a call, which cannot wait for another try, when the Host itself failed. */
+    readonly failure?: string | undefined;
+  },
 ): Promise<void> {
   return commitPersonalMutation(database, async (transaction) => {
     const observed = await transaction
@@ -2101,7 +2105,9 @@ export async function retryCommand(
           ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
           links,
           source: "host",
-          status: "interrupted",
+          ...(options?.failure
+            ? { failure: dispatchFailure(options.failure), status: "failed" as const }
+            : { status: "interrupted" as const }),
           queuedInputCancellation: "seed-input",
         });
       await lockThreadRow(transaction, run.threadId);
@@ -2265,6 +2271,7 @@ export async function failCommand(
       completedAt: new Date(),
       ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
       expectedCommandId: commandId,
+      mayStillRun: failureCode === "runner_restarted",
       failure,
       links,
       source: "host",

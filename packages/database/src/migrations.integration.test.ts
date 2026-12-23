@@ -3971,5 +3971,10 @@ it("lets a task that an unproven start had locked take its next message (0235)",
     where table_name='runs' and column_name in ('runner_safety_terminal','execute_claim_state')
   `.execute(database);
   expect(columns.rows).toEqual([]);
+  const indexes = await sql<{ name: string }>`
+    select indexname as name from pg_indexes where indexname in ('runs_session_uncertain',
+      'runs_thread_uncertain', 'runs_thread_started', 'provider_sessions_prior_reference')
+  `.execute(database);
+  expect(indexes.rows).toEqual([]);
   await expect(start("Next")).resolves.toBeDefined();
 });

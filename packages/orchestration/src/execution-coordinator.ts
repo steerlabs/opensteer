@@ -97,7 +97,7 @@ const dispatchBackoffMaxMs = 30_000;
  * How often a Run's start is tried when the Host itself fails before sending it, such as while its
  * database refuses connections. Nothing reached a Runner, so trying again cannot run it twice.
  */
-export const maxStartAttempts = 5;
+const maxStartAttempts = 5;
 export class ExecutionCoordinator {
   readonly #dispatcher: DurableCommandDispatcher;
   readonly #dispatcherId: string;
@@ -182,8 +182,8 @@ export class ExecutionCoordinator {
    * agents): what it refused meanwhile is retried now, not at its backoff.
    */
   wakeEnvironment(environmentId: EnvironmentId): void {
-    for (const [commandId, backoff] of this.#dispatchBackoff)
-      if (backoff.environmentId === environmentId) this.#dispatchBackoff.delete(commandId);
+    for (const backoff of this.#dispatchBackoff.values())
+      if (backoff.environmentId === environmentId) tryNow(backoff);
     this.wake();
   }
   /**
@@ -194,7 +194,7 @@ export class ExecutionCoordinator {
    * by the wake.
    */
   retryBackedOffDispatches(): void {
-    this.#dispatchBackoff.clear();
+    for (const backoff of this.#dispatchBackoff.values()) tryNow(backoff);
     this.wake();
   }
 
@@ -464,13 +464,13 @@ export class ExecutionCoordinator {
     } catch (error) {
       const unexpected = command.type === "run.execute" && isUnexpected(error);
       const failedBefore = this.#dispatchBackoff.get(command.id)?.unexpected ?? 0;
-      const dispatchError =
-        unexpected && failedBefore + 1 < maxStartAttempts
-          ? new CommandDispatchError(startFailedMessage, "retry", {
-              cause: error,
-              provenNotStarted: true,
-            })
-          : normalizeDispatchError(error);
+      const dispatchError = unexpected
+        ? new CommandDispatchError(
+            startFailedMessage,
+            failedBefore + 1 < maxStartAttempts ? "retry" : "failed",
+            { cause: error, provenNotStarted: true },
+          )
+        : normalizeDispatchError(error);
       if (dispatchError.disposition === "held") {
         // Waiting is not an error: nothing is logged, and no timer is set. It is listed again
         // only once what it waits for is back, and that wakes the coordinator.
@@ -493,7 +493,10 @@ export class ExecutionCoordinator {
       if (dispatchError.disposition === "retry" || resendable) {
         await this.#settle(command.id, async () => {
           if (dispatchError.provenNotStarted) {
-            await this.#store.retryCommand(command.id, dispatchError, { provenNotStarted: true });
+            await this.#store.retryCommand(command.id, dispatchError, {
+              provenNotStarted: true,
+              ...(unexpected ? { failure: startFailedMessage } : {}),
+            });
           } else {
             await this.#store.retryCommand(command.id, dispatchError);
           }
@@ -614,15 +617,20 @@ function isAborted(error: unknown): boolean {
 }
 
 /**
- * An error no rule of the Host raised. A Runner's answer, or its silence once a command was sent,
- * is always a CommandDispatchError, so this one came before anything was sent.
+ * An error no rule of the Host raised, before anything was sent. A Runner's answer, or its silence
+ * once a command was sent, is always a CommandDispatchError; one that is proven unsent may only
+ * carry the Host's own error from its last checks.
  */
 function isUnexpected(error: unknown): boolean {
-  return !(
-    error instanceof CommandDispatchError ||
-    isAborted(error) ||
-    (error instanceof OpensteerError && error.code !== "internal")
-  );
+  if (error instanceof CommandDispatchError)
+    return error.provenNotStarted && error.cause instanceof Error && isUnexpected(error.cause);
+  return !(isAborted(error) || (error instanceof OpensteerError && error.code !== "internal"));
+}
+
+/** Ends a backoff's wait. It still counts the errors before it: waking is not succeeding. */
+function tryNow(backoff: DispatchBackoff): void {
+  backoff.attempts = 0;
+  backoff.nextEligibleAt = 0;
 }
 
 function normalizeDispatchError(error: unknown): CommandDispatchError {

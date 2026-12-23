@@ -1,5 +1,6 @@
 import { createId, OpensteerError, type RunId } from "@opensteer/core";
 import { expect } from "vitest";
+import { jsonValue } from "./store-primitives.js";
 import {
   describeStore,
   pendingEvent,
@@ -133,8 +134,14 @@ async function openConversation(storeFixture: StoreFixture, name: string) {
     deliver,
     nameNativeSession,
     report,
-    restartRunner() {
+    /** `contained`: the new boot has shown that nothing of the earlier one still runs. */
+    async restartRunner(contained: boolean) {
       boot = `${boot}+`;
+      await database
+        .updateTable("runners")
+        .set({ capabilities: jsonValue(contained ? ["earlier-boots-contained-v1"] : []) })
+        .where("id", "=", task.runnerId)
+        .execute();
       return store.attachRunnerExecutions({
         dispatchingRunIds: [],
         executions: [],
@@ -155,6 +162,14 @@ const claimAndBind = async (task: Conversation, { commandId, runId }: Sent) => {
   await task.store.claimCommand(commandId, "test");
   return task.bind(runId);
 };
+const stop = (task: Conversation, { runId }: Sent) =>
+  task.store.enqueueRunnerControl({
+    idempotencyKey: `stop-${runId}`,
+    requestedBy: task.userId,
+    runId,
+    threadId: task.threadId,
+    type: "run.interrupt",
+  });
 const setActiveSession = (
   task: Conversation,
   values: { readonly active?: false; readonly providerSessionReference?: null },
@@ -213,12 +228,39 @@ const endings: Record<string, Ending> = {
       });
     },
   },
-  "the Runner accepts it, then restarts before starting it": {
+  "the Runner accepts it, then restarts": {
     keepsSession: true,
     async end(task, message) {
       await claimAndBind(task, message);
       await task.store.succeedCommand(message.commandId);
-      await task.restartRunner();
+      await task.restartRunner(true);
+    },
+  },
+  // What the earlier boot left may still be writing the engine's conversation, so it is left to it.
+  "the Runner accepts it, then restarts unable to show that its engine is gone": {
+    keepsSession: false,
+    async end(task, message) {
+      await claimAndBind(task, message);
+      await task.store.succeedCommand(message.commandId);
+      await task.restartRunner(false);
+    },
+  },
+  "the person stops it, and its Runner restarts": {
+    keepsSession: true,
+    async end(task, message) {
+      await claimAndBind(task, message);
+      await task.store.succeedCommand(message.commandId);
+      await stop(task, message);
+      await task.restartRunner(true);
+    },
+  },
+  "the person stops it, and its Runner restarts unable to show that its engine is gone": {
+    keepsSession: false,
+    async end(task, message) {
+      await claimAndBind(task, message);
+      await task.store.succeedCommand(message.commandId);
+      await stop(task, message);
+      await task.restartRunner(false);
     },
   },
   "the Runner goes silent before starting it": {
@@ -326,6 +368,18 @@ describeStore("The next message", (it) => {
       }
     },
   );
+
+  it("keeps the session a new task opened when nothing ever used it", async ({ storeFixture }) => {
+    const task = await openConversation(storeFixture, "unused");
+    const message = await task.send("First");
+    const opened = await task.database
+      .selectFrom("runs")
+      .select("providerSessionId")
+      .where("id", "=", message.runId)
+      .executeTakeFirstOrThrow();
+    const { binding } = await deliver(task, message);
+    expect(binding.providerSessionId).toBe(opened.providerSessionId);
+  });
 
   it("runs however many before it failed", async ({ storeFixture }) => {
     const task = await openConversation(storeFixture, "streak");

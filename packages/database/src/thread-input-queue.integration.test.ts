@@ -5494,6 +5494,48 @@ integration.sequential("thread input queue promotion", () => {
     ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
   });
 
+  it.for([
+    { failure: undefined, ends: { failure: null, status: "interrupted" } },
+    {
+      failure: "The AI engine could not be started.",
+      ends: {
+        failure: expect.objectContaining({ message: "The AI engine could not be started." }),
+        status: "failed",
+      },
+    },
+  ])(
+    "ends a call that cannot wait for another try, saying why when the Host failed ($failure)",
+    async ({ ends, failure }, { storeFixture }) => {
+      const { database, fixture, store } = storeFixture;
+      const f = await fixture("voice-retry", { phase: "queued" });
+      const call = await store.startVoiceCall({
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harness.id,
+        ownerId: f.userId,
+        sessionId: randomUUID(),
+      });
+      if (call.busy) throw new Error("Expected idle voice thread");
+      const execute = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", call.runId)
+        .where("type", "=", "run.execute")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(execute.id, "voice-retry");
+      await store.retryCommand(execute.id, new Error("private"), {
+        failure,
+        provenNotStarted: true,
+      });
+      await expect(
+        database
+          .selectFrom("runs")
+          .select(["failure", "status"])
+          .where("id", "=", call.runId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual(ends);
+    },
+  );
+
   it("requeues a batchedInExecute steer cleanly when retrying a bound voice Run with provenNotStarted", async ({
     storeFixture,
   }) => {

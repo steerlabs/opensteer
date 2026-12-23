@@ -1325,6 +1325,8 @@ export async function commitRunnerEvent(
               status: "failed",
             },
             links,
+            // This boot reports it, and refuses a task whose engine it has not seen end.
+            mayStillRun: false,
             now: mutation.state.now,
             runId: run.id,
             statement: {

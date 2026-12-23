@@ -72,6 +72,8 @@ export async function recoverLostRunTransaction(
   input: {
     readonly failure: RunFailure;
     readonly links: ChannelLinks;
+    /** Nothing shows that what the Run left on its computer has ended. */
+    readonly mayStillRun: boolean;
     readonly now: Date;
     readonly runId: RunId;
     readonly statement?: FinishIntent["statement"];
@@ -123,6 +125,7 @@ export async function recoverLostRunTransaction(
       completedAt: input.now,
       failure,
       links: input.links,
+      mayStillRun: input.mayStillRun,
       queuedInputCancellation: "seed-input",
       requestCancellationReason: "process-lost",
       runId: run.id,

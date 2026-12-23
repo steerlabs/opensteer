@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CommandDispatchError,
   ExecutionCoordinator,
-  maxStartAttempts,
   maxStartsInFlightPerEnvironment,
   type ExecutionCoordinatorStore,
 } from "./execution-coordinator.js";
@@ -491,7 +490,12 @@ describe("ExecutionCoordinator", () => {
   describe("when the Host itself fails before sending a command", () => {
     const refused = new Error("the database system is shutting down");
     /** Dispatches `command`, letting each backoff pass, until its next attempt is a success. */
-    const run = async (command: PendingCommandRow, failures: readonly Error[]) => {
+    const run = async (
+      command: PendingCommandRow,
+      failures: readonly Error[],
+      endWait = (_coordinator: ExecutionCoordinator, time: ReturnType<typeof manualClock>) =>
+        time.advance(Math.min(...time.timers())),
+    ) => {
       const time = manualClock();
       let pending = [command];
       const store = backoffStore(() => pending);
@@ -518,7 +522,7 @@ describe("ExecutionCoordinator", () => {
       coordinator.start();
       while (pending.length > 0) {
         await waitFor(() => pending.length === 0 || time.timers().length > 0);
-        if (pending.length > 0) time.advance(Math.min(...time.timers()));
+        if (pending.length > 0) endWait(coordinator, time);
       }
       await coordinator.stop();
       return { dispatch, failCommand, retryCommand: store.retryCommand };
@@ -532,20 +536,48 @@ describe("ExecutionCoordinator", () => {
       expect(retryCommand).toHaveBeenCalledWith(
         command.id,
         expect.objectContaining({ cause: refused }),
-        { provenNotStarted: true },
+        // A call cannot wait for another try: the store ends it with this instead.
+        { failure: "The AI engine could not be started.", provenNotStarted: true },
       );
     });
 
-    it("fails a Run that never gets through, without exposing why", async () => {
-      const command = pendingCommand();
-      const { dispatch, failCommand } = await run(command, Array(maxStartAttempts).fill(refused));
-      expect(dispatch).toHaveBeenCalledTimes(maxStartAttempts);
-      expect(failCommand.mock.calls).toEqual([[command.id, "The AI engine could not be started."]]);
-    });
+    it.for([
+      { how: "each wait passes", failure: refused, endWait: undefined },
+      {
+        how: "a Runner returning ends each wait",
+        failure: refused,
+        endWait: (coordinator: ExecutionCoordinator) => coordinator.retryBackedOffDispatches(),
+      },
+      {
+        how: "it fails in the last check before the send",
+        // What the Runner registry makes of an error thrown by that check.
+        failure: new CommandDispatchError(refused.message, "retry", {
+          cause: refused,
+          provenNotStarted: true,
+        }),
+        endWait: undefined,
+      },
+    ])(
+      "fails a Run after 5 tries, without exposing why, when $how",
+      async ({ failure, endWait }) => {
+        const command = pendingCommand();
+        const { dispatch, failCommand } = await run(command, Array(9).fill(failure), endWait);
+        expect(dispatch).toHaveBeenCalledTimes(5);
+        expect(failCommand.mock.calls).toEqual([
+          [
+            command.id,
+            "The AI engine could not be started.",
+            undefined,
+            undefined,
+            { provenNotStarted: true },
+          ],
+        ]);
+      },
+    );
 
     it("does not count waiting for a Runner against a Run's attempts", async () => {
       const offline = Array.from(
-        { length: maxStartAttempts + 1 },
+        { length: 6 },
         () => new CommandDispatchError("Runner is offline", "retry", { provenNotStarted: true }),
       );
       const { failCommand } = await run(pendingCommand(), [...offline, refused]);
