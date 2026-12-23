@@ -1,7 +1,6 @@
 import { useDockFocus } from "../shell/use-dock-focus.js";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import { useStackedLayout } from "../ui/stacked-layout.js";
-import { presentClientIssue } from "@opensteer/client/feedback";
 import { hostMessageOutbox } from "@opensteer/client/host";
 import { useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
@@ -177,8 +176,6 @@ export interface FirstMessageBlocker {
   readonly reason: string | null;
 }
 
-const filesWaitReason = presentClientIssue({ code: "preparation-required" }).detail ?? "";
-
 export function firstMessageBlocker(input: {
   readonly attachmentsReady: boolean;
   /** The first accounts read has landed; before it, none listed means not known yet. */
@@ -255,7 +252,8 @@ export function firstMessageBlocker(input: {
     };
   }
   if (input.execution.accessReason !== null) return wait(input.execution.accessReason);
-  if (!input.attachmentsReady) return wait(filesWaitReason);
+  // Each file on the message says for itself that it is uploading, waiting or failed.
+  if (!input.attachmentsReady) return { choose: false, reason: null };
   return null;
 }
 
@@ -735,7 +733,8 @@ export function FirstMessageComposer(props: {
   // carries stands over the capsule's one line, which has the draft's first line in it.
   // Except a written message its AI cannot take as chosen: the bar opens on the choice that
   // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
-  const blockedDraft = written && blocker !== null && !blocker.choose && !blocker.checking;
+  const blockedDraft =
+    written && blocker !== null && blocker.reason !== null && !blocker.choose && !blocker.checking;
   const open = fieldFocused || dictating || menu.held || blockedDraft;
   const room = useComposerRoom(props.tabDock === true, focused && open);
   const holds = written || props.quote !== null;

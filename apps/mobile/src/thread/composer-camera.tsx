@@ -63,7 +63,9 @@ export function ComposerCameraLayer(props: {
   readonly place: (panel: ReactNode) => ReactNode;
   readonly tabDock: boolean;
 }): ReactNode {
-  const active = useIsFocused() && usePaneInView();
+  const focused = useIsFocused();
+  const inView = usePaneInView();
+  const active = focused && inView;
   const [shown, setShown] = useState<CameraShot | null>(null);
   const [paneHeight, setPaneHeight] = useState(0);
   // Set from the tap until the panel is gone. The permission's answer can come after the person has
