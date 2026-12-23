@@ -121,6 +121,7 @@ integration("personal task delegation lifecycle", () => {
     canRunHarness: () => true,
     commands,
     isEnvironmentConnected: () => true,
+    takesWork: () => true,
     store,
     tokens: {
       authenticate: async (token: string) => {

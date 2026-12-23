@@ -56,6 +56,8 @@ export function NewTabPlaces(props: {
   readonly places: readonly StartPagePlace[];
   /** One tile; `detail` is its quiet second line, and `detailed` keeps that line in its row. */
   readonly renderItem: (item: StartPageItem, detail: string | null, detailed: boolean) => ReactNode;
+  /** Stands at the end of the heading's line. */
+  readonly trailing?: ReactNode;
 }): ReactNode {
   const { chosen, onChoose } = props;
   const choose = useCallback(
@@ -68,7 +70,7 @@ export function NewTabPlaces(props: {
   );
   return (
     <View testID="new-tab-places">
-      <ShelfHeading>Apps and devices</ShelfHeading>
+      <ShelfHeading trailing={props.trailing}>Apps and devices</ShelfHeading>
       <PlaceLine chosen={chosen.key} edge={props.edge} onChoose={choose} places={props.places} />
       <Animated.View entering={appear} key={chosen.key} testID="new-tab-place-panel">
         <PlacePanel {...props} place={chosen} />

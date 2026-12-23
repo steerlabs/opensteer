@@ -19,6 +19,7 @@ import {
   quietTaskChoices,
   quietTasksFooter,
   quietTasksTitle,
+  searchSuggestionsFooter,
 } from "./settings-model.js";
 export function GeneralSettingsForm(
   props: Pick<
@@ -32,6 +33,7 @@ export function GeneralSettingsForm(
     | "onPreferenceChange"
     | "storageError"
     | "quietTasks"
+    | "searchSuggestions"
     | "interface"
     | "version"
   >,
@@ -40,6 +42,7 @@ export function GeneralSettingsForm(
   const preferences = notifications?.preferences ?? null;
   const update = props.desktopUpdate;
   const quietTasks = props.quietTasks ?? null;
+  const search = props.searchSuggestions ?? null;
   const ui = props.interface ?? null;
   return (
     <>
@@ -112,6 +115,11 @@ export function GeneralSettingsForm(
               tone={quietTasks.line.tone}
             />
           )}
+        </Section>
+      )}
+      {search === null ? null : (
+        <Section footer={searchSuggestionsFooter} title="Browser">
+          <ToggleRow onChange={search.onChange} title="Search suggestions" value={search.enabled} />
         </Section>
       )}
       {ui === null ? null : (

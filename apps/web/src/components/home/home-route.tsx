@@ -25,10 +25,12 @@ import { hostMessageOutbox } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { act, ActionNotDone, failureWords } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
+import { homeChoice } from "../workspace/navigation.js";
+import { SheetHandle } from "../workspace/sheet-handle.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
-import { HomeAsks } from "./home-asks.js";
+import { HomeAsks, useHomeAsks } from "./home-asks.js";
 import { AddDeviceCards } from "./add-device-cards.js";
 import { TaskPlace } from "./task-place.js";
 import { TasksHome } from "./tasks-home.js";
@@ -52,6 +54,7 @@ export function HomeRoute() {
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
   const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
+  const sheet = useHomeSheet();
   const setParam = (name: "folder" | "group", value: string | null) => {
     const next = new URLSearchParams(params);
     if (value === null) next.delete(name);
@@ -67,8 +70,22 @@ export function HomeRoute() {
       key={draftKey ?? draftId}
       onClearFolder={() => setParam("folder", null)}
       onGroup={(id) => setParam("group", id)}
+      sheet={sheet}
     />
   );
+}
+
+/**
+ * On a phone with a page open, Home is a sheet under it, as a task's conversation is: choosing a
+ * place is choosing to look at it, choosing New task is choosing to write. Null everywhere else.
+ */
+function useHomeSheet() {
+  const { phone, selection, work } = useWorkspace();
+  const chosen = homeChoice(useLocation().state);
+  const stage = phone && work;
+  const [open, setOpen] = useState(chosen !== null);
+  useEffect(() => setOpen(chosen !== null), [chosen, selection, stage]);
+  return stage ? { open, setOpen } : null;
 }
 
 interface HomeDraftProps {
@@ -80,18 +97,20 @@ interface HomeDraftProps {
   readonly onClearFolder: () => void;
   /** Starts it in another group of the person's, or in none. */
   readonly onGroup: (groupId: string | null) => void;
+  readonly sheet: ReturnType<typeof useHomeSheet>;
 }
 
 function HomeDraft(props: HomeDraftProps) {
   const { hostClient, snapshot } = useShell();
   const navigate = useNavigate();
-  const { draftKey } = props;
+  const { draftKey, sheet } = props;
   const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
   const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
     const draft = draftKey && composerDrafts.read(draftKey);
     return Boolean(draft && holdsContent(draft));
   });
   const { starters, dismiss } = useHomeSuggestions(hostClient);
+  const asked = useHomeAsks(hostClient).length > 0;
   const firstRun =
     snapshot.tasks !== null &&
     snapshot.tasks.entries.length === 0 &&
@@ -112,7 +131,19 @@ function HomeDraft(props: HomeDraftProps) {
         </>
       }
       firstRun={firstRun}
-      header={<AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />}
+      header={
+        sheet ? (
+          <SheetHandle
+            mark={<NewTaskMark />}
+            onToggle={sheet.setOpen}
+            open={sheet.open}
+            title="New task"
+            tone={asked ? "needs-you" : null}
+          />
+        ) : (
+          <AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />
+        )
+      }
       // Unknown until the first accounts read lands; none connected only after it says so.
       needsAccount={snapshot.loadedResources.includes("harness") && snapshot.harnesses.length === 0}
       onConnectAccount={() => void navigate("/settings/ai")}
@@ -124,6 +155,7 @@ function HomeDraft(props: HomeDraftProps) {
           ...(starter.home ? { home: true } : {}),
         }));
       }}
+      sheet={sheet ? (sheet.open ? "open" : "closed") : null}
       starters={starters}
       startersHidden={hasDraftContent}
     />
@@ -236,20 +268,10 @@ function NewTaskComposer({
           target,
           home: execution.computers.options.find((item) => item.home),
           select: selectComputer,
-          task:
-            draftKey && canCreate && !previousLogin
-              ? {
-                  // Sent to another group meanwhile, it is another start: the wake sends nothing.
-                  key: JSON.stringify([draftKey, group?.id ?? null]),
-                  folder,
-                  mode: accessMode,
-                  execution,
-                }
-              : undefined,
         }
       : undefined,
   );
-  const startingSelection = wake ? (wake.send?.selection ?? null) : selection;
+  const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = resume || (canCreate && startingSelection !== null);
   const inputRef = useRef<HTMLElement | null>(null);
   const accessConflict = selectedPlacement
@@ -318,10 +340,6 @@ function NewTaskComposer({
         (target.scope !== clientScopeKey(submittingScope) ||
           target.environmentId !== startingSelection?.environmentId))
     )
-      throw new ActionNotDone({ kind: "not-sent", issue: null });
-    // Keep the submission and its original edit revision in this call. The
-    // same outbox claim below rejects edits made during wake.
-    if (!resume && wake?.send && !(await wake.send.beforeSend()))
       throw new ActionNotDone({ kind: "not-sent", issue: null });
     const message = {
       attachments,
@@ -427,7 +445,7 @@ function NewTaskComposer({
               }
               references={(query) => personalReferenceCandidates(hostClient, query)}
               sendBlocked={sendBlocked}
-              sendLabel={resume ? "Resume task" : wake?.send ? "Wake and send" : "Start task"}
+              sendLabel={resume ? "Resume task" : "Start task"}
             />
           </TaskPlace>
         </>

@@ -21,7 +21,7 @@ export const releaseGating = {
   android: "The Agent Phone APK the Mac and Windows apps bundle.",
   "browser-journeys": "The web client and the bundled browser extension in real Chromium.",
   "electron-contract":
-    "Real Electron capture service lifecycle, isolation and crash-recovery contract.",
+    "Real Electron: capture service lifecycle, update network, and startup without a ready keychain.",
   "native-windows": "The Windows app's Go helpers and Windows-real files, run as a standard user.",
 };
 export const notReleaseGating = {};

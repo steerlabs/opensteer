@@ -3,6 +3,7 @@ package com.opensteer.phonebrowser
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 internal data class ProfileBinding(val deploymentId: String, val runnerId: String, val storageInstanceId: String, val profileId: String, val bindingId: String) {
   fun fields(): Map<String, Any> = mapOf("version" to 1, "deploymentId" to deploymentId, "runnerId" to runnerId, "storageInstanceId" to storageInstanceId, "profileId" to profileId, "bindingId" to bindingId, "engine" to "android-webview")
@@ -11,6 +12,47 @@ internal data class ProfileBinding(val deploymentId: String, val runnerId: Strin
 
 internal data class ProfileEntry(val handle: String, val name: String, val binding: ProfileBinding, val guest: Boolean, val initialized: Boolean, val deletionId: String?, val deleted: Boolean) {
   fun json() = JSONObject().put("handle", handle).put("name", name).put("binding", binding.json()).put("guest", guest).put("initialized", initialized).put("deletionId", deletionId ?: JSONObject.NULL).put("deleted", deleted)
+}
+
+/** Where WebView keeps a profile's data, with a marker in it that says whose it is. */
+internal interface ProfileFolder {
+  fun marker(): String?
+  fun empty(): CompletableFuture<Unit>
+  fun mark(handle: String, done: (Boolean) -> Unit)
+  /** Returns once the marker is on the disk. */
+  fun flush()
+}
+
+/**
+ * Makes the folder this profile's own. It is done before a page can load: nothing of another
+ * profile is in it, and the disk says whose it is. WebView writes down which folder is whose some
+ * seconds after it made one. When the app ends before that, it forgets the profile, and gives the
+ * folder, with all that is in it, to the next profile it makes: a Guest's, or another person's.
+ */
+internal fun ProfileFolder.own(handle: String, erasing: () -> Boolean): CompletableFuture<Unit> {
+  val result = CompletableFuture<Unit>()
+  fun step(action: () -> Unit) {
+    try { action() }
+    catch (error: Throwable) { result.completeExceptionally(error as? BrowserFailure ?: BrowserFailure("profile-unavailable")) }
+  }
+  step {
+    if (marker() == handle) { flush(); result.complete(Unit) }
+    // No marker does not mean empty: emptying another's folder may have been cut short.
+    else empty().whenComplete { _, failed ->
+      step {
+        if (failed != null) throw failed
+        if (erasing()) throw BrowserFailure("profile-erasing")
+        mark(handle) { accepted ->
+          step {
+            if (!accepted) throw BrowserFailure("profile-unavailable")
+            flush()
+            result.complete(Unit)
+          }
+        }
+      }
+    }
+  }
+  return result
 }
 
 internal class ProfileManifest(read: () -> String?, private val write: (String) -> Unit) {
@@ -104,8 +146,8 @@ internal class ProfileManifest(read: () -> String?, private val write: (String) 
 
 internal class GuestSessionProfiles {
   private data class Owner(val deploymentId: String, val runnerId: String, val sessionId: String)
-  private val values = mutableMapOf<Owner, java.util.concurrent.CompletableFuture<ProfileEntry>>()
-  @Synchronized fun getOrCreate(deploymentId: String, runnerId: String, sessionId: String, create: () -> java.util.concurrent.CompletableFuture<ProfileEntry>): java.util.concurrent.CompletableFuture<ProfileEntry> {
+  private val values = mutableMapOf<Owner, CompletableFuture<ProfileEntry>>()
+  @Synchronized fun getOrCreate(deploymentId: String, runnerId: String, sessionId: String, create: () -> CompletableFuture<ProfileEntry>): CompletableFuture<ProfileEntry> {
     val owner = Owner(deploymentId, runnerId, sessionId)
     values[owner]?.let { return it }
     val pending = create()

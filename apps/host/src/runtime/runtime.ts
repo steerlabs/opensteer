@@ -81,7 +81,10 @@ import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { HostProviders } from "../plugins/host-providers.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
-import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
+import {
+  hasUnfinishedPluginWorkflows,
+  skipRestoredPluginSchedules,
+} from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
@@ -215,6 +218,7 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
+  resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
@@ -274,6 +278,7 @@ import {
   managedWorkspaceComputer,
   managedWorkspaceEnrollment,
 } from "../identity/managed-workspace.js";
+import { ComputerWakes } from "../identity/computer-wakes.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
@@ -963,15 +968,32 @@ export async function createHostRuntime(
         reportMutationFailure(error);
       },
     });
-    const seeded = await database
-      .selectFrom("clientSyncState")
-      .select("resourceRevisions")
-      .where("deploymentId", "=", deployment.id)
-      .executeTakeFirst();
+    // Only offline restore sets this marker. This Host owns the database
+    // until shutdown and only the owner's committed Resume clears it.
+    const { seed, restoreId: pendingRestore } = await database
+      .selectNoFrom((eb) => [
+        eb
+          .selectFrom("clientSyncState")
+          .select("resourceRevisions")
+          .where("deploymentId", "=", deployment.id)
+          .as("seed"),
+        eb
+          .selectFrom("mainComputer")
+          .select("restoreId")
+          .where("singletonKey", "=", "primary")
+          .as("restoreId"),
+      ])
+      .executeTakeFirstOrThrow();
     const isFreshDeploymentBoot =
-      !seeded || Object.values(seeded.resourceRevisions).every((revision) => revision === "0");
-    if (seeded) {
-      resourceRevisions.seed(seeded.resourceRevisions);
+      !seed || Object.values(seed).every((revision) => revision === "0");
+    if (seed) resourceRevisions.seed(seed);
+    let waitingForResume = pendingRestore != null;
+    const restorePending = () => waitingForResume;
+    const deferredStarts: Array<() => Promise<void>> = [];
+    function afterRestore(start: () => Promise<void>) {
+      if (!waitingForResume) return start();
+      deferredStarts.push(start);
+      return Promise.resolve();
     }
     // A fresh Home with zero committed mutations has no persisted asks or
     // provider refusals. Every subsequent boot seeds these indexes from storage.
@@ -1041,8 +1063,7 @@ export async function createHostRuntime(
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database, {
-      skipQuietLightSchedules: config.managedHome !== undefined,
-      deferQuietMemoryRetries: config.managedHome?.personalLinux === true,
+      computerSleeps: config.managedHome !== undefined,
     });
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
@@ -2107,6 +2128,7 @@ export async function createHostRuntime(
     let lastEngineStatus: string | undefined;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
+      restorePending,
       databaseUrl: config.databaseUrl,
       releaseVersion: config.webDistribution?.expectedHostVersion,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
@@ -2829,6 +2851,13 @@ export async function createHostRuntime(
       asleep: runnerRegistry?.isRunnerAsleep(runnerId) ?? false,
       stopped: !!runnerRegistry?.agentsStoppedSince(runnerId),
     });
+    const computerWakes = new ComputerWakes({
+      runners: { wakesForWork: (runnerId) => runnerRegistry?.wakesForWork(runnerId) === true },
+      ask: async (runnerId, ownerId, until) =>
+        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
+      name: async (runnerId) =>
+        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
+    });
     const agentHomeFolder = async () => (await personalExecution()).options.agentHome;
     const pluginStore = new PluginStore(database);
     const pluginServerStore = new PluginServerStore(database);
@@ -3082,6 +3111,7 @@ export async function createHostRuntime(
       serverStore: pluginServerStore,
       plugins: pluginStore,
       authority: pluginAuthority,
+      wakes: computerWakes,
     });
     const providerNames = localProviders;
     pluginExecutions = new PluginExecutions({
@@ -4149,6 +4179,8 @@ export async function createHostRuntime(
           "runners.id as runnerId",
           "runners.connectionGeneration as generation",
           "devices.asleepSince as asleepSince",
+          "devices.platform as platform",
+          "runners.moduleDescriptors as modules",
         ])
         .where("devices.removedAt", "is", null)
         .where("devices.asleepSince", "is not", null)
@@ -4165,6 +4197,8 @@ export async function createHostRuntime(
                     runnerId: row.runnerId,
                     generation: Number(row.generation),
                     asleepSince: row.asleepSince,
+                    platform: row.platform,
+                    agents: row.modules.agents,
                   },
                 ]
               : [],
@@ -4392,6 +4426,7 @@ export async function createHostRuntime(
       onAttemptEvidence: () => connectionMaintenance?.wake(),
       runners,
       store,
+      wakes: computerWakes,
     });
     const attachmentStore = new AttachmentStore(database);
     const attachments = new AttachmentService({
@@ -4476,6 +4511,12 @@ export async function createHostRuntime(
             database,
             runners,
             reread: () => wakeExecutionCoordinator(),
+            refused: () => {
+              for (const { runnerId, generation } of runners.wakeRefused())
+                void store
+                  .setDeviceAsleep(runnerId, null, generation)
+                  .then(() => runnerChanged(), reportMutationFailure);
+            },
           })
         : undefined;
     watchService = new WatchService({
@@ -4804,9 +4845,6 @@ export async function createHostRuntime(
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
-      ...(managedWorkspace?.taskMain
-        ? { managedTaskComputer: { main: managedWorkspace.taskMain, runners } }
-        : {}),
       requestResponseVault: integrationVault,
       questionNotices: (taskQuestions = new TaskQuestionNotices({
         database,
@@ -4852,6 +4890,7 @@ export async function createHostRuntime(
         assertAccessModeEnforceable(runners, environmentId, driverKind, accessMode),
       commands,
       isEnvironmentConnected: (environmentId) => runners.isAvailable(environmentId),
+      takesWork: (environmentId) => runners.takesWork(environmentId),
 
       store,
     });
@@ -4880,6 +4919,7 @@ export async function createHostRuntime(
       },
     });
     const hosting = new PluginHosting({
+      restorePending,
       dataDirectory,
       plugins: pluginStore,
       hosting: new PluginHostingStore(database),
@@ -5248,7 +5288,6 @@ export async function createHostRuntime(
         ),
     });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
-      wakesManagedMain: !!managedWorkspace?.taskMain,
       savedLogins,
       pluginExecutions,
       requestHold,
@@ -5491,6 +5530,18 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        resumeRestore: async (restoreId) => {
+          await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
+          waitingForResume = false;
+          // Resume has committed. Starting a worker must not delay lease renewal
+          // or turn that committed decision into a failed command.
+          for (const start of deferredStarts.splice(0))
+            void start().catch((error: unknown) =>
+              app.log.warn({ err: error }, "Could not start a service after Resume"),
+            );
+          if (leaseKeeper) await leaseKeeper.renewNow();
+          else wakeMainComputerWork();
+        },
         transferArchive: async (transferId) =>
           servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
         ...(config.mainComputer
@@ -5679,7 +5730,7 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
-    void pluginService.start().catch(() => undefined);
+    void afterRestore(() => pluginService!.start().catch(() => undefined));
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5991,7 +6042,7 @@ export async function createHostRuntime(
     // Resuming can start a new publish for a shared app. Discard any lease
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
-    await hosting.resume().catch(() => undefined);
+    await afterRestore(() => hosting.resume().catch(() => undefined));
     // Publishing a shipped plugin starts work. A restored Home must first
     // end the old lease and ask Account for its own. A later lease grant
     // or a new hosting Runner wakes a deferred publish.
@@ -6077,20 +6128,22 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
     if (!leaseKeeper?.superseded) await idleCompactionService.start();
-    usageLimitRecoveryService = new UsageLimitRecoveryService({
-      list: () => listLimitRecoveryCandidates(store.database),
-      autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
-      autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
-      admit: async (input) => {
-        const resumed = await admitUsageLimitResume(store.database, input);
-        if (resumed) coordinator.wake();
-        return resumed;
-      },
-      onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+    await afterRestore(async () => {
+      usageLimitRecoveryService = new UsageLimitRecoveryService({
+        list: () => listLimitRecoveryCandidates(store.database),
+        autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
+        autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+        admit: async (input) => {
+          const resumed = await admitUsageLimitResume(store.database, input);
+          if (resumed) coordinator.wake();
+          return resumed;
+        },
+        onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+      });
+      if (!leaseKeeper?.superseded) {
+        await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
+      }
     });
-    if (!leaseKeeper?.superseded) {
-      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
-    }
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),

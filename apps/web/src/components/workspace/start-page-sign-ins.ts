@@ -56,7 +56,7 @@ export function useLocalProfile(
       .then(
         (choice) => {
           request.current = null;
-          if (mounted.current) latest.current.onCreated(choice);
+          if (mounted.current && choice !== null) latest.current.onCreated(choice);
         },
         (error: unknown) => {
           // The Host said no: the next press is a new request.

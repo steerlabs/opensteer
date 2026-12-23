@@ -1,0 +1,61 @@
+import {
+  createTabsClient,
+  TabStore,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
+import { DeviceIdSchema } from "@opensteer/core";
+import { vi } from "vitest";
+import { setup } from "../phone-browser/manager.test-support.js";
+import { bindLocalTabs } from "./local-tabs.js";
+
+export async function localTabsFixture(online = false) {
+  const f = await setup();
+  await f.disconnect();
+  const tabs = new TabStore();
+  const layout = { revision: 1, items: [] };
+  tabs.seed({ tabs: [], layout, complete: true });
+  const snapshot = {
+    deploymentId: f.deploymentId,
+    user: { id: "reader" },
+    session: "authenticated",
+    connection: online ? "connected" : "connecting",
+    machines: [],
+    browserProfiles: [{ id: f.binding.profileId, name: "Saved", homeRunnerId: f.fence.runnerId }],
+    tabs,
+  } as unknown as HostSnapshot;
+  const sync = vi.fn<HostClient["syncLocalTabs"]>(async () => ({
+    tabs: [],
+    layout,
+    closeTabIds: [],
+  }));
+  const subscribers = new Set<() => void>();
+  const host = {
+    ...createTabsClient({
+      store: tabs,
+      dispatch: async (command) => {
+        if (command.type !== "tab.syncLocal") throw new Error("Unexpected command");
+        const { type, idempotencyKey: _key, ...input } = command;
+        return { type, ...(await sync(input)) };
+      },
+    }),
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+  } as unknown as HostClient;
+  const connect = (connected: boolean) => {
+    snapshot.connection = connected ? "connected" : "connecting";
+    for (const listener of subscribers) listener();
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const detach = bindLocalTabs(host, f.deploymentId, f.manager);
+  const guest = {
+    kind: "page" as const,
+    computerId: DeviceIdSchema.parse(f.manager.runnerId),
+    guest: true as const,
+    url: "https://example.test/",
+  };
+  return { ...f, relayConnect: f.connect, sync, tabs, connect, host, guest, detach, layout };
+}

@@ -1,5 +1,4 @@
 import type { HostClient } from "@opensteer/client/host";
-import { AddressText } from "../ui/address-text.js";
 import {
   pluginAuthorText,
   pluginConsentLines,
@@ -16,6 +15,7 @@ import { Fragment, memo, useState, type ReactNode } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
+import { PluginFact } from "../ui/plugin-fact.js";
 import { AppText, monoFontFamily, SwitchRow } from "../ui/primitives.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import type { RequestResponder } from "./use-request-response.js";
@@ -119,22 +119,12 @@ export function PluginRequestBody(props: {
     return (
       <View style={styles.section}>
         {who}
-        {pluginConsentLines({
-          consent: view.consent,
-          author: view.plugin.author,
-          pluginName: view.plugin.name,
-          providerName: null,
-        }).map((line) => (
-          <View key={line.key} style={styles.consentLine}>
-            <AppText role="secondary" tone={line.key === "trust" ? "default" : "soft"}>
-              {line.text}
-            </AppText>
-            {/* A decision: each site whole, as an address, apart from the plugin's names. */}
-            {line.sites.map((site) => (
-              <AddressText key={site} role="secondary" value={site} />
-            ))}
-          </View>
-        ))}
+        {pluginConsentLines({ consent: view.consent, author: view.plugin.author })
+          // Who wrote it is over this list, and Connect opens the window that says the rest.
+          .filter(({ key }) => key === "credential")
+          .map((fact) => (
+            <PluginFact fact={fact} key={fact.key} role="secondary" />
+          ))}
         {status}
         <AnswerRow>
           <AnswerPill
@@ -151,7 +141,7 @@ export function PluginRequestBody(props: {
           />
           <AnswerPill
             disabled={locked || deploymentId === null}
-            label="Connect account"
+            label="Connect"
             onPress={() =>
               deploymentId !== null &&
               navigation.navigate("PluginConnect", { deploymentId, ...view.target })
@@ -360,6 +350,5 @@ const styles = StyleSheet.create({
     paddingVertical: space[12],
   },
   monoText: { color: color.textSoft, fontFamily: monoFontFamily },
-  consentLine: { gap: space[2] },
   section: { gap: space[10] },
 });

@@ -53,6 +53,8 @@ import {
   taskGroupPinsMigrationName,
   harnessAuthRefusalMigrationName,
   interruptedRunsNotNewsMigrationName,
+  mainComputerStatusFeedMigrationName,
+  runStartProofMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -64,6 +66,7 @@ import {
   readAgentHomeInstructions,
   reportAgentHomeInstructions,
 } from "./agent-home-instructions-store.js";
+import { mainComputerStatus, readMainComputer } from "./main-computer-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
@@ -96,6 +99,9 @@ import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { readTaskGroups } from "./task-groups.js";
+import { createPersonalRunFixturePort } from "./personal-run-fixture.test-support.js";
+import { testContinuationIdentity } from "./store.integration.test-support.js";
+import { OpensteerStore } from "./store.js";
 
 // Shared empty, milestone, and fresh-latest snapshots built once per file so each case clones the
 // nearest starting point instead of dropping the schema and replaying all migrations from scratch.
@@ -3890,4 +3896,85 @@ it("clears stored completion news on interrupted and unproven runs while keeping
     .executeTakeFirstOrThrow();
   expect(afterSync.unreadTaskCount).toBe(2);
   expect(afterSync.epoch).not.toBe(beforeSync.epoch);
+});
+
+it("tells apps of the main computer in the shell's feed, and has each read its shell once more (0233)", async () => {
+  await startBefore(mainComputerStatusFeedMigrationName);
+  await seedPersonalFixture(database, "/tmp/opensteer-main-computer-status-feed");
+  await sql`insert into main_computer(singleton_key) values ('primary')`.execute(database);
+  const row = (entityKind: string, sequence: number) =>
+    sql`insert into client_changes(deployment_id,sequence,ordinal,scope_key,entity_kind,entity_id,operation,payload,created_at)
+      select deployment_id,${sequence},0,'shell',${entityKind},'primary','upsert','{}',now() from client_sync_state`.execute(
+      database,
+    );
+  const kept = () =>
+    database.selectFrom("clientChanges").select(["sequence", "entityKind"]).orderBy("sequence");
+  await row("attention", 1);
+  await expect(row("main-computer", 2)).rejects.toThrow(/check constraint/u);
+  const epoch = () =>
+    database.selectFrom("clientSyncState").select("epoch").executeTakeFirstOrThrow();
+  const rows = await kept().execute();
+  const before = await epoch();
+
+  await migrateToLatest(database);
+
+  expect(await epoch()).not.toEqual(before);
+  expect(await kept().execute()).toEqual(rows);
+  await row("main-computer", 2);
+  await expect(row("anything-else", 3)).rejects.toThrow(/check constraint/u);
+  // A lease that ran out before the upgrade is no pause: the Host asks as it starts.
+  expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
+});
+
+it("lets a task that an unproven start had locked take its next message (0235)", async () => {
+  await startBefore(runStartProofMigrationName);
+  const { runnerId, userId } = await seedPersonalFixture(
+    database,
+    "/tmp/opensteer-run-start-proof",
+  );
+  const store = new OpensteerStore(database);
+  const task = await createPersonalRunFixturePort(store).createTask({
+    ownerId: userId,
+    suffix: "locked",
+  });
+  const start = async (text: string) => {
+    const { command, run } = await store.enqueueThreadInput({
+      content: [{ text, type: "text" }],
+      idempotencyKey: text,
+      policy: "queue",
+      requestedBy: userId,
+      source: { kind: "human" },
+      threadId: task.threadId,
+    });
+    await store.claimCommand(command!.id, "test");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: task.harnessInstance.id,
+      leaseTokenHash: "lease",
+      runnerBootId: "boot",
+      runnerId,
+      runId: run!.id,
+      threadId: task.threadId,
+    });
+    return { commandId: command!.id, runId: run!.id };
+  };
+  const lost = await start("Never sent");
+  await store.failCommand(lost.commandId, "The AI engine could not be started.");
+  // What an earlier build recorded of it, and refused every later message for.
+  await sql`update runs set execute_claim_state='claimed' where id=${lost.runId}`.execute(database);
+
+  await migrateToLatest(database);
+
+  const columns = await sql<{ name: string }>`
+    select column_name as name from information_schema.columns
+    where table_name='runs' and column_name in ('runner_safety_terminal','execute_claim_state')
+  `.execute(database);
+  expect(columns.rows).toEqual([]);
+  const indexes = await sql<{ name: string }>`
+    select indexname as name from pg_indexes where indexname in ('runs_session_uncertain',
+      'runs_thread_uncertain', 'runs_thread_started', 'provider_sessions_prior_reference')
+  `.execute(database);
+  expect(indexes.rows).toEqual([]);
+  await expect(start("Next")).resolves.toBeDefined();
 });

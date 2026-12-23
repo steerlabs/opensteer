@@ -16,7 +16,12 @@ import {
 } from "@opensteer/client/auth";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { desktopNativeAuthSecretsPath } from "../app/application-paths.js";
-import { ProtectedJsonFile, type DesktopSecretCryptography } from "./protected-json-file.js";
+import {
+  ProtectedCiphertextUnreadableError,
+  ProtectedJsonFile,
+  ProtectedStateUnreadableError,
+  type DesktopSecretCryptography,
+} from "./protected-json-file.js";
 import type { DesktopPrivateFilesystem } from "./desktop-private-files.js";
 
 const maxProtectedAuthFileBytes = 512 * 1_024;
@@ -157,8 +162,24 @@ export class DesktopProtectedAuthStore implements ProtectedAuthStore {
 
   async #load(): Promise<ProtectedAuthState> {
     return withTeamAuthMetadata(
-      (await this.#file.read()) ?? emptyProtectedAuthState(),
-      await this.#metadata.read(),
+      (await readable(this.#file)) ?? emptyProtectedAuthState(),
+      await readable(this.#metadata),
     );
   }
+}
+
+/**
+ * A saved sign-in nobody can read again, damaged or written with a key that is gone, is no sign-in:
+ * the person signs in anew. Every change reads first, so refusing here would refuse that too, for
+ * good. The file stays until the new sign-in replaces it.
+ */
+function readable<T>(file: ProtectedJsonFile<T>): Promise<T | null> {
+  return file.read().catch((error: unknown) => {
+    if (
+      error instanceof ProtectedCiphertextUnreadableError ||
+      error instanceof ProtectedStateUnreadableError
+    )
+      return null;
+    throw error;
+  });
 }

@@ -15,6 +15,10 @@
   ],
   "remove": [
     {
+      "id": "youtube",
+      "reason": "Opensteer does not request YouTube OAuth scopes or expose YouTube API Services."
+    },
+    {
       "id": "youcom",
       "keep": "yousearch",
       "reason": "youcom's OpenAPI contents.json spec currently returns HTTP 404; keep working yousearch as the single You.com entry until upstream is repaired"

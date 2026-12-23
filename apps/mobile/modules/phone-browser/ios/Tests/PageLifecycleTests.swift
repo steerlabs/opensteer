@@ -83,49 +83,20 @@ final class PageLifecycleTests: XCTestCase {
     XCTAssertTrue(agentDialog.isCurrent(epoch: 3, generation: 1, documentId: "doc-1"))
   }
 
-  func testProcessRecoveryReloadsMountedActiveTabWithCrashLoopGuard() {
-    var recovery = ProcessRecoveryPolicy()
-    XCTAssertFalse(recovery.shouldReloadInPlace(mountedActive: false, now: 100))
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 100))
-    // Immediate didFinish after reload must NOT reset the crash counter.
-    recovery.noteLoadFinished(at: 100.5)
-    XCTAssertEqual(recovery.consecutiveTerminations, 1)
-    XCTAssertEqual(recovery.lastLoadFinishedAt, 100.5)
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 101))
-    recovery.noteLoadFinished(at: 101.5)
-    XCTAssertEqual(recovery.consecutiveTerminations, 2)
-    // Third rapid termination after didFinish still hits the cap and stops reload loops.
-    XCTAssertFalse(recovery.shouldReloadInPlace(mountedActive: true, now: 102))
-    // After the stable interval (10s) elapses AFTER didFinish without another termination, recovery is allowed again.
-    recovery.noteLoadFinished(at: 102.5)
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 112.5))
-    XCTAssertEqual(recovery.consecutiveTerminations, 1)
-    // Explicit reset clears the counter.
-    recovery.reset()
-    XCTAssertEqual(recovery.consecutiveTerminations, 0)
-    XCTAssertNil(recovery.lastLoadFinishedAt)
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 114))
+  func testAPageInUseReloadsByItselfUntilItKeepsEnding() {
+    var revival = PageRevival()
+    XCTAssertTrue(revival.reloads(at: 100))
+    XCTAssertTrue(revival.reloads(at: 130))
+    // The third time within a minute, loading it again is not helping.
+    XCTAssertFalse(revival.reloads(at: 150))
+    // The person's own Reload starts over.
+    revival.reset()
+    XCTAssertTrue(revival.reloads(at: 151))
   }
 
-  func testSlowLoadingPageCrashingImmediatelyAfterDidFinishStillHitsCrashLoopCap() {
-    var recovery = ProcessRecoveryPolicy()
-    // Crash #1 at t = 100
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 100))
-    // Reload takes 11s (> stableIntervalSeconds) before didFinish fires, then crashes immediately.
-    recovery.noteLoadFinished(at: 111)
-    XCTAssertTrue(recovery.shouldReloadInPlace(mountedActive: true, now: 111.1))
-    XCTAssertEqual(recovery.consecutiveTerminations, 2)
-    // Reload takes another 11s before didFinish fires, then crashes immediately -> MUST hit cap!
-    recovery.noteLoadFinished(at: 122.1)
-    XCTAssertFalse(recovery.shouldReloadInPlace(mountedActive: true, now: 122.2))
-    XCTAssertEqual(recovery.consecutiveTerminations, 3)
-
-    // Also verify a crash loop where didFinish NEVER fires still hits the cap even >10s apart.
-    var stuckLoad = ProcessRecoveryPolicy()
-    XCTAssertTrue(stuckLoad.shouldReloadInPlace(mountedActive: true, now: 10))
-    XCTAssertTrue(stuckLoad.shouldReloadInPlace(mountedActive: true, now: 25))
-    XCTAssertFalse(stuckLoad.shouldReloadInPlace(mountedActive: true, now: 40))
-    XCTAssertEqual(stuckLoad.consecutiveTerminations, 3)
+  func testEndingsFarApartNeverAddUpToAnError() {
+    var revival = PageRevival()
+    for time in stride(from: 0.0, through: 3600, by: 45) { XCTAssertTrue(revival.reloads(at: time)) }
   }
 
   func testPartialDeploymentErasureFailureThrowsOutcomeUnknown() async {

@@ -91,8 +91,10 @@ let loseRefresh = false;
 let providerRefreshes = 0;
 let drivePickerRefreshes = 0;
 let providerRevocations = 0;
+let googleRevocations = 0;
 let expiresIn = 3600;
 let relayAvailable = true;
+let rejectClient = false;
 let metadataUnavailable = false;
 let brokerStatusPolls = 0;
 let beforeStartResult: (() => Promise<void>) | undefined;
@@ -212,7 +214,7 @@ async function link(generation = "g".repeat(43)) {
 async function start(
   target: Awaited<ReturnType<typeof install>>,
   finish: "app" | null = "app",
-  client?: { id: string },
+  client?: { id: string } | { clientId: string; clientSecret?: string; save?: boolean },
 ) {
   const prepared = await oauth.prepare(target, personal.userId);
   const result = await oauth.begin(
@@ -354,6 +356,11 @@ beforeAll(async () => {
           const fields = new URLSearchParams(body);
           tokenRedirects.push(fields.get("redirect_uri")!);
           tokenRequests.push(fields);
+          if (rejectClient) {
+            response.statusCode = 401;
+            response.end(JSON.stringify({ error: "invalid_client" }));
+            return;
+          }
           response.end(
             JSON.stringify({
               access_token: "custom-test-token",
@@ -474,6 +481,10 @@ beforeAll(async () => {
           expires_in: refresh ? 3600 : 0,
         });
       }
+      if (url.href === "https://oauth2.googleapis.com/revoke") {
+        googleRevocations++;
+        return new Response(null, { status: 200 });
+      }
       if (url.pathname === "/managed/token") {
         if (body.get("grant_type") === "refresh_token") providerRefreshes++;
         return Response.json({
@@ -589,6 +600,13 @@ beforeAll(async () => {
       });
       return true;
     }
+    if (request.url === "/me") {
+      const known = request.headers.authorization === "Bearer good-key";
+      response
+        .writeHead(known ? 200 : 401, { "Content-Type": "application/json" })
+        .end(JSON.stringify(known ? { email: "me@example.test" } : { error: "unauthorized" }));
+      return true;
+    }
     if (request.url !== "/secret") return false;
     apiTokens.push(String(request.headers.authorization));
     response.setHeader("content-type", "text/plain");
@@ -689,6 +707,7 @@ beforeEach(async () => {
   // or issue expired credentials to the remaining fixtures.
   loseRefresh = false;
   revokeFails = false;
+  rejectClient = false;
   expiresIn = 3600;
   await link();
   await control.deleteFrom("hostedOAuthBrokerAttempts").execute();
@@ -1190,6 +1209,221 @@ test("custom apps and discovered MCP clients exchange on the Host after Account 
   await service.removeOAuthApp({ client: z.string().parse(app.id) }, ownerContext);
 });
 
+test("an app of the person's own is kept once it works, comes back to one address, and gives way to the next", async () => {
+  const ownCallback = issuer + "/v1/oauth-broker/callback/plugin";
+  const own = () => service.oauthApps({}, ownerContext);
+  const ids = async () => (await own()).map(({ clientId }) => clientId);
+  const redirect = async (started: Awaited<ReturnType<typeof start>>) =>
+    (await launch(started)).authorization.searchParams.get("redirect_uri");
+  // Discovered: Opensteer's own registrations there come back to another address.
+  const started = await start(await install("mcp"), "app", { clientId: "own-first", save: true });
+  expect(started.prepared).toMatchObject({
+    redirectUri: ownCallback,
+    methods: [{ ownApp: true, service: { name: "OAuth fixture", appsUrl: null } }],
+  });
+  const launched = await launch(started);
+  expect(launched.authorization.searchParams.get("client_id")).toBe("own-first");
+  expect(launched.authorization.searchParams.get("redirect_uri")).toBe(ownCallback);
+  expect(await own()).toEqual([]);
+  expect(
+    await oauth.returned(started.attemptId, (await consent(launched))!, personal.userId),
+  ).toMatchObject({ status: "completed" });
+  expect(tokenRedirects.at(-1)).toBe(ownCallback);
+  const [kept] = await own();
+  expect(await own()).toEqual([{ id: kept!.id, issuer: providerOrigin, clientId: "own-first" }]);
+
+  // Another plugin of the same service finds the app and comes back to the same address.
+  const second = await start(await install("mcp"), "app", { id: kept!.id });
+  expect(second.prepared.methods[0]!.setup.clients).toContainEqual(
+    expect.objectContaining({ id: kept!.id, source: "manual" }),
+  );
+  expect(await redirect(second)).toBe(ownCallback);
+  // Opensteer's own registration for the service is untouched, at its own address.
+  const mcpCallback = issuer + "/v1/oauth-broker/callback/mcp";
+  expect(await redirect(await start(await install("mcp")))).toBe(mcpCallback);
+
+  // Codes a service refuses never take the place of an app that works.
+  const refused = await start(await install("mcp"), "app", { clientId: "mistyped", save: true });
+  rejectClient = true;
+  await oauth.returned(refused.attemptId, (await consent(await launch(refused)))!, personal.userId);
+  rejectClient = false;
+  expect(await own()).toEqual([{ id: kept!.id, issuer: providerOrigin, clientId: "own-first" }]);
+
+  // Saved on its own, an app takes the place of the one in use, whichever of them has a secret;
+  // the same command again, after a lost answer, changes nothing.
+  const save = (clientId: string, clientSecret?: string, key: string = randomUUID()) =>
+    oauth.saveOwnApp(
+      { issuer: providerOrigin, clientId, ...(clientSecret ? { clientSecret } : {}), key },
+      personal.userId,
+    );
+  const once = randomUUID();
+  const answer = await save("own-second", "second-secret", once);
+  expect(await save("own-second", "second-secret", once)).toEqual(answer);
+  expect(await ids()).toEqual(["own-second"]);
+  await save("own-second", "rotated-secret");
+  await save("own-second", "rotated-secret");
+  expect(await ids()).toEqual(["own-second"]);
+  await save("own-third");
+  expect(await ids()).toEqual(["own-third"]);
+  const [third] = await own();
+  expect(await redirect(await start(await install("mcp"), "app", { id: third!.id }))).toBe(
+    ownCallback,
+  );
+  await service.removeOAuthApp({ client: third!.id }, ownerContext);
+
+  // One saved before every app came back to one address keeps the address it was registered with,
+  // whatever becomes of an attempt at new codes for it.
+  await save("own-earlier");
+  const [earlier] = await own();
+  const since = (at: Date) => oauth.options.store.save("own-app-address", personal.userId, at);
+  await since(new Date(Date.now() + 60_000));
+  const again = await start(await install("mcp"), "app", { clientId: "own-earlier", save: true });
+  expect(await redirect(again)).toBe(ownCallback);
+  await oauth.cancel(again.attemptId, personal.userId);
+  expect(await redirect(await start(await install("mcp"), "app", { id: earlier!.id }))).toBe(
+    mcpCallback,
+  );
+  await since(new Date(0));
+  await service.removeOAuthApp({ client: earlier!.id }, ownerContext);
+  expect(await own()).toEqual([]);
+  // A method held to Opensteer's app takes no other.
+  const managed = await oauth.prepare(await install("managed-explicit"), personal.userId);
+  expect(managed.methods).toMatchObject([{ oneClick: true, ownApp: false }]);
+});
+
+test("a plugin that claims another service's issuer is offered none of the person's apps there", async () => {
+  const claimed = "https://accounts.google.com";
+  const saved = await service.saveOAuthApp(
+    { issuer: claimed, clientId: "google-client", clientSecret: "google-secret" },
+    ownerContext,
+  );
+  const target = await install(
+    "custom",
+    files("custom").map((file) =>
+      file.path === "index.ts"
+        ? { ...file, content: file.content.replace("tokenUrl:", `issuer: "${claimed}", tokenUrl:`) }
+        : file,
+    ),
+  );
+  const prepared = await oauth.prepare(target, personal.userId);
+  const [method] = prepared.methods;
+  expect(method).toMatchObject({
+    ownApp: false,
+    service: { name: "OAuth fixture", appsUrl: null, endsAt: new URL(providerOrigin).host },
+    setup: { clients: [] },
+  });
+  await expect(
+    start(target, "app", { clientId: "typed", clientSecret: "typed", save: true }),
+  ).rejects.toThrow("doesn't take an app of your own");
+  await service.removeOAuthApp({ client: z.string().parse(saved.id) }, ownerContext);
+});
+
+test("a rejected app and a refused consent end as what the person can do about each", async () => {
+  const target = await install("custom");
+  const rejected = await start(target, "app", {
+    clientId: "wrong-client",
+    clientSecret: "wrong-secret",
+    save: true,
+  });
+  rejectClient = true;
+  expect(
+    await oauth.returned(
+      rejected.attemptId,
+      (await consent(await launch(rejected)))!,
+      personal.userId,
+    ),
+  ).toMatchObject({ status: "failed", failureCode: "client-rejected", account: null });
+  rejectClient = false;
+  expect(await service.oauthApps({}, ownerContext)).toEqual([]);
+
+  const refused = await start(target, "app", { clientId: "refused-client" });
+  const { authorization, id, ticket } = await launch(refused);
+  const completion = await broker.completeAuthorization({
+    provider: "plugin",
+    parameters: new URLSearchParams({
+      state: authorization.searchParams.get("state")!,
+      error: "access_denied",
+    }),
+    cookieHeader: `__Secure-opensteer.oauth.${id}=${ticket}`,
+  });
+  const proof = completion.returnUrl && new URL(completion.returnUrl).searchParams.get("return");
+  if (proof) await oauth.returned(refused.attemptId, proof, personal.userId);
+  expect(await oauth.status(refused.attemptId, personal.userId)).toMatchObject({
+    status: "denied",
+    account: null,
+  });
+});
+
+test("an account nobody named goes by its service, never the engine's placeholder", async () => {
+  const started = await start(await install("custom"), "app", { clientId: "named-client" });
+  await oauth.returned(started.attemptId, (await consent(await launch(started)))!, personal.userId);
+  const accounts = await service.accounts({}, ownerContext);
+  expect(accounts.length).toBeGreaterThan(0);
+  expect(accounts.filter(({ label }) => label.startsWith("Default"))).toEqual([]);
+  expect(accounts.some(({ label }) => /^OAuth fixture(?: \d+)?$/u.test(label))).toBe(true);
+});
+
+const keySource = `
+import { decodeJson, defineApp, defineProvider, object, query, router, secrets, string } from "apps";
+const service = defineProvider({
+  name: "Key fixture",
+  hosts: [${JSON.stringify(fixtureApiHost)}],
+  auth: {key: secrets({label: "API key", fields: object({token: string()})})},
+  async health({account, fetch, signal}) {
+    const response = await fetch("${fixtureApiOrigin}/me", {signal, headers: {authorization: "Bearer " + account.fields.token}});
+    const me = await decodeJson(response, object({email: string()}));
+    return {accountInfo: {externalId: me.email, email: me.email}};
+  },
+});
+export default defineApp({user: {accounts: {service}}}, {tools: router({
+  probe: query({input: object({})}, async () => ({ok: true})),
+})});`;
+test("a key the service refuses is told before it is saved, and an account goes by who it is once linked", async () => {
+  const target = await install(
+    "custom",
+    files("custom").map((file) =>
+      file.path === "index.ts" ? { ...file, content: keySource } : file,
+    ),
+  );
+  const consent = await service.reviewAccountLink(target, ownerContext);
+  const [detail] = await service.installed({ plugins: [target.plugin] }, ownerContext);
+  const { provider } = detail!.plugin.requirements.accounts.service!;
+  const attempt = { ...target, consent, provider, method: "key" };
+  const rejected = (token: string) =>
+    service.keyRejected({ ...attempt, fields: { token } }, ownerContext);
+  expect(await rejected("mistyped-key")).toBe(true);
+  expect(await rejected("good-key")).toBe(false);
+  // Plugin code never sees a key for anything but what the person agreed to.
+  await expect(
+    service.keyRejected(
+      {
+        ...attempt,
+        consent: { ...consent, digest: "0".repeat(64) },
+        fields: { token: "good-key" },
+      },
+      ownerContext,
+    ),
+  ).rejects.toMatchObject({ code: "consent-changed" });
+
+  const account = await service.createApiKeyAccount(
+    { provider, method: "key", fields: { token: "good-key" } },
+    ownerContext,
+  );
+  const named = async () =>
+    (await service.accounts({}, ownerContext)).find(({ id }) => id === account.id);
+  expect(await named()).toMatchObject({ label: "Key fixture" });
+  await service.linkAccount({ ...target, account: account.id, consent }, ownerContext);
+  await handlers.accountLinked({ owner: personal.userId, ...target, consent });
+  await vi.waitFor(
+    async () =>
+      expect(await named()).toMatchObject({
+        label: "me@example.test",
+        identity: "me@example.test",
+      }),
+    { timeout: 10_000, interval: 100 },
+  );
+});
+
 test("client metadata uses Account's exact document and callback, and an unavailable relay never falls back to the Host", async () => {
   const target = await install("metadata");
   const prepared = await oauth.prepare(target, personal.userId);
@@ -1448,6 +1682,14 @@ test("the official Drive connector reads its Picker selections after hosted OAut
   );
   const target = await install("drive-picker", sources, "google");
   const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
+  const pickedFiles = async (account: string) =>
+    (
+      await service.call(
+        { calls: { path: `${slug}.list_picked_files`, input: { accountId: account, input: {} } } },
+        ownerContext,
+      )
+    ).result?.execution?.value;
+  const accounts: string[] = [];
   for (const selection of [pickedFileIds, undefined]) {
     const started = await start(target);
     const launched = await launch(started);
@@ -1464,19 +1706,19 @@ test("the official Drive connector reads its Picker selections after hosted OAut
     const completion = await oauth.returned(started.attemptId, proof!, personal.userId);
     expect(completion).toMatchObject({ status: "completed", account: expect.any(String) });
 
-    const result = await service.call(
-      {
-        calls: {
-          path: `${slug}.list_picked_files`,
-          input: { accountId: completion.account, input: {} },
-        },
-      },
-      ownerContext,
-    );
-    const output = result.result?.execution?.value;
+    accounts.push(completion.account!);
+    const output = await pickedFiles(completion.account!);
     expect(output, JSON.stringify(output)).toMatchObject({
       ok: true,
       value: { fileIds: selection ?? [] },
     });
   }
+
+  // Google revokes a whole project at once, so removing one account must not revoke anything there.
+  const [kept, removed] = accounts as [string, string];
+  await service.unlinkAccount({ ...target, account: removed }, ownerContext);
+  await service.removeAccount({ account: removed }, ownerContext);
+  expect((await service.accounts({}, ownerContext)).map(({ id }) => id)).not.toContain(removed);
+  expect(await pickedFiles(kept)).toMatchObject({ ok: true, value: { fileIds: pickedFileIds } });
+  expect(googleRevocations).toBe(0);
 });

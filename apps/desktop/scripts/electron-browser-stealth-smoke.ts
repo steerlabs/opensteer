@@ -12,9 +12,10 @@
  *      keeps `consoleSerializedStack === false`) and auto-detaches the debugger
  *      as soon as the agent channel closes.
  *   3. `CredentialsContainer.prototype.get/create` remain genuine `[native code]`,
- *      `typeof PublicKeyCredential === "function"`, and Chromium's C++
- *      `Permissions-Policy` rejects WebAuthn with `NotAllowedError` (even when
- *      a server sends a malformed `Permissions-Policy` header).
+ *      `typeof PublicKeyCredential === "undefined"` so sites offer another way to
+ *      sign in, and Chromium's C++ `Permissions-Policy` rejects WebAuthn with
+ *      `NotAllowedError` (even when a server sends a malformed
+ *      `Permissions-Policy` header).
  *   4. `Accept-CH` high-entropy Client Hints round-trip accurately from the
  *      single identity source and match `navigator.userAgentData` + all workers
  *      (DedicatedWorker, SharedWorker, ServiceWorker), with Chrome >= 156 and
@@ -433,8 +434,8 @@ async function run(): Promise<void> {
     assert.equal(report.misc.webdriver, false, "navigator.webdriver is not false");
     assert.equal(
       report.misc.publicKeyCredentialType,
-      "function",
-      "PublicKeyCredential should be native function",
+      "undefined",
+      "PublicKeyCredential should be absent while passkeys are unavailable",
     );
     assert.equal(
       report.misc.webauthnError,

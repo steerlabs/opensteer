@@ -1,4 +1,4 @@
-import { createId, type RunnerId } from "@opensteer/core";
+import { createId, HarnessIdSchema, type RunnerId } from "@opensteer/core";
 import {
   runnerPlannedStopCapability,
   runnerPowerStateCapability,
@@ -36,7 +36,12 @@ class MemoryPeer implements RunnerPeer {
 function makeIdentity(
   runnerId: RunnerId,
   generation: number,
-  options: { readonly powerCapable?: boolean; readonly plannedStopCapable?: boolean } = {},
+  options: {
+    readonly powerCapable?: boolean;
+    readonly plannedStopCapable?: boolean;
+    readonly cloud?: boolean;
+    readonly agents?: RunnerIdentity["modules"]["agents"];
+  } = {},
 ): RunnerIdentity {
   const connectionId = `rcn_${randomUUID()}` as RunnerConnectionFence["connectionId"];
   const connectionLeaseId = `rls_${randomUUID()}` as RunnerConnectionFence["connectionLeaseId"];
@@ -58,10 +63,12 @@ function makeIdentity(
     connectionGeneration: generation,
     connectionId,
     connectionLeaseId,
-    device: { app: "opensteer", form: "laptop", platform: "macos" },
-    environmentIds: [],
+    device: options.cloud
+      ? { form: "server", platform: "linux" }
+      : { app: "opensteer", form: "laptop", platform: "macos" },
+    environmentIds: options.agents?.environmentIds ?? [],
     fence,
-    modules: {},
+    modules: options.agents ? { agents: options.agents } : {},
     name: "Studio MacBook",
     personalRemoteAccessGeneration: null,
     runnerId,
@@ -132,6 +139,115 @@ describe("RunnerRegistry asleep state machine", () => {
       expect(registry.asleepSince(runnerId)).toBeNull();
     } finally {
       await registry.close();
+    }
+  });
+
+  it("takes work for a sleeping Cloud Computer for as long as it sleeps, and for no sleeping Mac", async () => {
+    let clock = Date.parse("2026-04-12T10:00:00.000Z");
+    const newRegistry = () =>
+      new RunnerRegistry({
+        hooks: {
+          authorize: async () => undefined,
+          onEvent: async (_identity, event) => event.ordinal,
+        },
+        now: () => clock,
+      });
+    const registry = newRegistry();
+    const restarted = newRegistry();
+    const engine = HarnessIdSchema.parse("codex");
+    const computer = () => ({
+      id: createId("runner"),
+      agents: {
+        environmentIds: [createId("environment")],
+        harnessDrivers: [
+          {
+            driverKind: engine,
+            accessModes: ["approval-required" as const],
+            readiness: "configured" as const,
+            sources: [],
+          },
+        ],
+      },
+    });
+    const [cloudComputer, macComputer] = [computer(), computer()];
+    const [cloud, mac] = [cloudComputer.id, macComputer.id];
+    /** Whether the Home takes a task for the computer now, and as what. */
+    const offers = (home: RunnerRegistry, { agents }: typeof cloudComputer) => {
+      const environment = agents.environmentIds[0]!;
+      return {
+        takesWork: home.takesWork(environment),
+        engine: home.canRunHarness(environment, engine),
+        otherEngine: home.canRunHarness(environment, HarnessIdSchema.parse("claude")),
+        modes: home.harnessAccessModes(environment, engine),
+      };
+    };
+    const everything = {
+      takesWork: true,
+      engine: true,
+      otherEngine: false,
+      modes: ["approval-required"],
+    };
+    const nothing = { takesWork: false, engine: false, otherEngine: false, modes: undefined };
+    const sleep = async (from: typeof cloudComputer, options: { cloud: boolean }) => {
+      const { id, agents } = from;
+      const identity = makeIdentity(id, 1, { ...options, agents });
+      const peer = new MemoryPeer(id);
+      await registry.register(identity, peer);
+      expect(offers(registry, from)).toEqual(everything);
+      expect(registry.wakesForWork(id)).toBe(false);
+      await registry.handle(peer, { ...identity.fence, type: "runner.power.sleeping" });
+      expect(registry.wakesForWork(id)).toBe(false);
+      registry.disconnect(peer);
+    };
+    try {
+      const asleepSince = new Date(clock);
+      const asleep = ({ id, agents }: typeof cloudComputer) => ({
+        runnerId: id,
+        generation: 1,
+        asleepSince,
+        agents,
+      });
+      await sleep(cloudComputer, { cloud: true });
+      await sleep(macComputer, { cloud: false });
+      restarted.seedPersistedSleep([
+        { ...asleep(cloudComputer), platform: "linux" },
+        { ...asleep(macComputer), platform: "macos" },
+      ]);
+      for (const home of [registry, restarted]) {
+        expect(home.wakesForWork(cloud)).toBe(true);
+        expect(offers(home, cloudComputer)).toEqual(everything);
+        expect(home.isRunnerAsleep(mac)).toBe(true);
+        expect(home.wakesForWork(mac)).toBe(false);
+        expect(offers(home, macComputer)).toEqual(nothing);
+      }
+
+      clock += 5 * runnerMaxAsleepDurationMs;
+      // A Home that restarts after a month still knows the one it can wake.
+      const later = newRegistry();
+      later.seedPersistedSleep([
+        { ...asleep(cloudComputer), platform: "linux" },
+        { ...asleep(macComputer), platform: "macos" },
+      ]);
+      for (const home of [registry, restarted, later]) {
+        expect(home.wakesForWork(cloud)).toBe(true);
+        expect(offers(home, cloudComputer)).toEqual(everything);
+        expect(home.isRunnerAsleep(mac)).toBe(false);
+      }
+
+      // The person shut it down while it slept: it is off, and takes no work.
+      expect(later.wakeRefused()).toEqual([{ runnerId: cloud, generation: 1 }]);
+      expect(later.wakeRefused()).toEqual([]);
+      expect(later.isRunnerAsleep(cloud)).toBe(false);
+      expect(offers(later, cloudComputer)).toEqual(nothing);
+      await later.close();
+
+      // Account may still refuse the sleep: the Runner is back at once, awake.
+      await registry.register(makeIdentity(cloud, 2, { cloud: true }), new MemoryPeer("back"));
+      expect(registry.isRunnerAsleep(cloud)).toBe(false);
+      expect(registry.wakesForWork(cloud)).toBe(false);
+    } finally {
+      await registry.close();
+      await restarted.close();
     }
   });
 

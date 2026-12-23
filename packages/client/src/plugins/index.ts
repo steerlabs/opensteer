@@ -8,7 +8,6 @@ import type {
   InstalledPluginView,
   PluginAccess,
   PluginAccountFieldView,
-  PluginAccountReviewView,
   PluginAuthor,
   PluginCatalogEntryView,
   PluginChange,
@@ -61,6 +60,7 @@ export type {
 export type PluginsHost = Pick<HostClient, "rpc" | "dispatch">;
 
 export * from "./sign-in.js";
+export * from "./connect.js";
 
 /**
  * Runs a declared tool as the signed-in owner: the version that answered and the call's result,
@@ -258,10 +258,26 @@ async function command<T extends PluginCommand["type"]>(
   return result as Extract<PluginCommandResult, { type: T }>;
 }
 
-export const installPlugin = (
+/**
+ * Installs a plugin and says which account it needs next, so connecting it can follow at once.
+ * The plugin is installed either way: when that can't be read, its page asks for the account.
+ */
+export async function installPlugin(
   client: PluginsHost,
   source: CommandInput<"plugins.install">["source"],
-) => command(client, "plugins.install", { source }).then(({ result }) => result);
+) {
+  const { result } = await command(client, "plugins.install", { source });
+  if (result.status !== "installed") return result;
+  const { pluginId } = result;
+  const detail = await client.rpc["plugins.get"]({ pluginId })
+    .then(unwrapRpcResult)
+    .catch(() => null);
+  const needed = detail?.requirements.find(({ consent, links }) => consent && !links.length);
+  return {
+    ...result,
+    needs: needed ? { pluginId, requirement: needed.name, scope: needed.scope } : null,
+  };
+}
 export const activatePluginVersion = (client: PluginsHost, pluginId: string, version: number) =>
   command(client, "plugins.version.activate", { pluginId, version });
 export const removePlugin = (client: PluginsHost, pluginId: string) =>
@@ -464,74 +480,96 @@ export function pluginAuthorText(author: PluginAuthor) {
 }
 
 /**
- * The consent a person gives by linking an account, in the order it matters:
- * where the credential may go, what the plugin's code receives, the trust
- * linking places in that code, and who wrote it. "This plugin's code" rather
- * than the plugin's name, which is often the service's: it is not the
- * service's code.
+ * The consent a person gives by linking an account, one short fact a line: who wrote the plugin's
+ * code, when it may use the account, and whether that code gets the credential itself. Code that
+ * does can send it anywhere, whatever sites it declares, and a sign-in another site finishes is
+ * that site's to use, so either comes first and is a warning.
  *
  * The sites a credential may reach are never in a line's words: a plugin controls its own name
  * and its provider's, and a name holding a host beside the real destination would read as one.
- * They are a list (`sites`), each an address a client draws on its own, under Opensteer's words,
- * which name no plugin: an https site as its host, any other with its scheme, a warning.
+ * They are a list (`sites`) after Opensteer's `note`, which names no plugin, each an address a
+ * client draws on its own: an https site as its host, any other with its scheme, a warning.
  */
 export function pluginConsentLines(input: {
   readonly consent: PluginConsentView;
   readonly author: PluginAuthor;
-  readonly pluginName: string;
-  /** Null where only the requirement is known, as on a Request card. */
-  readonly providerName: string | null;
+  /** What the person gives: signing in, or a key they paste. */
+  readonly credential?: "sign-in" | "key";
+  /** The host that finishes the sign-in, where it isn't the service's own. */
+  readonly endsAt?: string | undefined;
 }): readonly PluginConsentLine[] {
-  const { consent } = input;
+  const { consent, credential = "sign-in" } = input;
   const sites = consent.sites.map((site) =>
     /^https:\/\//iu.test(site) ? site.replace(/^https:\/\//iu, "") : site,
   );
-  const credential = input.providerName
-    ? `your ${input.providerName} credential`
-    : "the credential";
-  const sealed = consent.credential === "sealed";
+  const code: PluginConsentLine =
+    input.author === "catalog"
+      ? { key: "author", tone: "plain", text: "From the plugin catalog", note: null, sites: [] }
+      : {
+          key: "author",
+          tone: "warn",
+          text: "Made by an agent, not reviewed",
+          note: null,
+          sites: [],
+        };
+  const trust: PluginConsentLine = {
+    key: "trust",
+    tone: "plain",
+    text: "Can use your account right away",
+    note: null,
+    sites: [],
+  };
+  const given: PluginConsentLine =
+    consent.credential !== "sealed"
+      ? {
+          key: "credential",
+          tone: "warn",
+          text: `Can see your ${credential} and send it anywhere`,
+          note: sites.length ? "It says it's for" : null,
+          sites,
+        }
+      : input.endsAt
+        ? {
+            key: "credential",
+            tone: "warn",
+            text: "Sends your sign-in to another site",
+            note: "It ends at",
+            sites: [input.endsAt],
+          }
+        : {
+            key: "credential",
+            tone: "plain",
+            text: `Can't see your ${credential}`,
+            note: sites.length ? "It only goes to" : "It doesn't say where it goes",
+            sites,
+          };
   return [
-    {
-      key: "sites",
-      sites,
-      // Plugin code that receives the credential itself can send it anywhere,
-      // whatever sites it declares; only a sealed credential is confined to them.
-      text: sealed
-        ? sites.length
-          ? "The credential can only be sent to these sites:"
-          : "This plugin doesn't say which sites the credential may go to."
-        : sites.length
-          ? "This plugin says it uses the credential with these sites, but its code can send it elsewhere:"
-          : "This plugin doesn't say which sites it sends the credential to.",
-    },
-    {
-      key: "credential",
-      sites: [],
-      text: sealed
-        ? `This plugin's code never sees ${credential}. It gets an account reference that only works for ${sites.length ? "those sites" : "the sites it declares"}.`
-        : `This plugin's code receives ${credential} itself and could send it to any site.`,
-    },
-    {
-      key: "trust",
-      sites: [],
-      text: "Linking trusts this plugin's code with this account. Its setup runs with the account before any tool asks for approval.",
-    },
-    {
-      key: "author",
-      sites: [],
-      text:
-        input.author === "catalog"
-          ? `The ${input.pluginName} plugin comes from the plugin catalog.`
-          : `The ${input.pluginName} plugin was written by an agent. Nobody else reviewed its code.`,
-    },
+    ...(given.tone === "warn" ? [given, code, trust] : [code, trust, given]),
+    // Google allows sending its data to an AI provider only with the person's consent, and never
+    // for training.
+    ...(sites.some((site) => /(?:^|\.)googleapis\.com$/iu.test(site))
+      ? [
+          {
+            key: "ai" as const,
+            tone: "plain" as const,
+            text: "What agents read from this account goes to the AI account running the task",
+            note: "Make sure model training is off there.",
+            sites: [],
+          },
+        ]
+      : []),
   ];
 }
 
-/** One line of a plugin's consent: words, and the sites it is about, drawn apart from them. */
+/** One fact of a plugin's consent: words, and the sites it is about, drawn apart from them. */
 export interface PluginConsentLine {
-  readonly key: string;
+  readonly key: "author" | "trust" | "credential" | "ai";
+  /** `warn` is a risk to weigh before going on. */
+  readonly tone: "plain" | "warn";
   readonly text: string;
-  /** Each an address of its own, after the words; empty for a line about no site. */
+  /** Smaller words under it, before any sites. */
+  readonly note: string | null;
+  /** Each an address of its own, after the note; empty for a fact about no site. */
   readonly sites: readonly string[];
 }
 
@@ -564,14 +602,6 @@ export function pluginAccountComplete(
       : true;
   });
 }
-/** Saved accounts the person can link instead of entering a new one; linked ones first. */
-export function pluginLinkableAccounts(review: PluginAccountReviewView) {
-  const linked = new Set(review.linked);
-  return [...review.accounts]
-    .map((account) => ({ ...account, linked: linked.has(account.id) }))
-    .sort((a, b) => Number(b.linked) - Number(a.linked) || a.label.localeCompare(b.label));
-}
-
 export * from "./input-form.js";
 export * from "./server.js";
 export * from "./webhooks.js";

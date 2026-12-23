@@ -46,9 +46,16 @@ export interface PhoneTab {
   lastDocumentId: string;
   state: PhoneTabState;
   dialog: BrowserDialog | null;
-  lastUsed: number;
+  /** What the open prompt suggests as its answer. */
+  dialogDefault: string;
   presentationGeneration: number;
   editingContextId: string | null;
+}
+/** The same saved profile in the same storage. Native and the Home list its fields in any order. */
+export function sameBinding(left: LocalProfileBinding, right: LocalProfileBinding): boolean {
+  return (Object.keys(left) as (keyof LocalProfileBinding)[]).every(
+    (key) => left[key] === right[key],
+  );
 }
 export interface PhoneSession {
   readonly id: string;
@@ -128,6 +135,7 @@ export interface PhoneTabPresentation {
   readonly documentId: string;
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
+  readonly dialogDefault?: string;
   readonly offlineStanding: PhoneOfflineStanding;
   readonly offlineStandingUntil: number | null;
 }
@@ -205,34 +213,6 @@ export function normalizeMetadata(metadata: NativeTabMetadata): NativeTabMetadat
   };
 }
 
-export function rendererMetadata(
-  metadata: NativeTabMetadata,
-  reloading: boolean,
-  platform?: "ios" | "android",
-): NativeTabMetadata {
-  if (reloading)
-    return {
-      ...metadata,
-      loading: true,
-      navigationFailed: false,
-      navigationError: null,
-      failedUrl: null,
-      residency: "live",
-    };
-  return normalizeMetadata({
-    ...metadata,
-    residency: "crashed",
-    navigationError:
-      metadata.navigationError?.kind === "crashed"
-        ? metadata.navigationError
-        : {
-            kind: "crashed",
-            code: platform === "ios" ? "WEBCONTENT_TERMINATED" : "RENDER_PROCESS_GONE",
-            failedUrl: (metadata.pendingUrl ?? metadata.url).slice(0, 16384),
-          },
-  });
-}
-
 function navigationState(tab: PhoneTab) {
   const { navigationError = null, pendingUrl = null, progress = null } = tab.metadata;
   const native = tab.metadata.residency;
@@ -280,6 +260,7 @@ function phoneTabPresentation(
     documentId: tab.metadata.documentId,
     geometryRevision: tab.metadata.geometryRevision,
     dialog: tab.dialog,
+    dialogDefault: tab.dialogDefault,
     offlineStanding,
     offlineStandingUntil: null,
   };

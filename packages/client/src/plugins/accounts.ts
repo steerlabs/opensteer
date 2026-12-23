@@ -1,15 +1,57 @@
 import type { PluginAccountAccess } from "@opensteer/core";
-import type { ConnectedAccountView, PluginAccountView } from "@opensteer/protocol";
+import type {
+  ConnectedAccountView,
+  PluginAccountView,
+  PluginOwnAppView,
+  PluginSignInView,
+} from "@opensteer/protocol";
 import type { HostClient } from "../host/client.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
 
-export type { PluginAccountView } from "@opensteer/protocol";
+export type { PluginAccountView, PluginOwnAppView, PluginSignInView } from "@opensteer/protocol";
 
-/** Every saved account, its provider's name and the plugins it is linked to: one read. */
-export async function readPluginAccounts(
-  client: Pick<HostClient, "rpc">,
-): Promise<readonly PluginAccountView[]> {
-  return (await client.rpc["plugins.accounts.list"]({}).then(unwrapRpcResult)).accounts;
+/**
+ * Every saved account with the plugins it is linked to, and the person's own sign-in apps with
+ * the services that take one: one read. An older Host says nothing of the apps.
+ */
+export function readPluginAccounts(client: Pick<HostClient, "rpc">) {
+  return client.rpc["plugins.accounts.list"]({}).then(unwrapRpcResult);
+}
+
+/**
+ * The services a search leaves, by their own name or that of a plugin that signs in there; the
+ * ones a name starts with it first.
+ */
+export function matchingSignIns(signIns: readonly PluginSignInView[], search: string) {
+  const wanted = search.trim().toLocaleLowerCase();
+  const rank = ({ plugins, service }: PluginSignInView) => {
+    const names = [service.name, ...plugins.map(({ pluginName }) => pluginName)];
+    const found = names.map((name) => name.toLocaleLowerCase().indexOf(wanted));
+    return found.includes(0) ? 0 : found.some((at) => at > 0) ? 1 : 2;
+  };
+  return [0, 1].flatMap((wantedRank) => signIns.filter((signIn) => rank(signIn) === wantedRank));
+}
+
+/** "Gmail, Sheets, BigQuery and 2 more": what one app of the person's own would sign in for. */
+export function signInPluginsText({ plugins, service }: PluginSignInView) {
+  const names = plugins.map(({ pluginName }) => pluginName);
+  if (names.length === 1 && names[0] === service.name) return null;
+  return names.length <= 3
+    ? listText(names)
+    : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
+}
+
+/** Why a plugin didn't build is for its author, so it is left to the catalog, where one looks. */
+export const ownAppInstallFailure = ({ name }: { readonly name: string }) =>
+  `${name} couldn't be installed. Install it from the catalog to see why.`;
+
+/** The confirmation removing an app of the person's own asks for. */
+export function pluginOwnAppRemoval({ service }: PluginOwnAppView) {
+  return {
+    title: `Remove your ${service.name} app?`,
+    message: `Accounts already signed in with it keep working. Next time you connect ${service.name}, Opensteer's app is used, or you're asked for yours again if it has none.`,
+    confirm: "Remove app",
+  };
 }
 
 /** The editable name is only a hint. Keep provider-reported identity visible alongside it. */
@@ -37,7 +79,7 @@ export function pluginAccountRemoval(account: PluginAccountView) {
     : "No plugin uses it.";
   return {
     title: `Remove ${label}?`,
-    message: `${breaks} It's removed from this computer even if ${account.providerName} can't be reached. Opensteer requests revocation when supported. Revoke API keys at ${account.providerName}.`,
+    message: `${breaks} Opensteer deletes its saved login. To end access at ${account.providerName} too, remove Opensteer or the API key there.`,
     confirm: "Remove account",
   };
 }

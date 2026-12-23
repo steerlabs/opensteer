@@ -139,7 +139,7 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     runners: {
       canRunHarness: () => true,
       harnessAccessModes: () => ThreadAccessModeSchema.options,
-      isAvailable: () => true,
+      takesWork: () => true,
       identityForEnvironment: () => undefined,
       attachmentInputFailure: () => null,
     },
@@ -171,6 +171,7 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
       return 1;
     },
     isEnvironmentConnected: () => true,
+    takesWork: () => true,
     canRunHarness: () => true,
     assertAccessMode: () => {},
     browserSources: {} as never,

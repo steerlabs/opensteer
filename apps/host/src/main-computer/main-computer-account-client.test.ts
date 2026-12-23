@@ -1,11 +1,11 @@
 import { generateKeyPairSync } from "node:crypto";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
+import { AccountUnreachable } from "../access/account-directory-client.js";
 import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import {
   MainComputerAccountClient,
   MainComputerAccountError,
-  MainComputerAccountUnreachable,
   accountUnavailable,
 } from "./main-computer-account-client.js";
 
@@ -145,7 +145,7 @@ describe("MainComputerAccountClient", () => {
       }) as typeof globalThis.fetch,
     });
     const error = await offline.cancelTransfer("dtr_1").catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(MainComputerAccountUnreachable);
+    expect(error).toBeInstanceOf(AccountUnreachable);
     expect(accountUnavailable(error)).toBe(true);
     const busy = client(() => json({}, 503));
     expect(
@@ -153,6 +153,31 @@ describe("MainComputerAccountClient", () => {
         await busy.account.cancelTransfer("dtr_1").catch((cause: unknown) => cause),
       ),
     ).toBe(true);
+  });
+
+  it("reads an answer cut short as an unreachable Account, and one it can’t use as an error", async () => {
+    const request = {
+      deploymentId,
+      hostInstanceId,
+      epoch: 1,
+      mainComputer: { kind: "mac", name: "Mac" },
+    } as const;
+    const cut = (status: number) =>
+      client(
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (body) => body.enqueue(new TextEncoder().encode('{"status":')),
+              pull: (body) => body.error(new TypeError("terminated")),
+            }),
+            { status },
+          ),
+      ).account.lease(request);
+    await expect(cut(200)).rejects.toBeInstanceOf(AccountUnreachable);
+    // A refusal was answered, though its reason was lost.
+    await expect(cut(409)).rejects.toMatchObject({ status: 409, refusal: null });
+    const garbled = client(() => new Response('{"status":'));
+    await expect(garbled.account.lease(request)).rejects.toThrow(/invalid JSON/u);
   });
 
   it("completes a transfer without a Host bearer credential using the account issuer", async () => {

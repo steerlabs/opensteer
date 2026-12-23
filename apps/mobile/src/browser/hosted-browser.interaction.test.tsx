@@ -340,7 +340,9 @@ it("offers a sleeping pin its saved page without opening a WebView over the wron
           tabId={tabId}
           connected
           presence={{ shown: true, held: true, interactive: true }}
-          editAddress={false}
+          goTo={undefined}
+          onSearch={() => undefined}
+          onWent={() => undefined}
           onOpenTab={vi.fn()}
           onSwitchTab={show}
           onTyping={vi.fn()}
@@ -397,7 +399,9 @@ it.each(frontTabCases)(
           tabId={selected}
           connected
           presence={{ shown: true, held: true, interactive: true }}
-          editAddress={false}
+          goTo={undefined}
+          onSearch={() => undefined}
+          onWent={() => undefined}
           onOpenTab={vi.fn()}
           onSwitchTab={show}
           onTyping={vi.fn()}

@@ -152,6 +152,7 @@ export interface MainComputerMoveView {
 }
 
 export interface MainComputerPausedView {
+  readonly restoreId?: string;
   readonly kind: "paused";
   readonly title: string;
   readonly detail: string;
@@ -165,6 +166,15 @@ export function mainComputerHold(
   status: MainComputerStatus | null | undefined,
 ): MainComputerHoldView | null {
   if (!status) return null;
+  if (status.restoreId && status.state === "waiting-to-confirm")
+    return {
+      kind: "paused",
+      restoreId: status.restoreId,
+      title: "Restored from a backup",
+      detail:
+        "Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.",
+      held: "Opensteer is paused after a restore. Resume in Devices when you’re ready.",
+    };
   if (status.state === "waiting-to-confirm")
     return {
       kind: "paused",

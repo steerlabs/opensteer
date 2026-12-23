@@ -713,6 +713,29 @@ describe("Product tool handlers", () => {
     expect(delegateThread).not.toHaveBeenCalled();
     expect(enqueueThreadInput).not.toHaveBeenCalled();
   });
+  it("delegates to a sleeping computer that its Home wakes, and to no other absent one", async () => {
+    // Reaching the durable command is what counts here: the queue does the rest.
+    const delegateThread = vi.fn(async () => {
+      throw new Error("Queued there");
+    });
+    const delegate = (absent: { asleep: boolean }) =>
+      makeService({
+        commands: { delegateThread, enqueueThreadInput: vi.fn() },
+        disconnectedEnvironmentId: environmentId,
+        disconnectedIsWoken: absent.asleep,
+        messages: [],
+        threads: [thread(currentThreadId, nativeHarnessId, "Owner task")],
+      }).service.handle("run-token", {
+        requestId: crypto.randomUUID(),
+        message: "Overnight work",
+        title: "Overnight",
+        type: "thread.delegate",
+      });
+    await expect(delegate({ asleep: false })).rejects.toThrow("Selected computer is not connected");
+    expect(delegateThread).not.toHaveBeenCalled();
+    await expect(delegate({ asleep: true })).rejects.toThrow("Queued there");
+    expect(delegateThread).toHaveBeenCalledOnce();
+  });
   it("replays an exact durable delegation before rechecking placement", async () => {
     const current = thread(currentThreadId, nativeHarnessId, "Owner task");
     const child = thread(createId("thread"), nativeHarnessId, "Existing child", current.id, {});
@@ -1083,6 +1106,8 @@ function makeService(options: {
     enqueueThreadInput: ReturnType<typeof vi.fn>;
   };
   disconnectedEnvironmentId?: EnvironmentId;
+  /** That one sleeps, and its Home wakes it for work. */
+  disconnectedIsWoken?: boolean;
   disabledHarnessId?: HarnessInstanceId;
   environments?: readonly EnvironmentId[];
   existingDelegation?: {
@@ -1521,6 +1546,9 @@ function makeService(options: {
       commands,
       isEnvironmentConnected: (id) =>
         environments.includes(id) && id !== options.disconnectedEnvironmentId,
+      takesWork: (id) =>
+        environments.includes(id) &&
+        (id !== options.disconnectedEnvironmentId || options.disconnectedIsWoken === true),
       store,
       tokens,
       ...(options.triggers === undefined

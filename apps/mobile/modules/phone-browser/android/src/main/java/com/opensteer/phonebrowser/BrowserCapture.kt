@@ -33,7 +33,7 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
     return pool.isForeground && !tab.creating && tab.live && view.isAttachedToWindow &&
       runCatching { pool.ledger.state(tab.id) == TabState.LIVE }.getOrDefault(false) &&
       tab.document.isDone && !tab.document.isCompletedExceptionally && !tab.failed && !tab.loading &&
-      tab.initialDestination == null && tab.navigation.pending == null &&
+      tab.navigation.pending == null &&
       (tab.url.startsWith("https://") || tab.url.startsWith("http://")) &&
       view.url == tab.url && (url == null || tab.url == url)
   }

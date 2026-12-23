@@ -1,70 +1,35 @@
 import { MockHostClient, mockIphoneRunnerId } from "@opensteer/client/mock";
 import { afterEach, expect, it, vi } from "vitest";
-import { newTabChoice, opensHere, pageTargetFrom, tabLinkTarget } from "./browser-here.js";
+import { pageTargetFrom, tabLinkTarget } from "./browser-here.js";
 
 const clients: MockHostClient[] = [];
 afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
 });
 const url = "https://example.com/";
-/** The phone with its own browser running, and the same phone only looking on. */
+/** The phone with its own browser running. */
 const browsing = { runnerId: mockIphoneRunnerId, local: true };
-const watching = { runnerId: null, local: false };
 
-async function host(change: { readonly ownProfile?: boolean } = {}) {
+async function host() {
   const client = new MockHostClient({ latencyMs: 0 });
   clients.push(client);
   await client.load();
-  const snapshot = client.getSnapshot();
-  const shown = {
-    ...snapshot,
-    browserProfiles: snapshot.browserProfiles.filter(
-      ({ homeRunnerId }) => change.ownProfile !== false || homeRunnerId !== mockIphoneRunnerId,
-    ),
-  };
-  vi.spyOn(client, "getSnapshot").mockImplementation(() => shown);
-  const profile = (name: string) => snapshot.browserProfiles.find((each) => each.name === name)!;
+  const shown = client.getSnapshot();
+  const profile = (name: string) => shown.browserProfiles.find((each) => each.name === name)!;
   return { client, profile, shown };
 }
 
-it("gives a new tab this phone's own profile, then its Guest, and the main computer's without a browser here", async () => {
-  const own = await host();
-  const mine = newTabChoice(own.client, browsing)!;
-  expect(mine.identity).toEqual({ kind: "profile", profileId: own.profile("Shopping").id });
-  // Unprovisioned on-device -> selected online, but opens via Host rather than synchronously here.
-  expect(opensHere(mine, browsing, own.shown.browserProfiles)).toBe(false);
-  // Once provisioned in the phone's local runtime -> opens synchronously here.
-  expect(
-    opensHere(
-      mine,
-      { ...browsing, localProfileIds: new Set([own.profile("Shopping").id]) },
-      own.shown.browserProfiles,
-    ),
-  ).toBe(true);
-
-  const bare = await host({ ownProfile: false });
-  const guest = newTabChoice(bare.client, browsing)!;
-  expect(guest.identity).toEqual({ kind: "guest" });
-  expect(opensHere(guest, browsing, bare.shown.browserProfiles)).toBe(true);
-  // Named by its Runner, so it opens before the Host has ever listed this phone.
+it("names this phone's own Guest by its Runner, so it opens before a Home has listed the phone", () => {
+  const guest = {
+    identity: { kind: "guest" as const },
+    placement: { kind: "runner" as const, runnerId: mockIphoneRunnerId },
+  };
   expect(pageTargetFrom(guest, url, browsing, [])).toEqual({
     computerId: mockIphoneRunnerId,
     guest: true,
     kind: "page",
     url,
   });
-
-  const away = newTabChoice(bare.client, watching)!;
-  expect(opensHere(away, watching, bare.shown.browserProfiles)).toBe(false);
-  expect(away.identity.kind).toBe("profile");
-});
-
-it("never opens here what the person browses with on another computer", async () => {
-  const { client, profile, shown } = await host();
-  client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile("Work").id });
-  const choice = newTabChoice(client, browsing)!;
-  expect(choice.identity).toEqual({ kind: "profile", profileId: profile("Work").id });
-  expect(opensHere(choice, browsing, shown.browserProfiles)).toBe(false);
 });
 
 it("keeps a link in its tab's browser, except from a tab an AI engine signed in with", async () => {

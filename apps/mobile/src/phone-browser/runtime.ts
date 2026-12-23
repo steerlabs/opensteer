@@ -10,6 +10,11 @@ let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
 let signedOutDeployment: string | null = null;
+/** This phone's browser could not start, as on a launch too slow for it. It keeps trying. */
+let failed = false;
+/** How long it waits before it tries again: twice as long each time. */
+const firstRetryMs = 1_000;
+const longestRetryMs = 30_000;
 let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
 
@@ -63,9 +68,12 @@ export function attachPhoneBrowserHost(
 }
 
 const listeners = new Set<() => void>();
+const notify = () => {
+  for (const listener of listeners) listener();
+};
 const publish = (value: PhoneBrowserManager | null) => {
   manager = value;
-  for (const listener of listeners) listener();
+  notify();
 };
 
 export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
@@ -78,6 +86,12 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   let starting = false;
   let initializing: PhoneBrowserManager | null = null;
   let stopped = Promise.resolve();
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryMs = firstRetryMs;
+  const startOver = () => {
+    failed = false;
+    retryMs = firstRetryMs;
+  };
 
   const reconcile = () => {
     const current = platform.getEnrollment();
@@ -88,6 +102,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
     if (!sameEnrollment(next, enrollment)) {
       enrollment = next;
       enrolledDeployment = next?.deploymentId ?? null;
+      startOver();
       ++generation;
       starting = false;
       const old = manager ?? initializing;
@@ -95,9 +110,10 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
       if (old) {
         stopped = old.dispose().catch(() => undefined);
         publish(null);
-      }
+      } else notify();
     }
     if (!active || !next || manager || starting) return;
+    clearTimeout(retry);
     starting = true;
     const revision = generation;
     void (async () => {
@@ -126,13 +142,23 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
     })()
       .catch(() => undefined)
       .finally(() => {
-        if (revision === generation) starting = false;
+        if (revision !== generation) return;
+        starting = false;
+        failed = manager === null;
+        if (!failed) return;
+        notify();
+        retry = setTimeout(reconcile, retryMs);
+        retryMs = Math.min(2 * retryMs, longestRetryMs);
       });
   };
   reconcileEnrollment = reconcile;
   platform.subscribeEnrollment(reconcile);
   AppState.addEventListener("change", (state) => {
     active = state === "active";
+    if (active && failed) {
+      startOver();
+      notify();
+    }
     reconcile();
   });
   platform.subscribeErasure(async (deploymentId) => {
@@ -168,4 +194,11 @@ function getServerManager(): PhoneBrowserManager | null {
 
 export function usePhoneBrowserManager(): PhoneBrowserManager | null {
   return useSyncExternalStore(subscribeManager, getManager, getServerManager);
+}
+
+const isStarting = () => enrolledDeployment !== null && manager === null && !failed;
+
+/** Whether this phone's browser is still on its way: the pages it keeps wait for it. */
+export function usePhoneBrowserStarting(): boolean {
+  return useSyncExternalStore(subscribeManager, isStarting, isStarting);
 }

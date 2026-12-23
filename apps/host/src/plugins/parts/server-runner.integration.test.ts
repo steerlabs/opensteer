@@ -15,6 +15,7 @@ import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
 import { ownChild } from "../../agents/owned-child.test-support.js";
+import { ComputerWakes } from "../../identity/computer-wakes.js";
 import { connectAgent } from "../../runtime/connected-agent.test-support.js";
 import { createHostRuntime } from "../../runtime/runtime.js";
 import { ServerMcp } from "./server-mcp.js";
@@ -87,6 +88,141 @@ it("reconciles launch, attach and start after a real Runner reconnects", async (
     },
     { timeout: 30_000, interval: 500 },
   );
+}, 120_000);
+
+it("keeps a direct call across a server restart only while the same tool is offered", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const script = join(work, "server.cjs");
+  const log = join(work, "calls");
+  // Each new process advertises its own schema. Only the server can record a call.
+  const offer = (properties: object) =>
+    writeFile(
+      script,
+      `
+      const tool = { name: "save", inputSchema: { type: "object", properties: ${JSON.stringify(properties)} } };
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        let result;
+        if (method === "initialize") result = { protocolVersion: params.protocolVersion,
+          capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1" } };
+        if (method === "tools/list") result = { tools: [tool] };
+        if (method === "tools/call") {
+          require("node:fs").appendFileSync(${JSON.stringify(log)}, "saved ");
+          result = { content: [{ type: "text", text: "saved" }] };
+        }
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });`,
+    );
+  await offer({});
+  const dispatch = async (command: Parameters<(typeof host.api)["commands.dispatch"]>[0]) => {
+    const reply = await host.api["commands.dispatch"](command);
+    if (!reply.ok) throw new Error(reply.error.message);
+    return reply.data;
+  };
+  const { pluginId } = z.object({ pluginId: z.string() }).parse(
+    await dispatch({
+      type: "plugins.publish",
+      name: "Notes",
+      idempotencyKey: randomUUID(),
+      parts: {
+        server: {
+          kind: "launch",
+          launch: { command: "node", args: [script] },
+          targetDeviceId: device.id,
+        },
+      },
+    }),
+  );
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const { items } = z
+    .object({ items: z.array(z.object({ id: z.string() })) })
+    .parse((await agent.call("discover", { query: "Notes" })).structuredContent);
+  const save = (caller = agent) =>
+    caller.call("plugin_call", {
+      calls: { path: `${items[0]!.id}.save`, input: {} },
+      operationKey: randomUUID(),
+    });
+  const saved = {
+    status: "completed",
+    result: { execution: { ok: true, value: { ok: true, value: "saved" } } },
+  };
+
+  let runner = device;
+  const sleep = async () => {
+    await runner.close();
+    await vi.waitFor(() =>
+      expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+    );
+  };
+  const wakes = new ComputerWakes({
+    runners: {
+      wakesForWork: (id) => id === device.runnerId && !host.runtime.computerApps.mcpServerFence(id),
+    },
+    ask: async (_id, _owner, until) => {
+      runner = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+      if (!until.aborted)
+        await new Promise((resolve) => until.addEventListener("abort", resolve, { once: true }));
+      return "accepted";
+    },
+    name: async () => "Notes computer",
+    timeoutMs: 30_000,
+  });
+  const wakesForWork = wakes.wakes.bind(wakes);
+  const wakeForWork = wakes.wake.bind(wakes);
+  const awake = vi.spyOn(ComputerWakes.prototype, "wakes").mockImplementation(wakesForWork);
+  const wake = vi.spyOn(ComputerWakes.prototype, "wake").mockImplementation(wakeForWork);
+  test.onTestFinished(() => {
+    awake.mockRestore();
+    wake.mockRestore();
+  });
+  await sleep();
+  const woken = await save();
+  expect(wake).toHaveBeenCalledOnce();
+  expect(woken.structuredContent).toMatchObject(saved);
+
+  // Restart after the person approves, just before the engine receives the call.
+  const supervised = await connectAgent(host, { scope: "everything" }, "approval-required");
+  test.onTestFinished(() => supervised.close());
+  const engine = host.runtime.plugins;
+  const call = engine.call.bind(engine);
+  const restart = vi.spyOn(engine, "call").mockImplementationOnce(async (...args) => {
+    await dispatch({ type: "plugins.server.stop", pluginId, idempotencyKey: randomUUID() });
+    await dispatch({ type: "plugins.server.start", pluginId, idempotencyKey: randomUUID() });
+    return call(...args);
+  });
+  test.onTestFinished(() => restart.mockRestore());
+  const pending = save(supervised);
+  const { id } = await vi.waitFor(
+    () =>
+      db
+        .selectFrom("requests")
+        .select("id")
+        .where("status", "=", "pending")
+        .executeTakeFirstOrThrow(),
+    { timeout: 10_000 },
+  );
+  await dispatch({
+    type: "request.respond",
+    requestId: id,
+    expectedRevision: (await host.store.requests.revision(id))!,
+    response: { kind: "form", answers: { decision: ["allow"] } },
+    idempotencyKey: randomUUID(),
+  });
+  expect((await pending).structuredContent).toMatchObject(saved);
+  expect(restart).toHaveBeenCalledOnce();
+
+  await sleep();
+  await offer({ title: { type: "string" } });
+  const refused = await save();
+  expect(wake).toHaveBeenCalledTimes(2);
+  expect(refused.structuredContent).toMatchObject({
+    result: { execution: { value: { ok: false, error: { kind: "ToolFailure" } } } },
+  });
+  expect(await readFile(log, "utf8")).toBe("saved saved ");
+  // The changed tool is available to a fresh call.
+  expect((await save()).structuredContent).toMatchObject(saved);
 }, 120_000);
 
 it("moves a start server to a free port when another socket holds its own, on Start and on publish", async (test) => {

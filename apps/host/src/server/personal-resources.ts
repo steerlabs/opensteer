@@ -532,6 +532,9 @@ export class PersonalResources {
         !runner &&
         environment.runnerId &&
         !this.#dependencies.runners.isRunnerConnected(environment.runnerId);
+      // Asleep, and woken by the Home for a task: it offers what it last said it does.
+      const asleep = canWake && this.#dependencies.runners.takesWork(environment.id);
+      const agents = this.#dependencies.runners.offeredAgents(environment.id);
       const toolFailure = runner && runnerAgentToolsFailure([...runner.capabilities]);
       const canRelayVoice = runner?.capabilities.includes("voice-run-v1");
       return {
@@ -540,7 +543,7 @@ export class PersonalResources {
         connected: !!runner,
         harnessAuthenticationAllowed: true,
         harnessCatalogs: [],
-        harnessDrivers: (runner?.modules.agents?.harnessDrivers ?? []).map((driver) => {
+        harnessDrivers: (agents?.harnessDrivers ?? []).map((driver) => {
           if (toolFailure)
             return {
               driverKind: driver.driverKind,
@@ -556,8 +559,8 @@ export class PersonalResources {
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
-          // connected, and with its Agents switch on.
-          executeTasks: !!runner && !toolFailure && agentsOn,
+          // connected or woken by a task, and with its Agents switch on.
+          executeTasks: (asleep || (!!runner && !toolFailure)) && agentsOn,
           ...(canWake ? { wakeWorkspace: true as const } : {}),
           ...(runner?.capabilities.includes(automaticEngineUpdatesCapability)
             ? { automaticEngineUpdates: true as const }

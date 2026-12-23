@@ -13,9 +13,10 @@ import {
   X509Certificate,
   type KeyObject,
 } from "node:crypto";
-import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
+import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { z } from "zod";
 import type { ManagedBrowserPoolHomeKeys } from "./managed-pool.js";
 
@@ -45,18 +46,7 @@ export async function loadOrCreateManagedBrowserPoolKeys(
     throw error;
   });
   if (text === undefined) {
-    await mkdir(dirname(path), { mode: 0o700, recursive: true });
-    // Written whole beside it, then linked into place: the file exists only complete, and a
-    // second start racing this one finds the first one's keys or none (never a partial file).
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(makeKeys()), { flag: "wx", mode: 0o600 });
-    try {
-      await link(temporary, path);
-    } catch (error) {
-      if ((error as { code?: string }).code !== "EEXIST") throw error;
-    } finally {
-      await unlink(temporary).catch(() => undefined);
-    }
+    await createPrivateFileAtomically(path, JSON.stringify(makeKeys()));
     text = await readFile(path, "utf8");
   }
   await setPrivateFileMode(path);

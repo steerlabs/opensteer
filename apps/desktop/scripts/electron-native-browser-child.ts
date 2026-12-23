@@ -932,6 +932,7 @@ async function main(): Promise<void> {
       unlink: unavailable,
     },
     places: { online: () => true, probe: async () => "reachable" },
+    askKeychainAgain: null,
   });
   await access.initialize();
   cleanup.push(function disposeDeploymentAccess() {

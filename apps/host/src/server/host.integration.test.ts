@@ -508,6 +508,7 @@ describe("Host signing keys", () => {
           "task-group-order-v1",
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
+          "restore-resume-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",
@@ -668,6 +669,7 @@ describe("Host signing keys", () => {
           "task-group-order-v1",
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
+          "restore-resume-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",
@@ -2684,6 +2686,9 @@ describe("durable harness catalogs", () => {
       // The registry answers a generation only for a connected Runner.
       connectionGenerationFor: () => (options.connected ? 1 : undefined),
       isAvailable: () => options.connected,
+      offeredAgents: () =>
+        options.connected ? { harnessDrivers: options.harnessDrivers ?? [] } : undefined,
+      takesWork: () => options.connected,
       manageHarnessAuthentication,
       reconcileHarnesses,
     };

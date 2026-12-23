@@ -833,6 +833,13 @@ test("electron-contract runs on capture/stream/media/Electron changes and full r
     "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts",
     "apps/desktop/scripts/tsup.electron-capture-lifecycle.config.ts",
     "apps/desktop/scripts/test-support/smoke-guard.ts",
+    // The keychain startup test and the startup it proves.
+    "apps/desktop/scripts/test-electron-keychain-startup.ts",
+    "apps/desktop/scripts/test-support/stand-in-keychain.cjs",
+    "apps/desktop/scripts/electron-smoke-banner.ts",
+    "apps/desktop/src/main.ts",
+    "apps/desktop/src/secrets/protected-storage-wait.ts",
+    "packages/client/src/auth/native-oauth.ts",
     "packages/browser-runtime-core/src/stream/tab-stream.ts",
     "packages/media/src/index.ts",
     "packages/shared/src/withTimeout.ts",

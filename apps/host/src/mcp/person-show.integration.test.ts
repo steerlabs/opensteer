@@ -57,6 +57,7 @@ integration("explicit show_to_person", () => {
       canRunHarness: () => true,
       assertAccessMode: () => {},
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       execution: {} as never,
       tabs: {
         get: async () => {

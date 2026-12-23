@@ -1,6 +1,9 @@
 import type { HostClient, PlaceAgents } from "@opensteer/client/host";
 import { useNavigation } from "@react-navigation/native";
-import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
+import type {
+  NativeStackHeaderItem,
+  NativeStackNavigationOptions,
+} from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { color, headerFontScaleLimit, pillHeight, radius, space, touchTarget } from "../theme.js";
@@ -248,7 +251,20 @@ export function usePageHeader(props: {
     titleWidth,
     verticalBar,
   ]);
+  // The navigator merges options, so the place's name would outlive it: over the sign-in after
+  // signing out, for whoever holds the phone then.
+  useLayoutEffect(() => () => navigation.setOptions(noPlace), [navigation]);
 }
+
+/** The bar with no place under it, as the route itself has it. */
+const noPlace: NativeStackNavigationOptions = {
+  headerRight: () => null,
+  headerStyle: { backgroundColor: color.background },
+  headerTitle: "Tabs",
+  headerTransparent: false,
+  title: "Tabs",
+  unstable_headerRightItems: () => [],
+};
 
 const threadHint = "Opens the conversation that made this app";
 const agentsHint = "Shows who is in this tab, or starts a new task about it";

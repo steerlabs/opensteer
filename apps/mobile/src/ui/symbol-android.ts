@@ -20,6 +20,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   "arrow.clockwise": "refresh",
   "arrow.down": "arrow_downward",
   "arrow.down.circle": "arrow_circle_down",
+  "arrow.down.backward.circle": "south_west",
   "arrow.left": "arrow_back",
   "arrow.right": "arrow_forward",
   "arrow.triangle.branch": "call_split",

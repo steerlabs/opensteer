@@ -6580,6 +6580,24 @@ it("keeps the task's computer in the title menu and its offline status in the he
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} offline`);
   expect(menu()).toContain(`Runs on ${name}`);
+  // A Cloud Computer that a task wakes is asleep, not gone.
+  host.move({
+    ...initial,
+    loadedResources: ["environment", "harness", "harness-catalog"],
+    environments: initial.environments.map((env) =>
+      env.id === id
+        ? {
+            ...env,
+            can: { executeTasks: true, wakeWorkspace: true },
+            connected: false,
+            managedWorkspace: true,
+            status: "disconnected",
+          }
+        : env,
+    ),
+  });
+  await settle();
+  expect(container.querySelector("header")?.textContent).toContain(`${name} asleep`);
 });
 
 it("starts a reply reference at the caret from + and keeps typed @ working", async () => {
@@ -7979,7 +7997,8 @@ describe("offline consumers after a cold launch", () => {
         dispatch,
         getState: () => ({
           key: "stack",
-          routes: [{ key: "opening", ...dispatch.mock.calls[0]![0] }],
+          index: 0,
+          routes: [{ key: "opening", ...dispatch.mock.calls[0]?.[0] }],
         }),
       } as never,
     });

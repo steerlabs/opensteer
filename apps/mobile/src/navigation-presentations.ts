@@ -23,6 +23,7 @@ export const screenPresentations = {
   PluginConnect: "modal",
   AgentAuthorization: "modal",
   FileViewer: "fullScreenModal",
+  BrowserSearch: "transparentModal",
 } as const satisfies Readonly<Record<string, NativeStackNavigationOptions["presentation"]>>;
 
 const presentations: Readonly<Record<string, NativeStackNavigationOptions["presentation"]>> =
@@ -72,6 +73,15 @@ export function routeShown(state: StackState, key: string, os: string): boolean 
     if (!seeThrough) return false;
   }
   return false;
+}
+
+/**
+ * Whether a route is a short look or choice over the screen it came from: a sheet, or search. It
+ * closes as whatever is chosen in it opens; a flow, presented to be finished, does not.
+ */
+export function isSheet(name: string): boolean {
+  const presentation = presentations[name];
+  return presentation === "formSheet" || presentation === "transparentModal";
 }
 
 /** How many screens are over the route `key` on its stack, or null when it is not on it. */

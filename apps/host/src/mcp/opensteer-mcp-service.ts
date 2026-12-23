@@ -117,7 +117,7 @@ import {
   toolSearchDefinition,
 } from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
+import type { AgentToolHandlers, RequestDelivery, ToolCall } from "./handlers/types.js";
 import type { ObserveCommandEffect } from "../commands/dispatch.js";
 
 /**
@@ -349,7 +349,6 @@ export class OpensteerMcpService {
   >();
   readonly #detachObserve: (() => void) | undefined;
   readonly options: {
-    readonly wakesManagedMain?: boolean;
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
@@ -367,7 +366,6 @@ export class OpensteerMcpService {
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
   constructor(options: {
-    readonly wakesManagedMain?: boolean;
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
@@ -762,6 +760,7 @@ export class OpensteerMcpService {
           toolName,
           cleanedArgs,
           {
+            toModel: true,
             operationKey,
             ...(call
               ? {
@@ -810,11 +809,8 @@ export class OpensteerMcpService {
           const registration = {
             annotations,
             description:
-              (withoutUnofferedTools(connectionToolDescription(tool, caller.grant), offeredNames) ||
-                tool.title) +
-              (this.options.wakesManagedMain && tool.name === "opensteer_task_create"
-                ? " Creating a task on the personal Linux computer wakes it if asleep and can use paid compute. Supply an operationKey and reuse it on retry."
-                : ""),
+              withoutUnofferedTools(connectionToolDescription(tool, caller.grant), offeredNames) ||
+              tool.title,
             title: tool.title,
             inputSchema: z.looseObject({}),
           };
@@ -998,6 +994,7 @@ export class OpensteerMcpService {
                 innerName,
                 cleanedArgs,
                 {
+                  toModel: true,
                   operationKey,
                   ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
                   signal:
@@ -1068,6 +1065,8 @@ export class OpensteerMcpService {
     name: string,
     args: unknown,
     identity: {
+      /** Only MCP replies go straight to the model. Scripts can discard their results. */
+      readonly toModel?: true;
       readonly operationKey: string;
       readonly signal?: AbortSignal;
       readonly caller?: AgentCaller;
@@ -1170,6 +1169,8 @@ export class OpensteerMcpService {
               steersAtAdmission: await this.options.requestHold.admit(currentCaller),
             }
           : null;
+      const delivery: RequestDelivery | undefined =
+        identity.toModel && name === "opensteer_request_read" ? {} : undefined;
       const answered = await abortableToolResult(
         this.#callTool(
           resolveCaller,
@@ -1187,6 +1188,7 @@ export class OpensteerMcpService {
             ...(identity.hold === false ? { hold: false as const } : {}),
           },
           pluginHome,
+          delivery,
         ),
         signal,
       );
@@ -1264,6 +1266,11 @@ export class OpensteerMcpService {
         if (error?.code === "not_found") return agentToolFailureResult(error, context);
         return { ...present(result), isError: true as const };
       }
+      if (delivery?.claim) {
+        const delivered = present({ ...result, deliveredHere: true });
+        const fallback = present({ ...result, deliveredHere: false });
+        return (await delivery.claim()) ? delivered : fallback;
+      }
       return present(result);
     } catch (error) {
       const parsed =
@@ -1330,6 +1337,7 @@ export class OpensteerMcpService {
     value: unknown,
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
     pluginHome = false,
+    delivery?: RequestDelivery,
   ): Promise<Record<string, unknown> | string> {
     let caller = identity.caller ?? (await authenticate());
     // Stop holds for every call a connected agent makes, a repeat of a finished one included,
@@ -1539,6 +1547,7 @@ export class OpensteerMcpService {
         return caller;
       };
       const call: ToolCall<typeof tool.name> = {
+        ...(delivery ? { delivery } : {}),
         checkLive: async () => {
           await liveCaller();
         },
