@@ -30,6 +30,8 @@ export const color = {
   textSoft: "#cecbc7",
   /** Behind a site icon drawn only in dark marks, which would vanish into these surfaces. */
   faviconBacking: "#e9e7e4",
+  /** A control's glyph while it can do nothing: dimmed as the glass under it is lit. */
+  textDisabled: "rgba(245, 244, 242, 0.4)",
   muted: "#8e8a86",
   mutedDim: "#898581",
 

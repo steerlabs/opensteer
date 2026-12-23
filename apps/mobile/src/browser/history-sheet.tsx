@@ -4,9 +4,8 @@ import { color, space } from "../theme.js";
 import { AddressText } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
-import { Symbol } from "../ui/symbol.js";
 
-export type HistoryDirection = "back" | "forward" | "all";
+export type HistoryDirection = "back" | "forward";
 
 export function HistorySheet(props: {
   readonly history: BrowserTabHistory;
@@ -16,23 +15,18 @@ export function HistorySheet(props: {
 }) {
   const { history, direction } = props;
   const entries =
-    direction === "all"
-      ? history.entries
-      : direction === "back"
-        ? history.entries.filter((entry) => entry.index < history.index).reverse()
-        : history.entries.filter((entry) => entry.index > history.index);
+    direction === "back"
+      ? history.entries.filter((entry) => entry.index < history.index).reverse()
+      : history.entries.filter((entry) => entry.index > history.index);
   return (
     <Sheet open title="Tab history" onClose={props.onClose}>
       {entries.map((entry) => {
-        const current = entry.index === history.index;
         const trimmedTitle = entry.title.trim();
         const label = trimmedTitle || entry.url;
         return (
           <Pressable
             accessibilityLabel={label}
             accessibilityRole="button"
-            accessibilityState={{ selected: current, disabled: current }}
-            disabled={current}
             key={entry.index}
             onPress={() => props.onJump(entry.index, entry.url)}
             style={({ pressed }) => [styles.row, pressed && styles.pressed]}
@@ -51,7 +45,6 @@ export function HistorySheet(props: {
                 <AddressText role="bodyMedium" numberOfLines={1} value={entry.url} />
               )}
             </View>
-            {current ? <Symbol name="checkmark" size={18} tint={color.blue} /> : null}
           </Pressable>
         );
       })}

@@ -33,8 +33,6 @@ export type TabRoute = {
   readonly selectedFromTabs?: true;
   /** Where the page's own search sends this tab, handed back as search closes; let go once sent. */
   readonly goTo?: { readonly typed: boolean; readonly url: string } | undefined;
-  /** A popup the person's input opened: when it ends they return to the page under it. */
-  readonly popup?: boolean;
   /**
    * What the person chose in a sheet over this tab (who is in it, or its tabs), handed back as
    * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
@@ -60,7 +58,7 @@ export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string):
 
 /** Another tab in a page's place, with nothing left over from the one before it. */
 export function shownTabParams(tabId: TabId) {
-  return { goTo: undefined, popup: false, tabId } satisfies Partial<TabRoute>;
+  return { goTo: undefined, tabId } satisfies Partial<TabRoute>;
 }
 
 /** The tab sheet, and a search over it, change the page under them in place. */

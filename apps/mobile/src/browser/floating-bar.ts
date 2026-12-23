@@ -56,8 +56,3 @@ export function nextBar(
   if (!person) return state.from === y ? state : { from: y, shrunk: state.shrunk };
   return travelBar(state, y);
 }
-
-/** What a swipe in from the page's leading edge does: back through the page, else out of the tab. */
-export function edgeSwipe(history: { readonly canGoBack: boolean }): "page" | "leave" {
-  return history.canGoBack ? "page" : "leave";
-}

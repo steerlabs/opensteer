@@ -1,7 +1,7 @@
 import type { TabId } from "@opensteer/core";
-import { CommonActions, StackActions } from "@react-navigation/native";
+import { StackActions } from "@react-navigation/native";
 import { navigationRef } from "../navigation-ref.js";
-import { paramsTabId, shownTabParams, tabRoute } from "../browser/surface-route.js";
+import { tabRoute } from "../browser/surface-route.js";
 
 /** What a Run's show or the voice call brings into view: a task, or exactly one tab. */
 export type ShowTarget =
@@ -18,20 +18,9 @@ export function conversationRoute() {
 export function show(deploymentId: string | null, target: ShowTarget): boolean {
   if (!deploymentId || !navigationRef.isReady()) return false;
   const route = navigationRef.getCurrentRoute();
+  // Showing a tab closes the search over it, which would lose what the person is typing.
+  if (route?.name === "BrowserSearch") return false;
   const current = route?.params as Record<string, unknown> | undefined;
-  if (
-    target.kind === "tab" &&
-    route?.name === "WorkspaceBrowser" &&
-    current?.["deploymentId"] === deploymentId
-  ) {
-    if (paramsTabId(current) === target.tabId) return false;
-    // The tab in front changes in place; where it was opened from stays.
-    navigationRef.dispatch({
-      ...CommonActions.setParams(shownTabParams(target.tabId)),
-      source: route.key,
-    });
-    return true;
-  }
   const name = target.kind === "thread" ? "Thread" : "WorkspaceBrowser";
   const params =
     target.kind === "thread"
@@ -43,7 +32,8 @@ export function show(deploymentId: string | null, target: ShowTarget): boolean {
     Object.entries(params).every(([key, value]) => current[key] === value)
   )
     return false;
-  // The shown screen goes over the task, so Back returns to it.
+  // The shown screen goes over the task, so Back returns to it; a tab takes another's place
+  // (`oneBrowser`).
   navigationRef.dispatch(StackActions.push(name, params));
   return true;
 }

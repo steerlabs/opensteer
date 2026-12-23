@@ -55,6 +55,7 @@ const state = vi.hoisted(() => ({
   }[],
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => state.focused,
   useNavigation: () => ({
     isFocused: () => state.focused,
     goBack: state.goBack,
@@ -1164,20 +1165,21 @@ it("over the Tabs sheet, puts what is chosen in the page under it and closes bot
   await w.render({ tabs: true });
   await waitFor(appsLoaded, "the apps loaded");
   await act(async () => tile("Trip budget").click());
-  await waitFor(() => state.dispatch.mock.calls.length === 2, "search went");
+  await waitFor(() => state.dispatch.mock.calls.length === 1, "search went");
   const tab = await openedTab(w.open);
-  expect(state.dispatch.mock.calls).toEqual([
-    [
-      {
-        type: "SET_PARAMS",
-        payload: {
-          params: { goTo: undefined, popup: false, selectedFromTabs: true, tabId: tab.tabId },
-        },
-        source: "page",
+  // The stack puts it in the page's place, and closes the sheet with search (`oneBrowser`).
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: {
+        arrival: "card",
+        deploymentId: "deployment",
+        selectedFromTabs: true,
+        tabId: tab.tabId,
       },
-    ],
-    [{ type: "POP", payload: { count: 2 } }],
-  ]);
+    },
+  });
 });
 
 describe("a page's own address", () => {
@@ -1293,16 +1295,13 @@ describe("a page's own address", () => {
       ({ title }) => title === "Coffee shortlist",
     )!;
     expect(coffee.tabId).not.toBe(tab.tabId);
-    expect(state.dispatch.mock.calls).toEqual([
-      [
-        {
-          type: "SET_PARAMS",
-          payload: { params: { goTo: undefined, popup: false, tabId: coffee.tabId } },
-          source: "page",
-        },
-      ],
-      [{ type: "POP", payload: { count: 1 } }],
-    ]);
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "REPLACE",
+      payload: {
+        name: "WorkspaceBrowser",
+        params: { arrival: "card", deploymentId: "deployment", tabId: coffee.tabId },
+      },
+    });
   });
 
   it("says why it can't go there without a connection, keeping what was typed", async () => {
@@ -1322,7 +1321,7 @@ describe("a page's own address", () => {
   });
 });
 
-it("opens New tab from a page with the person's choice, preserving the opener for Back and the original task", async () => {
+it("opens New tab from a page with the person's choice", async () => {
   state.routes = [
     { key: "page", name: "WorkspaceBrowser" },
     { key: "search", name: "BrowserSearch" },
@@ -1330,7 +1329,7 @@ it("opens New tab from a page with the person's choice, preserving the opener fo
   const w = await setup();
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
-  await w.render({ threadId: "thread-1" });
+  await w.render();
   expect(document.activeElement).toBe(container.querySelector("input"));
   expect(w.open).not.toHaveBeenCalled();
   await type("example.org");
@@ -1351,7 +1350,6 @@ it("opens New tab from a page with the person's choice, preserving the opener fo
       name: "WorkspaceBrowser",
       params: {
         deploymentId: "deployment",
-        threadId: "thread-1",
         tabId: tab.tabId,
         arrival: "card",
       },
