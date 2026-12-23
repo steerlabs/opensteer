@@ -1,11 +1,13 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { z } from "zod";
 
 /**
  * How long the installer may take after this app quits before a launch of the
- * old version counts as an update that did not install.
+ * old version counts as an update that did not install. A Mac needs no such
+ * grace: a launch that finds its installer at work never gets this far
+ * (`yieldToMacInstall`).
  */
 export const updateInstallGraceMs = 5 * 60_000;
 
@@ -24,6 +26,26 @@ export async function recordUpdateInstall(
   record: Omit<UpdateInstallRecord, "failed">,
 ): Promise<void> {
   await replacePrivateFileAtomically(filePath, `${JSON.stringify(record)}\n`);
+}
+
+/** The install was called off, perhaps as the app exits: there is nothing to report later. */
+export function forgetUpdateInstall(filePath: string): void {
+  try {
+    rmSync(filePath, { force: true });
+  } catch {
+    // The next launch then says that the update did not install, which is true.
+  }
+}
+
+/** When this version handed an update to the installer, or null when it did not. Synchronous: it
+ * decides whether a launch goes on at all. */
+export function updateInstallStarted(filePath: string, currentVersion: string): number | null {
+  try {
+    const record = UpdateInstallRecordSchema.parse(JSON.parse(readFileSync(filePath, "utf8")));
+    return record.fromVersion === currentVersion && !record.failed ? record.startedAt : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -51,6 +73,7 @@ export async function readNotAppliedUpdate(
   filePath: string,
   currentVersion: string,
   now = Date.now(),
+  graceMs = updateInstallGraceMs,
 ): Promise<{ readonly version: string; readonly pendingMs: number } | null> {
   const text = await readFile(filePath, "utf8").catch(() => null);
   if (text === null) return null;
@@ -66,6 +89,6 @@ export async function readNotAppliedUpdate(
   }
   const pendingMs = record.failed
     ? 0
-    : Math.min(updateInstallGraceMs, Math.max(0, record.startedAt + updateInstallGraceMs - now));
+    : Math.min(graceMs, Math.max(0, record.startedAt + graceMs - now));
   return { version: record.targetVersion, pendingMs };
 }

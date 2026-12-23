@@ -823,71 +823,142 @@ it("finishes a remote channel selection without staging when the selected track 
   }
 });
 
-it("wires nativeUpdater update-downloaded and error events through handOffDesktopUpdate and DesktopShutdown", async () => {
-  vi.useFakeTimers();
-  const { EventEmitter } = await import("node:events");
-  const { DesktopShutdown, desktopUpdateHandoffTimeoutMs } = await import("./desktop-shutdown.js");
+describe("preparing a Mac install", () => {
+  const ready = async (macInstall: { prepare: () => Promise<void>; cancel: () => void }) => {
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const directory = await mkdtemp(path.join(tmpdir(), "opensteer-updater-prepare-"));
+    const archive = path.join(directory, "update.zip");
+    const installRecordPath = path.join(directory, "update-install.json");
+    await writeFile(archive, "zip");
+    const log = vi.fn();
+    const updater = new DesktopUpdater({ updates: insider, installRecordPath, macInstall, log });
+    mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.397"));
+    await updater.check();
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.397", downloadedFile: archive });
+      return [archive];
+    });
+    await updater.download();
+    return { archive, directory, installRecordPath, log, updater };
+  };
 
-  // Refuses immediately when update is not ready, without touching windows or quitAndInstall.
-  const destroyUnused = vi.fn();
-  await expect(
-    handOffDesktopUpdate({
-      isReady: () => false,
-      destroyWindows: destroyUnused,
-      controls: { markArmed: vi.fn() },
-    }),
-  ).rejects.toThrow("no longer ready");
-  expect(destroyUnused).not.toHaveBeenCalled();
-  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+  it("records the install before the installer can be armed, and says it is preparing", async () => {
+    const { existsSync } = await import("node:fs");
+    let recorded = false;
+    let shown: boolean | undefined;
+    const cancel = vi.fn();
+    const fixture = await ready({
+      prepare: async () => {
+        recorded = existsSync(fixture.installRecordPath);
+        shown = fixture.updater.state().preparing;
+      },
+      cancel,
+    });
+    await fixture.updater.prepareInstall();
+    expect({ recorded, shown }).toEqual({ recorded: true, shown: true });
+    expect(fixture.updater.state()).toMatchObject({ status: "downloaded", preparing: true });
+    expect(cancel).not.toHaveBeenCalled();
 
-  // Native error before update-downloaded rejects handoff, cleans listeners, and relaunches cleanly.
-  const app1 = Object.assign(new EventEmitter(), { exit: vi.fn() });
-  const recover1 = vi.fn();
-  const shutdown1 = new DesktopShutdown({
-    application: app1 as unknown as Pick<import("electron").App, "on" | "exit">,
-    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
-    log: vi.fn(),
+    // Called off with the app open: nothing waits for its exit, and nothing is reported later.
+    fixture.updater.cancelInstall();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(existsSync(fixture.installRecordPath)).toBe(false);
+    expect(fixture.updater.state()).toMatchObject({ status: "downloaded", preparing: false });
+    expect(fixture.updater.state().notAppliedVersion).toBeUndefined();
   });
-  shutdown1.setUpdateRecovery(recover1);
-  const destroy1 = vi.fn();
-  const req1 = shutdown1.requestUpdate((controls) =>
-    handOffDesktopUpdate({ isReady: () => true, destroyWindows: destroy1, controls }),
-  );
-  const rej1 = expect(req1).rejects.toThrow("handoff failed");
-  await vi.advanceTimersByTimeAsync(0);
-  expect(destroy1).toHaveBeenCalledOnce();
-  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(1);
-  mocks.native.emit("error", new Error("SQRLCodeSignatureErrorDomain"));
-  await rej1;
-  expect(recover1).toHaveBeenCalledOnce();
-  expect(app1.exit).toHaveBeenCalledExactlyOnceWith(1);
-  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
-  expect(mocks.native.listenerCount("error")).toBe(0);
 
-  // Native update-downloaded marks Squirrel armed before timeout, preventing relaunch.
-  const app2 = Object.assign(new EventEmitter(), { exit: vi.fn() });
-  const recover2 = vi.fn();
-  const shutdown2 = new DesktopShutdown({
-    application: app2 as unknown as Pick<import("electron").App, "on" | "exit">,
-    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
-    log: vi.fn(),
+  it("leaves the app as it was when preparing fails, and does not try again on its own", async () => {
+    const { existsSync } = await import("node:fs");
+    const cancel = vi.fn();
+    const fixture = await ready({
+      prepare: () => Promise.reject(new Error("SQRLCodeSignatureErrorDomain")),
+      cancel,
+    });
+    await expect(fixture.updater.prepareInstall()).rejects.toThrow("SQRLCodeSignature");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(existsSync(fixture.installRecordPath)).toBe(false);
+    // `backgroundUpdateDue` skips a version that did not install; a click still offers it.
+    expect(fixture.updater.state()).toMatchObject({
+      status: "downloaded",
+      preparing: false,
+      notAppliedVersion: "0.1.397",
+    });
   });
-  shutdown2.setUpdateRecovery(recover2);
-  const req2 = shutdown2.requestUpdate((controls) =>
-    handOffDesktopUpdate({ isReady: () => true, destroyWindows: vi.fn(), controls }),
-  );
-  const rej2 = expect(req2).rejects.toThrow("handoff failed");
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(2);
-  mocks.native.emit("update-downloaded");
-  expect(mocks.native.listenerCount("error")).toBe(0);
-  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
-  await vi.advanceTimersByTimeAsync(desktopUpdateHandoffTimeoutMs);
-  await rej2;
-  expect(recover2).not.toHaveBeenCalled();
-  expect(app2.exit).toHaveBeenCalledExactlyOnceWith(1);
 
-  // Synchronous throw from quitAndInstall cleans up both native listeners.
+  it("arms nothing it could not record, since an old copy opened meanwhile would not know", async () => {
+    const { rm } = await import("node:fs/promises");
+    const { mkdirSync } = await import("node:fs");
+    const prepare = vi.fn(async () => undefined);
+    const fixture = await ready({ prepare, cancel: () => undefined });
+    await rm(fixture.installRecordPath, { force: true });
+    mkdirSync(fixture.installRecordPath);
+    await expect(fixture.updater.prepareInstall()).rejects.toThrow();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fixture.updater.state().preparing).toBe(false);
+  });
+
+  it("no longer wants a release the main computer moved away from while it was prepared", async () => {
+    const fixture = await ready({ prepare: async () => undefined, cancel: () => undefined });
+    await fixture.updater.prepareInstall();
+    expect(fixture.updater.installStillWanted()).toBe(true);
+    // The feed changes only once the restart lets go of the updater; the answer changes at once.
+    await fixture.updater.restart(async () => {
+      fixture.updater.follow({
+        name: "Studio Mac",
+        version: "0.1.398",
+        channel: "stable",
+        reachable: true,
+      });
+      expect(fixture.updater.installStillWanted()).toBe(false);
+    });
+  });
+
+  it("prepares nothing without its archive", async () => {
+    const { rm } = await import("node:fs/promises");
+    const prepare = vi.fn(async () => undefined);
+    const fixture = await ready({ prepare, cancel: () => undefined });
+    await rm(fixture.archive);
+    await expect(fixture.updater.prepareInstall()).rejects.toThrow("no longer available");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fixture.updater.state().preparing).toBeUndefined();
+  });
+
+  it("reports an update that did not install at once: a launch meanwhile never gets this far", async () => {
+    const { recordUpdateInstall } = await import("./update-install-record.js");
+    const fixture = await ready({ prepare: async () => undefined, cancel: () => undefined });
+    await recordUpdateInstall(fixture.installRecordPath, {
+      fromVersion: "0.1.396",
+      targetVersion: "0.1.397",
+      startedAt: Date.now(),
+    });
+    const next = new DesktopUpdater({
+      updates: insider,
+      installRecordPath: fixture.installRecordPath,
+      macInstall: { prepare: async () => undefined, cancel: () => undefined },
+      log: vi.fn(),
+    });
+    const controller = new AbortController();
+    next.start(controller.signal);
+    await vi.waitFor(() => expect(next.state().notAppliedVersion).toBe("0.1.397"));
+    controller.abort();
+  });
+});
+
+it("hands a prepared Mac update to Squirrel's own quit, and reports a late native error", async () => {
+  const destroyWindows = vi.fn();
+  const handoff = handOffDesktopUpdate({
+    isReady: () => true,
+    destroyWindows,
+    controls: { markArmed: vi.fn() },
+  });
+  const rejected = expect(handoff).rejects.toThrow("SQRLShipItErrorDomain");
+  expect(destroyWindows).toHaveBeenCalledOnce();
+  expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce();
+  mocks.native.emit("error", new Error("SQRLShipItErrorDomain"));
+  await rejected;
+
   mocks.updater.quitAndInstall.mockImplementationOnce(() => {
     throw new Error("sync failure");
   });
@@ -898,9 +969,6 @@ it("wires nativeUpdater update-downloaded and error events through handOffDeskto
       controls: { markArmed: vi.fn() },
     }),
   ).rejects.toThrow("sync failure");
-  expect(mocks.native.listenerCount("error")).toBe(0);
-  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
-  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("refreshes a stale offer to the latest release before downloading without UI status flicker", async () => {
@@ -1448,7 +1516,10 @@ it("refuses to invoke install if the archive vanishes during local refresh or be
     ).rejects.toThrow("no longer ready");
     expect(remoteInstall).not.toHaveBeenCalled();
 
-    // Shutdown: archive deleted during a shutdown cleanup step is caught by verifyArchive before quitAndInstall.
+    // Windows and Linux install from the archive after the shutdown, so one deleted meanwhile is
+    // caught before the installer starts. A Mac has unpacked it by then.
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.spyOn(process, "arch", "get").mockReturnValue("x64");
     const { EventEmitter } = await import("node:events");
     const { DesktopShutdown } = await import("./desktop-shutdown.js");
     const shutdownZip = path.join(dir, "shutdown.zip");
