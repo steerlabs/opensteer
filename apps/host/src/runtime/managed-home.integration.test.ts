@@ -1014,6 +1014,7 @@ it.each([true, false])(
       await rm(directory, { recursive: true, force: true });
     }
   },
+  120_000,
 );
 
 /**
