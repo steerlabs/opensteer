@@ -49,7 +49,7 @@ describe("desktop configuration", () => {
     const config = readDesktopConfiguration({
       appDataDirectory,
       defaultMode: "production",
-      environment: baseEnvironment(),
+      environment: {},
       packaged: true,
       releaseManifestPath,
       resourcesDirectory,
@@ -60,7 +60,7 @@ describe("desktop configuration", () => {
       const local = readDesktopConfiguration({
         appDataDirectory,
         defaultMode,
-        environment: baseEnvironment(),
+        environment: {},
         packaged: false,
       }).config;
       expect(local.accountUrl).toBeNull();
@@ -114,16 +114,14 @@ describe("desktop configuration", () => {
     expect(desktopDataDirectory(undefined, appDataDirectory, "test")).toBe(
       `${appDataDirectory}/${durableProductName} Test`,
     );
-    const environment = baseEnvironment();
     const loaded = readDesktopConfiguration({
       appDataDirectory,
       defaultMode: "production",
-      environment,
+      environment: {},
       packaged: true,
       releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
       resourcesDirectory,
     });
-    expect(loaded.config.browser).toBeNull();
     expect(loaded.config.hostUrl).toBeNull();
     expect(loaded.config.accountUrl?.href).toBe("https://accounts.example.test/");
     expect(loaded.config.dataDirectory).toBe(`${appDataDirectory}/${durableProductName}`);
@@ -138,10 +136,10 @@ describe("desktop configuration", () => {
       readDesktopConfiguration({
         appDataDirectory,
         defaultMode: "development",
-        environment: baseEnvironment({
+        environment: {
           OPENSTEER_DESKTOP_ACCOUNT_URL: "http://accounts.internal:4142",
           OPENSTEER_DESKTOP_HOST_URL: "http://127.0.0.1:4310",
-        }),
+        },
         packaged: false,
       }),
     ).toThrow(/HTTPS/u);
@@ -153,38 +151,14 @@ describe("desktop configuration", () => {
     );
   });
 
-  it("pins a packaged app to its signed Account origin and refuses Host overrides", () => {
-    expect(() =>
-      readDesktopConfiguration({
-        appDataDirectory,
-        defaultMode: "production",
-        environment: baseEnvironment({
-          OPENSTEER_DESKTOP_HOST_URL: "https://attacker.example.test",
-        }),
-        packaged: true,
-        releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
-        resourcesDirectory,
-      }),
-    ).toThrow(/cannot be overridden/);
-    expect(() =>
-      readDesktopConfiguration({
-        appDataDirectory,
-        defaultMode: "production",
-        environment: baseEnvironment({
-          OPENSTEER_DESKTOP_ACCOUNT_URL: "https://attacker.example.test",
-        }),
-        packaged: true,
-        releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
-        resourcesDirectory,
-      }),
-    ).toThrow(/cannot be overridden/);
+  it("takes a packaged app's services from a current release policy with HTTPS origins only", () => {
     const insecureResources = packagedResources("http://accounts.example.test");
     try {
       expect(() =>
         readDesktopConfiguration({
           appDataDirectory,
           defaultMode: "production",
-          environment: baseEnvironment(),
+          environment: {},
           packaged: true,
           releaseManifestPath: packagedDesktopManifest(insecureResources),
           resourcesDirectory: insecureResources,
@@ -208,7 +182,7 @@ describe("desktop configuration", () => {
         readDesktopConfiguration({
           appDataDirectory,
           defaultMode: "production",
-          environment: baseEnvironment(),
+          environment: {},
           packaged: true,
           releaseManifestPath: packagedDesktopManifest(hostPinnedResources),
           resourcesDirectory: hostPinnedResources,
@@ -217,6 +191,32 @@ describe("desktop configuration", () => {
     } finally {
       rmSync(hostPinnedResources, { force: true, recursive: true });
     }
+  });
+
+  // Any program of the same person can start the signed app with these: with its own Runner code or
+  // data folder it would pass every check that asks whether the caller is Opensteer.
+  it.each([
+    ["OPENSTEER_DESKTOP_ACCOUNT_URL", "https://attacker.example.test"],
+    ["OPENSTEER_DESKTOP_BROWSER_ENABLED", "false"],
+    ["OPENSTEER_DESKTOP_BROWSER_RUNTIME_ID", "attacker"],
+    ["OPENSTEER_DESKTOP_DATA_DIR", "/tmp/attacker"],
+    ["OPENSTEER_DESKTOP_HOST_URL", "https://attacker.example.test"],
+    ["OPENSTEER_DESKTOP_NATIVE_FS_HELPER", "/tmp/attacker/native-fs"],
+    ["OPENSTEER_DESKTOP_PERSONAL_RELEASE_DIR", "/tmp/attacker/runtime"],
+    ["OPENSTEER_DESKTOP_PORTAL_URL", "https://attacker.example.test"],
+    ["OPENSTEER_DESKTOP_RUNNER_WORKER", "/tmp/attacker/worker.js"],
+  ])("refuses to start a packaged app with %s set", (name, value) => {
+    const start = (environment: NodeJS.ProcessEnv) =>
+      readDesktopConfiguration({
+        appDataDirectory,
+        defaultMode: "production",
+        environment,
+        packaged: true,
+        releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
+        resourcesDirectory,
+      });
+    expect(() => start({ [name]: value })).toThrow(`cannot be overridden; unset ${name}.`);
+    expect(start({ [name]: " " }).config.dataDirectory).toBe(`${appDataDirectory}/Opensteer`);
   });
 
   it("hands on the authorities someone added for Node, as an absolute path, and none otherwise", () => {
@@ -251,7 +251,7 @@ describe("desktop configuration", () => {
     const loaded = readDesktopConfiguration({
       appDataDirectory,
       defaultMode: "production",
-      environment: baseEnvironment({ NODE_EXTRA_CA_CERTS: "/etc/company/roots.pem" }),
+      environment: { NODE_EXTRA_CA_CERTS: "/etc/company/roots.pem" },
       packaged: true,
       releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
       resourcesDirectory,
@@ -295,7 +295,7 @@ describe("desktop configuration", () => {
     const released = readDesktopConfiguration({
       appDataDirectory,
       defaultMode: "production",
-      environment: baseEnvironment({ OPENSTEER_DESKTOP_ACCOUNT_CERTIFICATE_KEY: key }),
+      environment: { OPENSTEER_DESKTOP_ACCOUNT_CERTIFICATE_KEY: key },
       packaged: true,
       releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
       resourcesDirectory,
@@ -314,7 +314,7 @@ describe("desktop configuration", () => {
       readDesktopConfiguration({
         appDataDirectory,
         defaultMode: "production",
-        environment: baseEnvironment({ OPENSTEER_DESKTOP_MODE: "development" }),
+        environment: { OPENSTEER_DESKTOP_MODE: "development" },
         packaged: true,
         releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
         resourcesDirectory,
@@ -332,24 +332,12 @@ describe("desktop configuration", () => {
         readDesktopConfiguration({
           appDataDirectory,
           defaultMode: "production",
-          environment: baseEnvironment(),
+          environment: {},
           packaged: true,
           releaseManifestPath: packagedDesktopManifest(portalResources),
           resourcesDirectory: portalResources,
         }).config.portalUrl?.href,
       ).toBe("https://app.opensteer.test/");
-      expect(() =>
-        readDesktopConfiguration({
-          appDataDirectory,
-          defaultMode: "production",
-          environment: baseEnvironment({
-            OPENSTEER_DESKTOP_PORTAL_URL: "https://attacker.example.test",
-          }),
-          packaged: true,
-          releaseManifestPath: packagedDesktopManifest(portalResources),
-          resourcesDirectory: portalResources,
-        }),
-      ).toThrow(/cannot be overridden/u);
     } finally {
       rmSync(portalResources, { force: true, recursive: true });
     }
@@ -358,7 +346,7 @@ describe("desktop configuration", () => {
       readDesktopConfiguration({
         appDataDirectory,
         defaultMode: "production",
-        environment: baseEnvironment(),
+        environment: {},
         packaged: true,
         releaseManifestPath: packagedDesktopManifest(resourcesDirectory),
         resourcesDirectory,
@@ -368,9 +356,9 @@ describe("desktop configuration", () => {
       readDesktopConfiguration({
         appDataDirectory,
         defaultMode: "development",
-        environment: baseEnvironment({
+        environment: {
           OPENSTEER_DESKTOP_PORTAL_URL: "https://app.opensteer.test",
-        }),
+        },
         packaged: false,
       }).config.portalUrl?.href,
     ).toBe("https://app.opensteer.test/");
@@ -378,16 +366,16 @@ describe("desktop configuration", () => {
       readDesktopConfiguration({
         appDataDirectory,
         defaultMode: "development",
-        environment: baseEnvironment({
+        environment: {
           OPENSTEER_DESKTOP_PORTAL_URL: "https://app.opensteer.test/portal",
-        }),
+        },
         packaged: false,
       }),
     ).toThrow(/without a path/u);
   });
 
   it("configures the bundled Electron browser without persisting bridge secrets", () => {
-    const environment = baseEnvironment({ OPENSTEER_DESKTOP_BROWSER_ENABLED: undefined });
+    const environment: NodeJS.ProcessEnv = {};
     const loaded = readDesktopConfiguration({
       appDataDirectory,
       defaultMode: "production",
@@ -409,7 +397,7 @@ function read(mode: DesktopMode, hostUrl: string) {
   return readDesktopConfiguration({
     appDataDirectory,
     defaultMode: mode,
-    environment: baseEnvironment({ OPENSTEER_DESKTOP_HOST_URL: hostUrl }),
+    environment: { OPENSTEER_DESKTOP_HOST_URL: hostUrl },
     packaged: false,
   });
 }
@@ -458,13 +446,6 @@ function packagedResources(
 
 function packagedDesktopManifest(resourcesDirectoryValue: string): string {
   return join(resourcesDirectoryValue, "desktop", "release.json");
-}
-
-function baseEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    OPENSTEER_DESKTOP_BROWSER_ENABLED: "false",
-    ...overrides,
-  };
 }
 
 it.each([false, true])("passes the passkey preference to the Personal Host (%s)", (enabled) => {
