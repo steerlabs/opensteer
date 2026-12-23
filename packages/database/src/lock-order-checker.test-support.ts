@@ -1076,24 +1076,35 @@ async function checked(
       }
     }
     const result = await raw(client, config);
-    // Host and Account service schemas live in separate databases; identically
-    // named tables are different resources. Recheck after schema recreation.
-    const catalog = (
-      await raw(
-        client,
-        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
-          select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
-            and attname = 'installed_by' and not attisdropped
-        ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
-      )
-    ).rows[0]!;
-    states.set(client, {
-      ...sessionState(client),
-      tableNamespace: catalog.control_plane ? "control-plane:" : "",
-      legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
-      ...(await functionLocks(client, String(catalog.fingerprint))),
-    });
-    return result;
+    try {
+      // Host and Account service schemas live in separate databases; identically
+      // named tables are different resources. Recheck after schema recreation.
+      const catalog = (
+        await raw(
+          client,
+          `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
+            select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
+              and attname = 'installed_by' and not attisdropped
+          ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
+        )
+      ).rows[0]!;
+      states.set(client, {
+        ...sessionState(client),
+        tableNamespace: catalog.control_plane ? "control-plane:" : "",
+        legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
+        ...(await functionLocks(client, String(catalog.fingerprint))),
+      });
+      return result;
+    } catch (error) {
+      states.delete(client);
+      try {
+        await raw(client, "rollback");
+      } catch {
+        // pg-pool discards an ended client when its owner releases it.
+        await client.end().catch(() => undefined);
+      }
+      throw error;
+    }
   }
   const state = states.get(client);
   if (!state) {

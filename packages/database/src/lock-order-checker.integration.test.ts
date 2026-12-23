@@ -539,6 +539,19 @@ integration("PostgreSQL global lock order checker", () => {
     // A test arranging its rows is not product code.
     await client.query("update threads set name=upper(id)");
   });
+  it("rolls back a lone statement when checker setup fails after BEGIN", async () => {
+    // Shadow the catalog for this session so the checker's first read after BEGIN fails.
+    await client.query("create temporary table pg_attribute (dummy int)");
+    try {
+      await expect(
+        checker.issuedByProduct(() => client.query("update threads set name='x' where id='a'")),
+      ).rejects.toMatchObject({ code: "42703", message: expect.stringContaining("attrelid") });
+      expect(client.getTransactionStatus()).toBe("I");
+    } finally {
+      if (client.getTransactionStatus() !== "I") await client.query("rollback");
+      await client.query("drop table pg_temp.pg_attribute");
+    }
+  });
   it("checks the engine's qualified table both alone and inside a transaction", async () => {
     await client.query("create schema plugin_engine");
     try {
