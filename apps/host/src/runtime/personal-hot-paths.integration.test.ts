@@ -353,8 +353,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * ("home startup": 288 -> 289).
  * Startup reads the restore marker with the resource revisions in the same round trip.
  * Enrolling the main computer, once in a Home's life, reads whether it takes another one's place. A
- * start also looks once for tasks that follow the main computer and once for work a moved task left
- * running on its former one ("home startup": 293 -> 296).
+ * start also looks once for tasks that follow the main computer ("home startup": 293 -> 295).
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

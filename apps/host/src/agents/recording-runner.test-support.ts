@@ -68,6 +68,8 @@ export async function startRunner(
     readonly onExecute?: (context: HarnessSessionContext) => Promise<void>;
     readonly runnerId: RunnerId;
     readonly shell?: boolean;
+    /** As on a Linux workspace, whose folder outlives its key. */
+    readonly storesOutliveKey?: boolean;
     readonly token: string;
   },
 ): Promise<StartedRunner> {
@@ -110,6 +112,7 @@ export async function startRunner(
     nodeExecutable: process.execPath,
     privateStateDirectory: join(input.dataDirectory, "private", "harness-state"),
     projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
+    storesOutliveKey: input.storesOutliveKey === true,
   });
   const handleCommand = runtime.handleCommand.bind(runtime);
   vi.spyOn(runtime, "handleCommand").mockImplementation(async (command, sink) => {

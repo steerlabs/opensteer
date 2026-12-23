@@ -884,6 +884,42 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
   }
 });
 
+it("holds that a task has no automation once that was read, and nothing while it wasn't", async () => {
+  const host = new MockPersonalHost();
+  const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
+  let readable = false;
+  let asked = 0;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-family-v1"],
+    fetch: async (input, init) => {
+      if (!String(input).includes("/triggers.list")) return host.fetch(input, init);
+      asked++;
+      if (!readable)
+        return Response.json(
+          { error: { code: "internal", message: "Not now", retryable: true } },
+          { status: 500 },
+        );
+      const answer = (await (await host.fetch(input, init)).json()) as { data: object };
+      return Response.json({ ...answer, data: { ...answer.data, triggers: [] } });
+    },
+    webSocketFactory: () => host.connect(),
+  });
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    expect(client.getSnapshot().threadAutomations[threadId]).toBeUndefined();
+    readable = true;
+    client.connection.retry();
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().threadAutomations[threadId]).toEqual([]));
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 describe("mutation session fencing", () => {
   it("sends the Host AuthSessionId rather than a mobile viewLoginId in x-opensteer-expected-session", async () => {
     const host = new MockPersonalHost();

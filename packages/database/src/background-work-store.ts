@@ -16,6 +16,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { jsonValue, lockThreadRow } from "./store-primitives.js";
 import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
+import type { EnqueueThreadInputRequest } from "./thread-store.js";
 import { publishThreadSummary } from "./thread-status.js";
 
 /** What a task left running after a reply, as its computer last said. */
@@ -143,19 +144,7 @@ export async function recordBackgroundReport(
   // News from what is being stopped is no longer wanted.
   if (!run || (report.wakes && run.stopping)) return;
   await commitPersonalMutation(database, (transaction) =>
-    enqueueThreadInputInTransaction(transaction, {
-      content: [{ type: "text", text: report.text }],
-      idempotencyKey: `background-work:${report.reportId}`,
-      policy: report.wakes ? "auto" : "report",
-      requestedBy: run.requestedBy,
-      source: {
-        kind: "platform",
-        cause: report.wakes ? backgroundWakeCause : backgroundEndedCause,
-        referenceId: report.reportId,
-        sourceRunId: report.runId,
-      },
-      threadId: report.threadId,
-    }),
+    enqueueThreadInputInTransaction(transaction, reportInput(run.requestedBy, report)),
   ).catch((error: unknown) => {
     if (
       !(error instanceof OpensteerError) ||
@@ -163,6 +152,59 @@ export async function recordBackgroundReport(
     )
       throw error;
   });
+}
+
+function reportInput(requestedBy: UserId, report: TaskReport) {
+  return {
+    content: [{ type: "text", text: report.text }],
+    idempotencyKey: `background-work:${report.reportId}`,
+    policy: report.wakes ? "auto" : "report",
+    requestedBy,
+    source: {
+      kind: "platform",
+      cause: report.wakes ? backgroundWakeCause : backgroundEndedCause,
+      referenceId: report.reportId,
+      sourceRunId: report.runId,
+    },
+    threadId: report.threadId,
+  } as const satisfies EnqueueThreadInputRequest;
+}
+
+/**
+ * For each of these tasks that has something left running on its computer: what it is told as it
+ * goes on at another one. Its last Run there left it. The caller sends it as it moves the task.
+ */
+export async function leftBehindNotices(
+  transaction: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+): Promise<readonly ReturnType<typeof reportInput>[]> {
+  const tasks = await transaction
+    .selectFrom("threads")
+    .innerJoin("runs", (join) =>
+      join
+        .onRef("runs.threadId", "=", "threads.id")
+        .onRef("runs.environmentId", "=", "threads.environmentId")
+        .on("runs.startedAt", "is not", null),
+    )
+    .distinctOn("threads.id")
+    .select(["threads.id", "threads.backgroundWork", "runs.id as runId", "runs.requestedBy"])
+    .where("threads.id", "in", threadIds)
+    .where(hasBackgroundWork("threads"))
+    .orderBy("threads.id")
+    .orderBy("runs.runOrdinal", "desc")
+    .execute();
+  return tasks.map(({ id, backgroundWork, runId, requestedBy }) =>
+    reportInput(requestedBy, {
+      reportId: `left:${id}:${backgroundWork!.runnerBootId}:${backgroundWork!.sequence}`,
+      threadId: id,
+      runId,
+      text: backgroundEndedText(
+        "Left on the computer this task was on before. It may still be running there.",
+        backgroundWork!.items,
+      ),
+      wakes: false,
+    }),
+  );
 }
 
 /**
@@ -174,61 +216,38 @@ export async function endLostBackgroundWork(
   runnerId: RunnerId,
   runnerBootId: string | null,
 ): Promise<void> {
-  const lost = await tasksWithBackgroundWork(database)
-    .innerJoin("executionEnvironments", "executionEnvironments.id", "runs.environmentId")
+  const lost = await database
+    .selectFrom("threads")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+    .select(["threads.id", "threads.environmentId", "threads.backgroundWork"])
+    .select((eb) =>
+      eb
+        .selectFrom("runs")
+        .select("runs.id")
+        .whereRef("runs.threadId", "=", "threads.id")
+        .orderBy("runs.runOrdinal", "desc")
+        .limit(1)
+        .as("runId"),
+    )
     .where("executionEnvironments.runnerId", "=", runnerId)
+    .where(hasBackgroundWork("threads"))
     .where(
       sql<boolean>`threads.background_work->>'runnerBootId' is distinct from ${runnerBootId}::text`,
     )
     .execute();
-  await forgetBackgroundWork(
-    database,
-    lost,
-    runnerBootId
-      ? "Stopped when Opensteer restarted on this computer."
-      : "Stopped because this computer was removed.",
-  );
-}
-
-/** A task that went on at the main computer no longer reaches what it left running elsewhere. */
-export async function leaveBackgroundWork(database: Kysely<DatabaseSchema>): Promise<void> {
-  const left = await tasksWithBackgroundWork(database)
-    .whereRef("runs.environmentId", "!=", "threads.environmentId")
-    .execute();
-  await forgetBackgroundWork(
-    database,
-    left,
-    "Left on the computer this task was on before. It may still be running there.",
-  );
-}
-
-/** Each task with something left running, and its last Run, which left it. */
-function tasksWithBackgroundWork(database: Kysely<DatabaseSchema>) {
-  return database
-    .selectFrom("threads")
-    .innerJoin("runs", (join) =>
-      join.onRef("runs.threadId", "=", "threads.id").on(
-        sql<boolean>`runs.run_ordinal = (select max(run_ordinal) from runs last_run
-            where last_run.thread_id = threads.id and last_run.started_at is not null)`,
-      ),
-    )
-    .select(["threads.id", "threads.backgroundWork", "runs.id as runId", "runs.environmentId"])
-    .where(hasBackgroundWork("threads"));
-}
-
-async function forgetBackgroundWork(
-  database: Kysely<DatabaseSchema>,
-  tasks: Awaited<ReturnType<ReturnType<typeof tasksWithBackgroundWork>["execute"]>>,
-  why: string,
-): Promise<void> {
-  for (const { id, environmentId, backgroundWork, runId } of tasks) {
-    if (!backgroundWork) continue;
+  for (const { id, environmentId, backgroundWork, runId } of lost) {
+    if (!backgroundWork || !runId) continue;
     // Told before it is forgotten, so a Home that stops between the two tells it again.
     await recordBackgroundReport(database, [environmentId], {
       reportId: `lost:${id}:${backgroundWork.runnerBootId}`,
       threadId: id,
       runId,
-      text: backgroundEndedText(why, backgroundWork.items),
+      text: backgroundEndedText(
+        runnerBootId
+          ? "Stopped when Opensteer restarted on this computer."
+          : "Stopped because this computer was removed.",
+        backgroundWork.items,
+      ),
       wakes: false,
     });
     await commitPersonalMutation(database, async (transaction) => {

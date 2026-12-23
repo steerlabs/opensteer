@@ -493,6 +493,8 @@ export interface HostServerDependencies {
   readonly mainComputer?: {
     readonly startChange: (
       target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
+      /** The command's idempotency key. */
+      press: string,
     ) => Promise<MainComputerStatus>;
     readonly cancelChange: () => Promise<MainComputerStatus>;
     readonly notNow: (computerId: string) => Promise<MainComputerStatus>;
@@ -3475,7 +3477,7 @@ export async function createHostServer(
           type: command.type,
           mainComputer:
             command.type === "mainComputer.change.start"
-              ? await mainComputer.startChange(command.target)
+              ? await mainComputer.startChange(command.target, command.idempotencyKey)
               : command.type === "mainComputer.change.notNow"
                 ? await mainComputer.notNow(command.computerId)
                 : await mainComputer.cancelChange(),

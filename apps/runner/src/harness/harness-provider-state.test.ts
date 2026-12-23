@@ -171,6 +171,16 @@ describe("harness provider state", () => {
         ...options,
         publishAs: (continuationKey) => `${key}:${continuationKey}`,
       });
+    // On a computer that keeps its key nothing is given, and nothing more is written.
+    await prepareHarnessProviderState(profile, options);
+    const [metadata] = (await readdir(root, { recursive: true })).filter((path) =>
+      path.endsWith("metadata.json"),
+    );
+    expect(Object.keys(JSON.parse(await readFile(join(root, metadata!), "utf8")))).toEqual([
+      "id",
+      "supersededKeys",
+    ]);
+
     const first = await under("first");
     const { continuationKey } = first.providerState;
     expect(first.formerNames).toEqual([]);

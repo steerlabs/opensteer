@@ -337,6 +337,8 @@ export interface RunnerRuntimeOptions {
   readonly nodeExecutable?: string;
   readonly privateStateDirectory: string;
   readonly projectContinuationIdentity: ProviderContinuationIdentityProjector;
+  /** This computer can get a new key and keep its engines' stores, as a restored one does. */
+  readonly storesOutliveKey?: boolean;
   readonly scriptExecutor?: Pick<AutomationScriptExecutor, "execute">;
   readonly agentHome: AgentHomeAccess;
   readonly watchSupervisor?: Pick<
@@ -728,6 +730,7 @@ export class RunnerRuntime {
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
   readonly #projectContinuationIdentity: ProviderContinuationIdentityProjector;
+  readonly #storesOutliveKey: boolean;
   readonly #scriptExecutor: Pick<AutomationScriptExecutor, "execute">;
   readonly #runs = new Map<RunId, ActiveRun>();
   readonly #containment: ExecutionContainment;
@@ -1025,6 +1028,7 @@ export class RunnerRuntime {
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
+    this.#storesOutliveKey = options.storesOutliveKey === true;
     // Scripts reach Opensteer through this Runner's own `opensteer` command.
     const cli = installOpensteerCli(join(this.#privateStateDirectory, "opensteer-cli"));
     this.#scriptExecutor =
@@ -1819,7 +1823,10 @@ export class RunnerRuntime {
               driverKind: definition.driverKind,
             }).continuationKey;
           const { providerState, supersededContinuationKeys, formerNames } =
-            await prepareHarnessProviderState(definition, { ...options, publishAs });
+            await prepareHarnessProviderState(definition, {
+              ...options,
+              ...(this.#storesOutliveKey ? { publishAs } : {}),
+            });
           const previousSteering = this.#harnesses.driverCapabilities(
             definition.driverKind,
           )?.steering;

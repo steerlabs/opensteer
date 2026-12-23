@@ -196,6 +196,8 @@ export class MainComputerChange {
   #step: AbortController | undefined;
   #wakeSleep: (() => void) | undefined;
   #serial: Promise<unknown> = Promise.resolve();
+  /** The press that started the last move: sent again after a Stop, it starts no other. */
+  #startedBy: string | undefined;
   /** For tests: how many failed attempts the next `idle()` lets through before it returns. */
   #failedAttempts = 0;
 
@@ -217,7 +219,7 @@ export class MainComputerChange {
     this.#wakeSleep?.();
   }
 
-  async start(target: MainComputerChangeTarget): Promise<MainComputerStatus> {
+  async start(target: MainComputerChangeTarget, press?: string): Promise<MainComputerStatus> {
     return this.#exclusive(async () => {
       const row = await this.#ports.state.read();
       if (!row) throw refused("Moving Opensteer needs it to be signed in to an Opensteer account.");
@@ -230,7 +232,10 @@ export class MainComputerChange {
           "Opensteer needs to reach your Opensteer account before it can move. Try again once it does.",
           true,
         );
+      if (press !== undefined && press === this.#startedBy)
+        throw refused("This move has ended. Start it again if you still want it.");
       await this.#beginMove(target);
+      this.#startedBy = press;
       return mainComputerStatus(await this.#ports.state.read())!;
     });
   }

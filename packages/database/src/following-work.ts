@@ -12,11 +12,14 @@ import {
 import type { FollowingWork } from "@opensteer/protocol/personal-sync";
 import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { leftBehindNotices } from "./background-work-store.js";
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
+import { lockThreadProjectionParents } from "./run-projection-locks.js";
 import type { DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { jsonValue } from "./store-primitives.js";
+import { enqueueThreadInputInTransaction, lockThreadInputIdempotency } from "./thread-inbox.js";
 import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
 import { moveWatchActivation, watchEndUnconfirmed } from "./trigger-store.js";
 
@@ -209,14 +212,31 @@ async function placeTasks(
 ): Promise<number> {
   if (placements.length === 0) return 0;
   const candidateIds = placements.map(({ threadId }) => threadId);
-  const runs = await tx
+  const notices = await leftBehindNotices(tx, candidateIds);
+  for (const notice of [...notices].sort((a, b) => (a.idempotencyKey < b.idempotencyKey ? -1 : 1)))
+    await lockThreadInputIdempotency(tx, notice);
+  const lockedRuns = await tx
     .selectFrom("runs")
     .select(["id", "threadId", "status", "harnessInstanceId"])
-    .where("threadId", "in", candidateIds)
-    .where("status", "in", nonTerminalRunStatuses)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("threadId", "in", candidateIds), eb("status", "in", nonTerminalRunStatuses)]),
+        ...(notices.length > 0
+          ? [
+              eb(
+                "id",
+                "in",
+                notices.map(({ source }) => source.sourceRunId),
+              ),
+            ]
+          : []),
+      ]),
+    )
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
+  const unended: readonly string[] = nonTerminalRunStatuses;
+  const runs = lockedRuns.filter(({ status }) => unended.includes(status));
   const occurrences = await tx
     .selectFrom("triggerOccurrences")
     .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
@@ -299,6 +319,7 @@ async function placeTasks(
         ...(leaving.unconfirmedStop
           ? { unconfirmedStopRunId: null, runStartHoldReason: null }
           : {}),
+        backgroundWork: null,
         followsMainComputer: false,
       })
       .where("id", "=", threadId)
@@ -335,6 +356,12 @@ async function placeTasks(
     .forNoKeyUpdate()
     .execute();
   for (const { id } of watches) await moveWatchActivation(tx, id, environmentId, now);
+  const told = notices.filter(({ threadId }) => ids.includes(threadId));
+  await lockThreadProjectionParents(tx, {
+    threadIds: told.map(({ threadId }) => threadId),
+    runIds: told.map(({ source }) => source.sourceRunId),
+    doneWhenFinished: false,
+  });
   const commands = await tx
     .selectFrom("commands")
     .select("id")
@@ -380,6 +407,16 @@ async function placeTasks(
       .where("messageId", "=", messageId)
       .execute();
   }
+  // In the same commit: whatever starts there first has read it.
+  for (const notice of told)
+    await enqueueThreadInputInTransaction(tx, notice).catch((error: unknown) => {
+      // A task that was told already, or can take no more messages, goes on without it.
+      if (
+        !(error instanceof OpensteerError) ||
+        !["conflict", "forbidden", "not_found", "resource_exhausted"].includes(error.code)
+      )
+        throw error;
+    });
   for (const id of ids) {
     await publishRunQueue(tx, id);
     await publishThreadSummary(tx, id);

@@ -52,6 +52,11 @@ export const HostLeaseRequestSchema = z.strictObject({
    * computer, which is let in and woken only then.
    */
   workReady: z.literal(true).optional(),
+  /**
+   * This Home offers a Cloud Computer that is ready to the person, and moves only when they say so.
+   * Earlier ones moved as soon as they heard of it, so the Account names it to nobody else.
+   */
+  offersWaitingCloudComputer: z.literal(true).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
   mainComputer: z.strictObject({
     kind: MainComputerKindSchema,

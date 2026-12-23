@@ -10,7 +10,7 @@ import {
 } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
-import { leaveBackgroundWork, recordBackgroundWork } from "./background-work-store.js";
+import { recordBackgroundWork } from "./background-work-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import {
   continueAtMainComputer,
@@ -18,8 +18,9 @@ import {
   followingWork,
   markFollowingTasks,
   placeFollowingTasks,
+  type FollowingAccount,
 } from "./following-work.js";
-import { repairPersonalStateInMigration } from "./personal-mutation.js";
+import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -256,52 +257,137 @@ describeStore("work that follows the main computer", (test) => {
     ).toEqual([{ harnessInstanceId: counterpart, modelSelection }, null]);
   });
 
-  test("tells a task once what it left running on its former computer", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.startRunFixture("follow-background");
-    await f.database
-      .updateTable("runs")
-      .set({ status: "completed", completedAt: new Date() })
-      .where("id", "=", task.run.id)
-      .execute();
-    await recordBackgroundWork(
-      f.database,
-      { environmentIds: [task.environmentId], runnerBootId: "former-boot" },
-      {
+  for (const road of ["follows", "is continued by the person"] as const)
+    test(`tells a task that ${road} what it left running, before anything starts there`, async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.startRunFixture(`follow-background-${road.length}`);
+      await f.database
+        .updateTable("runs")
+        .set({ status: "completed", completedAt: new Date() })
+        .where("id", "=", task.run.id)
+        .execute();
+      await recordBackgroundWork(
+        f.database,
+        { environmentIds: [task.environmentId], runnerBootId: "former-boot" },
+        {
+          threadId: task.threadId,
+          sequence: 1,
+          items: [{ id: "one", kind: "command", label: "npm run dev" }],
+        },
+      );
+      const next = await f.enqueueHumanTrigger({
+        requestedBy: task.userId,
         threadId: task.threadId,
-        sequence: 1,
-        items: [{ id: "one", kind: "command", label: "npm run dev" }],
-      },
-    );
-    const running = async () =>
-      (
-        await f.database
+        content: [{ type: "text", text: "Go on" }],
+        idempotencyKey: `follow-background-next-${road.length}`,
+      });
+      if (road === "follows") await mark(f, task.environmentId);
+      const there = await newComputer(f, task.userId);
+      const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+      const move = (database: typeof f.database) =>
+        road === "follows"
+          ? placeFollowingTasks(database, {
+              environmentId: there.environmentId,
+              accounts,
+              after: null,
+            })
+          : continueAtMainComputer(database, {
+              ownerId: task.userId,
+              threadId: task.threadId,
+              environmentId: there.environmentId,
+              accounts,
+              connectedBootId: null,
+            });
+      const now = async () => ({
+        ...(await f.database
           .selectFrom("threads")
-          .select("backgroundWork")
+          .select(["environmentId", "backgroundWork"])
           .where("id", "=", task.threadId)
-          .executeTakeFirstOrThrow()
-      ).backgroundWork;
-    await leaveBackgroundWork(f.database);
-    expect(await running()).not.toBeNull();
+          .executeTakeFirstOrThrow()),
+        told: await f.database
+          .selectFrom("messages")
+          .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+          .select(["messages.id", "messages.content"])
+          .where("messages.threadId", "=", task.threadId)
+          .where("threadInputs.policy", "=", "report")
+          .execute(),
+      });
 
-    await mark(f, task.environmentId);
-    const there = await newComputer(f, task.userId);
-    await placeFollowingTasks(f.database, {
-      environmentId: there.environmentId,
-      accounts: await account(f, there.environmentId, task.harnessInstance.id),
-      after: null,
+      // A Home that stops before the commit has moved nothing and told nothing.
+      const before = await now();
+      expect(before).toMatchObject({ environmentId: task.environmentId, told: [] });
+      await expect(
+        commitPersonalMutation(f.database, async (transaction) => {
+          await move(transaction);
+          throw new Error("The Home stopped");
+        }),
+      ).rejects.toThrow("The Home stopped");
+      expect(await now()).toEqual(before);
+
+      await move(f.database);
+      await move(f.database);
+      const moved = await now();
+      expect(moved).toMatchObject({ environmentId: there.environmentId, backgroundWork: null });
+      expect(moved.told).toHaveLength(1);
+      expect(JSON.stringify(moved.told[0]!.content)).toContain("It may still be running there.");
+
+      // The message that waited starts at once, and its Run has the notice.
+      expect((await f.store.claimCommand(next.command.id, "there"))?.command.environmentId).toBe(
+        there.environmentId,
+      );
+      const { reportContext } = await f.database
+        .selectFrom("runs")
+        .select("reportContext")
+        .where("id", "=", next.run.id)
+        .executeTakeFirstOrThrow();
+      expect(reportContext?.messageIds).toEqual([moved.told[0]!.id]);
     });
-    for (let n = 0; n < 2; n++) await leaveBackgroundWork(f.database);
-    expect(await running()).toBeNull();
+
+  test("tells several tasks that move in one commit", async ({ storeFixture: f }) => {
+    const tasks = [
+      await f.startRunFixture("follow-several-1"),
+      await f.startRunFixture("follow-several-2"),
+      await f.startRunFixture("follow-several-3"),
+    ];
+    for (const task of tasks) {
+      await f.database
+        .updateTable("runs")
+        .set({ status: "completed", completedAt: new Date() })
+        .where("id", "=", task.run.id)
+        .execute();
+      await recordBackgroundWork(
+        f.database,
+        { environmentIds: [task.environmentId], runnerBootId: "former-boot" },
+        {
+          threadId: task.threadId,
+          sequence: 1,
+          items: [{ id: "one", kind: "command", label: "npm run dev" }],
+        },
+      );
+      await mark(f, task.environmentId);
+    }
+    const there = await newComputer(f, tasks[0]!.userId);
+    const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    for (const { harnessInstance } of tasks)
+      if (!accounts.has(harnessInstance.id))
+        for (const [from, to] of await account(f, there.environmentId, harnessInstance.id))
+          accounts.set(from, to);
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toMatchObject({ placed: tasks.length });
     const told = await f.database
-      .selectFrom("messages")
-      .select("content")
-      .where("threadId", "=", task.threadId)
-      .where("kind", "=", "continuation")
+      .selectFrom("threadInputs")
+      .select("threadId")
+      .where("policy", "=", "report")
       .execute();
-    expect(told).toHaveLength(1);
-    expect(JSON.stringify(told)).toContain("It may still be running there.");
+    expect(told.map(({ threadId }) => threadId).sort()).toEqual(
+      tasks.map(({ threadId }) => threadId).sort(),
+    );
   });
 
   test("waits for a computer that never confirmed a stop, or for the person's word", async ({

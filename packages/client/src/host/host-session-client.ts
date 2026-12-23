@@ -3246,8 +3246,9 @@ export class HttpHostClient {
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
       const automations = familyAutomations(response.triggers, threadId);
-      const held = this.#snapshot.threadAutomations[threadId] ?? [];
-      if (JSON.stringify(held) === JSON.stringify(automations)) return;
+      // None is an answer too: until it is held, nobody knows whether the task has one.
+      const held = this.#snapshot.threadAutomations[threadId];
+      if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
       this.#update({
         ...this.#snapshot,
         threadAutomations: { ...this.#snapshot.threadAutomations, [threadId]: automations },

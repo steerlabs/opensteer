@@ -682,6 +682,7 @@ async function startAgentsRunner(input: {
       nodeExecutable: config.nodeExecutable,
       privateStateDirectory,
       projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
+      storesOutliveKey: isLinuxWorkspace(config, applicationConfig),
       agentHome,
     });
     const startedMessaging = messagingModule;

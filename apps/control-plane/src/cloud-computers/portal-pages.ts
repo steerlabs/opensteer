@@ -232,7 +232,7 @@ export function cloudComputerLandingBody(input: {
         ? row({
             icon: "server",
             title: "Waiting for Opensteer",
-            detail: `${cloudWords("cloud.move.waiting")} ${cloudWords("cloud.move.paying")}`,
+            detail: `${cloudWords("cloud.move.waiting")} ${cloudWords("cloud.move.update")} ${cloudWords("cloud.move.paying")}`,
             tone: "busy",
           })
         : computer.status === "suspended"

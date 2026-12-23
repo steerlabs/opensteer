@@ -37,12 +37,12 @@ const offer = (
 
 it("offers to go on at the main computer while a task's own computer is away", () => {
   const mac = environment("Studio Mac", { connected: false });
-  expect(offer(mac)).toEqual({
+  expect(offer(mac, {}, true, [])).toEqual({
     waiting: "Studio Mac is offline",
     detail: "It goes on there with its messages so far.",
     action: "Continue on Cloud Computer",
   });
-  expect(offer(mac, { folder: "/Users/sam/code" })?.detail).toBe(
+  expect(offer(mac, { folder: "/Users/sam/code" }, true, [])?.detail).toBe(
     "It goes on there with its messages so far. The files in /Users/sam/code stay on Studio Mac.",
   );
   expect(offer(mac, {}, false)).toBeNull();
@@ -68,6 +68,10 @@ it("offers to go on at the main computer while a task's own computer is away", (
     watch("watch", { taskId: "thr_2" }),
   ])
     expect(quiet?.detail).toBe("It goes on there with its messages so far.");
+  // Not read yet, or not readable: it may have one.
+  expect(offer(mac, {}, true, undefined)?.detail).toBe(
+    "It goes on there with its messages so far. If it has an automation that runs all the time, that starts there too. It may still be running on Studio Mac, and stops there once Studio Mac is back, so until then it can run on both.",
+  );
   expect(offer(environment("Studio Mac"))).toBeNull();
   expect(offer(mac, { environmentId: main.id })).toBeNull();
 });

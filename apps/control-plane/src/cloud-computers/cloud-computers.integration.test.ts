@@ -2765,12 +2765,12 @@ integration("Cloud Computer Account service", () => {
         epoch: 1,
         mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
       };
-      const renew = async () => {
+      const renew = async (offers = true) => {
         const response = await http({
           method: "POST",
           url: hostLeasePath,
           headers: { authorization: bearer(macCredential) },
-          payload: leaseBody,
+          payload: { ...leaseBody, ...(offers ? { offersWaitingCloudComputer: true } : {}) },
         });
         expect(response.statusCode).toBe(200);
         return response.json() as {
@@ -2801,6 +2801,8 @@ integration("Cloud Computer Account service", () => {
         computerId: bought.id,
         name: "Cloud Computer",
       });
+      // A released Home would move at once, unasked: it asks without the word, and hears of none.
+      expect(await renew(false)).not.toHaveProperty("waitingCloudComputer");
 
       // Once a transfer is open, the hint disappears while the transfer is reported.
       await publishConnectRoute(database, macHost.deploymentId);
@@ -3402,6 +3404,7 @@ integration("Cloud Computer Account service", () => {
               hostInstanceId: macHost.hostInstanceId,
               epoch: 1,
               mainComputer: { kind: "mac", name: "Mac" },
+              offersWaitingCloudComputer: true,
             },
           })
         ).json() as { waitingCloudComputer?: { computerId: string; name: string } };

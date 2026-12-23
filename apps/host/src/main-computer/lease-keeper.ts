@@ -281,6 +281,7 @@ export class MainComputerLeaseKeeper {
         epoch,
         ...(generation === null ? { leaseStart: this.#start } : { leaseGeneration: generation }),
         ...(workReady ? { workReady } : {}),
+        offersWaitingCloudComputer: true,
         mainComputer: {
           kind: this.#options.kind,
           name: name || unnamedComputer[this.#options.kind],

@@ -150,6 +150,9 @@ export const cloudComputerCopy = {
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.move.waiting":
     "It’s ready, and nothing runs on it until you move Opensteer there. Until then, Opensteer goes on running where it is. To move, open Devices, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer.",
+  /** On the Account's own pages: a released app still promises a move by itself. */
+  "cloud.move.update":
+    "If Opensteer on that computer says that the move starts automatically, it’s an earlier version. Move from Devices, or update it.",
   /** Beside it wherever payment may be named. */
   "cloud.move.paying": "Your subscription has started, so you pay for it meanwhile.",
   "cloud.ready.title": "Cloud Computer is ready",

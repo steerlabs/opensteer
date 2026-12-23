@@ -22,7 +22,7 @@ export interface ContinueOnMainOffer {
 export function continueOnMainOffer(input: {
   readonly capable: boolean;
   readonly environments: readonly EnvironmentSummary[];
-  /** The task's automations, as far as they are read. */
+  /** The task's automations; absent until they are read, and when that failed. */
   readonly automations?: readonly ThreadAutomation[] | undefined;
   readonly runQueue: readonly RunQueueEntry[];
   readonly thread: Parameters<typeof threadStartWait>[0]["thread"] & {
@@ -47,18 +47,21 @@ export function continueOnMainOffer(input: {
   const detail = folder
     ? mainComputerWords("continue.detailFolder", { folder, old: here.name })
     : mainComputerWords("continue.detail");
-  // One that runs all the time may still do so on a computer that can't be heard.
-  const watches =
-    !here.connected &&
-    (input.automations ?? []).some(
-      ({ kind, paused, ended, taskId }) =>
-        kind === "watch" && !paused && !ended && (taskId === null || taskId === thread.id),
-    );
+  // One that runs all the time may still do so on a computer that can't be heard. While nobody
+  // knows whether the task has one, that is said too.
+  const watches = here.connected
+    ? null
+    : !input.automations
+      ? "continue.watchUnknown"
+      : input.automations.some(
+            ({ kind, paused, ended, taskId }) =>
+              kind === "watch" && !paused && !ended && (taskId === null || taskId === thread.id),
+          )
+        ? "continue.watch"
+        : null;
   return {
     waiting,
-    detail: watches
-      ? `${detail} ${mainComputerWords("continue.watch", { old: here.name })}`
-      : detail,
+    detail: watches ? `${detail} ${mainComputerWords(watches, { old: here.name })}` : detail,
     action: mainComputerWords("continue.action", { main: main.name }),
   };
 }

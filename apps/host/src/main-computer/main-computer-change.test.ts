@@ -458,6 +458,20 @@ describe("MainComputerChange", () => {
     expect(offered()).toEqual({ computerId: "cc_other", notNow: false });
   });
 
+  it("starts no other move from a press that arrives again after it was stopped", async () => {
+    const { change, account, state } = await harness();
+    await change.start(mac, "press-1");
+    await change.idle();
+    await change.cancel();
+    await change.idle();
+    await expect(change.start(mac, "press-1")).rejects.toMatchObject({ code: "conflict" });
+    expect(state.row!.change).toBeNull();
+    expect(account.transfers).toHaveLength(1);
+    await change.start(mac, "press-2");
+    await change.idle();
+    expect(account.transfers).toHaveLength(2);
+  });
+
   it("goes on offering a Cloud Computer after a move to it was refused, cancelled there or failed", async () => {
     const refused = await harness();
     refused.account.beginTransfer = async () => {

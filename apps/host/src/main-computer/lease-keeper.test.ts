@@ -182,6 +182,7 @@ describe("MainComputerLeaseKeeper", () => {
         // This start's own value, sent while it holds no generation.
         leaseStart: expect.stringMatching(/^[0-9a-f-]{36}$/u),
         mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
+        offersWaitingCloudComputer: true,
       },
     ]);
     expect(state.row?.leaseUntil?.getTime()).toBe(

@@ -286,9 +286,10 @@ export class MainComputerLeaseStore {
           .execute();
       const transferOpen =
         transfer !== null && (transfer.state === "preparing" || transfer.state === "ready");
-      const waitingCloudComputer = !transferOpen
-        ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
-        : undefined;
+      const waitingCloudComputer =
+        request.offersWaitingCloudComputer && !transferOpen
+          ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
+          : undefined;
       return HostLeaseResponseSchema.parse({
         status: "current",
         epoch: deployment.epoch,
@@ -421,8 +422,8 @@ export function flippedLease(now: Date) {
 }
 
 /**
- * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any. The Home
- * offers it to the person; only they start a move.
+ * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any. For a
+ * Home that offers it to the person; only they start a move.
  * `oidcClientId` is set once the VM finishes its boot registration and can poll `transfer/claim`.
  */
 async function waitingCloudComputerFor(

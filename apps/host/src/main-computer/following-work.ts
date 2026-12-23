@@ -9,7 +9,6 @@ import {
 import {
   continueAtMainComputer,
   followedAccounts,
-  leaveBackgroundWork,
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,
@@ -103,14 +102,12 @@ export class FollowingWork {
       accounts,
       connectedBootId: this.#options.connectedBoot(task.environmentId),
     });
-    await leaveBackgroundWork(store.database);
   }
 
   async #place(): Promise<void> {
     const { store } = this.#options;
     const followed = await followedAccounts(store.database);
     if (followed.length === 0) {
-      await leaveBackgroundWork(store.database);
       this.#settled = true;
       return;
     }
@@ -129,7 +126,6 @@ export class FollowingWork {
       );
       after = page.last;
     } while (after !== null);
-    await leaveBackgroundWork(store.database);
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */

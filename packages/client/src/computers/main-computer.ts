@@ -65,6 +65,8 @@ export const mainComputerCopy = {
     "It goes on there with its messages so far. The files in {folder} stay on {old}.",
   "continue.watch":
     "Its automation starts there too. If it is still running on {old}, it stops there once {old} is back, so until then it can run on both.",
+  "continue.watchUnknown":
+    "If it has an automation that runs all the time, that starts there too. It may still be running on {old}, and stops there once {old} is back, so until then it can run on both.",
   "change.move": "Move Opensteer",
   "change.moving": "Moving…",
   "change.phone": "Change it from a computer",

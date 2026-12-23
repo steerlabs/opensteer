@@ -8578,6 +8578,10 @@
         "type": "boolean",
         "const": true
       },
+      "offersWaitingCloudComputer": {
+        "type": "boolean",
+        "const": true
+      },
       "mainComputer": {
         "type": "object",
         "properties": {

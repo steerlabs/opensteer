@@ -39,6 +39,7 @@ it("carries on a task's own engine conversation after the main computer got a ne
         kind: "main",
         name: "Main computer",
         runnerId: hostingComputerId,
+        storesOutliveKey: true,
         token,
       });
       runners.push(runner);
