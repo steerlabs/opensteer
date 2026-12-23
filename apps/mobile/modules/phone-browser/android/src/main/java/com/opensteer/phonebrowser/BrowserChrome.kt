@@ -140,7 +140,7 @@ internal class BrowserChrome(
   private fun present(pending: Dialog, type: String, message: String): Boolean {
     val tab = pending.tab
     dialogs[tab.id] = pending
-    emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to mapOf("id" to pending.id, "type" to type, "message" to message.take(10000), "surfaceId" to tab.id), "defaultText" to pending.default))
+    emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to mapOf("id" to pending.id, "type" to type, "message" to message.take(10000), "surfaceId" to tab.id), "defaultText" to pending.default?.take(10000)))
     return true
   }
 

@@ -81,6 +81,8 @@ class PageLifecycleTest {
     origin.recordPersonTouch(2_000L, onPage = true)
     origin.beginRemoteAction(2_100L); origin.endRemoteAction(2_200L)
     assertFalse("an agent has acted since", origin.spendTouch())
+    origin.beginRemoteAction(2_300L); origin.recordPersonTouch(2_400L, onPage = true); origin.endRemoteAction(2_500L)
+    assertFalse("an agent was acting", origin.spendTouch())
     origin.recordPersonTouch(3_000L, onPage = true)
     origin.reset()
     assertFalse("a new view has no touch", origin.spendTouch())

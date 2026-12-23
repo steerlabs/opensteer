@@ -130,6 +130,7 @@ internal class TabInteractionOrigin {
   @Synchronized fun endRemoteAction(nowMs: Long) {
     activeRemoteActions = (activeRemoteActions - 1).coerceAtLeast(0)
     lastRemoteInteractionMs = nowMs
+    unspentTouch = false
   }
 
   @Synchronized fun recordRemoteInteraction(nowMs: Long) {
