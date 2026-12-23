@@ -17,6 +17,8 @@ import {
   builtinPluginToolsMigrationName,
   builtinToolsContractMigrationName,
   devicePermissionRequestsMigrationName,
+  mainComputerStatusFeedMigrationName,
+  restorePauseMigrationName,
   migrateToLatest,
   pluginInstallationsMigrationName,
   taskGroupPinsMigrationName,
@@ -548,6 +550,11 @@ describeStore("the schedule after a usage limit", (it) => {
         runId: task.run.id,
         resetAt,
       });
+    await sql`insert into main_computer (singleton_key, restore_id, paused_at, updated_at)
+      values ('primary', gen_random_uuid(), now(), now())`.execute(task.database);
+    expect(await admit()).toBe(false);
+    expect((await task.runs()).map(({ status }) => status)).toEqual(["failed"]);
+    await sql`delete from main_computer`.execute(task.database);
     expect((await Promise.all([admit(), admit()])).filter(Boolean)).toHaveLength(1);
     expect((await task.runs()).map(({ status }) => status)).toEqual(["failed", "queued"]);
     expect(await task.read()).toMatchObject({ status: "running", limitRecovery: null });
@@ -863,6 +870,8 @@ describeStore(
           direction: "Up",
           status: "Success",
         },
+        { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
+        { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
       ]);
 
       expect(

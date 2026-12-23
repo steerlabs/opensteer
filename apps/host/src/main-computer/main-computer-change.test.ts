@@ -10,6 +10,7 @@ import type {
   ArchiveManifestSummary,
   TransferTarget,
 } from "@opensteer/control-plane-protocol/main-computer";
+import { mainComputerStatus } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import { MainComputerAccountError } from "./main-computer-account-client.js";
@@ -107,7 +108,6 @@ async function harness(
     recordAutomaticMoveAudit: async (target) => {
       audits.push(target);
     },
-    retryBaseMs: 1,
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
     now: () => now,
   };
@@ -166,7 +166,7 @@ describe("MainComputerChange", () => {
     expect(steps).toEqual(["seal:trf_1", "write"]);
     expect(removed).toEqual([]);
     expect(state.row!.sealedTransferId).toBe("trf_1");
-    expect(change.status(await state.read())?.change).toEqual({
+    expect(mainComputerStatus(await state.read())?.change).toEqual({
       step: "waiting-for-other-computer",
     });
     expect(state.writes.filter((write) => write.startsWith("change:"))).toEqual([
@@ -601,13 +601,22 @@ describe("MainComputerChange", () => {
     expect(sealed.account.transfers).toHaveLength(0);
   });
 
-  it("cannot be triggered by an agent: no agent mode can run mainComputer.change.start and auto-move is not a command", () => {
-    const rule = commandTable["mainComputer.change.start"];
-    expect(rule.faces.every((face) => face.personOnly === true)).toBe(true);
-    expect(Object.keys(commandTable).filter((key) => key.startsWith("mainComputer."))).toEqual([
+  it("cannot be triggered by an agent: only the person can move or resume Opensteer and auto-move is not a command", () => {
+    const personOnly = [
       "mainComputer.change.start",
       "mainComputer.change.cancel",
-    ]);
+      "mainComputer.restore.resume",
+    ] as const;
+    expect(
+      Object.keys(commandTable)
+        .filter((key) => key.startsWith("mainComputer."))
+        .sort(),
+    ).toEqual([...personOnly].sort());
+    for (const type of personOnly)
+      expect(
+        commandTable[type].faces.every((face) => face.personOnly === true),
+        type,
+      ).toBe(true);
   });
 
   it("ends the move cleanly when this computer's disk is full: cancelled, unsealed, never retried", async () => {

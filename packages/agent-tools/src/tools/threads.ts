@@ -374,7 +374,7 @@ export const opensteer_task_create = defineAgentTool({
   name: "opensteer_task_create",
   title: "Create a task",
   description:
-    "Start a standalone top-level task of its own, such as one per scheduled run, with no parent or delegation; never a substitute for opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "Start a standalone top-level task of its own, such as one per scheduled run, independent of the caller, unlike opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
     .omit({ taskId: true, places: true, topLevel: true })

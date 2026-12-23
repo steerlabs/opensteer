@@ -19,8 +19,8 @@ import {
 
 // Browser Session pages receive no Electron API in the main world. In default
 // mode (`OPENSTEER_PASSKEYS=0`) this sandboxed preload injects ZERO JavaScript
-// into the main world, keeping WebAuthn / CredentialsContainer 100% native
-// while Chromium's C++ Permissions-Policy enforces denial. All Opensteer
+// into the main world: CredentialsContainer stays 100% native, Blink exposes no
+// WebAuthn, and Chromium's C++ Permissions-Policy enforces denial. All Opensteer
 // observers (title, favicon, editing/autofill/save, script targets, layout
 // fence, restore) run strictly inside Electron's isolated preload world.
 
@@ -38,7 +38,7 @@ if (passkeyArg) {
     try {
       contextBridge.executeInMainWorld({ func: installBrowserPagePolicy, args: [config] });
     } catch {
-      /* Invalid preload configuration leaves native WebAuthn untouched; Permissions-Policy denies it. */
+      /* Without a valid configuration WebAuthn stays absent. */
     }
   }
 }

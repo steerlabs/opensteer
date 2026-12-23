@@ -971,7 +971,8 @@ button.surface-chip:hover {
     display: none;
   }
 
-  .thread--sheet-closed > :not(.thread__sheet-row) {
+  /* Over what a thread or Home lays out for itself: `.thread` makes it the stronger rule. */
+  .thread.thread--sheet-closed > :not(.thread__sheet-row) {
     display: none;
   }
 

@@ -13,7 +13,9 @@ import {
   mainComputerStatus,
   readMainComputer,
   recordClockWrong,
+  recordDeclinedCloudComputer,
   recordLeaseRenewed,
+  recordPaused,
   recordSuperseded,
   recordTransferCompleted,
   sealMainComputer,
@@ -27,14 +29,16 @@ import {
   testMessagingRunnerId,
   testModelSelection,
 } from "./store.integration.test-support.js";
+import { readPersonalShellSnapshot } from "./snapshot-store.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
 import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   resolveMainComputerTarget,
 } from "./main-computer-store.js";
-import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { createId, DeviceIdSchema, ThreadAccessModeSchema, type DeviceId } from "@opensteer/core";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { jsonValue } from "./store-primitives.js";
 
 const hour = 60 * 60 * 1_000;
@@ -80,9 +84,10 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         allowWhileHomeHeld: true,
       }),
     ).resolves.toMatchObject({ actor: "person" });
-    expect(mainComputerStatus(await readMainComputer(database), new Date())?.state).toBe(
-      "waiting-to-confirm",
-    );
+    // Held, and a pause only once the Account was asked.
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
+    await recordPaused(database, { at: new Date(), leaseTaken: false });
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("waiting-to-confirm");
 
     // A renewed lease lets it go on by itself.
     await recordLeaseRenewed(database, {
@@ -103,7 +108,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     // Sealed: held; unsealed by another transfer: still held; by its own: free again.
     await sealMainComputer(database, { transferId: "transfer-1", at: new Date() });
     expect(await listed()).toBe(false);
-    expect(mainComputerStatus(await readMainComputer(database), new Date())?.state).toBe("moving");
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("moving");
     await expect(
       sealMainComputer(database, { transferId: "transfer-2", at: new Date() }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -119,7 +124,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       renewedAt: new Date(),
     });
     expect(await listed()).toBe(false);
-    expect(mainComputerStatus(await readMainComputer(database), new Date())).toEqual({
+    expect(mainComputerStatus(await readMainComputer(database))).toEqual({
       state: "moved",
       lastBackupAt: null,
       backingUp: false,
@@ -138,43 +143,42 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
   it("clears an ended lease, so no clock set back later finds it current", async ({
     storeFixture,
   }) => {
-    const { database } = storeFixture;
+    const { database, createRunFixture } = storeFixture;
+    await createRunFixture("main-computer-ended");
     await ensureMainComputerRow(database);
     const renewedAt = new Date();
-    expect(
-      await recordLeaseRenewed(database, {
-        leaseUntil: new Date(renewedAt.getTime() + hour),
-        renewedAt,
-      }),
-    ).toBe(true);
+    const lease = { leaseUntil: new Date(renewedAt.getTime() + hour), renewedAt };
+    expect(await recordLeaseRenewed(database, lease)).toMatchObject({
+      leaseUntil: lease.leaseUntil,
+      pausedAt: null,
+    });
     await expect(assertHomeMayStartWork(database)).resolves.toBeUndefined();
 
-    // Ended (a Host start, its clock, a refusal or Sign out): gone, not shortened.
+    // Ended (a Host start, or its clock): gone, not shortened, and not yet a pause.
     await endLease(database);
     const ended = await readMainComputer(database);
     expect(ended?.leaseUntil).toBeNull();
-    expect(mainComputerStatus(ended, new Date())?.state).toBe("waiting-to-confirm");
+    expect(mainComputerStatus(ended)?.state).toBe("ok");
     await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
       reason: homeWaitingReason,
     });
 
     // Refused for its time: the apps say to check the date and time while it waits.
-    await endLease(database);
+    await recordPaused(database, { at: new Date(), leaseTaken: false });
     await recordClockWrong(database, new Date());
-    expect(mainComputerStatus(await readMainComputer(database), new Date())).toMatchObject({
+    expect(mainComputerStatus(await readMainComputer(database))).toMatchObject({
       state: "waiting-to-confirm",
       clockWrong: true,
     });
     await recordClockWrong(database, null);
-    expect(
-      mainComputerStatus(await readMainComputer(database), new Date())?.clockWrong,
-    ).toBeUndefined();
+    expect(mainComputerStatus(await readMainComputer(database))?.clockWrong).toBeUndefined();
   });
 
   it("forgets the move's archive key and download token once moved, and still names where it went", async ({
     storeFixture,
   }) => {
-    const { database } = storeFixture;
+    const { database, createRunFixture } = storeFixture;
+    await createRunFixture("main-computer-moved");
     await ensureMainComputerRow(database);
     await sealMainComputer(database, { transferId: "transfer-1", at: new Date() });
     await writeMainComputerChange(database, {
@@ -198,7 +202,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       sizeBytes: 1024,
       fraction: 1,
     });
-    expect(mainComputerStatus(moved, new Date())).toMatchObject({
+    expect(mainComputerStatus(moved)).toMatchObject({
       state: "moved",
       target: { kind: "mac", name: "Studio Mac" },
     });
@@ -206,10 +210,97 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     // Recorded again (another lease answer): nothing to forget, nothing breaks.
     await recordSuperseded(database, { epoch: 3, at: new Date() });
     expect((await readMainComputer(database))?.supersededEpoch).toBe(2);
+    // And no lease is ever recorded here again.
+    expect(
+      await recordLeaseRenewed(database, { leaseUntil: new Date(), renewedAt: new Date() }),
+    ).toBeUndefined();
+  });
+
+  it("tells every app each change it shows, as it happens or when it resumes, and nothing else", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const { userId } = await createRunFixture("main-computer-feed");
+    const shell = async (afterSequence?: string) => {
+      const { deploymentId, epoch } = await database
+        .selectFrom("clientSyncState")
+        .select(["deploymentId", "epoch"])
+        .executeTakeFirstOrThrow();
+      return readPersonalShellSnapshot(database, {
+        viewerId: userId,
+        ...(afterSequence === undefined
+          ? {}
+          : {
+              cursor: { deploymentId, epoch, viewerId: userId, scopeKey: "shell", afterSequence },
+            }),
+      });
+    };
+    let { sequence } = (await shell()).state;
+    let held: unknown;
+    /** The states an app that last heard `sequence` is told of once `write` is done. */
+    const told = async (write: Promise<unknown>) => {
+      await write;
+      const [resumed, fresh] = [await shell(sequence), await shell()];
+      if (resumed.kind !== "replay" || fresh.kind !== "snapshot") throw new Error("not resumed");
+      sequence = resumed.state.sequence;
+      const rows = resumed.commits
+        .flatMap(({ changes }) => changes)
+        .filter(({ entityKind }) => entityKind === "main-computer");
+      for (const row of rows) held = row.value;
+      // Resuming always ends where reading everything again would.
+      expect(held).toEqual(fresh.snapshot.mainComputer);
+      return rows.map(({ value }) => (value as MainComputerStatus).state);
+    };
+    const renew = (leaseUntil = new Date(Date.now() + hour)) =>
+      recordLeaseRenewed(database, { leaseUntil, renewedAt: new Date() });
+    const pause = (leaseTaken = false) => recordPaused(database, { at: new Date(), leaseTaken });
+    const move = (change: Readonly<Record<string, unknown>>) =>
+      writeMainComputerChange(database, {
+        target: { kind: "device", name: "Studio Mac" },
+        ...change,
+      });
+
+    // Signed in, and held until its first lease: no pause.
+    expect(await told(ensureMainComputerRow(database))).toEqual(["ok"]);
+    expect(await told(ensureMainComputerRow(database))).toEqual([]);
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
+    expect(await told(pause())).toEqual([]);
+    expect(await told(renew())).toEqual(["ok"]);
+    // Every five minutes, with nothing to say.
+    expect(await told(renew())).toEqual([]);
+    // Run out, then cleared: work waits at once, and the apps hear only of a pause.
+    expect(await told(renew(new Date(Date.now() - hour)))).toEqual([]);
+    await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
+      reason: homeWaitingReason,
+    });
+    expect(await told(endLease(database))).toEqual([]);
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
+    expect(await told(recordClockWrong(database, new Date()))).toEqual(["waiting-to-confirm"]);
+    expect(held).toMatchObject({ clockWrong: true });
+    expect(await told(recordClockWrong(database, null))).toEqual(["waiting-to-confirm"]);
+    expect(await told(pause(true))).toEqual(["waiting-to-confirm"]);
+    expect(held).toMatchObject({ startedElsewhere: true });
+    expect(await told(pause())).toEqual(["waiting-to-confirm"]);
+    expect(held).not.toHaveProperty("startedElsewhere");
+    expect(await told(renew())).toEqual(["ok"]);
+
+    // A move, step by step.
+    expect(await told(move({ step: "beginning" }))).toEqual(["ok"]);
+    expect(await told(sealMainComputer(database, { transferId: "t", at: new Date() }))).toEqual([
+      "moving",
+    ]);
+    expect(await told(move({ step: "backing-up", fraction: 0.5 }))).toEqual(["moving"]);
+    expect(held).toMatchObject({ change: { step: "backing-up", fraction: 0.5 } });
+    expect(await told(recordDeclinedCloudComputer(database, "cc_other"))).toEqual([]);
+    expect(await told(unsealMainComputer(database, "t"))).toEqual(["ok"]);
+    expect(await told(writeMainComputerChange(database, null))).toEqual(["ok"]);
+    expect(await told(recordSuperseded(database, { epoch: 2, at: new Date() }))).toEqual(["moved"]);
+    expect(await told(recordSuperseded(database, { epoch: 3, at: new Date() }))).toEqual([]);
   });
 
   it("reports no backup, whatever an earlier release recorded", async ({ storeFixture }) => {
-    const { database } = storeFixture;
+    const { database, createRunFixture } = storeFixture;
+    await createRunFixture("main-computer-backup");
     await ensureMainComputerRow(database);
     await recordLeaseRenewed(database, {
       leaseUntil: new Date(Date.now() + hour),
@@ -219,7 +310,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .updateTable("mainComputer")
       .set({ lastBackupAt: new Date(), backupStartedAt: new Date() })
       .execute();
-    expect(mainComputerStatus(await readMainComputer(database), new Date())).toMatchObject({
+    expect(mainComputerStatus(await readMainComputer(database))).toMatchObject({
       state: "ok",
       lastBackupAt: null,
       backingUp: false,
@@ -683,38 +774,27 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
   });
 
-  it("hides and refuses backup.run and mainComputer.change.* for every agent caller", () => {
+  it("hides and refuses backup.run and mainComputer.* for every agent caller", () => {
     const personOnlyCommands = [
       "backup.run",
       "mainComputer.change.start",
       "mainComputer.change.cancel",
+      "mainComputer.restore.resume",
     ] as const;
     for (const type of personOnlyCommands) {
       const row = commandRow(type) as CommandRow;
-      expect(commandHolds(type, { scope: null, grant: null, mode: "full-access" })).toBe(false);
-      expect(
-        commandHolds(type, {
-          scope: "everything",
-          grant: { scope: "everything" },
-          mode: "full-access",
-        }),
-      ).toBe(false);
-      expect(
-        commandRule(row, 0, {
-          connection: null,
-          mode: "full-access",
-          ownWork: true,
-          reach: true,
-        }),
-      ).toEqual({ answer: "not_found", unavailable: "person-only" });
-      expect(
-        commandRule(row, 0, {
-          connection: { grant: "everything" },
-          mode: "full-access",
-          ownWork: true,
-          reach: true,
-        }),
-      ).toEqual({ answer: "not_found", unavailable: "person-only" });
+      for (const mode of ThreadAccessModeSchema.options) {
+        expect(commandHolds(type, { scope: null, grant: null, mode })).toBe(false);
+        expect(
+          commandHolds(type, { scope: "everything", grant: { scope: "everything" }, mode }),
+        ).toBe(false);
+        for (const connection of [null, { grant: "everything" }] as const) {
+          expect(commandRule(row, 0, { connection, mode, ownWork: true, reach: true })).toEqual({
+            answer: "not_found",
+            unavailable: "person-only",
+          });
+        }
+      }
     }
   });
 
@@ -757,9 +837,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .execute();
 
     // Even if leaseUntil were set, pending completion holds everything as waiting-to-confirm.
-    expect(mainComputerStatus(await readMainComputer(database), now)?.state).toBe(
-      "waiting-to-confirm",
-    );
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("waiting-to-confirm");
     expect((await store.listPendingCommands()).some(({ id }) => id === command.id)).toBe(false);
     await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
       reason: homeWaitingReason,
@@ -775,12 +853,14 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(row?.pendingCompletionTransferId).toBeNull();
     expect(row?.pendingCompletionToken).toBeNull();
     // The credential is installed, but work starts only under a lease the Account renews.
-    expect(mainComputerStatus(row, now)?.state).toBe("waiting-to-confirm");
+    await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
+      reason: homeWaitingReason,
+    });
     await recordLeaseRenewed(database, {
       leaseUntil: new Date(now.getTime() + hour),
       renewedAt: now,
     });
-    expect(mainComputerStatus(await readMainComputer(database), now)?.state).toBe("ok");
+    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
     const link = await database
       .selectFrom("personalRemoteAccountLink")
       .select(["hostCredential", "state", "issuer", "subject"])
