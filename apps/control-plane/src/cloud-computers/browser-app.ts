@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { ControlPlaneAuthenticator } from "../auth/auth.js";
 import { deleteRefreshTokens } from "../auth/refresh-tokens.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { deletePendingNativeAuthorizations } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { CloudBrowsers } from "./cloud-browser.js";
 
@@ -32,6 +33,8 @@ const browserAppSchema = z.strictObject({
   /** What the person is asked to allow. */
   name: z.string().trim().min(1).max(80),
   redirectUri: NativeOAuthRedirectUriSchema,
+  /** Signs everybody out of it, for good. Nothing else does: one left out is only paused. */
+  ended: z.literal(true).optional(),
 });
 export type BrowserApp = z.infer<typeof browserAppSchema>;
 
@@ -58,20 +61,24 @@ const browserAppReference = "browser-app:";
 export const isBrowserAppReference = (referenceId: string | null) =>
   referenceId?.startsWith(browserAppReference) === true;
 
-/** Registers the apps the settings name, and ends every sign-in of one they no longer name. */
+/**
+ * Registers the apps the settings name, and ends every sign-in of one they say has ended. One they
+ * leave out keeps its sign-ins, so a slip of the pen, or an instance started with older settings,
+ * signs nobody out. Answers how many of those there are.
+ */
 export async function ensureBrowserApps(
   database: Kysely<ControlPlaneDatabaseSchema>,
   issuer: URL,
   apps: readonly BrowserApp[],
 ) {
   const ids = apps.map((app) => app.clientId);
-  await database.transaction().execute(async (tx) => {
+  const left = await database.transaction().execute(async (tx) => {
     await sql`select pg_advisory_xact_lock(hashtextextended('opensteer:browser-app-clients', 0))`.execute(
       tx,
     );
     const known = await tx
       .selectFrom("oauthClients")
-      .select(["clientId", "referenceId"])
+      .select(["id", "clientId", "referenceId", "disabled", "name", "redirectUris"])
       .where((eb) =>
         eb.or([
           eb("referenceId", "like", `${browserAppReference}%`),
@@ -79,7 +86,6 @@ export async function ensureBrowserApps(
         ]),
       )
       .orderBy("id")
-      .forNoKeyUpdate()
       .execute();
     if (known.some((client) => !isBrowserAppReference(client.referenceId)))
       throw new ControlPlaneError(
@@ -87,10 +93,33 @@ export async function ensureBrowserApps(
         "A configured browser app's client ID is already owned by another client",
       );
     const now = new Date();
+    // A code goes where the app was when it was made, and a consent is to the name the person read:
+    // neither outlives a change of them, or the app.
+    const changed = apps
+      .filter((app) => {
+        const before = known.find((client) => client.clientId === app.clientId);
+        return (
+          before &&
+          (app.ended ||
+            before.name !== app.name ||
+            JSON.stringify(before.redirectUris) !== JSON.stringify([app.redirectUri]))
+        );
+      })
+      .map((app) => app.clientId);
+    // The codes before the clients, as every writer of both takes them. Nothing else writes these
+    // clients, and the lock above keeps a second start out.
+    for (const clientId of changed) await deletePendingNativeAuthorizations(tx, clientId, now);
+    await tx
+      .selectFrom("oauthClients")
+      .select("id")
+      .where("id", "=", sql<string>`any(${known.map(({ id }) => id)}::text[])`)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
     for (const app of apps) {
       const values = {
         clientSecret: null,
-        disabled: false,
+        disabled: app.ended === true,
         skipConsent: false,
         enableEndSession: false,
         subjectType: "public",
@@ -122,22 +151,15 @@ export async function ensureBrowserApps(
         .onConflict((conflict) => conflict.column("clientId").doUpdateSet(values))
         .execute();
     }
-    await tx
-      .updateTable("oauthClients")
-      .set({ disabled: true, updatedAt: now })
-      .where("referenceId", "like", `${browserAppReference}%`)
-      .where("clientId", "!=", sql<string>`all(${ids}::text[])`)
-      .where("disabled", "=", false)
-      .execute();
+    for (const clientId of changed) {
+      await tx.deleteFrom("oauthConsents").where("clientId", "=", clientId).execute();
+      await tx.deleteFrom("oauthAccessTokens").where("clientId", "=", clientId).execute();
+    }
+    return known.filter((client) => !client.disabled && !ids.includes(client.clientId)).length;
   });
-  // On every start, so one cut short here is finished by the next.
-  const gone = await database
-    .selectFrom("oauthClients")
-    .select("clientId")
-    .where("referenceId", "like", `${browserAppReference}%`)
-    .where("disabled", "=", true)
-    .execute();
-  for (const { clientId } of gone) await deleteRefreshTokens(database, { clientId });
+  for (const { clientId, ended } of apps)
+    if (ended) await deleteRefreshTokens(database, { clientId });
+  return left;
 }
 
 interface AppSignIn {
@@ -189,6 +211,7 @@ const nothing = z.strictObject({});
 export function registerBrowserAppRoutes(
   app: FastifyInstance,
   options: {
+    readonly apps: readonly BrowserApp[];
     readonly authenticator: Pick<ControlPlaneAuthenticator, "authenticate">;
     readonly browsers: CloudBrowsers;
     readonly database: Kysely<ControlPlaneDatabaseSchema>;
@@ -217,6 +240,9 @@ export function registerBrowserAppRoutes(
             signedInAt: true,
           });
           if (!principal.nativeGrant || !principal.signedInAt) return reply.callNotFound();
+          // Paused: this instance's settings do not name it. Its sign-in waits for them.
+          if (!options.apps.some((app) => app.clientId === principal.nativeGrant?.clientId))
+            return reply.callNotFound();
           signIn = {
             accountId: principal.accountId,
             signedInAt: principal.signedInAt,

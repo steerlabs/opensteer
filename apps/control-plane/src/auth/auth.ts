@@ -258,7 +258,8 @@ export function createControlPlaneAuth(
               : config.browserApps?.some((app) => app.clientId === clientId)
                 ? browserAppScopes
                 : undefined;
-          if (!scopes || scope !== scopes.join(" ")) return;
+          const inOrder = (list: readonly string[]) => [...list].sort().join(" ");
+          if (!scopes || inOrder(scope?.split(" ") ?? []) !== inOrder(scopes)) return;
           const id = RenewalId.safeParse(headers?.get("x-opensteer-renewal")).data;
           if (!id) return;
           return {

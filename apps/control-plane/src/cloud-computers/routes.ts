@@ -1,7 +1,7 @@
 import type { Kysely } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
-import { registerBrowserAppRoutes } from "./browser-app.js";
+import { registerBrowserAppRoutes, type BrowserApp } from "./browser-app.js";
 import { browserOpenInput } from "./cloud-browser.js";
 import {
   accountCloudComputerBillingPortalPath,
@@ -73,7 +73,10 @@ export interface CloudComputerRouteOptions {
   /** How a booted Home gets its owner. */
   readonly claims?: CloudComputerClaims;
   /** Set while the service's owner has native apps that open a person's own cloud browser. */
-  readonly browserApps?: Kysely<ControlPlaneDatabaseSchema>;
+  readonly browserApps?: {
+    readonly apps: readonly BrowserApp[];
+    readonly database: Kysely<ControlPlaneDatabaseSchema>;
+  };
   /** Asks the billing pass to run now rather than at its next turn, best effort. */
   readonly kickBilling?: () => void;
   /** The Opensteer website, the one origin allowed to read the public offer from a page. */
@@ -457,7 +460,7 @@ export function registerCloudComputerRoutes(
     registerBrowserAppRoutes(app, {
       authenticator,
       browsers: store.browsers,
-      database: options.browserApps,
+      ...options.browserApps,
       allow: (accountId, request) => limit.allow(accountId, request),
     });
   }

@@ -59,11 +59,22 @@ integration("The service owner's native browser apps", () => {
   beforeEach(async () => {
     controller.mockClear();
     await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
+    await db.deleteFrom("oauthClients").where("clientId", "like", "example-browser%").execute();
+    // Each test signs in as often as a person would in many minutes.
+    await sql`delete from auth_rate_limits`.execute(db);
     await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
   });
 
+  const addExit = () =>
+    cloud.fleetEgress.import({
+      endpointId: randomUUID(),
+      username: "example",
+      password: "dummy",
+      country: "US",
+      requiresCleartextAuth: false,
+    });
   /** A person whose Cloud Computer has their Opensteer, and an exit for its browser. */
-  async function owner() {
+  async function owner({ exit = true } = {}) {
     const { id, account } = await f.buy();
     await db.transaction().execute(async (tx) => {
       await tx
@@ -73,13 +84,7 @@ integration("The service owner's native browser apps", () => {
         .execute();
       await issueCloudBrowser(tx, id, deploymentId);
     });
-    await cloud.fleetEgress.import({
-      endpointId: randomUUID(),
-      username: "example",
-      password: "dummy",
-      country: "US",
-      requiresCleartextAuth: false,
-    });
+    if (exit) await addExit();
     return { id, account };
   }
 
@@ -111,7 +116,8 @@ integration("The service owner's native browser apps", () => {
       headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
       payload: new URLSearchParams({ resource: publicOrigin.origin, ...fields }).toString(),
     });
-  async function signIn(account: Person, app = computerApp) {
+  /** Up to the app's callback, with the page in between where the Account shows it. */
+  async function allow(account: Person, app: typeof computerApp) {
     const { verifier, location } = await authorize(account, app);
     let callback = location;
     if (location.pathname === "/consent") {
@@ -129,19 +135,32 @@ integration("The service owner's native browser apps", () => {
       callback = new URL(consent.headers.location!);
     }
     expect(`${callback.protocol}${callback.pathname}`).toBe(app.redirectUri);
-    const answer = await token({
-      client_id: app.clientId,
-      code: callback.searchParams.get("code")!,
-      code_verifier: verifier,
-      grant_type: "authorization_code",
-      redirect_uri: app.redirectUri,
-    });
+    expect(callback.searchParams.get("iss")).toBe(publicOrigin.origin);
+    return {
+      asked: location.pathname === "/consent",
+      redeem: () =>
+        token({
+          client_id: app.clientId,
+          code: callback.searchParams.get("code")!,
+          code_verifier: verifier,
+          grant_type: "authorization_code",
+          redirect_uri: app.redirectUri,
+        }),
+    };
+  }
+  async function signIn(account: Person, app = computerApp) {
+    const answer = await (await allow(account, app)).redeem();
     expect(answer.statusCode, answer.body).toBe(200);
     return answer.json() as { access_token: string; refresh_token: string; scope: string };
   }
-  const renew = (refresh: string, app = computerApp, headers = {}) =>
+  const renew = (refresh: string, app = computerApp, headers = {}, asked = scope) =>
     token(
-      { client_id: app.clientId, grant_type: "refresh_token", refresh_token: refresh, scope },
+      {
+        client_id: app.clientId,
+        grant_type: "refresh_token",
+        refresh_token: refresh,
+        scope: asked,
+      },
       headers,
     );
   async function ask(
@@ -210,6 +229,88 @@ integration("The service owner's native browser apps", () => {
     expect(await open(renewed.json().access_token)).toEqual([200, { url: page }]);
   });
 
+  it("wants a recent sign-in, and only for this", async () => {
+    const { account } = await owner();
+    await signIn(account);
+    await db
+      .updateTable("authSessions")
+      .set({ createdAt: new Date(Date.now() - 16 * 60_000) })
+      .where("userId", "=", account.id)
+      .execute();
+    // It was allowed before, and would go straight through. Not from a browser signed in long ago.
+    const { location } = await authorize(account, computerApp);
+    expect([location.pathname, location.searchParams.get("max_age")]).toEqual(["/sign-in", "900"]);
+    const ask = (change: (query: URLSearchParams) => void) => {
+      const query = new URLSearchParams(location.search);
+      for (const name of ["sig", "exp", "ba_iat", "max_age"]) query.delete(name);
+      change(query);
+      return query;
+    };
+    const visit = async (query: URLSearchParams) => {
+      const answer = await f.http({
+        method: "GET",
+        url: `/api/auth/oauth2/authorize?${query}`,
+        headers: { ...account.headers, accept: "application/json" },
+        redirect: "manual",
+      });
+      return new URL(answer.headers.location ?? answer.json().url, publicOrigin).pathname;
+    };
+    // Nor by asking for no scope, for a longer time, in another order, or by a form.
+    for (const change of [
+      (query: URLSearchParams) => query.delete("scope"),
+      (query: URLSearchParams) => query.set("max_age", "86400"),
+      (query: URLSearchParams) => query.set("scope", [...browserAppScopes].reverse().join(" ")),
+    ])
+      expect(await visit(ask(change))).toBe("/sign-in");
+    const form = await f.http({
+      method: "POST",
+      url: "/api/auth/oauth2/authorize",
+      headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
+      payload: ask(() => {}).toString(),
+      redirect: "manual",
+    });
+    expect(form.statusCode).toBe(400);
+    // Opensteer's own apps go on as before.
+    const desktop = {
+      clientId: opensteerDesktopClient.clientId,
+      name: "",
+      redirectUri: opensteerDesktopClient.accountCallback,
+    };
+    expect((await authorize(account, desktop, "openid offline_access")).location.pathname).toBe(
+      "/consent",
+    );
+  });
+
+  it("keeps no code and no consent when an app changes its name or address, or ends", async () => {
+    const { account } = await owner();
+    const moved = { ...computerApp, redirectUri: "com.example.browser:/oauth/other" };
+    const renamed = { ...computerApp, name: "Another Name" };
+    const ended = { ...computerApp, ended: true as const };
+    for (const [change, then] of [
+      [moved, moved],
+      [renamed, renamed],
+      [ended, computerApp],
+    ] as const) {
+      await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+      expect((await signIn(account)).access_token).toBeTruthy();
+      const phone = await allow(account, phoneApp);
+      // Three at once. Allowed before, none of them is asked again.
+      const pending = [];
+      for (let i = 0; i < 3; i++) pending.push(await allow(account, computerApp));
+      expect(pending.map((one) => one.asked)).toEqual([false, false, false]);
+      await ensureBrowserApps(db, publicOrigin, [change, phoneApp]);
+      await ensureBrowserApps(db, publicOrigin, [then, phoneApp]);
+      for (const one of pending) expect((await one.redeem()).statusCode).toBe(400);
+      expect((await phone.redeem()).statusCode).toBe(200);
+      expect((await allow(account, then)).asked).toBe(true);
+    }
+    // The same again is no change.
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    await signIn(account);
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    expect((await allow(account, computerApp)).asked).toBe(false);
+  });
+
   it("collects a renewal whose answer was lost, with the same key only", async () => {
     const { account } = await owner();
     const { refresh_token: refresh } = await signIn(account);
@@ -224,6 +325,14 @@ integration("The service owner's native browser apps", () => {
     // Another key is somebody else with the old token. The whole sign-in ends.
     expect((await renew(refresh, computerApp)).statusCode).toBe(400);
     expect(await open(access_token)).toEqual(out);
+    // The scopes are the same ones in any order.
+    const other = await signIn(account);
+    const turned = [...browserAppScopes].reverse().join(" ");
+    const second = await renew(other.refresh_token, computerApp, key, turned);
+    expect(second.statusCode).toBe(200);
+    expect((await renew(other.refresh_token, computerApp, key, turned)).json()).toMatchObject({
+      refresh_token: second.json().refresh_token,
+    });
   });
 
   it("can do nothing else, and nobody else can do this", async () => {
@@ -376,8 +485,13 @@ integration("The service owner's native browser apps", () => {
   });
 
   it("says why there is no browser to open", async () => {
-    const { id, account } = await owner();
+    const { id, account } = await owner({ exit: false });
     const { access_token: access } = await signIn(account);
+    const wait = (waiting: string) => [200, { waiting, retryAfterMs: 1000 }];
+    expect(await open(access)).toEqual(wait("exit not configured"));
+    await addExit();
+    controller.mockRejectedValueOnce(new Error("The browser service is away"));
+    expect(await open(access)).toEqual(wait("opening"));
     expect(await open(access)).toEqual([200, { url: page }]);
     const set = (values: object) =>
       db.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
@@ -400,32 +514,62 @@ integration("The service owner's native browser apps", () => {
     ]);
   });
 
-  it("survives an Account from before it, and ends an app the settings no longer name", async () => {
+  it("survives an Account from before it", async () => {
     const { account } = await owner();
-    const [computer, phone] = [await signIn(account), await signIn(account, phoneApp)];
+    const computer = await signIn(account);
     // An older Account comes back and knows only Opensteer's own apps. Then this one, twice.
     for (let i = 0; i < 2; i++) {
       await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
-      await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+      expect(await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp])).toBe(0);
     }
     expect(await open(computer.access_token)).toEqual([200, { url: page }]);
-    expect(await open(phone.access_token)).toEqual([200, { url: page }]);
-
-    await ensureBrowserApps(db, publicOrigin, [computerApp]);
-    expect(await open(phone.access_token)).toEqual(out);
-    expect((await renew(phone.refresh_token, phoneApp)).statusCode).not.toBe(200);
-    expect(await open(computer.access_token)).toEqual([200, { url: page }]);
-    await ensureBrowserApps(db, publicOrigin, []);
-    expect(await open(computer.access_token)).toEqual(out);
-    // Named again, it needs a new sign-in: nothing of the old one comes back.
-    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
-    expect(await open(computer.access_token)).toEqual(out);
-    expect(await open((await signIn(account)).access_token)).toEqual([200, { url: page }]);
     // It takes no client that is somebody else's.
     await expect(
       ensureBrowserApps(db, publicOrigin, [
         { ...computerApp, clientId: opensteerDesktopClient.clientId },
       ]),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("only pauses an app the settings leave out, and ends one they say has ended", async () => {
+    const { account } = await owner();
+    // No setting at all, an older one, or a slip: nobody is signed out, and it is said.
+    const computer = await signIn(account);
+    expect(await ensureBrowserApps(db, publicOrigin, [])).toBe(2);
+    expect(await ensureBrowserApps(db, publicOrigin, [phoneApp])).toBe(1);
+    expect((await renew(computer.refresh_token)).statusCode).toBe(200);
+    // This server's settings do not name the third: to it, there is no such app.
+    const third = {
+      clientId: "example-browser-third",
+      name: "Third",
+      redirectUri: "com.example.third:/oauth/callback",
+    };
+    expect(await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp, third])).toBe(0);
+    expect(await open((await signIn(account, third)).access_token)).toEqual(missing);
+    expect(controller).not.toHaveBeenCalled();
+
+    const phone = await signIn(account, phoneApp);
+    expect(await open(phone.access_token)).toEqual([200, { url: page }]);
+    // Signed in, with no page open when it ends.
+    const quiet = await signIn(account, phoneApp);
+    const again = await signIn(account);
+    const ended = [computerApp, { ...phoneApp, ended: true as const }, third];
+    expect(await ensureBrowserApps(db, publicOrigin, ended)).toBe(0);
+    expect(await open(phone.access_token)).toEqual(out);
+    expect((await renew(phone.refresh_token, phoneApp)).statusCode).not.toBe(200);
+    await pass();
+    expect(calls("/end")).toHaveLength(1);
+    expect(await open(again.access_token)).toEqual([200, { url: page }]);
+    // Its entry may go, and nothing more is said. Named again, it needs a new sign-in.
+    expect(await ensureBrowserApps(db, publicOrigin, [computerApp, third])).toBe(0);
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp, third]);
+    for (const old of [phone, quiet]) {
+      expect(await open(old.access_token)).toEqual(out);
+      expect((await renew(old.refresh_token, phoneApp)).statusCode).toBe(400);
+    }
+    expect(await open((await signIn(account, phoneApp)).access_token)).toEqual([
+      200,
+      { url: page },
+    ]);
   });
 });

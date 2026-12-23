@@ -215,7 +215,8 @@ const AccountEnvironmentSchema = z
       .optional(),
     /**
      * Native apps of the service's owner that open a person's own cloud browser, as JSON:
-     * `[{"clientId", "name", "redirectUri"}]`. Private: keep it with the runtime secrets.
+     * `[{"clientId", "name", "redirectUri"}]`. Private: keep it with the runtime secrets. One left
+     * out is paused; `"ended": true` in its entry signs everybody out of it.
      */
     OPENSTEER_ACCOUNT_BROWSER_APPS: z
       .string()

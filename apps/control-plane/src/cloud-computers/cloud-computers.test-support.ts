@@ -423,7 +423,7 @@ export function cloudComputerFixture(
           store: cloud,
           claims,
           kickBilling,
-          ...(options.browserApps ? { browserApps: database } : {}),
+          ...(options.browserApps ? { browserApps: { apps: options.browserApps, database } } : {}),
           stripeWebhookSecret: webhookSecret,
           verifyProvisioner: googleServiceAccountVerifier({
             audience: publicOrigin.origin,
