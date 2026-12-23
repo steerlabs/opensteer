@@ -171,7 +171,7 @@ export function taskScriptReview(
         await answer;
         return;
       }
-      const next = `Waiting for the person's approval. Nothing was sent. When answered, repeat the same ${tool} call with operationKey "${pending}" to use the answer once.`;
+      const next = `Waiting for the person's approval. Nothing was sent. opensteer_request_read accepts requestId "${pending}" and optional waitMs. Approval applies once to the matching ${tool} script and target with this requestId as operationKey.`;
       const content: ReplResult["content"] = [{ type: "text", text: next }];
       return { content, structuredContent: { status: "pending", requestId: pending, next } };
     },

@@ -270,17 +270,25 @@ export class LocalProfileStore {
     for (const name of await names(path.join(this.root, "profiles"))) {
       if (!/^bpr_[a-f0-9-]+$/iu.test(name)) throw invalid();
       if (claims.has(name)) continue;
-      const directory = path.join(this.root, "profiles", name);
-      if (!(await realDirectoryIfPresent(directory))) throw invalid();
-      const sentinel = await readJson(
-        path.join(directory, "native", "opensteer.v1.json"),
-        nativeSentinelSchema,
-      );
-      if (!sentinel) throw invalid("The native browser profile sentinel is missing.");
-      this.validate(sentinel.binding);
-      if (sentinel.binding.profileId !== name) throw invalid();
-      await this.verifyReady(sentinel.binding);
-      claims.set(name, { phase: "ready", binding: sentinel.binding });
+      try {
+        const directory = path.join(this.root, "profiles", name);
+        if (!(await realDirectoryIfPresent(directory))) throw invalid();
+        const sentinel = await readJson(
+          path.join(directory, "native", "opensteer.v1.json"),
+          nativeSentinelSchema,
+        );
+        if (!sentinel) throw invalid("The native browser profile sentinel is missing.");
+        this.validate(sentinel.binding);
+        if (sentinel.binding.profileId !== name) throw invalid();
+        await this.verifyReady(sentinel.binding);
+        claims.set(name, { phase: "ready", binding: sentinel.binding });
+      } catch (error) {
+        // Deletion publishes a tombstone before removing the directory, possibly
+        // after our first scan. Only a confirmed deletion supersedes the error.
+        const deleted = (await this.tombstones()).find((claim) => claim.binding.profileId === name);
+        if (!deleted) throw error;
+        claims.set(name, deleted);
+      }
     }
     return [...claims.values()];
   }

@@ -80,6 +80,45 @@ async function continuations(f: StoreFixture) {
 }
 
 describeStore("person questions", (it) => {
+  it("allows only one matching caller to claim an approved script", async ({ storeFixture: f }) => {
+    const run = await f.startRunFixture("single-script-review");
+    const requests = f.store.requests;
+    const { request } = await requests.create({
+      callId: "script:computer_use:once",
+      scriptReview: "matching",
+      kind: "person.question",
+      mode: "durable",
+      originatingRunId: run.run.id,
+      originatingThreadId: run.thread.id,
+      payload: { kind: "person.question" },
+      presentation: {
+        ...presentation,
+        fields: [
+          {
+            ...presentation.fields[0]!,
+            id: "decision",
+            choices: [
+              { label: "Allow", value: "allow" },
+              { label: "Decline", value: "deny" },
+            ],
+          },
+        ],
+      },
+      requestedBy: run.userId,
+      requiredActor: "owner",
+    });
+    const claim = () => requests.claimScriptReview(request.id, "matching");
+    expect(await claim()).toBe(false);
+    await requests.answerPersonQuestion({
+      requestId: request.id,
+      expectedRevision: (await requests.revision(request.id))!,
+      resolvedBy: run.userId,
+      response: { kind: "form", answers: { decision: ["allow"] } },
+    });
+    expect(await requests.claimScriptReview(request.id, "changed")).toBe(false);
+    expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
+  });
+
   it("raises one card for the same pending question, however many Runs ask it", async ({
     storeFixture: f,
   }) => {

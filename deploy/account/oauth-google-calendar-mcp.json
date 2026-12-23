@@ -14,13 +14,6 @@
       "access_type": "offline",
       "prompt": "consent",
       "include_granted_scopes": "false"
-    },
-    "revocation": {
-      "url": "https://oauth2.googleapis.com/revoke",
-      "method": "post-form",
-      "clientAuth": "none",
-      "tokenField": "token",
-      "tokenSource": "refresh-token-preferred"
     }
   },
   "placement": {

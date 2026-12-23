@@ -124,7 +124,7 @@ export const access_request = defineAgentTool({
   opensRequest: true,
   title: "Request access",
   description:
-    "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
   input: z.strictObject({
     ask: AccessAskSchema,
     reason: z

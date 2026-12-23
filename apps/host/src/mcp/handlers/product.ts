@@ -17,6 +17,7 @@ import {
   taskChangeReceipt,
   reachableRequestPage,
 } from "../request-result.js";
+import { continuationRequired } from "../request-hold.js";
 import { readUntilSettled } from "../request-wait.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
@@ -1417,6 +1418,7 @@ export class ProductToolHandlers {
     signal,
     checkLive,
     liveCaller,
+    delivery,
   }: Omit<ToolCall<"opensteer_request_answer">, "input"> & {
     input: {
       action: "list" | "read" | "respond";
@@ -1481,24 +1483,6 @@ export class ProductToolHandlers {
       const waiting =
         request.status === "pending" ||
         Boolean(request.command && commandAgentStatus(request) === "approved-running");
-      let deliveredHere: boolean | undefined;
-      // Only a wait by the original Run can take delivery instead of its
-      // continuation. Plain reads, observers and answers with files never do.
-      if (
-        input.waitMs &&
-        caller.kind === "run" &&
-        request.originatingRunId === caller.claims.runId &&
-        request.command &&
-        request.command.resumeTask !== false &&
-        request.status !== "pending" &&
-        commandAgentStatus(request) !== "approved-running"
-      ) {
-        // Voice and background Runs leave delivery to the continuation.
-        // A refused claim doesn't invalidate an otherwise authorized read.
-        const delivery = await this.#store.requests.markToolDelivered(request.id, caller.claims);
-        if (delivery === "refused") await checkLive?.();
-        deliveredHere = delivery === "delivered";
-      }
       const own =
         caller.kind === "connection"
           ? request.originatingConnectionId === caller.connectionId
@@ -1506,9 +1490,36 @@ export class ProductToolHandlers {
             (request.command?.proposer.connectionId ?? null) ===
               (caller.agentConnection?.agentConnectionId ?? null);
       const receipt = own && request.command ? commandReceipt(request) : undefined;
+      const view = agentRequest(request, "full");
+      const question = "question" in view ? view.question : undefined;
+      const answered =
+        request.status === "declined" ||
+        receipt ||
+        ("profile" in view && view.profile) ||
+        (question && question.outcome !== "pending" && !question.truncated);
+      if (
+        delivery &&
+        input.waitMs &&
+        !waiting &&
+        answered &&
+        caller.kind === "run" &&
+        request.originatingRunId === caller.claims.runId &&
+        request.command?.resumeTask !== false &&
+        !continuationRequired(request)
+      ) {
+        const { claims } = caller;
+        delivery.claim = async () => {
+          signal?.throwIfAborted();
+          const state = await this.#store.requests.markToolDelivered(request.id, claims, {
+            revision,
+            signal,
+          });
+          if (state === "refused") await checkLive?.();
+          return state === "delivered";
+        };
+      }
       return {
         ...(input.waitMs ? { timedOut: waiting } : {}),
-        ...(deliveredHere === undefined ? {} : { deliveredHere }),
         ...(waiting
           ? {
               next:
@@ -1520,7 +1531,7 @@ export class ProductToolHandlers {
             }
           : {}),
         request: {
-          ...agentRequest(request, "full"),
+          ...view,
           ...(receipt?.status === "answered" ? { outcome: receipt.outcome } : {}),
           revision,
           ...(requestIsAgentAnswerable(request) ? { presentation: request.presentation } : {}),
