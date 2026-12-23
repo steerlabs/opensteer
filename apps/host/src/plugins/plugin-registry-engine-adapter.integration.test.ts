@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   createDatabase,
+  withDatabaseTransaction,
   MigrationLineageError,
   PluginAgentStore,
   effectivePluginRule,
@@ -464,18 +465,19 @@ it("does not replay the engine's saved work or a tick due before Resume", async 
     (id,app,owner,name,timing,enabled,next_at,active_run,revision)
     values ('a','fixture','personal','job','{"kind":"interval","milliseconds":60000}',true,null,'old','old'),
     ('b','fixture','personal','minute','{"kind":"cron","calendar":{"expression":"* * * * *","timezone":"UTC"}}',true,'2026-01-01',null,'b'),
-    ('c','fixture','personal','later','{"kind":"interval","milliseconds":60000}',true,'2027-01-01',null,'c')`.execute(
+    ('c','fixture','personal','later','{"kind":"interval","milliseconds":60000}',true,'2027-01-01','later','c'),
+    ('d','fixture','personal','disabled','{"kind":"interval","milliseconds":60000}',false,'2026-01-01','disabled','d')`.execute(
     engine,
   );
   await sql`insert into plugin_engine_scheduled_runs
     (id,schedule_id,app,owner,name,status,scheduled_at,started_at,runner,revision)
-    values ('old','a','fixture','personal','job','running',now(),now(),'old','old')`.execute(
-    engine,
-  );
+    values ('old','a','fixture','personal','job','running',now(),now(),'old','old'),
+    ('later','c','fixture','personal','later','ready',now(),now(),'later','c')`.execute(engine);
   await sql`insert into plugin_engine_event_deliveries
     (id,subscription,event,status,attempts,next_at,lease_until,created_at)
-    values ('event','sub','message','pending',0,now(),now(),now())`.execute(engine);
-  await settleRestoredPluginWork(database);
+    values ('event','sub','message','pending',0,now(),now(),now()),
+    ('another','sub','other','pending',0,now(),now(),now())`.execute(engine);
+  await withDatabaseTransaction(database, settleRestoredPluginWork);
   expect(
     (await sql`select status, failure from plugin_engine_workflow_runs order by id`.execute(engine))
       .rows,
@@ -485,11 +487,13 @@ it("does not replay the engine's saved work or a tick due before Resume", async 
   ]);
   expect(
     (await sql`select status, failure from plugin_engine_scheduled_runs`.execute(engine)).rows,
-  ).toEqual([{ status: "interrupted", failure: "OutcomeUnknown" }]);
+  ).toEqual(Array(2).fill({ status: "interrupted", failure: "OutcomeUnknown" }));
   expect(
     (await sql`select status from plugin_engine_event_deliveries`.execute(engine)).rows,
-  ).toEqual([{ status: "dropped" }]);
-  await skipRestoredPluginSchedules(database, new Date("2026-02-01T03:04:05Z"));
+  ).toEqual(Array(2).fill({ status: "dropped" }));
+  await withDatabaseTransaction(database, (tx) =>
+    skipRestoredPluginSchedules(tx, new Date("2026-02-01T03:04:05Z")),
+  );
   expect(
     (
       await sql`select active_run as active, next_at::text as due from plugin_engine_schedules order by id`.execute(
@@ -500,5 +504,6 @@ it("does not replay the engine's saved work or a tick due before Resume", async 
     { active: null, due: "2026-02-01 03:05:05" },
     { active: null, due: "2026-02-01 03:05:00" },
     { active: null, due: "2027-01-01 00:00:00" },
+    { active: null, due: "2026-01-01 00:00:00" },
   ]);
 });

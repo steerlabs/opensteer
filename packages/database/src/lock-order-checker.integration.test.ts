@@ -539,6 +539,32 @@ integration("PostgreSQL global lock order checker", () => {
     // A test arranging its rows is not product code.
     await client.query("update threads set name=upper(id)");
   });
+  it("checks the engine's qualified table both alone and inside a transaction", async () => {
+    await client.query("create schema plugin_engine");
+    try {
+      await client.query(
+        "create table plugin_engine.plugin_engine_workflow_runs (id text primary key, status text)",
+      );
+      await client.query(
+        "insert into plugin_engine.plugin_engine_workflow_runs values ('b'), ('a')",
+      );
+      const update = "update plugin_engine.plugin_engine_workflow_runs set status='errored'";
+      await expect(checker.issuedByProduct(() => client.query(update))).rejects.toThrow(
+        /unordered multi-row plugin_engine\.plugin_engine_workflow_runs/u,
+      );
+      await client.query("begin");
+      try {
+        await client.query(
+          'select id from "plugin_engine"."plugin_engine_workflow_runs" as runs order by id for no key update of runs',
+        );
+        expect((await client.query(update)).rowCount).toBe(2);
+      } finally {
+        await client.query("rollback");
+      }
+    } finally {
+      await client.query("drop schema plugin_engine cascade");
+    }
+  });
   it("recognizes test cleanup through the Host database operation budget", async () => {
     const database = createDatabase({
       connectionString: process.env.OPENSTEER_TEST_DATABASE_URL!,

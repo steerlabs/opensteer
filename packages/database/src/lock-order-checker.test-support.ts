@@ -130,6 +130,7 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 type Target = {
   table: string;
   alias: string;
+  qualified?: string;
 };
 const reserved = new Set([
   "where",
@@ -164,9 +165,11 @@ function relation(ts: readonly Token[], start: number): Target | undefined {
   if (ts[i]?.text === "only") i++;
   let table = ts[i++]?.text;
   if (!table || table === "(" || !/^[a-z_]/iu.test(table)) return;
+  let schema: string | undefined;
   if (ts[i]?.text === ".") {
-    // The knowledge schema holds no ranked table, and its names do not resolve unqualified.
+    // The knowledge schema holds no ranked table.
     if (table === "knowledge") return;
+    schema = table;
     table = ts[i + 1]?.text;
     i += 2;
   }
@@ -174,8 +177,12 @@ function relation(ts: readonly Token[], start: number): Target | undefined {
   const explicit = ts[i]?.text === "as";
   if (explicit) i++;
   const alias = ts[i]?.text;
+  // Public tables and their temporary test stand-ins share the unqualified ranks.
+  const local = !schema || schema === "public" || schema === "pg_temp";
+  const name = local && table === "thread_work_inputs" ? "thread_inputs" : table;
   return {
-    table: table === "thread_work_inputs" ? "thread_inputs" : table,
+    table: local ? name : `${schema}.${name}`,
+    ...(schema ? { qualified: `${quote(schema)}.${quote(name)}` } : {}),
     alias: alias && !reserved.has(alias) && /^[a-z_]/iu.test(alias) ? alias : table,
   };
 }
@@ -1176,7 +1183,10 @@ async function checked(
     }
   }
   if (!classification.targets.length) return raw(client, config);
-  const tables = [...new Set(classification.targets.map((t) => t.table))];
+  const names = new Map(
+    classification.targets.map(({ table, qualified }) => [table, qualified ?? quote(table)]),
+  );
+  const tables = [...names.keys()];
   // A mutation's trigger targets join only while they still exist; the first
   // table to name a target places it.
   const triggered: {
@@ -1190,12 +1200,14 @@ async function checked(
           table,
           target,
         });
+  // Use the same relation for the primary key, both snapshots and pgrowlocks.
   const catalog = await relationCatalog(client, [
-    ...tables,
-    ...triggered.map((entry) => entry.target),
+    ...names.values(),
+    ...triggered.map(({ target }) => quote(target)),
   ]);
-  for (const { target } of triggered) if (catalog.get(target)!.present) tables.push(target);
-  const keys = tables.map((table) => catalog.get(table)!.keys);
+  for (const { target } of triggered) if (catalog.get(quote(target))!.present) tables.push(target);
+  const relations = tables.map((table) => names.get(table) ?? quote(table));
+  const keys = relations.map((name) => catalog.get(name)!.keys);
   // Every table's snapshot and the transaction ID come from one statement, in
   // that order, so the statement below is bracketed by two round trips.
   const snapshots = await raw(
@@ -1203,7 +1215,7 @@ async function checked(
     tables
       .map(
         (table, index) =>
-          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
+          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${relations[index]} r union all `,
       )
       .join("") + "select -1, pg_current_xact_id()::text, null",
   );
@@ -1232,7 +1244,8 @@ async function checked(
     text: tables
       .map((table, index) => {
         const key = keyExpression(table, "r", keys[index]!);
-        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${quote(table)} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${quote(table)} r where r.xmin::text = $2`;
+        const relation = relations[index]!;
+        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text = $2`;
       })
       .join(" union all "),
     values: [
@@ -1241,7 +1254,7 @@ async function checked(
         .join(" ")
         .includes("for key share"),
       xid,
-      ...tables,
+      ...relations,
     ],
   });
   for (const [index, table] of tables.entries()) {

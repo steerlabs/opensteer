@@ -292,6 +292,11 @@ export const databaseLockOrder = [
   "plugin_owner_settings",
   "plugin_agent_settings",
   "plugin_oauth_records",
+  // The Host settles saved engine work at restore and skips missed schedules at Resume.
+  "plugin_engine.plugin_engine_workflow_runs",
+  "plugin_engine.plugin_engine_scheduled_runs",
+  "plugin_engine.plugin_engine_event_deliveries",
+  "plugin_engine.plugin_engine_schedules",
   // Deferred invalidations and sorted generation updates follow all source mutations.
   "integration_authority_pending",
   "tool_calls",
