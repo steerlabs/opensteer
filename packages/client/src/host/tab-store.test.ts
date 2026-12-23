@@ -1,7 +1,13 @@
-import { TabSchema, createId, type Tab, type TabLayout } from "@opensteer/core";
+import { TabSchema, createId, type Tab, type TabId, type TabLayout } from "@opensteer/core";
 import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { SavedTabsSchema, settle, type SavedTabs } from "./device-tabs.js";
+import {
+  SavedTabsSchema,
+  settle,
+  type DeviceTabs,
+  type SavedTabs,
+  type TabRecord,
+} from "./device-tabs.js";
 import { placeByKey, placeList, placeOf } from "./places.js";
 import { TabStore } from "./tab-store.js";
 import { tabSuccessor } from "./tab-strip.js";
@@ -30,6 +36,14 @@ const layout = (revision: number, ...ids: string[]): TabLayout => ({
   revision,
   items: ids.map((tabId) => ({ kind: "tab", tabId: tabId as Tab["tabId"] })),
 });
+/** A page opened here, as `openOnPhone` notes it. */
+const opened = (tabs: DeviceTabs, tab: Tab, afterTabId?: TabId) =>
+  tabs.note(tab, {
+    url: tab.url,
+    title: tab.title,
+    generation: 1,
+    afterTabId,
+  });
 const begin = (generation = "g1", prefix?: number): TabStream =>
   prefix === undefined ? { op: "begin", generation } : { op: "begin", generation, prefix };
 
@@ -675,45 +689,55 @@ describe("a device's own copy of the tabs", () => {
     return seen;
   };
 
-  it("settle() decides existence purely from Home row, layout and revision", () => {
+  it("ends, keeps or gives way a tab of this phone by what the Home says of it", () => {
     const a = page("a");
-    const rec = { tab: { ...a, generation: 1, profile }, closed: false, at: 5 };
-    // Another device owns the row: record ends.
-    const otherMac = page("a", { computer: { computerId: createId("device"), name: "Mac" } });
-    expect(settle(rec, otherMac, layout(5, "a"))).toBeUndefined();
-    // Newer generation from Home: becomes that row, open, with its generation.
-    const gen3 = page("a", { generation: 3, url: "https://a.example/reopened" });
-    expect(settle({ ...rec, closed: true }, gen3, layout(6, "a"))).toEqual({
-      tab: { ...gen3, generation: 3, profile },
-      closed: false,
-      at: 6,
-    });
-    // Missing in layout at revision >= at: closed elsewhere or our close arrived -> ends.
-    expect(settle(rec, undefined, layout(5))).toBeUndefined();
-    // Missing in older layout (< at) or no layout yet: nothing decided.
-    expect(settle(rec, undefined, layout(4))).toBe(rec);
-    expect(settle(rec, undefined, undefined)).toBe(rec);
-    // Never told to Home (at undefined): stays open even if layout lacks it; sets at once listed.
-    const unsent = { tab: { ...a, generation: 1, profile }, closed: false };
-    expect(settle(unsent, undefined, layout(5))).toBe(unsent);
-    expect(settle(unsent, a, layout(5, "a"))).toEqual({ ...unsent, at: 5 });
-    // Closed here, heard at 5, still listed at rev >= 5 at same generation: close refused -> open.
-    expect(settle({ ...rec, closed: true, at: 5 }, a, layout(5, "a"))).toEqual({
-      ...rec,
-      closed: false,
-      at: 5,
-    });
+    const record: TabRecord = { tab: { ...a, generation: 1 }, closed: false, at: 5 };
+    const unheard: TabRecord = { tab: record.tab, closed: false };
+    const closed: TabRecord = { closed: true, tab: { tabId: a.tabId, generation: 1 } };
+    // Closed and opened again elsewhere since: it is where the Home has it, even if closed here.
+    const again = page("a", { generation: 3, url: "https://a.example/reopened" });
+    for (const each of [record, closed])
+      expect(settle(each, again, layout(6, "a"), true)).toEqual({
+        tab: again,
+        closed: false,
+        at: 6,
+      });
+    expect(settle(record, again, layout(6), false)).toBeUndefined();
+    // Not in a list as new as one that had it: closed elsewhere.
+    expect(settle(record, undefined, layout(5), false)).toBeUndefined();
+    // Not in an older one, or in none yet: that says nothing.
+    expect(settle(record, undefined, layout(4), false)).toBe(record);
+    expect(settle(record, undefined, undefined, false)).toBe(record);
+    // The Home may not have heard of it, and has once it lists it.
+    expect(settle(unheard, undefined, layout(5), false)).toBe(unheard);
+    expect(settle(unheard, a, layout(5, "a"), true)).toEqual(record);
+    // The Home's count went back, after a restore: it is at the new count from then on.
+    expect(settle(record, a, layout(2, "a"), true)).toEqual({ ...record, at: 2 });
+    // A close stands until the Home has heard of it.
+    expect(settle(closed, a, layout(9, "a"), true)).toBe(closed);
   });
 
-  it("Web/Desktop TabStore (no DeviceTabs): replaceLayout preserves #ahead tabs and newer generations (Finding 3)", () => {
-    // C1/C3: tab opened via applyCommand (#ahead) stays visible when replaceLayout arrives before replaceRows.
+  it("shows this phone's own tabs within reach while the Home cannot reach the phone", () => {
+    const away = {
+      state: "unavailable",
+      unavailableCode: "computer-offline",
+      unavailableReason: "This computer is offline.",
+    } as const;
+    const mac = { computerId: createId("device"), name: "Mac" };
+    const store = makeStore();
+    store.useDeviceTabs({ runnerId: computer.computerId });
+    store.seed(list(1, page("own", away), page("mac", { ...away, computer: mac })));
+    expect(store.get("own")).toEqual(page("own"));
+    expect(store.get("mac")).toMatchObject(away);
+  });
+
+  it("keeps a tab a command opened, or opened again, while a layout arrives before its row", () => {
     const web = new TabStore();
     web.seed(list(1, page("a")));
     web.applyCommand({ layout: layout(2, "a", "new"), tabs: [page("new")] });
     expect(web.replaceLayout(layout(2, "a", "new"))).toBe(true);
     expect(web.strip.ordered).toEqual(["a", "new"]);
     expect(web.get("new")).toBeDefined();
-    // C2: reopened tab with higher generation in #ahead survives replaceLayout before replaceRows.
     web.markInventoryStale();
     web.applyCommand({
       layout: layout(3, "a", "new"),
@@ -769,12 +793,12 @@ describe("a device's own copy of the tabs", () => {
     const store = makeStore();
     const heard = vi.fn();
     store.deviceTabs!.subscribe(heard);
-    expect(store.deviceTabs!.hasHomeList).toBe(false);
+    expect(store.deviceTabs!.hasList).toBe(false);
     store.restoreDeviceTabs({ tabs: [], layout: layout(0), records: [] });
-    expect(store.deviceTabs!.hasHomeList).toBe(true);
+    expect(store.deviceTabs!.hasList).toBe(true);
     expect(heard).toHaveBeenCalledOnce();
     store.clear();
-    expect(store.deviceTabs!.hasHomeList).toBe(false);
+    expect(store.deviceTabs!.hasList).toBe(false);
     expect(heard).toHaveBeenCalledTimes(2);
   });
 
@@ -818,14 +842,14 @@ describe("a device's own copy of the tabs", () => {
       complete: true,
     });
     store.updateDeviceTabs((d) => {
-      d.open(tab("local-guest", "Secret", { url: "https://secret.example/local" }));
-      d.note(guests[0]!.tabId, "https://secret.example/moved", "Secret", guests[0]!, 1);
-      d.close(guests[1]!.tabId, guests[1]!);
+      opened(d, tab("local-guest", "Secret", { url: "https://secret.example/local" }));
+      d.note(guests[0]!, { url: "https://secret.example/moved", title: "Secret", generation: 1 });
+      d.close(guests[1]!);
     });
     // They wait for the Host as any other does, while the app runs.
     expect(owed(store)).toHaveLength(3);
     const saved = store.deviceTabs!.saved();
-    expect(JSON.stringify(saved)).not.toMatch(/guest|agents|unknown|secret/iu);
+    expect(JSON.stringify(saved)).not.toMatch(/guest|unknown|secret/iu);
     expect(saved).toEqual({
       tabs: [
         {
@@ -845,7 +869,8 @@ describe("a device's own copy of the tabs", () => {
         },
       ],
       layout: layout(2, "busy"),
-      records: [],
+      // Only that one was closed, for the Home to hear.
+      records: [{ closed: true, tab: { tabId: "agents", generation: 1 } }],
     });
   });
 
@@ -867,16 +892,16 @@ describe("a device's own copy of the tabs", () => {
     const store = makeStore();
     store.seed(list(1, page("a")));
     store.updateDeviceTabs((d) => {
-      d.open(page("new"));
-      d.note(page("a").tabId, "https://a.example/next", "Next", page("a"), 1);
+      opened(d, page("new"));
+      d.note(page("a"), { url: "https://a.example/next", title: "Next", generation: 1 });
     });
     const saved = store.deviceTabs!.saved()!;
     expect(SavedTabsSchema.safeParse(saved).success).toBe(true);
-    const [opened, moved] = saved.records as unknown as [{ tab: Tab }, { tab: Tab }];
+    const [added, moved] = saved.records as unknown as [{ tab: Tab }, { tab: Tab }];
     const reads = (damaged: object) =>
       SavedTabsSchema.safeParse(JSON.parse(JSON.stringify({ ...saved, ...damaged }))).success;
     expect(reads({ tabs: [{ ...saved.tabs[0]!, ...damage }] })).toBe(false);
-    expect(reads({ records: [{ ...opened, tab: { ...opened.tab, ...damage } }] })).toBe(false);
+    expect(reads({ records: [{ ...added, tab: { ...added.tab, ...damage } }] })).toBe(false);
     expect(reads({ records: [{ ...moved, tab: { ...moved.tab, ...damage } }] })).toBe(false);
   });
 
@@ -884,18 +909,18 @@ describe("a device's own copy of the tabs", () => {
     const store = makeStore();
     store.seed(list(1, page("a"), page("b")));
     store.updateDeviceTabs((d) => {
-      d.open({ ...page("long"), title: "x".repeat(5_000) });
-      d.open({
+      opened(d, { ...page("long"), title: "x".repeat(5_000) });
+      opened(d, {
         ...page("endless"),
         url: `https://endless.example/${"x".repeat(20_000)}`,
       });
-      d.note(page("a").tabId, "blob:https://a.example/1", "A file", page("a"), 1);
-      d.note(page("b").tabId, "https://b.example/next", "x".repeat(5_000), page("b"), 1);
+      d.note(page("a"), { url: "blob:https://a.example/1", title: "A file", generation: 1 });
+      d.note(page("b"), { url: "https://b.example/next", title: "x".repeat(5_000), generation: 1 });
     });
     const told = vi.fn();
     store.deviceTabs!.subscribe(told);
     store.updateDeviceTabs((d) =>
-      d.note(page("b").tabId, "https://b.example/next", "x".repeat(5_000), page("b"), 1),
+      d.note(page("b"), { url: "https://b.example/next", title: "x".repeat(5_000), generation: 1 }),
     );
     expect(told).not.toHaveBeenCalled();
     const shown = relaunch(store.deviceTabs!.saved());
@@ -941,14 +966,14 @@ describe("a device's own copy of the tabs", () => {
     },
   );
 
-  it("holds what was done here through restarts, and records stay after the Host answers", async () => {
+  it("holds what was done here through restarts, and until the Host answered", () => {
     let store = makeStore();
     store.seed(list(4, page("a"), page("b"), page("c")));
     store.disconnected();
     store.updateDeviceTabs((d) => {
-      d.close(page("b").tabId, page("b"));
-      d.open(page("new"), page("a").tabId);
-      d.note(page("c").tabId, "https://c.example/further", "Further", page("c"), 1);
+      d.close(page("b"));
+      opened(d, page("new"), page("a").tabId);
+      d.note(page("c"), { url: "https://c.example/further", title: "Further", generation: 1 });
     });
     const shown = () => ({
       order: store.strip.ordered,
@@ -974,37 +999,33 @@ describe("a device's own copy of the tabs", () => {
     store.replaceLayout(layout(4, "a", "b", "c"));
     expect(shown()).toEqual(kept);
     const further = { url: "https://c.example/further", title: "Further" };
-    const client = createTabsClient({
-      store,
-      dispatch: async () => ({
-        type: "tab.syncLocal",
-        ...TabLocalSyncResultSchema.parse({
-          tabs: [page("new"), page("c", { ...further, updatedAt: "2026-11-15T13:00:00.000Z" })],
-          layout: layout(5, "a", "new", "c"),
-          closeTabIds: [],
-        }),
-      }),
-    });
-    await client.syncLocalTabs({
-      runnerId: createId("runner"),
-      tabs: [
-        { tabId: page("new").tabId, profileId: null, title: "", url: page("new").url! },
-        { tabId: page("c").tabId, profileId: null, ...further },
-      ],
-      closedTabIds: [page("b").tabId],
-    });
+    const answer = {
+      tabs: [page("new"), page("c", { ...further, updatedAt: "2026-11-15T13:00:00.000Z" })],
+      layout: layout(5, "a", "new", "c"),
+      closeTabIds: [],
+    };
+    store.applyLocalSync(answer);
+    store.updateDeviceTabs((d) =>
+      d.answered(
+        {
+          tabs: [{ tabId: page("new").tabId }, { tabId: page("c").tabId }],
+          closedTabs: [{ tabId: page("b").tabId, generation: 1 }],
+        },
+        answer,
+      ),
+    );
     expect(store.strip.ordered).toEqual(["a", "new", "c"]);
-    // Closed record ended; open records stay with `at: 5`.
+    // The close is over with. The others stay, and the Home has had them since.
     expect(store.deviceTabs!.records.has(page("b").tabId)).toBe(false);
-    expect(store.deviceTabs!.records.get(page("new").tabId)?.at).toBe(5);
-    expect(store.deviceTabs!.records.get(page("c").tabId)?.at).toBe(5);
+    expect(store.deviceTabs!.records.get(page("new").tabId)).toMatchObject({ at: 5 });
+    expect(store.deviceTabs!.records.get(page("c").tabId)).toMatchObject({ at: 5 });
     expect(seen).toEqual([]);
   });
 
   it("keeps a new tab's place while its row is read before the layout that lists it", () => {
     const store = makeStore();
     store.seed(list(1, page("a"), page("b")));
-    store.updateDeviceTabs((d) => d.open(page("new"), page("a").tabId));
+    store.updateDeviceTabs((d) => opened(d, page("new"), page("a").tabId));
     const seen = orders(store);
     store.replaceRows([page("a"), page("b"), page("new")], true);
     expect(store.strip.ordered).toEqual(["a", "new", "b"]);
@@ -1019,13 +1040,13 @@ describe("a device's own copy of the tabs", () => {
     const guest = tab("secret");
     store.seed(list(1, guest, { ...page("secret2"), profile: undefined }, page("a")));
     store.updateDeviceTabs((d) => {
-      d.open(page("b"), guest.tabId);
-      d.open(page("c"), page("b").tabId);
+      opened(d, page("b"), guest.tabId);
+      opened(d, page("c"), page("b").tabId);
     });
     const saved = store.deviceTabs!.saved()!;
     expect(saved.records[0]).not.toHaveProperty("afterTabId");
     expect(JSON.stringify(saved)).not.toContain("secret");
-    expect(saved.records[1]?.afterTabId).toBe("b");
+    expect(saved.records[1]).toMatchObject({ afterTabId: "b" });
     const { url: _url, profile: _profile, ...nonPage } = page("bad");
     expect(
       SavedTabsSchema.safeParse({
@@ -1043,9 +1064,9 @@ describe("a device's own copy of the tabs", () => {
       const a = page("a");
       store.seed(list(1, a));
       store.updateDeviceTabs((d) => {
-        if (kind === "opened") d.open(a);
-        else if (kind === "moved") d.note(a.tabId, here, "Here", a, 1);
-        else d.close(a.tabId, a);
+        if (kind === "opened") opened(d, a);
+        else if (kind === "moved") d.note(a, { url: here, title: "Here", generation: 1 });
+        else d.close(a);
       });
       const next = relaunch(store.deviceTabs!.saved());
       next.replaceCurrent(list(2, page("a", { url: "https://old.test/" })));
@@ -1086,8 +1107,8 @@ describe("a device's own copy of the tabs", () => {
     const before = makeStore();
     before.seed(list(4, page("a"), page("gone"), page("b")));
     before.updateDeviceTabs((d) => {
-      d.close(page("b").tabId, page("b"));
-      d.open(page("new"));
+      d.close(page("b"));
+      opened(d, page("new"));
     });
     const store = makeStore();
     store.replaceRows([page("a"), page("b"), page("c")], true);
@@ -1101,19 +1122,61 @@ describe("a device's own copy of the tabs", () => {
     ]);
   });
 
-  it("drops a record when Home answers closeTabIds for its generation", () => {
+  it("never takes in a tab again that was closed by command before the disk was read", () => {
+    const before = makeStore();
+    before.seed(list(4, page("a")));
+    before.updateDeviceTabs((d) => opened(d, page("new")));
+    const store = makeStore();
+    store.updateDeviceTabs((d) => d.closedByHome([page("new").tabId]));
+    store.restoreDeviceTabs(before.deviceTabs!.saved()!);
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("ends a tab that was closed elsewhere before the answer that took it in arrived", () => {
+    const store = makeStore();
+    store.seed(list(4, page("a")));
+    store.updateDeviceTabs((d) => opened(d, page("new")));
+    store.replaceCurrent(list(6, page("a")));
+    expect(store.strip.ordered).toEqual(["a", "new"]);
+    const told = { tabs: [{ tabId: page("new").tabId, generation: 1 }], closedTabs: [] };
+    store.updateDeviceTabs((d) =>
+      d.answered(told, { layout: layout(5, "a", "new"), closeTabIds: [] }),
+    );
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("ends a tab the Home refuses, though it still lists it", () => {
     const store = makeStore();
     store.seed(list(4, page("a"), page("b")));
-    store.updateDeviceTabs((d) => d.note(page("a").tabId, here, "Here", page("a"), 1));
-    store.updateDeviceTabs((d) =>
-      d.recordAnswer([{ tabId: page("a").tabId, generation: 1, closed: false }], layout(5, "b"), [
-        page("a").tabId,
-      ]),
-    );
-    store.applyLocalSync({ layout: layout(5, "b"), closeTabIds: [page("a").tabId] }, []);
+    store.updateDeviceTabs((d) => d.note(page("a"), { url: here, title: "Here", generation: 1 }));
+    const told = { tabs: [{ tabId: page("a").tabId, generation: 1 }], closedTabs: [] };
+    const answer = { layout: layout(5, "a", "b"), closeTabIds: [page("a").tabId] };
+    store.applyLocalSync(answer, []);
+    store.updateDeviceTabs((d) => d.answered(told, answer));
     expect(store.strip.ordered).toEqual(["b"]);
     expect(store.deviceTabs!.records.size).toBe(0);
   });
+
+  it.each([
+    ["closed", []],
+    ["moved", ["a"]],
+  ])(
+    "takes in a tab %s in an earlier run, though the Home's list came before the disk",
+    (did, left) => {
+      const before = makeStore();
+      before.seed(list(4, page("a")));
+      before.updateDeviceTabs((d) => {
+        if (did === "closed") d.close(page("a"));
+        else d.note(page("a"), { url: here, title: "Here", generation: 1 });
+      });
+      const store = makeStore();
+      store.useDeviceTabs({ runnerId: computer.computerId });
+      store.seed(list(4, page("a")));
+      store.restoreDeviceTabs(before.deviceTabs!.saved()!);
+      expect(store.strip.ordered).toEqual(left);
+      expect(store.get("a")?.url).toBe(did === "closed" ? undefined : here);
+    },
+  );
 });
 
 function b_id() {

@@ -9,7 +9,7 @@ import {
 } from "@opensteer/core";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
-import { localTabsFixture as fixture } from "./local-tabs.test-support.js";
+import { localTabsFixture as fixture, opened } from "./local-tabs.test-support.js";
 import {
   closeOnPhone,
   deviceOwnsTab,
@@ -201,7 +201,8 @@ it("cancels an immediate provisional close and cleans up a refused native alloca
     expect(f.tabs.get(failed.tabId)).toBeUndefined();
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
-    expect(f.sync).not.toHaveBeenCalled();
+    // Neither was ever a tab the Home should list.
+    expect(f.sync.mock.calls.flatMap(([input]) => input.tabs)).toEqual([]);
     expect(f.tabs.deviceTabs!.records.size).toBe(0);
     expect(closeOnPhone(f.host, "remote" as TabId)).toBeNull();
   } finally {
@@ -263,6 +264,7 @@ it.each([
         profileId: null,
         title: "Page",
         url: f.guest.url,
+        generation: 1,
         residency: "discarded" as const,
       }));
       const closes = Array.from({ length: count }, () => createLocalTabId());
@@ -288,9 +290,9 @@ it.each([
         layout: { revision: 1, items: closes.map((tabId) => ({ kind: "tab", tabId })) },
         complete: true,
       });
-      for (const tab of tabs) f.tabs.updateDeviceTabs((d) => d.open(makeRow(tab.tabId, tab.title)));
-      for (const tabId of closes)
-        f.tabs.updateDeviceTabs((d) => d.close(tabId, f.tabs.get(tabId)!));
+      for (const tab of tabs)
+        f.tabs.updateDeviceTabs((d) => opened(d, makeRow(tab.tabId, tab.title)));
+      for (const tabId of closes) f.tabs.updateDeviceTabs((d) => d.close(f.tabs.get(tabId)!));
       const pendingCloses = () =>
         [...f.tabs.deviceTabs!.records].flatMap(([tabId, { closed }]) => (closed ? [tabId] : []));
       const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
@@ -321,9 +323,7 @@ it.each([
       expect(requests[0]!.closedTabIds).toEqual(closes.slice(0, 500));
       expect(requests[1]!.closedTabIds).toEqual(closes.slice(500));
       if (retry) expect(requests[2]).toEqual(requests[1]);
-      expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(
-        tabs.map((tab) => ({ ...tab, generation: 1 })),
-      );
+      expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(tabs);
       expect(pendingCloses()).toEqual([]);
     } finally {
       f.detach();
@@ -674,7 +674,9 @@ it("keeps a saved tab's title when its woken page has no title yet", async () =>
       metadata: page.metadata,
     });
     expect(f.tabs.get(row.tabId)?.title).toBe("Saved Article");
-    expect(f.tabs.deviceTabs!.records.get(row.tabId)?.tab.title).toBe("Saved Article");
+    expect(f.tabs.deviceTabs!.records.get(row.tabId)).toMatchObject({
+      tab: { title: "Saved Article" },
+    });
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(f.sync.mock.calls[0]![0].tabs[0]?.title).toBe("Saved Article");
@@ -683,7 +685,7 @@ it("keeps a saved tab's title when its woken page has no title yet", async () =>
   }
 });
 
-it("excludes unknown profiles on a legacy Home once browser profiles load", async () => {
+it("ends a tab whose profile an older Home deleted, and tells of the others", async () => {
   const f = await fixture();
   try {
     const now = new Date().toISOString();
@@ -707,8 +709,8 @@ it("excludes unknown profiles on a legacy Home once browser profiles load", asyn
     const good = makeSaved(createLocalTabId(), f.binding.profileId);
     const bad = makeSaved(createLocalTabId(), goneProfileId);
     f.tabs.updateDeviceTabs((d) => {
-      d.open(good);
-      d.open(bad);
+      opened(d, good);
+      opened(d, bad);
     });
     const snapshot = f.host.getSnapshot() as unknown as {
       tabCloseGenerationAvailable?: boolean;
@@ -720,6 +722,7 @@ it("excludes unknown profiles on a legacy Home once browser profiles load", asyn
     await vi.advanceTimersByTimeAsync(100);
     expect(f.sync).toHaveBeenCalledOnce();
     expect(f.sync.mock.calls[0]![0].tabs.map((t) => t.tabId)).toEqual([good.tabId]);
+    expect(f.tabs.strip.ordered).toEqual([good.tabId]);
   } finally {
     f.detach();
   }
@@ -775,76 +778,80 @@ it("aborts a hung sync on disconnect and delivers close receipts across reconnec
   }
 });
 
-it("remembers a Home-started saved page in records without declaring it to Home", async () => {
+/** An agent's page in this phone's own profile, which the Home runs, moved on from where it began. */
+async function agentPage() {
   const f = await fixture(true);
-  try {
-    await f.relayConnect();
-    const tabId = createLocalTabId();
-    const sessionId = `bsn_${crypto.randomUUID()}`;
-    await f.attach({
-      sessionId,
-      initialSurfaceId: tabId,
-      identity: {
-        kind: "profile-local",
-        binding: f.binding,
-        initialized: true,
-        readyUrl: "https://agent.example/start",
-      },
-      initialNavigation: { operationKey: "agent-nav", url: "https://agent.example/start" },
-    });
-    const now = new Date().toISOString();
-    const row = TabSchema.parse({
-      tabId,
-      kind: "page",
-      computer: { computerId: f.guest.computerId, name: "Phone" },
-      state: "open",
-      title: "Agent Start",
-      url: "https://agent.example/start",
-      groupId: null,
-      openedBy: "person",
-      usedBy: [],
-      profile: { profileId: f.binding.profileId, name: "Saved" },
-      generation: 1,
-      createdAt: now,
-      updatedAt: now,
-    });
-    f.tabs.replaceCurrent({
-      tabs: [row],
-      layout: { revision: 2, items: [{ kind: "tab", tabId }] },
-      complete: true,
-    });
-    const nativeTab = f.native.tabs.get(tabId)!;
-    nativeTab.metadata = {
-      ...nativeTab.metadata,
-      revision: nativeTab.metadata.revision + 1,
-      url: "https://agent.example/moved",
-      title: "Agent Moved",
-      loading: false,
-      pendingUrl: null,
-    };
-    await f.native.emit({
-      type: "tabChanged",
-      epoch: f.native.epoch,
-      sessionId,
-      tabId,
-      generation: nativeTab.metadata.generation,
-      metadata: nativeTab.metadata,
-    });
+  await f.relayConnect();
+  const tabId = createLocalTabId();
+  const sessionId = `bsn_${crypto.randomUUID()}`;
+  const url = "https://agent.example/start";
+  await f.attach({
+    sessionId,
+    initialSurfaceId: tabId,
+    identity: { kind: "profile-local", binding: f.binding, initialized: true, readyUrl: url },
+    initialNavigation: { operationKey: "agent-nav", url },
+  });
+  const now = new Date().toISOString();
+  const row = TabSchema.parse({
+    tabId,
+    kind: "page",
+    computer: { computerId: f.guest.computerId, name: "Phone" },
+    state: "open",
+    title: "Agent Start",
+    url,
+    groupId: null,
+    openedBy: "person",
+    usedBy: [],
+    profile: { profileId: f.binding.profileId, name: "Saved" },
+    generation: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const layout: TabLayout = { revision: 2, items: [{ kind: "tab", tabId }] };
+  f.tabs.replaceCurrent({ tabs: [row], layout, complete: true });
+  const page = f.native.tabs.get(tabId)!;
+  const event = { epoch: f.native.epoch, sessionId, tabId, generation: page.metadata.generation };
+  const move = async (to: string, title: string) => {
+    const { metadata } = page;
+    const revision = metadata.revision + 1;
+    page.metadata = { ...metadata, revision, url: to, title, loading: false, pendingUrl: null };
+    await f.native.emit({ type: "tabChanged", ...event, metadata: page.metadata });
+  };
+  await move("https://agent.example/moved", "Agent Moved");
+  await vi.advanceTimersByTimeAsync(150);
+  const end = async () => {
+    f.native.tabs.delete(tabId);
+    await f.native.emit({ type: "closed", ...event });
     await vi.advanceTimersByTimeAsync(150);
-    expect(f.tabs.deviceTabs!.records.get(tabId)?.tab).toMatchObject({
-      url: "https://agent.example/moved",
-      title: "Agent Moved",
-    });
-    // Home-started pages are remembered locally so stale rows cannot revert them, never declared.
+  };
+  return { ...f, end, move, row, tabId };
+}
+
+it("notes where an agent's page goes, and leaves telling the Home to that page", async () => {
+  const f = await agentPage();
+  try {
+    const moved = { url: "https://agent.example/moved", title: "Agent Moved" };
+    expect(f.tabs.deviceTabs!.records.get(f.tabId)).toMatchObject({ tab: moved });
     expect(f.sync).not.toHaveBeenCalled();
-    f.tabs.replaceRows(
-      [{ ...row, url: "https://agent.example/start", title: "Agent Start" }],
-      true,
-    );
-    expect(f.tabs.get(tabId)).toMatchObject({
-      url: "https://agent.example/moved",
-      title: "Agent Moved",
-    });
+    // An older row the Home sent does not take it back.
+    f.tabs.replaceRows([f.row], true);
+    expect(f.tabs.get(f.tabId)).toMatchObject(moved);
+    // Once the page is gone, what the Home has otherwise is this phone's to tell.
+    await f.end();
+    expect(f.sync).toHaveBeenCalledOnce();
+    expect(f.sync.mock.calls[0]![0].tabs).toMatchObject([{ tabId: f.tabId, ...moved }]);
+  } finally {
+    f.detach();
+  }
+});
+
+it("does not bring back a tab the Home ended while an agent's page of it runs on", async () => {
+  const f = await agentPage();
+  try {
+    f.tabs.replaceLayout({ revision: 3, items: [] });
+    await f.move("https://agent.example/again", "Agent Again");
+    expect(f.tabs.strip.ordered).toEqual([]);
+    expect(f.tabs.deviceTabs!.records.size).toBe(0);
   } finally {
     f.detach();
   }

@@ -2,10 +2,9 @@ import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "reac
 import {
   createHostSelection,
   hostSnapshotStore,
-  workspaceBrowsers,
   machineSelfRunnerId,
   openableUrl,
-  type DeviceTabs,
+  workspaceBrowsers,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -17,7 +16,6 @@ import {
   deriveBrowserSecurityState,
   DeviceIdSchema,
   RunnerIdSchema,
-  tabLayoutIds,
   tabsMaxPerMutation,
   type Tab,
   type TabId,
@@ -25,25 +23,29 @@ import {
 } from "@opensteer/core";
 import type { PhoneBrowserManager, OpenLocalTabInput } from "../phone-browser/manager.js";
 
-const bindings = new WeakMap<
-  HostClient,
-  {
-    readonly deploymentId: string;
-    readonly manager: PhoneBrowserManager;
-    readonly starting: Set<TabId>;
-    /**
-     * Pages opened again here from a tab's row, by the generation it had: the Home's count of that
-     * tab's closings. A tab opened here is in its first.
-     */
-    readonly reopened: Map<TabId, number>;
-    /** Tabs of this phone the Home opens: ones the phone refused, or whose page closed itself. */
-    readonly leftToHome: Set<TabId>;
-    readonly watched: Map<TabId, () => void>;
-    readonly closeReceipts: Map<TabId, () => void>;
-  }
->();
+/*
+ * This phone's own browser and its list of tabs. `DeviceTabs` holds the tabs and decides which
+ * exist. Here a page and its tab are tied together: a tab opens its page, a page tells where its
+ * tab is, one ends with the other, and `bindLocalTabs` tells the Home.
+ */
+
+type Binding = {
+  readonly deploymentId: string;
+  readonly manager: PhoneBrowserManager;
+  /**
+   * Tabs whose page could not open here, or closed itself, since the connection last changed. A
+   * Home opens those. With none, the phone tries again once the person asks: `askAgain`.
+   */
+  readonly leftToHome: Set<TabId>;
+  /** Who waits for the Home to hear that a tab closed. */
+  readonly closeHeard: Map<TabId, () => void>;
+};
+const bindings = new WeakMap<HostClient, Binding>();
 
 const listeners = new Set<() => void>();
+const notify = () => {
+  for (const listener of listeners) listener();
+};
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -144,16 +146,7 @@ export function useTabProgress(hostClient: HostClient, tabId: string | null): nu
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const pageKey = ({ progress: _progress, ...page }: LocalTabDescriptor) => JSON.stringify(page);
-
-function computer(client: HostClient, manager: PhoneBrowserManager): Tab["computer"] {
-  const { machines, tabs } = client.getSnapshot();
-  const machine = machines.find((device) => machineSelfRunnerId(device) === manager.runnerId);
-  return {
-    computerId: DeviceIdSchema.parse(machine?.id ?? tabs.deviceTabs?.deviceId ?? manager.runnerId),
-    name: machine?.name ?? "This phone",
-  };
-}
+const connected = (client: HostClient) => client.getSnapshot().connection === "connected";
 
 function pageRow(
   client: HostClient,
@@ -162,12 +155,18 @@ function pageRow(
   profileId: string | null,
   url: string,
 ): Tab {
-  const profile = client.getSnapshot().browserProfiles.find(({ id }) => id === profileId);
+  const { browserProfiles, machines, tabs } = client.getSnapshot();
+  const profile = browserProfiles.find(({ id }) => id === profileId);
+  const machine = machines.find((device) => machineSelfRunnerId(device) === manager.runnerId);
   const now = new Date().toISOString();
   return {
     tabId,
     kind: "page",
-    computer: computer(client, manager),
+    // With no Home yet, this phone's Runner stands for its device.
+    computer: {
+      computerId: tabs.deviceTabs?.deviceId ?? DeviceIdSchema.parse(manager.runnerId),
+      name: machine?.name ?? "This phone",
+    },
     state: "open",
     title: "",
     url,
@@ -183,130 +182,86 @@ function pageRow(
   };
 }
 
-const viewUrl = (
-  view: NonNullable<ReturnType<PhoneBrowserManager["getTabPresentation"]>>,
-  fallback?: string,
-) =>
-  view.pendingUrl ??
-  view.navigationError?.failedUrl ??
-  (view.loading && view.url === "about:blank" ? fallback : undefined) ??
-  view.url;
+/** Where a page's tab is: where the page is going, until it is somewhere. */
+const whereabouts = (page: ReturnType<PhoneBrowserManager["listLocalTabs"]>[number], tab: Tab) => ({
+  url:
+    page.pendingUrl ??
+    page.navigationError?.failedUrl ??
+    (page.loading && page.url === "about:blank" ? tab.url : page.url),
+  title: page.title,
+});
 
-/** Publish the native tab before following a popup, even before the manager's sync microtask. */
+/**
+ * Shows where the page of a tab here is and what it does, at once and without the Home. False when
+ * the page is of a tab that is gone.
+ */
 export function publishLocalTab(
   client: HostClient,
   manager: PhoneBrowserManager,
   tabId: TabId,
   afterTabId?: TabId,
-): void {
-  const tab = manager.getTabPresentation(tabId);
-  if (!tab || outlived(client, tabId)) return;
+): boolean {
+  const page = manager.getTabPresentation(tabId);
+  if (!page) return false;
   const { tabs } = client.getSnapshot();
-  tabs.useDeviceTabs({ runnerId: manager.runnerId });
-  const existing = tabs.get(tabId);
-  const url = viewUrl(tab, existing?.url);
-  // A page with no title yet keeps the tab's title.
-  const title = tab.title || existing?.title || "";
-  const live = {
-    state: "open" as const,
-    loading: tab.loading,
-    pendingUrl: tab.pendingUrl,
-    navigationError: tab.navigationError,
-    security: tab.security,
-    history: tab.history ?? undefined,
-    residency: tab.residency,
-    ...(existing && existing.url !== url ? { preview: null } : {}),
-  };
-  if (existing) {
-    tabs.updateDeviceTabs((d) =>
-      d.note(tabId, url, title, existing, pageGeneration(client, tabId)),
-    );
-    if (!(Object.keys(live) as (keyof typeof live)[]).some((k) => existing[k] !== live[k])) return;
-  } else {
-    const row = {
-      ...pageRow(client, manager, tabId, tab.profileId ?? null, url),
-      ...live,
-      url,
-      title,
-    };
-    tabs.updateDeviceTabs((d) => d.open(row, afterTabId));
-  }
-  client.patchLocalTab(tabId, live);
-}
-
-const pageGeneration = (client: HostClient, tabId: TabId) =>
-  bindings.get(client)?.reopened.get(tabId) ?? 1;
-
-/** The page here is of a tab that is gone: closed here, closed on Home, or reopened elsewhere. */
-function outlived(client: HostClient, tabId: TabId): boolean {
-  const { tabs } = client.getSnapshot();
-  const rec = tabs.deviceTabs?.records.get(tabId);
-  const now = rec?.tab.generation ?? tabs.get(tabId)?.generation;
-  return (
-    rec?.closed === true ||
-    (now !== undefined && now > pageGeneration(client, tabId)) ||
-    (bindings.get(client)?.watched.has(tabId) === true && !rec)
+  const tab = tabs.get(tabId) ?? pageRow(client, manager, tabId, page.profileId ?? null, page.url);
+  const generation = manager.tabGeneration(tabId) ?? 1;
+  const current = tabs.updateDeviceTabs((own) =>
+    own.note(tab, { ...whereabouts(page, tab), generation, afterTabId }),
   );
+  if (!current) return false;
+  client.patchLocalTab(tabId, {
+    state: "open",
+    loading: page.loading,
+    pendingUrl: page.pendingUrl,
+    navigationError: page.navigationError,
+    security: page.security,
+    history: page.history ?? undefined,
+    residency: page.residency,
+  });
+  return true;
 }
 
 /** Device-owned pages work without an agent channel even on a connected phone. */
 export function deviceOwnsTab(client: HostClient, tabId: TabId): boolean {
-  const b = bindings.get(client);
-  return !!b && (b.starting.has(tabId) || b.watched.has(tabId));
+  return bindings.get(client)?.manager.tabGeneration(tabId) !== undefined;
 }
 
+/** Whether a tab's page of this phone's own is on its way. */
 export const localTabStarting = (client: HostClient, tabId: TabId) =>
-  bindings.get(client)?.starting.has(tabId) === true;
+  deviceOwnsTab(client, tabId) && !bindings.get(client)?.manager.getTabPresentation(tabId);
 
 /** Whether this phone keeps a listed tab's page and nothing of it runs, as after a relaunch. */
 function keepsPageAtRest(client: HostClient, tab: Tab): boolean {
+  const { tabs } = client.getSnapshot();
   const binding = bindings.get(client);
-  if (!binding || tab.kind !== "page") return false;
-  const { manager, starting } = binding;
-  const { computerId } = tab.computer;
+  if (!binding || tab.kind !== "page" || !tabs.deviceTabs?.owns(tab)) return false;
+  const { manager } = binding;
   return (
-    // A tab opened without the Home names this phone's Runner, for want of its device.
-    (computerId === manager.runnerId || computerId === computer(client, manager).computerId) &&
     (tab.profile ? manager.readyLocalProfileIds().has(tab.profile.profileId) : opened(tab)) &&
     // A closed tab's row can stay on screen for a moment.
-    client.getSnapshot().tabs.strip.ordered.includes(tab.tabId) &&
-    !starting.has(tab.tabId) &&
+    tabs.strip.ordered.includes(tab.tabId) &&
+    manager.tabGeneration(tab.tabId) === undefined &&
     !manager.getTabPresentation(tab.tabId)
   );
 }
 
-const opensOwnPage = (client: HostClient, tab: Tab) =>
-  !bindings.get(client)?.leftToHome.has(tab.tabId) && keepsPageAtRest(client, tab);
-
 /** A Guest page an agent opened is that agent's own, and never joins the person's. */
 const opened = (tab: Tab): boolean => tab.openedBy === "person" && tab.usedBy.length === 0;
 
-/** Opens the page of a tab this phone keeps from its row alone: no Home, and no connection. */
-export function reopenOnPhone(client: HostClient, tab: Tab): void {
-  const binding = bindings.get(client);
-  const { user, tabs } = client.getSnapshot();
-  if (!binding || !user || !opensOwnPage(client, tab)) return;
-  const { leftToHome, manager, reopened, starting } = binding;
-  const { tabId } = tab;
-  const url = tab.url ?? "about:blank";
-  const gen = tab.generation ?? 1;
-  const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
-  starting.add(tabId);
-  reopened.set(tabId, gen);
-  tabs.updateDeviceTabs((d) => d.note(tabId, url, tab.title, tab, gen));
-  const identity = tab.profile
-    ? { kind: "profile" as const, profileId: tab.profile.profileId }
-    : { kind: "guest" as const, ownerId: user.id };
-  void manager.openLocalTab({ tabId, url, reopen: true, identity }).then(
-    () => {
-      if (settle()) publishLocalTab(client, manager, tabId);
-    },
-    () => {
-      if (!settle()) return;
-      reopened.delete(tabId);
-      leftToHome.add(tabId);
-      tabs.releaseLocalTab(tabId);
-    },
+/** Opens a tab's page here. The tab shows at once. Rejects if a tab still open gets no page. */
+async function start(
+  client: HostClient,
+  binding: Binding,
+  tab: Tab,
+  input: Omit<OpenLocalTabInput, "tabId" | "url">,
+): Promise<void> {
+  const { manager } = binding;
+  const { tabs } = client.getSnapshot();
+  const { tabId, url = "about:blank", title, generation = 1 } = tab;
+  const opening = manager.openLocalTab({ ...input, tabId, url });
+  tabs.updateDeviceTabs((own) =>
+    own.note(tab, { url, title, generation, afterTabId: input.openerTabId }),
   );
   client.patchLocalTab(tabId, {
     state: "open",
@@ -314,18 +269,56 @@ export function reopenOnPhone(client: HostClient, tab: Tab): void {
     pendingUrl: url,
     navigationError: null,
     residency: "starting",
+    security: deriveBrowserSecurityState(url),
   });
+  try {
+    await opening;
+  } catch (error) {
+    const record = tabs.deviceTabs?.records.get(tabId);
+    if (record?.closed === false && record.tab.generation === generation) throw error;
+  }
+  if (bindings.get(client) === binding) publishLocalTab(client, manager, tabId);
+}
+
+/** Opens the page of a tab this phone keeps from its row alone: no Home, and no connection. */
+export function reopenOnPhone(client: HostClient, tab: Tab): void {
+  const binding = bindings.get(client);
+  const { user, tabs } = client.getSnapshot();
+  if (!binding || !user || !keepsPageAtRest(client, tab)) return;
+  const { tabId, profile, generation = 1 } = tab;
+  if (connected(client) && binding.leftToHome.has(tabId)) return;
+  const identity = profile
+    ? { kind: "profile" as const, profileId: profile.profileId }
+    : { kind: "guest" as const, ownerId: user.id };
+  void start(client, binding, tab, { identity, generation }).catch(() => {
+    binding.leftToHome.add(tabId);
+    // The Home's row speaks for the tab again.
+    tabs.releaseLocalTab(tabId);
+    notify();
+  });
+}
+
+/** With no Home nobody else can open the page, so asking for the tab again tries it here again. */
+export function askAgain(client: HostClient, tabId: TabId): void {
+  if (!connected(client) && bindings.get(client)?.leftToHome.delete(tabId)) notify();
 }
 
 /** Whether a listed tab's page opens on this phone, with a Home or without one. */
 export function useOpensHere(client: HostClient, tab: Tab | undefined): boolean {
-  useLocalBrowserProfiles(client);
-  return tab !== undefined && opensOwnPage(client, tab);
+  const read = () =>
+    tab !== undefined &&
+    !bindings.get(client)?.leftToHome.has(tab.tabId) &&
+    keepsPageAtRest(client, tab);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** Keeps a shown tab of this phone on this phone. Answers while its page is about to open here. */
 export function useOwnPage(client: HostClient, tab: Tab, shown: boolean): boolean {
   const own = useOpensHere(client, tab) && shown;
+  const { tabId } = tab;
+  useLayoutEffect(() => {
+    if (shown) askAgain(client, tabId);
+  }, [client, shown, tabId]);
   useLayoutEffect(() => {
     if (own) reopenOnPhone(client, tab);
   }, [client, own, tab]);
@@ -340,10 +333,9 @@ export function openOnPhone(
 ) {
   const binding = bindings.get(client);
   if (!binding || target.kind !== "page") return null;
-  const { manager, starting } = binding;
-  const snapshot = client.getSnapshot();
-  if (snapshot.deploymentId !== binding.deploymentId || snapshot.session !== "authenticated")
-    return null;
+  const { manager } = binding;
+  const { deploymentId, session, tabs, user } = client.getSnapshot();
+  if (deploymentId !== binding.deploymentId || session !== "authenticated") return null;
   return workspaceBrowsers(client)
     .forTarget(target)
     .openLocal(
@@ -352,396 +344,308 @@ export function openOnPhone(
         platform: "phone",
         runnerId: manager.runnerId,
         localProfileIds: manager.readyLocalProfileIds?.() ?? emptyProfileIds,
-        get computerId() {
-          return computer(client, manager).computerId;
-        },
+        computerId: tabs.deviceTabs?.deviceId ?? DeviceIdSchema.parse(manager.runnerId),
       },
       () => {
-        const identity: OpenLocalTabInput["identity"] | null =
-          "profileId" in target
-            ? { kind: "profile", profileId: target.profileId }
-            : snapshot.user
-              ? { kind: "guest", ownerId: snapshot.user.id }
-              : null;
-        if (!identity) return null;
-        const tabId = createLocalTabId();
-        starting.add(tabId);
-        const opened = manager.openLocalTab({
-          tabId,
-          identity,
-          url: target.url,
+        const profileId = "profileId" in target ? target.profileId : null;
+        if (!profileId && !user) return null;
+        const tab = pageRow(client, manager, createLocalTabId(), profileId, target.url);
+        const page = start(client, binding, tab, {
+          identity: profileId
+            ? { kind: "profile", profileId }
+            : { kind: "guest", ownerId: user!.id },
           ...options,
           ...(target.viewport ? { viewport: target.viewport } : {}),
         });
-        const live = {
-          pendingUrl: target.url,
-          loading: true,
-          residency: "starting" as const,
-          security: deriveBrowserSecurityState(target.url),
-        };
-        const profileId = "profileId" in target ? target.profileId : null;
-        snapshot.tabs.updateDeviceTabs((d) =>
-          d.open(
-            { ...pageRow(client, manager, tabId, profileId, target.url), ...live },
-            options.openerTabId,
-          ),
-        );
-        client.patchLocalTab(tabId, live);
         return {
-          tabId,
-          opened: opened.then(
-            () => {
-              starting.delete(tabId);
-              if (bindings.get(client) === binding) publishLocalTab(client, manager, tabId);
-            },
-            (error: unknown) => {
-              if (starting.delete(tabId) && bindings.get(client) === binding) {
-                snapshot.tabs.updateDeviceTabs((d) => d.discard(tabId));
-                throw error;
-              }
-            },
-          ),
+          tabId: tab.tabId,
+          opened: page.catch((error: unknown) => {
+            tabs.updateDeviceTabs((own) => own.close(tab));
+            throw error;
+          }),
         };
       },
     );
 }
 
+/** Closes a tab this phone keeps, and its page if one runs. Null leaves it to a command. */
 export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | null {
   const binding = bindings.get(client);
   if (!binding) return null;
-  const { manager, deploymentId, reopened, starting } = binding;
+  const { manager, deploymentId } = binding;
   const { tabs } = client.getSnapshot();
   const tab = tabs.get(tabId);
-  const atRest = tab !== undefined && keepsPageAtRest(client, tab);
-  const opening = starting.delete(tabId);
-  if (!atRest && !opening && !manager.localPresentation(deploymentId, tabId)) return null;
-  // Let go before its page was made, a new tab was never anywhere.
-  const never = !reopened.delete(tabId) && opening && !manager.getTabPresentation(tabId);
+  if (
+    !deviceOwnsTab(client, tabId) &&
+    !manager.localPresentation(deploymentId, tabId) &&
+    !(tab && keepsPageAtRest(client, tab))
+  )
+    return null;
   const closed = manager.closeLocalTab(tabId);
-  const rec = tabs.deviceTabs?.records.get(tabId);
-  const view = !never && !tab && !rec ? manager.getTabPresentation(tabId) : null;
-  const row =
-    tab ?? rec?.tab ?? (view && pageRow(client, manager, tabId, view.profileId ?? null, view.url));
-  tabs.updateDeviceTabs((d) => (never ? d.discard(tabId) : row ? d.close(tabId, row) : undefined));
+  if (tab) tabs.updateDeviceTabs((own) => own.close(tab));
   return closed;
 }
 
 /** The Host can reopen a saved tab only once it has recorded that tab's close. */
 export function onLocalCloseSynced(client: HostClient, tabId: TabId, listener: () => void) {
-  const receipts = bindings.get(client)?.closeReceipts;
-  receipts?.set(tabId, listener);
+  const heard = bindings.get(client)?.closeHeard;
+  heard?.set(tabId, listener);
   return () => {
-    if (receipts?.get(tabId) === listener) receipts.delete(tabId);
+    if (heard?.get(tabId) === listener) heard.delete(tabId);
   };
 }
 
-const selectSyncWatch = (s: HostSnapshot) =>
-  `${s.connection === "connected"}:${
-    !s.tabCloseGenerationAvailable &&
-    s.browserProfiles !== undefined &&
-    s.loadedResources?.includes("browser-profile") === true
-  }:${s.tabs !== undefined}`;
+/** What a tab at rest is told by. What its page does goes with it while one runs. */
+const place = (tab: Pick<Tab, "url" | "title"> | undefined) => tab && `${tab.url}\0${tab.title}`;
+const said = ({ progress: _progress, ...tab }: LocalTabDescriptor) => JSON.stringify(tab);
 
-/** One sender per phone. Each batch is built after the previous answer has been applied. */
+const selectConnection = (snapshot: HostSnapshot) => snapshot.connection === "connected";
+/** Only a Home from before `tab-close-generation-v1` needs its profiles watched: `endWithProfile`. */
+const selectProfiles = (snapshot: HostSnapshot) =>
+  snapshot.tabCloseGenerationAvailable || !snapshot.loadedResources?.includes("browser-profile")
+    ? null
+    : snapshot.browserProfiles;
+
+/** Ties the pages here to their tabs, and tells the Home of both. One sender per phone. */
 export function bindLocalTabs(
   client: HostClient,
   deploymentId: string,
   manager: PhoneBrowserManager,
 ): () => void {
-  const watched = new Map<TabId, () => void>();
-  const closeReceipts = new Map<TabId, () => void>();
-  const leftToHome = new Set<TabId>();
-  const starting = new Set<TabId>();
-  const reopened = new Map<TabId, number>();
-  const binding = { deploymentId, manager, starting, leftToHome, reopened, watched, closeReceipts };
+  const binding: Binding = {
+    deploymentId,
+    manager,
+    leftToHome: new Set(),
+    closeHeard: new Map(),
+  };
   bindings.set(client, binding);
-  for (const listener of listeners) listener();
-  const current = () => bindings.get(client) === binding;
+  notify();
+  const { leftToHome, closeHeard } = binding;
   const store = client.getSnapshot().tabs;
-  const records = store.useDeviceTabs({ runnerId: manager.runnerId });
-  let connected = false;
+  const own = store.useDeviceTabs({ runnerId: manager.runnerId });
+  const current = () => bindings.get(client) === binding;
+  const pages = new Map<TabId, () => void>();
+  const closing = new Map<TabId, Promise<void>>();
+
+  /** Ends the page of a tab that is gone, or was closed and opened again elsewhere since. */
+  function endPage(tabId: TabId) {
+    const generation = manager.tabGeneration(tabId);
+    if (generation === undefined) return;
+    const record = own.records.get(tabId);
+    if (record && !record.closed && record.tab.generation <= generation) return;
+    const ended = manager
+      .applyHostClosedTabs([tabId])
+      .catch(() => undefined)
+      .finally(() => closing.delete(tabId));
+    closing.set(tabId, ended);
+    store.releaseLocalTab(tabId);
+  }
+  /** Takes in what the pages here did. */
+  function update() {
+    if (!current()) return;
+    for (const tabId of manager.takeLocalClosures()) {
+      const record = own.records.get(tabId);
+      if (record) store.updateDeviceTabs(() => own.close(record.tab));
+    }
+    const running = manager.listLocalTabs(true);
+    const openers = new Map(manager.describeLocalTabs().map((tab) => [tab.tabId, tab.openerTabId]));
+    for (const [tabId, stop] of pages)
+      if (!running.some((page) => page.surfaceId === tabId)) {
+        stop();
+        pages.delete(tabId);
+      }
+    for (const page of running) {
+      const tabId = page.surfaceId as TabId;
+      // An agent's page: the Home runs it, and lists its tab or has ended it. Only where it went
+      // is noted here.
+      if (page.managed) {
+        const record = own.records.get(tabId);
+        if (record?.closed === false) {
+          const { tab } = record;
+          const now = { ...whereabouts(page, tab), generation: tab.generation };
+          store.updateDeviceTabs(() => own.note(tab, now));
+        }
+        continue;
+      }
+      if (!pages.has(tabId))
+        pages.set(
+          tabId,
+          manager.subscribeTab(tabId, () => {
+            if (current() && store.get(tabId)) publishLocalTab(client, manager, tabId);
+          }),
+        );
+      if (!publishLocalTab(client, manager, tabId, openers.get(tabId) ?? undefined)) endPage(tabId);
+    }
+    send();
+  }
+  /** A tab goes with its profile. An older Home refuses all it is told if one tab's is deleted. */
+  function endWithProfile() {
+    const profiles = selectProfiles(client.getSnapshot());
+    if (!profiles) return;
+    const kept = new Set<string>(
+      profiles.flatMap(({ id, homeRunnerId }) =>
+        homeRunnerId === null || homeRunnerId === manager.runnerId ? [id] : [],
+      ),
+    );
+    for (const { closed, tab } of own.records.values())
+      if (!closed && tab.profile && !kept.has(tab.profile.profileId)) {
+        store.updateDeviceTabs(() => own.close(tab));
+        endPage(tab.tabId);
+      }
+  }
+
+  /** What was said of each tab on this connection, and what the Home had of it after. */
+  const told = new Map<TabId, { readonly said: string; readonly heard: string | undefined }>();
+  /** Tabs the Home had ended, whose pages here are gone too. It waits to hear so of a Guest's. */
+  const ended = new Set<TabId>();
+  let online = false;
   let dirty = false;
-  let inFlight: AbortController | undefined;
+  let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryMs = 0;
-  const reported = new Map<
-    TabId,
-    { readonly key: string; readonly url?: string; readonly title?: string }
-  >();
-  const seenHome = new Map<
-    TabId,
-    { readonly row: Tab; readonly homeTag: string; readonly recTag: string }
-  >();
-  const acknowledged = new Set<TabId>();
-  const closing = new Map<TabId, Promise<void>>();
-  const tag = (t: { url?: string | undefined; title: string }) => `${t.url ?? ""}\0${t.title}`;
-  const markReported = (t: LocalTabDescriptor) =>
-    reported.set(t.tabId, { key: pageKey(t), url: t.url, title: t.title });
-  const recordDescriptor = (
-    rec: NonNullable<ReturnType<DeviceTabs["records"]["get"]>>,
-    live?: LocalTabDescriptor,
-  ): LocalTabDescriptor => ({
-    ...(live ?? { tabId: rec.tab.tabId, profileId: rec.tab.profile?.profileId ?? null }),
-    url: openableUrl(rec.tab.url),
-    title: rec.tab.title.slice(0, 1024),
-    generation: rec.tab.generation,
-    ...(rec.afterTabId && !live?.openerTabId ? { openerTabId: rec.afterTabId } : {}),
-  });
-  function closeFromHost(tabId: TabId) {
-    const pending = closing.get(tabId);
-    if (pending) return pending;
-    if (!starting.delete(tabId) && !manager.getTabPresentation(tabId)) return;
-    reported.delete(tabId);
-    watched.get(tabId)?.();
-    watched.delete(tabId);
-    reopened.delete(tabId);
-    const closed = manager.applyHostClosedTabs([tabId]).finally(() => closing.delete(tabId));
-    closing.set(tabId, closed);
-    // Where the tab stays listed, the Home's row speaks for it.
-    store.releaseLocalTab(tabId);
-    return closed;
+
+  /**
+   * What the Home does not have yet: each close, each running page once per connection, and any
+   * tab the Home has otherwise than this phone. A Home may keep an address or title a little
+   * differently; what it answered with is then left at that.
+   */
+  function news() {
+    const running = new Map(manager.describeLocalTabs().map((page) => [page.tabId, page]));
+    const managed = new Set(
+      manager.listLocalTabs(true).flatMap((page) => (page.managed ? [page.surfaceId] : [])),
+    );
+    const tabs: LocalTabDescriptor[] = [];
+    const closedTabs: { readonly tabId: TabId; readonly generation: number }[] = [];
+    for (const record of own.records.values()) {
+      if (record.closed) closedTabs.push(record.tab);
+      if (record.closed || localTabStarting(client, record.tab.tabId)) continue;
+      const { tab, at, afterTabId } = record;
+      const { tabId, url, title, generation, profile } = tab;
+      const before = told.get(tabId);
+      // The Home runs an agent's page itself, and hears of it there unless told otherwise since.
+      if (managed.has(tabId) && !before) continue;
+      const page = running.get(tabId);
+      const row = own.home.rows.get(tabId);
+      // The Home had it once, and its row is still to come.
+      if (!page && !row && at !== undefined && !own.home.complete) continue;
+      const agrees = place(row) === place(tab);
+      if (!before && !page && agrees) continue;
+      const now: LocalTabDescriptor = {
+        ...(page?.generation === generation
+          ? page
+          : { tabId, profileId: profile?.profileId ?? null }),
+        ...(afterTabId ? { openerTabId: afterTabId } : {}),
+        url: openableUrl(url),
+        title,
+        generation,
+      };
+      if (before?.said === said(now) && (agrees || before.heard === place(row))) continue;
+      tabs.push(now);
+    }
+    return {
+      tabs: tabs.slice(0, tabsMaxPerMutation),
+      closedTabs: closedTabs.slice(0, tabsMaxPerMutation),
+      ackedClosedTabIds: [...ended].slice(0, tabsMaxPerMutation),
+    };
   }
-  function reapOutlived() {
-    if (!current()) return;
-    for (const tabId of [...watched.keys(), ...starting])
-      if (outlived(client, tabId)) void closeFromHost(tabId)?.catch(() => undefined);
-  }
-  function schedule() {
-    if (!current() || !connected || inFlight || !dirty || timer !== undefined) return;
+  function send() {
+    dirty = true;
+    if (!current() || !online || request || timer !== undefined) return;
     timer = setTimeout(() => {
       timer = undefined;
       void sync();
     }, retryMs || 80);
   }
-  const send = () => ((dirty = true), schedule());
-  function batch() {
-    const snapshot = client.getSnapshot();
-    const listedOnHome = records.homeLayout ? new Set(tabLayoutIds(records.homeLayout)) : null;
-    const allowedProfiles =
-      !snapshot.tabCloseGenerationAvailable &&
-      snapshot.loadedResources?.includes("browser-profile") === true
-        ? new Set<string>(
-            snapshot.browserProfiles
-              .filter((p) => p.homeRunnerId === manager.runnerId)
-              .map((p) => p.id),
-          )
-        : null;
-    const runningById = new Map(
-      manager
-        .describeLocalTabs()
-        .filter((p) => !outlived(client, p.tabId) && !closing.has(p.tabId))
-        .map((p) => [p.tabId, p]),
-    );
-    for (const id of reported.keys()) if (!records.records.has(id)) reported.delete(id);
-    for (const id of seenHome.keys()) if (!records.records.has(id)) seenHome.delete(id);
-    const tabs: LocalTabDescriptor[] = [];
-    const closedTabs: { tabId: TabId; generation: number }[] = [];
-    for (const rec of records.records.values()) {
-      const { tabId } = rec.tab;
-      if (rec.closed) {
-        if (
-          reported.get(tabId)?.key !== `closed:${rec.tab.generation}` &&
-          closedTabs.length < tabsMaxPerMutation
-        )
-          closedTabs.push({ tabId, generation: rec.tab.generation });
-        continue;
-      }
-      if (starting.has(tabId) || closing.has(tabId)) continue;
-      if (rec.at !== undefined && !listedOnHome?.has(tabId)) continue;
-      if (allowedProfiles && rec.tab.profile && !allowedProfiles.has(rec.tab.profile.profileId))
-        continue;
-      const tab = recordDescriptor(rec, runningById.get(tabId));
-      if (tabs.length < tabsMaxPerMutation && reported.get(tabId)?.key !== pageKey(tab))
-        tabs.push(tab);
-    }
-    return { tabs, closedTabs, receipts: [...acknowledged].slice(0, tabsMaxPerMutation) };
-  }
   async function sync() {
-    if (!current() || !connected || inFlight) return;
-    const controller = new AbortController();
-    inFlight = controller;
-    const { signal } = controller;
+    if (!current() || !online || request) return;
+    const { signal } = (request = new AbortController());
+    const dropped = () => !current() || signal.aborted;
     try {
-      while (current() && !signal.aborted) {
+      while (!dropped()) {
         dirty = false;
-        const { tabs, closedTabs, receipts } = batch();
-        if (!tabs.length && !closedTabs.length && !receipts.length) {
-          retryMs = 0;
-          break;
-        }
-        const result = await client.syncLocalTabs(
+        endWithProfile();
+        const { tabs, closedTabs, ackedClosedTabIds } = news();
+        if (!tabs.length && !closedTabs.length && !ackedClosedTabIds.length) break;
+        const answer = await client.syncLocalTabs(
           {
             runnerId: RunnerIdSchema.parse(manager.runnerId),
             tabs,
             ...(client.getSnapshot().tabCloseGenerationAvailable
               ? { closedTabs }
-              : { closedTabIds: closedTabs.map((t) => t.tabId) }),
-            ...(receipts.length ? { ackedClosedTabIds: receipts } : {}),
+              : { closedTabIds: closedTabs.map(({ tabId }) => tabId) }),
+            ...(ackedClosedTabIds.length ? { ackedClosedTabIds } : {}),
           },
           { signal },
         );
-        if (!current() || signal.aborted) return;
+        if (dropped()) return;
         retryMs = 0;
-        for (const t of tabs) markReported(t);
-        for (const { tabId, generation } of closedTabs)
-          reported.set(tabId, { key: `closed:${generation}` });
-        for (const id of receipts) acknowledged.delete(id);
-        for (const id of result.closeTabIds) {
-          if (!store.get(id) || outlived(client, id)) await closeFromHost(id);
-          acknowledged.add(id);
-          dirty = true;
+        for (const tabId of ackedClosedTabIds) ended.delete(tabId);
+        for (const tab of tabs)
+          told.set(tab.tabId, { said: said(tab), heard: place(own.home.rows.get(tab.tabId)) });
+        store.updateDeviceTabs(() => own.answered({ tabs, closedTabs }, answer));
+        for (const tabId of answer.closeTabIds) {
+          await closing.get(tabId);
+          ended.add(tabId);
         }
       }
+      retryMs = 0;
     } catch {
-      if (!current() || signal.aborted) return;
+      if (dropped()) return;
       dirty = true;
       retryMs = Math.min(30_000, retryMs ? retryMs * 2 : 1_000);
     } finally {
-      if (inFlight === controller) {
-        inFlight = undefined;
-        schedule();
+      if (request?.signal === signal) {
+        request = undefined;
+        if (dirty) send();
       }
     }
-  }
-  function reconcileHome() {
-    if (!current()) return;
-    for (const [tabId, rec] of records.records) {
-      if (rec.closed) continue;
-      const homeRow = records.homeRows?.get(tabId);
-      if (!homeRow) continue;
-      const prev = seenHome.get(tabId);
-      if (prev?.row === homeRow) continue;
-      const recTag = tag(rec.tab);
-      const homeTag = tag(homeRow);
-      seenHome.set(tabId, { row: homeRow, homeTag, recTag });
-      if (prev && prev.recTag === recTag && prev.homeTag === homeTag) continue;
-      const sent = reported.get(tabId);
-      if (sent?.url !== undefined && (homeRow.url !== sent.url || homeRow.title !== sent.title)) {
-        reported.delete(tabId);
-        send();
-      }
-    }
-  }
-  function update(notify = true) {
-    if (!current()) return;
-    for (const tabId of manager.takeLocalClosures()) {
-      const row = store.get(tabId) ?? records.records.get(tabId)?.tab;
-      if (row) store.updateDeviceTabs((d) => d.close(tabId, row));
-    }
-    const descriptors = new Map(manager.describeLocalTabs().map((p) => [p.tabId, p]));
-    const pages = manager.listLocalTabs(true);
-    const owned = new Set(pages.filter((p) => !p.managed).map((p) => p.surfaceId as TabId));
-    for (const [tabId, stop] of watched) {
-      if (owned.has(tabId)) continue;
-      stop();
-      watched.delete(tabId);
-    }
-    for (const view of pages) {
-      const tabId = view.surfaceId as TabId;
-      if (view.managed) {
-        const existing = store.get(tabId);
-        if (!existing) continue;
-        const url = viewUrl(view, existing.url);
-        const title = view.title || existing.title;
-        if (
-          store.updateDeviceTabs((d) =>
-            d.note(tabId, url, title, existing, existing.generation ?? 1),
-          )
-        ) {
-          const rec = records.records.get(tabId);
-          if (rec && !rec.closed && rec.at !== undefined) markReported(recordDescriptor(rec));
-        }
-        continue;
-      }
-      if (outlived(client, tabId)) {
-        void closeFromHost(tabId)?.catch(() => undefined);
-        continue;
-      }
-      publishLocalTab(client, manager, tabId, descriptors.get(tabId)?.openerTabId ?? undefined);
-      if (!watched.has(tabId)) {
-        const stopNative = manager.subscribeTab(tabId, () => {
-          if (current() && store.get(tabId)) publishLocalTab(client, manager, tabId);
-        });
-        const stopHost = store.subscribeTab(tabId, () => {
-          if (
-            current() &&
-            (outlived(client, tabId) ||
-              (connected && store.complete && !store.syncing && !store.get(tabId)))
-          )
-            void closeFromHost(tabId)?.catch(() => undefined);
-        });
-        watched.set(tabId, () => (stopNative(), stopHost()));
-      }
-    }
-    if (notify) send();
   }
   function connection() {
-    const next = client.getSnapshot().connection === "connected";
+    online = connected(client);
+    request?.abort();
+    request = undefined;
     clearTimeout(timer);
     timer = undefined;
     retryMs = 0;
-    if (next !== connected) {
-      connected = next;
-      inFlight?.abort();
-      inFlight = undefined;
-      reported.clear();
-      seenHome.clear();
-      if (connected) {
-        reapOutlived();
-        update();
-      }
-    } else if (connected) send();
+    told.clear();
+    leftToHome.clear();
+    notify();
+    update();
   }
-  const watch = createHostSelection(hostSnapshotStore(client), selectSyncWatch);
+
+  const snapshots = hostSnapshotStore(client);
   const stops = [
     manager.onLocalSyncNeeded(update),
-    manager.onLocalProfilesChanged?.(() => {
-      if (current()) for (const listener of listeners) listener();
-    }),
+    manager.onLocalProfilesChanged?.(notify),
+    // A pin outlives the page that closed itself, and the page does not open again by itself.
     manager.onLocalPageEnded((tabId) => {
-      const tab = store.get(tabId);
-      if (!current() || !tab || !store.strip.pinned.includes(tabId)) return false;
-      store.updateDeviceTabs((d) =>
-        d.note(tabId, openableUrl(tab.url), tab.title, tab, pageGeneration(client, tabId)),
-      );
-      store.releaseLocalTab(tabId);
-      watched.get(tabId)?.();
-      watched.delete(tabId);
-      reopened.delete(tabId);
+      if (!current() || !store.strip.pinned.includes(tabId)) return false;
       leftToHome.add(tabId);
+      store.releaseLocalTab(tabId);
       send();
       return true;
     }),
-    records.subscribe((home, local) => {
-      if (home) reconcileHome();
-      if (local) send();
+    own.subscribe((gone) => {
+      if (!current()) return;
+      for (const tabId of gone) {
+        const heard = closeHeard.get(tabId);
+        closeHeard.delete(tabId);
+        heard?.();
+        endPage(tabId);
+      }
+      update();
     }),
-    store.subscribe(() => {
-      if (manager.listLocalTabs(true).some((v) => v.managed)) update(false);
-    }),
-    store.subscribeStructure(() => (reapOutlived(), send())),
-    records.onCloseSettled((tabId) => {
-      const receipt = closeReceipts.get(tabId);
-      closeReceipts.delete(tabId);
-      receipt?.();
-    }),
-    watch.subscribe(connection),
+    createHostSelection(snapshots, selectConnection).subscribe(connection),
+    createHostSelection(snapshots, selectProfiles).subscribe(send),
   ];
-  connected = client.getSnapshot().connection === "connected";
-  update();
+  connection();
   return () => {
     if (current()) {
       bindings.delete(client);
-      for (const listener of listeners) listener();
+      notify();
     }
-    inFlight?.abort();
-    inFlight = undefined;
+    request?.abort();
     clearTimeout(timer);
-    timer = undefined;
-    dirty = false;
-    for (const map of [reported, seenHome, acknowledged, starting, closeReceipts]) map.clear();
-    for (const stop of stops) stop?.();
-    for (const stop of watched.values()) stop();
-    watched.clear();
+    for (const stop of [...stops, ...pages.values()]) stop?.();
   };
 }

@@ -45,7 +45,9 @@ use their own backup and restore process.
   device page.
 - With no contact to your Home, a phone still lists the tabs it last knew, and those in its
   own browser keep working. A tab on another computer opens when that computer is back.
-  The phone keeps no copy of Guest tabs.
+  The phone keeps no copy of Guest tabs, only that you closed one until your Home knows.
+  An update of the phone app can drop what you opened or closed since the phone last reached
+  your Home.
 
 ## Interrupted work
 

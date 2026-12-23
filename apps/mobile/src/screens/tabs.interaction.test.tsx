@@ -654,18 +654,21 @@ describe("one mixed grid", () => {
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
-  it("says beside its title that the Home can't be reached, where a pill would cover a card", async () => {
-    const { container, host } = await mount();
-    const said = () => container.querySelector('[data-stack-bar] [aria-label="You\'re offline"]');
-    expect(said()).toBeNull();
+  it("says under its title that the Home can't be reached, where a pill would cover a card", async () => {
+    const said = (container: HTMLElement) =>
+      container.querySelector('[data-stack-bar] [aria-label="Offline"]');
+    expect(said((await mount()).container)).toBeNull();
+    const { container, host } = await mount("tabs", null, ({ connection }) => {
+      vi.spyOn(connection, "getSnapshot").mockReturnValue({
+        ...connection.getSnapshot(),
+        issue: { code: "connection", reason: "offline" },
+        phase: "recovering",
+        showInterruption: true,
+      });
+    });
+    expect(said(container)).not.toBeNull();
+    // So the pill leaves it to the bar.
     expect(saidInBar(host.connection)).toBe(true);
-    vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
-      ...host.connection.getSnapshot(),
-      network: "offline",
-      phase: "recovering",
-    } as never);
-    act(() => host.goOffline());
-    expect(said()).not.toBeNull();
   });
 
   it("draws a group as one card in its place, which opens onto its own tabs in their order", async () => {

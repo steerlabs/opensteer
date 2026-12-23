@@ -1319,10 +1319,7 @@ export class HttpHostClient {
       deviceId,
       profiles,
       tabs: saved.tabs.map((tab) =>
-        !tab.url ||
-        tab.computer.computerId === runnerId ||
-        tab.computer.computerId === deviceId ||
-        (tab.profile && local.has(tab.profile.profileId))
+        !tab.url || deviceTabs.owns(tab) || (tab.profile && local.has(tab.profile.profileId))
           ? tab
           : { ...tab, url: tab.url.replace(/[?#].*$/su, "") },
       ),
@@ -2192,9 +2189,10 @@ export class HttpHostClient {
    * attention), so nothing cleared can look already read. A new history of the same viewer (a
    * restored or re-created Host) is cleared exactly like another viewer: its state is not the
    * old one's. Only the viewer's durable drafts and outbox, which live outside this client's
-   * view state, survive it. This is the only place held data is cleared for a viewer.
+   * view state, survive it, and a phone's own tabs. This is the only place held data is cleared
+   * for a viewer.
    */
-  #forgetViewer(keep: Partial<HostSnapshot>, sameSession = false) {
+  #forgetViewer(keep: Partial<HostSnapshot>, sameSession = false, samePerson = false) {
     releaseWorkspaceBrowsers(this);
     this.#viewerGeneration++;
     if (!sameSession) {
@@ -2213,7 +2211,7 @@ export class HttpHostClient {
     this.#resourceBoundPages.clear();
     this.#rejectedResourceBindings.clear();
     this.#viewers.clear();
-    this.#tabs.clear();
+    this.#tabs.clear(samePerson);
     this.#threadState.clear();
     this.#threadRenames.clear();
     this.#threadIcons.clear();
@@ -2431,11 +2429,13 @@ export class HttpHostClient {
     this.#publishedShell = state;
     const shellAuthority = state.snapshot;
     let forgot = false;
-    const sameSession =
-      shellAuthority?.session !== undefined &&
+    const samePerson =
       this.#snapshot.user !== null &&
-      this.#snapshot.user.id === shellAuthority.viewerId &&
-      this.#snapshot.deploymentId === shellAuthority.deploymentId &&
+      this.#snapshot.user.id === shellAuthority?.viewerId &&
+      this.#snapshot.deploymentId === shellAuthority.deploymentId;
+    const sameSession =
+      samePerson &&
+      shellAuthority.session !== undefined &&
       this.#snapshot.sessionId === shellAuthority.session.sessionId;
     if (
       (old !== undefined && old.history !== state.history) ||
@@ -2444,7 +2444,7 @@ export class HttpHostClient {
         (!sameSession || old?.snapshot?.epoch !== shellAuthority.epoch))
     ) {
       const { connection, connectionInterrupted, network } = this.#snapshot;
-      this.#forgetViewer({ connection, connectionInterrupted, network }, sameSession);
+      this.#forgetViewer({ connection, connectionInterrupted, network }, sameSession, samePerson);
       forgot = true;
     }
     const shell = state.snapshot;

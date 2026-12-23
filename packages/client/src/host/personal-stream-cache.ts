@@ -37,7 +37,10 @@ export type PersonalStreamCheckpoint = {
       readonly cursor: PersonalResumeCursor;
       readonly state: NonNullable<TranscriptState["snapshot"]>;
     }
-  /** Nothing resumes from it: the Host's own list replaces it whole. */
+  /**
+   * Nothing resumes from it, and it outlives its epoch: the tabs are the person's, whatever became
+   * of the Host's history. Its scope says which epoch the Host's part of it is of.
+   */
   | { readonly kind: "tabs"; readonly cursor?: never; readonly state: SavedDeviceTabs }
 );
 export type PersonalShellCheckpoint = Extract<PersonalStreamCheckpoint, { kind: "shell" }>;
@@ -201,7 +204,7 @@ function storageKey(scope: PersonalCacheScope, threadId: string | null) {
     scope.format,
     scope.deploymentId,
     scope.viewerId,
-    scope.epoch,
+    scope.scopeKey === "tabs" ? "" : scope.epoch,
     scope.scopeKey,
     threadId,
   ]);
@@ -425,6 +428,8 @@ export function createPersonalStreamCache(
       }),
     load: (scope) =>
       withRead(async (startedRemovalGen) => {
+        // The client before this one may still be writing what was last done to its tabs.
+        if (scope.scopeKey === "tabs") await serial(async () => undefined);
         const started = invalidations;
         if (blocked(scope, started)) return null;
         const threadId = scope.scopeKey.startsWith("thread:")

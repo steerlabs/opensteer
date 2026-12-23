@@ -76,8 +76,6 @@ export function sameChromePresentation(
     left.canGoBack === right.canGoBack &&
     left.canGoForward === right.canGoForward &&
     left.documentId === right.documentId &&
-    left.dialog === right.dialog &&
-    left.offlineStanding === right.offlineStanding &&
-    left.offlineStandingUntil === right.offlineStandingUntil
+    left.dialog === right.dialog
   );
 }

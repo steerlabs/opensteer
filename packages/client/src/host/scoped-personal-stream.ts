@@ -28,7 +28,7 @@ import {
   type PersonalStreamCache,
   type PersonalStreamCheckpoint,
 } from "./personal-stream-cache.js";
-import { SavedDeviceTabsSchema, type SavedDeviceTabs } from "./device-tabs.js";
+import { SavedDeviceTabsSchema, withoutHome, type SavedDeviceTabs } from "./device-tabs.js";
 import {
   finalizedItemText,
   ThreadTranscriptStore,
@@ -119,7 +119,7 @@ type ShellCandidate = {
   readonly tabs?: TabsRead | undefined;
 };
 /** What was saved of the tabs, if anything was. A read that failed is no answer: it is undefined. */
-type TabsRead = { readonly held: PersonalStreamCheckpoint | null };
+type TabsRead = { readonly saved: SavedDeviceTabs | null };
 
 /** How long a subscription, or the socket's attach, waits for saved state before going without. */
 export const savedStartWaitMs = 150;
@@ -519,7 +519,10 @@ export class ScopedPersonalStream {
     if (this.#tabs && !this.#savedTabs) {
       const authority = this.#authority;
       void this.#readTabs(identity).then((read) => {
-        if (authority === this.#authority) this.#showTabs(read);
+        if (authority !== this.#authority) return;
+        this.#showTabs(read);
+        // A new history took the saved list with it. What is held of the tabs is saved at once.
+        this.#enqueue("tabs", () => this.#writeTabs());
       });
     }
   }
@@ -527,19 +530,21 @@ export class ScopedPersonalStream {
   async #readTabs(identity: Identity): Promise<TabsRead | undefined> {
     if (!this.#tabs || !this.cache) return;
     const scope = { ...identity, scopeKey: "tabs", format: personalCacheFormat } as const;
-    return this.cache.load(scope).then(
-      (held) => ({ held }),
-      () => undefined,
-    );
+    try {
+      const held = await this.cache.load(scope);
+      const read = SavedDeviceTabsSchema.safeParse(held?.kind === "tabs" ? held.state : null);
+      if (!read.success) return { saved: null };
+      return { saved: held!.scope.epoch === identity.epoch ? read.data : withoutHome(read.data) };
+    } catch {
+      return undefined;
+    }
   }
 
   #showTabs(read: TabsRead | undefined) {
     if (!this.#tabs || this.#savedTabs) return;
     if (read) {
-      const state = read.held?.kind === "tabs" ? read.held.state : null;
-      const saved = SavedDeviceTabsSchema.safeParse(state);
-      this.#savedTabs = { value: saved.success ? JSON.stringify(state) : undefined };
-      if (saved.success) this.#tabs.restore(saved.data);
+      this.#savedTabs = { value: JSON.stringify(read.saved) };
+      if (read.saved) this.#tabs.restore(read.saved);
     }
     this.tabsChanged();
   }
@@ -568,25 +573,30 @@ export class ScopedPersonalStream {
       }
       this.#showTabs(read);
     }
-    const state = this.#tabs.saved();
-    const value = JSON.stringify(state);
-    if (!current() || !state || value === this.#savedTabs?.value) return;
-    const written = await this.cache
-      .commit(
-        {
-          scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
-          kind: "tabs",
-          state,
-        },
-        current,
-        (await this.#fence) ?? -1,
-        this.#sessionId,
-      )
-      .catch(() => false);
+    const saving = this.#saveTabs(identity, current);
+    if (!saving) return;
+    const written = await saving;
     if (!current()) return;
-    if (written) this.#savedTabs = { value };
+    if (written) this.#savedTabs = { value: written };
     // Left for the next flush, without asking for one.
     else this.#dirty.set("tabs", undefined);
+  }
+
+  /** Answers with what it wrote, if it did. Undefined when there is nothing new to write. */
+  #saveTabs(identity: Identity, current: () => boolean): Promise<string | false> | undefined {
+    const state = this.#tabs?.saved();
+    const value = JSON.stringify(state);
+    if (!state || !this.cache || value === this.#savedTabs?.value) return;
+    const scope = { ...identity, scopeKey: "tabs", format: personalCacheFormat } as const;
+    const session = this.#sessionId;
+    return Promise.resolve(this.#fence)
+      .then((fence = -1) =>
+        this.cache!.commit({ scope, kind: "tabs", state }, current, fence, session),
+      )
+      .then(
+        (written) => written && value,
+        () => false,
+      );
   }
 
   #takeFence(identity: ScopedPersonalIdentity) {
@@ -602,6 +612,10 @@ export class ScopedPersonalStream {
   }
 
   clear(removeCheckpoints: boolean) {
+    // The last of what was done here outlives this client. The storage still holds the write to
+    // this login and its fence.
+    const last = this.#savedTabs && !removeCheckpoints ? this.#readIdentity() : undefined;
+    if (last) void this.#saveTabs(last, () => true);
     this.#lateShell = undefined;
     this.disconnect();
     this.#authority++;

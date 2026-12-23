@@ -90,43 +90,54 @@ function StackTitle({
 }
 
 /**
- * The Home still being tried is said beside the title. Floating, it would cover the first card and
- * its Close. It opens the connection's details, where Retry is.
+ * The Home still being tried is said on a second line, as under a task's title: floating, it would
+ * cover the first card and its Close. It opens the connection's details, where Retry is.
  */
-function Reaching({ connection }: { readonly connection: ClientConnection }): ReactNode {
+function Title({
+  connection,
+  ...name
+}: TitleProps & { readonly stackWidth?: number }): ReactElement {
   const navigation = useNavigation();
   const status = useBarConnectionStatus(connection);
   useConnectionInBar(connection);
-  if (status === null) return null;
   return (
-    <Pressable
-      accessibilityHint="Opens connection details."
-      accessibilityLabel={status.label}
-      accessibilityRole="button"
-      hitSlop={space[8]}
-      onPress={() => navigation.navigate("ConnectionDetails", { session: "tasks" })}
-      style={({ pressed }) => [styles.shrink, pressed && styles.pressed]}
-    >
-      <AppText
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        tone="muted"
-      >
-        {status.label}
-      </AppText>
-    </Pressable>
+    <>
+      <Name {...name} short={status !== null} />
+      {status === null ? null : (
+        <Pressable
+          accessibilityHint="Opens connection details."
+          accessibilityLabel={status.label}
+          accessibilityRole="button"
+          hitSlop={{ bottom: space[12], left: space[8], right: space[8] }}
+          onPress={() => navigation.navigate("ConnectionDetails", { session: "tasks" })}
+          style={({ pressed }) => pressed && styles.pressed}
+        >
+          <AppText
+            maxFontSizeMultiplier={headerFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            tone="muted"
+          >
+            {status.label}
+          </AppText>
+        </Pressable>
+      )}
+    </>
   );
 }
 
-function Title({
-  connection,
+function Name({
   count,
   label,
   groupColor,
   onBack,
+  short,
   stackWidth,
-}: TitleProps & { readonly stackWidth?: number }): ReactElement {
+}: Omit<TitleProps, "connection"> & {
+  /** A line stands under it: the two share the bar's height, and Back reaches up instead. */
+  readonly short: boolean;
+  readonly stackWidth?: number;
+}): ReactElement {
   const fontScaleLimit = stackWidth === undefined ? controlFontScaleLimit : headerFontScaleLimit;
   const summary = `${label}, ${count} ${count === 1 ? "tab" : "tabs"}`;
   const words = (
@@ -159,7 +170,8 @@ function Title({
         accessibilityLabel={`Back to Tabs, ${summary}`}
         accessibilityRole="button"
         onPress={onBack}
-        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        hitSlop={short ? backSlop : undefined}
+        style={({ pressed }) => [styles.row, short && styles.short, pressed && styles.pressed]}
       >
         <Symbol name={chevron} size={13} tint={groupColor ?? color.textSoft} weight="semibold" />
         {words}
@@ -167,14 +179,15 @@ function Title({
     );
   }
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, short && styles.short]}>
       {onBack ? (
         <Pressable
           accessibilityHint="Shows every tab"
           accessibilityLabel="Tabs"
           accessibilityRole="button"
           onPress={onBack}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+          hitSlop={short ? backSlop : undefined}
+          style={({ pressed }) => [styles.back, short && styles.short, pressed && styles.pressed]}
         >
           <Symbol name={chevron} size={13} tint={color.textSoft} weight="semibold" />
           <AppText maxFontSizeMultiplier={fontScaleLimit} role="caption" tone="soft">
@@ -187,11 +200,10 @@ function Title({
         accessible
         accessibilityRole="header"
         accessibilityLabel={summary}
-        style={[styles.row, styles.shrink]}
+        style={[styles.row, short && styles.short, styles.shrink]}
       >
         {words}
       </View>
-      <Reaching connection={connection} />
     </View>
   );
 }
@@ -285,7 +297,10 @@ export function tabFilterHeading({
   return { label, action };
 }
 
+const backSlop = { left: space[8], right: space[8], top: space[12] };
+
 const styles = StyleSheet.create({
+  short: { minHeight: 0 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
   inlineTitle: { flex: 1, minWidth: 0 },
   shrink: { flexShrink: 1, minWidth: 0 },

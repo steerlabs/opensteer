@@ -137,7 +137,8 @@ test("keeps each Deployment's newest tabs apart from the details and from any on
   await cache.removeThread(identity, details.at(-1)!);
   expect(await cache.load(tabs().scope)).toEqual(tabs());
   expect(await cache.load(other.scope)).toEqual(other);
-  expect(await cache.load(old.scope)).toBeNull();
+  // One list per person and Deployment, whichever history of the Host it was last saved in.
+  expect(await cache.load(old.scope)).toEqual(tabs());
   expect(await cache.latestShell(deploymentId)).toEqual({ ...shell(), fence: 0 });
   // Sixteen details less the one removed, two lists of tabs and one shell.
   expect(storage.values.size).toBe(18);
@@ -343,7 +344,7 @@ test("refuses a prepared payload after its writer's fence was cleared", async ()
   expect(storage.values.size).toBe(0);
 });
 
-test("fence() returns -1 while a purge fails or races in flight (Finding 14)", async () => {
+test("fence() returns -1 while a purge fails or races in flight", async () => {
   const storage = memoryCheckpointStorage();
   const cache = createPersonalStreamCache(storage);
   const clear = storage.clear;

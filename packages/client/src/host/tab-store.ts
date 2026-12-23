@@ -140,31 +140,28 @@ export class TabStore implements TabsReadModel {
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
+  /** A phone's own tabs. Any other device has none, and the Home's list is all there is. */
   deviceTabs: DeviceTabs | undefined;
-  /** Bit 1: Home rows received. Bit 2: Home layout received. */
-  #home = 0;
 
-  useDeviceTabs(id?: { runnerId?: string | null; deviceId?: DeviceId | null }): DeviceTabs {
-    const dt = (this.deviceTabs ??= new DeviceTabs());
-    if (id?.runnerId !== undefined) dt.runnerId = id.runnerId;
-    if (id?.deviceId !== undefined) dt.deviceId = id.deviceId;
-    return dt;
+  useDeviceTabs(id: { runnerId?: string | null; deviceId?: DeviceId | null } = {}): DeviceTabs {
+    return Object.assign((this.deviceTabs ??= new DeviceTabs()), id);
   }
-  updateDeviceTabs<T>(fn: (tabs: DeviceTabs) => T): T | undefined {
-    const dt = this.deviceTabs;
-    if (!dt) return undefined;
-    const result = fn(dt);
-    if (dt.hasPending()) this.#publish();
+  updateDeviceTabs<T>(update: (tabs: DeviceTabs) => T): T | undefined {
+    const result = this.deviceTabs && update(this.deviceTabs);
+    if (this.deviceTabs?.changed) this.#publish();
     return result;
   }
+  /** Shows what this phone saved until the Home answers, and never in place of what it sent. */
   restoreDeviceTabs(saved: SavedTabs, deviceId?: DeviceId | null): void {
-    if (!this.deviceTabs) return;
-    this.deviceTabs.restore(saved, deviceId);
-    if ((this.#home & 3) !== 3)
-      this.#receiver.seed(
-        this.#home & 1 ? [...this.#receiver.rows.values()] : (saved.tabs as Tab[]),
-        { layout: this.#home & 2 ? (this.#receiver.meta?.layout ?? saved.layout) : saved.layout },
-      );
+    this.deviceTabs?.restore(saved, deviceId);
+    const layout = this.#receiver.meta?.layout;
+    this.#receiver.seed(
+      this.#receiver.rows.size || this.#complete
+        ? [...this.#receiver.rows.values()]
+        : (saved.tabs as Tab[]),
+      // Any layout the Home sends is newer than revision 0.
+      { layout: layout?.revision ? layout : { revision: 0, items: saved.layout.items } },
+    );
     this.#publish();
   }
 
@@ -214,7 +211,7 @@ export class TabStore implements TabsReadModel {
     const id = tabId as TabId;
     return (
       this.#localTabs.has(id) ||
-      (this.deviceTabs?.hasOpen(id) === true && !this.#authoritativeRows.has(id))
+      (this.deviceTabs?.isOpen(id) === true && !this.#authoritativeRows.has(id))
     );
   }
   subscribe(listener: Listener): () => void {
@@ -309,10 +306,9 @@ export class TabStore implements TabsReadModel {
    * rebuilds `strip` or `layout`, and short-circuits completely on no-op patches.
    */
   patchLocalTab(tabId: TabId, patch: LocalTabPatch): void {
-    if (this.#localClosed.has(tabId) || this.deviceTabs?.records.get(tabId)?.closed) return;
+    if (this.#localClosed.has(tabId)) return;
     const provisional = this.#localTabs.get(tabId);
     const authRow = this.#authoritativeRows.get(tabId);
-    if (!provisional && !authRow && !this.deviceTabs?.hasOpen(tabId)) return;
     const current = this.#rows.get(tabId);
     if (!current) return;
 
@@ -399,23 +395,17 @@ export class TabStore implements TabsReadModel {
     effect: TabCommandEffect & { closeTabIds: readonly TabId[] },
     acknowledged: readonly TabId[] = [],
   ): void {
-    const current = !(this.#home & 2) || effect.layout.revision >= this.#layout.revision;
+    const current = effect.layout.revision >= this.#layout.revision;
     const members = new Set(tabLayoutIds(effect.layout));
     if (current) {
-      const streamRev = (this.#receiver.meta?.layout ?? emptyLayout).revision;
-      if (effect.layout.revision > Math.max(streamRev, this.#home & 2 ? this.#layout.revision : 0))
+      if (effect.layout.revision > this.#layout.revision)
         this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
-      this.#home |= 2;
       for (const tab of effect.tabs ?? []) {
         if (!members.has(tab.tabId)) continue;
         const base = this.#receiver.rows.get(tab.tabId);
         const known = this.#authoritativeRows.get(tab.tabId);
-        if (
-          known &&
-          (known.generation ?? 1) >= (tab.generation ?? 1) &&
-          known.updatedAt > tab.updatedAt
-        )
-          continue;
+        const older = (known?.generation ?? 1) < (tab.generation ?? 1);
+        if (known && !older && known.updatedAt > tab.updatedAt) continue;
         if (!base && this.#ahead) {
           // A row-only refresh can still predate this registration.
           this.#ahead.rows.set(tab.tabId, tab);
@@ -456,7 +446,6 @@ export class TabStore implements TabsReadModel {
     if (this.#receiver.state === "committed" || this.#receiver.state === "assembling") return false;
     this.#ahead = null;
     this.#syncedRows.clear();
-    this.#home = 3;
     this.#receiver.seed(bootstrap.tabs as Tab[], { layout: bootstrap.layout as TabLayout });
     this.#complete = bootstrap.complete;
     this.#syncing = !bootstrap.complete;
@@ -465,9 +454,8 @@ export class TabStore implements TabsReadModel {
   }
 
   replaceCurrent(snapshot: TabBootstrap): boolean {
-    if (this.#home & 2 && snapshot.layout.revision < this.#layout.revision) return false;
+    if (snapshot.layout.revision < this.#layout.revision) return false;
     this.#syncedRows.clear();
-    this.#home = 3;
     this.#receiver.seed(snapshot.tabs as Tab[], { layout: snapshot.layout as TabLayout });
     this.#complete = snapshot.complete;
     this.#syncing = !snapshot.complete;
@@ -482,7 +470,6 @@ export class TabStore implements TabsReadModel {
    */
   replaceRows(tabs: readonly Tab[], complete: boolean): void {
     this.#syncedRows.clear();
-    this.#home |= 1;
     this.#receiver.seed(tabs as Tab[], { layout: this.#receiver.meta?.layout ?? emptyLayout });
     this.#complete = complete;
     this.#syncing = !complete;
@@ -494,9 +481,8 @@ export class TabStore implements TabsReadModel {
    * authoritative ones shown, never provisional local-only entries.
    */
   replaceLayout(layout: TabLayout): boolean {
-    if (this.#home & 2 && layout.revision < (this.#receiver.meta?.layout ?? emptyLayout).revision)
-      return false;
-    this.#home |= 2;
+    const held = this.#receiver.meta?.layout ?? emptyLayout;
+    if (layout.revision < held.revision) return false;
     this.#receiver.seed([...this.#authoritativeRows.values()], { layout });
     this.#publish();
     return true;
@@ -513,7 +499,6 @@ export class TabStore implements TabsReadModel {
     const result = this.#receiver.apply(message as KeyedStreamMessage<Tab, Meta, "tabId">);
     if (result === "applied") {
       if (message.op === "end") this.#syncedRows.clear();
-      this.#home = 3;
       this.#complete = true;
       this.#syncing = false;
     } else if (result === "resync") this.#syncing = true;
@@ -535,8 +520,7 @@ export class TabStore implements TabsReadModel {
    * this answer is still current after notifying subscribers.
    */
   applyCommand(effect: TabCommandEffect): boolean {
-    if (this.#home & 2 && effect.layout.revision <= this.#layout.revision) return false;
-    this.#home |= 2;
+    if (effect.layout.revision <= this.#layout.revision) return false;
     const rows = new Map(this.#ahead?.rows);
     for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
     this.#ahead = { layout: effect.layout, rows };
@@ -544,14 +528,15 @@ export class TabStore implements TabsReadModel {
     return this.#layout.revision === effect.layout.revision;
   }
 
-  clear(): void {
+  /** `samePerson`: only the Home's history is another, and a phone's own tabs outlive it. */
+  clear(samePerson = false): void {
     this.#ahead = null;
     this.#localTabs.clear();
     this.#localPatches.clear();
     this.#localClosed.clear();
     this.#syncedRows.clear();
-    this.deviceTabs?.clear();
-    this.#home = 0;
+    if (samePerson) this.deviceTabs?.forgetHome();
+    else this.deviceTabs?.clear();
     this.#authoritativeRows = new Map();
     this.#receiver.seed([], { layout: emptyLayout });
     this.#complete = false;
@@ -559,7 +544,8 @@ export class TabStore implements TabsReadModel {
     this.#publish();
   }
 
-  #publish(): void {
+  /** The Home's list: what it sent, and what its answers to commands are ahead of that with. */
+  #homeList() {
     const base = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
     const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
     if (this.#ahead && this.#ahead.layout.revision <= streamLayout.revision) this.#ahead = null;
@@ -570,8 +556,8 @@ export class TabStore implements TabsReadModel {
       for (const id of tabLayoutIds(streamLayout))
         if (!members.has(id)) authoritativeRows.delete(id);
       for (const [id, tab] of this.#ahead.rows) {
-        const prev = base.get(id);
-        if (members.has(id) && (!prev || (prev.generation ?? 1) < (tab.generation ?? 1)))
+        const held = base.get(id);
+        if (members.has(id) && (!held || (held.generation ?? 1) < (tab.generation ?? 1)))
           authoritativeRows.set(id, tab);
       }
     }
@@ -591,6 +577,15 @@ export class TabStore implements TabsReadModel {
       }
     }
     this.#authoritativeRows = authoritativeRows;
+    return { rows: authoritativeRows, layout: authoritativeLayout, complete: this.#complete };
+  }
+
+  #publish(): void {
+    const home = this.#homeList();
+    const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
+    // A phone lays its own tabs over that list. What is under way here goes on top of either.
+    const { rows: authoritativeRows, layout: authoritativeLayout } =
+      this.deviceTabs?.overlay(home, this.#rows) ?? home;
 
     // Reconcile local provisional overlay against authoritative Host state.
     for (const [tabId, entry] of this.#localTabs) {
@@ -611,8 +606,7 @@ export class TabStore implements TabsReadModel {
     for (const [tabId, patch] of this.#localPatches) {
       const authRow = authoritativeRows.get(tabId);
       if (!authRow) {
-        if (!this.#localTabs.has(tabId) && !this.deviceTabs?.hasOpen(tabId))
-          this.#localPatches.delete(tabId);
+        if (!this.#localTabs.has(tabId)) this.#localPatches.delete(tabId);
         continue;
       }
       const remaining: Record<string, unknown> = {};
@@ -693,19 +687,6 @@ export class TabStore implements TabsReadModel {
       rows = projectedRows;
     }
 
-    if (this.deviceTabs)
-      ({ rows, layout } = this.deviceTabs.overlay(
-        { rows, layout },
-        {
-          rows: authoritativeRows,
-          layout: this.#home & 2 ? authoritativeLayout : undefined,
-          complete: this.#complete,
-        },
-        previous,
-        this.#localClosed,
-        this.#localPatches,
-      ));
-
     const touched: TabId[] = [];
     for (const [id, tab] of rows) if (previous.get(id) !== tab) touched.push(id);
     for (const id of previous.keys()) if (!rows.has(id)) touched.push(id);
@@ -729,7 +710,7 @@ export class TabStore implements TabsReadModel {
     for (const id of touched) for (const listener of this.#tabs.get(id) ?? []) listener();
     if (structural) for (const listener of this.#structure) listener();
     if (structural || touched.length || status) for (const listener of this.#listeners) listener();
-    this.deviceTabs?.flushNotifications();
+    this.deviceTabs?.published();
   }
   #status = { complete: false, syncing: true };
   #revision = 0;

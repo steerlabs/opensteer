@@ -17,7 +17,7 @@ import {
   type CheckpointQuietGate,
   type PersonalStreamCache,
 } from "./personal-stream-cache.js";
-import type { SavedDeviceTabs } from "./device-tabs.js";
+import type { DeviceTabs, SavedDeviceTabs } from "./device-tabs.js";
 
 /*
  * This device's own copy of the open tabs, over the mock Home and storage two launches share.
@@ -130,6 +130,15 @@ const page = (tabId: string, extra: Partial<Tab> = {}): Tab =>
     ...extra,
   });
 
+/** A page opened here, as `openOnPhone` notes it. */
+const opened = (tabs: DeviceTabs, tab: Tab, afterTabId?: TabId) =>
+  tabs.note(tab, {
+    url: tab.url,
+    title: tab.title,
+    generation: 1,
+    afterTabId,
+  });
+
 test("lists the last known tabs with the viewer, with no Home and before any socket", async () => {
   const f = phone();
   const ordered = await f.used();
@@ -187,9 +196,9 @@ test("keeps what is closed and opened with no Home, though the app never reached
   const [closed, ...rest] = await f.used();
   const away = f.launch(false);
   await away.client.initialSavedState;
-  away.tabs.updateDeviceTabs((d) => d.close(closed!, away.tabs.get(closed!)!));
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
   const added = page("added");
-  away.tabs.updateDeviceTabs((d) => d.open(added));
+  away.tabs.updateDeviceTabs((d) => opened(d, added));
   away.client.flushSavedState();
   await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
   away.client.dispose();
@@ -214,9 +223,9 @@ test("a Home that answers before the disk keeps its list, and nothing done here 
   const [closed] = await f.used();
   const away = f.launch(false);
   await away.client.initialSavedState;
-  away.tabs.updateDeviceTabs((d) => d.close(closed!, away.tabs.get(closed!)!));
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
   const added = page("added");
-  away.tabs.updateDeviceTabs((d) => d.open(added));
+  away.tabs.updateDeviceTabs((d) => opened(d, added));
   away.client.flushSavedState();
   await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
   away.client.dispose();
@@ -296,6 +305,89 @@ test.each(["rows", "layout"] as const)(
   },
 );
 
+/** What was closed and opened with no Home, saved, and the app killed. */
+async function changedAway(f: ReturnType<typeof phone>) {
+  const [closed] = await f.used();
+  const away = f.launch(false);
+  await away.client.initialSavedState;
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
+  const added = page("added");
+  away.tabs.updateDeviceTabs((d) => opened(d, added));
+  away.client.flushSavedState();
+  await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
+  return { ...away, added, closed: closed! };
+}
+/** As a migration does when the Home is updated. */
+async function renewHistory({ home }: ReturnType<typeof phone>) {
+  const epoch = crypto.randomUUID();
+  const shell = home.client.scopedShell.bind(home.client);
+  vi.spyOn(home.client, "scopedShell").mockImplementation((through) => ({
+    ...shell(through)!,
+    epoch,
+  }));
+  await home.client.openTab({
+    kind: "page",
+    url: "https://more.example/",
+    profileId: BrowserProfileIdSchema.parse(home.client.getSnapshot().browserProfiles[0]!.id),
+  });
+}
+
+test.each(["before the app starts", "while it runs"] as const)(
+  "what was done with no Home outlives an update of the Home %s",
+  async (when) => {
+    const f = phone();
+    const away = await changedAway(f);
+    away.client.dispose();
+    if (when === "before the app starts") await renewHistory(f);
+    const { client, tabs } = f.launch(true);
+    await client.load();
+    if (when === "while it runs") {
+      await vi.waitFor(() => expect(tabs.complete).toBe(true));
+      for (const socket of f.home.sockets) socket.close();
+      await renewHistory(f);
+    }
+    await vi.waitFor(() => {
+      expect(tabs.complete).toBe(true);
+      expect([...tabs.rows.values()].map(({ url }) => url)).toContain("https://more.example/");
+    });
+    expect(tabs.get(away.added.tabId)?.url).toBe(away.added.url);
+    expect(tabs.get(away.closed)).toBeUndefined();
+    // Without waiting for the next change or a quiet moment.
+    await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
+    // Where the earlier history's count stood says nothing in this one.
+    expect(JSON.stringify(f.record()!.records)).not.toContain('"at":');
+  },
+);
+
+test("takes in tabs saved under an earlier history without that history's list and count", async () => {
+  const f = phone();
+  const away = await changedAway(f);
+  away.client.dispose();
+  const [key, entry] = [...f.storage.values].find(([key]) => key.includes('"tabs"'))!;
+  const saved = JSON.parse(entry.value) as { scope: { epoch: string }; state: SavedDeviceTabs };
+  saved.scope.epoch = crypto.randomUUID();
+  const { records } = saved.state;
+  const heard = records.map((record) => (record.closed ? record : { ...record, at: 3 }));
+  saved.state = { ...saved.state, records: heard };
+  f.storage.values.set(key, { ...entry, value: JSON.stringify(saved) });
+  const { client, tabs } = f.launch(false);
+  await client.initialSavedState;
+  expect(tabs.strip.ordered).toEqual([away.added.tabId]);
+  expect(JSON.stringify([...tabs.deviceTabs!.records.values()])).not.toContain('"at":');
+});
+
+test("keeps what was done last though the client is replaced before it was saved", async () => {
+  const f = phone();
+  const [closed, ...rest] = await f.used();
+  const away = f.launch(false);
+  await away.client.initialSavedState;
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
+  away.client.dispose();
+  const again = f.launch(false, {}, away.cache);
+  await again.client.initialSavedState;
+  expect(again.tabs.strip.ordered).toEqual(rest);
+});
+
 test("a kill between a change and its save leaves the last saved list whole", async () => {
   const f = phone();
   const ordered = await f.used();
@@ -307,7 +399,7 @@ test("a kill between a change and its save leaves the last saved list whole", as
     entered.resolve();
     return new Promise<never>(() => {});
   };
-  away.tabs.updateDeviceTabs((d) => d.close(ordered[0]!, away.tabs.get(ordered[0]!)!));
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(ordered[0]!)!));
   away.client.flushSavedState();
   await entered.promise;
   away.client.dispose();
@@ -333,7 +425,7 @@ test.each(["this app", "the account", "every Opensteer"] as const)(
       await release.promise;
       return write(...args);
     };
-    away.tabs.updateDeviceTabs((d) => d.close(ordered[0]!, away.tabs.get(ordered[0]!)!));
+    away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(ordered[0]!)!));
     away.client.flushSavedState();
     await entered.promise;
     if (from === "this app") away.client.dispose();
@@ -342,7 +434,7 @@ test.each(["this app", "the account", "every Opensteer"] as const)(
     await (from === "every Opensteer" ? eraser.clear() : eraser.removeDeployment(f.deploymentId));
     release.resolve();
     // And one that only begins now.
-    away.tabs.updateDeviceTabs((d) => d.close(ordered[1]!, away.tabs.get(ordered[1]!)!));
+    away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(ordered[1]!)!));
     away.client.flushSavedState();
     await settle();
     expect(f.record()).toBeUndefined();
@@ -356,7 +448,7 @@ test("writes nothing after a sign-out this client was not told of, even as its f
   const { client, tabs } = f.launch(false);
   await client.initialSavedState;
   await createPersonalStreamCache(f.storage).removeDeployment(f.deploymentId);
-  tabs.updateDeviceTabs((d) => d.close(ordered[0]!, tabs.get(ordered[0]!)!));
+  tabs.updateDeviceTabs((d) => d.close(tabs.get(ordered[0]!)!));
   expect(tabs.get(ordered[0]!)).toBeUndefined();
   client.flushSavedState();
   await settle();
@@ -436,6 +528,7 @@ test("only a device that asks keeps a copy", async () => {
   await client.load();
   await vi.waitFor(() => expect(tabs.complete).toBe(true));
   client.dispose();
+  await settle();
   f.storage.values.clear();
   const browser = new HttpHostClient({
     baseUrl: "http://home",
@@ -472,7 +565,7 @@ test("saves a device learned after the first save even with no tab edits", async
   expect(away.tabs.deviceTabs!.deviceId).toBe(machine.id);
 });
 
-test("saves deviceId and full phone URLs when runnerId is learned late (Finding 12)", async () => {
+test("saves deviceId and full phone URLs when runnerId is learned late", async () => {
   const f = phone();
   const machine = f.home.client.getSnapshot().machines.find((m) => m.selfRunnerId)!;
   const own = RunnerIdSchema.parse(machine.selfRunnerId);
@@ -522,7 +615,7 @@ test("keeps this phone’s own profiles and device ID without rewriting the tab"
   const tab = page("own", {
     computer: { computerId: DeviceIdSchema.parse(machine.id), name: "x" },
   });
-  tabs.updateDeviceTabs((d) => d.open(tab));
+  tabs.updateDeviceTabs((d) => opened(d, tab));
   client.flushSavedState();
   await vi.waitFor(() =>
     expect(f.record()?.records.find((r) => r.tab.tabId === tab.tabId)).toMatchObject({
@@ -543,7 +636,7 @@ test("keeps this phone’s own profiles and device ID without rewriting the tab"
   // A save before this phone knows its Runner again keeps them.
   const early = f.launch(false, { savedTabs: { localRunnerId: () => null } });
   await early.client.initialSavedState;
-  early.tabs.updateDeviceTabs((d) => d.open(page("early")));
+  early.tabs.updateDeviceTabs((d) => opened(d, page("early")));
   early.client.flushSavedState();
   await vi.waitFor(() =>
     expect(f.record()?.records.some((r) => r.tab.tabId === "early")).toBe(true),
@@ -575,7 +668,7 @@ test.each([
   // The rest of the saved start is untouched.
   expect(client.getSnapshot().user).not.toBeNull();
   expect(tabs.rows.size).toBe(0);
-  tabs.updateDeviceTabs((d) => d.open(page("fresh")));
+  tabs.updateDeviceTabs((d) => opened(d, page("fresh")));
   client.flushSavedState();
   await vi.waitFor(() => expect(f.record()?.records).toHaveLength(1));
 });
@@ -585,7 +678,7 @@ test("never writes over a record it could not read, and has it once it can", asy
   const [closed, ...rest] = await f.used();
   const away = f.launch(false);
   await away.client.initialSavedState;
-  away.tabs.updateDeviceTabs((d) => d.close(closed!, away.tabs.get(closed!)!));
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
   away.client.flushSavedState();
   await vi.waitFor(() => expect(states(f.record())).toEqual(["closed"]));
   away.client.dispose();
@@ -599,7 +692,7 @@ test("never writes over a record it could not read, and has it once it can", asy
   await client.initialSavedState;
   expect(client.getSnapshot().user).not.toBeNull();
   const added = page("added");
-  tabs.updateDeviceTabs((d) => d.open(added));
+  tabs.updateDeviceTabs((d) => opened(d, added));
   client.flushSavedState();
   await settle();
   expect(states(f.record())).toEqual(["closed"]);
@@ -621,7 +714,7 @@ test.each([
   const { write } = f.storage;
   const failing = vi.fn(fails);
   f.storage.write = failing;
-  tabs.updateDeviceTabs((d) => d.close(closed!, tabs.get(closed!)!));
+  tabs.updateDeviceTabs((d) => d.close(tabs.get(closed!)!));
   client.flushSavedState();
   await settle();
   expect(failing).toHaveBeenCalledOnce();
@@ -663,7 +756,7 @@ test("keeps of another computer's address only what names the page", async () =>
   });
   client.flushSavedState();
   await settle();
-  expect(f.record()?.records.map(({ tab }) => [tab.tabId, tab.url])).toEqual([["own", url]]);
+  expect(f.record()?.records).toMatchObject([{ tab: { tabId: "own", url } }]);
   expect(f.record()?.tabs.map((tab) => [tab.tabId, tab.url])).toEqual([
     ["mac", "https://bank.example/statement"],
   ]);
@@ -728,14 +821,14 @@ test("a fence that could not be read is never read again until the next confirme
   expect(fence).toHaveBeenCalledOnce();
   // One read now would already be past this sign-out.
   await createPersonalStreamCache(f.storage).removeDeployment(f.deploymentId);
-  tabs.updateDeviceTabs((d) => d.open(page("added")));
+  tabs.updateDeviceTabs((d) => opened(d, page("added")));
   client.flushSavedState();
   await settle();
   expect(fence).toHaveBeenCalledOnce();
   expect(f.storage.values.size).toBe(0);
 });
 
-test("a slow fence rejection from connection 1 never poisons connection 2 (Finding 11)", async () => {
+test("a slow fence rejection from connection 1 never poisons connection 2", async () => {
   const f = phone();
   const cache = createPersonalStreamCache(f.storage);
   const slowFail = Promise.withResolvers<number>();
@@ -752,7 +845,7 @@ test("a slow fence rejection from connection 1 never poisons connection 2 (Findi
   // Connection 1's stale fence now rejects; connection 2 still saves cleanly.
   slowFail.reject(new Error("late failure from connection 1"));
   await settle();
-  tabs.updateDeviceTabs((d) => d.open(page("after-reconnect")));
+  tabs.updateDeviceTabs((d) => opened(d, page("after-reconnect")));
   client.flushSavedState();
   await vi.waitFor(() => expect(f.record()?.records).toHaveLength(1));
 });
@@ -765,7 +858,7 @@ test("hundreds of tabs fit, and a list that does not fit is not written", async 
   const long = "x".repeat(400);
   for (let index = 0; index < 500; index++)
     tabs.updateDeviceTabs((d) =>
-      d.open(page(`tab-${index}`, { title: long, url: `https://x.example/${long}` })),
+      opened(d, page(`tab-${index}`, { title: long, url: `https://x.example/${long}` })),
     );
   client.flushSavedState();
   await vi.waitFor(() => expect(f.record()?.records).toHaveLength(500));
@@ -773,7 +866,7 @@ test("hundreds of tabs fit, and a list that does not fit is not written", async 
   expect(bytes()).toBeLessThan(personalCheckpointMaxBytes);
   for (let index = 0; index < 200; index++)
     tabs.updateDeviceTabs((d) =>
-      d.open(page(`big-${index}`, { url: `https://x.example/${"y".repeat(8_000)}` })),
+      opened(d, page(`big-${index}`, { url: `https://x.example/${"y".repeat(8_000)}` })),
     );
   client.flushSavedState();
   await settle();
@@ -799,7 +892,11 @@ test("writes when quiet, once for many changes, and only when what is saved woul
   for (let index = 0; index < 50; index++) {
     client.patchLocalTab(tabId!, { loading: index % 2 === 0 });
     tabs.updateDeviceTabs((d) =>
-      d.note(tabId!, `https://moved.example/${index}`, `Loading ${index}`, tabs.get(tabId!)!, 1),
+      d.note(tabs.get(tabId!)!, {
+        url: `https://moved.example/${index}`,
+        title: `Loading ${index}`,
+        generation: 1,
+      }),
     );
     await vi.advanceTimersByTimeAsync(10);
   }
@@ -816,10 +913,14 @@ test("writes when quiet, once for many changes, and only when what is saved woul
   // Progress, loading and a title that comes back to what it was are nothing new.
   client.patchLocalTab(tabId!, { loading: true, progress: 0.4 });
   tabs.updateDeviceTabs((d) =>
-    d.note(tabId!, "https://moved.example/49", "Another", tabs.get(tabId!)!, 1),
+    d.note(tabs.get(tabId!)!, { url: "https://moved.example/49", title: "Another", generation: 1 }),
   );
   tabs.updateDeviceTabs((d) =>
-    d.note(tabId!, "https://moved.example/49", "Loading 49", tabs.get(tabId!)!, 1),
+    d.note(tabs.get(tabId!)!, {
+      url: "https://moved.example/49",
+      title: "Loading 49",
+      generation: 1,
+    }),
   );
   await vi.advanceTimersByTimeAsync(3_000);
   quiet!();
