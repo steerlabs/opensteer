@@ -111,7 +111,6 @@ import {
   recordExecutionRunChange,
   updateExecutionThread,
 } from "./execution-changes.js";
-import { refreshExecuteClaimProof } from "./personal-run-state.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import { cancelPending, requestFromRow } from "./request-store.js";
 import { messageFromRow, messageOriginFromRow, runFromRow } from "./thread-row-mappers.js";
@@ -584,8 +583,6 @@ async function claimObservedCommand(
     : claim.where("runId", "is", null);
   const command = await claim.returningAll().executeTakeFirst();
   if (!command) return null;
-  if (command.type === "run.execute" && command.runId)
-    await refreshExecuteClaimProof(transaction, command.runId);
 
   // Control commands target an already active Run and must not rewrite its
   // state. Only dispatching the original turn transitions queued -> starting.

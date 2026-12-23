@@ -1663,12 +1663,11 @@ integration("Host vertical slice", () => {
       ).resolves.toEqual({ status: "failed" });
       const persisted = await runtime.store.database
         .selectFrom("runs")
-        .select(["status", "failure", "runnerSafetyTerminal"])
+        .select(["status", "failure"])
         .where("id", "=", admittedRun.id)
         .executeTakeFirstOrThrow();
       expect(persisted).toMatchObject({
         status: "failed",
-        runnerSafetyTerminal: false,
         failure: {
           code: "dispatch_failed",
           message: "The AI engine could not be started.",
@@ -1863,13 +1862,12 @@ integration("Host vertical slice", () => {
     await expect(
       runtime.store.database
         .selectFrom("runs")
-        .select(["status", "failure", "runnerSafetyTerminal"])
+        .select(["status", "failure"])
         .where("id", "=", admittedRun.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toMatchObject({
       status: "failed",
       failure: { code: "execution_binding_expired" },
-      runnerSafetyTerminal: false,
     });
   }, 60_000);
 

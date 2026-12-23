@@ -1256,7 +1256,6 @@ export async function commitRunnerEvent(
               failure: null,
               completedAt: confirmedAt,
               stopConfirmedAt: confirmedAt,
-              runnerSafetyTerminal: true,
               revision: mutation.sequence,
             })
             .where("id", "=", run.id)

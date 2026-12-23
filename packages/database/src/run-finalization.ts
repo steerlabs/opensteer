@@ -865,7 +865,6 @@ async function finalizeRunOutcome(
     .set({
       completedAt: input.completedAt,
       terminalReplyMessageId: replyId,
-      runnerSafetyTerminal: input.source === "runner" && input.status !== "completed",
       ...(mutation ? { revision: mutation.sequence } : {}),
       failure: normalizedFailure ? jsonValue(normalizedFailure) : null,
       interruptedCause: interruptedCause ?? null,

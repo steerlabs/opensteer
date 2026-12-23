@@ -4078,30 +4078,14 @@ export async function createProviderSession(
 }
 
 /**
- * Whether a task with no active provider session lost its conversation: it had one, and the person
- * has not chosen Start fresh since (`startsFresh`). A lost conversation never gives way to a new
- * one silently, so the task takes no new work until then.
- */
-export async function conversationWasLost(
-  transaction: Transaction<DatabaseSchema>,
-  thread: Pick<ThreadRow, "id" | "startsFresh">,
-): Promise<boolean> {
-  if (thread.startsFresh) return false;
-  const prior = await transaction
-    .selectFrom("providerSessions")
-    .select("id")
-    .where("threadId", "=", thread.id)
-    .limit(1)
-    .executeTakeFirst();
-  return prior !== undefined;
-}
-
-/**
  * The one place a task's choice reaches its work. As a Run is first claimed, under the Thread
  * lock, it takes the task's account, model and access mode, and the task's provider session
  * continues, moves to the chosen account, or gives way to a new one that starts with the
  * conversation so far (`planSessionTransition`). Until then a choice is only the task's, so it
  * can change at any time and picking back loses nothing.
+ *
+ * How an earlier Run ended never refuses a later one: a message is sent once whatever became of
+ * it, and the next is a new message.
  */
 async function startRunOnTaskChoice(
   transaction: Transaction<DatabaseSchema>,
@@ -4114,14 +4098,26 @@ async function startRunOnTaskChoice(
   model?: import("@opensteer/protocol").HarnessModelDescriptor | undefined;
 }> {
   const lineage = await runContextLineageForRow(transaction, run);
-  const session =
-    (await transaction
-      .selectFrom("providerSessions")
-      .select(["id", "continuationIdentity", "harnessInstanceId", "personalContext"])
-      .where("threadId", "=", thread.id)
-      .where("active", "=", true)
-      .forNoKeyUpdate()
-      .executeTakeFirst()) ?? null;
+  const active = await transaction
+    .selectFrom("providerSessions")
+    .select([
+      "bindingGeneration",
+      "id",
+      "continuationIdentity",
+      "harnessInstanceId",
+      "personalContext",
+      "providerSessionReference",
+    ])
+    .where("threadId", "=", thread.id)
+    .where("active", "=", true)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  const session = active
+    ? {
+        ...active,
+        resumable: active.providerSessionReference !== null || active.bindingGeneration === 0,
+      }
+    : null;
   const needsCatalog =
     session !== null &&
     session.continuationIdentity !== null &&
@@ -4218,6 +4214,7 @@ async function startRunOnTaskChoice(
     transition !== "replace" ||
     !session ||
     thread.startsFresh ||
+    !session.resumable ||
     session.personalContext !== lineage.personalContext
   )
     return { run: started };
@@ -4280,14 +4277,6 @@ export async function ensureQueuedRun(
     .where("threadId", "=", thread.id)
     .where("active", "=", true)
     .executeTakeFirst();
-  if (!session && (await conversationWasLost(transaction, thread))) {
-    if (options.onInvalidSelection === "defer") return { command: null, run: null };
-    throw new OpensteerError({
-      code: "conflict",
-      message:
-        "This task's conversation is no longer available. Choose Start fresh in the AI menu to continue.",
-    });
-  }
   await lockRunProjectionRows(transaction, {
     runIds: [],
     threadIds: [thread.id],
@@ -4517,7 +4506,6 @@ export async function ensureQueuedRun(
       runOrdinal: thread.nextRunOrdinal,
       startedAt: null,
       status: "queued",
-      executeClaimState: "unclaimed",
       threadId: thread.id,
       seedInputId: seed.messageId,
       personWaited: seed.authorIsHuman,

@@ -885,7 +885,6 @@ export async function confirmThreadUnconfirmedStop(
           failure: null,
           completedAt: confirmedAt,
           stopConfirmedAt: confirmedAt,
-          runnerSafetyTerminal: true,
           revision: mutation.sequence,
         })
         .where("id", "=", runId)

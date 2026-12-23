@@ -6,14 +6,12 @@ import {
   type ExecutionNodeId,
   type GrantId,
   type MessageId,
-  type ProviderSessionId,
   type RequestId,
   type RunId,
-  type ThreadId,
 } from "@opensteer/core";
 import { sql } from "kysely";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
-import { uncertainEarlierRun, type FinishIntent } from "./personal-state-schema.js";
+import type { FinishIntent } from "./personal-state-schema.js";
 
 import { recordFinishedRunnerStatement } from "./personal-runner-receipts.js";
 import { storableText } from "./storable-json.js";
@@ -21,62 +19,6 @@ import { publishTranscriptRun } from "./execution-changes.js";
 import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
 
 type Tx = PersonalMutationTransaction;
-
-export async function hasUncertainEarlierExecution(
-  tx: Tx,
-  input: {
-    readonly threadId: ThreadId;
-    readonly providerSessionId: ProviderSessionId;
-    readonly runOrdinal: number;
-    readonly stateLayout: "thread" | "session";
-    readonly hasNativeReference: boolean;
-  },
-) {
-  const prior = tx
-    .selectFrom("runs")
-    .select("id")
-    .where("runOrdinal", "<", input.runOrdinal)
-    .$if(input.stateLayout === "thread", (query) => query.where("threadId", "=", input.threadId))
-    .$if(input.stateLayout === "session", (query) =>
-      query.where("providerSessionId", "=", input.providerSessionId),
-    )
-    .limit(1);
-  if (await prior.where(sql<boolean>`${sql.raw(uncertainEarlierRun)}`).executeTakeFirst())
-    return true;
-  if (input.hasNativeReference) return false;
-  if (await prior.where("startedAt", "is not", null).executeTakeFirst()) return true;
-  return (
-    input.stateLayout === "thread" &&
-    Boolean(
-      await tx
-        .selectFrom("providerSessions")
-        .select("id")
-        .where("threadId", "=", input.threadId)
-        .where("id", "!=", input.providerSessionId)
-        .where("providerSessionReference", "is not", null)
-        .limit(1)
-        .executeTakeFirst(),
-    )
-  );
-}
-
-export async function refreshExecuteClaimProof(tx: Tx, runId: RunId) {
-  await tx
-    .updateTable("runs")
-    .set({
-      executeClaimState: sql<"unclaimed" | "claimed" | "not-created">`(
-        select case
-          when count(*) = 0 then 'not-created'
-          when bool_or(attempts = 0) then 'unclaimed'
-          else 'claimed'
-        end
-        from commands
-        where run_id = ${runId} and type = 'run.execute'
-      )`,
-    })
-    .where("id", "=", runId)
-    .execute();
-}
 
 export async function readFinishChildren(
   tx: Tx,

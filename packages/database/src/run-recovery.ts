@@ -4,11 +4,7 @@ import {
   publishExecutionInput,
   updateExecutionThread,
 } from "./execution-changes.js";
-import {
-  beginPersonalRunFinish,
-  refreshExecuteClaimProof,
-  readFinishChildren,
-} from "./personal-run-state.js";
+import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
 import { createHash } from "node:crypto";
 import {
   createId,
@@ -596,7 +592,6 @@ export async function completeRunReplacement(
       type: "run.execute",
     })
     .execute();
-  await refreshExecuteClaimProof(tx, run.id);
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,
@@ -829,7 +824,6 @@ export async function recoverPreStartBrokenSessionTransaction(
     })
     .execute();
 
-  await refreshExecuteClaimProof(tx, run.id);
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,
