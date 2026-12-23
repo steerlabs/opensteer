@@ -565,7 +565,10 @@ export function bindLocalTabs(
       while (current() && !signal.aborted) {
         dirty = false;
         const { tabs, closedTabs, receipts } = batch();
-        if (!tabs.length && !closedTabs.length && !receipts.length) break;
+        if (!tabs.length && !closedTabs.length && !receipts.length) {
+          retryMs = 0;
+          break;
+        }
         const result = await client.syncLocalTabs(
           {
             runnerId: RunnerIdSchema.parse(manager.runnerId),
