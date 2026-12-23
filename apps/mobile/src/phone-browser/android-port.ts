@@ -12,11 +12,14 @@ export function composeAndroidBrowserPort(
   return {
     ...wrappedPhoneBrowserViews(views, invoke),
     async initialize(input) {
-      const viewQualification = await invoke(() => views.initialize(input));
-      const epoch = views.currentEpoch?.() ?? viewQualification.epoch ?? input.epoch;
-      const qualification = await invoke(() => connection.initialize({ ...input, epoch }));
-      const latestEpoch = views.currentEpoch?.() ?? qualification.epoch ?? epoch;
-      return { ...qualification, epoch: latestEpoch };
+      const identity = await invoke(() => views.initialize(input));
+      return { ...identity, epoch: views.currentEpoch?.() ?? identity.epoch ?? input.epoch };
+    },
+    async qualify(input) {
+      await invoke(() => views.qualify(input));
+      const qualification = await invoke(() => connection.initialize(input));
+      const epoch = views.currentEpoch?.() ?? qualification.epoch ?? input.epoch;
+      return { ...qualification, epoch };
     },
     fence: (reason) => connection.fence(reason),
     async setForeground(input) {

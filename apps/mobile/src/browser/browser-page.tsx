@@ -5,7 +5,6 @@ import { useTabZoom } from "../shell/tab-zoom.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { readPageCandidate } from "@opensteer/client/composer-shelf";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserErrorPage } from "./browser-error-page.js";
 import { HistorySheet, type HistoryDirection } from "./history-sheet.js";
 import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
@@ -26,7 +25,6 @@ import {
   browserSiteForTab,
   browserTabTitle,
   browserViewState,
-  parseNavigationInput,
   webSearchUrl,
   type BrowserCommand,
   type BrowserSessionSummary,
@@ -40,6 +38,7 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -47,10 +46,11 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   AccessibilityInfo,
   Alert,
+  BackHandler,
   I18nManager,
   Linking,
   Platform,
@@ -109,10 +109,11 @@ import {
 } from "../ui/pane.js";
 import { physicalInset, physicalMargin } from "../ui/physical-edges.js";
 import { AppText, Notice } from "../ui/primitives.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 import { useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
-import { AddressCapsule, AddressEditor, AddressField, OpenTabSuggestions } from "./address-bar.js";
+import { AddressCapsule } from "./address-bar.js";
 import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
@@ -127,18 +128,20 @@ import { ChromeSignInAction } from "./chrome-sign-in-action.js";
 import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
-import { pageSite, viewedPage } from "./surface-route.js";
-import { usePlaceStanding } from "./place-agents.js";
-import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
+import { pageSite, viewedPage, type TabRoute } from "./surface-route.js";
+import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
+import { ToolbarDock, useNativeBarAway, usePlaceAction } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
-import { headBarGap } from "./toolbar-model.js";
+import { headBarGap, pageBarRoom } from "./toolbar-model.js";
 import { PageRail } from "./page-rail.js";
+import { openerOf } from "./popup-openers.js";
+import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
-import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.js";
+import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarGroup, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
 import { failureWords, refusal } from "../ui/client-feedback.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
@@ -170,6 +173,8 @@ const fitBand = 0.15;
 const fitWordsWidth = 160;
 /** How far a page can be pinched in: enough to read a desktop page's small print. */
 const maxZoom = 4;
+/** What holding Back or Forward does, for a screen reader. */
+const holdHint = "Hold for this tab’s history";
 
 /** Where a page runs, when that is another device than the one in the person's hand. */
 export interface PageDevice {
@@ -182,13 +187,15 @@ export interface PageDevice {
 
 /**
  * One browser page, used as Safari is used on a phone: the page as large as
- * its place allows, with one bar and nothing else around it: the way out, the
- * page's address with the agent leading the tab under it, Ask, the tabs and
- * ⋯. It sits under the page, with the page's history in ⋯, and first there
- * the device the page runs on where that is not this phone; where the page has
- * a regular width it sits over it instead, with Back and Forward beside the
- * address, as Safari on iPad has it. While an agent in the tab waits on the
- * person, a banner at the page's foot says so, with Answer.
+ * its place allows, with one bar and nothing else around it: Back, and Forward
+ * while there is somewhere to go, through the page's own history and never out
+ * of the browser; the page's address, with Ask and ⋯ in its capsule; then the
+ * way out to the conversation side of the app, and Tabs. The same bar stands
+ * while a page loads, fails or comes back, on this phone or streamed. It sits
+ * under the page, and over it where the page has a regular width; beside
+ * iPhone Duo's vertical bar only the address does, and the rest stand in that
+ * column. While an agent in the tab waits on the person, a banner at the
+ * page's foot says so, with Answer.
  *
  * Unless a Thread is beside it, the bar floats over the page, shrinks to a
  * small pill as the person reads down and returns as they head back, whether
@@ -233,10 +240,14 @@ export function BrowserPage(props: {
    */
   readonly localExpired?: boolean;
   readonly tabId: string;
-  readonly editAddress: boolean;
+  /** Where this page's search sent it, until it has gone there. */
+  readonly goTo: TabRoute["goTo"];
+  readonly onWent: () => void;
+  /** Opens search: on this page's address, or for a new tab. */
+  readonly onSearch: (address: string | null) => void;
   /** A new tab of this browser's profile, at this address, opened by the person. */
   readonly onOpenTab: (url: string) => void;
-  /** Another tab of this browser, chosen from its address or its suggestions. */
+  /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
   readonly arrival?: -1 | 0 | 1;
@@ -273,7 +284,8 @@ export function BrowserPage(props: {
   // has answered (or never had) is never brought back by an older word of the Host's.
   const dialog = local && localPresentation !== null ? localPresentation.dialog : hostDialog;
   const [prompt, setPrompt] = useState<{ readonly id: string; readonly text: string } | null>(null);
-  const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
+  const suggested = (dialog !== null && local && localPresentation?.dialogDefault) || "";
+  const promptText = prompt !== null && prompt.id === dialog?.id ? prompt.text : suggested;
   // This tab's own row (ignoring progress-only patches), and the exact page a viewer holds.
   const listed = useTabChrome(hostClient, tabId);
 
@@ -305,9 +317,6 @@ export function BrowserPage(props: {
             documentId: viewer?.documentId ?? null,
             loading: viewer?.loading ?? false,
             navigationFailed: viewer?.navigationFailed ?? false,
-            // Until the page is shown, both directions stay offered.
-            canGoBack: viewer?.canGoBack ?? true,
-            canGoForward: viewer?.canGoForward ?? true,
           }
         : undefined,
     [listed, viewer],
@@ -399,11 +408,6 @@ export function BrowserPage(props: {
   const [showHistory, setShowHistory] = useState<HistoryDirection | null>(null);
   const shield = !foreground && local && (localPresentation?.isGuest ?? listed?.profile === null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [addressOpen, setAddressOpen] = useState(props.editAddress);
-  // Null shows the page's own address; anything else is the person's, kept
-  // until they go there or put it away.
-  const [addressDraft, setAddressDraft] = useState<string | null>(null);
-  const draftValue = addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl);
   const proxy = useRef<NativeEditingProxyHandle>(null);
   const menuInteraction = useRef(0);
   useEffect(
@@ -602,11 +606,7 @@ export function BrowserPage(props: {
   // A page on this phone answers its own controls while its browser holds it live, and until a
   // long time offline pauses it: the Host is not asked, and need not be there.
   const localReady =
-    local &&
-    localManager !== null &&
-    localPresentation !== null &&
-    localPresentation.live &&
-    localPresentation.offlineStanding !== "offline-expired";
+    local && localManager !== null && localPresentation !== null && localPresentation.mount;
   const ready = props.hosted
     ? interactive && !!hostedTab && props.hosted.state.phase === "live"
     : local
@@ -672,10 +672,7 @@ export function BrowserPage(props: {
   useEffect(() => () => onViewing(null), [onViewing]);
   // A page's prompt takes the keyboard too, so its answer and buttons stay above it.
   const prompting = dialog?.type === "prompt";
-  useEffect(
-    () => onTyping(typing || addressOpen || prompting),
-    [addressOpen, onTyping, prompting, typing],
-  );
+  useEffect(() => onTyping(typing || prompting), [onTyping, prompting, typing]);
 
   // The page's place: its width, whether it is regular, and the room it rests
   // in. The resting room is kept while the keyboard is up, so the page keeps
@@ -686,7 +683,7 @@ export function BrowserPage(props: {
   const regular = pageWidth >= regularWidth;
   const [room, setRoom] = useState({ height: 0, width: 0 });
   const [visibleHeight, setVisibleHeight] = useState(0);
-  const lifted = typing || addressOpen || prompting;
+  const lifted = typing || prompting;
   const onStage = (event: LayoutChangeEvent) => {
     reportStage();
     const { height, width: stageWidth } = event.nativeEvent.layout;
@@ -811,85 +808,89 @@ export function BrowserPage(props: {
   };
   latestSend.current = send;
   const retryFailedUrl = !crashed ? (navigationError?.failedUrl ?? null) : null;
-  const retryPage = useCallback(() => {
-    if (retryFailedUrl) latestSend.current({ type: "navigation.go", url: retryFailedUrl });
-    else latestSend.current({ type: "navigation.reload" });
-  }, [retryFailedUrl]);
+  // What a failed page's own buttons asked for, kept until the page can take it: a page still
+  // coming back never leaves its button dead.
+  const asked = useRef<BrowserCommand | null>(null);
+  const askPage = useCallback((command: BrowserCommand) => {
+    asked.current = latestSend.current(command) ? null : command;
+  }, []);
+  const retryPage = useCallback(
+    () =>
+      askPage(
+        retryFailedUrl
+          ? { type: "navigation.go", url: retryFailedUrl }
+          : { type: "navigation.reload" },
+      ),
+    [askPage, retryFailedUrl],
+  );
+  const leaveFailedPage = useCallback(() => askPage({ type: "navigation.back" }), [askPage]);
   const navigateBack = useCallback(() => {
     void latestSend.current({ type: "navigation.back" });
   }, []);
   const navigateForward = useCallback(() => {
     void latestSend.current({ type: "navigation.forward" });
   }, []);
-  const searchErrorHost = useCallback((host: string) => {
-    void latestSend.current({ type: "navigation.go", url: webSearchUrl(host) });
+  const stopPage = useCallback(() => {
+    void latestSend.current({ type: "navigation.stop" });
   }, []);
-  const openAddressEditor = useCallback(() => setAddressOpen(true), []);
+  const searchErrorHost = useCallback(
+    (host: string) => askPage({ type: "navigation.go", url: webSearchUrl(host) }),
+    [askPage],
+  );
+  const { goTo, onSearch, onWent } = props;
+  const editAddress = useCallback(
+    () => onSearch(addressUrl === "about:blank" ? "" : addressUrl),
+    [addressUrl, onSearch],
+  );
   const showBackHistory = useCallback(() => setShowHistory("back"), []);
   const showForwardHistory = useCallback(() => setShowHistory("forward"), []);
   const onPageLayout = useCallback((event: LayoutChangeEvent) => {
     setWidth(event.nativeEvent.layout.width);
   }, []);
-  // A return to service may precede admission of the remote control channel. Keep the retry
-  // until the page can actually take it, and never loop on a repeated offline error.
-  const link = useRef({ connected: props.connected, network });
-  const retryWhenReady = useRef(false);
+  // A page that failed offline loads again once the connection returns, which may precede the
+  // page's own readiness. It never loops on a repeated offline error, and an address chosen in
+  // search goes instead of it.
+  const failedUrl = navigationError?.failedUrl ?? null;
+  const link = useRef({ connected: props.connected, failedUrl, network });
   useEffect(() => {
     const previous = link.current;
-    link.current = { connected: props.connected, network };
-    if (navigationError?.kind !== "offline" || crashed) {
-      retryWhenReady.current = false;
+    link.current = { connected: props.connected, failedUrl, network };
+    // What was asked of one failure is never sent to the next.
+    if (previous.failedUrl !== failedUrl) asked.current = null;
+    if (!failed || goTo !== undefined) {
+      asked.current = null;
       return;
     }
     if (
-      (!previous.connected && props.connected) ||
-      (previous.network !== "online" && network === "online")
+      navigationError?.kind === "offline" &&
+      !crashed &&
+      ((!previous.connected && props.connected) ||
+        (previous.network !== "online" && network === "online"))
     )
-      retryWhenReady.current = true;
-    if (retryWhenReady.current && interactive && ready && network !== "offline") {
-      retryWhenReady.current = false;
-      latestSend.current({ type: "navigation.go", url: navigationError.failedUrl });
-    }
-  }, [crashed, interactive, navigationError, network, props.connected, ready]);
-  // The address is editable during activation. Only an explicit submission
-  // can navigate, and a later edit, cancel or tab switch supersedes it.
-  const submitted = useRef<string | null>(null);
-  const changeDraft = (text: string | null) => {
-    submitted.current = null;
-    setAddressDraft(text);
-  };
-  const go = useCallback((url: string) => {
-    if (!latestSend.current({ type: "navigation.go", url, typed: true })) return;
-    setProblem(null);
-    setAddressDraft(null);
-    setAddressOpen(false);
-  }, []);
+      asked.current ??= { type: "navigation.go", url: navigationError.failedUrl };
+    if (asked.current && interactive && ready) askPage(asked.current);
+  }, [
+    askPage,
+    crashed,
+    failed,
+    failedUrl,
+    goTo,
+    interactive,
+    navigationError,
+    network,
+    props.connected,
+    ready,
+  ]);
+  // An address chosen while the page was still coming back waits for it, and is sent once.
+  const sent = useRef<TabRoute["goTo"]>(undefined);
   useEffect(() => {
-    if (!interactive || !addressOpen || !props.connected) submitted.current = null;
-    if (!ready || submitted.current === null) return;
-    const url = submitted.current;
-    submitted.current = null;
-    go(url);
-  }, [addressOpen, go, interactive, props.connected, ready]);
-  const navigate = () => {
-    const address = draftValue.trim();
-    if (!address) return;
-    const parsed = address === "about:blank" ? null : parseNavigationInput(address);
-    const url =
-      address === "about:blank"
-        ? address
-        : parsed?.kind === "url"
-          ? parsed.url
-          : parsed?.kind === "search"
-            ? webSearchUrl(parsed.query)
-            : null;
-    if (url === null) {
-      setProblem("Enter a valid website address.");
-      return;
-    }
-    if (ready) go(url);
-    else if (interactive && props.connected) submitted.current = url;
-  };
+    if (goTo === undefined || goTo === sent.current || !interactive || !ready) return;
+    const { typed, url } = goTo;
+    if (!latestSend.current({ type: "navigation.go", url, ...(typed ? { typed } : {}) })) return;
+    sent.current = goTo;
+    setProblem(null);
+    onWent();
+  }, [goTo, interactive, onWent, ready]);
   // Closing takes the tab off the list; an agent working in it keeps working.
   const closeTab = () => {
     const closing = closeOnPhone(hostClient, surfaceId);
@@ -908,9 +909,7 @@ export function BrowserPage(props: {
       })
       .catch((error: unknown) => setProblem(failureWords(error, tabActionSpecs.close)));
   };
-  const openTab = () => {
-    props.onOpenTab("about:blank");
-  };
+  const openTab = () => onSearch(null);
   // Only an explicit choice can take over the size from a second viewer or an agent.
   const setPageLayout = (desktop: boolean) => {
     const next = pageViewport(rested, supportsMobile, desktop);
@@ -952,18 +951,10 @@ export function BrowserPage(props: {
       (opening
         ? props.pendingStatus == null
         : (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false));
-  // A browser that reports where its history goes says so; one that does not
-  // leaves both ways open, as it did before it could say. This phone's own browser always says.
-  const canGoBack = hostedTab
-    ? hostedTab.canGoBack
-    : localPresentation
-      ? localPresentation.canGoBack
-      : viewer?.canGoBack !== false;
-  const canGoForward = hostedTab
-    ? hostedTab.canGoForward
-    : localPresentation
-      ? localPresentation.canGoForward
-      : viewer?.canGoForward !== false;
+  // Whichever browser draws the page says where its history goes; until it does, nowhere is offered.
+  const directions = hostedTab ?? localPresentation ?? viewer;
+  const canGoBack = ready && directions?.canGoBack === true;
+  const canGoForward = ready && directions?.canGoForward === true;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -985,9 +976,22 @@ export function BrowserPage(props: {
       );
     }) as readonly string[];
   }, [browser, hostClient, strip, tabId]);
-  const tabs = useTabSuggestions(hostClient, addressOpen);
-  const otherTabs = useMemo(() => tabs.filter(({ id }) => id !== tabId), [tabId, tabs]);
   const position = useMemo(() => tabIds.indexOf(tabId), [tabId, tabIds]);
+  // At the first page of its history, Back leaves a popup for the page that opened it. Closing the
+  // popup returns there; one its row says is held, by a name known here or not, is only left.
+  const opener = openerOf(hostClient, surfaceId);
+  const leavePopup =
+    opener === null
+      ? null
+      : () =>
+          hostClient.getSnapshot().tabs.get(surfaceId)?.usedBy.length
+            ? onSwitchTab(opener)
+            : closeTab();
+  const back = canGoBack
+    ? navigateBack
+    : ready && directions?.canGoBack === false
+      ? leavePopup
+      : null;
   const fitted =
     picture.height > 0 &&
     Math.abs(picture.width - rested.width) <= 2 &&
@@ -1092,14 +1096,7 @@ export function BrowserPage(props: {
     !!passwordSave && !passwordSave.result && passwordSave.offer.offer.kind === "save";
   const floating = useFloatingBar(
     edge,
-    !floats ||
-      addressOpen ||
-      dialog !== null ||
-      signingIn ||
-      offline.cover ||
-      failed ||
-      typing ||
-      offeringSave,
+    !floats || dialog !== null || signingIn || offline.cover || failed || typing || offeringSave,
   );
   // A streamed page's ends are known only where it runs: a new document arriving brings its bar
   // back whole, as reaching the top of a page on this phone does.
@@ -1109,6 +1106,41 @@ export function BrowserPage(props: {
     if (streamedDocument !== null) expandBar();
   }, [expandBar, streamedDocument]);
   const focused = useIsFocused();
+  // This phone's own page needs no Home.
+  useConnectionInBar(local ? hostClient.connection : null);
+  // The page's leading edge is its own history's, at its first page too, as Safari's is: the
+  // screen's swipe never takes the person out of the browser.
+  const stack = useNavigation();
+  useLayoutEffect(() => {
+    if (Platform.OS !== "ios") return;
+    stack.setOptions({ gestureEnabled: false });
+    return () => stack.setOptions({ gestureEnabled: true });
+  }, [stack]);
+  const answerDialog = (accept: boolean) => {
+    if (dialog === null) return;
+    send({
+      type: "dialog.respond",
+      accept,
+      dialogId: dialog.id,
+      ...(accept && dialog.type === "prompt" ? { promptText } : {}),
+    });
+  };
+  // Android's Back dismisses the page's dialog, goes where the bar's does, and then out as any
+  // screen's does.
+  // The sidebar's drawer over the page is what the person sees, and closes first.
+  const covered = useSidebarVisible();
+  const goBack = dialog === null ? back : () => answerDialog(false);
+  const takesBack = Platform.OS === "android" && goBack !== null && interactive && !covered;
+  const latestBack = useRef(goBack);
+  latestBack.current = goBack;
+  useEffect(() => {
+    if (!takesBack) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      latestBack.current?.();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [takesBack]);
   const paneInView = usePaneInView();
   const paneGeometry = usePaneGeometry();
   const liveBand = useTopBand();
@@ -1120,7 +1152,6 @@ export function BrowserPage(props: {
     top &&
     focused &&
     paneInView &&
-    !addressOpen &&
     dialog === null &&
     !signingIn &&
     !offline.cover &&
@@ -1150,7 +1181,9 @@ export function BrowserPage(props: {
     useNativeLayoutMetrics(),
   );
   const rail = useRailDock();
-  const standing = usePlaceStanding(hostClient, tabId);
+  const here = useRankedPlaceAgents(hostClient, tabId);
+  const agents = here.agents.length > 0 || here.unnamedActing;
+  const standing = leadPlaceStanding(here);
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
@@ -1168,9 +1201,8 @@ export function BrowserPage(props: {
   const onHeadHeight = useCallback((height: number) => {
     setLiveHeadHeight((current) => (current === height ? current : height));
   }, []);
-  const holdChromeHeight = addressOpen || veilHolding;
-  const footHeight = useHeld(liveFootHeight, holdChromeHeight);
-  const headHeight = useHeld(liveHeadHeight, holdChromeHeight);
+  const footHeight = useHeld(liveFootHeight, veilHolding);
+  const headHeight = useHeld(liveHeadHeight, veilHolding);
   const headRegion = band.inBand
     ? band.under
     : headHeight > 0
@@ -1260,11 +1292,14 @@ export function BrowserPage(props: {
       top,
     ],
   );
-  // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
   const barWidth =
     width > 0
       ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))
       : null;
+  // Beside the rail the bar holds the address alone.
+  const { forward: forwardShown, pill } = rail
+    ? { forward: canGoForward, pill: "words" as const }
+    : pageBarRoom({ agents, fontScale, forward: canGoForward, width: barWidth });
   const swipe = useTabSwipe(
     interactive && position > 0 ? tabIds[position - 1] : undefined,
     interactive && position >= 0 ? tabIds[position + 1] : undefined,
@@ -1272,7 +1307,7 @@ export function BrowserPage(props: {
     onSwitchTab,
   );
   const voice = useVoiceAction();
-  const tabsInMore = useTabsInMore(barWidth, rail ? "rail" : "bar");
+  const placeAction = usePlaceAction();
   const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
     [
@@ -1286,43 +1321,26 @@ export function BrowserPage(props: {
               onPress: device.onOpen,
             } satisfies NativeMenuOption,
           ]),
-      {
-        disabled: !ready,
-        icon: "arrow.clockwise",
-        id: "reload",
-        label: "Reload",
-        onPress: retryPage,
-      },
-      ...(regular
-        ? []
-        : [
+      ready && loading
+        ? { icon: "xmark", id: "stop", label: "Stop", onPress: stopPage }
+        : {
+            disabled: !ready,
+            icon: "arrow.clockwise",
+            id: "reload",
+            label: "Reload",
+            onPress: retryPage,
+          },
+      ...(canGoForward && !forwardShown
+        ? [
             {
-              disabled: !ready || !canGoBack,
-              icon: "chevron.backward",
-              id: "back",
-              label: "Back",
-              onPress: () => void send({ type: "navigation.back" }),
-            } satisfies NativeMenuOption,
-            {
-              disabled: !ready || !canGoForward,
               icon: "chevron.forward",
               id: "forward",
               label: "Forward",
-              onPress: () => void send({ type: "navigation.forward" }),
-            } satisfies NativeMenuOption,
-          ]),
-      ...(props.hosted?.menu ?? []),
-      ...(hasHistory
-        ? [
-            {
-              disabled: !ready,
-              icon: "clock",
-              id: "history",
-              label: "Tab history",
-              onPress: () => setShowHistory("all"),
+              onPress: navigateForward,
             } satisfies NativeMenuOption,
           ]
         : []),
+      ...(props.hosted?.menu ?? []),
       {
         disabled: !local && !channelReady,
         icon: "plus.square.on.square",
@@ -1386,7 +1404,18 @@ export function BrowserPage(props: {
             onPress: () => setSigningIn(true),
           },
         ],
-    tabsInMore === null ? [] : [tabsInMore],
+    pill !== "none" || pair !== null || placeAction === null
+      ? []
+      : [
+          agents
+            ? {
+                icon: "bubble.left",
+                id: "agents",
+                label: "In this tab",
+                onPress: placeAction.onShowAgents,
+              }
+            : { icon: "bubble.left", id: "ask", label: "Ask", onPress: placeAction.onAsk },
+        ],
     voice ? [{ id: "voice", ...voice }] : [],
     ...(pair?.menu ?? []),
 
@@ -1408,119 +1437,54 @@ export function BrowserPage(props: {
   const hasBackHistory = hasHistory && history.entries.some((entry) => entry.index < history.index);
   const hasForwardHistory =
     hasHistory && history.entries.some((entry) => entry.index > history.index);
-  const backButton = useMemo(
-    () =>
-      regular
-        ? {
-            enabled: ready && canGoBack,
-            onPress: navigateBack,
-            onLongPress: hasBackHistory ? showBackHistory : undefined,
-          }
-        : null,
-    [canGoBack, hasBackHistory, navigateBack, ready, regular, showBackHistory],
-  );
-  const forwardButton = useMemo(
-    () =>
-      regular
-        ? {
-            enabled: ready && canGoForward,
-            onLongPress: hasForwardHistory ? showForwardHistory : undefined,
-            onPress: navigateForward,
-          }
-        : null,
-    [canGoForward, hasForwardHistory, navigateForward, ready, regular, showForwardHistory],
+  const pageHistory = (
+    <ToolbarGroup accessibilityLabel="Page history" axis={rail ? "vertical" : "horizontal"}>
+      <ToolbarButton
+        disabled={back === null}
+        label="Back"
+        onPress={back ?? navigateBack}
+        symbol={rtl ? "chevron.right" : "chevron.left"}
+        {...(hasBackHistory ? { accessibilityHint: holdHint, onLongPress: showBackHistory } : {})}
+      />
+      {forwardShown ? (
+        <ToolbarButton
+          label="Forward"
+          onPress={navigateForward}
+          symbol={rtl ? "chevron.left" : "chevron.right"}
+          {...(hasForwardHistory
+            ? { accessibilityHint: holdHint, onLongPress: showForwardHistory }
+            : {})}
+        />
+      ) : null}
+    </ToolbarGroup>
   );
   const addressCapsule = (
     <AddressCapsule
       place={place}
       acting={acting}
       arriving={arrival !== 0}
-      back={backButton}
-      favicon={failed || navigation?.pendingUrl ? null : (liveTab?.favicon ?? null)}
-      forward={forwardButton}
-      hideAgentPill={pair !== null}
+      pill={pair === null ? pill : "none"}
       loading={loading}
       localManager={localManager}
+      menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}
       progress={viewer?.progress ?? null}
-      onEdit={openAddressEditor}
+      onEdit={editAddress}
       swipe={swipe}
-      secure={
-        !navigationFailed &&
-        !navigation?.pendingUrl &&
-        (navigation?.security ? navigation.security === "https" : addressUrl.startsWith("https://"))
-      }
       site={site}
       wide={regular}
     />
   );
-  const more = <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />;
-  const bar = (
+  const toolbar = (
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
-      <ToolbarLeave />
+      {rail ? null : pageHistory}
       {addressCapsule}
-      {rail ? null : <ToolbarTabs width={barWidth} />}
-      {rail ? null : more}
+      {rail ? null : <ToolbarDock axis="horizontal" />}
     </Toolbar>
   );
-  const cancelAddress = () => {
-    changeDraft(null);
-    setAddressOpen(false);
-  };
-  const switchFromEditor = (next: string) => {
-    changeDraft(null);
-    setAddressOpen(false);
-    onSwitchTab(next);
-  };
-  const topAddressField = (
-    <AddressField
-      draft={draftValue}
-      editable
-      inTopRow
-      onCancel={cancelAddress}
-      onChange={changeDraft}
-      onGo={navigate}
-    />
-  );
-  const editor = (
-    <AddressEditor
-      draft={draftValue}
-      editable
-      onCancel={cancelAddress}
-      onChange={changeDraft}
-      onGo={navigate}
-      onSwitch={switchFromEditor}
-      tabs={otherTabs}
-      under={false}
-    />
-  );
-  const topSuggestionsOverlay =
-    top && addressOpen ? (
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.suggestionsOverlay,
-          {
-            left: heldInsets.left + space[12],
-            right: heldInsets.right + space[12],
-            top: headRegion + space[8],
-          },
-        ]}
-        testID="address-suggestions-overlay"
-      >
-        <OpenTabSuggestions draft={draftValue} onSwitch={switchFromEditor} tabs={otherTabs} />
-      </View>
-    ) : null;
   const keyboardOpen = typing && ready && editable && tab !== undefined;
-  const railShown = rail !== null && !keyboardUp && !addressOpen && !keyboardOpen;
+  const railShown = rail !== null && !keyboardUp && !keyboardOpen;
   const railNode =
-    rail === null ? null : (
-      <PageRail
-        more={more}
-        rail={rail}
-        shown={railShown}
-        tabs={<ToolbarTabs placement="rail" width={null} />}
-      />
-    );
+    rail === null ? null : <PageRail history={pageHistory} rail={rail} shown={railShown} />;
 
   // Where a streamed page stands. It cannot scroll beneath the status bar, nor the band a floating
   // head stands in, so it starts below them (`streamTop`). Under a floating head it rests below
@@ -1543,7 +1507,9 @@ export function BrowserPage(props: {
   useEffect(() => {
     slide.value = withTiming(slideTo, { duration: duration.enter });
   }, [slide, slideTo]);
-  const zoom = usePageZoom(picture, pictureTop, keyboardOpen || addressOpen);
+  const zoom = usePageZoom(picture, pictureTop, keyboardOpen);
+  const edgeBack = useEdgeBack(Platform.OS === "ios" && canGoBack, rtl, navigateBack);
+  const stageGesture = useSimultaneousGestures(zoom.gesture, edgeBack);
   const offer =
     ready && tab !== undefined && !autoFit && !lifted && !zoom.zoomed
       ? fitOffer(clear, picture)
@@ -1571,14 +1537,7 @@ export function BrowserPage(props: {
       <PageDialog
         channelReady={localReady || channelReady}
         dialog={dialog}
-        onAnswer={(accept) =>
-          send({
-            type: "dialog.respond",
-            accept,
-            dialogId: dialog.id,
-            ...(accept && dialog.type === "prompt" ? { promptText } : {}),
-          })
-        }
+        onAnswer={answerDialog}
         onPrompt={(text) => setPrompt({ id: dialog.id, text })}
         promptText={promptText}
         site={site}
@@ -1600,10 +1559,9 @@ export function BrowserPage(props: {
     <BrowserErrorPage
       error={navigationError}
       crashed={crashed}
-      ready={ready}
       top={chrome?.barInsets?.top ?? pageHead}
       bottom={chrome?.barInsets?.bottom ?? (floats ? pageFoot : 0)}
-      onBack={canGoBack ? navigateBack : null}
+      onBack={directions?.canGoBack === false ? null : leaveFailedPage}
       onRetry={retryPage}
       onSearch={searchErrorHost}
     />
@@ -1620,9 +1578,9 @@ export function BrowserPage(props: {
     floats && top ? (
       <PageEdge
         band={band}
-        bar={addressOpen ? topAddressField : bar}
+        bar={toolbar}
         edge="top"
-        floating={addressOpen ? null : floating}
+        floating={floating}
         label={expandLabel}
         onExpand={restoreBar}
         onHeight={onHeadHeight}
@@ -1631,10 +1589,10 @@ export function BrowserPage(props: {
     ) : null;
   const footEdge = (lead: ReactNode) => (
     <PageEdge
-      bar={top ? null : addressOpen ? editor : bar}
+      bar={top ? null : toolbar}
       edge="bottom"
       edgeRef={footView}
-      floating={floats && !top && !addressOpen ? floating : null}
+      floating={floats && !top ? floating : null}
       label={expandLabel}
       lead={lead}
       onExpand={restoreBar}
@@ -1655,7 +1613,7 @@ export function BrowserPage(props: {
             onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
             testID="page-head"
           >
-            {addressOpen ? topAddressField : bar}
+            {toolbar}
           </TopBandRow>
         ) : null}
         <View style={styles.native} testID="local-page">
@@ -1691,14 +1649,6 @@ export function BrowserPage(props: {
               {props.notices}
             </View>
           )}
-          {addressOpen ? (
-            <Pressable
-              accessibilityLabel="Keep this page"
-              accessibilityRole="button"
-              onPress={cancelAddress}
-              style={styles.dim}
-            />
-          ) : null}
           {floatingHead}
           {footEdge(
             <>
@@ -1718,7 +1668,6 @@ export function BrowserPage(props: {
             </>,
           )}
         </View>
-        {topSuggestionsOverlay}
         {railNode}
         {historySheet}
         {shield ? (
@@ -1750,7 +1699,7 @@ export function BrowserPage(props: {
           onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
           testID="page-head"
         >
-          {addressOpen ? topAddressField : bar}
+          {toolbar}
         </TopBandRow>
       ) : streamTop > 0 ? (
         <View style={{ height: streamTop }} />
@@ -1764,7 +1713,7 @@ export function BrowserPage(props: {
         ]}
         testID="page-column"
       >
-        <GestureDetector gesture={zoom.gesture}>
+        <GestureDetector gesture={stageGesture}>
           <View
             ref={stage}
             collapsable={false}
@@ -1791,7 +1740,7 @@ export function BrowserPage(props: {
                     documentId={liveTab?.documentId}
                     hostClient={hostClient}
                     interactive
-                    inputEnabled={interactive && !addressOpen && !failed && pageMenu === null}
+                    inputEnabled={interactive && !failed && pageMenu === null}
                     inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
                     label={label}
                     onPageSize={onPageSize}
@@ -1813,8 +1762,6 @@ export function BrowserPage(props: {
                     }}
                     {...(floats ? { onTravel: floating.onTravel } : {})}
                     onTap={() => {
-                      setAddressOpen(false);
-                      setAddressDraft(null);
                       setPageFocused(true);
                       // A page that reports its fields keeps the keyboard up from one
                       // field to the next and puts it away when nothing has focus.
@@ -1852,17 +1799,6 @@ export function BrowserPage(props: {
               </Animated.View>
             ) : null}
             {errorPage}
-            {addressOpen ? (
-              <Pressable
-                accessibilityLabel="Keep this page"
-                accessibilityRole="button"
-                onPress={() => {
-                  setAddressDraft(null);
-                  setAddressOpen(false);
-                }}
-                style={styles.dim}
-              />
-            ) : null}
             {(props.notices === null || props.notices === undefined) &&
             pageProblem === null &&
             !feed.inputError &&
@@ -1992,7 +1928,7 @@ export function BrowserPage(props: {
             {banner.row}
           </View>
         </GestureDetector>
-        {ready && tab !== undefined && !addressOpen && !dialog && !signingIn ? (
+        {ready && tab !== undefined && !dialog && !signingIn ? (
           <PageTyping
             ref={proxy}
             focused={pageFocused}
@@ -2029,7 +1965,6 @@ export function BrowserPage(props: {
             </>,
           )
         : null}
-      {topSuggestionsOverlay}
       {railNode}
     </View>
   );
@@ -2160,6 +2095,28 @@ function usePageZoom(
 }
 
 const settle = { damping: 24, stiffness: 240 } as const;
+
+/**
+ * A swipe in from the leading edge of a page streamed from elsewhere goes back through its history,
+ * as this phone's own browser does over a page it draws.
+ */
+function useEdgeBack(enabled: boolean, rtl: boolean, onBack: () => void) {
+  return usePanGesture({
+    activeOffsetX: rtl ? -edgeWidth : edgeWidth,
+    enabled,
+    failOffsetY: [-edgeWidth, edgeWidth],
+    hitSlop: rtl ? { right: 0, width: edgeWidth } : { left: 0, width: edgeWidth },
+    maxPointers: 1,
+    onDeactivate: (event) => {
+      "worklet";
+      const travel = rtl ? -event.translationX : event.translationX;
+      if (!event.canceled && travel > 3 * edgeWidth) scheduleOnRN(onBack);
+    },
+  });
+}
+
+/** How near the edge the system's own back swipe starts. */
+const edgeWidth = 20;
 
 // Worklets capture their helpers at definition time, before later declarations are initialized.
 /** Keeps a zoomed picture covering its own place: no gap opens at either edge. */
@@ -2327,7 +2284,6 @@ const styles = StyleSheet.create({
     gap: space[8],
     padding: space[12] - (1 - StyleSheet.hairlineWidth),
   },
-  dim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.5)" },
   fitBand: { alignItems: "center", justifyContent: "center", position: "absolute" },
   grow: { flex: 1, minWidth: 0 },
   iconButton: {
@@ -2361,7 +2317,6 @@ const styles = StyleSheet.create({
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },
   stage: { backgroundColor: color.background, flex: 1, minHeight: 0, overflow: "hidden" },
   stageTopStack: { left: 0, position: "absolute", right: 0, top: 0 },
-  suggestionsOverlay: { position: "absolute" },
   top: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[12] },
   typingField: { flex: 1, minWidth: 0 },
   typingRound: { width: touchTarget },

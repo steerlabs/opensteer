@@ -250,6 +250,8 @@ function setup(
     reviewAccountLink: vi.fn(async () => consent),
     linkAccount: vi.fn(async () => consent),
     unlinkAccount: vi.fn(async () => null),
+    keyRejected: vi.fn(async () => false),
+    oauthApps: vi.fn(async (): Promise<{ id: string; issuer: string; clientId: string }[]> => []),
     manage: vi.fn(async (_input: unknown, _context: unknown): Promise<unknown> => {
       return {
         id: "run1",
@@ -907,6 +909,100 @@ describe("the person's plugin API", () => {
       { id: "acc9", provider: "old_crm", providerName: "Old crm", label: "Orphan", links: [] },
     ]);
     expect(service.detail).not.toHaveBeenCalled();
+  });
+
+  it("saves no account for a key the service refuses", async () => {
+    const { api, service } = setup();
+    service.keyRejected.mockResolvedValueOnce(true);
+    await expect(
+      api.command(
+        {
+          type: "plugins.account.create",
+          idempotencyKey: "refused-key",
+          provider: "linear",
+          method: "key",
+          fields: { token: "mistyped" },
+          link: {
+            pluginId: "p0",
+            requirement: "linear",
+            scope: "app",
+            consent: { digest: "a".repeat(64), sites: [], credential: "sealed" },
+          },
+        } as never,
+        context(ownerId),
+      ),
+    ).rejects.toMatchObject({ code: "bad_request", reason: "plugin-key-rejected" });
+    expect(service.createApiKeyAccount).not.toHaveBeenCalled();
+  });
+
+  it("lists the person's own sign-in apps, and one row for a service many plugins sign in to", async () => {
+    const { api, service } = setup();
+    const google = { type: "oauth2", discover: "https://accounts.google.com" };
+    const spotify = {
+      type: "oauth2",
+      authorizationUrl: "https://accounts.spotify.com/authorize",
+      tokenUrl: "https://accounts.spotify.com/api/token",
+    };
+    const signsIn = (id: string, name: string, provider: string, auth: object) => ({
+      plugin: plugin(id, {
+        name,
+        requirements: {
+          accounts: {
+            main: {
+              scope: "user",
+              provider: id,
+              cardinality: "many",
+              definition: { name: provider, auth },
+            },
+          },
+        },
+      }),
+      links: [],
+      readiness: {},
+    });
+    service.installed.mockResolvedValueOnce([
+      signsIn("gmail", "Gmail", "Gmail", { oauth: google }),
+      signsIn("sheets", "Sheets", "Google Sheets", { oauth: google }),
+      signsIn("music", "My music", "Spotify", { oauth: spotify }),
+      signsIn("mine", "In-house", "In-house CRM", {
+        oauth: { type: "oauth2", discover: "https://crm.example/mcp" },
+      }),
+      // Neither of these takes an app of the person's own.
+      signsIn("held", "Held", "Held", { oauth: { ...google, managedProvider: "google" } }),
+      signsIn("machine", "Machine", "Machine", {
+        machine: { ...spotify, grant: "client_credentials" },
+      }),
+    ] as never);
+    service.oauthApps.mockResolvedValueOnce([
+      {
+        id: "oac_2",
+        issuer: "https://accounts.spotify.com/api/token",
+        clientId: "mine-at-spotify",
+      },
+      { id: "oac_1", issuer: "https://accounts.google.com", clientId: "mine-at-google" },
+      { id: "oac_3", issuer: "https://gone.example/token", clientId: "no-plugin-left" },
+    ]);
+    const result = await api.reads()["plugins.accounts.list"]({}, context(ownerId));
+    if (!result.ok) throw new Error("refused");
+    const { ownApps, signIns } = hostApi["plugins.accounts.list"].success.parse(result.data);
+    expect(
+      signIns!.map(({ plugins, service: { name }, target }) => [
+        name,
+        plugins.map(({ pluginName }) => pluginName),
+        target.pluginId,
+      ]),
+    ).toEqual([
+      ["Google", ["Gmail", "Sheets"], "gmail"],
+      ["In-house CRM", ["In-house"], "mine"],
+      ["Spotify", ["My music"], "music"],
+    ]);
+    expect(signIns![0]!.service.appsUrl).toMatch(/^https:\/\/console\.cloud\.google\.com\//u);
+    expect(signIns![1]!.service.appsUrl).toBeNull();
+    expect(ownApps!.map(({ id, service: { name } }) => [id, name])).toEqual([
+      ["oac_3", "gone.example"],
+      ["oac_1", "Google"],
+      ["oac_2", "Spotify"],
+    ]);
   });
 
   it("pages the catalog through the engine with the Host's cursor", async () => {

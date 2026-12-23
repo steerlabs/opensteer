@@ -63,6 +63,11 @@ interface FinalizeRunRequest {
   readonly failure?: RunFailure;
   /** Preserve provider-session rotation when a broken-session failure is coerced to stopped. */
   readonly rotateBrokenSession?: boolean;
+  /**
+   * The Run was lost with nothing to show that its engine ended, so that engine may still be
+   * writing the native session. The task goes on in a new one rather than write beside it.
+   */
+  readonly mayStillRun?: boolean;
   /** Caller has already proven the current attempt never reached a Runner (e.g. `provenNotStarted`, pre-handoff disconnect, or unconfirmed stop). */
   readonly currentAttemptUnsent?: boolean;
   readonly interruptedCause?: RunInterruptedCause;
@@ -193,7 +198,7 @@ export async function finalizeRunTransaction(
         completedAt: input.completedAt.toISOString(),
         replyMessageId: reply?.id ?? null,
         ...(input.failure ? { failure: input.failure } : {}),
-        ...(input.rotateBrokenSession ? { rotateBrokenSession: true } : {}),
+        ...(input.rotateBrokenSession || input.mayStillRun ? { rotateBrokenSession: true } : {}),
         ...(input.currentAttemptUnsent ? { currentAttemptUnsent: true } : {}),
         ...(input.interruptedCause ? { interruptedCause: input.interruptedCause } : {}),
         ...(input.statement ? { statement: input.statement } : {}),
@@ -677,6 +682,7 @@ async function finalizeRunOutcome(
   if (run.runStatus !== "queued") {
     const rotateBrokenSession =
       input.rotateBrokenSession === true ||
+      input.mayStillRun === true ||
       (input.status === "failed" && input.failure?.code === harnessSessionBrokenFailureCode);
     const sessionUpdate = {
       status: (input.status === "failed" || rotateBrokenSession ? "broken" : "ready") as
@@ -865,7 +871,6 @@ async function finalizeRunOutcome(
     .set({
       completedAt: input.completedAt,
       terminalReplyMessageId: replyId,
-      runnerSafetyTerminal: input.source === "runner" && input.status !== "completed",
       ...(mutation ? { revision: mutation.sequence } : {}),
       failure: normalizedFailure ? jsonValue(normalizedFailure) : null,
       interruptedCause: interruptedCause ?? null,
@@ -1048,13 +1053,4 @@ export async function endStoppedUnconfirmedRun(
     source: "host",
     status: "interrupted",
   });
-  // No Runner holds it, which proves no native start as surely as a Run that
-  // was never bound, so it cannot make a later Run's start uncertain.
-  await transaction
-    .updateTable("runs")
-    .set({
-      bindingGeneration: null,
-    })
-    .where("id", "=", input.runId)
-    .execute();
 }

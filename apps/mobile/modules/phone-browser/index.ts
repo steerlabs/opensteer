@@ -13,6 +13,7 @@ type PhoneBrowserModule = InstanceType<
 const native = requireNativeModule<PhoneBrowserModule>("PhoneBrowser");
 export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   initialize: (input) => native.initialize(input),
+  qualify: (input) => native.qualify(input),
   fence: (reason) => native.fence(reason),
   ...(typeof native.currentEpoch === "function"
     ? { currentEpoch: () => native.currentEpoch!() }

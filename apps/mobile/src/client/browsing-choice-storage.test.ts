@@ -236,3 +236,34 @@ test("carries an earlier version's chosen profile over once, and drops its Guest
   expect(dropped.choice).toBeNull();
   expect(dropped.saved()).toEqual({});
 });
+
+test("keeps search suggestions off across a restart, even when the phone could not read it at first", () => {
+  let bytes = "";
+  let locked = false;
+  const file = {
+    exists: true,
+    get size() {
+      return bytes.length;
+    },
+    textSync() {
+      if (locked) throw new Error("file protection refused the read");
+      if (bytes === "") throw new Error("ENOENT: no such file or directory");
+      return bytes;
+    },
+    create: vi.fn(),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const scope = { deploymentId: "dep", userId: "user" } as const;
+  const before = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  before.setScope(scope);
+  expect(before.showSearchSuggestions).toBe(true);
+  before.showSearchSuggestions = false;
+  locked = true;
+  const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  after.setScope(scope);
+  expect(after.showSearchSuggestions).toBe(true);
+  locked = false;
+  expect(after.showSearchSuggestions).toBe(false);
+});

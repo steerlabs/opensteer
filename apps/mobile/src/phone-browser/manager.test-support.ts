@@ -44,6 +44,8 @@ export async function setup(
   });
   managers.push(manager);
   await manager.initialize();
+  // The self-test follows on its own; what these tests drive needs the Home to know its answer.
+  while (!manager.descriptor) await Promise.resolve();
   await native.emit({
     type: "connection",
     state: "online",

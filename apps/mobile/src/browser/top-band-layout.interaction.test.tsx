@@ -43,7 +43,6 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-worklets", () => ({ scheduleOnRN: () => undefined }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
-vi.mock("../ui/favicon-image.js", () => ({ FaviconImage: () => null }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
@@ -91,9 +90,9 @@ vi.mock("./place-bar.js", () => ({
 }));
 
 const { useTabSwipe } = await import("./tab-swipe.js");
-const { AddressCapsule, AddressField, OpenTabSuggestions } = await import("./address-bar.js");
+const { AddressCapsule } = await import("./address-bar.js");
 const { headBarGap } = await import("./toolbar-model.js");
-const { Toolbar, ToolbarButton } = await import("./toolbar.js");
+const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
 const { TopBandRow, useTopBand } = await import("../ui/pane.js");
 const { AppText } = await import("../ui/primitives.js");
 const { color, space, touchTarget } = await import("../theme.js");
@@ -129,53 +128,32 @@ async function draw(node: ReactNode) {
 const noop = () => undefined;
 const place = { hostClient: {} as never, tabId: "tab-1" };
 
-function StreamedDuoPage(props: { readonly editing?: boolean }): ReactNode {
+function StreamedDuoPage(): ReactNode {
   const band = useTopBand();
-  const suggestions = [
-    { favicon: null, id: "tab-2", site: "github.com", title: "Pull requests" },
-    { favicon: null, id: "tab-3", site: "linear.app", title: "Roadmap" },
-  ];
   const swipe = useTabSwipe(undefined, undefined, duoUnfolded.window.width, noop);
   return (
     <View style={{ flex: 1 }}>
       <TopBandRow band={band} gap={headBarGap} testID="page-head">
-        {props.editing === true ? (
-          <AddressField draft="" editable inTopRow onCancel={noop} onChange={noop} onGo={noop} />
-        ) : (
-          <Toolbar edge="top" testID="page-toolbar">
+        <Toolbar edge="top" testID="page-toolbar">
+          <ToolbarGroup accessibilityLabel="Page history" axis="horizontal">
             <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
-            <AddressCapsule
-              acting={false}
-              back={{ enabled: true, onPress: noop }}
-              favicon={null}
-              forward={{ enabled: false, onPress: noop }}
-              loading={false}
-              onEdit={noop}
-              swipe={swipe}
-              place={place}
-              secure
-              site="x.com"
-              wide
-            />
-            <ToolbarButton count={3} label="Tabs" onPress={noop} />
-            <ToolbarButton label="More" onPress={noop} symbol="ellipsis" />
-          </Toolbar>
-        )}
+            <ToolbarButton label="Forward" onPress={noop} symbol="chevron.right" />
+          </ToolbarGroup>
+          <AddressCapsule
+            acting={false}
+            loading={false}
+            menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
+            onEdit={noop}
+            pill="words"
+            swipe={swipe}
+            place={place}
+            site="x.com"
+            wide
+          />
+          <ToolbarButton count={3} label="Tabs" onPress={noop} />
+        </Toolbar>
       </TopBandRow>
       <View style={{ flex: 1 }} testID="page-stage" />
-      {props.editing === true ? (
-        <View
-          style={{
-            left: space[12],
-            position: "absolute",
-            right: space[12],
-            top: band.under + space[8],
-          }}
-          testID="address-suggestions-overlay"
-        >
-          <OpenTabSuggestions draft="" onSwitch={noop} tabs={suggestions} />
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -213,22 +191,6 @@ describe("iPhone Duo unfolded top 82pt band layout", () => {
       }
     },
   );
-
-  it("keeps the address field inside the band while suggestions span full width below at y>=90", async () => {
-    const { container, frames } = await draw(<StreamedDuoPage editing />);
-    const field = frames.frame(container.querySelector('[data-testid="address-field"]')!);
-    const overlay = frames.frame(
-      container.querySelector('[data-testid="address-suggestions-overlay"]')!,
-    );
-
-    expect(field.y).toBe(28);
-    expect(field.height).toBe(44);
-    expect(field.x + field.width).toBeLessThanOrEqual(704 - 122 + 0.5);
-    expect(overlay.y).toBeGreaterThanOrEqual(90);
-    expect(overlay.x).toBe(12);
-    expect(overlay.x + overlay.width).toBe(704 - 12);
-    expect(overlaps(field, overlay)).toBe(false);
-  });
 
   it("places AppTab paired row and FileViewer header inside the band with the hairline at y=82", async () => {
     const { container, frames } = await draw(

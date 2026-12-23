@@ -4,11 +4,7 @@ import {
   publishExecutionInput,
   updateExecutionThread,
 } from "./execution-changes.js";
-import {
-  beginPersonalRunFinish,
-  refreshExecuteClaimProof,
-  readFinishChildren,
-} from "./personal-run-state.js";
+import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
 import { createHash } from "node:crypto";
 import {
   createId,
@@ -76,6 +72,8 @@ export async function recoverLostRunTransaction(
   input: {
     readonly failure: RunFailure;
     readonly links: ChannelLinks;
+    /** Nothing shows that what the Run left on its computer has ended. */
+    readonly mayStillRun: boolean;
     readonly now: Date;
     readonly runId: RunId;
     readonly statement?: FinishIntent["statement"];
@@ -127,6 +125,7 @@ export async function recoverLostRunTransaction(
       completedAt: input.now,
       failure,
       links: input.links,
+      mayStillRun: input.mayStillRun,
       queuedInputCancellation: "seed-input",
       requestCancellationReason: "process-lost",
       runId: run.id,
@@ -596,7 +595,6 @@ export async function completeRunReplacement(
       type: "run.execute",
     })
     .execute();
-  await refreshExecuteClaimProof(tx, run.id);
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,
@@ -829,7 +827,6 @@ export async function recoverPreStartBrokenSessionTransaction(
     })
     .execute();
 
-  await refreshExecuteClaimProof(tx, run.id);
   await updateExecutionThread(tx, run.threadId, now);
   await recordExecutionRunChange(tx, mutation, {
     runId: run.id,

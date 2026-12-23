@@ -14,10 +14,12 @@ import {
 } from "@opensteer/database";
 import {
   machineAccessMaxMachines,
+  MachineAccessRunMachineSchema,
   runnerCommandMaxSerializedBytes,
   type LiveMachineFacts,
 } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { computeMachineAccess } from "./machine-access-run-context.js";
 
 const hostPublicKey =
@@ -56,6 +58,8 @@ function computeFor(
     readonly callerMachineName?: string;
     readonly callerRunnerId?: RunnerId;
     readonly connected?: (runnerId: RunnerId) => boolean;
+    readonly wakes?: (runnerId: RunnerId) => boolean;
+    readonly takesAsleep?: boolean;
     readonly execution?: Pick<ExecutionAuthority, "actor" | "agentConnection">;
     readonly live?: (runnerId: RunnerId) => LiveMachineFacts | undefined;
     readonly overheadBytes?: number;
@@ -67,10 +71,12 @@ function computeFor(
       ...(options.agentHome ? { agentHome: options.agentHome } : {}),
       callerMachineName: options.callerMachineName ?? "cloud-1",
       callerRunnerId: options.callerRunnerId ?? createId("runner"),
+      callerTakesAsleep: options.takesAsleep ?? true,
       ...(options.execution ? { execution: options.execution } : {}),
       requestedBy: createId("user"),
       runners: {
         isRunnerConnected: options.connected ?? (() => true),
+        ...(options.wakes ? { wakesForWork: options.wakes } : {}),
         ...(options.live ? { liveMachineFacts: options.live } : {}),
       },
       serializedCommandBytes: (access) =>
@@ -84,10 +90,12 @@ function computeFor(
 describe("machineAccess run context", () => {
   it("names each computer, allocating aliases deterministically and marking who is online", async () => {
     const offline = machine({ name: "Build Box" });
+    const cloud = machine({ name: "Cloud Computer" });
     const { context } = computeFor(
-      [machine({ name: "Example Mac" }), offline, machine({ name: "Example Mac" })],
+      [machine({ name: "Example Mac" }), offline, cloud, machine({ name: "Example Mac" })],
       {
-        connected: (runnerId) => runnerId !== offline.runnerId,
+        connected: (runnerId) => runnerId !== offline.runnerId && runnerId !== cloud.runnerId,
+        wakes: (runnerId) => runnerId === cloud.runnerId,
       },
     );
 
@@ -98,13 +106,37 @@ describe("machineAccess run context", () => {
     expect(resolved?.machines.every((entry) => entry.fullDiskAccess === false)).toBe(true);
     expect(resolved?.machines.map((entry) => entry.alias).sort()).toEqual([
       "build-box",
+      "cloud-computer",
       "example-mac",
       "example-mac-2",
     ]);
     expect(resolved?.machines.find((entry) => entry.runnerId === offline.runnerId)?.status).toBe(
       "offline",
     );
+    // A connection starts this one, so the agent is told it is not simply gone.
+    expect(resolved?.machines.find((entry) => entry.runnerId === cloud.runnerId)?.status).toBe(
+      "asleep",
+    );
     expect(resolved?.machines.every((entry) => entry.status === "online")).toBe(false);
+  });
+
+  it("tells a Runner that does not know the word asleep only what its strict schema takes", async () => {
+    const released = MachineAccessRunMachineSchema.extend({
+      status: z.enum(["online", "offline"]),
+    });
+    const cloud = machine({ name: "Cloud Computer" });
+    const told = async (takesAsleep: boolean) =>
+      (
+        await computeFor([cloud], { connected: () => false, wakes: () => true, takesAsleep })
+          .context
+      ).machines;
+    expect(released.array().parse(await told(false))).toMatchObject([{ status: "offline" }]);
+    // Such a Runner would refuse the whole command, and an added field no less.
+    expect(released.array().safeParse(await told(true)).success).toBe(false);
+    expect(
+      released.array().safeParse((await told(false)).map((entry) => ({ ...entry, asleep: true })))
+        .success,
+    ).toBe(false);
   });
 
   it("lists at most the machine cap and counts the rest, choosing by name", async () => {

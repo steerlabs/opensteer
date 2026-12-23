@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
   workspaceBrowsers,
   keepPinnedTab,
@@ -25,6 +25,10 @@ const bindings = new WeakMap<
     readonly deploymentId: string;
     readonly manager: PhoneBrowserManager;
     readonly starting: Set<TabId>;
+    /** Tabs opened again from the Home's row, by the generation that row had. */
+    readonly reopened: Map<TabId, number | undefined>;
+    /** Tabs of this phone the Home opens: ones the phone refused, or whose page closed itself. */
+    readonly leftToHome: Set<TabId>;
     readonly watched: Map<TabId, () => void>;
     readonly closeReceipts: Map<TabId, () => void>;
   }
@@ -236,6 +240,72 @@ export function localTabStarting(client: HostClient, tabId: TabId): boolean {
   return bindings.get(client)?.starting.has(tabId) === true;
 }
 
+/** Whether this phone keeps a listed tab's page and nothing of it runs, as after a relaunch. */
+function opensOwnPage(client: HostClient, tab: Tab): boolean {
+  const binding = bindings.get(client);
+  if (!binding || tab.kind !== "page") return false;
+  const { leftToHome, manager, starting } = binding;
+  return (
+    tab.computer.computerId === computer(client, manager).computerId &&
+    (tab.profile ? manager.readyLocalProfileIds().has(tab.profile.profileId) : opened(tab)) &&
+    !leftToHome.has(tab.tabId) &&
+    !starting.has(tab.tabId) &&
+    !manager.getTabPresentation(tab.tabId)
+  );
+}
+
+/** A Guest page an agent opened is that agent's own, and never joins the person's. */
+const opened = (tab: Tab): boolean => tab.openedBy === "person" && tab.usedBy.length === 0;
+
+/** Opens the page of a tab this phone keeps from its row alone: no Home, and no connection. */
+function reopenOnPhone(client: HostClient, tab: Tab): void {
+  const binding = bindings.get(client);
+  const { user } = client.getSnapshot();
+  if (!binding || !user || !opensOwnPage(client, tab)) return;
+  const { leftToHome, manager, reopened, starting } = binding;
+  const { tabId } = tab;
+  const url = tab.url ?? "about:blank";
+  const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
+  starting.add(tabId);
+  reopened.set(tabId, tab.generation);
+  void manager
+    .openLocalTab({
+      tabId,
+      url,
+      identity: tab.profile
+        ? { kind: "profile", profileId: tab.profile.profileId }
+        : { kind: "guest", ownerId: user.id },
+    })
+    .then(
+      () => {
+        if (settle()) publishLocalTab(client, manager, tabId);
+      },
+      () => {
+        if (!settle()) return;
+        reopened.delete(tabId);
+        leftToHome.add(tabId);
+        client.getSnapshot().tabs.releaseLocalTab(tabId);
+      },
+    );
+  client.patchLocalTab(tabId, {
+    state: "open",
+    loading: true,
+    pendingUrl: url,
+    navigationError: null,
+    residency: "starting",
+  });
+}
+
+/** Keeps a shown tab of this phone on this phone. Answers while its page is about to open here. */
+export function useOwnPage(client: HostClient, tab: Tab, shown: boolean): boolean {
+  useLocalBrowserProfiles(client);
+  const own = shown && opensOwnPage(client, tab);
+  useLayoutEffect(() => {
+    if (own) reopenOnPhone(client, tab);
+  }, [client, own, tab]);
+  return own;
+}
+
 /** Resolve only explicit phone placements. A Guest link without a computer targets Home. */
 export function openOnPhone(
   client: HostClient,
@@ -317,11 +387,12 @@ export function openOnPhone(
 export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | null {
   const binding = bindings.get(client);
   if (!binding) return null;
-  const { manager, deploymentId, starting } = binding;
+  const { manager, deploymentId, reopened, starting } = binding;
   const opening = starting.delete(tabId);
   if (!opening && !manager.localPresentation(deploymentId, tabId)) return null;
-  const unregistered = opening && !manager.getTabPresentation(tabId);
-  const closed = manager.closeLocalTab(tabId);
+  const listed = reopened.delete(tabId);
+  const unregistered = opening && !listed && !manager.getTabPresentation(tabId);
+  const closed = manager.closeLocalTab(tabId, listed);
   if (unregistered) client.getSnapshot().tabs.discardUnregisteredTab(tabId);
   else client.markLocalClosed(tabId);
   return closed;
@@ -344,7 +415,17 @@ export function bindLocalTabs(
 ): () => void {
   const watched = new Map<TabId, () => void>();
   const closeReceipts = new Map<TabId, () => void>();
-  const binding = { deploymentId, manager, starting: new Set<TabId>(), watched, closeReceipts };
+  const leftToHome = new Set<TabId>();
+  const reopened = new Map<TabId, number | undefined>();
+  const binding = {
+    deploymentId,
+    manager,
+    starting: new Set<TabId>(),
+    leftToHome,
+    reopened,
+    watched,
+    closeReceipts,
+  };
   bindings.set(client, binding);
   for (const listener of listeners) listener();
   const current = () => bindings.get(client) === binding;
@@ -406,7 +487,13 @@ export function bindLocalTabs(
       );
       for (let offset = 0; offset < count; offset += tabsMaxPerMutation) {
         const end = offset + tabsMaxPerMutation;
-        const tabs = snapshot.tabs.slice(start + offset, start + end);
+        const tabs = snapshot.tabs.slice(start + offset, start + end).map((tab) => {
+          // The Home counts that tab's closings, and this launch counts only its own pages.
+          if (!reopened.has(tab.tabId)) return tab;
+          const { generation: _launch, ...descriptor } = tab;
+          const generation = reopened.get(tab.tabId);
+          return generation === undefined ? descriptor : { ...descriptor, generation };
+        });
         const closedTabIds = snapshot.closedTabIds.slice(offset, end);
         const receipts = ackedClosedTabIds.slice(offset, end);
         const result = await client.syncLocalTabs({
@@ -501,6 +588,7 @@ export function bindLocalTabs(
       return false;
     watched.get(tabId)?.();
     watched.delete(tabId);
+    leftToHome.add(tabId);
     return true;
   });
   const detach = client.subscribe(connection);

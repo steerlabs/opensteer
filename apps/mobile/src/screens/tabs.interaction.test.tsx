@@ -20,11 +20,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import {
-  emitKeyboardEvent,
-  pressHardwareBack,
-  typeInto,
-} from "../../test-support/tab-screen-mocks.js";
+import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -394,6 +390,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
+const { saidInBar } = await import("../ui/shell-gate.js");
 const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
@@ -590,31 +587,7 @@ async function openGroup(container: HTMLElement, name: string): Promise<void> {
   if (!found) throw new Error(`No group card ${name}`);
   await press(found);
 }
-const omniboxLabel = "Search tabs, websites and apps";
-function omniboxInput(container: HTMLElement): HTMLInputElement {
-  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${omniboxLabel}"]`);
-  if (!input) throw new Error(`No field ${omniboxLabel}`);
-  return input;
-}
-async function search(container: HTMLElement, text: string): Promise<void> {
-  await act(async () => {
-    omniboxInput(container).focus();
-    typeInto(container, omniboxLabel, text);
-  });
-}
-async function submitSearch(container: HTMLElement): Promise<void> {
-  await act(async () => {
-    omniboxInput(container).dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
-    );
-  });
-}
-function omniboxRows(container: HTMLElement): HTMLButtonElement[] {
-  const list = container.querySelector('[data-testid="tabs-omnibox-results"]');
-  return list
-    ? [...list.querySelectorAll<HTMLButtonElement>('button[data-testid^="omnibox-row:"]')]
-    : [];
-}
+const searchLabel = "Search tabs, websites and apps";
 
 describe("one mixed grid", () => {
   // A list it had shown went under the connecting gate when the connection dropped: the Host's
@@ -633,6 +606,23 @@ describe("one mixed grid", () => {
     expect(host.connection.getSnapshot().phase).not.toBe("ready");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("says under its title that the Home can't be reached, where a pill would cover a card", async () => {
+    const said = (container: HTMLElement) =>
+      container.querySelector('[data-stack-bar] [aria-label="Offline"]');
+    expect(said((await mount()).container)).toBeNull();
+    const { container, host } = await mount("tabs", null, ({ connection }) => {
+      vi.spyOn(connection, "getSnapshot").mockReturnValue({
+        ...connection.getSnapshot(),
+        issue: { code: "connection", reason: "offline" },
+        phase: "recovering",
+        showInterruption: true,
+      });
+    });
+    expect(said(container)).not.toBeNull();
+    // So the pill leaves it to the bar.
+    expect(saidInBar(host.connection)).toBe(true);
   });
 
   it("draws a group as one card in its place, which opens onto its own tabs in their order", async () => {
@@ -815,138 +805,14 @@ describe("one mixed grid", () => {
   });
 });
 
-describe("unified omnibox", () => {
-  it("keeps the same focused field in a permanent native parent as results appear and disappear", async () => {
+describe("search from the bar", () => {
+  it("opens over the grid with open tabs first, from the field", async () => {
     const { container } = await mount();
-    const field = omniboxInput(container);
-    await act(async () => field.focus());
-    // The DOM doesn't model Fabric flattening. Verify that the modal boundary already owns
-    // a native view before the first character, as well as after clearing the last one.
-    const parent = field.closest('[data-collapsable="false"]');
-    expect(parent).not.toBeNull();
-    for (const query of ["c", "co", "", " ", " coffee"]) {
-      await act(async () => typeInto(container, omniboxLabel, query));
-      expect(omniboxInput(container)).toBe(field);
-      expect(document.activeElement).toBe(field);
-      expect(field.value).toBe(query);
-      expect(field.closest('[data-collapsable="false"]')).toBe(parent);
-      expect(parent?.hasAttribute("aria-modal")).toBe(query.trim() !== "");
-    }
+    await press(button(container, searchLabel));
+    expect(pushes()).toEqual([{ name: "BrowserSearch", params: { deploymentId, tabs: true } }]);
   });
 
-  it("finds tabs by title, site and group best first, and switches with arrival: new-tab", async () => {
-    const { container, host } = await mount();
-    await search(container, "coffee");
-    const rows = omniboxRows(container);
-    expect(rows[0]!.getAttribute("aria-label")).toContain("Coffee shortlist");
-    expect(rows[0]!.getAttribute("aria-label")).toContain("Switch to tab");
-    expect(rows[1]!.getAttribute("aria-label")).toContain("Search the web");
-    await press(rows[0]!);
-    expect(pushes()).toEqual([
-      {
-        name: "WorkspaceBrowser",
-        params: { arrival: "new-tab", deploymentId, tabId: idOf(host, "Coffee shortlist") },
-      },
-    ]);
-    // Bar resets immediately after switching.
-    expect(omniboxInput(container).value).toBe("");
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-
-    // Finds grouped tabs by group name.
-    await search(container, "launch prep");
-    const groupRows = omniboxRows(container).map((each) => each.getAttribute("aria-label")!);
-    expect(groupRows[0]).toContain("Launch plan");
-    expect(groupRows.some((label) => label.includes("Pixel 7"))).toBe(true);
-  });
-
-  it("keeps a Guest search in the grid until a required computer is chosen", async () => {
-    const { container, host } = await mount();
-    host.browserPreferences.pickBrowser({ kind: "guest" });
-    const studio = host.getSnapshot().machines.find((machine) => machine.name === "Studio Mac")!;
-    const open = vi.spyOn(host, "openTab");
-    await search(container, "weather in tokyo");
-    await submitSearch(container);
-    expect(omniboxInput(container).value).toBe("weather in tokyo");
-    expect(pushes()).toEqual([]);
-    await press(button(container, "Open as Guest on Studio Mac"));
-    await waitFor(() => pushes().length === 1, "Guest search opened");
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(open.mock.calls.at(-1)).toEqual([
-      {
-        computerId: studio.id,
-        guest: true,
-        kind: "page",
-        url: "https://www.google.com/search?q=weather%20in%20tokyo",
-        viewport: { width: 390, height: 820 },
-      },
-    ]);
-    expect(omniboxInput(container).value).toBe("");
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-  });
-
-  it("opens typed addresses and web searches on Return, and opens Mac and Opensteer apps", async () => {
-    const { container, host } = await mount();
-    host.browserPreferences.pickBrowser({ kind: "guest" });
-    const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
-    harness.hereId = phone.id;
-    const open = vi.spyOn(host, "openTab");
-    await search(container, "stripe.com");
-    await submitSearch(container);
-    await waitFor(() => pushes().length === 1, "stripe.com opened");
-    expect(open.mock.calls.at(-1)).toEqual([
-      {
-        computerId: phone.id,
-        guest: true,
-        kind: "page",
-        url: "https://stripe.com/",
-        viewport: { width: 390, height: 820 },
-      },
-      { typed: true },
-    ]);
-    expect(pushes().at(-1)).toMatchObject({
-      name: "WorkspaceBrowser",
-      params: { arrival: "new-tab", deploymentId },
-    });
-
-    await search(container, "weather in tokyo");
-    await submitSearch(container);
-    await waitFor(() => pushes().length === 2, "search opened");
-    expect(open.mock.calls.at(-1)).toEqual([
-      {
-        computerId: phone.id,
-        guest: true,
-        kind: "page",
-        url: "https://www.google.com/search?q=weather%20in%20tokyo",
-        viewport: { width: 390, height: 820 },
-      },
-    ]);
-
-    // Mac app row (Calendar has no open tab, so it leads on Return).
-    await search(container, "calendar");
-    await waitFor(
-      () => omniboxRows(container)[0]?.getAttribute("aria-label")?.startsWith("Calendar") === true,
-      "Calendar app loaded",
-    );
-    await submitSearch(container);
-    await waitFor(() => pushes().length === 3, "Calendar opened");
-    expect(open.mock.calls.at(-1)![0]).toMatchObject({
-      bundleId: "com.apple.iCal",
-      kind: "window",
-    });
-
-    // Opensteer app row (Trip budget leads when typing its prefix; "trip bud" avoids matching stripe.com).
-    await search(container, "trip bud");
-    await waitFor(
-      () =>
-        omniboxRows(container)[0]?.getAttribute("aria-label")?.startsWith("Trip budget") === true,
-      "Trip budget loaded",
-    );
-    await submitSearch(container);
-    await waitFor(() => pushes().length === 4, "Trip budget opened");
-    expect(open.mock.calls.at(-1)![0]).toMatchObject({ kind: "plugin" });
-  });
-
-  it("makes no omnibox reads while mounting, scrolling or receiving tab updates at rest", async () => {
+  it("makes none of search's reads while mounting, scrolling or receiving tab updates at rest", async () => {
     const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
     hosts.push(host);
     await host.load();
@@ -980,213 +846,7 @@ describe("unified omnibox", () => {
     expect(listWindows).not.toHaveBeenCalled();
   });
 
-  it("shows Browse with only while typing with multiple profiles and uses the chosen profile", async () => {
-    const { container, host } = await mount();
-    host.browserPreferences.pickBrowser({ kind: "guest" });
-    const open = vi.spyOn(host, "openTab");
-    const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
-    expect(container.querySelector('[aria-label^="Browse with "]')).toBeNull();
-    await act(async () => omniboxInput(container).focus());
-    expect(container.querySelector('[aria-label^="Browse with "]')).toBeNull();
-    await search(container, "stripe.com");
-    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
-    await press(button(container, "Work · Mac mini"));
-    expect(host.browserPreferences.browserChoice).toEqual({
-      kind: "profile",
-      profileId: work.id,
-    });
-    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
-    await submitSearch(container);
-    await waitFor(() => pushes().length === 1, "stripe.com opened with Work");
-    expect(open.mock.calls.at(-1)).toEqual([
-      {
-        kind: "page",
-        profileId: work.id,
-        url: "https://stripe.com/",
-        viewport: { width: 390, height: 820 },
-      },
-      { typed: true },
-    ]);
-  });
-
-  it("cancels and restores the dock from Cancel or tapping the scrim", async () => {
-    const { container } = await mount();
-    await search(container, "coffee");
-    expect(harness.dockYield).toBe(true);
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
-    await press(button(container, "Cancel"));
-    expect(omniboxInput(container).value).toBe("");
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-    expect(harness.dockYield).toBe(false);
-
-    await search(container, "coffee");
-    await press(container.querySelector<HTMLButtonElement>('[data-testid="tabs-omnibox-scrim"]')!);
-    expect(omniboxInput(container).value).toBe("");
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-    expect(harness.dockYield).toBe(false);
-  });
-
-  it("keeps results after Android Back #1 and cancels without leaving on Android Back #2", async () => {
-    const { Platform } = await import("react-native");
-    const os = Platform.OS;
-    Object.assign(Platform, { OS: "android" });
-    try {
-      const { container } = await mount();
-      await search(container, "coffee");
-      // Back #1 hides keyboard (fires keyboardDidHide -> blurs field), results stay open.
-      await act(async () => emitKeyboardEvent("keyboardDidHide"));
-      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
-      expect(harness.dockYield).toBe(true);
-      // Back #2 cancels the omnibox and consumes the event so the screen stays put.
-      let handled = false;
-      await act(async () => {
-        handled = pressHardwareBack();
-      });
-      expect(handled).toBe(true);
-      expect(harness.goBack).toBe(0);
-      expect(omniboxInput(container).value).toBe("");
-      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-      expect(harness.dockYield).toBe(false);
-      // Back #3 is released so normal navigation handles it.
-      let handledAfter = true;
-      await act(async () => {
-        handledAfter = pressHardwareBack();
-      });
-      expect(handledAfter).toBe(false);
-
-      // Long-press `+` menu at rest gets first refusal on Android Back, then releases it.
-      const plus = container.querySelector<HTMLButtonElement>('[data-testid="tabs-new-tab"]')!;
-      await act(async () => {
-        plus.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
-      });
-      expect(container.querySelector('[data-testid="tabs-plus-menu"]')).not.toBeNull();
-      let handledMenu = false;
-      await act(async () => {
-        handledMenu = pressHardwareBack();
-      });
-      expect(handledMenu).toBe(true);
-      expect(container.querySelector('[data-testid="tabs-plus-menu"]')).toBeNull();
-      let handledAfterMenu = true;
-      await act(async () => {
-        handledAfterMenu = pressHardwareBack();
-      });
-      expect(handledAfterMenu).toBe(false);
-    } finally {
-      Object.assign(Platform, { OS: os });
-    }
-  });
-
-  it("opens a typed site in the sheet's underlying tab via SET_PARAMS + goBack, and yields Done to Cancel", async () => {
-    harness.state = {
-      index: 1,
-      routes: [
-        { key: "page", name: "WorkspaceBrowser" },
-        { key: "sheet", name: "BrowserTabs" },
-      ],
-    };
-    const { container, host } = await mount("sheet");
-    const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
-    harness.hereId = phone.id;
-    expect(
-      container.querySelector('[data-testid="tabs-done-slot"]')?.getAttribute("aria-hidden"),
-    ).toBeNull();
-    await search(container, "stripe.com");
-    expect(
-      container.querySelector('[data-testid="tabs-done-slot"]')?.getAttribute("aria-hidden"),
-    ).toBe("true");
-    expect(
-      container.querySelector('[data-testid="tabs-cancel-slot"]')?.getAttribute("aria-hidden"),
-    ).toBeNull();
-    const order: string[] = [];
-    harness.order = order;
-    await submitSearch(container);
-    await waitFor(() => harness.goBack === 1, "sheet closed after opening site");
-    expect(pushes()).toEqual([]);
-    expect(order).toEqual(["SET_PARAMS", "goBack"]);
-    const created = [...host.getSnapshot().tabs.rows.values()].find(
-      (tab) => tab.url === "https://stripe.com/",
-    )!;
-    expect(harness.dispatch).toEqual([
-      {
-        payload: {
-          params: {
-            editAddress: false,
-            popup: false,
-            selectedFromTabs: true,
-            tabId: created.tabId,
-          },
-        },
-        source: "page",
-        type: "SET_PARAMS",
-      },
-    ]);
-  });
-
-  it("widens ThreadTabs scope to All when the omnibox opens a tab outside the task", async () => {
-    const id = "thr_00000000-0000-4000-8000-000000000001";
-    const { container, host } = await mount("thread", id);
-    expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
-    await search(container, "coffee");
-    await press(omniboxRows(container)[0]!);
-    expect(scope(container, "All tabs").getAttribute("aria-selected")).toBe("true");
-    expect(pushes()).toEqual([
-      {
-        name: "WorkspaceBrowser",
-        params: { arrival: "new-tab", deploymentId, tabId: idOf(host, "Coffee shortlist") },
-      },
-    ]);
-  });
-
-  it("shows a refusal line and keeps the results when opening fails", async () => {
-    const { container, host } = await mount();
-    vi.spyOn(host, "openTab").mockRejectedValueOnce(new Error("Host busy"));
-    await search(container, "stripe.com");
-    await submitSearch(container);
-    await waitFor(() => container.querySelector('[role="status"]') !== null, "refusal line shown");
-    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
-    expect(pushes()).toEqual([]);
-  });
-
-  it("canceling or leaving an in-flight open on root Tabs or BrowserTabs never navigates or clears a newer query", async () => {
-    // 1. Root Tabs: delay openTab, press Cancel, then resolve -> zero navigation.
-    const rootView = await mount();
-    const firstOpen = Promise.withResolvers<Awaited<ReturnType<typeof rootView.host.openTab>>>();
-    const openSpy = vi.spyOn(rootView.host, "openTab").mockReturnValueOnce(firstOpen.promise);
-    await search(rootView.container, "stripe.com");
-    await submitSearch(rootView.container);
-    await waitFor(() => openSpy.mock.calls.length === 1, "openTab called");
-    await press(button(rootView.container, "Cancel"));
-    // User starts a new query before the cancelled open finishes.
-    await search(rootView.container, "linear");
-    await act(async () => {
-      firstOpen.resolve({ tabId: idOf(rootView.host, "Coffee shortlist") } as never);
-    });
-    expect(pushes()).toEqual([]);
-    expect(omniboxInput(rootView.container).value).toBe("linear");
-
-    // 2. BrowserTabs sheet: delay openTab, press Cancel, then resolve -> zero SET_PARAMS / goBack.
-    harness.state = {
-      index: 1,
-      routes: [
-        { key: "page", name: "WorkspaceBrowser" },
-        { key: "sheet", name: "BrowserTabs" },
-      ],
-    };
-    const sheetView = await mount("sheet");
-    const sheetOpen = Promise.withResolvers<Awaited<ReturnType<typeof sheetView.host.openTab>>>();
-    const sheetSpy = vi.spyOn(sheetView.host, "openTab").mockReturnValueOnce(sheetOpen.promise);
-    await search(sheetView.container, "stripe.com");
-    await submitSearch(sheetView.container);
-    await waitFor(() => sheetSpy.mock.calls.length === 1, "sheet openTab called");
-    await press(button(sheetView.container, "Cancel"));
-    await act(async () => {
-      sheetOpen.resolve({ tabId: idOf(sheetView.host, "Coffee shortlist") } as never);
-    });
-    expect(harness.dispatch).toEqual([]);
-    expect(harness.goBack).toBe(0);
-  });
-
-  it("preserves an unsaved group rename draft across search/Cancel without reclaiming autoFocus, and hides/restores grid accessibility", async () => {
+  it("keeps an unsaved group name through a search without taking the keyboard back", async () => {
     const { container } = await mount();
     // Open Rename on "Launch prep" and type an unsaved draft.
     await openGroup(container, "Launch prep");
@@ -1197,25 +857,9 @@ describe("unified omnibox", () => {
     await act(async () => typeInto(container, "Group name", "Keep my rename"));
     expect(renameField().value).toBe("Keep my rename");
 
-    // Search in the omnibox: grid hides from screen readers on both platforms, results are modal.
-    await search(container, "coffee");
-    const gridWrapper = container.querySelector('[data-testid="tabs-grid"]')?.parentElement
-      ?.parentElement;
-    expect(gridWrapper?.getAttribute("aria-hidden")).toBe("true");
-    expect(gridWrapper?.getAttribute("data-important-for-accessibility")).toBe(
-      "no-hide-descendants",
-    );
-    const modalWrapper = container
-      .querySelector('[data-testid="tabs-omnibox-results"]')
-      ?.closest('[aria-modal="true"]');
-    expect(modalWrapper).not.toBeNull();
-
-    // Cancel search: rename draft survives intact, autoFocus stays false, grid accessibility restores.
-    await press(button(container, "Cancel"));
+    await press(button(container, searchLabel));
     expect(renameField().value).toBe("Keep my rename");
     expect(renameField().dataset.autofocus).toBe("false");
-    expect(gridWrapper?.getAttribute("aria-hidden")).toBeNull();
-    expect(gridWrapper?.getAttribute("data-important-for-accessibility")).toBe("auto");
   });
 });
 
@@ -1224,7 +868,7 @@ describe("the Tabs root", () => {
     const { container } = await mount();
     expect(container.querySelector('[aria-label="Done"]')).toBeNull();
     expect(container.querySelector('[aria-label="New tab"]')).not.toBeNull();
-    expect(container.querySelector(`input[aria-label="${omniboxLabel}"]`)).not.toBeNull();
+    expect(button(container, searchLabel)).not.toBeNull();
     const slot = container.querySelector('[data-testid="tabs-search-slot"]')!;
     expect(harness.animatedStyleByElement.get(slot)?.evaluate()).toEqual({ marginEnd: 100 });
     expect(harness.dockScroll).toEqual(expect.any(Function));
@@ -1240,40 +884,6 @@ describe("the Tabs root", () => {
     expect(
       cover.querySelector('[data-testid="tabs-heading"] [aria-label="Filter tabs"]'),
     ).not.toBeNull();
-  });
-
-  it("asks the dock to step aside while the omnibox is in use, with or without a keyboard", async () => {
-    const { container } = await mount();
-    const field = omniboxInput(container);
-    expect(harness.dockYield).toBe(false);
-    await act(async () => field.focus());
-    expect(harness.dockYield).toBe(true);
-    await act(async () => field.blur());
-    expect(harness.dockYield).toBe(false);
-  });
-
-  it("empties the omnibox from a clear control at its end on Android, where the field draws none", async () => {
-    const { Platform } = await import("react-native");
-    const os = Platform.OS;
-    Object.assign(Platform, { OS: "android" });
-    try {
-      const { container } = await mount();
-      expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
-      await search(container, "coffee");
-      expect(omniboxRows(container)[0]!.getAttribute("aria-label")).toContain("Coffee shortlist");
-      await press(button(container, "Clear search"));
-      expect(omniboxInput(container).value).toBe("");
-      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
-      expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
-    } finally {
-      Object.assign(Platform, { OS: os });
-    }
-  });
-
-  it("leaves clearing the omnibox to the field's own clear button on iOS", async () => {
-    const { container } = await mount();
-    await search(container, "coffee");
-    expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
   });
 
   it("leaves the tab sheet its Done and no dock reserve", async () => {
@@ -1313,7 +923,8 @@ describe("closing", () => {
       });
       expect(host.getSnapshot().connection).not.toBe("connected");
       expect(sync).not.toHaveBeenCalled();
-      expect(localClose).toHaveBeenCalledWith(tabId);
+      // The Home never listed it, so there is nothing to tell it.
+      expect(localClose).toHaveBeenCalledWith(tabId, false);
       expect(invalidate).toHaveBeenCalledWith(tabId);
       expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
@@ -1415,16 +1026,15 @@ describe("closing", () => {
     expect(container.textContent).not.toContain("Closed “Le Petit Jardin”");
   });
 
-  it("dismisses the closed toast when focusing the omnibox or starting a move", async () => {
+  it("dismisses the closed toast when searching or starting a move", async () => {
     const { container } = await mount();
     await press(button(container, "Close Friday dinner"));
     await waitFor(
       () => container.textContent?.includes("Closed “Friday dinner”") === true,
       "undo toast shown",
     );
-    await act(async () => omniboxInput(container).focus());
+    await press(button(container, searchLabel));
     expect(container.textContent).not.toContain("Closed “Friday dinner”");
-    await press(button(container, "Cancel"));
 
     await press(button(container, "Close Le Petit Jardin"));
     await waitFor(
@@ -1757,10 +1367,10 @@ describe("pinned tabs", () => {
 });
 
 describe("the floating bar", () => {
-  it("opens the new-tab page from +", async () => {
+  it("opens search for a new tab from +", async () => {
     const { container } = await mount();
     await press(button(container, "New tab"));
-    expect(pushes()).toEqual([{ name: "OpenApp", params: { deploymentId } }]);
+    expect(pushes()).toEqual([{ name: "BrowserSearch", params: { deploymentId } }]);
   });
 
   it("reopens the last closed tab from holding +", async () => {
@@ -1777,13 +1387,13 @@ describe("the floating bar", () => {
     expect(container.querySelector('[aria-label="Close menu"]')).toBeNull();
   });
 
-  it("opens the new-tab page as Guest from holding +", async () => {
+  it("opens search for a Guest tab from holding +", async () => {
     const { container } = await mount();
     await act(async () =>
       button(container, "New tab").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
     );
     await press(button(container, "New Guest tab"));
-    expect(pushes()).toEqual([{ name: "OpenApp", params: { deploymentId, guest: true } }]);
+    expect(pushes()).toEqual([{ name: "BrowserSearch", params: { deploymentId, guest: true } }]);
   });
 });
 
@@ -1808,8 +1418,6 @@ describe("the tab sheet over a tab", () => {
       {
         payload: {
           params: {
-            editAddress: false,
-            popup: false,
             selectedFromTabs: true,
             tabId: idOf(host, "Pixel 7"),
           },
@@ -1920,12 +1528,15 @@ describe("the tab sheet over a tab", () => {
     expect(harness.dispatch).toEqual([]);
   });
 
-  it("closes before the new-tab page, never presenting it over itself", async () => {
+  it("stays under its search, so closing search returns to it", async () => {
     const { container } = await mount("sheet");
-    const order: string[] = [];
-    harness.order = order;
     await press(button(container, "New tab"));
-    expect(order).toEqual(["goBack", "PUSH OpenApp"]);
+    await press(button(container, searchLabel));
+    expect(pushes()).toEqual([
+      { name: "BrowserSearch", params: { deploymentId } },
+      { name: "BrowserSearch", params: { deploymentId, tabs: true } },
+    ]);
+    expect(harness.goBack).toBe(0);
   });
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {
@@ -2044,30 +1655,5 @@ describe("filter heading and group scroll anchoring", () => {
     harness.scrollOffsets = [];
     await press(button(container, "Tabs"));
     expect(harness.scrollOffsets).toHaveLength(1);
-  });
-
-  it("cancels a late omnibox open when Tabs blurs before resolution, even after refocus", async () => {
-    const { container, host } = await mount();
-    const created = [...host.getSnapshot().tabs.rows.values()][0]!;
-    const deferred = Promise.withResolvers<typeof created>();
-    const openSpy = vi.spyOn(host, "openTab").mockImplementationOnce(() => deferred.promise);
-
-    await search(container, "example.com");
-    await submitSearch(container);
-    expect(openSpy).toHaveBeenCalledTimes(1);
-
-    // Blur fires synchronously before passive effects settle; even if focus returns before the
-    // RPC resolves, the invalidated open must not push a stale route onto the stack.
-    await act(async () => {
-      harness.focused = false;
-      for (const listener of harness.blurListeners) listener();
-      harness.focused = true;
-    });
-    await act(async () => {
-      deferred.resolve(created);
-      await Promise.resolve();
-    });
-
-    expect(harness.dispatch).toEqual([]);
   });
 });

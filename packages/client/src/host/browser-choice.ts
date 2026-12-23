@@ -424,15 +424,18 @@ export function localProfileOffer(
 }
 
 /**
- * Creates a local person profile via the existing `browser.profile.create` command and immediately
- * remembers it as this device's explicit preference.
+ * Creates a local person profile via the existing `browser.profile.create` command and remembers it
+ * as this device's explicit preference. Anything picked meanwhile is the newer choice and stays:
+ * then the profile is kept without becoming the choice, and this answers null.
  */
 export async function createLocalProfile(
   client: Pick<HostClient, "dispatch" | "browserPreferences"> &
     Partial<Pick<HostClient, "getSnapshot">>,
   offer: LocalProfileOffer,
   idempotencyKey: string,
-): Promise<BrowserIdentityChoice> {
+): Promise<BrowserIdentityChoice | null> {
+  const { browserPreferences } = client;
+  const picked = browserPreferences.browserChoice;
   const before = client.getSnapshot?.();
   const beforeDeploymentId = before?.deploymentId ?? null;
   const beforeUserId = before?.user?.id ?? null;
@@ -447,6 +450,7 @@ export async function createLocalProfile(
     !before ||
     !after ||
     (after.deploymentId === beforeDeploymentId && (after.user?.id ?? null) === beforeUserId);
-  if (sameViewer) client.browserPreferences.pickBrowser(choice);
+  if (!sameViewer || browserPreferences.browserChoice !== picked) return null;
+  browserPreferences.pickBrowser(choice);
   return choice;
 }

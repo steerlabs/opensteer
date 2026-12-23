@@ -49,7 +49,7 @@ import WebKit
   var inputEpoch = -1
   var secureInput = false
   var navigatingId = UUID().uuidString
-  var navigations = NavigationLedger<ObjectIdentifier>()
+  var navigations = NavigationLedger<WKNavigation>()
   var pendingURL: String?
   var navigationError: [String: String]?
   var failedURL: String? { navigationError?["failedUrl"] }
@@ -73,9 +73,14 @@ import WebKit
   var mountedInteractive = false
   var mountedHostId: String?
   var interactionOrigin = TabInteractionOrigin()
+  /// Where the page was scrolled, and the navigation that brings it back there.
   var pendingRecoveryAnchor: [String: Any]?
-  var processRecovery = ProcessRecoveryPolicy()
   var recoveryNavigationId: String?
+  /// The system ended this page's process. Its view and history are intact; it loads again in use.
+  var processGone = false
+  var revival = PageRevival()
+  /// Back, Forward and the page itself, kept while the tab has no view.
+  var savedState: Any?
 
   init(id: String, sessionId: String, url: URL?, storeHandle: String = "", storeSessionId: String? = nil) {
     self.id = id
@@ -228,13 +233,14 @@ import WebKit
     switch next.phase {
     case .active:
       foreground = true
+      for tab in tabs.values where state.tabs[tab.id] == .live { revive(tab) }
       capture.refresh()
     case .interrupted:
-      foreground = false
+      leaveForeground()
       capture.stop()
       applyFenceNow(epoch: gate.current, reason: "interrupted", fullSuspend: false)
     case .background:
-      foreground = false
+      leaveForeground()
       capture.stop()
       applyFenceNow(epoch: gate.current, reason: "background", fullSuspend: false)
     }
@@ -250,7 +256,7 @@ import WebKit
   func metadata(_ tab: PhoneBrowserTab) -> [String: Any] {
     ["tabId": tab.id, "sessionId": tab.sessionId, "documentId": tab.documentId.isEmpty ? NSNull() : tab.documentId as Any,
       "url": tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank",
-      "title": tab.webView?.title ?? tab.lastTitle, "canGoBack": tab.webView?.canGoBack ?? false,
+      "title": tab.webView?.title ?? tab.lastTitle, "canGoBack": canGoBack(tab),
       "canGoForward": tab.webView?.canGoForward ?? false, "loading": tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true),
       "state": state.tabs[tab.id]?.rawValue ?? "discarded", "geometryRevision": tab.geometryRevision,
       "failedURL": tab.failedURL as Any? ?? NSNull(), "frames": tab.frameDocuments.map { ["frameId": $0.key, "documentId": $0.value] }]
@@ -414,7 +420,8 @@ import WebKit
   func create(_ input: BrowserCreateInput, authorization: (() throws -> Void)? = nil) async throws -> [String: Any] {
     try gate.perform(input.epoch) {
       try authorization?()
-      guard foreground else { throw BrowserRefusal.notActionable }
+      // The person may open a tab while Control Center or a system sheet is over the app.
+      guard foreground || input.sessionId.hasPrefix("local-") else { throw BrowserRefusal.notActionable }
       guard !input.sessionId.isEmpty, !input.tabId.isEmpty else { throw BrowserRefusal.invalidArgument }
       try validateSize(input.viewport.width, input.viewport.height)
       if let url = input.url { _ = try webURL(url) }
@@ -445,16 +452,22 @@ import WebKit
     }
   }
 
-  func startLoad(_ tab: PhoneBrowserTab, view: WKWebView, url: URL?, id: String) {
+  /// A navigation WebKit has taken, or one it starts by itself when `navigation` is nil.
+  func submitted(_ tab: PhoneBrowserTab, _ navigation: WKNavigation?, url: URL?, id: String) {
     resetProgress(tab)
+    tab.processGone = false
     tab.pendingURL = url?.absoluteString ?? "about:blank"
     tab.navigationError = nil
     tab.readiness.provisional()
+    guard let navigation else { return }
+    tab.navigations.submit(navigation, id: id)
+    tab.navigatingId = id
+  }
+
+  func startLoad(_ tab: PhoneBrowserTab, view: WKWebView, url: URL?, id: String) {
     let navigation = url.map { view.load(URLRequest(url: $0)) } ?? loadBlank(view)
-    if let navigation {
-      tab.navigations.submit(ObjectIdentifier(navigation), id: id)
-      tab.navigatingId = id
-    } else {
+    submitted(tab, navigation, url: url, id: id)
+    if navigation == nil {
       tab.readiness.failed()
       tab.navigationError = ["kind": "unknown", "code": "LOAD_REFUSED", "failedUrl": tab.pendingURL ?? "about:blank"]
       tab.pendingURL = nil
@@ -494,15 +507,13 @@ import WebKit
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
     guard let navigation else { return }
-    let key = ObjectIdentifier(navigation)
-    guard tab.navigations.current(key) != nil else { tab.navigations.finish(key); return }
-    tab.navigations.finish(key)
+    guard tab.navigations.current(navigation) != nil else { tab.navigations.finish(navigation); return }
+    tab.navigations.finish(navigation)
     resetProgress(tab)
     tab.pendingURL = nil
     if let title = webView.title, !title.isEmpty { tab.lastTitle = title }
     updateHistory(tab)
     tab.recoveryNavigationId = nil
-    tab.processRecovery.noteLoadFinished(at: ProcessInfo.processInfo.systemUptime)
     let waiters = tab.loadWaiters.values
     tab.loadWaiters.removeAll()
     for waiter in waiters { waiter(.success(())) }
@@ -633,18 +644,20 @@ import WebKit
     try gate.check(input.epoch)
     let tab = try tab(input.tabId, live: false)
     guard let host = hosts.object(forKey: input.hostId as NSString), host.window != nil else {
-      throw BrowserRefusal.notActionable
+      throw BrowserRefusal.hostNotReady
     }
     guard input.presentationGeneration >= tab.presentationGeneration else { throw BrowserRefusal.notActionable }
     tab.presentationGeneration = input.presentationGeneration
+    // One page is shown at a time. The person is showing this one, so the last one gives way.
+    if input.interactive, let shown = state.visible.flatMap({ tabs[$0] }), shown !== tab { try retain(shown, for: tab.id) }
     if state.tabs[tab.id] != .live {
       let reference = BrowserTabInput()
       reference.epoch = input.epoch; reference.tabId = input.tabId
       reference.sessionId = input.sessionId; reference.generation = input.generation
       _ = try await resume(reference, covered: !input.interactive)
     }
+    guard host.window != nil else { throw BrowserRefusal.hostNotReady }
     guard input.presentationGeneration >= tab.presentationGeneration,
-      host.window != nil,
       let view = tab.webView else { throw BrowserRefusal.notActionable }
     if view.bounds.size != host.bounds.size { preserveScroll(tab) }
     try gate.perform(input.epoch) {
@@ -669,6 +682,7 @@ import WebKit
       view.frame = host.bounds
       view.isUserInteractionEnabled = input.interactive
       host.layoutIfNeeded()
+      revive(tab)
     }
     try gate.check(input.epoch)
     return geometry(tab)
@@ -688,23 +702,27 @@ import WebKit
     flushPendingFence()
     try gate.check(input.epoch)
     let tab = try tab(input.tabId)
+    return try gate.perform(input.epoch) {
+      try retain(tab)
+      return ["url": tab.url?.absoluteString ?? "about:blank", "anchor": tab.anchor ?? [:]]
+    }
+  }
+
+  /// Puts a live page away, still loaded.
+  private func retain(_ tab: PhoneBrowserTab, for next: String? = nil) throws {
     cancelDialog(tab)
     cancelChooser(tab)
-    preserveScroll(tab)
-    return try gate.perform(input.epoch) {
-      let anchor = tab.anchor
+    if !tab.processGone {
+      preserveScroll(tab)
       tab.url = tab.webView?.url ?? tab.url
-      tab.mountedInteractive = false
-      tab.mountedHostId = nil
-      cancelDialog(tab)
-      cancelChooser(tab)
-      if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
-      tab.webView?.removeFromSuperview()
-      let released = try state.suspend(tab.id)
-      for id in released { releaseView(id) }
-      changed(tab)
-      return ["url": tab.url?.absoluteString ?? "about:blank", "anchor": anchor ?? [:]]
     }
+    tab.mountedInteractive = false
+    tab.mountedHostId = nil
+    if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
+    tab.webView?.removeFromSuperview()
+    let released = try state.suspend(tab.id, for: next)
+    for id in released { releaseView(id) }
+    changed(tab)
   }
 
   func resume(_ input: BrowserTabInput, covered: Bool = true) async throws -> [String: Any] {
@@ -719,11 +737,9 @@ import WebKit
       let view = try tab.webView ?? makeView(tab)
       try holder().insertSubview(view, at: 0)
       if reloaded {
-        let url = tab.failedURL.flatMap(URL.init(string:)) ?? tab.url
         tab.pendingRecoveryAnchor = input.anchor?.dictionary ?? tab.anchor
-        startLoad(tab, view: view, url: url.flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil },
-          id: UUID().uuidString)
-      }
+        restore(tab, view: view)
+      } else { revive(tab) }
       changed(tab)
       return tab
     }
@@ -734,19 +750,57 @@ import WebKit
     return metadata(tab)
   }
 
-  func releaseView(_ id: String) {
-    guard let tab = tabs[id] else { return }
+  /// An address that failed before it showed anything never joined the history, and the page it was
+  /// asked from is still loaded behind the error.
+  func pageBehindError(_ tab: PhoneBrowserTab) -> Bool {
+    guard tab.navigationError != nil, !tab.processGone, !tab.documentId.isEmpty,
+      let url = tab.webView?.backForwardList.currentItem?.url, url.absoluteString != tab.failedURL else { return false }
+    return ["http", "https"].contains(url.scheme?.lowercased())
+  }
+
+  func canGoBack(_ tab: PhoneBrowserTab) -> Bool {
+    pageBehindError(tab) || tab.webView?.canGoBack == true
+  }
+
+  /// The address a page comes back to: where it was going, or where it was.
+  private func returnURL(_ tab: PhoneBrowserTab) -> URL? {
+    let url = tab.failedURL.flatMap(URL.init(string:)) ?? tab.url
+    return url.flatMap { ["http", "https"].contains($0.scheme?.lowercased()) ? $0 : nil }
+  }
+
+  /// Fills a new view with the page its tab had, and that page's Back and Forward.
+  private func restore(_ tab: PhoneBrowserTab, view: WKWebView) {
+    let url = returnURL(tab)
+    let saved = tab.savedState
+    tab.savedState = nil
+    if let saved {
+      view.interactionState = saved
+      if tab.failedURL == nil, view.backForwardList.currentItem != nil {
+        submitted(tab, nil, url: url, id: UUID().uuidString)
+        return
+      }
+    }
+    startLoad(tab, view: view, url: url, id: UUID().uuidString)
+  }
+
+  /// Loads a page again whose process ended. A reload keeps its place in Back and Forward. One that
+  /// shows an error waits to be `asked`.
+  func revive(_ tab: PhoneBrowserTab, asked: Bool = false, id: String = UUID().uuidString, ignoreCache: Bool = false) {
+    guard tab.processGone, foreground, asked || tab.navigationError == nil, let view = tab.webView else { return }
+    let url = returnURL(tab)
+    tab.pendingRecoveryAnchor = tab.anchor
+    tab.recoveryNavigationId = id
+    if let url, view.backForwardList.currentItem?.url == url,
+      let navigation = ignoreCache ? view.reloadFromOrigin() : view.reload() {
+      submitted(tab, navigation, url: url, id: id)
+    } else { startLoad(tab, view: view, url: url, id: id) }
+    changed(tab)
+  }
+
+  /// Ends everything that was talking to the page's document.
+  private func retireDocument(_ tab: PhoneBrowserTab) {
     tab.captureGate.advance()
-    tab.mountedInteractive = false
-    tab.mountedHostId = nil
-    tab.externalPromptPersonOwned = false
-    tab.interactionOrigin.reset()
-    tab.recoveryNavigationId = nil
-    tab.processRecovery.reset()
-    tab.pendingRecoveryAnchor = nil
     cancelAgent(tab)
-    if let title = tab.webView?.title, !title.isEmpty { tab.lastTitle = title }
-    tab.url = tab.pendingURL.flatMap(URL.init(string:)) ?? tab.webView?.url ?? tab.url
     cancelDialog(tab)
     cancelChooser(tab)
     cancelComposition(tab)
@@ -755,15 +809,38 @@ import WebKit
     tab.pendingCalls.removeAll()
     tab.callEpochs.removeAll()
     tab.callOwners.removeAll()
+    for cancel in pending { cancel(BrowserRefusal.staleDocument) }
+    tab.navigations.stop()
+    resetProgress(tab)
+    tab.pendingURL = nil
+    tab.frames.removeAll()
+    tab.frameDocuments.removeAll()
+    tab.readiness.invalidate()
+    tab.documentId = ""
+  }
+
+  func releaseView(_ id: String) {
+    guard let tab = tabs[id] else { return }
+    tab.mountedInteractive = false
+    tab.mountedHostId = nil
+    tab.externalPromptPersonOwned = false
+    tab.interactionOrigin.reset()
+    tab.recoveryNavigationId = nil
+    tab.pendingRecoveryAnchor = nil
+    if let title = tab.webView?.title, !title.isEmpty { tab.lastTitle = title }
+    tab.url = tab.pendingURL.flatMap(URL.init(string:)) ?? (tab.processGone ? nil : tab.webView?.url) ?? tab.url
+    // WebKit takes up again by itself what the view was doing, unless its process ended on the way.
+    if let view = tab.webView, let item = view.backForwardList.currentItem, !tab.processGone || item.url == tab.url {
+      tab.savedState = view.interactionState
+    }
+    tab.processGone = false
+    tab.revival.reset()
+    retireDocument(tab)
     tab.readyEpochs.removeAll()
     tab.keyboardWaiters.removeAll()
     tab.clipboardPastes.removeAll()
     tab.latestPicture = nil
-    for cancel in pending { cancel(BrowserRefusal.staleDocument) }
     tab.observers.removeAll()
-    tab.navigations.stop()
-    resetProgress(tab)
-    tab.pendingURL = nil
     tab.history = nil
     tab.historyKey = nil
     tab.historyVersion += 1
@@ -783,16 +860,12 @@ import WebKit
     tab.webView?.removeFromSuperview()
     tab.webView = nil
     tab.navigations = NavigationLedger()
-    tab.frames.removeAll()
-    tab.frameDocuments.removeAll()
-    tab.readiness.invalidate()
     let waiters = tab.readyWaiters.values
     tab.readyWaiters.removeAll()
     for waiter in waiters { waiter(.failure(BrowserRefusal.targetSuspended)) }
     let loading = tab.loadWaiters.values
     tab.loadWaiters.removeAll()
     for waiter in loading { waiter(.failure(BrowserRefusal.targetSuspended)) }
-    tab.documentId = ""
     emit?("documentChanged", ["tabId": tab.id, "documentId": NSNull(), "frames": []])
     changed(tab)
   }
@@ -824,11 +897,14 @@ import WebKit
     return result
   }
 
+  /// A page may lose its process while the app is away, and its place with it.
+  private func leaveForeground() {
+    if foreground { for tab in tabs.values where state.tabs[tab.id] == .live { preserveScroll(tab) } }
+    foreground = false
+  }
+
   func setForeground(_ active: Bool) {
-    if foreground && !active {
-      for tab in tabs.values where state.tabs[tab.id] == .live { preserveScroll(tab) }
-    }
-    foreground = active
+    if active { foreground = true } else { leaveForeground() }
     if !active {
       capture.stop()
       for tab in tabs.values {
@@ -939,7 +1015,7 @@ import WebKit
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
-    guard let navigation, let navigationId = tab.navigations.current(ObjectIdentifier(navigation)) else { return }
+    guard let navigation, let navigationId = tab.navigations.current(navigation) else { return }
     do { try stores.markInitialized(tab.storeHandle) }
     catch { try? state.discard(tab.id); releaseView(tab.id); return }
     cancelDialog(tab)
@@ -969,10 +1045,14 @@ import WebKit
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     if let tab = tabs.values.first(where: { $0.webView === webView }) {
-      guard let navigation, let id = tab.navigations.started(ObjectIdentifier(navigation), id: UUID().uuidString) else { return }
-      if let recovery = tab.recoveryNavigationId, id != recovery {
-        tab.recoveryNavigationId = nil
-        tab.pendingRecoveryAnchor = nil
+      guard let navigation, let id = tab.navigations.started(navigation, id: UUID().uuidString) else { return }
+      // Only the navigation that brings the page back returns it to where it was scrolled.
+      if tab.pendingRecoveryAnchor != nil {
+        if tab.recoveryNavigationId == nil { tab.recoveryNavigationId = id }
+        else if tab.recoveryNavigationId != id {
+          tab.recoveryNavigationId = nil
+          tab.pendingRecoveryAnchor = nil
+        }
       }
       tab.navigatingId = id
       tab.navigationError = nil
@@ -993,57 +1073,23 @@ import WebKit
     }
   }
 
+  /// The system takes a page's process back whenever it needs the memory, most often while nobody is
+  /// looking. The view and its history outlive it, so the page simply loads again: at once in use,
+  /// otherwise when it is next shown.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
-    let recoveryURL = (tab.failedURL ?? tab.pendingURL).flatMap(URL.init(string:)) ?? webView.url ?? tab.url
-    preserveScroll(tab)
-    let mountedActive = state.tabs[tab.id] == .live && webView.superview is PhoneBrowserHostView && lifecyclePhase != .background
-    if tab.processRecovery.shouldReloadInPlace(mountedActive: mountedActive, now: ProcessInfo.processInfo.systemUptime) {
-      tab.captureGate.advance()
-      cancelAgent(tab)
-      cancelDialog(tab)
-      cancelChooser(tab)
-      cancelComposition(tab)
-      tab.contextId = nil
-      let pending = tab.pendingCalls.values
-      tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
-      for cancel in pending { cancel(BrowserRefusal.staleDocument) }
-      tab.frames.removeAll()
-      tab.frameDocuments.removeAll()
-      tab.navigationError = nil
-      resetProgress(tab)
-      tab.readiness.provisional()
-      tab.url = recoveryURL
-      tab.pendingRecoveryAnchor = tab.anchor
-      emit?("rendererGone", ["tabIds": [tab.id], "reason": "web-content-process-terminated", "reloading": true])
-      let navId = UUID().uuidString
-      let navigation: WKNavigation?
-      if let url = recoveryURL, ["http", "https"].contains(url.scheme?.lowercased()) {
-        navigation = (webView.url == url ? webView.reload() : nil) ?? webView.load(URLRequest(url: url))
-      } else {
-        navigation = loadBlank(webView)
-      }
-      if let navigation {
-        tab.navigations.submit(ObjectIdentifier(navigation), id: navId)
-        tab.recoveryNavigationId = navId
-        tab.navigatingId = navId
-        tab.pendingURL = recoveryURL?.absoluteString
-        changed(tab)
-        return
-      }
+    let inUse = foreground && state.tabs[tab.id] == .live
+    if inUse { preserveScroll(tab) }
+    tab.url = tab.pendingURL.flatMap(URL.init(string:)) ?? webView.backForwardList.currentItem?.url ?? tab.url
+    retireDocument(tab)
+    tab.processGone = true
+    emit?("documentChanged", ["tabId": tab.id, "documentId": NSNull(), "frames": []])
+    if inUse, tab.revival.reloads(at: ProcessInfo.processInfo.systemUptime) {
+      revive(tab)
+      return
     }
-    tab.navigations.stop()
-    resetProgress(tab)
-    tab.readiness.invalidate()
-    tab.pendingURL = nil
-    tab.recoveryNavigationId = nil
-    tab.navigationError = BrowserNavigation.crash(recoveryURL?.absoluteString ?? "about:blank")
-    tab.captureGate.advance()
-    cancelAgent(tab)
-    cancelDialog(tab)
-    cancelChooser(tab)
+    if inUse { tab.navigationError = BrowserNavigation.crash(returnURL(tab)?.absoluteString ?? "about:blank") }
     changed(tab)
-    emit?("rendererGone", ["tabIds": [tab.id], "reason": "web-content-process-terminated"])
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

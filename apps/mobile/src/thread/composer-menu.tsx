@@ -70,6 +70,7 @@ export type NativeMenuIcon =
   | "stop.fill"
   | "trash"
   | "waveform"
+  | "xmark"
   | "xmark.circle";
 
 export interface NativeMenuOption {

@@ -253,6 +253,8 @@ export const quietTasksTitle = "Move quiet tasks to Done";
 export const quietTasksFooter =
   "Finished tasks you’ve read, with nothing waiting on you, move to Done after this long.";
 
+export const searchSuggestionsFooter = "Show suggestions from Google as you type.";
+
 export interface PasswordsSettingsModel {
   readonly body: string;
   readonly detail: string;

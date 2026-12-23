@@ -164,6 +164,16 @@ import WebKit
         self.cancelDialog(tab)
         self.cancelChooser(tab)
         let id = input.navigationId ?? UUID().uuidString
+        tab.revival.reset()
+        if input.kind == "reload", tab.processGone {
+          self.revive(tab, asked: true, id: id, ignoreCache: input.ignoreCache)
+          return ["submitted": true, "navigationId": id]
+        }
+        if input.kind == "back", self.pageBehindError(tab) {
+          tab.navigationError = nil
+          self.changed(tab)
+          return ["submitted": false, "navigationId": id]
+        }
         let submitted: WKNavigation?
         let destination: URL?
         switch input.kind {
@@ -208,12 +218,7 @@ import WebKit
         default: throw BrowserRefusal.invalidArgument
         }
         if let submitted {
-          resetProgress(tab)
-          tab.readiness.provisional()
-          tab.navigationError = nil
-          tab.pendingURL = destination?.absoluteString ?? "about:blank"
-          tab.navigations.submit(ObjectIdentifier(submitted), id: id)
-          tab.navigatingId = id
+          self.submitted(tab, submitted, url: destination, id: id)
           self.changed(tab)
         }
         return ["submitted": submitted != nil, "navigationId": id]
@@ -231,22 +236,16 @@ import WebKit
   func navigationFailed(_ view: WKWebView, navigation: WKNavigation?, error: Error) {
     guard let tab = tabs.values.first(where: { $0.webView === view }) else { return }
     guard let navigation else { return }
-    let key = ObjectIdentifier(navigation)
-    guard let id = tab.navigations.current(key) else { tab.navigations.finish(key); return }
-    tab.navigations.finish(key)
+    guard let id = tab.navigations.current(navigation) else { tab.navigations.finish(navigation); return }
+    tab.navigations.finish(navigation)
     resetProgress(tab)
     tab.readiness.failed()
     let failure = error as NSError
-    let recovering = id == tab.recoveryNavigationId
     let address = failure.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ??
       (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ??
       tab.pendingURL ?? view.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
     tab.pendingURL = nil
-    tab.navigationError = BrowserNavigation.failure(
-      failure,
-      address: recovering ? (tab.url?.absoluteString ?? address) : address,
-      recovering: recovering
-    )
+    tab.navigationError = BrowserNavigation.failure(failure, address: address)
     tab.recoveryNavigationId = nil
     tab.pendingRecoveryAnchor = nil
     let waiters = tab.readyWaiters.values
@@ -269,6 +268,16 @@ import WebKit
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { decisionHandler(.cancel); return }
     let scheme = url.scheme?.lowercased() ?? ""
+    if action.navigationType == .formResubmitted, action.targetFrame?.isMainFrame == true,
+      let tab = tabs.values.first(where: { $0.webView === webView }), tab.documentId.isEmpty {
+      // This page came from a form, and bringing it back by itself would send the form again. That
+      // can repeat a purchase, so its address is visited afresh instead.
+      decisionHandler(.cancel)
+      startLoad(tab, view: webView, url: tab.pendingURL.flatMap(URL.init(string:)) ?? url,
+        id: tab.recoveryNavigationId ?? UUID().uuidString)
+      changed(tab)
+      return
+    }
     if BrowserNavigation.allowsInPageURL(url) {
       decisionHandler(["http", "https"].contains(scheme) && action.shouldPerformDownload ? .download : .allow)
     } else {
@@ -279,7 +288,7 @@ import WebKit
       cancelDialog(tab)
       let epoch = gate.current
       let document = tab.documentId
-      let alert = UIAlertController(title: "Open another app?", message: nil, preferredStyle: .alert)
+      let alert = UIAlertController(title: "Open another app?", message: String(url.absoluteString.prefix(200)), preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
       alert.addAction(UIAlertAction(title: "Open", style: .default) { [weak self, weak tab] _ in
         guard let self, let tab else { return }
@@ -314,14 +323,20 @@ import WebKit
     let person = opener.interactionOrigin.isPersonOwned(
       mountedInteractive: opener.mountedInteractive && state.visible == opener.id,
       hasActiveRemoteAttachment: !opener.agentOperations.isEmpty, now: ProcessInfo.processInfo.systemUptime)
+    return openTab(from: opener, url: action.request.url, person: person) { try self.makeView($0, configuration: configuration) }
+  }
+
+  /// A tab opened from a page: by the page itself, or from the menu of one of its links.
+  private func openTab(from opener: PhoneBrowserTab, url: URL?, person: Bool,
+    view make: (PhoneBrowserTab) throws -> WKWebView) -> WKWebView? {
     let id = "bsf_" + UUID().uuidString.lowercased()
-    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
+    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
     nextGeneration += 1
     tab.generation = nextGeneration
     tab.allocationEpoch = gate.current
     do {
       // Build first so a configuration failure cannot evict any existing view.
-      let view = try makeView(tab, configuration: configuration)
+      let view = try make(tab)
       tabs[id] = tab
       for released in try state.createPopup(id) { releaseView(released) }
       emit?("popup", ["openerId": opener.id, "tabId": id, "isPersonOwned": person])
@@ -330,6 +345,28 @@ import WebKit
       destroy(id)
       return nil
     }
+  }
+
+  /// A held link opens here. The system's own Open would hand it to the default browser.
+  func webView(_ webView: WKWebView, contextMenuConfigurationForElement element: WKContextMenuElementInfo,
+    completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+    completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak webView] suggested in
+      guard let self, let webView, let link = element.linkURL, let url = try? self.webURL(link.absoluteString),
+        let tab = self.tabs.values.first(where: { $0.webView === webView }) else { return UIMenu(children: suggested) }
+      let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.right")) { _ in
+        let input = BrowserNavigationInput()
+        input.epoch = self.gate.current; input.tabId = tab.id; input.kind = "go"; input.url = url.absoluteString
+        _ = try? self.navigate(input)
+      }
+      let newTab = UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
+        guard self.state.tabs[tab.id] == .live, let view = self.openTab(from: tab, url: url, person: true, view: { try self.makeView($0) }),
+          let opened = self.tabs.values.first(where: { $0.webView === view }) else { return }
+        self.startLoad(opened, view: view, url: url, id: UUID().uuidString)
+        self.changed(opened)
+      }
+      let rest = suggested.filter { ($0 as? UIAction)?.identifier.rawValue != "WKElementActionTypeOpen" }
+      return UIMenu(children: [open, newTab] + rest)
+    })
   }
 
   func webViewDidClose(_ webView: WKWebView) {

@@ -238,7 +238,8 @@ vi.mock("../voice/workspace-items.js", hollow);
 vi.mock("./new-tab-library.js", hollow);
 vi.mock("./new-tab-places.js", hollow);
 vi.mock("../omnibox/use-omnibox.js", hollow);
-vi.mock("../omnibox/omnibox-rows.js", hollow);
+vi.mock("../omnibox/search-results.js", hollow);
+vi.mock("../omnibox/search-start-page.js", hollow);
 vi.mock("../omnibox/omnibox-field.js", hollow);
 vi.mock("../omnibox/browse-with.js", hollow);
 vi.mock("../browser/toolbar.js", hollow);
@@ -250,10 +251,10 @@ const { ArrangeTasksScreen } = await import("../threads/arrange-tasks-sheet.js")
 const { QuietlyMovedScreen } = await import("../threads/quietly-moved-sheet.js");
 const { AgentsScreen } = await import("./agents.js");
 const { AppShareScreen } = await import("./app-share-sheet.js");
+const { BrowserSearchScreen } = await import("./browser-search.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 const { ConversationActivityScreen } = await import("./conversation-activity.js");
 const { MessageHistoryScreen } = await import("./message-history.js");
-const { OpenAppScreen } = await import("./open-app.js");
 const { RunningNowScreen } = await import("./running-now.js");
 const { ThreadFindScreen } = await import("./thread-find.js");
 const { NewThreadScreen, ThreadSettingsScreen } = await import("./thread-settings.js");
@@ -401,13 +402,12 @@ describe.each(sheets)("the %s sheet without its computer", (title, Sheet, params
   });
 });
 
-describe("New tab without its computer", () => {
-  it("says what it waits for, with a way back, instead of a blank page", async () => {
+describe("Search without its computer", () => {
+  it("gives way to the screen under it, which says what it waits for", async () => {
     const { connection } = controlled("recovering");
     open({ connection });
-    const container = await render(sheet(OpenAppScreen as ComponentType<never>, {}));
-    expect(container.textContent).toContain("You're offline");
-    press(container, "Back");
+    const container = await render(sheet(BrowserSearchScreen as ComponentType<never>, {}));
+    expect(container.textContent).toBe("");
     expect(navigation.goBack).toHaveBeenCalledOnce();
   });
 });

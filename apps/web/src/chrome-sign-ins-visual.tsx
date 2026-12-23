@@ -107,6 +107,7 @@ function useShellContext(): ShellContext {
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     openInterfaceReview: noOp,
+    openPluginConnect: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

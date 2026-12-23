@@ -1,3 +1,4 @@
+import { electronSmokeBanner } from "./electron-smoke-banner.js";
 import { signingBuildPlugin } from "./signing-build-plugin.js";
 import { defineConfig } from "tsup";
 
@@ -10,9 +11,7 @@ export default defineConfig([
     entry: ["scripts/electron-passwords-smoke.ts"],
     esbuildPlugins: [signingBuildPlugin()],
     external: ["electron"],
-    banner: {
-      js: "import { createRequire as __smokeCreateRequire } from 'node:module'; const require = __smokeCreateRequire(import.meta.url);",
-    },
+    banner: electronSmokeBanner,
     format: ["esm"],
     noExternal: [/^@opensteer\//],
     outDir,

@@ -1,22 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
-import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { BackHandler, type ViewProps } from "react-native";
+import { useIsFocused } from "@react-navigation/native";
+import type { ViewProps } from "react-native";
 import Animated from "react-native-reanimated";
 import { PhoneBrowserHost } from "../../modules/phone-browser/index.js";
 import { useAppForeground } from "../ui/foreground.js";
-import { edgeSwipe } from "../browser/floating-bar.js";
-import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { usePageChrome } from "../browser/floating-page.js";
-import type {
-  PhoneBrowserManager,
-  PhonePresentationAdmission,
-  PhoneTabPresentation,
-} from "./manager.js";
-import { usePhoneTabSelector } from "./presentation.js";
-
-const selectCanGoBack = (presentation: PhoneTabPresentation | null): boolean =>
-  presentation?.canGoBack === true;
+import type { PhoneBrowserManager, PhonePresentationAdmission } from "./manager.js";
 
 const AnimatedHost = Animated.createAnimatedComponent(PhoneBrowserHost);
 
@@ -82,27 +72,6 @@ export function PhoneBrowserTabHost(
     [manager, admission.surfaceId, hostId],
   );
   const chrome = usePageChrome();
-  // The page's own swipe goes back through its history; the screen's leaves once it has none.
-  const canGoBack = usePhoneTabSelector(manager, admission.surfaceId, selectCanGoBack);
-  const navigation = useNavigation();
-  // A screen over this one takes Back and the pull; the page's gestures wait until it is shown again.
-  useLayoutEffect(() => {
-    if (edgeSwipe({ canGoBack }) === "leave") return;
-    navigation.setOptions({ gestureEnabled: false });
-    return () => navigation.setOptions({ gestureEnabled: true });
-  }, [canGoBack, navigation]);
-  // Android's Back reaches JavaScript before any native handler, on every version, so the page's
-  // history claims it here, ahead of the screen's. Not while the sidebar's drawer is over the
-  // page: the drawer is what the person sees, and Back closes it first (`sidebar-shell.tsx`).
-  const sidebarVisible = useSidebarVisible();
-  useEffect(() => {
-    if (!focused || sidebarVisible || edgeSwipe({ canGoBack }) === "leave") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      void manager.goBack(admission.surfaceId).catch(() => undefined);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [admission.surfaceId, canGoBack, focused, manager, sidebarVisible]);
   return (
     <AnimatedHost
       {...viewProps}
@@ -110,6 +79,7 @@ export function PhoneBrowserTabHost(
       hostId={hostId}
       key={admission.surfaceId}
       onReady={ready}
+      // A screen over this one takes the page's own swipes and pull until it is shown again.
       pageGestures={focused}
       pageScroll={chrome?.onPageScroll != null}
       {...(chrome?.onPageScroll ? { onPageScroll: chrome.onPageScroll } : {})}

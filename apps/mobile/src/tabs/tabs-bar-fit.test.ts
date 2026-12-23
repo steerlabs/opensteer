@@ -3,7 +3,7 @@ vi.mock("react-native", () => ({ Platform: { OS: "ios", Version: "26" } }));
 
 import { layoutPanes } from "../../test-support/layout-phones.js";
 import { deriveLayout } from "../layout.js";
-import { estimatedCancelWidth, tabsBarFit, tabsFocusedFieldChrome } from "./tabs-bar-fit.js";
+import { tabsBarFit } from "./tabs-bar-fit.js";
 
 const plusWidth = 48.67;
 const dockReserve = 100.67;
@@ -21,11 +21,9 @@ describe("tabsBarFit across layoutPanes × text sizes", () => {
     const restReserve = verticalBar ? 0 : dockReserve;
 
     for (const fontScale of [1, 1.4, 3.571]) {
-      it(`computes valid fit and collapse threshold on ${pane.name} at fontScale ${fontScale}`, () => {
-        const cancelRoom = estimatedCancelWidth(fontScale) + gap;
+      it(`keeps the whole placeholder in the field on ${pane.name} at fontScale ${fontScale}`, () => {
         const fit = tabsBarFit({
           browsing: true,
-          cancelRoom,
           fieldWidth: null,
           fontScale,
           gap,
@@ -34,17 +32,7 @@ describe("tabsBarFit across layoutPanes × text sizes", () => {
           rowWidth,
         });
 
-        // Only the 320pt compact phone at large text collapses `+` to keep 7 chars of room
-        // alongside the editing clear button.
-        const shouldCollapse = pane.window.width <= 320 && fontScale > 1.3;
-        expect(fit.collapsePlus).toBe(shouldCollapse);
-
-        // Focused field ALWAYS keeps at least 7 characters of room even with clear button chrome.
-        const focusedField =
-          rowWidth - (fit.collapsePlus ? 0 : plusWidth + gap) - cancelRoom - tabsFocusedFieldChrome;
         const scale = Math.min(fontScale, 1.6);
-        expect(focusedField).toBeGreaterThanOrEqual(7 * 15 * 0.56 * scale);
-
         // Placeholder fits inside the resting text room (or falls back to "Search").
         expect(fit.placeholder.length).toBeGreaterThan(0);
         if (fit.placeholder !== "Search") {
@@ -58,7 +46,6 @@ describe("tabsBarFit across layoutPanes × text sizes", () => {
     const atWidth = (rowWidth: number, restReserve: number) =>
       tabsBarFit({
         browsing: true,
-        cancelRoom: estimatedCancelWidth(1) + gap,
         fieldWidth: null,
         fontScale: 1,
         gap,

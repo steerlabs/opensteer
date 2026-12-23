@@ -5,10 +5,10 @@ import { FakePhoneBrowserNative } from "./fake-native.test-support.js";
 import { composeAndroidBrowserPort } from "./android-port.js";
 import { PhoneBrowserError, type PhoneBrowserNativeEvent } from "./native-port.js";
 
-test("Android qualifies the views before reading connection evidence and uses only its epoch", async () => {
+test("Android tests the views, then reads what the connection proved, by its own epoch", async () => {
   const views = new FakePhoneBrowserNative("android");
   const connection = new FakePhoneBrowserNative("android");
-  const probed = vi.spyOn(views, "initialize");
+  const probed = vi.spyOn(views, "qualify");
   const read = vi.spyOn(connection, "initialize");
   const viewFence = vi.spyOn(views, "fence");
   const port = composeAndroidBrowserPort(views, connection);
@@ -16,7 +16,10 @@ test("Android qualifies the views before reading connection evidence and uses on
   expect(viewFence).not.toHaveBeenCalled();
   views.epoch = epoch;
   const identity = { epoch, deploymentId: "enrolled-deployment", runnerId: "runner" };
-  expect(await port.initialize(identity)).toEqual({ ...connection.qualification, epoch });
+  await port.initialize(identity);
+  expect(probed).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(await port.qualify(identity)).toEqual({ ...connection.qualification, epoch });
   expect(port.currentEpoch?.()).toBe(epoch);
   expect(probed.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]!);
   await port.setForeground({ epoch, active: true });
@@ -24,7 +27,7 @@ test("Android qualifies the views before reading connection evidence and uses on
   expect(connection.calls.map(({ method }) => method)).toContain("setForeground");
 });
 
-test("Android initialize forwards an epoch advanced before connection initialization and returns the latest epoch", async () => {
+test("Android reports an epoch that advanced while it started or was read", async () => {
   const views = new FakePhoneBrowserNative("android");
   const connection = new FakePhoneBrowserNative("android");
   views.epoch = 3;
@@ -36,19 +39,16 @@ test("Android initialize forwards an epoch advanced before connection initializa
     connection.epoch = 4;
     return res;
   });
-  const connInit = vi.spyOn(connection, "initialize");
   const port = composeAndroidBrowserPort(views, connection);
-  const result = await port.initialize({
-    epoch: 3,
-    deploymentId: "enrolled-deployment",
-    runnerId: "runner",
+  const identity = { deploymentId: "enrolled-deployment", runnerId: "runner" };
+  expect((await port.initialize({ epoch: 3, ...identity })).epoch).toBe(4);
+  const read = connection.initialize.bind(connection);
+  vi.spyOn(connection, "initialize").mockImplementation(async (input) => {
+    const res = await read(input);
+    views.epoch = 5;
+    return res;
   });
-  expect(connInit).toHaveBeenCalledWith({
-    epoch: 4,
-    deploymentId: "enrolled-deployment",
-    runnerId: "runner",
-  });
-  expect(result.epoch).toBe(4);
+  expect((await port.qualify({ epoch: 4, ...identity })).epoch).toBe(5);
 });
 
 test("Android reads the current lifecycle directly from the native WebView port", async () => {
@@ -282,16 +282,16 @@ test.each([
 });
 
 test.each([
-  "initialize",
-  "setForeground",
-  "verifyAttach",
-  "commitAttach",
-  "sendRelay",
-  "closeChannel",
-] as const)("wraps rejection from Android connection.%s", async (method) => {
+  ["qualify", "initialize"],
+  ["setForeground", "setForeground"],
+  ["verifyAttach", "verifyAttach"],
+  ["commitAttach", "commitAttach"],
+  ["sendRelay", "sendRelay"],
+  ["closeChannel", "closeChannel"],
+] as const)("wraps rejection from Android connection during %s", async (method, nativeMethod) => {
   const connection = new FakePhoneBrowserNative("android");
   const port = composeAndroidBrowserPort(new FakePhoneBrowserNative("android"), connection);
-  vi.spyOn(connection, method).mockRejectedValue({ code: "not-prepared" });
+  vi.spyOn(connection, nativeMethod).mockRejectedValue({ code: "not-prepared" });
   await expect(port[method]({ epoch: 0, active: false } as never)).rejects.toMatchObject({
     name: "PhoneBrowserError",
     code: "target-suspended",

@@ -13,7 +13,7 @@ const personalSameLogin = {
   continuationIdentity: identity("a"),
 };
 const work = { harnessInstanceId: "work", continuationIdentity: identity("b") };
-const session = { ...personal, personalContext: true };
+const session = { ...personal, personalContext: true, resumable: true };
 const plan = (input: Partial<Parameters<typeof planSessionTransition>[0]>) =>
   planSessionTransition({
     session,
@@ -38,6 +38,8 @@ describe("planSessionTransition", () => {
   it("starts a new session when nothing native can carry over", () => {
     expect(plan({ session: null })).toBe("replace");
     expect(plan({ account: work })).toBe("replace");
+    // A Run was bound to it, and its engine never named a conversation to resume.
+    expect(plan({ session: { ...session, resumable: false } })).toBe("replace");
     // The account now signs in as someone else.
     expect(plan({ account: { ...personal, continuationIdentity: identity("c") } })).toBe("replace");
     // Another account whose identity is unknown cannot be shown to be the same login.

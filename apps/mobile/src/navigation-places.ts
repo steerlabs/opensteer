@@ -1,3 +1,6 @@
+import type { TabRoute } from "./browser/surface-route.js";
+import { isSheet } from "./navigation-presentations.js";
+
 export interface StackRoute {
   readonly key: string;
   readonly name: string;
@@ -67,4 +70,33 @@ export function homePlaceState(
 /** The global grid and a task's grid share page navigation and a sidebar entry. */
 export function isTabsGrid(route: StackRoute | undefined): boolean {
   return route?.name === "ThreadTabs" || (route?.name === "Home" && homePlace(route) === "Tabs");
+}
+
+/**
+ * The stack with one browser screen in front, however a tab was opened: a tab opened over
+ * another, or from a sheet or search over it, takes that tab's place in the screen that showed it.
+ * Where browsing was opened from stays beneath, so leaving it is always one step. The router
+ * holds every navigation to this (`navigation.tsx`).
+ */
+export function oneBrowser<State extends StackView>(state: State): State {
+  const front = state.routes[state.index];
+  if (front?.name !== "WorkspaceBrowser") return state;
+  let index = state.index - 1;
+  while (isSheet(state.routes[index]?.name ?? "")) index--;
+  const under = state.routes[index];
+  if (under?.name !== "WorkspaceBrowser") return state;
+  const { threadId, selectedFromTabs } = under.params as TabRoute;
+  const params = { selectedFromTabs, ...front.params, arrival: undefined, threadId };
+  return { ...state, index, routes: [...state.routes.slice(0, index), { ...under, params }] };
+}
+
+/** Screens a tab is reached through, and reached again by Back: browsing began beneath them. */
+const browsing: ReadonlySet<string> = new Set(["Apps", "ThreadTabs", "WorkspaceBrowser"]);
+
+/** The screen browsing began from, for the tab's screen `key`, and how far beneath it that is. */
+export function browserOrigin(state: StackView, key: string) {
+  const tab = state.routes.findIndex((route) => route.key === key);
+  let index = tab - 1;
+  while (browsing.has(state.routes[index]?.name ?? "")) index--;
+  return { depth: tab - index, route: state.routes[index] };
 }

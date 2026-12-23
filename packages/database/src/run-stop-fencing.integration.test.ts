@@ -524,9 +524,11 @@ integration.sequential("Run stop fencing", () => {
     expect(await runStatus(run.id)).toBe("interrupted");
     expect((await store.getThreadForOwner(f.thread.id, f.userId))?.latestRunCompletedAt).toBeNull();
     await resume(f, "unheld");
+    // No engine named a conversation in the stopped Run's session, so the next opens its own.
     const next = await claim(f, "unheld-next");
     await expect(bind(f, next.id)).resolves.toMatchObject({
-      bindingGeneration: 2,
+      bindingGeneration: 1,
+      providerSessionReference: null,
     });
     matrix["stop-then-runner-never-held"] = {
       requeued: false,
@@ -548,9 +550,11 @@ integration.sequential("Run stop fencing", () => {
     await store.retryCommand(execute, new Error("Run execution authority was revoked"));
     expect(await runStatus(run.id)).toBe("interrupted");
     await resume(f, "retried");
+    // No engine named a conversation in the stopped Run's session, so the next opens its own.
     const next = await claim(f, "retried-next");
     await expect(bind(f, next.id)).resolves.toMatchObject({
-      bindingGeneration: 2,
+      bindingGeneration: 1,
+      providerSessionReference: null,
     });
     matrix["stop-then-dispatch-retry"] = {
       nextRunBinds: true,

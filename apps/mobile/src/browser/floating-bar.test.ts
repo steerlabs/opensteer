@@ -8,14 +8,7 @@ import {
   miniPillWidth,
   phaseProgress,
 } from "./bar-collapse.js";
-import {
-  barFloats,
-  barShown,
-  edgeSwipe,
-  nextBar,
-  travelBar,
-  type BarScroll,
-} from "./floating-bar.js";
+import { barFloats, barShown, nextBar, travelBar, type BarScroll } from "./floating-bar.js";
 
 const end = 4000;
 function scroll(ys: readonly number[], person = true, from: BarScroll = barShown): BarScroll {
@@ -69,11 +62,6 @@ describe("the floating bar", () => {
   it("floats on every unpaired page across screen sizes, and stands when paired", () => {
     expect(barFloats({ paired: false })).toBe(true);
     expect(barFloats({ paired: true })).toBe(false);
-  });
-
-  it("swipes back through the page while it has history, and otherwise out of the tab", () => {
-    expect(edgeSwipe({ canGoBack: true })).toBe("page");
-    expect(edgeSwipe({ canGoBack: false })).toBe("leave");
   });
 });
 
