@@ -19,7 +19,7 @@ export type PhoneConnectionPort = Pick<
   | "sendRelay"
   | "closeChannel"
 > & {
-  /** Reads what the browser proved it can do as it started. */
+  /** Reads what the browser proved it can do. */
   readonly initialize: PhoneBrowserNativePort["qualify"];
 };
 

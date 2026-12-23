@@ -2,13 +2,13 @@ package com.opensteer.phonebrowser
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
 import android.os.SystemClock
-import android.util.Log
-import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -25,15 +25,15 @@ internal class BrowserChrome(
   private val emit: (Map<String, Any?>) -> Unit,
   private val popup: (NativeTab, Message, Boolean) -> Boolean
 ) {
-  private data class Dialog(val id: String, val tab: NativeTab, val page: PageDialog, var completion: (Boolean, String?) -> Unit, var default: String? = null, var pipe: String? = null, var ui: AlertDialog? = null)
+  private data class Dialog(val id: String, val tab: NativeTab, val page: PageDialog, var completion: (Boolean, String?) -> Unit, var default: String? = null, var pipe: String? = null)
   private data class Chooser(val id: String, val tab: NativeTab, val page: PageChooser, val callback: ValueCallback<Array<Uri>>, val params: WebChromeClient.FileChooserParams)
   private val dialogs = mutableMapOf<String, Dialog>()
   private val choosers = mutableMapOf<String, Chooser>()
   private var picker: Chooser? = null
+  private var leaving: Pair<NativeTab, AlertDialog>? = null
   val pickerActive get() = picker != null
   companion object {
     const val PICKER_CODE = 53179
-    private const val TAG = "BrowserChrome"
   }
 
   fun install(tab: NativeTab, browser: WebView) {
@@ -47,8 +47,16 @@ internal class BrowserChrome(
         pool.changed(tab)
       }
       override fun onProgressChanged(view: WebView, progress: Int) {
-        if (view !== tab.view || !tab.loading || tab.failed) return
+        if (view !== tab.view) return
+        val starts = progress < tab.latestRawProgress
         tab.latestRawProgress = progress
+        if (tab.failed) return
+        // WebView names where a tab goes only while the page that opened it has written nothing into it.
+        if (tab.opening) view.url?.takeIf(::isWeb)?.let { pool.beginNavigation(tab, it) }
+        // Where a tapped link, a form or a page's own reload leads, it says only once that server answers.
+        if (starts && !tab.loading) pool.departs(tab)
+        if (progress == 100 && tab.departing) return pool.settleCancelledNavigation(tab)
+        if (!tab.loading) return
         when (val decision = tab.progressCoalescer.evaluate(progress, SystemClock.uptimeMillis())) {
           is ProgressCoalescer.Decision.Drop -> return
           is ProgressCoalescer.Decision.Emit -> {
@@ -71,6 +79,7 @@ internal class BrowserChrome(
           }
         }
       }
+      override fun onConsoleMessage(message: ConsoleMessage): Boolean = tab.view === browser && tab.hears?.invoke(message.message()) == true
       override fun onPermissionRequest(request: PermissionRequest) = request.deny()
       override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) = callback.invoke(origin, false, false)
       override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = dialog(tab, view, "alert", message, result)
@@ -127,68 +136,39 @@ internal class BrowserChrome(
     return present(pending,type,message)
   }
 
-  private fun hasValidWindow(owner: Activity): Boolean =
-    !owner.isFinishing && !owner.isDestroyed && owner.window?.decorView?.windowToken != null
-
-  private fun showDialogSafely(dialog: AlertDialog): Boolean {
-    return try {
-      dialog.show()
-      true
-    } catch (error: WindowManager.BadTokenException) {
-      Log.w(TAG, "Skipped browser dialog show: window token unavailable", error)
-      false
-    } catch (error: IllegalStateException) {
-      Log.w(TAG, "Skipped browser dialog show: invalid activity/window state", error)
-      false
-    } catch (error: IllegalArgumentException) {
-      Log.w(TAG, "Skipped browser dialog show: invalid window argument", error)
-      false
-    } catch (error: RuntimeException) {
-      Log.w(TAG, "Unexpected runtime failure showing browser dialog", error)
-      throw error
-    }
-  }
-
-  private fun dismissDialogSafely(dialog: AlertDialog) {
-    try {
-      dialog.dismiss()
-    } catch (error: WindowManager.BadTokenException) {
-      Log.w(TAG, "Ignored browser dialog dismiss: window token unavailable", error)
-    } catch (error: IllegalStateException) {
-      Log.w(TAG, "Ignored browser dialog dismiss: invalid activity/window state", error)
-    } catch (error: IllegalArgumentException) {
-      Log.w(TAG, "Ignored browser dialog dismiss: view not attached to window manager", error)
-    } catch (error: RuntimeException) {
-      Log.w(TAG, "Unexpected runtime failure dismissing browser dialog", error)
-      throw error
-    }
-  }
-
+  /** The app draws a page's dialog, on this phone and on any other device that shows the page. */
   private fun present(pending: Dialog, type: String, message: String): Boolean {
     val tab = pending.tab
     dialogs[tab.id] = pending
-    emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to mapOf("id" to pending.id, "type" to type, "message" to message.take(10000), "surfaceId" to tab.id)))
-    if (tab.hostId != null && tab.interactive) {
-      val owner = activity()?.takeIf(::hasValidWindow) ?: return true
-      val text = if (type == "prompt") android.widget.EditText(owner).apply { setText(pending.default ?: "") } else null
-      val builder = AlertDialog.Builder(owner).setMessage(message.take(10000)).setPositiveButton(android.R.string.ok) { _, _ -> personAnswer(pending, true, text?.text?.toString()) }
-        .setOnCancelListener { personAnswer(pending, false, null) }
-      if (type != "alert") builder.setNegativeButton(android.R.string.cancel) { _, _ -> personAnswer(pending, false, null) }
-      if (text != null) builder.setView(text)
-      val dialog = builder.create()
-      if (showDialogSafely(dialog)) {
-        pending.ui = dialog
-      }
-    }
+    emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to mapOf("id" to pending.id, "type" to type, "message" to message.take(10000), "surfaceId" to tab.id), "defaultText" to pending.default?.take(10000)))
     return true
   }
 
-  private fun personAnswer(pending: Dialog, accept: Boolean, text: String?) { try { complete(pending, accept, text) } catch (_: BrowserFailure) { } }
+  /**
+   * A mail, phone or message link the person tapped leaves for another app, so they are asked first, and
+   * told what it opens. A page can ask once for each touch, and nobody else's touch counts.
+   */
+  fun leave(tab: NativeTab, link: String): Boolean {
+    if (!BrowserUrlPolicy.opensOtherApp(link)) return false
+    fun inFront() = pool.isForeground && tab.hostId != null && tab.interactive
+    val owner = activity()?.takeIf { !it.isFinishing && !it.isDestroyed && it.window?.decorView?.windowToken != null } ?: return true
+    if (link.length > 8192 || !tab.interactionOrigin.isPersonOwned(inFront(), SystemClock.uptimeMillis()) || !tab.interactionOrigin.spendTouch()) return true
+    cancelDialog(tab)
+    leaving?.second?.dismiss()
+    val document = tab.documentId
+    val question = AlertDialog.Builder(owner).setTitle("Open another app?").setMessage(link.take(200)).setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE)
+      if (inFront() && tab.documentId == document) try { owner.startActivity(intent) } catch (_: ActivityNotFoundException) { }
+    }.create()
+    leaving = tab to question
+    question.setOnDismissListener { if (leaving?.second === question) leaving = null }
+    question.show()
+    return true
+  }
   private fun complete(pending: Dialog, accept: Boolean, text: String?) {
     if (dialogs[pending.tab.id] !== pending) throw BrowserFailure("stale-dialog")
     if (!pending.page.current(pool.gate.epoch, pending.tab.generation, pending.tab.documentId)) { cancelDialog(pending.tab); throw BrowserFailure("stale-dialog") }
     dialogs.remove(pending.tab.id)
-    pending.ui?.let(::dismissDialogSafely)
     pending.completion(accept, text ?: pending.default)
     emit(pool.documentRef(pending.tab) + mapOf("type" to "dialog", "dialog" to null, "dialogId" to pending.id))
   }
@@ -206,10 +186,10 @@ internal class BrowserChrome(
   fun cancelDialogs() { dialogs.values.map { it.tab }.toList().forEach(::cancelDialog) }
   fun protocolClosed(tab: NativeTab, pipe: String) {
     val pending = dialogs[tab.id]?.takeIf { it.pipe == pipe } ?: return
-    dialogs.remove(tab.id); pending.ui?.let(::dismissDialogSafely)
+    dialogs.remove(tab.id)
     emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to null, "dialogId" to pending.id))
   }
-  fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id)
+  fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id) || leaving?.first === tab
   fun hasChooser(tab: NativeTab) = choosers.containsKey(tab.id)
   fun respond(input: DialogRecord) {
     pool.gate.execute(input.epoch) {
@@ -254,16 +234,18 @@ internal class BrowserChrome(
     pending.callback.onReceiveValue(selected?.filter { it.scheme == "content" }?.toTypedArray())
   }
   private fun cancelDialog(tab: NativeTab) {
+    leaving?.takeIf { it.first === tab }?.second?.dismiss()
     val old = dialogs.remove(tab.id) ?: return
-    old.ui?.let(::dismissDialogSafely); old.completion(false, null)
+    old.completion(false, null)
     emit(pool.ref(tab) + mapOf("type" to "dialog", "documentId" to old.page.document, "geometryRevision" to tab.geometryRevision, "dialog" to null, "dialogId" to old.id))
   }
   private fun cancelChooser(tab: NativeTab) { choosers.remove(tab.id)?.let { if (picker === it) picker = null; it.callback.onReceiveValue(null) } }
   fun retire(tab: NativeTab) { cancelDialog(tab); cancelChooser(tab) }
   fun suspend(tab: NativeTab) { cancelDialog(tab); if (choosers[tab.id]?.page?.survivesFence() != true) cancelChooser(tab) }
   fun fence(fullSuspend: Boolean = false, cancelPersonChooser: Boolean = false) {
+    leaving?.second?.dismiss()
     dialogs.values.filter { it.page.shouldCancelOnFence(fullSuspend) }.map { it.tab }.toList().forEach(::cancelDialog)
     choosers.values.filter { it.page.shouldCancelOnFence(fullSuspend, cancelPersonChooser) }.map { it.tab }.toList().forEach(::cancelChooser)
   }
-  fun stop() { dialogs.values.map { it.tab }.toList().forEach(::cancelDialog); choosers.values.map { it.tab }.toList().forEach(::cancelChooser) }
+  fun stop() { leaving?.second?.dismiss(); dialogs.values.map { it.tab }.toList().forEach(::cancelDialog); choosers.values.map { it.tab }.toList().forEach(::cancelChooser) }
 }

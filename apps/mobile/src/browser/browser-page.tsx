@@ -1131,12 +1131,23 @@ export function BrowserPage(props: {
     stack.setOptions({ gestureEnabled: false });
     return () => stack.setOptions({ gestureEnabled: true });
   }, [stack]);
-  // Android's Back goes where the bar's does first, and then out as any screen's does.
+  const answerDialog = (accept: boolean) => {
+    if (dialog === null) return;
+    send({
+      type: "dialog.respond",
+      accept,
+      dialogId: dialog.id,
+      ...(accept && dialog.type === "prompt" ? { promptText } : {}),
+    });
+  };
+  // Android's Back dismisses the page's dialog, goes where the bar's does, and then out as any
+  // screen's does.
   // The sidebar's drawer over the page is what the person sees, and closes first.
   const covered = useSidebarVisible();
-  const takesBack = Platform.OS === "android" && back !== null && interactive && !covered;
-  const latestBack = useRef(back);
-  latestBack.current = back;
+  const goBack = dialog === null ? back : () => answerDialog(false);
+  const takesBack = Platform.OS === "android" && goBack !== null && interactive && !covered;
+  const latestBack = useRef(goBack);
+  latestBack.current = goBack;
   useEffect(() => {
     if (!takesBack) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -1553,14 +1564,7 @@ export function BrowserPage(props: {
       <PageDialog
         channelReady={localReady || channelReady}
         dialog={dialog}
-        onAnswer={(accept) =>
-          send({
-            type: "dialog.respond",
-            accept,
-            dialogId: dialog.id,
-            ...(accept && dialog.type === "prompt" ? { promptText } : {}),
-          })
-        }
+        onAnswer={answerDialog}
         onPrompt={(text) => setPrompt({ id: dialog.id, text })}
         promptText={promptText}
         site={site}
