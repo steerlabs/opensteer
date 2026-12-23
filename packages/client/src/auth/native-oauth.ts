@@ -1923,8 +1923,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
    * meanwhile would outlive the sign-out: it refuses, and is asked for again once they are read.
    */
   #assertStorageRead(): void {
-    this.#assertInitialized();
-    if (this.#storageError) throw this.#storageError;
+    if (this.#storageUnread()) throw this.#storageError ?? credentialStorageError(undefined);
   }
 
   /** Shared until the credentials are held, and no longer: from then on sign-out must not wait. */

@@ -441,20 +441,33 @@ const confirmQuit = parentedQuitQuestion({
   ...quitQuestionWindow,
   focus: () => app.focus({ steal: true }),
 });
-/** What Quit hid before the app had started, for a person who opens it again meanwhile. */
-let putAway: readonly BaseWindow[] = [];
+/** What Quit hid before the app had started, until a person opens it again meanwhile. */
+const putAway = new Set<BaseWindow>();
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: confirmQuit,
   hideWindows: () => {
-    putAway = BaseWindow.getAllWindows().filter((window) => window.isVisible());
-    for (const window of putAway) window.hide();
+    for (const window of BaseWindow.getAllWindows()) {
+      if (window.isVisible()) putAway.add(window);
+      window.hide();
+    }
   },
   log: reportEvent,
 });
 quitRouting.installAtReady(app, (quit) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null })),
 );
+/** Opened by hand while it was still starting, whether out of sight or put away by Quit. */
+let openedBeforeStart = false;
+const openBeforeStart = () => {
+  if (activeMainProcess) return;
+  openedBeforeStart = true;
+  quitRouting.openedBeforeStart();
+  for (const window of putAway) if (!window.isDestroyed()) window.showInactive();
+  putAway.clear();
+};
+app.on("activate", openBeforeStart);
+app.on("second-instance", openBeforeStart);
 app.on("window-all-closed", () => {
   // Closing the last window destroys its renderer to reclaim memory; Opensteer
   // stays alive in the menu bar with its local Home, runners, and main-process
@@ -714,19 +727,9 @@ async function runDesktop(
   const relaunchedHidden = await takeHiddenRelaunch(hiddenRelaunchPath);
   const wasOpenedAtLogin =
     process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
-  // Opened again by hand while it was still starting out of sight.
-  let openedAgain = false;
-  const openAgain = () => {
-    if (activeMainProcess) return;
-    openedAgain = true;
-    quitRouting.openedBeforeStart();
-    for (const window of putAway) if (!window.isDestroyed()) window.showInactive();
-  };
-  app.on("activate", openAgain);
-  app.on("second-instance", openAgain);
   const opensInSight = () =>
     !quitRouting.quitBeforeStart &&
-    (openedAgain ||
+    (openedBeforeStart ||
       (!relaunchedHidden &&
         shouldOpenDesktopWindowAtLaunch({ arguments: process.argv, wasOpenedAtLogin })));
   // Everything below may assume the key's answer is in, whichever it is.

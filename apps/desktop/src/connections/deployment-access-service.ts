@@ -829,9 +829,8 @@ export class DeploymentAccessService {
       this.#personal?.deploymentId === selected.id &&
       this.#personal.canStart,
     );
-    if (!attachment || (!attachment.canRetry() && !localRestart)) {
-      throw operationUnavailable("retry");
-    }
+    const reattach = attachment?.canRetry() === true && this.#selectedAttachmentIsReady();
+    if (!attachment || !(localRestart || reattach)) throw operationUnavailable("retry");
     if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     if (localRestart) {
       // The supervisor's ready attaches it, once, through the pending
@@ -840,9 +839,6 @@ export class DeploymentAccessService {
       this.#interactiveAttachment = true;
       await this.#ports.personal.start();
       return;
-    }
-    if (!this.#selectedAttachmentIsReady()) {
-      throw operationUnavailable("retry");
     }
     if (attachment.canCancel()) {
       this.#ports.hostSession.abandonAuthorization(attachment.deploymentId);
