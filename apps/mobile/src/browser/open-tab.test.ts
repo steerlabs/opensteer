@@ -20,6 +20,7 @@ vi.mock("@react-navigation/native", () => ({
 
 const { StackActions } = await import("@react-navigation/native");
 const { openMobileTab, preconnectRemotePageMedia } = await import("./open-tab.js");
+const { isPopup, openerOf } = await import("./popup-openers.js");
 
 const globalWithExpo = globalThis as {
   expo?: {
@@ -446,6 +447,40 @@ it("keeps a page in front until the new tab exists, and shows it only while that
     vi.spyOn(host, "openTab").mockRejectedValue(new Error("Refused"));
     await open(true);
     expect(failed).toHaveBeenCalledOnce();
+  } finally {
+    host.dispose();
+  }
+});
+
+it("knows the page a link's new tab came from, which Back on its first page returns to", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  try {
+    const openerTabId = [...host.getSnapshot().tabs.rows.keys()][0]!;
+    const dispatch = vi.fn();
+    await openMobileTab({
+      address: "https://example.com/",
+      deploymentId: "dep_1",
+      failed: (error) => {
+        throw error;
+      },
+      hostClient: host,
+      navigation: {
+        dispatch,
+        getState: () => ({ index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] }),
+        isFocused: () => true,
+      } as never,
+      openerTabId,
+      target: {
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(host.getSnapshot().browserProfiles[0]!.id),
+        url: "https://example.com/",
+      },
+    });
+    const { tabId } = dispatch.mock.lastCall![0].payload.params;
+    expect(openerOf(host, tabId)).toBe(openerTabId);
+    // The person opened it: a restart comes back to it, as to any tab of theirs.
+    expect(isPopup(host, tabId)).toBe(false);
   } finally {
     host.dispose();
   }

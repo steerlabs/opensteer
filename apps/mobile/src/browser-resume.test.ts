@@ -264,6 +264,18 @@ describe("browser launch preference", () => {
     expect((await coldStart()).initialState(selection, login)).toEqual(gridRoot);
   });
 
+  it("comes back to a tab the person opened from a link, as to any other", async () => {
+    const { resume, selection, host } = fixture();
+    const linked = tabFixture({ ...tab, tabId: TabIdSchema.parse("linked") });
+    host.tabs.upsertLocalTab(linked);
+    rememberOpener(selection.hostClient!, linked.tabId, tab.tabId, { popup: false });
+    const shown = { ...page, params: { ...page.params, tabId: linked.tabId } };
+    await resume.record(stack(grid, shown), selection, login);
+    expect(resume.initialState(selection, login).routes.at(-1)).toMatchObject({
+      params: { tabId: linked.tabId },
+    });
+  });
+
   it("never replays new-tab, popup or sheet actions, and keeps task navigation separate", async () => {
     const { resume, selection, host } = fixture();
     const popup = tabFixture({ ...tab, tabId: TabIdSchema.parse("popup") });
