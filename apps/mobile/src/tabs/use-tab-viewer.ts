@@ -61,7 +61,8 @@ export function tabOpenWaits(error: unknown): boolean {
     error.status >= 500
   )
     return true;
-  return (failure.kind === "service" || failure.kind === "transport") && failure.retryable;
+  // The Home says so itself of a refusal that will pass, such as while a profile's computer is away.
+  return ["service", "transport", "rejection"].includes(failure.kind) && failure.retryable;
 }
 
 /**
