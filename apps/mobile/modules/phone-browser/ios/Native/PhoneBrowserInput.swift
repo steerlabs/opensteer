@@ -56,8 +56,8 @@ import WebKit
     case "helper.ping":
       return try await helper(tab, function: "ping", frame: frame, epoch: input.epoch, timeoutMs: input.timeoutMs, authorization: authorization) as? [String: Any] ?? ["ready": false]
     case "pointer.tap", "file.choose":
-      guard let view = tab.webView, action.x.isFinite, action.y.isFinite,
-        action.x >= 0, action.y >= 0, action.x < view.bounds.width, action.y < view.bounds.height else { throw BrowserRefusal.notActionable }
+      guard let view = tab.webView,
+        CGRect(origin: .zero, size: view.pageSize).contains(CGPoint(x: action.x, y: action.y)) else { throw BrowserRefusal.notActionable }
       if action.kind == "file.choose" {
         guard #available(iOS 18.4, *) else { throw BrowserRefusal.unsupportedOperation }
         _ = try files.selected(action.stagedFileIds, session: tab.sessionId)

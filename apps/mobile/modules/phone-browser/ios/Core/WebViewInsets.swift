@@ -2,28 +2,51 @@
 import WebKit
 
 extension WKWebView {
-  /// The page as anyone but the person holding the phone knows it: its picture, its size and every
-  /// point in it. The strips beside it (iPhone Duo's rail, a landscape cutout) are only this
-  /// phone's, so an agent and another screen never see or count them.
-  @MainActor var pageBounds: CGRect {
-    let inset = scrollView.adjustedContentInset
-    return bounds.inset(by: UIEdgeInsets(top: 0, left: inset.left, bottom: 0, right: inset.right))
+  /// The page's own viewport, where it stands in the view: between the bars and beside iPhone Duo's
+  /// rail. An agent and another screen know the page by this alone, so a point in their picture of
+  /// it is a point of the page.
+  @MainActor var pageBounds: CGRect { bounds.inset(by: barInsets) }
+
+  /// The page as its card on this phone shows it, which grows into the page: under the bars above
+  /// and below it, without the strips at its sides.
+  @MainActor var cardBounds: CGRect {
+    bounds.inset(by: UIEdgeInsets(top: 0, left: barInsets.left, bottom: 0, right: barInsets.right))
   }
 
-  /// A place in the page's picture, from 0 to 1, as a point of the page, whose first line stands
-  /// under what covers the picture's top; and back.
+  private var zoom: CGFloat { max(scrollView.zoomScale, 0.01) }
+
+  private var barInsets: UIEdgeInsets {
+    if #available(iOS 26, *) { return obscuredContentInsets }
+    return scrollView.contentInset
+  }
+
+  /// The viewport as the page counts it, `innerWidth` by `innerHeight`: less of it while zoomed in,
+  /// more on a page laid out wider than the phone. WebKit counts a point from what is on screen.
+  @MainActor var pageSize: CGSize { CGSize(width: pageBounds.width / zoom, height: pageBounds.height / zoom) }
+
+  /// A part of the page, as an agent reads it from the page, where it stands in the view. Null when
+  /// it is not wholly on screen, but for the point the page rounds its own size by.
+  @MainActor func viewRect(ofPageRect rect: CGRect) -> CGRect? {
+    let page = CGRect(origin: .zero, size: pageSize)
+    guard !rect.isEmpty, page.insetBy(dx: -1, dy: -1).contains(rect) else { return nil }
+    let part = rect.intersection(page)
+    return CGRect(x: pageBounds.minX + part.minX * zoom, y: pageBounds.minY + part.minY * zoom,
+      width: part.width * zoom, height: part.height * zoom)
+  }
+
+  /// A place in the picture of the page, from 0 to 1, as a point of the page; and back.
   @MainActor func pagePoint(x: Double, y: Double) -> CGPoint {
-    CGPoint(x: x * pageBounds.width, y: y * pageBounds.height - scrollView.adjustedContentInset.top)
+    CGPoint(x: x * pageSize.width, y: y * pageSize.height)
   }
 
   @MainActor func picturePlace(ofPagePoint point: CGPoint) -> [String: Double] {
-    picturePlace(ofViewPoint: CGPoint(x: point.x + pageBounds.minX, y: point.y + scrollView.adjustedContentInset.top))
+    picturePlace(ofViewPoint: CGPoint(x: pageBounds.minX + point.x * zoom, y: pageBounds.minY + point.y * zoom))
   }
 
   @MainActor func picturePlace(ofViewPoint point: CGPoint) -> [String: Double] {
     let page = pageBounds
     guard page.width > 0, page.height > 0 else { return [:] }
-    return ["x": max(0, min(1, (point.x - page.minX) / page.width)), "y": max(0, min(1, point.y / page.height))]
+    return ["x": max(0, min(1, (point.x - page.minX) / page.width)), "y": max(0, min(1, (point.y - page.minY) / page.height))]
   }
 
   /// WebKit lays out the viewport around the bars. UIKit needs the same insets to make

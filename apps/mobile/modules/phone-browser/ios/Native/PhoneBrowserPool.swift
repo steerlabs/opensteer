@@ -885,7 +885,7 @@ import WebKit
   }
 
   func geometry(_ tab: PhoneBrowserTab) -> [String: Any] {
-    let size = tab.webView?.pageBounds.size ?? .zero
+    let size = tab.webView?.pageSize ?? .zero
     let offset = tab.webView?.scrollView.contentOffset ?? .zero
     let inset = tab.webView?.scrollView.adjustedContentInset ?? .zero
     let keyboard: CGRect

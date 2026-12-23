@@ -59,34 +59,71 @@ import XCTest
     XCTAssertEqual(scroll.contentOffset, CGPoint(x: 0, y: -82))
   }
 
-  /// A block fixed to the page's own corner, found by a place in the picture an agent or another
-  /// screen has of the page, which leaves out the strip beside it.
-  func testAPlaceInThePagesPictureIsThatPointOfThePage() async throws {
-    let web = makePage()
-    web.setBrowserInsets(UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0), refreshing: false)
-    let window = UIWindow(frame: web.bounds)
-    window.addSubview(web)
-    window.isHidden = false
-    let loaded = expectation(description: "the page is drawn")
-    let delegate = Loaded { loaded.fulfill() }
-    web.navigationDelegate = delegate
-    web.loadHTMLString(
-      "<meta name=viewport content='width=device-width'><body style='margin:0;background:#fff'>"
-        + "<i style='position:fixed;left:0;top:0;width:100px;height:100px;background:#f00'></i>", baseURL: nil)
-    await fulfillment(of: [loaded], timeout: 10)
+  /// What an agent and another screen see is the page's own viewport: a place in that picture is that
+  /// point of the page, and a part read from the page is that part of the picture, wherever the page
+  /// is scrolled, zoomed in, or laid out wider than the phone.
+  func testThePictureOfAPageIsItsOwnViewport() async throws {
+    for layout in ["width=device-width", "width=980"] {
+      let web = makePage()
+      web.setBrowserInsets(UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0), refreshing: false)
+      let window = UIWindow(frame: web.bounds)
+      window.addSubview(web)
+      window.isHidden = false
+      let loaded = expectation(description: "the page is drawn")
+      let delegate = Loaded { loaded.fulfill() }
+      web.navigationDelegate = delegate
+      web.loadHTMLString(
+        "<meta name=viewport content='\(layout)'><body style='margin:0;background:#fff;height:4000px'>"
+          + "<i style='position:absolute;left:60px;top:500px;width:90px;height:40px;background:#00f'></i>", baseURL: nil)
+      await fulfillment(of: [loaded], timeout: 10)
 
-    XCTAssertEqual(web.pageBounds, CGRect(x: 84, y: 0, width: 669 - 84, height: 951))
-    // The block's middle, seen in the picture, is its middle in the page, and back.
-    let place = web.picturePlace(ofPagePoint: CGPoint(x: 50, y: 50))
-    XCTAssertEqual(try XCTUnwrap(place["x"]) * 585, 50, accuracy: 0.5)
-    XCTAssertEqual(try XCTUnwrap(place["y"]) * 951, 132, accuracy: 0.5)
+      XCTAssertEqual(web.pageBounds, CGRect(x: 84, y: 82, width: 669 - 84, height: 951 - 82 - 20))
+      XCTAssertEqual(web.cardBounds, CGRect(x: 84, y: 0, width: 669 - 84, height: 951))
+      try await expectPicture(of: web, "\(layout) at rest")
+      let scroll = web.scrollView
+      scroll.setContentOffset(CGPoint(x: -84, y: 90), animated: false)
+      try await expectPicture(of: web, "\(layout) scrolled")
+      scroll.setZoomScale(scroll.zoomScale * 1.5, animated: false)
+      scroll.setContentOffset(CGPoint(x: -60, y: 400 * scroll.zoomScale), animated: false)
+      try await expectPicture(of: web, "\(layout) zoomed in")
+    }
+  }
+
+  private func expectPicture(of web: WKWebView, _ state: String) async throws {
+    try await Task.sleep(nanoseconds: 500_000_000)
+    let read = "(()=>{const r=document.querySelector('i').getBoundingClientRect();return [innerWidth,innerHeight,r.x,r.y,r.width,r.height]})()"
+    let answer = try await web.evaluateJavaScript(read)
+    let page = try XCTUnwrap(answer as? [Double])
+    XCTAssertEqual(web.pageSize.width, page[0], accuracy: 1, state)
+    XCTAssertEqual(web.pageSize.height, page[1], accuracy: 1, state)
+    // The whole viewport as the page rounds it is never refused.
+    XCTAssertNotNil(web.viewRect(ofPageRect: CGRect(x: 0, y: 0, width: page[0], height: page[1])), state)
+
+    let block = CGRect(x: page[2], y: page[3], width: page[4], height: page[5])
+    // Where the scroll view draws the block is where its picture is taken.
+    let seen = try XCTUnwrap(web.viewRect(ofPageRect: block), state)
+    let (zoom, offset) = (web.scrollView.zoomScale, web.scrollView.contentOffset)
+    XCTAssertEqual(seen.minX, 60 * zoom - offset.x, accuracy: 1, state)
+    XCTAssertEqual(seen.minY, 500 * zoom - offset.y, accuracy: 1, state)
+    XCTAssertEqual(seen.width, 90 * zoom, accuracy: 1, state)
+    XCTAssertEqual(seen.height, 40 * zoom, accuracy: 1, state)
+
+    let place = web.picturePlace(ofPagePoint: CGPoint(x: block.midX, y: block.midY))
     let point = web.pagePoint(x: try XCTUnwrap(place["x"]), y: try XCTUnwrap(place["y"]))
-    XCTAssertEqual(point.x, 50, accuracy: 0.01)
-    XCTAssertEqual(point.y, 50, accuracy: 0.01)
     let hit = try await web.evaluateJavaScript("document.elementFromPoint(\(point.x), \(point.y)).tagName")
-    XCTAssertEqual(hit as? String, "I")
+    XCTAssertEqual(hit as? String, "I", state)
     // A finger on the same spot of the view is the same place.
-    XCTAssertEqual(web.picturePlace(ofViewPoint: CGPoint(x: 84 + 50, y: 132)), place)
+    let touched = web.picturePlace(ofViewPoint: CGPoint(x: seen.midX, y: seen.midY))
+    XCTAssertEqual(try XCTUnwrap(touched["x"]), try XCTUnwrap(place["x"]), accuracy: 0.001, state)
+    XCTAssertEqual(try XCTUnwrap(touched["y"]), try XCTUnwrap(place["y"]), accuracy: 0.001, state)
+  }
+
+  func testAPartOfThePageThatIsNotOnScreenHasNoPicture() {
+    let web = makePage()
+    for rect in [CGRect(x: 0, y: 800, width: 100, height: 100), CGRect(x: -20, y: 0, width: 50, height: 50), .zero,
+      CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10)] {
+      XCTAssertNil(web.viewRect(ofPageRect: rect))
+    }
   }
 }
 
