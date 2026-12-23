@@ -1896,7 +1896,8 @@ export class BrowserService {
 
   /**
    * What an agent that forwards a page to a task must prove: the task may use the browser the page
-   * is open in. A refusal never tells whether there is such a tab.
+   * is open in. Every refusal is the same one, so none tells whether there is such a tab, or that
+   * its computer is asleep.
    */
   async assertPagesUsable(input: {
     readonly ownerId: UserId;
@@ -1909,8 +1910,7 @@ export class BrowserService {
       const usable =
         session !== null &&
         (await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
-          if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
-            return false;
+          if (standardCdpAuthorityRefused(error)) return false;
           throw error;
         }));
       if (!usable)
