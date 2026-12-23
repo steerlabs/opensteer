@@ -36,7 +36,7 @@ import {
   readHomeWorkInFlight,
   resolveMainComputerTarget,
 } from "./main-computer-store.js";
-import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { createId, DeviceIdSchema, ThreadAccessModeSchema, type DeviceId } from "@opensteer/core";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { jsonValue } from "./store-primitives.js";
@@ -774,38 +774,27 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
   });
 
-  it("hides and refuses backup.run and mainComputer.change.* for every agent caller", () => {
+  it("hides and refuses backup.run and mainComputer.* for every agent caller", () => {
     const personOnlyCommands = [
       "backup.run",
       "mainComputer.change.start",
       "mainComputer.change.cancel",
+      "mainComputer.restore.resume",
     ] as const;
     for (const type of personOnlyCommands) {
       const row = commandRow(type) as CommandRow;
-      expect(commandHolds(type, { scope: null, grant: null, mode: "full-access" })).toBe(false);
-      expect(
-        commandHolds(type, {
-          scope: "everything",
-          grant: { scope: "everything" },
-          mode: "full-access",
-        }),
-      ).toBe(false);
-      expect(
-        commandRule(row, 0, {
-          connection: null,
-          mode: "full-access",
-          ownWork: true,
-          reach: true,
-        }),
-      ).toEqual({ answer: "not_found", unavailable: "person-only" });
-      expect(
-        commandRule(row, 0, {
-          connection: { grant: "everything" },
-          mode: "full-access",
-          ownWork: true,
-          reach: true,
-        }),
-      ).toEqual({ answer: "not_found", unavailable: "person-only" });
+      for (const mode of ThreadAccessModeSchema.options) {
+        expect(commandHolds(type, { scope: null, grant: null, mode })).toBe(false);
+        expect(
+          commandHolds(type, { scope: "everything", grant: { scope: "everything" }, mode }),
+        ).toBe(false);
+        for (const connection of [null, { grant: "everything" }] as const) {
+          expect(commandRule(row, 0, { connection, mode, ownWork: true, reach: true })).toEqual({
+            answer: "not_found",
+            unavailable: "person-only",
+          });
+        }
+      }
     }
   });
 

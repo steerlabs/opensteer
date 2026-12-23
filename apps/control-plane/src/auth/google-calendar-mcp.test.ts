@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { OAuthBrokerPublicMetadataSchema } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
@@ -93,7 +94,7 @@ describe("hosted Google Workspace MCP metadata", () => {
         applications.map(({ provider }) => provider),
       );
       const providers = OAuthBrokerPublicMetadataSchema.parse(v5.json()).pluginProviders;
-      expect(Object.keys(providers)).toHaveLength(21);
+      expect(Object.keys(providers)).toHaveLength(applications.length + rollout.length);
       for (const entry of rollout) {
         expect(providers[entry.provider]).toMatchObject({
           placement: entry.placement,
@@ -190,11 +191,37 @@ describe("hosted Google Workspace MCP metadata", () => {
   );
 });
 
+// Google revokes every grant the person gave the project, so revoking for one removed account would
+// also disconnect their other connectors and Homes.
+describe.each([...applications, ...rollout])("hosted $provider revocation", (app) => {
+  it("is never sent to Google", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const scenario = providerScenario(app, fetch, [app.allowedScopes[0]!]);
+    await expect(
+      scenario.broker.revoke(scenario.authority, scenario.revocationRequest()),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+// Homes bind each saved sign-in to its provider's published settings. Changing any of them, even
+// adding a scope, disconnects every linked account until the person signs in again.
+describe.each([
+  { app: legacy, digest: "fcc3c4a6f667a0b1bcb15c3ce8d3f7eb3f656f27886da281648a61ff654f94bb" },
+  { app: calendar, digest: "3c5a8a25015e8c4149f80faac79c2c1003fa18a2c80eb4a99cb224f17cc04f20" },
+])("published $app.provider settings", ({ app, digest }) => {
+  it("stay exactly as existing sign-ins were bound to", () => {
+    const scenario = providerScenario(app, vi.fn(), [app.allowedScopes[0]!]);
+    const published = scenario.broker.metadata().pluginProviders[app.provider];
+    expect(createHash("sha256").update(JSON.stringify(published)).digest("hex")).toBe(digest);
+  });
+});
+
 describe("hosted BigQuery REST OAuth", () => {
   const app = rollout.find(({ provider }) => provider === "google-bigquery-rest")!;
 
-  it.each(["bigquery.readonly", "bigquery"])("authorizes the requested %s scope", async (scope) => {
-    const requestedScope = `https://www.googleapis.com/auth/${scope}`;
+  it("authorizes read-only access", async () => {
+    const requestedScope = "https://www.googleapis.com/auth/bigquery.readonly";
     const scenario = providerScenario(app, vi.fn(), [requestedScope]);
     const { url } = await scenario.begin();
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
@@ -202,6 +229,11 @@ describe("hosted BigQuery REST OAuth", () => {
       scope: requestedScope,
       include_granted_scopes: "false",
     });
+  });
+
+  it("rejects the full BigQuery scope", async () => {
+    const scenario = providerScenario(app, vi.fn(), ["https://www.googleapis.com/auth/bigquery"]);
+    await expect(scenario.begin()).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 
@@ -474,27 +506,5 @@ describe("hosted Google Calendar MCP OAuth", () => {
       expect.anything(),
     );
     expect(scenario.store.sealAttempt).not.toHaveBeenCalled();
-  });
-
-  it("revokes with a form POST containing only the refresh token", async () => {
-    const calls: Request[] = [];
-    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      calls.push(new Request(input, init));
-      return new Response(null, { status: 200 });
-    });
-    const scenario = providerScenario(calendar, fetch, [calendarScope], [legacy]);
-    const revoke = scenario.revocationRequest();
-    expect(await scenario.broker.revoke(scenario.authority, revoke)).toEqual({
-      revoked: true,
-      transactionId: revoke.transactionId,
-    });
-    expect(calls).toHaveLength(1);
-    const request = calls[0]!;
-    expect(request).toMatchObject({ url: revocationUrl, method: "POST" });
-    expect(request.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
-    expect(request.headers.has("authorization")).toBe(false);
-    expect(Object.fromEntries(new URLSearchParams(await request.text()))).toEqual({
-      token: "rotated-refresh",
-    });
   });
 });

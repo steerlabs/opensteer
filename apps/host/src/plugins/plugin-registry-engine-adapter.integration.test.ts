@@ -58,6 +58,7 @@ import {
   providerCatalogV2MigrationName,
   devicePermissionRequestsMigrationName,
   mainComputerStatusFeedMigrationName,
+  restorePauseMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -70,7 +71,11 @@ import { Digest, SecureRandom } from "effect/crypto";
 import { SqlClient } from "effect/sql";
 import { sql, type Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
-import { migrateEngineProduct } from "./engine-storage.js";
+import {
+  migrateEngineProduct,
+  settleRestoredPluginWork,
+  skipRestoredPluginSchedules,
+} from "./engine-storage.js";
 
 /** The engine catalogue adapter on the engine's own schema, built by the engine's migrations. */
 
@@ -393,6 +398,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: providerCatalogV2MigrationName, direction: "Up", status: "Success" },
     { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
     { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
+    { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);
@@ -446,4 +452,53 @@ it("migrates engine tables that predate the product tables, then installs the re
     MigrationLineageError,
   );
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
+});
+
+it("does not replay the engine's saved work or a tick due before Resume", async () => {
+  await createEngineSchema(false);
+  await sql`insert into plugin_engine_workflow_runs
+    (id,app,owner,start_key,deployment,name,accounts,status,encrypted,created_at)
+    select s,'fixture','personal',s,'v1','job','{}',s,''::bytea,now()
+    from unnest(array['queued','running','complete']) s`.execute(engine);
+  await sql`insert into plugin_engine_schedules
+    (id,app,owner,name,timing,enabled,next_at,active_run,revision)
+    values ('a','fixture','personal','job','{"kind":"interval","milliseconds":60000}',true,null,'old','old'),
+    ('b','fixture','personal','minute','{"kind":"cron","calendar":{"expression":"* * * * *","timezone":"UTC"}}',true,'2026-01-01',null,'b'),
+    ('c','fixture','personal','later','{"kind":"interval","milliseconds":60000}',true,'2027-01-01',null,'c')`.execute(
+    engine,
+  );
+  await sql`insert into plugin_engine_scheduled_runs
+    (id,schedule_id,app,owner,name,status,scheduled_at,started_at,runner,revision)
+    values ('old','a','fixture','personal','job','running',now(),now(),'old','old')`.execute(
+    engine,
+  );
+  await sql`insert into plugin_engine_event_deliveries
+    (id,subscription,event,status,attempts,next_at,lease_until,created_at)
+    values ('event','sub','message','pending',0,now(),now(),now())`.execute(engine);
+  await settleRestoredPluginWork(database);
+  expect(
+    (await sql`select status, failure from plugin_engine_workflow_runs order by id`.execute(engine))
+      .rows,
+  ).toEqual([
+    { status: "complete", failure: null },
+    ...Array(2).fill({ status: "errored", failure: "outcome_unknown" }),
+  ]);
+  expect(
+    (await sql`select status, failure from plugin_engine_scheduled_runs`.execute(engine)).rows,
+  ).toEqual([{ status: "interrupted", failure: "OutcomeUnknown" }]);
+  expect(
+    (await sql`select status from plugin_engine_event_deliveries`.execute(engine)).rows,
+  ).toEqual([{ status: "dropped" }]);
+  await skipRestoredPluginSchedules(database, new Date("2026-02-01T03:04:05Z"));
+  expect(
+    (
+      await sql`select active_run as active, next_at::text as due from plugin_engine_schedules order by id`.execute(
+        engine,
+      )
+    ).rows,
+  ).toEqual([
+    { active: null, due: "2026-02-01 03:05:05" },
+    { active: null, due: "2026-02-01 03:05:00" },
+    { active: null, due: "2027-01-01 00:00:00" },
+  ]);
 });

@@ -96,6 +96,7 @@ interface PinnedHostedSource {
 }
 
 export interface PluginHostingOptions {
+  readonly restorePending?: () => boolean;
   readonly dataDirectory: string;
   readonly plugins: PluginStore;
   readonly hosting: PluginHostingStore;
@@ -1662,6 +1663,7 @@ export class PluginHosting {
   }
 
   async drainCleanups(): Promise<void> {
+    if (this.#options.restorePending?.()) return;
     for (const pending of await this.#hosting.listPendingHostedCleanups()) {
       const appId = parseAppId(pending);
       try {

@@ -27,8 +27,8 @@ const options = {
 };
 
 const environmentId = createId("environment");
-const run = { environmentId, type: "run.execute" } as const;
-const script = { environmentId, type: "trigger.execute" } as const;
+const run = { id: createId("command"), environmentId, type: "run.execute" } as const;
+const script = { id: createId("command"), environmentId, type: "trigger.execute" } as const;
 const requestId = randomUUID();
 
 function scenario() {
@@ -235,7 +235,7 @@ it("only wakes a matching approved watch and respects a manual stop or canceled 
 
 it("checks all disconnected destinations in one read and only signals the managed enrollment", async () => {
   const { wake, signal, fetch, reread, enrollment, disconnected } = scenario();
-  const other = { ...run, environmentId: createId("environment") };
+  const other = { ...run, id: createId("command"), environmentId: createId("environment") };
   const attached = { ...run, environmentId: createId("environment") };
   disconnected.mockImplementation((id) => id !== attached.environmentId);
   wake(
@@ -250,7 +250,7 @@ it("checks all disconnected destinations in one read and only signals the manage
     signal.signal,
   );
   await setImmediate();
-  expect(enrollment).toHaveBeenCalledExactlyOnceWith([other.environmentId, environmentId]);
+  expect(enrollment).toHaveBeenCalledExactlyOnceWith([other.id, run.id, script.id]);
   expect(fetch).toHaveBeenCalledTimes(1);
   const [target, init] = fetch.mock.calls[0]!;
   expect(String(target)).toBe(
@@ -275,7 +275,7 @@ it("ignores connected or paused devices, missing targets and control commands", 
     [
       run,
       script,
-      { environmentId: createId("environment"), type: "run.interrupt" },
+      { ...run, environmentId: createId("environment"), type: "run.interrupt" },
       { ...run, environmentId: null },
     ],
     signal.signal,
@@ -297,6 +297,37 @@ it.each([undefined, "bootstrap-main", "managed-workspace-bad", randomUUID()])(
     expect(reread).not.toHaveBeenCalled();
   },
 );
+
+it("does not hold back a wake behind queued work that may not wake the computer", async () => {
+  const { wake, signal, fetch, reread, enrollment } = scenario();
+  // The Home's housekeeping alone: looked at, and no wake asked for.
+  enrollment.mockResolvedValueOnce(undefined);
+  wake([script], signal.signal);
+  await setImmediate();
+  expect(fetch).not.toHaveBeenCalled();
+  // A task a second later wakes the computer at once.
+  await vi.advanceTimersByTimeAsync(1_000);
+  wake([script, run], signal.signal);
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(reread).not.toHaveBeenCalled();
+});
+
+it("reads the queue again at once for a task queued while housekeeping was looked at", async () => {
+  const { wake, signal, fetch, reread, enrollment } = scenario();
+  const lookup = Promise.withResolvers<string | undefined>();
+  enrollment.mockImplementationOnce(() => lookup.promise);
+  wake([script], signal.signal);
+  wake([script, run], signal.signal);
+  lookup.resolve(undefined);
+  await setImmediate();
+  expect(reread).toHaveBeenCalledOnce();
+  wake([script, run], signal.signal);
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(reread).toHaveBeenCalledOnce();
+});
 
 it.each(["lookup", "transport", 408, 503, 429] as const)(
   "rereads the queue after %s failure without replaying a wake",

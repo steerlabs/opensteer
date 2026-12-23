@@ -103,6 +103,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
   "backup.run": "Back up Opensteer (not available: use Export)",
   "mainComputer.change.start": "Move Opensteer to another main computer",
+  "mainComputer.restore.resume": "Resume after restoring a backup",
   "mainComputer.change.cancel": "Stop moving Opensteer",
   "session.revoke": "Sign out another device",
   "connection.authorize": "Answer a connected agent's request to connect",
@@ -245,6 +246,7 @@ const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "personal.accountLink.unlink": { screen: "account-link" },
   "backup.run": { screen: "account-link" },
   "mainComputer.change.start": { screen: "account-link" },
+  "mainComputer.restore.resume": { screen: "account-link" },
   "mainComputer.change.cancel": { screen: "account-link" },
 };
 

@@ -1,3 +1,4 @@
+import { ExitReportSchema, type ExitReport, type ExitControl } from "@opensteer/protocol";
 import { networkCredentialSecrets, safeMessage } from "@opensteer/shared/safeMessage";
 import {
   runRunnerDaemon,
@@ -22,6 +23,7 @@ if (!parent)
   throw new Error("The local Runner worker must be launched as an Electron utility process.");
 
 interface RunnerWorkerBootstrap {
+  readonly browserExit?: true;
   readonly secrets: Readonly<Record<string, string>>;
   readonly agentsStoppedSince?: string | null;
 }
@@ -58,7 +60,13 @@ let attachMediaStreamPort: (stream: number, port: MediaMessagePort) => void = (s
   }
   pendingMediaPorts.push({ stream, port });
 };
+let sendExit: ((report: ExitReport) => void) | undefined;
 parent.on("message", (event) => {
+  if (event.data?.type === "runner.worker.exit-report") {
+    const report = ExitReportSchema.safeParse(event.data.report);
+    if (report.success) sendExit?.(report.data);
+    return;
+  }
   const value = event.data as { type?: unknown; restart?: unknown; stream?: unknown };
   if (value?.type === "runner.worker.media-port" && typeof value.stream === "number") {
     const port = event.ports?.[0] as MediaMessagePort | undefined;
@@ -97,6 +105,7 @@ parent.on("message", (event) => {
   if (secrets.success)
     deliverBootstrap({
       secrets: secrets.data.secrets,
+      ...(secrets.data.browserExit ? { browserExit: true as const } : {}),
       ...(secrets.data.agentsStoppedSince !== undefined
         ? { agentsStoppedSince: secrets.data.agentsStoppedSince }
         : {}),
@@ -158,6 +167,18 @@ void delivered
       onSignInRequired: () => {
         parent.postMessage({ type: "runner.worker.sign-in-required" });
       },
+      ...(bootstrap.browserExit
+        ? {
+            browserExit: {
+              control: (control: ExitControl) =>
+                parent.postMessage({ type: "runner.worker.exit-control", control }),
+              listen: (send: typeof sendExit) => {
+                sendExit = send;
+                parent.postMessage({ type: "runner.worker.exit-ready", connected: !!send });
+              },
+            },
+          }
+        : {}),
       secrets: bootstrap.secrets,
     });
   })

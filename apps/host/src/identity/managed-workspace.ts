@@ -10,9 +10,10 @@ import {
   WorkspacePermitSchema,
   type ManagedHomeClaimAuthority,
 } from "@opensteer/control-plane-protocol";
-import { OpensteerError, type UserId, type EnvironmentId } from "@opensteer/core";
+import { OpensteerError, type CommandId, type UserId, type EnvironmentId } from "@opensteer/core";
 import {
   environmentAgentsOff,
+  environmentsToWake,
   executionEnvironmentAdmitted,
   type OpensteerStore,
   type PendingCommandRow,
@@ -111,7 +112,8 @@ function wakeTransport(options: WakeOptions) {
 export function managedWorkspaceWake(
   options: WakeOptions & {
     readonly disconnected: (environment: EnvironmentId) => boolean;
-    readonly enrollment: (ids: readonly EnvironmentId[]) => Promise<string | undefined>;
+    /** The enrollment to wake for this queued work, or none where none of it may wake one. */
+    readonly enrollment: (commands: readonly CommandId[]) => Promise<string | undefined>;
     readonly reread: () => void;
   },
   send = wakeTransport(options),
@@ -136,27 +138,36 @@ export function managedWorkspaceWake(
     retry.unref();
     signal.addEventListener("abort", clearRetry, { once: true });
   }
-  async function request(ids: EnvironmentId[], signal: AbortSignal) {
-    const status = await send(await options.enrollment(ids), signal);
+  async function request(commands: readonly CommandId[], signal: AbortSignal) {
+    const key = await options.enrollment(commands);
+    if (!key) {
+      // Nothing was asked of Account, so work that may wake the computer is not held back.
+      next = 0;
+      if (retry) {
+        clearRetry();
+        options.reread();
+      }
+      return;
+    }
+    const status = await send(key, signal);
     if (status === 429) next = Date.now() + 60_000;
     if (status === 429 || status === 408 || (status !== undefined && status >= 500))
       throw new Error("Wake temporarily unavailable");
   }
   return (
-    commands: readonly Pick<PendingCommandRow, "type" | "environmentId">[],
+    commands: readonly Pick<PendingCommandRow, "id" | "type" | "environmentId">[],
     signal: AbortSignal,
   ) => {
     if (signal.aborted) return;
-    const ids = new Set<EnvironmentId>();
-    for (const { type, environmentId } of commands) {
-      if (
-        (type === "run.execute" || type === "trigger.execute") &&
-        environmentId &&
-        options.disconnected(environmentId)
+    const waiting = commands
+      .filter(
+        ({ type, environmentId }) =>
+          (type === "run.execute" || type === "trigger.execute") &&
+          environmentId &&
+          options.disconnected(environmentId),
       )
-        ids.add(environmentId);
-    }
-    if (!ids.size) {
+      .map(({ id }) => id);
+    if (!waiting.length) {
       flight?.abort();
       signal.removeEventListener("abort", clearRetry);
       clearRetry();
@@ -173,7 +184,7 @@ export function managedWorkspaceWake(
     flight = active;
     // A transient failure rechecks the durable commands and the enrollment.
     // Never replay a stale command, an Account credential or a canceled wake.
-    void request([...ids], AbortSignal.any([signal, active.signal]))
+    void request(waiting, AbortSignal.any([signal, active.signal]))
       .catch(() => {
         if (!active.signal.aborted) rereadAfterCooldown(signal);
       })
@@ -383,13 +394,15 @@ export function managedWorkspaceComputer(
       {
         ...options,
         disconnected: (id) => !runners.isAttached(id) && !runners.areAgentsStopped(id),
-        enrollment: async (ids) =>
-          (
-            await workspaceEnrollments(options.database, options.mainEnvironment)
-              .where("executionEnvironments.id", "in", ids)
-              .where("runners.revokedAt", "is", null)
-              .executeTakeFirst()
-          )?.idempotencyKey,
+        enrollment: async (commands) => {
+          const ids = await environmentsToWake(options.database, commands);
+          if (!ids.length) return undefined;
+          const row = await workspaceEnrollments(options.database, options.mainEnvironment)
+            .where("executionEnvironments.id", "in", ids)
+            .where("runners.revokedAt", "is", null)
+            .executeTakeFirst();
+          return row?.idempotencyKey;
+        },
       },
       send,
     ),

@@ -4,10 +4,47 @@ import { expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import { databaseOperationOptions, withDatabaseOperationSignal } from "./operation-budget.js";
+import { commitPersonalMutation, wakeTriggerSchedules } from "./personal-mutation.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 
 describeStore("automatic database operation budgets", (it) => {
+  it("does not hand the committer's time limit to the work its commit wakes", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    await storeFixture.createRunFixture("commit-limit");
+    const limit = new AbortController();
+    const due = Promise.withResolvers<void>();
+    const wokenBy: string[] = [];
+    const passes: Promise<unknown>[] = [];
+    // A loop woken by the commit reads again later, when the limit of the commit is over.
+    const pass = () => passes.push(due.promise.then(() => sql`select 1`.execute(database)));
+    const unobserve = storeFixture.observePersonalReactions({
+      notice: () => {
+        wokenBy.push("wake");
+        pass();
+      },
+      reaction: (reaction) => {
+        wokenBy.push(reaction.type);
+        pass();
+      },
+    });
+    try {
+      await withDatabaseOperationSignal(limit.signal, Date.now() + 10_000, () =>
+        commitPersonalMutation(database, (transaction) => wakeTriggerSchedules(transaction)),
+      );
+      expect(wokenBy).toEqual(["wake", "triggerSchedulesChanged"]);
+      limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      due.resolve();
+      await expect(Promise.all(passes)).resolves.toHaveLength(2);
+    } finally {
+      due.resolve();
+      unobserve();
+      await Promise.allSettled(passes);
+    }
+  });
+
   it("joins cancellation when the query ends before its control connection opens", async ({
     storeFixture,
   }) => {

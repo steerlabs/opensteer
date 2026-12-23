@@ -82,6 +82,7 @@ export class WorkflowFailure extends Schema.TaggedError<WorkflowFailure>()("Work
     "approval",
     "credentials",
     "terminated",
+    "outcome_unknown",
     "execution",
     "conflict",
     "engine",

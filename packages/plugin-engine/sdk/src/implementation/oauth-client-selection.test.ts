@@ -104,14 +104,15 @@ describe("hosted OAuth client selection", () => {
   });
 
   it("binds a declaration to its hosted provider even when hosts and scopes overlap", () => {
-    const host = "googleads.googleapis.com";
-    const scopes = [scope("adwords")];
+    const host = "bigquery.googleapis.com";
+    const scopes = [scope("bigquery")];
     const discovered = { grant: "authorization_code", server, scopes };
     const legacy = hosted("google", [host], scopes);
-    const ads = hosted("google-ads-rest", [host], scopes, true);
+    const provider = "google-bigquery-rest";
+    const bigquery = hosted(provider, [host], scopes, true);
     const select = (managedProvider?: string) =>
       selectFirstPartyOAuthClient(
-        [legacy, ads],
+        [legacy, bigquery],
         discovered,
         [host],
         true,
@@ -119,32 +120,32 @@ describe("hosted OAuth client selection", () => {
         managedProvider,
       );
     expect(select()?.client).toEqual(legacy);
-    expect(select("google-ads-rest")?.client).toEqual(ads);
+    expect(select(provider)?.client).toEqual(bigquery);
     expect(select("absent-provider")).toBeUndefined();
     expect(
-      selectFirstPartyOAuthClient([legacy], discovered, [host], true, undefined, "google-ads-rest"),
+      selectFirstPartyOAuthClient([legacy], discovered, [host], true, undefined, provider),
     ).toBeUndefined();
     expect(
-      selectFirstPartyOAuthClient([ads], discovered, [host], false, undefined, "google-ads-rest"),
+      selectFirstPartyOAuthClient([bigquery], discovered, [host], false, undefined, provider),
     ).toBeUndefined();
     expect(
       selectFirstPartyOAuthClient(
-        [ads],
+        [bigquery],
         discovered,
         ["www.googleapis.com"],
         true,
         undefined,
-        "google-ads-rest",
+        provider,
       ),
     ).toBeUndefined();
     expect(
       selectFirstPartyOAuthClient(
-        [ads],
+        [bigquery],
         { ...discovered, scopesAdvertised: true, scopes: [...scopes, scope("cloud-platform")] },
         [host],
         true,
         undefined,
-        "google-ads-rest",
+        provider,
       ),
     ).toBeUndefined();
   });
