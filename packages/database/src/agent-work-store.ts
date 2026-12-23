@@ -27,10 +27,6 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { agentOperationView } from "./agent-operation-view.js";
 import type { RequestStore } from "./request-store.js";
-import {
-  requireBrowserPoolAdmission,
-  type BrowserPoolTargetIdentity,
-} from "./browser-pool-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { cancelPending } from "./request-cancellation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -1213,20 +1209,9 @@ export async function handOffAgentOperation(
     readonly generation: number;
     readonly reviewed: ReviewedOperation;
     readonly grantTarget?: ExecutionGrantTarget | undefined;
-    readonly pool?:
-      | {
-          readonly target: BrowserPoolTargetIdentity;
-          readonly signal: AbortSignal;
-        }
-      | undefined;
   },
 ): Promise<AgentOperationRow | null> {
   return commitPersonalMutation(database, async (tx) => {
-    const pool = input.pool;
-    if (pool) {
-      pool.signal.throwIfAborted();
-      await requireBrowserPoolAdmission(tx, pool.target.runnerId, pool.target);
-    }
     const connection = await lockLiveConnection(
       tx,
       input.userId,
@@ -1246,7 +1231,6 @@ export async function handOffAgentOperation(
       operation.mode !== connection.accessMode
     )
       return null;
-    pool?.signal.throwIfAborted();
     return (
       (await approvedOperationUpdate(tx, input.reviewed)
         .set({ state: "handed-off", handedOffAt: new Date(), updatedAt: new Date() })

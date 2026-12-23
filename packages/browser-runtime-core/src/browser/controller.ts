@@ -116,7 +116,6 @@ import type {
 
 export interface BrowserControllerSink {
   sendServer(message: BrowserRuntimeServerMessage): Promise<void>;
-  closeForPool?(): void;
 }
 
 interface BrowserControllerOptions {
@@ -1152,29 +1151,11 @@ export class BrowserController {
     this.releaseDisconnect();
   }
 
-  async drainForPool(): Promise<void> {
-    await Promise.all([this.agentCommands.tail, this.viewerCommands.tail]);
-    await Promise.all([...this.lanes.values()].map((lane) => lane.idle()));
-    await this.messageTail;
-  }
+  private closeReason: "retired" | undefined;
 
-  async detachForPool(): Promise<void> {
-    this.browserDisconnected();
-    await this.close("pooled");
-    this.sink.closeForPool?.();
-  }
-
-  private closeReason: "retired" | "pooled" | undefined;
-  private beforeClosed: (() => Promise<void>) | undefined;
-  /**
-   * `beforeClosed`: run after the session stops and before it says `closed` (a pooled runtime
-   * closes its pages there, so `closed` is said only once they are gone); when it fails,
-   * `closed` is not said.
-   */
-  close(reason?: "retired" | "pooled", beforeClosed?: () => Promise<void>): Promise<void> {
+  close(reason?: "retired"): Promise<void> {
     if (!this.closePromise) {
       this.closeReason = reason;
-      this.beforeClosed = beforeClosed;
     }
     for (const surfaceId of this.personOffers.keys()) this.withdrawPersonOffer(surfaceId);
     for (const [surfaceId, offer] of this.saveOffers) this.endPersonSave(surfaceId, offer, "ended");
@@ -1232,12 +1213,11 @@ export class BrowserController {
       this.disconnectPromise,
       delay(closeGraceMs),
     ]);
-    if (this.closeReason !== "pooled")
-      await this.send({ state: "closing", type: "browser.status" }).catch(() => undefined);
+
+    await this.send({ state: "closing", type: "browser.status" }).catch(() => undefined);
     this.sessionDialogs.close();
     this.terminated = true;
-    if (this.closeReason === "pooled") return;
-    await this.beforeClosed?.();
+
     await this.send({
       state: "closed",
       type: "browser.status",

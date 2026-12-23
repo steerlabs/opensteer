@@ -5,6 +5,7 @@ import { commandHolds, type CommandHolder } from "@opensteer/database";
 import { commandSchemaVariants } from "@opensteer/protocol";
 import { commandRow, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { z } from "zod";
+import { retiredHomeCommand } from "../commands/owner-commands.js";
 import type { AgentCaller } from "./agent-caller.js";
 
 /**
@@ -39,15 +40,19 @@ export function commandInputSchemas(
   });
 }
 
-/**
- * A command the rule lets this caller reach only through a dedicated tool: never listed, and
- * refused alike when looked up or sent with opensteer_command (the dedicated tools pass the door
- * without this check).
- */
+export const unsupportedCommand = () =>
+  new OpensteerError({
+    code: "forbidden",
+    reason: "command-not-offered",
+    message: "This Home doesn't offer that command.",
+  });
+
+/** Retired commands and dedicated-tool actions cannot be sent through opensteer_command. */
 export function directSendRefusal(
   type: CommandType,
   holder: CommandHolder,
 ): OpensteerError | undefined {
+  if (retiredHomeCommand(type)) return unsupportedCommand();
   if (holder.scope === "selected" && type === "thread.start")
     return new OpensteerError({
       code: "forbidden",

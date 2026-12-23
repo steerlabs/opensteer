@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { answerTooLargeMessage, boundedJsonSize } from "@opensteer/browser-runtime-core";
-import {
-  OpensteerError,
-  agentOperationEndingSentence,
-  refused,
-  TabIdSchema,
-  type WorkOwner,
-} from "@opensteer/core";
+import { OpensteerError, refused, TabIdSchema, type WorkOwner } from "@opensteer/core";
 import {
   BrowserCdpCommandSchema,
   browserScriptScreenshotMaxBytes,
@@ -15,10 +9,7 @@ import {
 } from "@opensteer/protocol";
 import { isAgentWorkBinding } from "@opensteer/database";
 import { z } from "zod";
-import {
-  OperationOutcomeUnknown,
-  type PooledBrowserSend,
-} from "../agent-work/agent-work-service.js";
+
 import { BrowserCdpConnectionEnded, type BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
 import { browserReplLimits, browserTargetSchema } from "./browser-repl-messages.js";
@@ -39,12 +30,11 @@ interface AdmittedPage {
 
 export interface BrowserUseTabAccess {
   pages(call: BrowserUseCall): AsyncIterable<BrowserUsePage>;
-  bind(tabId: string, signal: AbortSignal, browserSend?: PooledBrowserSend): Promise<AdmittedPage>;
+  bind(tabId: string, signal: AbortSignal): Promise<AdmittedPage>;
   open(
     input: { url: string; profileId?: string },
     key: string,
     signal: AbortSignal,
-    browserSend?: PooledBrowserSend,
   ): Promise<AdmittedPage>;
 }
 
@@ -78,13 +68,6 @@ const ended = () =>
     "The browser page attachment has ended.",
     "Use pages() and openPage(tabId) to bind an available tab.",
   );
-/** An attachment that ended after a command was sent; the person's close of its tab, said so. */
-const endedAfterSubmit = (closedByPerson = false) =>
-  new OperationOutcomeUnknown(
-    closedByPerson
-      ? agentOperationEndingSentence("tab-closed")
-      : "The browser page attachment ended after a command was sent. Check the page before trying again.",
-  );
 
 function logAttachmentEnded(detail: {
   readonly tabId?: string;
@@ -111,23 +94,21 @@ function translate(
     readonly tabId?: string;
     readonly sessionId?: string;
     readonly method?: string;
-    readonly browserSend?: PooledBrowserSend;
+
     readonly onEnded?: () => void;
     /** Whether the person closed this page while this operation's command on it ran. */
     readonly closedByPerson?: () => boolean;
   },
 ): never {
   if (error instanceof BrowserCdpConnectionEnded) {
-    const afterSubmit = context?.browserSend?.hasSubmitted?.() === true;
     logAttachmentEnded({
       ...(context?.tabId ? { tabId: context.tabId } : {}),
       ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
       ...(context?.method ? { method: context.method } : {}),
       reason: error.message || "BrowserCdpConnectionEnded",
-      ...(afterSubmit ? { afterSubmit } : {}),
     });
     context?.onEnded?.();
-    throw afterSubmit ? endedAfterSubmit(context?.closedByPerson?.() === true) : ended();
+    throw ended();
   }
   // A7: the browser's answer arrived over its limit: the command ran, and it fails with the
   // runtime's words (its size, the limit, what to ask for instead).
@@ -146,7 +127,7 @@ export function createBrowserUsePort({
   authority: CdpAuthority;
   tabs: BrowserUseTabAccess;
   browser: Pick<BrowserService, "attachCdpForAgent"> &
-    Partial<Pick<BrowserService, "pooledScriptPageWitness" | "closedByPerson" | "tabTakenUp">>;
+    Partial<Pick<BrowserService, "closedByPerson" | "tabTakenUp">>;
 }): BrowserUsePort<Target> {
   /**
    * Whether the person closed this page lately, at or after this operation first sent a command
@@ -157,11 +138,7 @@ export function createBrowserUsePort({
   const closedByPerson = (target: Target, call: BrowserUseCall) =>
     target.sentIn?.signal === call.signal &&
     browser.closedByPerson?.(target.relay.session.id, target.tabId, target.sentIn.at) === true;
-  async function bind(
-    { binding, owner }: AdmittedPage,
-    call: BrowserUseCall,
-    expectedPooledWitness?: string,
-  ): Promise<Target> {
+  async function bind({ binding, owner }: AdmittedPage, call: BrowserUseCall): Promise<Target> {
     call.signal.throwIfAborted();
     if (binding.backend !== "cdp")
       throw refused("conflict", "This tab cannot run browser scripts.");
@@ -192,8 +169,6 @@ export function createBrowserUsePort({
           sessionId: binding.sessionId,
           scriptTabId: binding.tabId,
           scriptOwner: owner,
-          ...(call.browserSend ? { browserSend: call.browserSend } : {}),
-          ...(expectedPooledWitness ? { expectedPooledWitness } : {}),
         },
         (event) => {
           if (closed) return;
@@ -231,8 +206,7 @@ export function createBrowserUsePort({
       checkReply(pageReply, call);
       const page = resumed.parse(pageReply);
       root = page.targetId;
-      if (closed || detached.has(root))
-        throw call.browserSend?.hasSubmitted?.() ? endedAfterSubmit() : ended();
+      if (closed || detached.has(root)) throw ended();
       const channelReply = await (
         await relay.dispatch(
           {
@@ -244,29 +218,12 @@ export function createBrowserUsePort({
       ).result;
       checkReply(channelReply, call);
       const channel = attached.parse(channelReply);
-      if (closed || detached.has(channel.sessionId))
-        throw call.browserSend?.hasSubmitted?.() ? endedAfterSubmit() : ended();
+      if (closed || detached.has(channel.sessionId)) throw ended();
       const fields = browserTargetSchema.parse({ ...page, ...channel, tabId: binding.tabId });
       checkReply({ ...fields, handle: "0000000000000000" }, call);
       const attachedRelay = relay;
-      const initialWitness = attachedRelay.pooledWitness;
-      const bound: Target =
-        initialWitness !== undefined
-          ? {
-              ...fields,
-              relay: attachedRelay,
-              port,
-              closed,
-              get pooledWitness(): string {
-                return attachedRelay.pooledWitness ?? initialWitness;
-              },
-            }
-          : {
-              ...fields,
-              relay: attachedRelay,
-              port,
-              closed,
-            };
+      const bound: Target = { ...fields, relay: attachedRelay, port, closed };
+
       target = bound;
       call.signal.throwIfAborted();
       return bound;
@@ -275,7 +232,6 @@ export function createBrowserUsePort({
       translate(error, {
         tabId: binding.tabId,
         sessionId: binding.sessionId,
-        ...(call.browserSend ? { browserSend: call.browserSend } : {}),
       });
     }
   }
@@ -307,77 +263,31 @@ export function createBrowserUsePort({
       if (!TabIdSchema.safeParse(tabId).success) throw refused("not_found", "Tab not found.");
       call.signal.throwIfAborted();
       try {
-        const args = call.browserSend ? ([call.browserSend] as const) : ([] as const);
-        return await bind(await tabs.bind(tabId, call.signal, ...args), call);
+        return await bind(await tabs.bind(tabId, call.signal), call);
       } catch (error) {
         translate(error, {
           tabId,
-          ...(call.browserSend ? { browserSend: call.browserSend } : {}),
         });
       }
     },
     async newPage(input, call) {
       call.signal.throwIfAborted();
       try {
-        const args = call.browserSend ? ([call.browserSend] as const) : ([] as const);
-        return await bind(await tabs.open(input, randomUUID(), call.signal, ...args), call);
+        return await bind(await tabs.open(input, randomUUID(), call.signal), call);
       } catch (error) {
-        translate(error, call.browserSend ? { browserSend: call.browserSend } : undefined);
-      }
-    },
-    async rebind(previous, call) {
-      const { pooledWitness, relay } = previous;
-      const tabId = TabIdSchema.parse(previous.tabId);
-      const afterSubmit = call.browserSend?.hasSubmitted?.() === true;
-      if (
-        !call.browserSend ||
-        !pooledWitness ||
-        (await browser.pooledScriptPageWitness?.(authority.ownerId, relay.session.id, tabId)) !==
-          pooledWitness
-      ) {
-        logAttachmentEnded({
-          tabId,
-          sessionId: relay.session.id,
-          reason: "rebind-witness-mismatch",
-          ...(afterSubmit ? { afterSubmit } : {}),
-        });
-        throw afterSubmit ? endedAfterSubmit(closedByPerson(previous, call)) : ended();
-      }
-      try {
-        const admitted = await tabs.bind(tabId, call.signal, call.browserSend);
-        if (admitted.binding.sessionId !== relay.session.id || admitted.binding.reloaded) {
-          logAttachmentEnded({
-            tabId,
-            sessionId: relay.session.id,
-            reason: admitted.binding.reloaded ? "rebind-reloaded" : "rebind-session-changed",
-            ...(afterSubmit ? { afterSubmit } : {}),
-          });
-          throw afterSubmit ? endedAfterSubmit(closedByPerson(previous, call)) : ended();
-        }
-        const rebound = await bind(admitted, call, pooledWitness);
-        if (previous.sentIn) rebound.sentIn = previous.sentIn;
-        return rebound;
-      } catch (error) {
-        translate(error, {
-          closedByPerson: () => closedByPerson(previous, call),
-          tabId,
-          sessionId: relay.session.id,
-          ...(call.browserSend ? { browserSend: call.browserSend } : {}),
-        });
+        translate(error);
       }
     },
     async command(target, method, params, sessionId, call) {
       call.signal.throwIfAborted();
       if (target.closed) {
-        const afterSubmit = call.browserSend?.hasSubmitted?.() === true;
         logAttachmentEnded({
           tabId: target.tabId,
           sessionId: target.relay.session.id,
           method,
           reason: "target-closed",
-          ...(afterSubmit ? { afterSubmit } : {}),
         });
-        throw afterSubmit ? endedAfterSubmit(closedByPerson(target, call)) : ended();
+        throw ended();
       }
       const parsed = BrowserCdpCommandSchema.safeParse({
         method,
@@ -430,7 +340,6 @@ export function createBrowserUsePort({
           tabId: target.tabId,
           sessionId: target.relay.session.id,
           method,
-          ...(call.browserSend ? { browserSend: call.browserSend } : {}),
           onEnded: () => {
             target.closed = true;
             const notify = target.onEnd;

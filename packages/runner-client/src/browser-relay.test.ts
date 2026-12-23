@@ -158,14 +158,12 @@ it("relays a person's attachment in stopped mode", async () => {
 });
 
 describe("BrowserModuleRelay native profiles", () => {
-  it.each([
-    [true, 1011, "a pool guest's runtime that did not take the close"],
-    [false, 1000, "a local runtime, as before"],
-  ] as const)("answers a Host's close with %s → %s (%s)", async (pooled, code, _case) => {
+  it("answers a Host close with a normal close", async () => {
+    const code = 1000;
+
     const f = fixture();
     vi.spyOn(f.bridge, "attach").mockResolvedValue({ type: "browser.attached" });
-    vi.spyOn(f.bridge, "pooled", "get").mockReturnValue(pooled);
-    const receipt = vi.spyOn(f.bridge, "closeWithReceipt").mockResolvedValue(1011);
+
     const close = vi.spyOn(f.bridge, "close");
     try {
       await f.relay.attach(f.stream);
@@ -183,8 +181,8 @@ describe("BrowserModuleRelay native profiles", () => {
       await f.send({ type: "browser.close", capability: f.capability, channelId });
       await closed;
       expect(f.messages.at(-1)).toMatchObject({ type: "browser.closed", channelId, code });
-      expect(receipt).toHaveBeenCalledTimes(pooled ? 1 : 0);
-      expect(close).toHaveBeenCalledTimes(pooled ? 0 : 1);
+
+      expect(close).toHaveBeenCalledTimes(1);
     } finally {
       f.relay.detach();
     }
@@ -646,13 +644,13 @@ it("S1: enforces a live stopped predicate for agent attaches and CDP frames whil
   }
 });
 
-it("does not block client messages behind slow browser.health.request or pooled browser.close", async () => {
+it("does not block client messages behind slow browser.health.request", async () => {
   const bridge = new LocalBrowserRuntimeBridge({
     bridgeToken: "x".repeat(64),
     runtimeId: "runtime_test",
     url: new URL("http://127.0.0.1:4312"),
   });
-  Object.defineProperty(bridge, "pooled", { value: true });
+
   vi.spyOn(bridge, "capabilities").mockResolvedValue({
     wireVersion: 2,
     localProfileStorage: storage,
@@ -666,12 +664,6 @@ it("does not block client messages behind slow browser.health.request or pooled 
     resolveHealth = r;
   });
   vi.spyOn(bridge, "health").mockReturnValue(healthPromise);
-
-  let resolveClose!: (code: number) => void;
-  const closePromise = new Promise<number>((r) => {
-    resolveClose = r;
-  });
-  const closeWithReceipt = vi.spyOn(bridge, "closeWithReceipt").mockReturnValue(closePromise);
 
   const relay = new BrowserModuleRelay(bridge);
   const messages: Record<string, unknown>[] = [];
@@ -725,13 +717,9 @@ it("does not block client messages behind slow browser.health.request or pooled 
       expect(messages.filter((m) => m.type === "browser.attached")).toHaveLength(2),
     );
 
-    // Start a stalled health check and a stalled pooled close on chanA.
     await send({ type: "browser.health.request" });
     await send({ type: "browser.close", capability, channelId: chanA });
-    expect(closeWithReceipt).toHaveBeenCalledTimes(1);
 
-    // A client message arriving mid-close for chanA is dropped cleanly because chanA was
-    // removed synchronously before awaiting closeWithReceipt.
     await relay.handleFrame(
       Buffer.from(
         JSON.stringify({
@@ -753,7 +741,6 @@ it("does not block client messages behind slow browser.health.request or pooled 
     );
     expect(sendBridge).not.toHaveBeenCalled();
 
-    // Interactive input on chanB proceeds immediately while both health and chanA close are pending.
     await relay.handleFrame(
       Buffer.from(
         JSON.stringify({
@@ -783,7 +770,7 @@ it("does not block client messages behind slow browser.health.request or pooled 
       detail: null,
       checkedAt: new Date().toISOString(),
     });
-    resolveClose(1000);
+
     await vi.waitFor(() => {
       expect(messages.some((m) => m.type === "browser.health")).toBe(true);
       expect(messages.some((m) => m.type === "browser.closed" && m.channelId === chanA)).toBe(true);

@@ -12,8 +12,6 @@ import {
   ConnectProjectionRequestSchema,
   ManagedHomeClaimAuthoritySchema,
   ManagedHomeClaimReceiptSchema,
-  managedBrowserPoolRegistrationPath,
-  managedBrowserPoolTargetPath,
   managedHomeClaimPath,
   managedWorkspaceCheckPath,
   managedWorkspaceEnrollmentPath,
@@ -113,7 +111,6 @@ function managedConfig(
     ...(primary
       ? {
           OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
-          OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
         }
       : {}),
     OPENSTEER_SIGNUP_POLICY: "closed",
@@ -405,9 +402,14 @@ it.each([true, false])(
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     const permit = { requestId: crypto.randomUUID(), proof: randomBytes(32).toString("base64url") };
     let personalReceipt = !primary;
+    let asks = 0;
     const wakes: RequestInit[] = [];
     const sockets: PrimaryConnection["socket"][] = [];
     const account: typeof globalThis.fetch = async (url, init) => {
+      if (!primary && String(url) === accountOrigin + "/v1/cloud-computers/browser/placement") {
+        asks++;
+        return Response.json({ hosted: { browserId: "without-pool" } });
+      }
       if (String(url) === accountOrigin + hostLeasePath && init?.method === "POST") {
         const lease = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
         return Response.json({
@@ -463,6 +465,7 @@ it.each([true, false])(
         )
         .toBe(true);
       if (!primary) {
+        expect(asks).toBe(0);
         const main = await connectPrimary(
           port,
           RunnerDescriptorSchema.parse({
@@ -479,6 +482,10 @@ it.each([true, false])(
           { token: mainToken },
         );
         sockets.push(main.socket);
+        // Claim preceded the first main. No pool flag or restart is needed.
+        await expect.poll(() => host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+        expect(host.browser.hosted?.catalog.browserId).toBe("without-pool");
+        expect(asks).toBe(1);
       }
       // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
       const join = () =>
@@ -861,7 +868,7 @@ it.each([true, false])(
         // A deployment-owned main is retired by a move, never by device removal.
         expect(computerFetch).toHaveBeenCalledTimes(2);
         await host.close();
-        // An older Account knows the pool routes but has no hosted placement route.
+        // An Account without a placement must leave the main without a browser.
         const probes: string[] = [];
         const prior = await createHostRuntime(config, {
           personalAccountGrantFetch: accountFetch,
@@ -872,10 +879,7 @@ it.each([true, false])(
               probes.push(path);
               return new Response(null, { status: 404 });
             }
-            if (
-              path === managedBrowserPoolRegistrationPath ||
-              path === managedBrowserPoolTargetPath
-            ) {
+            if (path.startsWith("/v1/cloud-computers/browser-pool/")) {
               probes.push("pool");
             }
             return account(url, init);
@@ -883,9 +887,8 @@ it.each([true, false])(
         });
         try {
           if (prior.kind !== "personal") throw new Error("Expected a personal Home");
-          await expect
-            .poll(() => probes.slice(0, 2))
-            .toEqual(["/v1/cloud-computers/browser/placement", "pool"]);
+          expect(probes).toContain("/v1/cloud-computers/browser/placement");
+          expect(probes).not.toContain("pool");
           expect(prior.browser.hosted).toBeUndefined();
           const saved = await prior.store.database
             .selectFrom("browserProfiles")
@@ -897,12 +900,42 @@ it.each([true, false])(
           await prior.close();
         }
 
-        // The operator enrolls this already-claimed computer. Restart the Home
+        // Account can begin serving browsers after the Home is already up.
+        for (const unavailable of [
+          new Response(null, { status: 503 }),
+          Response.json({ hosted: null }),
+        ]) {
+          let calls = 0;
+          const waiting = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              if (!String(url).endsWith("/browser/placement")) return account(url, init);
+              return ++calls === 1
+                ? unavailable
+                : Response.json({ hosted: { browserId: "one" }, deviceExit: true });
+            },
+          });
+          try {
+            if (waiting.kind !== "personal") throw Error("Expected a personal Home");
+            expect(calls).toBe(1);
+            await expect
+              .poll(() => waiting.browser.hosted?.exits, { timeout: 12_000 })
+              .toBeDefined();
+            expect(waiting.browser.hosted?.catalog.browserId).toBe("one");
+            expect(calls).toBe(2);
+          } finally {
+            await waiting.close();
+          }
+        }
+
+        // Account places this computer’s browser. Restart the Home
         // while Linux is asleep: the browser needs neither a Runner nor a pool slot.
         const issued = Promise.withResolvers<void>(),
           late = Promise.withResolvers<Response>();
         const ended = Promise.withResolvers<string>();
         const deviceSessionId = createId("authSession");
+        const signedInAt = new Date(Date.now() - 60_000);
         const hostedFetch: typeof globalThis.fetch = async (url, init) => {
           const path = String(url).split("/browser/")[1];
           if (!path) return account(url, init);
@@ -910,7 +943,13 @@ it.each([true, false])(
           const body = JSON.parse(String(init?.body));
           if (path === "placement") return Response.json({ hosted: { browserId: "one" } });
           if (path === "open") {
-            expect(body).toEqual({ deviceSessionId, grantId: null, expiresAt: expect.any(String) });
+            expect(body).toEqual({
+              deviceSessionId,
+              // The website's own Account grant, though this Home did not issue its sign-in.
+              grantId: "ahs_before-the-move",
+              signedInAt: signedInAt.toISOString(),
+              expiresAt: expect.any(String),
+            });
             issued.resolve();
             return late.promise;
           }
@@ -947,7 +986,7 @@ it.each([true, false])(
             .insertInto("authSessions")
             .values({
               id: deviceSessionId,
-              createdAt: now,
+              createdAt: signedInAt,
               updatedAt: now,
               absoluteExpiresAt: expiresAt,
               expiresAt,
@@ -957,6 +996,19 @@ it.each([true, false])(
               userId: ownerId,
               userAgent: null,
               ipAddress: null,
+            })
+            .execute();
+          await sessions
+            .insertInto("personalRemoteSessions")
+            .values({
+              authSessionId: deviceSessionId,
+              createdAt: signedInAt,
+              delivery: "cookie",
+              routeGeneration: 1,
+              routeKind: "connect",
+              routeOrigin: home,
+              accountGrantId: "ahs_before-the-move",
+              accountGrantConfirmedAt: now,
             })
             .execute();
           const pending = hosted.open(ownerId, deviceSessionId, { browserId: "one", watch: false });
@@ -1011,6 +1063,30 @@ it.each([true, false])(
           deadlines.mockRestore();
         }
 
+        // A saved catalog survives an unreadable reply or denial. Opening still needs Account.
+        for (const answer of [
+          Response.json({ hosted: { browserId: 42 } }),
+          new Response(null, { status: 403 }),
+        ]) {
+          const refused: string[] = [];
+          const denied = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              const path = new URL(String(url)).pathname;
+              if (path === "/v1/cloud-computers/browser/placement") return answer;
+              if (path.startsWith("/v1/cloud-computers/browser-pool/")) refused.push(path);
+              return account(url, init);
+            },
+          });
+          try {
+            if (denied.kind !== "personal") throw new Error("Expected a personal Home");
+            expect(denied.browser.hosted?.catalog.browserId).toBe("one");
+          } finally {
+            await denied.close();
+          }
+          expect(refused).toEqual([]);
+        }
         return;
       }
       const runnerId = linux.fence.runnerId;
@@ -1058,6 +1134,58 @@ require("node:http")
   .listen(Number(at[1]), at[0]);
 process.on("SIGTERM", () => process.exit(0));
 `;
+
+it("asks for its browser once it is claimed, when its own Runner was there first", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-first-"));
+  const port = await freePort();
+  const mainToken = randomBytes(32).toString("base64url");
+  const config = managedConfig(database.url, directory, port, mainToken);
+  let main: PrimaryConnection | undefined;
+  try {
+    const { host } = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await createHostRuntime(config, {
+        personalAccountGrantFetch: accountFetch,
+        accountControlFetch: async (url) =>
+          String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
+            ? Response.json({ hosted: { browserId: "first" } })
+            : new Response(null, { status: 404 }),
+        accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+      });
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      return { host: runtime, close: () => runtime.close() };
+    });
+    await host.listen();
+    main = await connectPrimary(
+      port,
+      RunnerDescriptorSchema.parse({
+        bootId: `rbt_${crypto.randomUUID()}`,
+        capabilities: [runEventsCapability],
+        modules: {
+          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+        },
+        name: "Hosting computer",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+      }),
+      { token: mainToken },
+    );
+    expect(host.browser.hosted).toBeUndefined();
+    const { identity } = await discoverHome(host);
+    expect((await claim(host, await assertion(identity))).statusCode).toBe(200);
+    // Nobody signs in and the Runner stays connected.
+    await expect
+      .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
+      .toBe("first");
+    expect(host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+  } finally {
+    main?.socket.close();
+    if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it("is reached at its Opensteer's stable address, and the route survives the Host that made it", async () => {
   const database = await cloneTestDatabase("host");

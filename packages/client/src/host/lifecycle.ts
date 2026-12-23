@@ -69,13 +69,7 @@ export interface ClientLifecycle {
 export const socketTrustWindowMs = 10_000;
 
 /**
- * How long a client nobody can see stays a browser viewer. A client is a viewer only while the
- * person can see the picture: the Home keeps a browser awake (and, on a Cloud Computer, its pooled
- * guest running) for every viewer, so a Home left open in a hidden tab, a minimised window or a
- * page under another screen would otherwise hold it for good. Past this the client lets go of its
- * viewer sockets, and takes them again the moment the picture can be seen. It is long enough that
- * flipping between two tabs does not reconnect, and short against the five idle minutes after
- * which the Home parks a browser nobody holds.
+ * Release hidden viewers after a grace period long enough to switch tabs without reconnecting.
  */
 export const browserViewerGraceMs = 30_000;
 

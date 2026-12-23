@@ -6,15 +6,8 @@ import { contactSupport } from "../report-mail.js";
 import {
   workspaceBrowsers,
   hostedIdentity,
-  browserCloseUnconfirmed,
-  browserRestartFailure,
-  browserSleepWords,
-  browserNotReady,
-  browserStartFailure,
   canRespondToRequests,
-  dismissBrowserSession,
   placeAgentState,
-  restartPooledBrowser,
   listedRowThreadId,
   tabSuccessor,
   tabWakingWords,
@@ -26,7 +19,6 @@ import {
 import {
   useBrowserPopupFollow,
   useHostedPage,
-  useBrowserSleep,
   useHostSelector,
   usePlugin,
   usePlaceAgents,
@@ -1570,72 +1562,6 @@ function BrowserTab(props: {
     tabId,
     vanished,
   ]);
-  // A Cloud Computer's browser that could not start stands in for its page; tabs and sign-ins
-  // are kept. Every other browser is `not-pooled` and never shows this.
-  const sleep = useBrowserSleep(hostClient, tabId);
-  const closeUnconfirmed = browserCloseUnconfirmed(session, sleep.closeUnconfirmed);
-  const [dismissingUnconfirmed, setDismissingUnconfirmed] = useState(false);
-  const startFailure = browserStartFailure(sleep.browser);
-  const [trying, setTrying] = useState(false);
-  if (!local && !starting && closeUnconfirmed) {
-    return (
-      <InsetView style={styles.fill}>
-        {props.notices}
-        <TabStatus
-          action={{
-            label: closeUnconfirmed.action,
-            onPress: () => {
-              if (dismissingUnconfirmed) return;
-              setDismissingUnconfirmed(true);
-              void dismissBrowserSession(hostClient, closeUnconfirmed.sessionId)
-                .catch(() => Alert.alert(closeUnconfirmed.title, "Try again in a moment."))
-                .finally(() => setDismissingUnconfirmed(false));
-            },
-          }}
-          detail={closeUnconfirmed.detail}
-          title={closeUnconfirmed.title}
-        />
-      </InsetView>
-    );
-  }
-  if (!local && !starting && startFailure && sleep.browser.kind === "failed") {
-    const computerId = sleep.browser.computerId;
-    return (
-      <InsetView style={styles.fill}>
-        {props.notices}
-        <TabStatus
-          action={{
-            label: trying ? browserSleepWords.trying : browserSleepWords.tryAgain,
-            onPress: () => {
-              if (trying) return;
-              setTrying(true);
-              void restartPooledBrowser(hostClient, computerId)
-                .catch((error: unknown) =>
-                  Alert.alert(browserSleepWords.failedTitle, browserRestartFailure(error)),
-                )
-                .finally(() => setTrying(false));
-            },
-          }}
-          also={
-            startFailure.contactSupport
-              ? { label: browserSleepWords.contactSupport, onPress: () => contactSupport() }
-              : undefined
-          }
-          detail={startFailure.detail}
-          title={startFailure.title}
-        />
-      </InsetView>
-    );
-  }
-  // Nothing the person does helps a browser being set up or paused: its words, and no action.
-  const notReady = browserNotReady(sleep.browser);
-  if (!local && !starting && notReady)
-    return (
-      <InsetView style={styles.fill}>
-        {props.notices}
-        <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />
-      </InsetView>
-    );
 
   // One page per tab: a new session under the same tab (the Host restoring it, a reconnect) is
   // followed in place, so the page, its address and this phone's own view never remount.

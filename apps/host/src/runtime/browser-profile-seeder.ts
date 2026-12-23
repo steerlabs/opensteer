@@ -17,10 +17,10 @@ export class BrowserProfileSeeder {
 
   static forHome(
     name: string | undefined,
-    hasBrowserPool: boolean,
+    managedHome: boolean,
     options: BrowserProfileSeederOptions,
   ): BrowserProfileSeeder | undefined {
-    if (hasBrowserPool || !name) return undefined;
+    if (managedHome || !name) return undefined;
     return new BrowserProfileSeeder(name, options);
   }
 

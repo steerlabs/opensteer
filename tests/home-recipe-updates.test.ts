@@ -816,20 +816,26 @@ function candidate() {
   return { b, newPostgres, prepare };
 }
 
-it("prepares a release with its own Compose files: PostgreSQL's image too, each recorded by its id", () => {
-  const { b, newPostgres, prepare } = candidate();
-  const prepared = prepare();
-  expect(prepared.status, prepared.stderr).toBe(0);
-  expect(said()).toContain(`by ${b}/compose.yaml`);
-  expect(readFileSync(join(work, "present"), "utf8")).toContain(newPostgres);
-  expect(existsSync(join(b, "runner-oci.json"))).toBe(true);
-  // Every image it runs is recorded by its id, PostgreSQL's too; digests stay as they are.
-  const inventory = readFileSync(join(b, "images.ids"), "utf8").trim().split("\n");
-  // What it was about to pull (PostgreSQL's and the six selected), then each with its id.
-  expect(inventory.filter((line) => line.startsWith("- "))).toHaveLength(7);
-  expect(inventory.filter((line) => /^sha256:[0-9a-f]{64} /u.test(line))).toHaveLength(7);
-  expect(readFileSync(join(b, "images.env"), "utf8")).toBe(selection("1.2.4", "b"));
-});
+it.each([false, true])(
+  "prepares a release with its own Compose files, including PostgreSQL and each running image id (managed %s)",
+  (managed) => {
+    if (!managed) rmSync(join(home, "managed"));
+    const { b, newPostgres, prepare } = candidate();
+    const prepared = prepare();
+    expect(prepared.status, prepared.stderr).toBe(0);
+    expect(said()).toContain(`by ${b}/compose.yaml`);
+    expect(readFileSync(join(work, "present"), "utf8")).toContain(newPostgres);
+    expect(existsSync(join(b, "runner-oci.json"))).toBe(true);
+    expect(existsSync(join(b, "chromium-oci.json"))).toBe(!managed);
+    // Every image it runs is recorded by its id, PostgreSQL's too; digests stay as they are.
+    const inventory = readFileSync(join(b, "images.ids"), "utf8").trim().split("\n");
+    // Only self-hosted Homes pull the browser and its proxy.
+    const count = managed ? 5 : 7;
+    expect(inventory.filter((line) => line.startsWith("- "))).toHaveLength(count);
+    expect(inventory.filter((line) => /^sha256:[0-9a-f]{64} /u.test(line))).toHaveLength(count);
+    expect(readFileSync(join(b, "images.env"), "utf8")).toBe(selection("1.2.4", "b"));
+  },
+);
 
 const portalLines = () =>
   readFileSync(join(home, "config.env"), "utf8")
@@ -898,7 +904,6 @@ it("takes the account's portal into config.env when it prepares a release, befor
 
 it("starts each release with the limits its own code computes: an update brings a new split", () => {
   // A Cloud Computer that runs A, whose code gave the Host 640 MiB on a 4 GiB machine.
-  writeFileSync(join(home, "browser-pool"), "");
   const a = join(home, "releases", running);
   oldSplitIn(a);
   const b = join(home, "releases", "1.2.4-bbbbbb");
@@ -1053,7 +1058,6 @@ const sourceFiles = () =>
 
 it("hands the Home to the release it switched to: after an update only the new release's own code starts it", () => {
   // A Cloud Computer that runs A, with A's split, updates to B, this checkout's code.
-  writeFileSync(join(home, "browser-pool"), "");
   oldSplitIn(join(home, "releases", running));
   const composed = join(work, "composed");
   writeFileSync(join(work, "pod"), `${running} OPENSTEER_HOME_LIMIT_HOST_MEMORY=640m`);
@@ -1082,7 +1086,6 @@ it("hands the Home to the release it switched to: after an update only the new r
 
 it("hands the Home to the release it went back to: after a rollback only that release's own code starts it", () => {
   // A Cloud Computer that runs B (this checkout's code, B's split) goes back to A (A's split).
-  writeFileSync(join(home, "browser-pool"), "");
   const a = join(home, "releases", running);
   oldSplitIn(a);
   const b = "1.2.4-bbbbbb";
@@ -1462,6 +1465,8 @@ it("finishes reading the service list before selecting the Runner policy", () =>
 });
 
 it("checks every sandbox policy it publishes", () => {
+  // Only a self-hosted Home installs the Chromium policy.
+  rmSync(join(home, "managed"));
   const b = join(work, "release-b");
   mkdirSync(b);
   for (const file of releaseFiles) cpSync(join(source, file), join(b, file));

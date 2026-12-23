@@ -68,7 +68,7 @@ interface CdpRouteOptions<Scope> {
     | "closeTriggerSessionsForBinding"
     | "openAgentSession"
   > &
-    Partial<Pick<BrowserService, "hasBrowserProfiles" | "usesPoolAdmission">>;
+    Partial<Pick<BrowserService, "hasBrowserProfiles">>;
   readonly expiresAt?: (scope: Scope) => number;
   /**
    * Rechecks an open connection by what it authenticated as. Without one, each
@@ -432,7 +432,7 @@ function attachCdpSocket<Scope>(
     : undefined;
   expirationTimer?.unref();
   let ownedSessionOpened = false;
-  const poolWaiting = options.browser.usesPoolAdmission ? new AbortController() : undefined;
+
   const attachmentPromise = (async () => {
     if (authority.bindingGeneration !== undefined) {
       await options.reauthorize?.(connection.scope);
@@ -453,7 +453,6 @@ function attachCdpSocket<Scope>(
       const opened = await options.browser.openAgentSession({
         ...authority,
         fresh: true,
-        ...(poolWaiting ? { signal: poolWaiting.signal } : {}),
       });
       ownedSessionOpened = true;
       sessionId = opened.session.id;
@@ -477,7 +476,6 @@ function attachCdpSocket<Scope>(
       {
         ...authority,
         ...(sessionId ? { sessionId } : {}),
-        ...(poolWaiting ? { signal: poolWaiting.signal } : {}),
       },
       (event) => {
         sendJson(socket, {
@@ -500,12 +498,12 @@ function attachCdpSocket<Scope>(
                 method: "Target.detachFromTarget",
                 parameters: { sessionId },
               });
-              if (attached.pooledClose) await pending.result;
-              else void pending.result.catch(() => undefined);
+
+              void pending.result.catch(() => undefined);
             }),
           );
-          if (attached.pooledClose) await attached.pooledClose();
-          else attached.close();
+
+          attached.close();
         });
       },
       dispatch: async (value: unknown) => {
@@ -559,7 +557,7 @@ function attachCdpSocket<Scope>(
     if (closing) return closing;
     disconnected = true;
     callerGone.abort(new BrowserCdpConnectionEnded("The browser connection closed."));
-    poolWaiting?.abort(new BrowserCdpConnectionEnded("The browser connection ended."));
+
     if (expirationTimer) clearTimeout(expirationTimer);
     if (refusalTimer) clearTimeout(refusalTimer);
     closing = (async () => {

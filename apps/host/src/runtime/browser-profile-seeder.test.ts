@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
 
 describe("BrowserProfileSeeder", () => {
-  it("leaves pooled Homes and hosts without a configured default alone", () => {
+  it("leaves managed Homes and hosts without a configured default alone", () => {
     const options = { seed: vi.fn(), onError: vi.fn() };
     expect(BrowserProfileSeeder.forHome("Personal", true, options)).toBeUndefined();
     expect(BrowserProfileSeeder.forHome(undefined, false, options)).toBeUndefined();

@@ -439,10 +439,6 @@ describe("Opensteer Cloud Computer on the phone", () => {
       addressIn: "detail",
     });
     expect(row("status", "ip").label).toBe("Browser IP · Assigned");
-    expect(row("status", "browser-address")).toMatchObject({
-      detail: "203.0.113.24",
-      addressIn: "detail",
-    });
     expect(row("status", "region")).toMatchObject({ detail: "Council Bluffs, Iowa" });
     // The plan by its name, never its price.
     expect(row("plan", "plan")).toMatchObject({

@@ -22,7 +22,7 @@ import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { TabService } from "../tabs/tab-service.js";
 import { BrowserService } from "./browser-service.js";
 import { BrowserAttachTicketSigner } from "./browser-ticket.js";
-import { pooledBrowserModuleDescriptor, pooledBrowserRuntimeId } from "./managed-pool-home.js";
+
 import { RunnerBrowserHub, type RunnerBrowserPeer } from "./runner-browser-hub.js";
 import {
   BrowserRuntimeRelayToHostMessageSchema,
@@ -32,10 +32,8 @@ import {
 const refusal = "The browser attach ticket claims is invalid.";
 
 /**
- * A Home whose browser runtime refuses every attach ticket, reached as a Cloud Computer reaches
- * its pool's runtime: the Host's own `BrowserModuleRelay` attached in process to the
- * `RunnerBrowserHub` (`managed-pool-home.ts`), its runtime answering `browser.attach` by throwing,
- * which the relay sends back as `browser.command-error`.
+ * The runtime refuses every attach ticket through an in-process Runner relay,
+ * which sends the refusal back as `browser.command-error`.
  */
 async function refusingHome(label: string) {
   const fixture = await createStoreFixture();
@@ -100,10 +98,10 @@ async function refusingHome(label: string) {
     onError: (error) => errors.push(error),
   });
 
-  // The runtime's side, as `managed-pool-home.ts` wires it.
+  // The runtime's side of the Runner relay.
   const bridge = new LocalBrowserRuntimeBridge({
     bridgeToken: "x".repeat(64),
-    runtimeId: pooledBrowserRuntimeId,
+    runtimeId: "runtime_test",
     url: new URL("http://127.0.0.1:9"),
   });
   const capabilities = { wireVersion: 2 as const };
@@ -121,7 +119,7 @@ async function refusingHome(label: string) {
   });
   const { auxiliaryStreamId, module: _module, ...primaryFence } = fence;
   const peer: RunnerBrowserPeer = {
-    id: `managed-pool-browser:${randomUUID()}`,
+    id: `test-browser:${randomUUID()}`,
     close: () => relay.detach(),
     send: (message) => relay.handleFrame(Buffer.from(JSON.stringify(message), "utf8"), false),
   };
@@ -153,12 +151,24 @@ async function refusingHome(label: string) {
       personalRemoteAccessGeneration: null,
       runnerKind: "main",
       name: "Cloud Computer",
-      runtimeVersion: "managed-pool",
+      runtimeVersion: "test-runtime",
       modules: {
-        browser: pooledBrowserModuleDescriptor(capabilities, {
-          runtimeId: pooledBrowserRuntimeId,
-          passkeys: false,
-        }),
+        browser: {
+          runtimeId: "runtime_test",
+          ...capabilities,
+          stateImport: true,
+          fileStaging: true,
+          cdpBoundary: 1,
+          sharedControl: 1,
+          navigationVersion: 1,
+          navigationAttributionVersion: 1,
+          tabRestoreVersion: 1,
+          surfaceState: 1,
+          popupFollowVersion: 1,
+          actorClaim: 1,
+          editing: 2,
+          clipboard: false,
+        },
       },
     },
   });

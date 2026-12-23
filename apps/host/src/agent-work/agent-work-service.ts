@@ -48,9 +48,7 @@ import {
   openAgentWork,
   reachesTarget,
   readAgentOperation,
-  refuseUnsentAgentOperation,
   refuseUnsentHandedOffAgentOperation,
-  BrowserPoolAdmissionClosed,
   reopenAgentOperation,
   respondToAgentOperation,
   resumeAgent,
@@ -62,7 +60,6 @@ import {
   type AgentWorkBinding,
   type AgentWorkCloseReason,
   type AgentWorkClosing,
-  type BrowserPoolTargetIdentity,
   type ExecutionAuthority,
   type ExecutionGrantTarget,
   type OpensteerStore,
@@ -72,7 +69,7 @@ import { DeadlineDrain } from "../runtime/deadline-drain.js";
 import { AgentLiveWork, type AgentWorkGeneration } from "./agent-live-work.js";
 import { isSettledScriptDeadline } from "../computer-use/computer-repl/computer-repl-service.js";
 import { ReplFailureSchema, type ReplFailure } from "../computer-use/computer-repl/messages.js";
-import type { BrowserPoolReservation } from "../browser/browser-pool-gate.js";
+
 import type { TabActor } from "../tabs/ports.js";
 
 /** How long one executor call may take before its signal aborts. */
@@ -165,46 +162,10 @@ export interface DirectOperationContext {
    * no longer reached.
    */
   recheck(): Promise<void>;
-  /** The pooled command queue calls this at the wire boundary. */
-  readonly browserSend?: PooledBrowserSend;
+
   readonly computerSubmitted?: () => void;
   readonly computerStopped?: () => never;
 }
-
-export interface PooledBrowserSend {
-  readonly target: BrowserPoolTargetIdentity;
-  recheck(): Promise<void>;
-  submitted(): void;
-  acknowledged(): void;
-  /** True once at least one command in this operation crossed to the browser. */
-  hasSubmitted?(): boolean;
-}
-
-export interface PooledDirectBrowser {
-  reserve(signal: AbortSignal): Promise<BrowserPoolReservation>;
-  identity(): BrowserPoolTargetIdentity;
-  recheckTarget(afterSubmit?: boolean): Promise<void>;
-}
-
-type PooledBrowserUseMarks = {
-  reservingMs?: number;
-  reservedMs?: number;
-  handedOffMs?: number;
-  firstFrameMs?: number;
-  firstReplyMs?: number;
-  lastReplyMs?: number;
-  scriptFinishedMs?: number;
-};
-
-export type PooledBrowserUseTrace = Readonly<PooledBrowserUseMarks> & {
-  readonly operationId: AgentOperationId;
-  readonly operationCreatedAt: string;
-  readonly target?: BrowserPoolTargetIdentity;
-  readonly waited?: boolean;
-  readonly totalMs: number;
-};
-
-const elapsedMs = (started: number) => Math.round((performance.now() - started) * 10) / 10;
 
 /** An executor's way to say it cannot tell whether its effect happened. */
 export class OperationOutcomeUnknown extends Error {
@@ -239,7 +200,7 @@ export interface DirectOperation<Result> {
   /** Shown for a null target, such as "Your tabs". */
   readonly targetName?: string;
   readonly targetGeneration?: string | null;
-  readonly pooledBrowser?: PooledDirectBrowser;
+
   readonly effect: "read" | "write";
   /**
    * `false`: when the person must answer, return `pending` with its Request at once instead of
@@ -447,7 +408,7 @@ export class AgentWorkService {
     AgentConnectionId,
     { readonly ownerUserId: UserId; readonly generation: number; grantRevision: number }
   >();
-  /** Operations executing or waiting on pooled admission, joined by concurrent resumes. */
+  /** Concurrent resumes join an operation already executing. */
   readonly #running = new Map<
     AgentOperationId,
     {
@@ -459,7 +420,6 @@ export class AgentWorkService {
       /** The grant revision it was admitted under: a narrowing stops it only when it is older. */
       readonly grantRevision: number;
       readonly mode: ThreadAccessMode;
-      readonly pooled?: true;
     }
   >();
   readonly #decisions = new EventEmitter();
@@ -471,7 +431,7 @@ export class AgentWorkService {
   ) => void | Promise<void>;
   readonly #releaseBindingPlaces: (bindingId: AgentWorkBinding) => void;
   readonly #pruneBindingTabs: PruneBindingTabs;
-  readonly #onPooledBrowserUseTiming: ((trace: PooledBrowserUseTrace) => void) | undefined;
+
   readonly #resetRevision = new Map<AgentConnectionId, number>();
   readonly #holdMs: number;
   readonly #executionMs: number;
@@ -505,14 +465,13 @@ export class AgentWorkService {
     readonly releaseBindingPlaces?: (bindingId: AgentWorkBinding) => void;
     /** Release unreachable tabs; returns whether Watch lost its tab, or null if deferred. */
     readonly pruneBindingTabs?: PruneBindingTabs;
-    readonly onPooledBrowserUseTiming?: (trace: PooledBrowserUseTrace) => void;
   }) {
     this.#store = options.store;
     this.liveWork = new AgentLiveWork(options.onLiveWork ?? (() => {}));
     this.#resetBinding = options.resetBinding ?? (() => {});
     this.#releaseBindingPlaces = options.releaseBindingPlaces ?? (() => {});
     this.#pruneBindingTabs = options.pruneBindingTabs ?? (async () => false);
-    this.#onPooledBrowserUseTiming = options.onPooledBrowserUseTiming;
+
     this.#holdMs = options.holdMs ?? agentOperationHoldMs;
     this.#executionMs = options.executionMs ?? defaultExecutionMs;
     this.#closeBinding = options.closeBinding ?? (() => {});
@@ -569,11 +528,7 @@ export class AgentWorkService {
   /** The Home stops: what runs here is cut, and nothing of it is kept. */
   shutdown(): void {
     void this.#sweeper.close();
-    for (const attempt of this.#running.values())
-      if (attempt.pooled)
-        attempt.controller.abort(
-          new OpensteerError({ code: "conflict", message: "Opensteer stopped." }),
-        );
+
     for (const [binding, entry] of this.#work) {
       entry.controller.abort(
         new OpensteerError({ code: "conflict", message: "Opensteer stopped." }),
@@ -792,13 +747,9 @@ export class AgentWorkService {
         attempt.connectionId === connectionId &&
         (revision === undefined || attempt.grantRevision < revision),
     );
-    // A narrowing aborts every older executor before its places can be reset. For an ending
-    // connection, keep aborting queued pooled attempts here and close the work below.
-    await Promise.all(
-      older
-        .filter(([, attempt]) => ending === "narrowed" || attempt.pooled)
-        .map(([id]) => this.stopDirectOperation(id, ending)),
-    );
+
+    if (ending === "narrowed")
+      await Promise.all(older.map(([id]) => this.stopDirectOperation(id, ending)));
     const worked = this.#worked.get(connectionId);
     if (!worked) return;
     const work = { connectionId, generation: worked.generation };
@@ -1177,29 +1128,7 @@ export class AgentWorkService {
         execution,
       );
     }
-    if (operation.pooledBrowser) {
-      const pending = this.#running.get(row.id);
-      if (pending) return pending.result as Promise<DirectOperationResult<Result>>;
-      const controller = new AbortController();
-      const result = withAgentOperationReceipt(this.#store.database, row, () =>
-        this.#handOffPooled(operation, operation.pooledBrowser!, row, controller.signal),
-      );
-      this.#running.set(row.id, {
-        controller,
-        result,
-        connectionId: row.connectionId,
-        generation: row.generation,
-        ...(row.target.grant.kind === "browser-profile"
-          ? { profileId: row.target.grant.profileId }
-          : {}),
-        grantRevision: row.grantRevision,
-        mode: row.mode,
-        pooled: true,
-      });
-      const forget = () => this.#running.delete(row.id);
-      void result.then(forget, forget);
-      return result;
-    }
+
     const handed = await handOffAgentOperation(this.#store.database, {
       userId: operation.ownerUserId,
       agentConnectionId: operation.agentConnectionId,
@@ -1231,152 +1160,6 @@ export class AgentWorkService {
     const forget = () => this.#running.delete(handed.id);
     void running.then(forget, forget);
     return this.#awaitExecution(operation, handed, running);
-  }
-
-  async #handOffPooled<Result>(
-    operation: DirectOperation<Result>,
-    pool: PooledDirectBrowser,
-    row: AgentOperationRow,
-    stop: AbortSignal,
-  ): Promise<DirectOperationResult<Result>> {
-    const bindingId = agentWorkBinding(row.connectionId, row.generation);
-    const timing =
-      operation.tool === "browser_use" && this.#onPooledBrowserUseTiming
-        ? { started: performance.now(), marks: {} as PooledBrowserUseMarks }
-        : undefined;
-    const deadline = Date.now() + (operation.timeoutMs ?? this.#executionMs);
-    const signal = AbortSignal.any([stop, AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
-    let reservation: BrowserPoolReservation | undefined;
-    let identity: BrowserPoolTargetIdentity | undefined;
-    let handed: AgentOperationRow | null = null;
-    try {
-      // A caller the target check would refuse never wakes a parked browser: the same check runs
-      // first, before the reserve, and again after it, where it stays the authority.
-      await pool.recheckTarget();
-      signal.throwIfAborted();
-      if (timing) timing.marks.reservingMs = elapsedMs(timing.started);
-      reservation = await pool.reserve(signal);
-      if (timing) timing.marks.reservedMs = elapsedMs(timing.started);
-      // Between here and the execution's own settler (registered once its send counters exist),
-      // a restart that can wait no longer records this holder too: refused while nothing is
-      // handed off, and refused as unsent once it is, since no command can have left before the
-      // execution began. Both writes apply only to the row in the state they name.
-      // The hand-off may commit while this runs (its write waits on the row, then lands before
-      // the refusal's): the row is read again after each write until it has an outcome.
-      // Each write is the one the row's current state and revision name (the operation may have
-      // been reviewed again meanwhile); after the third, the row is read once more.
-      reservation.onForcedEnd?.(async () => {
-        const unsettled = (state: string | undefined) =>
-          state === "handed-off" ||
-          state === "admitted" ||
-          state === "pending" ||
-          state === "approved";
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const current = await readAgentOperation(this.#store.database, row.id);
-          if (!current || !unsettled(current.state)) return;
-          if (current.state === "handed-off") {
-            // Written: the row has its outcome, with nothing more to read.
-            if (
-              await refuseUnsentHandedOffAgentOperation(
-                this.#store.database,
-                row.id,
-                "This browser restarted before anything was sent.",
-                "changed",
-              )
-            )
-              return;
-          } else
-            // Nothing handed off yet: the same cause as the branch above, never an access change.
-            await refuseUnsentAgentOperation(this.#store.database, row.id, current.grantRevision, {
-              message: "This browser restarted before anything was sent.",
-              reason: "changed",
-            });
-        }
-        const last = await readAgentOperation(this.#store.database, row.id);
-        if (!last || !unsettled(last.state)) return;
-        // Still without an outcome: the restart does not go on to Stop. Its hold ends when the
-        // holder's own work ends (its operation's deadline), when a later turn's settlement
-        // writes, or at a removal.
-        throw new Error("The pooled operation's outcome could not be recorded.");
-      });
-      // A restart or a removal asks every holder to stop: the work ends and records its outcome.
-      const held = reservation.ended
-        ? AbortSignal.any([
-            signal,
-            abortedWith(
-              reservation.ended,
-              () => new BrowserPoolAdmissionClosed("This browser is restarting or was removed."),
-            ),
-          ])
-        : signal;
-      identity = pool.identity();
-      await pool.recheckTarget();
-      held.throwIfAborted();
-      handed = await handOffAgentOperation(this.#store.database, {
-        userId: operation.ownerUserId,
-        agentConnectionId: operation.agentConnectionId,
-        generation: row.generation,
-        reviewed: row,
-        grantTarget: agentOperationGrantTarget(operation.target),
-        pool: { target: identity, signal: held },
-      });
-      if (!handed) throw refused("forbidden", "The connected agent's access changed or ended.");
-      if (timing) timing.marks.handedOffMs = elapsedMs(timing.started);
-      return await this.#execute(operation, handed, bindingId, held, {
-        deadline,
-        identity,
-        pool,
-        reservation,
-        ...(timing ? { timing } : {}),
-      });
-    } catch (error) {
-      // Nothing was handed off, so nothing reached the browser: a definite refusal, under the
-      // revision the row holds now (it may have been reviewed again while this waited).
-      if (!handed) {
-        const current = await readAgentOperation(this.#store.database, row.id).catch(
-          () => undefined,
-        );
-        // Recorded with the cause the agent is told (a browser that was not ready is not an
-        // access change), or as an access change when it names none.
-        const ended =
-          signal.aborted && signal.reason instanceof OpensteerError ? signal.reason : null;
-        const refusal = unsentRefusal(error, ended);
-        if (
-          await refuseUnsentAgentOperation(
-            this.#store.database,
-            row.id,
-            current?.grantRevision ?? row.grantRevision,
-            ...(refusal
-              ? [
-                  {
-                    message: refusal.message,
-                    reason: refusal.reason,
-                    ending: ended && endingOfAbort(ended),
-                  },
-                ]
-              : []),
-          )
-        )
-          this.#changed(row.userId, [row.connectionId]);
-      }
-      throw error;
-    } finally {
-      reservation?.release();
-      if (timing) {
-        try {
-          this.#onPooledBrowserUseTiming?.({
-            operationId: row.id,
-            operationCreatedAt: row.createdAt.toISOString(),
-            ...(identity ? { target: identity } : {}),
-            ...(reservation ? { waited: reservation.waited === true } : {}),
-            ...timing.marks,
-            totalMs: elapsedMs(timing.started),
-          });
-        } catch {
-          // Diagnostics must never change an operation's result.
-        }
-      }
-    }
   }
 
   async #awaitExecution<Result>(
@@ -1416,13 +1199,6 @@ export class AgentWorkService {
     row: AgentOperationRow,
     bindingId: AgentWorkBinding,
     stop: AbortSignal,
-    pooled?: {
-      deadline: number;
-      identity: BrowserPoolTargetIdentity;
-      pool: PooledDirectBrowser;
-      reservation?: BrowserPoolReservation;
-      timing?: { readonly started: number; readonly marks: PooledBrowserUseMarks };
-    },
   ): Promise<DirectOperationResult<Result>> {
     const work = { connectionId: row.connectionId, generation: row.generation };
     const entry = this.#work.get(bindingId) ?? { controller: new AbortController(), work: 0 };
@@ -1440,7 +1216,7 @@ export class AgentWorkService {
     )
       previousWork.grantRevision = row.grantRevision;
     entry.work++;
-    const deadline = pooled?.deadline ?? Date.now() + (operation.timeoutMs ?? this.#executionMs);
+    const deadline = Date.now() + (operation.timeoutMs ?? this.#executionMs);
     // Its generation closed (or is closing) already: a hand-off that committed just before the
     // close, or late work on it. Nothing of it runs.
     const closed = this.#closed.get(row.connectionId);
@@ -1449,14 +1225,14 @@ export class AgentWorkService {
       entry.controller.signal,
       stop,
       ...(closing ? [closing] : []),
-      ...(!pooled ? [AbortSignal.timeout(deadline - Date.now())] : []),
+      AbortSignal.timeout(Math.max(0, deadline - Date.now())),
     ]);
     const base = { operationId: row.id };
     /** Whether the executor was called: what fails before it sent nothing. */
     let started = false;
     let outstanding = 0;
     let submitted = 0;
-    const tracksSends = pooled !== undefined || operation.tool === "computer_use";
+    const tracksSends = operation.tool === "computer_use";
     const recorded = async (): Promise<DirectOperationResult<Result>> => {
       const current = await readAgentOperation(this.#store.database, row.id);
       if (current.state === "refused")
@@ -1484,20 +1260,7 @@ export class AgentWorkService {
         ...(scriptError ? { scriptError } : {}),
       };
     };
-    // A restart that can wait no longer records this operation's outcome itself, as a lost
-    // channel does: unknown when a command left, refused when none did. Both writes apply only
-    // to a row still handed off, so the work's own later outcome cannot overwrite it.
-    pooled?.reservation?.onForcedEnd?.(async () => {
-      if (submitted === 0)
-        await refuseUnsentHandedOffAgentOperation(
-          this.#store.database,
-          row.id,
-          "This browser restarted before anything was sent.",
-          "changed",
-        );
-      else await settleAgentOperation(this.#store.database, row.id, "unknown", null);
-      this.#changed(row.userId, [row.connectionId]);
-    });
+
     let authorityEnded: OpensteerError | undefined;
     const endAuthority = (
       message: string,
@@ -1560,55 +1323,14 @@ export class AgentWorkService {
                   ),
               }
             : {}),
-          ...(pooled
-            ? {
-                browserSend: {
-                  target: pooled.identity,
-                  recheck: async () => {
-                    await recheck();
-                    await pooled.pool.recheckTarget(submitted > 0);
-                    // Replaced before anything was sent, the runtime is a closed admission.
-                    if (canonicalJson(pooled.pool.identity()) !== canonicalJson(pooled.identity))
-                      throw submitted === 0
-                        ? new BrowserPoolAdmissionClosed(
-                            "The browser runtime changed before anything was sent.",
-                          )
-                        : new OperationOutcomeUnknown(
-                            "The browser runtime changed during this work.",
-                          );
-                    signal.throwIfAborted();
-                  },
-                  submitted: () => {
-                    if (pooled.timing && submitted === 0)
-                      pooled.timing.marks.firstFrameMs = elapsedMs(pooled.timing.started);
-                    outstanding++;
-                    submitted++;
-                  },
-                  acknowledged: () => {
-                    if (pooled.timing) {
-                      const reply = elapsedMs(pooled.timing.started);
-                      pooled.timing.marks.firstReplyMs ??= reply;
-                      pooled.timing.marks.lastReplyMs = reply;
-                    }
-                    outstanding--;
-                  },
-                  hasSubmitted: () => submitted > 0,
-                },
-              }
-            : {}),
         });
-        if (pooled?.timing) pooled.timing.marks.scriptFinishedMs = elapsedMs(pooled.timing.started);
+
         // The REPL can return normally even when a script caught a failed authority check.
         // A cut never releases buffered output, and an unsent refusal never becomes unknown.
         if (authorityEnded) throw authorityEnded;
         if (operation.scriptFailure && signal.reason instanceof OpensteerError)
           signal.throwIfAborted();
         scriptError = operation.scriptFailure?.(result);
-        if (tracksSends && submitted === 0) {
-          signal.throwIfAborted();
-          if (scriptError?.code === "outcome-unknown")
-            throw new BrowserPoolAdmissionClosed("The script ended before sending a command.");
-        }
       } catch (error) {
         const ended =
           signal.aborted && signal.reason instanceof OpensteerError
@@ -1858,17 +1580,8 @@ function unsentRefusal(
     };
   if (refusal.reason === "authority-changed")
     return { code: "access_changed", reason: "authority", message };
-  if (refusal instanceof BrowserPoolAdmissionClosed)
-    return { code: "computer_offline", reason: "changed", message };
+
   if (refusal.code === "not_found") return { code: "not_found", reason: "changed", message };
   if (refusal.code === "forbidden") return { code: "access_denied", reason: "authority", message };
   return undefined;
-}
-
-/** A signal that aborts with `reason()` when `source` does, for a refusal of our own words. */
-function abortedWith(source: AbortSignal, reason: () => unknown): AbortSignal {
-  const controller = new AbortController();
-  if (source.aborted) controller.abort(reason());
-  else source.addEventListener("abort", () => controller.abort(reason()), { once: true });
-  return controller.signal;
 }

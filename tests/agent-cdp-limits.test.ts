@@ -32,7 +32,7 @@ it("holds an agent's CDP answer to an agent tool payload's own ceiling, 432 KiB"
 
 it.each([
   // From the browser outwards, then from the Host to a Run's harness.
-  ["apps/host/src/browser/managed-pool-home.ts", "maxPooledGuestTextFrameBytes"],
+
   ["packages/runner-client/src/browser-relay.ts", "maxRelayTextEnvelopeBytes"],
   ["apps/host/src/browser/browser-service.ts", "maxBrowserTextBytes"],
   ["apps/host/src/browser/trigger-cdp-bridge.ts", "maximumCdpMessageBytes"],
@@ -67,7 +67,7 @@ it("measures an escaped CDP answer on the wire before it can reach a socket's li
   };
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   expect(bytes(message)).toBeLessThan(
-    stated("apps/host/src/browser/managed-pool-home.ts", "maxPooledGuestTextFrameBytes"),
+    stated("apps/host/src/browser/browser-service.ts", "maxBrowserTextBytes"),
   );
   expect(bytes(relay)).toBeLessThan(
     stated("packages/runner-client/src/browser-relay.ts", "maxRelayTextEnvelopeBytes"),

@@ -52,6 +52,40 @@ export function readers(name: string): "service" | "peers" | "both" {
   return "both";
 }
 
+// The browser pool, retired before any account had a Cloud Computer. No installed app reads or sends
+// these: only a Cloud Computer's own Home and installer, whose release this service names, the
+// provisioner deployed with it, and the pool's hosts.
+const retiredBrowserPool = [
+  "BrowserPoolHostBootCompleteRequestSchema",
+  "BrowserPoolHostBootCompleteResponseSchema",
+  "BrowserPoolHostBootRequestSchema",
+  "BrowserPoolHostBootResponseSchema",
+  "BrowserPoolHostCheckSchema",
+  "BrowserPoolHostDesiredPageSchema",
+  "BrowserPoolHostDesiredResponseSchema",
+  "BrowserPoolHostReplaceUnreadyRequestSchema",
+  "BrowserPoolHostReplaceUnreadyResponseSchema",
+  "BrowserPoolHostReportSchema",
+  "BrowserPoolHostSlotEgressRequestSchema",
+  "BrowserPoolSlotBumpTermRequestSchema",
+  "BrowserPoolSlotBumpTermResponseSchema",
+  "BrowserPoolSlotCheckSchema",
+  "BrowserPoolSlotDesiredPageSchema",
+  "BrowserPoolSlotDesiredResponseSchema",
+  "BrowserPoolSlotReportSchema",
+  "ManagedBrowserPoolRegistrationRequestSchema",
+  "ManagedBrowserPoolTargetResponseSchema",
+  "CloudComputerEgressResponseSchema",
+  "CloudComputerPoolNetworkResponseSchema",
+  "CloudComputerBootResponseSchema/properties/egress",
+  "CloudComputerBootResponseSchema/properties/browserPool",
+  "CloudComputerBootResponseSchema/properties/browserPoolNetwork",
+  "CloudComputerSnapshotBootSchema/properties/browserPool",
+  "CloudComputerSnapshotBootSchema/properties/browserPoolNetwork",
+  "CloudComputerLeaseSchema/properties/poolNetwork",
+  "CloudComputerLeaseSchema/properties/poolAdminPort",
+].map((name) => `${name} was removed`);
+
 /**
  * Changes one release's own readers are known to shrug off, found by reading
  * its code. Each is a fact about that release and goes when it stops being served.
@@ -72,7 +106,11 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=needs_attention]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=suspended]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
+    ...retiredBrowserPool,
   ],
+  "desktop-v0.1.923": retiredBrowserPool,
+  "desktop-v0.1.977": retiredBrowserPool,
+  "desktop-v0.2.20": retiredBrowserPool,
 };
 
 export type AccountWire = Readonly<Record<string, JsonSchema>>;

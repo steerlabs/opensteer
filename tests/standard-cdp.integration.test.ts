@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import {
   createId,
+  TabIdSchema,
   workOwnerKey,
   type BrowserProfileId,
   type TabId,
@@ -55,11 +56,15 @@ import { hostServerTestDependencies } from "../apps/host/src/server/host-server-
 import { authorizeTabActor, authorizeTabTarget } from "../apps/host/src/tabs/tab-authority.js";
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
 
+import { directBrowser } from "./browser-direct.test-support.js";
+import { connection as connectAgent } from "../apps/host/src/mcp/connection-caller.test-support.js";
+
 async function startRelayFixture(
   workspaceTabs: boolean,
   signal: AbortSignal,
   /** Advertises sleeping tabs as the shipped browser service does (main.ts). */
   sleepingTabs = false,
+  connected = false,
 ) {
   const fixture = await createStoreFixture();
   const first = await fixture.startRunFixture("standard-cdp-first");
@@ -164,7 +169,11 @@ async function startRelayFixture(
   hub.attach(peer, stream);
   const tabs = workspaceTabs ? new TabStore(database) : undefined;
   const mediaHub: MediaHub = new MediaHub(mediaRouter((): BrowserService => browser));
+  let direct: ReturnType<typeof directBrowser> | undefined;
   const browser = new BrowserService({
+    onHoldsDropped: (ownerId, ids) => {
+      for (const id of ids) direct?.agentWork.liveWork.forgetTab(ownerId, id);
+    },
     media: mediaHub,
     ...(tabs ? { tabs, tabPlaces: { write: async () => false, notice: () => {} } } : {}),
     repository: personalBrowserRepository(store),
@@ -176,9 +185,11 @@ async function startRelayFixture(
     signer: new BrowserAttachTicketSigner({ privateKey: key.privateKey, keyId: "test" }),
     onSessionsChanged: () => {},
   });
+  if (connected && tabs) direct = directBrowser(fixture, browser, tabs);
   const home = await createHostServer(
     hostServerTestDependencies({
       browser,
+      ...(direct ? { agentOperations: direct.agentWork } : {}),
       mediaHub,
       store,
       discovery: signHostDiscovery(key, {
@@ -210,6 +221,7 @@ async function startRelayFixture(
         closing = `the Playwright client ${index + 1} of ${clients.length} (client.close)`;
         await client.close();
       }
+      await direct?.close();
       closing = "the Home (home.close)";
       await home.close();
       closing = "the browser service (browser.close)";
@@ -245,7 +257,19 @@ async function startRelayFixture(
   site.listen(0, "127.0.0.1");
   await listening;
   const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
-  return { fixture, first, database, store, tabs, browser, clients, homeUrl, origin, engines };
+  return {
+    direct,
+    fixture,
+    first,
+    database,
+    store,
+    tabs,
+    browser,
+    clients,
+    homeUrl,
+    origin,
+    engines,
+  };
 }
 
 async function waitForDisconnect(client: Browser, signal: AbortSignal): Promise<void> {
@@ -827,18 +851,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       name: "CDP close lineage",
       idempotencyKey: "standard-cdp-close-lineage-profile",
     });
-    const open = async (binding: string, by: WorkOwner, key: string) => {
-      const authority = { ownerId: first.userId, agentBindingId: binding };
-      const actor = { kind: "browser-binding", authority, owner: by } as const;
-      const target = { kind: "page", profileId: profile.id, url: "about:blank" } as const;
-      const write = await browser.pageTabs.open(actor, target, key);
-      await tabs.open(write, key, target);
-      await browser.pageTabs.admitted!(write);
-      const row = await tabs.get(first.userId, write.id);
-      if (!row) throw new Error("Expected an open task tab.");
-      const seed = await browser.pageTabs.bindBrowserScript!(actor, row);
-      return { authority, id: row.id, seed };
-    };
+    const open = (binding: string, by: WorkOwner, key: string) =>
+      openRelayPage(browser, tabs, first.userId, profile.id, binding, by, key);
     const run = await open(
       `run:${first.runId}`,
       { kind: "task", threadId: first.threadId },
@@ -983,5 +997,302 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     } finally {
       service.dispose();
     }
+  },
+);
+
+async function openRelayPage(
+  browser: BrowserService,
+  tabs: TabStore,
+  ownerId: UserId,
+  profileId: BrowserProfileId,
+  binding: string,
+  by: WorkOwner,
+  key: string,
+) {
+  const authority = { ownerId, agentBindingId: binding };
+  const actor = { kind: "browser-binding", authority, owner: by } as const;
+  const target = { kind: "page", profileId, url: "about:blank" } as const;
+  const write = await browser.pageTabs.open(actor, target, key);
+  await tabs.open(write, key, target);
+  await browser.pageTabs.admitted!(write);
+  const row = await tabs.get(ownerId, write.id);
+  if (!row) throw new Error("Expected an open task tab.");
+  const seed = await browser.pageTabs.bindBrowserScript!(actor, row);
+  return { authority, id: row.id, seed };
+}
+
+async function directFixture(signal: AbortSignal) {
+  const relay = await startRelayFixture(true, signal, true, true);
+  const { first, browser, store, direct, tabs, homeUrl, clients } = relay;
+  if (!direct || !tabs) throw new Error("Missing direct browser fixture");
+  const ownerId = first.userId;
+  const profile = await browser.createProfile({
+    ownerId,
+    homeRunnerId: first.runnerId,
+    name: "Direct",
+    idempotencyKey: "direct",
+  });
+  const agent = await connectAgent(store, await direct.serve(homeUrl), {
+    userId: ownerId,
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const use = (code: string) =>
+    agent.client.callTool({
+      name: "browser_use",
+      arguments: { profileId: profile.id, code, reason: "Read the page" },
+    });
+  const run = async (code: string) => {
+    const result = await use(code);
+    expect(result.isError, text(result)).not.toBe(true);
+    return (result.content as { text: string }[])[0]?.text ?? "";
+  };
+  const tab = async (code: string) => TabIdSchema.parse(JSON.parse(await run(code)));
+  const connect = async (tabId: TabId, mode: "session" | "whole-context") => {
+    const result = await agent.client.callTool({
+      name: "browser_connect",
+      arguments: { tabId, reason: "Read the page" },
+    });
+    expect(result.isError, text(result)).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ mode });
+    const endpoint = (result.structuredContent as { endpoint: string }).endpoint;
+    const client = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+    clients.push(client);
+    return client.contexts()[0]!;
+  };
+  return { ...relay, ...direct, tabs, ownerId, profile, agent, use, run, tab, connect };
+}
+const text = (result: Record<string, unknown>) => JSON.stringify(result.content);
+const directTest = it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
+
+directTest("recovers at the page-handle limit after failed scripts", async ({ signal }) => {
+  const work = await directFixture(signal);
+  const left: string[] = [];
+  // Each call leaves its real Chromium pages open when it throws. Blank pages and batches
+  // exercise accumulation across failed calls without navigating or serially opening 16 pages.
+  for (let batch = 0; batch < 4; batch++) {
+    const result = await work.use(`
+        const opened = await Promise.all(Array.from({ length: 4 }, () => newPage("about:blank")));
+        for (const page of opened) print(page.tabId);
+        throw new Error("before its close");
+      `);
+    expect(result.isError, text(result)).toBe(true);
+    expect(text(result)).toContain("before its close");
+    const tabIds = text(result).match(/(?:tab|surface)_[A-Za-z0-9-]+/gu) ?? [];
+    expect(tabIds, text(result)).toHaveLength(4);
+    left.push(...tabIds);
+  }
+  expect(new Set(left).size).toBe(16);
+
+  const refused = await work.use('return (await newPage("about:blank")).tabId;');
+  expect(refused.isError, text(refused)).toBe(true);
+  expect(text(refused)).toContain(
+    "At most 16 page handles may be open in a browser context, and pages your earlier scripts opened stay open until they are closed.",
+  );
+  expect(text(refused)).toContain(
+    "List them with pages(), and close each one you no longer need with (await openPage(tabId)).close().",
+  );
+
+  const cleared = await work.use(`
+      const left = new Set(${JSON.stringify(left)});
+      const listed = (await pages()).filter(({ tabId }) => left.has(tabId));
+      if (listed.length !== left.size) throw new Error("Some of the pages left open were missing from pages().");
+      await Promise.all(listed.map(async ({ tabId }) => {
+        const page = await openPage(tabId);
+        await page.close();
+      }));
+      return (await pages()).map(({ tabId }) => tabId);
+    `);
+  expect(cleared.isError, text(cleared)).not.toBe(true);
+  for (const tabId of left) expect(text(cleared)).not.toContain(tabId);
+
+  // Closed pages count no more: the agent opens a new one.
+  const next = await work.use(
+    'const page = await newPage("about:blank"); const id = page.tabId; await page.close(); return id;',
+  );
+  expect(next.isError, text(next)).not.toBe(true);
+});
+
+directTest(
+  "drops script globals and handles when the grant narrows, keeping the agent's page",
+  async ({ signal }) => {
+    const { browser, ownerId, profile, agent, tab, run, database, store, origin } =
+      await directFixture(signal);
+    const { session } = await browser.start({ ownerId, profileId: profile.id });
+    const [person] = await browser.savedPages(ownerId, session.id);
+    expect(person?.openedBy).toBe("person");
+    const id = JSON.stringify(person!.id);
+    const mine = await tab(
+      `globalThis.theirs = await openPage(${id});
+       globalThis.mine = await newPage("${origin}");
+       return mine.tabId;`,
+    );
+    expect(JSON.parse(await run("return [typeof theirs, typeof mine]"))).toEqual([
+      "object",
+      "object",
+    ]);
+    const { grantRevision } = await database
+      .selectFrom("agentConnections")
+      .select("grantRevision")
+      .where("id", "=", agent.id)
+      .executeTakeFirstOrThrow();
+    await new AgentConnectionStore(store.database).update(ownerId, {
+      connectionId: agent.id,
+      expectedRevision: grantRevision,
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "browser-profile", profileId: profile.id }],
+      },
+    });
+    expect(
+      JSON.parse(
+        await run(`
+          let refusal;
+          try { await openPage(${id}); } catch (error) { refusal = error.code; }
+          const page = await openPage(${JSON.stringify(mine)});
+          return [typeof theirs, typeof mine, refusal, await page.evaluate(() => document.title)];
+        `),
+      ),
+    ).toEqual(["undefined", "undefined", "not_found", "Home CDP fixture"]);
+  },
+);
+
+directTest(
+  "names no tab for whole-context browser_connect and clears Watch and the badge on script close",
+  async ({ signal }) => {
+    const {
+      ownerId,
+      agent,
+      tab,
+      run,
+      connect,
+      origin,
+      browser,
+      tabs,
+      database,
+      changes,
+      agentWork,
+    } = await directFixture(signal);
+    const first = await tab(`return (await newPage("${origin}/first")).tabId`);
+    const last = await tab(`globalThis.last=await newPage("${origin}/last");return last.tabId`);
+    const row = (await tabs.get(ownerId, last))!;
+    const held = async () => (await browser.pageTabs.state!(ownerId, row, database)).usedBy;
+    const connectionId = agent.id;
+    expect(await held()).toContainEqual({ connectionId, since: expect.any(String) });
+    expect(changes.at(-1)).toEqual({ connectionId, place: { kind: "tab", tabId: last } });
+    const before = changes.length;
+    const context = await connect(first, "whole-context");
+    const page = context.pages().find((page) => page.url() === origin + "/first")!;
+    expect(await page.title()).toBe("Home CDP fixture");
+    expect(changes).toHaveLength(before);
+    await run("await last.close()");
+    await browser.flushPendingTabDescriptors();
+    expect(await held()).toEqual([]);
+    expect(agentWork.liveWork.places(ownerId)).toEqual([]);
+  },
+);
+
+directTest(
+  "keeps the Run's clipboard apart from connected agents and denies page permissions through the relay",
+  async ({ signal }) => {
+    const { first, ownerId, browser, profile, clients, homeUrl, origin, tabs, tab, run, connect } =
+      await directFixture(signal);
+    const { authority, seed } = await openRelayPage(
+      browser,
+      tabs,
+      ownerId,
+      profile.id,
+      `run:${first.runId}`,
+      { kind: "task", threadId: first.threadId },
+      "clipboard-run",
+    );
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: seed.sessionId,
+      seedTabId: seed.tabId,
+      mode: "session",
+    });
+    const client = await chromium.connectOverCDP(homeUrl + ticket.path, { noDefaults: true });
+    clients.push(client);
+    const context = client.contexts()[0]!;
+    const page = context.pages()[0]!;
+    await page.goto(origin);
+    const cdp = await context.newCDPSession(page);
+    const sentinel = randomUUID();
+    await page.evaluate((value) => {
+      const input = document.createElement("input");
+      document.body.append(input);
+      input.value = value;
+      input.select();
+    }, sentinel);
+    const chord = async (command: "copy" | "paste") => {
+      const key = command === "copy" ? "c" : "v";
+      for (const type of ["rawKeyDown", "keyUp"] as const)
+        await cdp.send("Input.dispatchKeyEvent", {
+          type,
+          modifiers: 4,
+          key,
+          code: "Key" + key.toUpperCase(),
+          ...(type === "rawKeyDown" ? { commands: [command] } : {}),
+        });
+    };
+    await chord("copy");
+    await page.locator("input").fill("");
+    await expect(
+      cdp.send("Browser.grantPermissions", { permissions: ["clipboardReadWrite"] }),
+    ).rejects.toThrow("Clipboard permissions cannot be granted");
+    const id = await tab(`globalThis.form=await newPage("${origin}/form");return form.tabId`);
+    const blocked = JSON.parse(
+      await run(`
+        const messages = [];
+        for (const key of ["Control+V", "Control+C", "Control+X"]) {
+          try { await form.keyboard.press(key); } catch (error) { messages.push(error.message); }
+        }
+        return messages;
+      `),
+    );
+    expect(blocked).toEqual(Array(3).fill(expect.stringContaining("clipboard is not available")));
+    const agent = await connect(id, "session");
+    const form = agent.pages().find((page) => page.url() === origin + "/form")!;
+    await form.bringToFront();
+    const raw = await agent.newCDPSession(form);
+    await expect(
+      raw.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown",
+        key: "v",
+        code: "KeyV",
+        modifiers: 4,
+        commands: ["paste"],
+      }),
+    ).rejects.toThrow("clipboard is not available");
+    await expect(
+      raw.send("Browser.grantPermissions", { permissions: ["geolocation"] }),
+    ).rejects.toThrow("Browser permissions cannot be changed");
+    // A real page request, on a secure origin with a user gesture, through the ticket.
+    expect(
+      await form.evaluate(
+        () =>
+          new Promise<number>((resolve) =>
+            navigator.geolocation.getCurrentPosition(
+              () => resolve(0),
+              (error) => resolve(error.code),
+              { timeout: 2000 },
+            ),
+          ),
+      ),
+    ).toBe(1);
+    expect(
+      await form.evaluate(() =>
+        navigator.clipboard.readText().then(
+          () => "read",
+          (error) => error.name,
+        ),
+      ),
+    ).toBe("NotAllowedError");
+    await page.bringToFront();
+    await page.locator("input").focus();
+    await chord("paste");
+    expect(await page.locator("input").inputValue()).toBe(sentinel);
   },
 );

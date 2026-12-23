@@ -24,7 +24,7 @@ describe("browser profile settings", () => {
     ]);
   });
 
-  it("says what a deleted profile is waiting for as its Cloud Computer goes offline and returns", () => {
+  it("says what a deleted profile is waiting for as its computer goes offline and returns", () => {
     const mock = new MockHostClient({ latencyMs: 0 });
     try {
       const computerId = createId("runner");
@@ -36,15 +36,12 @@ describe("browser profile settings", () => {
       };
       const snapshot = {
         machines: [machine],
-        browserPools: [
-          { runnerId: computerId, phase: "parked" as const, since: "2026-11-28T00:00:00Z" },
-        ],
         browserProfileDeletions: [
           { profileId: "bpr_deleted", computerId, state: "pending-computer" as const },
         ],
       };
       expect(browserProfileDeletionRows(snapshot)).toEqual([
-        { profileId: "bpr_deleted", status: "Will be erased when the browser next starts" },
+        { profileId: "bpr_deleted", status: "Not erased yet" },
       ]);
       for (const status of [
         "offline",
@@ -60,24 +57,7 @@ describe("browser profile settings", () => {
           { profileId: "bpr_deleted", status: "Will be erased when Main computer is back online" },
         ]);
       }
-      const report = snapshot.browserPools[0]!;
-      for (const browser of [
-        { ...report, phase: "failed" as const },
-        { ...report, notReady: { reason: "unreachable" } },
-        { ...report, notReady: { reason: "setting-up" } },
-        { ...report, phase: "waking" as const },
-        { ...report, phase: "starting" as const },
-        { ...report, phase: "restarting" as const },
-      ]) {
-        expect(browserProfileDeletionRows({ ...snapshot, browserPools: [browser] })).toEqual([
-          { profileId: "bpr_deleted", status: "Will be erased when the browser next starts" },
-        ]);
-      }
-      for (const browserPools of [[{ ...report, phase: "running" as const }], undefined]) {
-        expect(browserProfileDeletionRows({ ...snapshot, browserPools })).toEqual([
-          { profileId: "bpr_deleted", status: "Not erased yet" },
-        ]);
-      }
+
       expect(browserProfileDeletionRows({ ...snapshot, browserProfileDeletions: [] })).toEqual([]);
     } finally {
       mock.dispose();

@@ -17,6 +17,7 @@ import {
   type CloudComputerAccount,
 } from "../connections/account-cloud-computers.js";
 import {
+  cloudComputerLapseSentence,
   cloudComputerPriceLine,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
@@ -85,12 +86,13 @@ export interface CloudComputerDetail {
   readonly deploymentId: string | null;
   /** Existing Home where the owner must approve the move. */
   readonly transferFrom?: string;
-  /** Where it runs, the browser's public address and when it renews: each only when known. */
+  /** Where it runs and when it renews: each only when known. */
   readonly region: string | null;
-  readonly browserAddress: string | null;
   readonly renews: string | null;
   /** When its billing lapsed: the day it is deleted, with all on it, unless billing recovers. */
   readonly lapse: string | null;
+  /** Off because Opensteer moved to another computer: kept until that day, in case it returns. */
+  readonly left?: true;
   /** That day alone, for a screen that says it without the billing. */
   readonly lapseDeletesOn: string | null;
   /** The Account's setup steps while preparing; null when it reports none. */
@@ -189,11 +191,9 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     deploymentId: view.deploymentId ?? null,
     ...(view.status === "waiting-for-opensteer" ? { transferFrom: view.adoptsDeploymentId } : {}),
     region: view.region?.label ?? null,
-    browserAddress: view.egressAddress ?? null,
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
-    lapse: view.lapseDeletesAt
-      ? cloudWords("cloud.lapse.deletes", { date: day(view.lapseDeletesAt, locale) })
-      : null,
+    lapse: cloudComputerLapseSentence(view, (iso) => day(iso, locale)),
+    ...(view.left ? { left: true } : {}),
     lapseDeletesOn: view.lapseDeletesAt ? day(view.lapseDeletesAt, locale) : null,
     steps:
       view.status === "preparing" && view.steps && view.steps.length > 0
