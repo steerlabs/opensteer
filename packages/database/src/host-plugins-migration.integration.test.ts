@@ -1,9 +1,10 @@
+import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import { hostPluginsMigrationName } from "./host-plugins-migration.js";
 import { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
-import { initializePluginHistory } from "./migration-replay.test-support.js";
+import { initializePluginHistory, resultsThrough } from "./migration-replay.test-support.js";
 import {
   browserSourceReconnectMigrationName,
   uiRestoreMigrationName,
@@ -21,6 +22,7 @@ import {
   devicePermissionRequestsMigrationName,
   mainComputerStatusFeedMigrationName,
   restorePauseMigrationName,
+  runStartProofMigrationName,
   taskGroupsMigrationName,
   migrateToLatest,
 } from "./migrations.js";
@@ -60,9 +62,9 @@ describeStore(
   "the update that adds plugins of the host format",
   (it) => {
     it("keeps every existing plugin and execution on the engine, and a previous Home writing", async ({
-      storeFixture: { database, startRunFixture },
+      storeFixture: { database },
     }) => {
-      const fixture = await startRunFixture("host-plugins-upgrade");
+      const fixture = await seedPrivatePublisher(database);
       const ids = {
         pluginId: "app_old",
         ownerId: fixture.userId,
@@ -71,7 +73,9 @@ describeStore(
       };
       await previousHomeWrites(database, { ...ids, execution: "pex_before" });
 
-      expect((await migrateToLatest(database)).results).toEqual([
+      expect(
+        resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+      ).toEqual([
         { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
         { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
         { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
@@ -104,6 +108,7 @@ describeStore(
         },
         { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
         { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
+        { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);
@@ -139,9 +144,9 @@ describeStore(
     });
 
     it("refuses an execution whose runner and call disagree, and a version with two kinds of code", async ({
-      storeFixture: { database, startRunFixture },
+      storeFixture: { database },
     }) => {
-      const fixture = await startRunFixture("host-plugins-checks");
+      const fixture = await seedPrivatePublisher(database);
       await migrateToLatest(database);
       const execution = (id: string, runner: string, hostCall: unknown) =>
         sql`insert into plugin_executions (id, owner_user_id, thread_id, run_id, caller, mode,

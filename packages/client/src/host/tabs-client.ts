@@ -72,7 +72,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     },
     async closeTabs(tabIds) {
       const { type: _type, layout, ...result } = await send({ type: "tab.close", tabIds });
-      port.store.applyCommand({ layout });
+      port.store.applyCommand({ layout, closed: result.closed });
       return result;
     },
     reopenTab(tabId?: TabId) {
@@ -119,7 +119,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
         groupId,
         ...(tabIds ? { tabIds } : {}),
       });
-      port.store.applyCommand({ layout });
+      port.store.applyCommand({ layout, closed: result.closed });
       return result;
     },
     async registerLocalTab(input) {
@@ -127,8 +127,11 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] });
       return result;
     },
-    async syncLocalTabs(input) {
-      const { type: _type, ...result } = await send({ type: "tab.syncLocal", ...input });
+    async syncLocalTabs(input, options) {
+      const { type: _type, ...result } = await send(
+        { type: "tab.syncLocal", ...input },
+        options?.signal,
+      );
       port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, input.closedTabIds);
       return result;
     },

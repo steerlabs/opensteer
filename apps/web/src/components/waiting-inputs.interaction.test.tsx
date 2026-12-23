@@ -2,7 +2,7 @@ import { mockInputQueue } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { initializeMessageOutbox, createMessageOutboxStorage } from "@opensteer/client/host";
-import { createId } from "@opensteer/core";
+import { createId, ModelSelectionSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -15,6 +15,7 @@ import {
   waitingInputs,
   type HostClient,
   type MessageEntry,
+  type ThreadPlacementOption,
   type WaitingInput,
   type WaitingMessageEditor,
 } from "@opensteer/client/host";
@@ -39,7 +40,7 @@ type Item = ThreadInputQueue["items"][number];
 function item(
   id: string,
   text: string,
-  flags: Partial<Pick<Item, "canCancel" | "canEdit" | "canSteer" | "lease">> = {},
+  flags: Partial<Pick<Item, "canCancel" | "canEdit" | "canMove" | "canSteer" | "lease">> = {},
   options: { userId?: string; content?: ContentPart[] } = {},
 ): Item {
   const userId = options.userId ?? "me";
@@ -112,6 +113,18 @@ function edited(at: Item, text: string, revision: number): Item {
   } as Item;
 }
 
+/** What the task has chosen, which a waiting message can switch from. */
+const task = {
+  accessMode: "full-access" as const,
+  environmentId: "env",
+  harnessInstanceId: createId("harnessInstance"),
+  modelSelection: ModelSelectionSchema.parse({
+    modelId: "gpt-6",
+    options: {},
+    providerId: "openai",
+  }),
+};
+
 function render(
   client: HostClient,
   inputs: WaitingInput[],
@@ -121,11 +134,16 @@ function render(
     resumable?: boolean;
     onError?: (error: unknown) => void;
     local?: readonly MessageEntry[];
+    placements?: readonly ThreadPlacementOption[];
   } = {},
 ) {
   const host = client.connection
     ? client
-    : { ...client, connection: controlledClientSession().connection };
+    : ({
+        ...client,
+        getSnapshot: () => ({ deploymentId: null }),
+        connection: controlledClientSession().connection,
+      } as unknown as HostClient);
   return (
     <MemoryRouter>
       <WaitingInputs
@@ -135,7 +153,9 @@ function render(
         {...(options.local ? { local: options.local } : {})}
         onError={options.onError ?? vi.fn()}
         paused={options.paused ?? false}
+        placements={options.placements ?? []}
         resumable={options.resumable ?? options.paused ?? false}
+        thread={task}
         viewerUserId="me"
       />
     </MemoryRouter>
@@ -237,6 +257,40 @@ it("draws older Host-held inputs before refused and waiting offline sends", () =
 });
 
 describe("WaitingInputs", () => {
+  it("says the AI a message switches to and what it waits for, and moves it in line", async () => {
+    const picked = item("second", "Review it", { canMove: true });
+    Object.assign(picked, {
+      execution: {
+        accessMode: "approval-required",
+        harnessInstanceId: createId("harnessInstance"),
+        modelSelection: { modelId: "muse", options: {}, providerId: "p" },
+      },
+      waitsFor: "background-work",
+    });
+    const inputs = inputsOf([
+      item("first", "Run the tests", { canMove: true }),
+      picked,
+      item("third", "Ship it", { canMove: true }),
+    ]);
+    const moveThreadInput = vi.fn(async () => undefined);
+    const container = mount(render({ moveThreadInput } as unknown as HostClient, inputs));
+    const rows = [...container.querySelectorAll<HTMLElement>(".queued__item")];
+    expect(rows[0]!.textContent).not.toContain("muse");
+    expect(rows[1]!.textContent).toContain(
+      "Queued · muse · Supervised · after background work ends",
+    );
+    const move = (row: HTMLElement, direction: string) =>
+      row.querySelector<HTMLButtonElement>(`[aria-label="Send this message ${direction}"]`);
+    expect(move(rows[0]!, "earlier")).toBeNull();
+    expect(move(rows[2]!, "later")).toBeNull();
+    await act(async () => move(rows[1]!, "earlier")!.click());
+    await act(async () => move(rows[1]!, "later")!.click());
+    expect(moveThreadInput.mock.calls).toEqual([
+      ["thread", "second", "first"],
+      ["thread", "second", null],
+    ]);
+  });
+
   it("keeps one image read when a queued message is taken before download finishes", async () => {
     const client = new HttpHostClient({ baseUrl: "http://127.0.0.1" });
     const bytes = {

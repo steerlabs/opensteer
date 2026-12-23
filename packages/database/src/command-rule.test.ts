@@ -182,7 +182,6 @@ describe("the interface commands act as the person on the Home", () => {
   it("classifies only restrictions known before looking up a target", () => {
     for (const [type, caller, unavailable] of [
       ["viewer.timeZone.update", callers.a(), "person-only"],
-      ["ui.update", callers.c(), "person-only"],
       ["ui.activate", callers.d(), "selected-grant"],
       ["channel.me.link", callers.c(), "other-connection"],
       ["ui.publish", { ...callers.a(), subject: binding("trigger:t1") }, "caller-kind"],
@@ -191,14 +190,12 @@ describe("the interface commands act as the person on the Home", () => {
     }
   });
 
-  for (const type of ["ui.publish", "ui.activate", "ui.update"] as const) {
+  for (const type of ["ui.publish", "ui.activate"] as const) {
     it(`${type}: the person is admitted now`, async () => {
       const command = (
         type === "ui.publish"
           ? { type, platform: "web", path: "ui/dist" }
-          : type === "ui.activate"
-            ? { type, platform: "web", buildId: null }
-            : { type, platform: "web" }
+          : { type, platform: "web", buildId: null }
       ) as Parameters<typeof admitCommand>[1]["command"];
       // The person is admitted by the session and reads nothing.
       const admission = await admitCommand(undefined as never, {

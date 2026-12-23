@@ -1,3 +1,10 @@
+import { EventEmitter } from "node:events";
+import type WebSocket from "ws";
+import { HostedCdp } from "../browser/hosted-cdp.js";
+import { agentCommandRegistry } from "../commands/agent-door.js";
+import { connection, serveMcp } from "../mcp/connection-caller.test-support.js";
+import { CommandTools } from "../mcp/handlers/commands.js";
+import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { TabLocalSyncResultSchema } from "@opensteer/protocol";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { upsertSelfDeviceInTransaction } from "@opensteer/database";
@@ -161,8 +168,179 @@ integration("production tab authority", () => {
     const close = vi.fn(async () => {});
     t.service.options.pages.hasHostedPages = () => true;
     t.service.options.pages.confirmHostedClose = close;
-    return { groupId: item.group.groupId, tabIds, third: catalog.id("c"), close };
+    return { catalog, groupId: item.group.groupId, tabIds, third: catalog.id("c"), close };
   }
+  it.each(["single", "mixed", "group", "survives", "pinned", "excluded"])(
+    "reports a hosted close to the connected agent (%s)",
+    async (scenario) => {
+      const t = await fixture();
+      try {
+        const { catalog, groupId, tabIds } = await hostedGroup(t);
+        const { userId } = t.run;
+        const pair = scenario === "mixed" || scenario === "group";
+        const ids = pair ? tabIds : tabIds.slice(0, 1);
+        if (scenario === "pinned")
+          await t.store.organize(userId, { tabIds: ids, group: null, pinned: true }, "pin");
+        let tabs = ["a", "b", "c"].map((id) => ({
+          ...page(id),
+          targetId: id + "-target",
+          contextId: "",
+        }));
+        const sent: string[] = [];
+        const lostAt = scenario === "group" ? 1 : ids.length;
+        class Guest extends EventEmitter {
+          readyState = 1;
+          bufferedAmount = 0;
+          terminate() {
+            this.readyState = 3;
+          }
+          send(frame: string) {
+            const { id, method, params } = JSON.parse(frame);
+            queueMicrotask(() => {
+              const closing = method === "Target.closeTarget";
+              if (closing) {
+                sent.push(params.targetId);
+                if (scenario === "survives" && sent.length === 1) {
+                  this.terminate();
+                  this.emit("close");
+                  return;
+                }
+                tabs = tabs.filter((tab) => tab.targetId !== params.targetId);
+              }
+              const result = closing
+                ? { success: true }
+                : method === "Opensteer.tabs"
+                  ? { tabs }
+                  : {};
+              this.emit("message", JSON.stringify({ id, result }));
+              // Lose the first group close or the last individual close before confirmation.
+              if (closing && sent.length === lostAt) {
+                this.terminate();
+                this.emit("close");
+              }
+            });
+          }
+        }
+        t.service.options.pages.confirmHostedClose = async (_actor, row) => {
+          const cdp = new HostedCdp({
+            grant: async () => "ws://127.0.0.1/",
+            authorize: async () => {},
+            connect: () => new Guest() as unknown as WebSocket,
+            onEvent: () => {},
+            catalog,
+            seed: row.id,
+            targets: (tabs) => catalog.targets(tabs),
+          });
+          try {
+            await cdp.closeTab(row.id);
+          } finally {
+            cdp.close();
+          }
+        };
+        const url = await serveMcp(t.f, {
+          commands: new CommandTools({
+            database: t.f.database,
+            registry: agentCommandRegistry({
+              tabs: new TabToolHandlers(t.service),
+              administration: {} as never,
+            }),
+            requests: () => undefined,
+            administration: {} as never,
+            secretDigestKey: Buffer.alloc(32),
+          }),
+        });
+        const agent = await connection(t.f.store, url, {
+          userId,
+          accessMode: "full-access",
+          grant:
+            scenario === "excluded"
+              ? {
+                  scope: "selected",
+                  tasks: true,
+                  resources: [{ kind: "browser-profile", profileId: createId("browserProfile") }],
+                }
+              : { scope: "everything" },
+        });
+        const command =
+          scenario === "group"
+            ? { type: "tab.group.close", groupId }
+            : { type: "tab.close", tabIds: ids };
+        // A repeated MCP session and request ID identify the same command.
+        const call = async (id = 7) => {
+          const response = await fetch(url, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${agent.token}`,
+              accept: "application/json, text/event-stream",
+              "content-type": "application/json",
+              "mcp-session-id": "close-tabs",
+              "mcp-protocol-version": "2025-11-25",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { name: "opensteer_command", arguments: { command } },
+            }),
+          });
+          const body = await response.text();
+          return JSON.parse(body.split("data: ").at(-1)!).result.structuredContent;
+        };
+        const answer = await call();
+        if (scenario === "excluded" || scenario === "pinned") {
+          expect(sent).toEqual([]);
+          expect(answer).toMatchObject({
+            error: { code: scenario === "excluded" ? "not_found" : "conflict" },
+          });
+          return;
+        }
+        expect(sent).toHaveLength(ids.length);
+        expect(tabs).toHaveLength(scenario === "survives" ? 3 : 3 - ids.length);
+        const uncertain = sent[lostAt - 1]!.replace("-target", "");
+        const current = async () =>
+          (await t.store.snapshot(userId)).rows.map((row) => row.id).sort();
+        expect(await current()).toEqual(
+          [
+            catalog.id(uncertain),
+            ...tabs.filter((tab) => tab.id !== uncertain).map((tab) => catalog.id(tab.id)),
+          ].sort(),
+        );
+        expect(answer).toMatchObject({
+          error: {
+            code: "outcome_unknown",
+            message: "This change may have happened. Check before trying again.",
+            next: "Observe before repeating an effectful call.",
+          },
+        });
+        expect(await call()).toEqual(answer);
+        expect(sent).toHaveLength(ids.length);
+        expect(
+          await t.f.database
+            .selectFrom("commandAttempts")
+            .select("state")
+            .where("connectionId", "=", agent.id)
+            .execute(),
+        ).toEqual([{ state: "unknown" }]);
+        if (scenario === "survives") {
+          await catalog.targets(tabs);
+          expect(await current()).toContain(catalog.id(uncertain));
+          expect(await call(8)).toMatchObject({ status: "done" });
+          expect(sent).toEqual(["a-target", "a-target"]);
+        } else {
+          // A viewer that saw the page disappear reports its ID explicitly.
+          await catalog.hint({
+            browserId: catalog.browserId,
+            tabs: tabs.map((tab) => page(tab.id)),
+            visits: [],
+            closed: [uncertain],
+          });
+        }
+        expect(await current()).not.toContain(catalog.id(uncertain));
+      } finally {
+        await t.f.close();
+      }
+    },
+  );
   it("checks every approved group member before asking the guest to close any page", async () => {
     const t = await fixture();
     try {
@@ -270,13 +448,14 @@ integration("production tab authority", () => {
           code: "not_found",
         });
       }
-      await expect(
-        t.service.syncLocal(
-          ownerId,
-          { runnerId, tabs: [{ tabId: createId("tab"), profileId, title: name, url: target.url }] },
-          randomUUID(),
-        ),
-      ).rejects.toMatchObject({ code: "not_found" });
+      const denied = createId("tab");
+      const synced = await t.service.syncLocal(
+        ownerId,
+        { runnerId, tabs: [{ tabId: denied, profileId, title: name, url: target.url }] },
+        randomUUID(),
+      );
+      expect(synced.closeTabIds).toEqual([denied]);
+      expect(await t.store.get(ownerId, denied, true)).toBeNull();
       const id = await t.page(runnerId, "sign-in");
       await t.f.database
         .updateTable("personalTabs")
@@ -292,6 +471,70 @@ integration("production tab authority", () => {
       expect(await canReadTab(person, row, t.f.database)).toBe(true);
       await authorizeTabTarget(person, row, t.f.database);
       expect((await t.service.close(person, [id], "close-sign-in")).closed).toEqual([id]);
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("judges each profile under the write lock and still moves and closes other tabs", async () => {
+    const t = await fixture();
+    try {
+      const { userId: ownerId, runnerId } = t.run;
+      const profileId = createId("browserProfile");
+      const foreign = createId("browserProfile");
+      const removed = createId("browserProfile");
+      const other = await secondDevice(t);
+      await t.f.database
+        .insertInto("browserProfiles")
+        .values(
+          [profileId, foreign, removed].map((id) => ({
+            id,
+            name: "Work",
+            ownerId,
+            homeRunnerId: id === foreign ? other : runnerId,
+            purpose: "person" as const,
+          })),
+        )
+        .execute();
+      const page = () => ({
+        tabId: createId("tab"),
+        profileId,
+        title: "Page",
+        url: "https://first.test/",
+      });
+      const move = page(),
+        close = page(),
+        stale = page();
+      await t.service.syncLocal(ownerId, { runnerId, tabs: [move, close, stale] }, "first");
+      await t.store.close(ownerId, [stale.tabId], "closed");
+      await t.store.reopen(ownerId, stale.tabId, "reopened");
+      const bad = [foreign, removed, createId("browserProfile")].map((profileId) => ({
+        ...page(),
+        profileId,
+      }));
+      const sync = t.store.syncLocal.bind(t.store);
+      vi.spyOn(t.store, "syncLocal").mockImplementationOnce(async (...args) => {
+        await t.f.database
+          .updateTable("browserProfiles")
+          .set({ archivedAt: new Date() })
+          .where("id", "=", removed)
+          .execute();
+        return sync(...args);
+      });
+      const result = await t.service.syncLocal(
+        ownerId,
+        {
+          runnerId,
+          tabs: [...bad, { ...move, url: "https://moved.test/" }],
+          closedTabs: [close, stale].map(({ tabId }) => ({ tabId, generation: 1 })),
+        },
+        "mixed",
+      );
+      expect(result.closeTabIds).toEqual(bad.map((tab) => tab.tabId));
+      for (const tab of bad) expect(await t.store.get(ownerId, tab.tabId, true)).toBeNull();
+      expect(await t.store.get(ownerId, move.tabId)).toMatchObject({ url: "https://moved.test/" });
+      expect(await t.store.get(ownerId, close.tabId)).toBeNull();
+      expect(await t.store.get(ownerId, stale.tabId)).toMatchObject({ generation: 3 });
     } finally {
       t.service.dispose();
       await t.f.close();

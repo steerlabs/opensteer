@@ -5,6 +5,7 @@ import type { ModelWant } from "./background-models.js";
 import { canonicalModelReference } from "./model-registry.js";
 import { modelEffortOption, withModelEffort } from "./model-effort.js";
 import {
+  findModel,
   matchModelSelection,
   modelOptionUnavailableMessage,
   runModelSelection,
@@ -16,6 +17,7 @@ export interface SelectionModelDescriptor {
   readonly providerId: ModelSelection["providerId"];
   readonly modelId: ModelSelection["modelId"];
   readonly nativeModelId?: string | undefined;
+  readonly aliases?: readonly string[] | undefined;
   readonly displayName: string;
   readonly isDefault: boolean;
   readonly unavailableReason?: string | undefined;
@@ -191,12 +193,20 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
     want: ModelWant | null,
     original: boolean,
   ): ResolvedModelCandidate | null => {
-    const match = matchModelSelection(account.catalog.models, selection, "refuse");
+    // The snapshot's catalogs already carry the person's limits.
+    const match = matchModelSelection(
+      account.catalog.models,
+      selection,
+      original ? "saved" : "new",
+      undefined,
+    );
+    // Work nobody is watching runs only on a model the account is known to have.
+    if (match.kind === "unlisted") return skip(account, want, "model-unavailable");
     if (match.kind === "model-unavailable")
       return skip(account, want, "model-unavailable", match.reason);
     if (match.kind === "option-unavailable")
       return skip(account, want, "options-unavailable", modelOptionUnavailableMessage(match));
-    const stored = storedModelSelection(selection, match.model);
+    const stored = storedModelSelection(match.selection, match.model);
     return {
       account,
       environmentId: account.environmentId,
@@ -235,7 +245,18 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
       let selection: ModelSelection;
       const exact =
         "kind" in want || want.model === undefined ? null : { ...want, model: want.model };
-      if (exact === null && !("kind" in want && want.kind === "model")) {
+      if ("kind" in want && want.kind === "catalog-default") {
+        const recommended = catalogDefaultModel(account.catalog);
+        if (!recommended) {
+          skip(account, want, "model-unavailable", "This account has no default model");
+          continue;
+        }
+        selection = {
+          providerId: recommended.providerId,
+          modelId: recommended.modelId,
+          options: {},
+        };
+      } else if (exact === null && !("kind" in want && want.kind === "model")) {
         const light = account.catalog.lightModel;
         if (!light) {
           skip(account, want, "model-unavailable", "This account has no small model");
@@ -252,13 +273,17 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
           (model) => `${model.providerId}/${model.modelId}` === exact.model,
         );
         const reference = canonicalModelReference(exact.model, account.sourceId);
-        const matches = pair.length
+        const byId = pair.length
           ? pair
           : models.filter(
               (model) =>
                 model.modelId === exact.model ||
                 (model.providerId === reference.providerId && model.modelId === reference.modelId),
             );
+        const alias = exact.model.toLowerCase();
+        const matches = byId.length
+          ? byId
+          : models.filter((model) => model.aliases?.some((name) => name.toLowerCase() === alias));
         if (matches.length > 1) {
           skip(account, want, "model-unavailable", "Ambiguous canonical model ID");
           continue;
@@ -271,9 +296,7 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
           options: {},
         };
       }
-      const model = account.catalog.models.find(
-        (entry) => entry.providerId === selection.providerId && entry.modelId === selection.modelId,
-      );
+      const model = findModel(account.catalog.models, selection);
       if (!model) {
         skip(account, want, "model-unavailable");
         continue;

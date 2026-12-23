@@ -118,6 +118,7 @@ describe("TriggerControlService", () => {
       store: {
         environmentIsAvailableToUser: vi.fn(async () => true),
         getEnvironment: vi.fn(async (id: EnvironmentId) => environment(id)),
+        getAllowedModels: vi.fn(async () => undefined),
         getHarnessCatalog: vi.fn(async () => ({
           detail: "Ready",
           models: [
@@ -384,6 +385,7 @@ function makeService(options: {
       canRunHarness: () => true,
       commands,
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       store,
       tokens,
       execution: {

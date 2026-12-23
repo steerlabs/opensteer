@@ -27,7 +27,7 @@ import { artifactPart, type SentContentPart } from "./components/attachments/att
 import { InputSurface } from "./components/input-surface.js";
 import { PersonalReferences } from "./components/references/reference-scope.js";
 import { WaitingInputs } from "./components/waiting-inputs.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 
 /**
  * Visual and behavioural QA for chat attachments, on the real composer,
@@ -284,12 +284,11 @@ const transcript: MessageEntry[] =
 const initialQueue: ThreadInputQueue | null =
   scenario === "queue" ? queuedWith("Compare these two before the next step.", seeded) : null;
 
+const noPlacements: ShellContext["placements"] = [];
+
 function useShellContext(): ShellContext {
   const live = useSyncExternalStore(client.subscribe, client.getSnapshot);
   return {
-    createThreadAndSend: async () => {
-      throw new Error("Tasks don’t start in this preview.");
-    },
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: null,
@@ -302,10 +301,9 @@ function useShellContext(): ShellContext {
     refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
-    openInterfaceReview: noOp,
+    openPluginConnect: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot: { ...live, connection: "connected" },
   };
@@ -363,6 +361,8 @@ function Fixture() {
                     inputs={waitingInputs(mockInputQueue(queue, "0", () => false))}
                     onError={noOp}
                     paused={queue.paused}
+                    placements={noPlacements}
+                    thread={thread}
                     viewerUserId={author.userId}
                   />
                 ) : null
@@ -409,7 +409,7 @@ style.textContent = `
 `;
 document.head.append(style);
 createRoot(container).render(
-  <ToastProvider>
+  <PopUpProvider>
     <MemoryRouter initialEntries={["/visual"]}>
       <Routes>
         <Route element={<Shell />}>
@@ -417,7 +417,7 @@ createRoot(container).render(
         </Route>
       </Routes>
     </MemoryRouter>
-  </ToastProvider>,
+  </PopUpProvider>,
 );
 
 if (!manual) void drive();

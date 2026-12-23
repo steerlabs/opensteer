@@ -31,7 +31,7 @@ import { InputSurface } from "./components/input-surface.js";
 import { SettingsSectionRoute, SettingsShell } from "./components/settings/settings-shell.js";
 import { PasswordsSuggestion } from "./components/passwords-suggestion.js";
 import { PasswordSignInRequestBody } from "./components/thread-password-sign-in-action.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 import { previewPasswordsSignInCard } from "./desktop/desktop-preview-bridge.js";
 
 /**
@@ -84,9 +84,6 @@ function useShellContext(): ShellContext {
   const live = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const snapshot = live;
   return {
-    createThreadAndSend: async () => {
-      throw new Error("Tasks don’t start in this preview.");
-    },
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: onThisMac ? bridge : null,
@@ -111,10 +108,9 @@ function useShellContext(): ShellContext {
     refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
-    openInterfaceReview: noOp,
+    openPluginConnect: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot: { ...snapshot, connection: "connected" },
   };
@@ -474,7 +470,7 @@ const pageStyle = { margin: "48px auto", padding: 16, width: "min(760px, 100%)" 
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing root");
 createRoot(container).render(
-  <ToastProvider>
+  <PopUpProvider>
     <App />
-  </ToastProvider>,
+  </PopUpProvider>,
 );

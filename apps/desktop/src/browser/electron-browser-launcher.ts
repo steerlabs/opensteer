@@ -362,7 +362,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   prepare(): Promise<void> {
     this.#preparation ??= (async () => {
       await app.whenReady();
-      // Engine support is stable. Keychain availability is checked on each explicit acquisition.
+      // Engine support is stable. Each acquisition checks whether the keychain gave its key.
       this.#nativeProfilesAvailable = true;
     })();
     return this.#preparation;
@@ -1622,11 +1622,7 @@ class ElectronBrowserContext implements BrowserContext {
       contextIsolation: true,
       devTools: false,
       disableHtmlFullscreenWindowResize: true,
-      // Only disable Blink's WebAuth feature when an explicit passkey provider
-      // replaces WebAuthn (`OPENSTEER_PASSKEYS=1`). Default mode leaves native
-      // WebAuthn intact so CredentialsContainer stays genuine `[native code]`
-      // while Chromium's C++ Permissions-Policy enforces denial.
-      ...(this.#providerConfig ? { disableBlinkFeatures: browserPageDisabledBlinkFeatures } : {}),
+      disableBlinkFeatures: browserPageDisabledBlinkFeatures,
       focusOnNavigation: false,
       navigateOnDragDrop: false,
       nodeIntegration: false,

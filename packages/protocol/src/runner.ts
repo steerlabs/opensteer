@@ -206,6 +206,9 @@ export const RunExecutionContextSchema = z.strictObject({
   harnessInstanceId: HarnessInstanceIdSchema,
   history: z.array(MessageSchema).max(runHistoryMaxMessages),
   historyWindow: RunHistoryWindowSchema,
+  nativeFork: z
+    .strictObject({ reference: z.string().min(1).max(2048), turnId: z.string().min(1).max(255) })
+    .optional(),
   initialContext: RunInitialContextSchema.nullable(),
   modelSelection: ModelSelectionSchema,
   providerSessionId: ProviderSessionIdSchema,
@@ -217,6 +220,8 @@ export const RunExecutionContextSchema = z.strictObject({
   requesterTimeZone: z.string().max(64).nullable().optional(),
   runId: RunIdSchema,
   threadId: ThreadIdSchema,
+  /** The task's title, sent only to a Runner advertising `task-title-v1`. */
+  title: z.string().max(500).optional(),
   taskPurpose: TaskPurposeSchema,
   /**
    * Present only for a voice call's one Run, sent only to a Runner advertising
@@ -552,6 +557,7 @@ export const runRetryCapability = "run-retry-v1";
 export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
+export const taskTitleCapability = "task-title-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
 export const PendingAgentEventV2Schema = z
   .discriminatedUnion("type", [
@@ -786,7 +792,7 @@ export const RunnerHarnessDriverSchema = z.discriminatedUnion("readiness", [
 export const RunnerHarnessDriverViewSchema = RunnerHarnessDriverSchema;
 export type RunnerHarnessDriver = z.infer<typeof RunnerHarnessDriverSchema>;
 
-const HarnessModelOptionSchema = z.discriminatedUnion("type", [
+export const HarnessModelOptionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     defaultValue: z.string().max(255).optional(),
     id: z
@@ -816,6 +822,7 @@ const HarnessModelOptionSchema = z.discriminatedUnion("type", [
     type: z.literal("toggle"),
   }),
 ]);
+export type HarnessModelOption = z.infer<typeof HarnessModelOptionSchema>;
 const HarnessModelOptionViewSchema = z.discriminatedUnion("type", [
   z.object({
     ...HarnessModelOptionSchema.options[0].shape,
@@ -1257,9 +1264,26 @@ const HarnessSetupCatalogViewFields = {
   setupMethods: z.array(HarnessSetupMethodViewSchema).max(16).default([]),
 } as const;
 
+/** The most commands and skills one engine's catalog lists. */
+export const maxHarnessCommands = 500;
+
+export const HarnessCommandSchema = z.strictObject({
+  name: z
+    .string()
+    .min(1)
+    .max(256)
+    // One visible word: what a person picks is what is written.
+    .regex(/^[^/\s\p{Cc}\p{Cf}][^\s\p{Cc}\p{Cf}]*$/u),
+  description: z.string().max(2_048).optional(),
+  argumentHint: z.string().max(512).optional(),
+  kind: z.enum(["command", "skill"]),
+});
+export type HarnessCommand = z.infer<typeof HarnessCommandSchema>;
+
 export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
   z.strictObject({
     ...HarnessSetupCatalogFields,
+    commands: z.array(HarnessCommandSchema).max(maxHarnessCommands).optional(),
     completeness: HarnessCatalogCompletenessSchema.default("complete"),
     continuationIdentity: ProviderContinuationIdentitySchema,
     defaultAlias: HarnessDefaultModelAliasSchema.optional(),
@@ -1318,6 +1342,7 @@ export const HarnessInstanceCatalogViewSchema = z.discriminatedUnion("status", [
     ...HarnessInstanceCatalogSchema.options[0].shape,
     ...HarnessSetupCatalogViewFields,
     capturedAt: IsoDateTimeSchema.optional(),
+    commands: z.array(HarnessCommandSchema.strip()).max(maxHarnessCommands).optional(),
     completeness: HarnessCatalogCompletenessSchema.default("complete"),
     continuationIdentity: ProviderContinuationIdentityViewSchema,
     defaultAlias: HarnessDefaultModelAliasViewSchema.optional(),
@@ -1518,7 +1543,8 @@ const fencedMessageBase = { ...RunnerConnectionFenceSchema.shape } as const;
 
 /**
  * Capability advertised by Runners that notify the Home when their computer is
- * about to sleep (macOS/Windows desktop Runners; never Linux or Android).
+ * about to sleep: macOS/Windows desktop Runners, and of the Linux ones only a Cloud
+ * Computer, which its Home can wake. Never Android.
  */
 export const runnerPowerStateCapability = "runner-power-state-v1" as const;
 
@@ -1566,6 +1592,11 @@ export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 /** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
 export const threadFoldersCapability = "thread-folders-v1" as const;
+/**
+ * A Runner that takes `asleep` for a computer in a Run's machine access. Any other refuses the
+ * whole `run.execute`, so it is told `offline`.
+ */
+export const machineAccessAsleepCapability = "machine-access-asleep-v1" as const;
 /** A Runner that can warm its plugin cache outside of a Run. */
 export const pluginSyncCapability = "plugin-sync-v1" as const;
 /**
@@ -2263,6 +2294,11 @@ export const RunnerChallengeSchema = z.object({
   harnessCatalogV2: z.literal(true).optional(),
   /** Older Hosts strictly parse catalogs and cannot accept sign-in evidence. */
   catalogSignInAge: z.literal(true).optional(),
+  /**
+   * Keeps what a task leaves running, and reads a command's exit code, the sizes around a
+   * compaction and an engine's own commands. An older Host is sent none of these.
+   */
+  taskWork: z.literal(true).optional(),
   /** Allows the Runner to refresh engine details on the existing connection. */
   harnessDriverUpdates: z.literal(true).optional(),
   /**
@@ -2458,7 +2494,58 @@ export const RunnerAgentInstructionsReportSchema = z.strictObject({
 });
 export type RunnerAgentInstructionsReport = z.infer<typeof RunnerAgentInstructionsReportSchema>;
 
+export const backgroundWorkMaxItems = 64;
+
+/** One thing a task left running after its reply. */
+export const BackgroundWorkItemSchema = z.strictObject({
+  id: z.string().min(1).max(2048),
+  kind: z.enum(["command", "scheduled", "monitor"]),
+  label: z.string().max(500),
+});
+export type BackgroundWorkItem = z.infer<typeof BackgroundWorkItemSchema>;
+/** The latest of what one of them printed. */
+export const BackgroundWorkOutputSchema = z.strictObject({
+  id: z.string().min(1).max(2048),
+  text: z.string().max(4096),
+});
+export type BackgroundWorkOutput = z.infer<typeof BackgroundWorkOutputSchema>;
+
 export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
+  /** Everything a task has running now. A later list of the same boot replaces it. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.background-work"),
+    threadId: ThreadIdSchema,
+    sequence: z.number().int().positive(),
+    items: z.array(BackgroundWorkItemSchema).max(backgroundWorkMaxItems),
+  }),
+  /** What a task is told once about work it left running. Sent again until acknowledged. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.background-report"),
+    reportId: z.uuid(),
+    threadId: ThreadIdSchema,
+    /** The Run that started the work. */
+    runId: RunIdSchema,
+    text: z.string().min(1).max(16000),
+    /** Starts a turn. Otherwise the task reads it with its next message. */
+    wakes: z.boolean(),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.background-work.output"),
+    requestId: CorrelationIdSchema,
+    output: z.array(BackgroundWorkOutputSchema).max(backgroundWorkMaxItems),
+  }),
+  /** An engine moved a task's conversation to another of its models, and said so in the task. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.model-changed"),
+    threadId: ThreadIdSchema,
+    runId: RunIdSchema,
+    from: ModelIdSchema,
+    to: ModelIdSchema,
+  }),
   RunnerBackgroundTextResultSchema,
   RunnerSkillMetadataReportSchema,
   RunnerSettingsReportSchema,
@@ -2743,6 +2830,24 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   }),
   HostDeviceLookSchema,
   HostStoppingRecordedSchema,
+  /** Ends what a task had running in list `through`. The next list says what became of it. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.background-work.stop"),
+    threadId: ThreadIdSchema,
+    through: z.number().int().positive(),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.background-work.read"),
+    requestId: CorrelationIdSchema,
+    threadId: ThreadIdSchema,
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.background-report.ack"),
+    reportId: z.uuid(),
+  }),
   z.strictObject({
     ...fencedMessageBase,
     type: z.literal("host.thread.stop.recheck"),

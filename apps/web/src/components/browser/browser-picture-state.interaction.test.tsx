@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   click,
   element,
@@ -11,7 +11,7 @@ import {
   until,
 } from "../workspace/workspace.interaction.test-support.js";
 import { mockPictureSource } from "./mock-picture-source.js";
-import { controlledPictures } from "./picture-source.test-support.js";
+import { controlledPictures, viewerPictures } from "./picture-source.test-support.js";
 import { readMediaPicture } from "@opensteer/client/host";
 import { viewerPictureStatus } from "./browser-picture.js";
 
@@ -45,6 +45,28 @@ const keyboard = () =>
   element<HTMLTextAreaElement>('textarea[aria-label="Browser keyboard input"]');
 
 describe("a page's picture", () => {
+  it("only says a first picture is slow, and shows the frame when it comes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const pictures = viewerPictures();
+    await mount((source) => `/${tabSearch(pageTab(source))}`, { pictures: () => pictures.source });
+    await until("The page's picture was never asked for", () =>
+      expect(pictures.attached()).toHaveLength(1),
+    );
+    await act(async () => vi.advanceTimersByTime(60_000));
+    expect(element(".browser-status").textContent).toBe("Taking longer than usual…");
+    expect(document.querySelector(".place-state")).toBeNull();
+    // The one subscription stands, and its late frame is the page.
+    expect(pictures.attached()).toMatchObject([{ detached: false }]);
+    await act(async () => pictures.draw({ width: 1280, height: 800, geometryRevision: 1 }));
+    await settle();
+    expect(document.querySelector(".browser-status")).toBeNull();
+    expect(element(".browser-stage").getAttribute("data-connection")).toBe("live");
+    expect(pictures.attached()).toHaveLength(1);
+  });
+
   it("dims a stale picture under its name, keeps the keyboard, and refuses only the pointer", async () => {
     const { pictures, stage } = await openPage();
     expect(document.querySelector(".browser-stale")).toBeNull();
@@ -69,7 +91,14 @@ describe("a page's picture", () => {
   it("says the picture failed, and Retry subscribes again", async () => {
     const { pictures, stage } = await openPage();
     const subscriptions = pictures.attaches();
+    // The Host is still asking for a picture: the last one stays, and nothing has failed.
     await act(async () => pictures.fail("no-picture"));
+    await settle();
+    expect(stage.getAttribute("data-connection")).toBe("connecting");
+    expect(element(".browser-stale").textContent).toBe("Last picture");
+    expect(document.querySelector(".place-state")).toBeNull();
+    // The Host ended the stream for good.
+    await act(async () => pictures.fail("producer-closed"));
     await settle();
     expect(stage.getAttribute("data-connection")).toBe("failed");
     const state = element(".place-state");
@@ -77,7 +106,7 @@ describe("a page's picture", () => {
     // Keys still reach the page while the picture is gone.
     expect(keyboard().disabled).toBe(false);
     const retry = [...state.querySelectorAll("button")].find(
-      (button) => button.textContent === "Retry",
+      (button) => button.textContent === "Try again",
     )!;
     await click(retry);
     expect(pictures.attaches()).toBe(subscriptions + 1);
@@ -117,7 +146,7 @@ describe("a page's picture", () => {
     expect(element(".browser-stale").textContent).toBe("Waking this tab…");
     expect(
       [...document.querySelectorAll(".browser-stage button")].some(
-        (button) => button.textContent === "Retry",
+        (button) => button.textContent === "Try again",
       ),
     ).toBe(false);
     expect(keyboard().disabled).toBe(false);

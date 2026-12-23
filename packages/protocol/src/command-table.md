@@ -5,11 +5,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (32)
+## Tasks, inputs, Requests (38)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `thread.create` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | `tsvc:74` |
+| `thread.start` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | Create and send in one transaction |
+| `thread.create` | new task; parent = `input` | person-view | nf | nf | nf | nf | released apps only: they open a task, then send its first message; an agent uses `thread.start` |
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
 | `thread.sendMessage` | task ← `threadId` | widen-self | now | now | now | now | `connection` with selected grant: own lineage only |
@@ -19,10 +20,15 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.cancel` | waiting input ← `messageId` | narrow | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.move` | waiting input ← `messageId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | person-view | nf | nf | nf | nf | person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`) |
+| `thread.backgroundWork.stop` | what the task left running ← `threadId` | person-view | nf | nf | nf | nf | person-only Stop on work left running; an agent stops a whole task with `thread.stop` |
 | `thread.input.lease.take` | the person's editor lease ← `messageId` + session | person-view | nf | nf | nf | nf | a lease belongs to one signed-in editor (`server.ts:1836-1846`) |
 | `thread.input.lease.renew` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |
-| `thread.input.edit` | waiting input ← `messageId` | identity | ask | ask | ask | nf | refused today: "Only the owner can edit waiting inputs." (`tsvc:344-347`); needs a lease-less edit |
+| `thread.input.edit` | waiting input ← `messageId` | person-view | nf | nf | nf | nf | Written as the person's own words, with files of theirs: only they edit it |
+| `thread.fork` | the person's task ← `threadId` | person-view | nf | nf | nf | nf | Fork a task is the person's own action |
+| `thread.rewind` | the person's task ← `threadId` | person-view | nf | nf | nf | nf | Edit from here is the person's own action |
+| `thread.reminder` | the person's task ← `threadId` | person-view | nf | nf | nf | nf | Set a task reminder is the person's own action |
+| `thread.markUnread` | the person's task ← `threadId` | person-view | nf | nf | nf | nf | Mark a task unread is the person's own action |
 | `thread.visit` | the person's read marker ← `threadId` | person-view | nf | nf | nf | nf | an agent marking a task read would hide it from the person |
 | `thread.place` | the person's task list ← `threadId`,`after` | person-view | nf | nf | nf | nf | the person arranges their own list; an agent moving tasks would move them out from under the person |
 | `thread.group.set` | task ← `threadId`,`groupId` | preference | now | now | now | now | filing a task changes where it is listed, never its place in the person's order or what it may do |
@@ -54,7 +60,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `settings.usageLimitRecovery.set` | usage-limit auto-resume policy | preference | now | ask | now | nf | persists the global usage-limit auto-resume preference and reconciles waiting tasks |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
-## Engines (14)
+## Engines (15)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -64,6 +70,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.install` | engine ← `driverKind` | identity | ask | ask | ask | nf | always asks the person before running the vendor's official installer on the work location's Runner |
 | `harness.delete` | engine account ← `harnessInstanceId` | destroy | now | ask | now | nf | ambient CLI: only its Mac's owner (`server.ts:1001-1014`) — stays ask |
 | `harness.model.configure` | model limits ← `harnessInstanceId`,`nativeModelId` | preference | now | ask | now | nf | `admin-svc:413`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `harness.extraModels.set` | extra models ← `harnessInstanceId`,`modelIds` | preference | now | ask | now | nf | naming a model grants nothing: the account runs it on the sign-in it already has, and allowed models still apply |
 | `harness.rename` | engine account ← `harnessInstanceId` | preference | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.enabled.set` | engine account; `false` narrow / `true` widen-self | narrow / widen-self | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.default.set` | default account per engine | preference | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -116,9 +123,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents can stage a preview. Applying it requires a separate owner action. |
-| `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request review of an exact replacement. |
-| `ui.update` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can start an update task. It prepares a preview. |
+| `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents publish builds. The owner chooses one in a separate action. |
+| `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request an exact replacement. |
+| `ui.update` | interface ← `platform` | person-view | nf | nf | nf | nf | the button of an interface from before `message-execution-v1`: starts the person's own update task |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |

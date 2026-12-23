@@ -311,7 +311,7 @@ export const connectedAgentsCopy = {
   "messaging.status.stale": "Not read just now",
   "messaging.pause": "Pause",
   "messaging.resume": "Resume",
-  "messaging.check": "Check again",
+  "messaging.check": "Try again",
   "messaging.fix": "Fix setup",
   "messaging.remove": "Remove account",
   "messaging.remove.title": "Remove {account}?",

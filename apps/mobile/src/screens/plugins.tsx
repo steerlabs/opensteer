@@ -29,7 +29,7 @@ import {
 } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
-import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
+import { feedbackActions, presentClientIssue } from "@opensteer/client/feedback";
 import { settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { confirm } from "./confirm.js";
@@ -127,6 +127,7 @@ export function PluginsScreen({ route }: Params): ReactNode {
 
 function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
   const navigation = useNavigation();
+  const openInstalled = useOpenInstalled(deploymentId);
   // Every plugin, whether it has a page, a server or neither.
   const { list, state: read } = usePluginsList(host);
   const access = useAccessRead(host);
@@ -310,9 +311,9 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         <InstallFromAddress
           host={host}
           onClose={() => setAdding(false)}
-          onInstalled={(pluginId) => {
+          onInstalled={(installed) => {
             setAdding(false);
-            navigation.navigate("PluginDetail", { deploymentId, pluginId });
+            openInstalled(installed);
           }}
         />
       ) : null}
@@ -329,7 +330,7 @@ const addressKinds = [
 function InstallFromAddress(props: {
   host: HostClient;
   onClose: () => void;
-  onInstalled: (pluginId: string) => void;
+  onInstalled: (installed: Installed) => void;
 }) {
   const [kind, setKind] = useState<(typeof addressKinds)[number]["value"]>("mcp");
   const [url, setUrl] = useState("");
@@ -381,7 +382,7 @@ function InstallFromAddress(props: {
                     url: url.trim(),
                     name: name.trim(),
                   });
-                  if (result.status === "installed") props.onInstalled(result.pluginId);
+                  if (result.status === "installed") props.onInstalled(result);
                   else action.setError(`It didn't build: ${result.message}`);
                 }),
             },
@@ -390,6 +391,19 @@ function InstallFromAddress(props: {
       ]}
     />
   );
+}
+
+type Installed = Extract<
+  Awaited<ReturnType<typeof installPlugin>>,
+  { readonly status: "installed" }
+>;
+/** A plugin just installed opens on its page, with the account it needs asked for over it. */
+function useOpenInstalled(deploymentId: string) {
+  const navigation = useNavigation();
+  return ({ needs, pluginId }: Installed) => {
+    navigation.navigate("PluginDetail", { deploymentId, pluginId });
+    if (needs) navigation.navigate("PluginConnect", { deploymentId, installed: true, ...needs });
+  };
 }
 
 /** The catalog, paged by the Host for one search at a time. */
@@ -403,7 +417,7 @@ export function PluginCatalogScreen({ route }: Params): ReactNode {
 }
 
 function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
-  const navigation = useNavigation();
+  const openInstalled = useOpenInstalled(deploymentId);
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
@@ -419,17 +433,12 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
   const install = (entry: PluginCatalogEntryView) =>
     confirm({
       title: `Install ${entry.name}?`,
-      message: `It runs sandboxed with no access to your accounts until you connect one.${
-        entry.auth.length
-          ? ` It connects with ${entry.auth.map(({ label }) => label.toLocaleLowerCase()).join(" or ")}.`
-          : ""
-      }`,
+      message: "It runs sandboxed with no access to your accounts until you connect one.",
       confirm: "Install",
       onConfirm: () =>
         action.run(`install:${entry.id}`, async () => {
           const result = await installPlugin(host, { kind: "catalog", catalogId: entry.id });
-          if (result.status === "installed")
-            navigation.navigate("PluginDetail", { deploymentId, pluginId: result.pluginId });
+          if (result.status === "installed") openInstalled(result);
           else action.setError(result.message);
         }),
     });
@@ -487,7 +496,7 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
     footer: issue
       ? {
           text: issue.text,
-          link: issue.retry ? { label: clientIssueActions.tryAgain, onPress: list.reload } : null,
+          link: issue.retry ? { label: feedbackActions.tryAgain, onPress: list.reload } : null,
         }
       : {
           text: "Browse plugins reviewed for the catalog. Connect an account to give a plugin access to it.",

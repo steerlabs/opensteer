@@ -26,7 +26,7 @@ export const dictationLabels = {
   finishing: "Finishing…",
   stopped: "Dictation stopped",
   openSettings: "Open Settings",
-  dismissNotice: "Dismiss dictation notice",
+  dismissNotice: "Close",
 } as const;
 
 export function dictationStartLabel(language: string): string {

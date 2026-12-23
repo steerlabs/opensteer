@@ -1,579 +1,79 @@
 import {
-  workspaceBrowsers,
   browserCapabilities,
   everyProfile,
   machineSelfRunnerId,
   openInputForIdentity,
   profileAwayWords,
   sameIdentity,
-  startPageEnterRow,
   startPageIndex,
   startPageProfile,
-  startPageResultLimit,
   startPageResults,
   webSearchUrl,
-  type BrowserHere,
   type BrowserHistoryPage,
   type BrowserIdentityChoice,
-  type BrowserIdentityOpenInput,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
   type StartPageIndex,
-  type StartPageIndexSnapshot,
   type StartPageProfileChoice,
   type StartPageResult,
 } from "@opensteer/client/host";
 import { orderDevices } from "@opensteer/client/computers";
-
-import { computerReasonWords } from "@opensteer/client/integrations";
+import { presentClientIssue } from "@opensteer/client/feedback";
 import {
   useBrowserChoice,
   useHostSelector,
-  useHostSelectorWhen,
   usePlaceList,
+  useSearchSuggestions,
   useStartPagePlugins,
+  useSuggestsSearches,
 } from "@opensteer/client/react";
 import type { ClientReadState } from "@opensteer/client/reads";
-import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
+import { DeviceIdSchema, type TabId } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
-import * as Haptics from "expo-haptics";
-import { Alert } from "react-native";
-import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { pageTargetFrom, useBrowserHere } from "../browser/browser-here.js";
-import { withOpeningViewport } from "../browser/browser-viewport.js";
-import { openOnPhone } from "../browser/local-tabs.js";
-import { preconnectRemotePageMedia } from "../browser/preconnect-remote-page-media.js";
+import { deviceOwnsTab, useBrowsing } from "../browser/local-tabs.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import type { ActionLineValue } from "../ui/action-line.js";
-import { useScreenAction, useScreenRead } from "../ui/client-feedback.js";
+import { unreadyIssue, useScreenRead } from "../ui/client-feedback.js";
 import { useLocalProfile, type LocalProfile } from "./use-local-profile.js";
+import { useTabOpener, type TabOpener } from "./use-tab-opener.js";
 
 /** Matches `ownAppsFilter` in `screens/own-apps.tsx`, kept free of UI-component imports. */
 const ownAppsFilter = { hasPage: true } as const;
-
-const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
-const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
-const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
-const selectMachinesLoaded = (snapshot: HostSnapshot) =>
-  snapshot.loadedResources.includes("machine");
-const selectProfilesLoaded = (snapshot: HostSnapshot) =>
-  snapshot.loadedResources.includes("browser-profile");
-const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
-const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
-const selectPlacements = (snapshot: HostSnapshot) => snapshot.browserPlacements;
-const selectTabsLayout = (snapshot: HostSnapshot) => snapshot.tabs.layout;
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
-const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noRemovedDevices;
-
-const noMachines: HostSnapshot["machines"] = [];
-const noBrowserProfiles: HostSnapshot["browserProfiles"] = [];
-const noBrowserProfileHomes: HostSnapshot["browserProfileHomes"] = [];
-const noBrowserPlacements: HostSnapshot["browserPlacements"] = [];
-const emptyTabsLayout: HostSnapshot["tabs"]["layout"] = { items: [], revision: 0 };
 const noRemovedDevices: readonly { readonly id: string }[] = [];
-const idleConnection: HostSnapshot["connection"] = "connecting";
-const emptyHistory: readonly BrowserHistoryPage[] = [];
-const noProfiles: readonly StartPageProfileChoice[] = [];
-const noResults: readonly StartPageResult[] = [];
-const emptyIndex: StartPageIndex = {
-  apps: [],
-  connected: false,
-  groups: [],
-  places: [],
-  plugins: [],
-  profiles: [],
-};
-const noop = () => undefined;
+const guest: BrowserIdentityChoice = { kind: "guest" };
 
-export interface StartPageSources {
+const selectLiveDeployment = (snapshot: HostSnapshot) =>
+  snapshot.connection === "connected" && snapshot.user ? snapshot.deploymentId : null;
+const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
+const selectLayout = (snapshot: HostSnapshot) => snapshot.tabs.layout;
+const selectLoaded = (snapshot: HostSnapshot) => snapshot.loadedResources;
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectPlacements = (snapshot: HostSnapshot) => snapshot.browserPlacements;
+const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
+const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noRemovedDevices;
+const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
+
+/** Everything there is to open, as this phone holds it now, and which of it was just read. */
+export interface OmniboxSources {
   readonly approved: ClientReadState<readonly ApprovedComputerApp[]> & {
     readonly refresh: () => void;
   };
-  readonly approvedApps: readonly ApprovedComputerApp[] | null;
-  readonly approvedAppsFresh: boolean;
-  readonly browserProfileHomes: HostSnapshot["browserProfileHomes"];
-  readonly browsing: boolean;
-  /** Where this phone browses from. */
-  readonly here: BrowserHere;
-  readonly connected: boolean;
+  readonly fresh: {
+    readonly plugins: boolean;
+    readonly approvedApps: boolean;
+    readonly removedDevices: boolean;
+    readonly profiles: boolean;
+  };
   readonly hereId: string | null;
+  readonly history: readonly BrowserHistoryPage[];
+  readonly index: StartPageIndex;
   readonly machines: HostSnapshot["machines"];
   readonly places: readonly PlaceItem[];
   readonly plugins: readonly PluginSummaryView[];
-  readonly pluginsFresh: boolean;
-  readonly profilesFresh: boolean;
   readonly removedDevices: readonly { readonly id: string }[];
-  readonly removedDevicesFresh: boolean;
-  readonly snapshot: StartPageIndexSnapshot;
-}
-
-/**
- * Shared read sources for the omnibox and New tab. When `active` is false (Tabs at rest), only
- * `browserAvailable` is observed (shared with the resting Tabs screen) — no other resource-backed
- * host fields, approved-app reads, plugin reads, or tab-list subscriptions run.
- */
-export function useStartPageSources(
-  hostClient: HostClient,
-  deploymentId: string,
-  active: boolean,
-): StartPageSources {
-  const here = useBrowserHere(hostClient, deploymentId);
-  const browsing = useHostSelector(hostClient, selectBrowsing) || here.local;
-  const machines = useHostSelectorWhen(hostClient, active, selectMachines, noMachines);
-  const browserProfiles = useHostSelectorWhen(
-    hostClient,
-    active,
-    selectProfiles,
-    noBrowserProfiles,
-  );
-  const browserProfileHomes = useHostSelectorWhen(
-    hostClient,
-    active,
-    selectHomes,
-    noBrowserProfileHomes,
-  );
-  const browserPlacements = useHostSelectorWhen(
-    hostClient,
-    active,
-    selectPlacements,
-    noBrowserPlacements,
-  );
-  const tabsLayout = useHostSelectorWhen(hostClient, active, selectTabsLayout, emptyTabsLayout);
-  const connection = useHostSelectorWhen(hostClient, active, selectConnection, idleConnection);
-  const currentDeploymentId = useHostSelectorWhen(hostClient, active, selectDeploymentId, null);
-  const userId = useHostSelectorWhen(hostClient, active, selectUserId, null);
-  const machinesLoaded = useHostSelectorWhen(hostClient, active, selectMachinesLoaded, false);
-  const profilesLoaded = useHostSelectorWhen(hostClient, active, selectProfilesLoaded, false);
-  const removedDevices = useHostSelectorWhen(hostClient, active, selectRemoved, noRemovedDevices);
-  const connected = connection === "connected";
-  const scopeDeploymentId = currentDeploymentId === deploymentId ? deploymentId : null;
-  const scoped = connected && scopeDeploymentId !== null && userId !== null;
-  const hereId = useHereDeviceId(deploymentId);
-  const approved = useScreenRead(hostClient, {
-    key: "approved-computer-apps",
-    label: "your apps",
-    read: active ? () => hostClient.listApprovedComputerApps() : null,
-    remember: "across-mounts",
-  });
-  const approvedApps = approved.data;
-  const approvedAppsFresh =
-    scoped && approved.status === "ready" && !approved.stale && !approved.refreshing;
-  const { plugins, fresh: pluginsFresh } = useStartPagePlugins(hostClient, ownAppsFilter, {
-    connected: connected && active,
-    deploymentId: scopeDeploymentId,
-    userId,
-  });
-  const removedDevicesFresh = scoped && machinesLoaded;
-  const profilesFresh = scoped && profilesLoaded;
-  const places = usePlaceList(hostClient, active);
-  const snapshot = useMemo<StartPageIndexSnapshot>(
-    () => ({
-      browserPlacements,
-      browserProfiles,
-      connection,
-      machines,
-      tabs: { layout: tabsLayout },
-    }),
-    [browserPlacements, browserProfiles, connection, machines, tabsLayout],
-  );
-  return {
-    approved,
-    approvedApps,
-    approvedAppsFresh,
-    browserProfileHomes,
-    here,
-    browsing,
-    connected,
-    hereId,
-    machines,
-    places,
-    plugins,
-    pluginsFresh,
-    profilesFresh,
-    removedDevices,
-    removedDevicesFresh,
-    snapshot,
-  };
-}
-
-const guest: BrowserIdentityChoice = { kind: "guest" };
-/** Held +: Guest for this one new tab, whatever the person browses with. */
-const guestOnce: BrowserIdentityOpenInput = { identity: guest };
-
-/**
- * Watches and loads the person's cross-profile browser history strictly while `active`. Staying
- * unsubscribed while idle prevents `BrowserHistoryClient.changed()` from triggering RPC reloads on
- * every visit.
- */
-export function useHistoryWhile(
-  hostClient: HostClient,
-  active: boolean,
-): readonly BrowserHistoryPage[] {
-  const history = hostClient.browserHistory;
-  const subscribe = useCallback(
-    (listener: () => void) => (active ? history.subscribe(listener) : noop),
-    [active, history],
-  );
-  const revision = useSyncExternalStore(subscribe, history.getRevision, history.getRevision);
-  useEffect(() => {
-    if (active) void history.load(everyProfile);
-  }, [active, history]);
-  return useMemo(
-    () => (active ? history.entries(everyProfile) : emptyHistory),
-    // `revision` updates whenever entries arrive or change while subscribed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [active, history, revision],
-  );
-}
-
-/** What is opening, so its row or tile says so and a refusal can name it. */
-interface Opening {
-  readonly guest: { readonly url: string; readonly typed: boolean } | null;
-  readonly key: string;
-  readonly name: string;
-  readonly machineId: string | null;
-  readonly phone: boolean;
-  readonly token: number;
-}
-
-export interface GuestPicker {
-  readonly computers: readonly HostSnapshot["machines"][number][];
-  readonly choose: (computerId: string) => void;
-  readonly dismiss: () => void;
-}
-
-const cancelledOpen = Symbol("cancelled-open");
-
-export interface TabOpener {
-  readonly dismiss: () => void;
-  readonly guestPicker: GuestPicker | null;
-  readonly line: ActionLineValue | null;
-  readonly openResolvedTarget: (
-    input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null),
-    key: string,
-    name: string,
-    machineId: string | null,
-    phone: boolean,
-  ) => Promise<void>;
-  readonly openTarget: (
-    target: TabTarget,
-    key: string,
-    name: string,
-    phone: boolean,
-  ) => Promise<void>;
-  readonly openUrl: (
-    identity: BrowserIdentityChoice,
-    url: string,
-    key: string,
-    typed?: boolean,
-  ) => void;
-  readonly openingKey: string | null;
-  readonly warnUnavailable: (message?: string | null) => void;
-}
-
-/**
- * Serialized tab opening with honest refusal copy for computer views, Cloud Computer pools,
- * away browser profiles and missing browser devices. Each attempt carries a generation token
- * invalidated on dismiss, host change, or unmount so a cancelled in-flight open can never
- * navigate or surface a stale refusal onto a newer query.
- */
-export function useTabOpener(config: {
-  readonly actionKey: string;
-  readonly viewport?: { width: number; height: number } | undefined;
-  /** What typed addresses open with; null while nothing can take one. */
-  readonly target: BrowserIdentityOpenInput | null;
-  readonly hostClient: HostClient;
-  readonly index: Pick<StartPageIndex, "profiles">;
-  readonly isCurrent: () => boolean;
-  readonly onShow: (tabId: TabId) => void;
-  readonly sources: Pick<
-    StartPageSources,
-    "browserProfileHomes" | "browsing" | "here" | "hereId" | "machines" | "snapshot"
-  >;
-  /** The query and identity the person is still editing. */
-  readonly scope: string;
-}): TabOpener {
-  const { actionKey, hostClient, index, isCurrent, onShow, scope, sources, target } = config;
-  const [opening, setOpening] = useState<Opening | null>(null);
-  const [unavailable, setUnavailable] = useState<ActionLineValue | null>(null);
-  const warnings = useRef(0);
-  const generationRef = useRef(0);
-  const activeTokenRef = useRef<number | null>(null);
-  const cancelListeners = useRef(new Set<() => void>());
-  const latestIsCurrentRef = useRef(isCurrent);
-  const latestOnShowRef = useRef(onShow);
-  const lastScope = useRef(scope);
-  useEffect(() => {
-    latestIsCurrentRef.current = isCurrent;
-    latestOnShowRef.current = onShow;
-  }, [isCurrent, onShow]);
-  const invalidatePending = useCallback(() => {
-    generationRef.current += 1;
-    activeTokenRef.current = null;
-    const listeners = Array.from(cancelListeners.current);
-    cancelListeners.current.clear();
-    for (const listener of listeners) listener();
-  }, []);
-  useEffect(() => () => invalidatePending(), [hostClient, invalidatePending]);
-
-  const raceCancellation = useCallback(
-    <T>(promise: Promise<T>, token: number): Promise<T | typeof cancelledOpen> =>
-      new Promise((resolve, reject) => {
-        if (token !== generationRef.current) {
-          resolve(cancelledOpen);
-          return;
-        }
-        const cancel = () => resolve(cancelledOpen);
-        cancelListeners.current.add(cancel);
-        promise.then(
-          (value) => {
-            cancelListeners.current.delete(cancel);
-            resolve(token === generationRef.current ? value : cancelledOpen);
-          },
-          (error) => {
-            cancelListeners.current.delete(cancel);
-            if (token !== generationRef.current) resolve(cancelledOpen);
-            else reject(error);
-          },
-        );
-      }),
-    [],
-  );
-
-  const hereIdRef = useRef(sources.hereId);
-  hereIdRef.current = sources.hereId;
-
-  const opener = useScreenAction<
-    {
-      readonly input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null);
-      readonly token: number;
-      readonly typed: boolean;
-    },
-    void
-  >(hostClient, actionKey, {
-    label: "open it",
-    done: "opened",
-    happened: "it opened",
-    execute: async ({ input, token, typed }) => {
-      if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
-      const resolved =
-        typeof input === "function"
-          ? await raceCancellation(Promise.resolve().then(input), token)
-          : input;
-      if (resolved === cancelledOpen || resolved === null) return;
-      if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
-      const target = withOpeningViewport(resolved, config.viewport);
-      const local = openOnPhone(hostClient, target);
-      if (local) {
-        void local.opened.catch(() => Alert.alert("Couldn’t open this page. Try again."));
-        latestOnShowRef.current(local.tabId);
-        return;
-      }
-      preconnectRemotePageMedia(hostClient, target, {
-        localMachineId: hereIdRef.current,
-      });
-      const tab = await raceCancellation(
-        typed
-          ? workspaceBrowsers(hostClient).forTarget(target).openTab(target, { typed })
-          : workspaceBrowsers(hostClient).forTarget(target).openTab(target),
-        token,
-      );
-      if (tab === cancelledOpen) return;
-      if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
-      latestOnShowRef.current(tab.tabId);
-    },
-  });
-  const openResolvedTarget = useCallback(
-    async (
-      input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null),
-      key: string,
-      name: string,
-      machineId: string | null,
-      phone: boolean,
-      page?: { readonly typed: boolean; readonly guestUrl?: string | undefined },
-    ) => {
-      if (activeTokenRef.current !== null) return;
-      const token = ++generationRef.current;
-      activeTokenRef.current = token;
-      const guest = page?.guestUrl ? { url: page.guestUrl, typed: page.typed } : null;
-      setOpening({ guest, key, machineId, name, phone, token });
-      setUnavailable(null);
-      try {
-        await opener.run({ input, token, typed: page?.typed === true });
-      } finally {
-        if (activeTokenRef.current === token) activeTokenRef.current = null;
-      }
-    },
-    [opener],
-  );
-  const openTarget = useCallback(
-    (target: TabTarget, key: string, name: string, phone: boolean) => {
-      const machineId = "computerId" in target ? target.computerId : null;
-      return openResolvedTarget(target, key, name, machineId ?? null, phone);
-    },
-    [openResolvedTarget],
-  );
-  const { dismiss: dismissOpen } = opener;
-  const dismiss = useCallback(() => {
-    invalidatePending();
-    setOpening(null);
-    setUnavailable(null);
-    dismissOpen();
-  }, [dismissOpen, invalidatePending]);
-  // A reply can still add the requested tab on the Host. Once the person edits
-  // the address or profile it must never take over their field, even briefly.
-  useLayoutEffect(() => {
-    if (lastScope.current === scope) return;
-    lastScope.current = scope;
-    if (opening || unavailable) dismiss();
-  }, [dismiss, opening, scope, unavailable]);
-  const warnUnavailable = useCallback((message?: string | null) => {
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    if (message) {
-      setUnavailable({
-        haptic: null,
-        key: `unavailable:${++warnings.current}`,
-        text: message,
-        tone: "muted",
-      });
-    }
-  }, []);
-  const openUrl = useCallback(
-    (identity: BrowserIdentityChoice, url: string, key: string, typed = false) => {
-      const targetProfile = startPageProfile(index, identity);
-      if (!sources.browsing || !targetProfile.available) {
-        warnUnavailable(profileAwayWords(targetProfile));
-        return;
-      }
-      // Built inside the thunk so a throw (e.g. a Runner without a browser device) becomes a
-      // refusal line instead of an uncaught exception.
-      void openResolvedTarget(
-        () => {
-          const { browserProfileHomes, here, machines } = sources;
-          const input =
-            target?.placement && sameIdentity(target.identity, identity)
-              ? target
-              : openInputForIdentity(
-                  {
-                    browserProfileHomes,
-                    browserPlacements: sources.snapshot.browserPlacements,
-                    machines,
-                  },
-                  here,
-                  identity,
-                );
-          return pageTargetFrom(input, url, here, machines);
-        },
-        key,
-        "The new tab",
-        null,
-        false,
-        { typed, guestUrl: identity.kind === "guest" ? url : undefined },
-      );
-    },
-    [
-      index,
-      openResolvedTarget,
-      sources.browserProfileHomes,
-      sources.browsing,
-      sources.here,
-      sources.machines,
-      sources.snapshot.browserPlacements,
-      target,
-      warnUnavailable,
-    ],
-  );
-  // Only the Host knows whether Guest already has a default. If it needs a choice,
-  // offer live, available placements for this request and keep the original address.
-  const ambiguous =
-    opener.state.outcome?.kind === "rejected" &&
-    opener.state.issue?.reason === "browser-placement-ambiguous" &&
-    opening?.guest
-      ? opening.guest
-      : null;
-  const guestPicker = useMemo((): GuestPicker | null => {
-    if (!ambiguous || !opening) return null;
-    const available = new Set(
-      sources.snapshot.browserPlacements
-        .filter((place) => place.available && browserCapabilities(place).guest)
-        .map((p) => p.runnerId),
-    );
-    const computers = orderDevices(
-      sources.machines.filter((machine) => {
-        const runnerId = machineSelfRunnerId(machine);
-        return runnerId !== null && available.has(runnerId);
-      }),
-      sources.hereId,
-    );
-    return {
-      computers,
-      dismiss,
-      choose: (computerId) => {
-        if (opening.token !== generationRef.current) return;
-        void openResolvedTarget(
-          () => ({
-            kind: "page",
-            guest: true,
-            computerId: DeviceIdSchema.parse(computerId),
-            url: ambiguous.url,
-          }),
-          opening.key,
-          opening.name,
-          computerId,
-          false,
-          { typed: ambiguous.typed },
-        );
-      },
-    };
-  }, [
-    ambiguous,
-    dismiss,
-    opening,
-    openResolvedTarget,
-    sources.hereId,
-    sources.machines,
-    sources.snapshot.browserPlacements,
-  ]);
-  const line = useMemo((): ActionLineValue | null => {
-    if (ambiguous) return null;
-    const { outcome, issue } = opener.state;
-    if (outcome?.kind === "rejected" && issue?.reason !== undefined && opening !== null) {
-      const machine = sources.machines.find(({ id }) => id === opening.machineId);
-      return {
-        haptic: "error",
-        key: `rejected:${issue.reason}`,
-        text: computerReasonWords(issue.reason, {
-          machine: machine?.name ?? "This computer",
-          phone: opening.phone,
-          target: opening.name,
-        }),
-        tone: "danger",
-      };
-    }
-    return opener.line ?? unavailable;
-  }, [ambiguous, opener.line, opener.state, opening, sources.machines, unavailable]);
-  const openingKey = opener.running && opening !== null ? opening.key : null;
-  return {
-    dismiss,
-    guestPicker,
-    line,
-    openResolvedTarget,
-    openTarget,
-    openUrl,
-    openingKey,
-    warnUnavailable,
-  };
 }
 
 export interface Omnibox {
@@ -581,233 +81,304 @@ export interface Omnibox {
   readonly choice: BrowserIdentityChoice;
   readonly choose: (result: StartPageResult) => void;
   readonly dismiss: () => void;
-  readonly enterRow: StartPageResult | null;
-  readonly guestPicker: GuestPicker | null;
-  readonly history: readonly BrowserHistoryPage[];
-  readonly index: StartPageIndex;
+  /** Goes there in the tab whose address is edited, or says why it can't. */
+  readonly go: (url: string, typed: boolean) => void;
+  /** Computers to browse as Guest on, while the Home needs one named; null otherwise. */
+  readonly guestComputers: readonly HostSnapshot["machines"][number][] | null;
+  readonly chooseGuestComputer: (computerId: string) => void;
+  /** The one identity every site keeps to, or null while each opens in its own. */
+  readonly keptTo: BrowserIdentityChoice | null;
   readonly line: ActionLineValue | null;
   readonly localProfile: LocalProfile;
-  readonly openResolvedTarget: TabOpener["openResolvedTarget"];
-  readonly openTarget: TabOpener["openTarget"];
-  readonly openUrl: TabOpener["openUrl"];
+  readonly open: TabOpener["open"];
   readonly openingKey: string | null;
   readonly pick: (identity: BrowserIdentityChoice) => void;
-  readonly profileId: string | null;
   readonly profiles: readonly StartPageProfileChoice[];
+  readonly refuse: TabOpener["refuse"];
   readonly results: readonly StartPageResult[];
-  readonly selected: StartPageProfileChoice | null;
-  readonly showBrowseWith: boolean;
-  readonly sources: StartPageSources;
+  readonly selected: StartPageProfileChoice;
+  readonly sources: OmniboxSources;
   readonly submit: () => void;
-  readonly showResults: boolean;
+  /** Google suggests searches here, whether or not any have arrived yet. */
+  readonly suggests: boolean;
 }
 
 /**
- * Shared omnibox controller backing both New tab and the Tabs bottom bar. Reads, history
- * subscription, indexing and ranking run strictly while `active` is true.
+ * What typing in search finds and what choosing does. `only` is the one identity every site keeps
+ * to: Guest where a Guest tab was asked for, or the profile of the tab whose address is edited.
  */
 export function useOmnibox(config: {
-  readonly actionKey: string;
-  readonly viewport?: { width: number; height: number } | undefined;
-  readonly active: boolean;
+  /** The tab whose address is edited: sites go there in it, and it is no result of its own. */
+  readonly address: {
+    readonly tabId: TabId;
+    readonly go: (url: string, typed: boolean) => void;
+  } | null;
   readonly deploymentId: string;
-  /** Guest for this one tab; only a pick made here changes what later tabs use. */
-  readonly guest?: boolean;
   readonly hostClient: HostClient;
-  readonly isCurrent: () => boolean;
-  readonly lead: "web" | "exact-tab" | "open-tab";
-  readonly limit?: number;
-  readonly onShow: (tabId: TabId) => void;
-  readonly preferredPlaceKeys?: ReadonlySet<string> | null;
+  readonly onShow: (tabId: TabId, created: boolean) => void;
+  readonly only: BrowserIdentityChoice | null;
   readonly query: string;
+  readonly viewport: { width: number; height: number };
 }): Omnibox {
+  const { address, deploymentId, hostClient, onShow, only, query } = config;
+  const here = useBrowserHere(hostClient, deploymentId);
+  const hereId = useHereDeviceId(deploymentId);
+  const browsing = useBrowsing(hostClient);
+  const oneOff = useMemo(() => (only === null ? null : { identity: only }), [only]);
   const {
-    actionKey,
-    active,
-    deploymentId,
-    hostClient,
-    isCurrent,
-    lead,
-    limit = startPageResultLimit,
-    onShow,
-    preferredPlaceKeys,
-    query,
-  } = config;
-  const sources = useStartPageSources(hostClient, deploymentId, active);
-  const history = useHistoryWhile(hostClient, active && sources.browsing);
-  const index = useMemo(
-    () =>
-      active
-        ? startPageIndex({
-            approvedApps: sources.approvedApps ?? [],
-            here: sources.here,
-            localMachineId: sources.hereId,
-            places: sources.places,
-            plugins: sources.plugins,
-            snapshot: sources.snapshot,
-          })
-        : emptyIndex,
-    [
-      active,
-      sources.approvedApps,
-      sources.here,
-      sources.hereId,
-      sources.places,
-      sources.plugins,
-      sources.snapshot,
-    ],
-  );
-  const oneOff =
-    config.guest === true && index.profiles.some(({ identity }) => identity.kind === "guest")
-      ? guestOnce
-      : null;
-  const browser = useBrowserChoice(hostClient, { here: sources.here, active, oneOff });
-  const { hold, pick, target } = browser;
-  // The person has started: what they type opens with what it named when they began.
-  useLayoutEffect(() => {
-    if (active && query !== "") hold();
-  }, [active, hold, query]);
-  const localProfile = useLocalProfile(hostClient, sources.here, active, pick);
-  const choice = target?.identity ?? hostClient.browserPreferences.browserChoice ?? guest;
-  const profileId = choice.kind === "profile" ? choice.profileId : null;
-  const profiles = sources.browsing ? browser.profiles : noProfiles;
-  const selected = profiles.length > 0 ? startPageProfile({ profiles }, choice) : null;
-  const choiceKey = choice.kind === "guest" ? "guest" : `profile:${choice.profileId}`;
-  const opener = useTabOpener({
-    viewport: config.viewport,
-    actionKey,
+    hold,
+    pick: prefer,
+    profiles,
     target,
+  } = useBrowserChoice(hostClient, { active: true, here, oneOff });
+  // What the person picks stays, and is refused by name if its computer goes offline.
+  const pick = useCallback(
+    (identity: BrowserIdentityChoice) => {
+      hold();
+      prefer(identity);
+    },
+    [hold, prefer],
+  );
+  // What is typed opens with what it named when the person began.
+  useLayoutEffect(() => {
+    if (query !== "") hold();
+  }, [hold, query]);
+  const { browserChoice } = hostClient.browserPreferences;
+  const choice = target?.identity ?? browserChoice ?? guest;
+  // Guest, once the person chose it, signs no site in, as a Guest tab they asked for doesn't.
+  const kept = only ?? (browserChoice?.kind === "guest" ? guest : null);
+  const keptTo = kept !== null && sameIdentity(kept, choice) ? kept : null;
+  const sources = useSources(hostClient, deploymentId, hereId, here, keptTo, browsing);
+  const { index, machines } = sources;
+  const localProfile = useLocalProfile(hostClient, here, pick);
+  const opener = useTabOpener({
+    hereId,
     hostClient,
-    index,
-    isCurrent,
-    onShow,
-    sources,
-    scope: `${choiceKey}\0${query}`,
+    onOpened: useCallback((id: TabId) => onShow(id, true), [onShow]),
+    viewport: config.viewport,
   });
-  const wasActive = useRef(active);
-  useEffect(() => {
-    if (wasActive.current && !active) opener.dismiss();
-    wasActive.current = active;
-  }, [active, opener]);
-  const typing = query.trim() !== "";
-  const deferredQuery = useDeferredValue(query);
-  const deferredTyping = deferredQuery.trim() !== "";
+
+  const suggests = useSuggestsSearches(hostClient) && browsing;
+  const suggestions = useSearchSuggestions(hostClient, query, browsing);
   const results = useMemo(
     () =>
-      active && deferredTyping
-        ? startPageResults(index, {
-            choice,
-            history,
-            includeApps: true,
-            includeWeb: sources.browsing,
-            lead,
-            limit,
-            preferredPlaceKeys: preferredPlaceKeys ?? null,
-            query: deferredQuery,
-          })
-        : noResults,
-    [
-      active,
-      choice,
-      deferredQuery,
-      deferredTyping,
-      history,
-      index,
-      lead,
-      limit,
-      preferredPlaceKeys,
-      sources.browsing,
-    ],
+      startPageResults(index, {
+        choice,
+        history: sources.history,
+        includeApps: true,
+        includeWeb: browsing,
+        limit: Infinity,
+        query,
+        suggestions,
+      }).filter((result) => result.key !== address?.tabId),
+    [address?.tabId, browsing, choice, index, query, sources.history, suggestions],
   );
-  const enterRow = useMemo(() => startPageEnterRow(results), [results]);
-  const choose = useCallback(
-    (result: StartPageResult) => {
-      if (!result.available || result.notReady !== undefined || opener.openingKey !== null) return;
-      const { action } = result;
-      if (action.kind === "switch-to-place") onShow(action.placeKey as TabId);
-      else if (action.kind === "open-tab")
-        void opener.openTarget(action.target, result.key, result.title, result.kind === "phone");
-      else if (action.kind === "open-url")
-        opener.openUrl(action.target.identity, action.url, result.key, result.kind === "address");
-      else opener.openUrl(action.target.identity, webSearchUrl(action.query), result.key);
-    },
-    [onShow, opener],
-  );
-  const submit = useCallback(() => {
-    if (opener.openingKey !== null || opener.guestPicker || !typing) return;
-    // Compute against the live `query` if Return arrived before the deferred render committed.
-    const liveRows =
-      deferredQuery === query
-        ? results
-        : startPageResults(index, {
-            choice,
-            history,
-            includeApps: true,
-            includeWeb: sources.browsing,
-            lead,
-            limit,
-            preferredPlaceKeys: preferredPlaceKeys ?? null,
-            query,
-          });
-    const target = startPageEnterRow(liveRows);
-    if (target !== null) {
-      choose(target);
+
+  const { dismiss: dismissOpen, guest: asked, open, openingKey, refuse } = opener;
+  const go = (url: string, typed: boolean) => {
+    if (address === null) return;
+    // A page on this phone goes without a connection; any other needs its computer.
+    const issue = deviceOwnsTab(hostClient, address.tabId)
+      ? null
+      : unreadyIssue(hostClient, "opened");
+    if (issue === null) address.go(url, typed);
+    else refuse(presentClientIssue(issue).title);
+  };
+  const choose = (result: StartPageResult) => {
+    const { action } = result;
+    if (openingKey !== null) return;
+    if (action.kind === "switch-to-place") {
+      onShow(action.placeKey as TabId, false);
       return;
     }
-    const first = liveRows[0];
-    const away =
-      first && (first.kind === "address" || first.kind === "search") && selected
-        ? profileAwayWords(selected)
-        : null;
-    opener.warnUnavailable(away);
-  }, [
-    choice,
-    choose,
-    deferredQuery,
-    history,
-    index,
-    lead,
-    limit,
-    opener,
-    preferredPlaceKeys,
-    query,
-    results,
-    selected,
-    sources.browsing,
-    typing,
-  ]);
-  const { dismiss: dismissOpening } = opener;
+    if (action.kind === "open-tab") {
+      open({ key: result.key, name: result.title, target: () => action.target });
+      return;
+    }
+    const url = action.kind === "open-url" ? action.url : webSearchUrl(action.query);
+    const typed = result.kind === "address";
+    if (address !== null) {
+      go(url, typed);
+      return;
+    }
+    const { identity } = action.target;
+    const profile = startPageProfile(index, identity);
+    if (!profile.available) {
+      refuse(unavailableWords(hostClient, profile));
+      return;
+    }
+    const { browserPlacements, browserProfileHomes } = hostClient.getSnapshot();
+    const input =
+      target?.placement && sameIdentity(target.identity, identity)
+        ? target
+        : openInputForIdentity(
+            { browserPlacements, browserProfileHomes, machines },
+            here,
+            identity,
+          );
+    open({
+      key: result.key,
+      name: "The new tab",
+      target: () => pageTargetFrom(input, url, here, machines),
+      typed,
+    });
+  };
+  const submit = () => {
+    // Guest is waiting for a computer, which Return doesn't name.
+    if (asked !== null) return;
+    const first = results[0];
+    if (first !== undefined) {
+      if (first.available || first.action.kind !== "open-tab") choose(first);
+    } else if (browsing && query.trim() !== "") refuse("Enter a valid website address.");
+  };
+
   const { dismiss: dismissCreation } = localProfile;
   const dismiss = useCallback(() => {
-    dismissOpening();
+    dismissOpen();
     dismissCreation();
-  }, [dismissCreation, dismissOpening]);
-  const showBrowseWith = typing && sources.browsing && profiles.length > 1;
+  }, [dismissCreation, dismissOpen]);
+  const placements = useHostSelector(hostClient, selectPlacements);
+  const guestComputers = useMemo(() => {
+    if (asked === null) return null;
+    const available = new Set<string>(
+      placements
+        .filter((place) => place.available && browserCapabilities(place).guest)
+        .map((place) => place.runnerId),
+    );
+    return orderDevices(
+      machines.filter((machine) => available.has(machineSelfRunnerId(machine) ?? "")),
+      hereId,
+    );
+  }, [asked, hereId, machines, placements]);
   return {
-    browsing: sources.browsing,
+    browsing,
     choice,
     choose,
+    chooseGuestComputer: (computerId) => {
+      if (asked === null) return;
+      const id = DeviceIdSchema.parse(computerId);
+      open({
+        ...asked.request,
+        target: () => ({ kind: "page", guest: true, computerId: id, url: asked.url }),
+      });
+    },
     dismiss,
-    enterRow,
-    guestPicker: opener.guestPicker,
-    history,
-    index,
+    go,
+    guestComputers,
+    keptTo,
     line: opener.line ?? localProfile.line,
     localProfile,
-    openResolvedTarget: opener.openResolvedTarget,
-    openTarget: opener.openTarget,
-    openUrl: opener.openUrl,
-    openingKey: opener.openingKey,
-    pick,
-    profileId,
+    open,
+    openingKey,
+    pick: useCallback(
+      (identity: BrowserIdentityChoice) => {
+        dismiss();
+        pick(identity);
+      },
+      [dismiss, pick],
+    ),
     profiles,
+    refuse,
     results,
-    selected,
-    showBrowseWith,
+    selected: startPageProfile({ profiles }, choice),
     sources,
     submit,
-    // Don't draw or announce an empty state before the first ranking has run.
-    // Return always uses the live query, even during this deferred render.
-    showResults: opener.guestPicker !== null || (typing && deferredTyping),
+    suggests,
+  };
+}
+
+/** Why a profile, or Guest, can't open anything now. */
+function unavailableWords(hostClient: HostClient, profile: StartPageProfileChoice): string {
+  const away = profileAwayWords(profile);
+  if (away !== null) return away;
+  const issue = unreadyIssue(hostClient, "opened");
+  return issue === null
+    ? `${profile.presentation.name} isn’t available right now.`
+    : presentClientIssue(issue).title;
+}
+
+function useSources(
+  hostClient: HostClient,
+  deploymentId: string,
+  hereId: string | null,
+  here: ReturnType<typeof useBrowserHere>,
+  only: BrowserIdentityChoice | null,
+  browsing: boolean,
+): OmniboxSources {
+  const machines = useHostSelector(hostClient, selectMachines);
+  const browserPlacements = useHostSelector(hostClient, selectPlacements);
+  const browserProfiles = useHostSelector(hostClient, selectProfiles);
+  const connection = useHostSelector(hostClient, selectConnection);
+  const layout = useHostSelector(hostClient, selectLayout);
+  const loaded = useHostSelector(hostClient, selectLoaded);
+  const removedDevices = useHostSelector(hostClient, selectRemoved);
+  const userId = useHostSelector(hostClient, selectUserId);
+  // Read live for this person and this Home, not kept from another or from before a disconnect.
+  const live = useHostSelector(hostClient, selectLiveDeployment) === deploymentId;
+  const places = usePlaceList(hostClient);
+  const { plugins, fresh: pluginsFresh } = useStartPagePlugins(hostClient, ownAppsFilter, {
+    connected: connection === "connected",
+    deploymentId,
+    userId,
+  });
+  const approved = useScreenRead(hostClient, {
+    key: "approved-computer-apps",
+    label: "your apps",
+    read: () => hostClient.listApprovedComputerApps(),
+    remember: "across-mounts",
+  });
+  const { browserHistory } = hostClient;
+  const revision = useSyncExternalStore(browserHistory.subscribe, browserHistory.getRevision);
+  useEffect(() => {
+    void browserHistory.load(everyProfile);
+  }, [browserHistory]);
+  const history = useMemo(() => {
+    if (!browsing) return [];
+    const pages = browserHistory.entries(everyProfile);
+    // Guest keeps no history, and a tab's own address finds only its profile's.
+    return only === null
+      ? pages
+      : pages.filter(({ profileId }) => only.kind === "profile" && only.profileId === profileId);
+    // `revision` changes whenever the entries do.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browserHistory, browsing, only, revision]);
+  const index = useMemo(
+    () =>
+      startPageIndex({
+        approvedApps: approved.data ?? [],
+        here,
+        localMachineId: hereId,
+        places,
+        plugins,
+        snapshot: { browserPlacements, browserProfiles, connection, machines, tabs: { layout } },
+      }),
+    [
+      approved.data,
+      browserPlacements,
+      browserProfiles,
+      connection,
+      here,
+      hereId,
+      layout,
+      machines,
+      places,
+      plugins,
+    ],
+  );
+  return {
+    approved,
+    fresh: {
+      approvedApps: live && approved.status === "ready" && !approved.stale && !approved.refreshing,
+      plugins: pluginsFresh,
+      profiles: live && loaded.includes("browser-profile"),
+      removedDevices: live && loaded.includes("machine"),
+    },
+    hereId,
+    history,
+    index,
+    machines,
+    places,
+    plugins,
+    removedDevices,
   };
 }

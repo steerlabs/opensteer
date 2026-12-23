@@ -10,6 +10,7 @@ import {
   replyPreview,
   writeThreadSummary,
 } from "./thread-status.js";
+import { recordTaskList } from "./task-list-store.js";
 import { refreshRequestState } from "./request-persistence.js";
 import {
   commitPersonalMutation,
@@ -502,6 +503,21 @@ async function applyEventProjection(
           .execute();
       }
       if (injected) {
+        // The current turn keeps its settings. Only a confirmed handoff changes the next turn.
+        if (injected.execution) {
+          const { harnessInstanceId, modelSelection } = injected.execution;
+          const changed = await transaction
+            .updateTable("threads")
+            .set({ modelSelection: jsonValue(modelSelection), updatedAt: now })
+            .where("id", "=", event.threadId)
+            .where("harnessInstanceId", "=", harnessInstanceId)
+            .where(
+              sql<boolean>`model_selection->>'providerId' = ${modelSelection.providerId} and model_selection->>'modelId' = ${modelSelection.modelId}`,
+            )
+            .where("modelSelection", "!=", jsonValue(modelSelection))
+            .executeTakeFirst();
+          if (changed.numUpdatedRows) await publishThreadSummary(transaction, event.threadId);
+        }
         // If the running attempt committed durable items (such as flushed pre-steer
         // reasoning/prose or a tool call) between claim and injection, move the
         // steered message behind them so it stands where the agent took it.
@@ -826,7 +842,7 @@ async function applyEventProjection(
           await enqueueChannelConversationStatus(transaction, {
             conversationId: replyTarget.conversationId,
             // One line and a link: what is asked, and every answer, stay in Opensteer.
-            text: `This task needs you: ${links.threadUrl(event.threadId)}`,
+            text: `Waiting for an answer: ${links.threadUrl(event.threadId)}`,
           });
         }
       }
@@ -908,7 +924,7 @@ async function applyEventProjection(
           run,
         );
       } else {
-        await completePersonalToolCall(
+        const { call, completed } = await completePersonalToolCall(
           transaction,
           mutation,
           {
@@ -919,6 +935,9 @@ async function applyEventProjection(
           },
           run,
         );
+        // A subagent's list is its own; the task shows its agent's.
+        if (completed && call.step.kind === "plan" && !call.nodeId && !event.data.isError)
+          await recordTaskList(transaction, call);
       }
       break;
     }
@@ -1256,7 +1275,6 @@ export async function commitRunnerEvent(
               failure: null,
               completedAt: confirmedAt,
               stopConfirmedAt: confirmedAt,
-              runnerSafetyTerminal: true,
               revision: mutation.sequence,
             })
             .where("id", "=", run.id)
@@ -1326,6 +1344,8 @@ export async function commitRunnerEvent(
               status: "failed",
             },
             links,
+            // This boot reports it, and refuses a task whose engine it has not seen end.
+            mayStillRun: false,
             now: mutation.state.now,
             runId: run.id,
             statement: {
@@ -1435,6 +1455,12 @@ export async function commitRunnerEvent(
           ) {
             return "applied";
           }
+          if (event.type === "run.completed" && event.data.nativeTurnId)
+            await tx
+              .updateTable("runs")
+              .set({ nativeTurnId: event.data.nativeTurnId })
+              .where("id", "=", run.id)
+              .execute();
           await finalizeRunTransaction(tx, {
             completedAt: mutation.state.now,
             links,

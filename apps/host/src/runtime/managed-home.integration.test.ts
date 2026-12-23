@@ -35,7 +35,14 @@ import {
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
-import { personalSettings, TabStore, TriggerStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  createMemoryPass,
+  environmentsToWake,
+  personalSettings,
+  TabStore,
+  TriggerStore,
+} from "@opensteer/database";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -49,11 +56,18 @@ import {
   runEventsCapability,
   runExecuteRequiredCapabilities,
   RunnerDescriptorSchema,
+  runnerPowerStateCapability,
   sessionExchangePath,
 } from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
+import { memoryPassScript } from "../agents/memory-pass-script.js";
 import { managedWorkspaceComputer } from "../identity/managed-workspace.js";
+import {
+  connectionCredentialPrefix,
+  credentialHash,
+} from "../mcp/connections/connection-authenticator.js";
+import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import { PersonalResources } from "../server/personal-resources.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
 import {
@@ -533,12 +547,37 @@ it.each([true, false])(
         primary ? config.personal!.environmentId : undefined,
       );
       const environmentId = primary ? config.personal!.environmentId : createId("environment");
+      const engines = [
+        {
+          driverKind: "native",
+          accessModes: ["approval-required"],
+          // Offered, but no account is made of it by itself: the test makes its own.
+          readiness: "runtime-check",
+          sources: [
+            {
+              fields: [],
+              kind: "first-party",
+              label: "Fixture",
+              quota: "windows",
+              sourceId: "openai",
+              stateKinds: ["isolated"],
+            },
+          ],
+        },
+      ];
       const linux = await connectPrimary(
         port,
         RunnerDescriptorSchema.parse({
           bootId: `rbt_${crypto.randomUUID()}`,
-          capabilities: [...new Set([...runExecuteRequiredCapabilities, runEventsCapability])],
-          modules: { agents: { environmentIds: [environmentId], harnessDrivers: [] } },
+          capabilities: [
+            ...new Set([
+              ...runExecuteRequiredCapabilities,
+              runEventsCapability,
+              runnerPowerStateCapability,
+            ]),
+          ],
+          device: { form: "server", platform: "linux" },
+          modules: { agents: { environmentIds: [environmentId], harnessDrivers: engines } },
           name: "Linux workspace",
           runnerId: createId("runner"),
           runnerKind: primary ? "main" : "local",
@@ -562,14 +601,16 @@ it.each([true, false])(
             .execute(),
         ).toEqual([{ id: linux.fence.runnerId }]);
       }
+      linux.socket.send(JSON.stringify({ ...linux.fence, type: "runner.power.sleeping" }));
       linux.socket.close();
       await closed(linux.socket);
 
-      // A new task needs a live Runner before it can choose a model. The owner's explicit
-      // request reaches Account without admitting a task or modifying the dispatch queue.
+      // The owner's explicit request reaches Account without admitting a task or modifying the
+      // dispatch queue.
       const db = host.store.database;
       const connected = vi.fn(() => false);
       const stopped = vi.fn((): Date | null => null);
+      const asleep = vi.fn(() => false);
       const computerFetch = vi.fn<typeof globalThis.fetch>(account);
       const computer = managedWorkspaceComputer({
         ...config.managedHome!,
@@ -582,6 +623,7 @@ it.each([true, false])(
         }),
         fetch: computerFetch,
         reread: vi.fn(),
+        refused: vi.fn(),
         runners: {
           agentsStoppedSince: stopped,
           isRunnerConnected: connected,
@@ -603,6 +645,8 @@ it.each([true, false])(
             agentsStoppedSince: stopped,
             identityForEnvironment: () => undefined,
             isRunnerConnected: connected,
+            offeredAgents: () => (asleep() ? { harnessDrivers: engines } : undefined),
+            takesWork: asleep,
           },
         } as never,
         async () => [],
@@ -628,6 +672,16 @@ it.each([true, false])(
       };
       expect(await detail()).toMatchObject([offline]);
       expect(await detail(environmentId)).toMatchObject([offline]);
+      // Known to be asleep, it takes a task too, with the engines it last offered.
+      asleep.mockReturnValue(true);
+      expect(await detail(environmentId)).toMatchObject([
+        {
+          connected: false,
+          can: { executeTasks: true, wakeWorkspace: true },
+          harnessDrivers: [{ driverKind: "native", accessModes: ["approval-required"] }],
+        },
+      ]);
+      asleep.mockReturnValue(false);
       if (!primary) expect(await detail(config.personal!.environmentId)).toEqual([]);
       expect(await computer.identify(db, createId("user"))).toBeUndefined();
       await expect(
@@ -719,6 +773,101 @@ it.each([true, false])(
           .executeTakeFirstOrThrow(),
       ).toEqual({ runnerId: null, leaseExpiresAt: null });
       await setStatus("paused");
+      if (primary) {
+        // The Home's own memory passes come due while the computer sleeps. They wait for it.
+        for (const systemRole of ["memory-light", "memory-nightly"] as const)
+          await createMemoryPass(db, {
+            ownerId,
+            execution: {
+              environmentId,
+              harnessInstanceId: harness.id,
+              modelSelection: testModelSelection,
+            },
+            systemRole,
+            script: memoryPassScript(systemRole),
+            source: {
+              kind: "schedule",
+              schedule: { kind: "cron", expression: "0 3 * * *", timezone: "UTC" },
+            },
+            pauseReason: null,
+          });
+        const listing = vi.spyOn(host.store, "listPendingCommands");
+        const due = new Date();
+        await db
+          .updateTable("triggers")
+          .set({ nextFireAt: due })
+          .where("systemRole", "is not", null)
+          .execute();
+        // The Home's own schedule loop may be first to claim them.
+        await watches.claimDueSchedules(due);
+        // The coordinator saw both, and its look at what may wake the computer has had its turn.
+        await vi.waitFor(async () => {
+          expect(await listing.mock.results.at(-1)?.value).toHaveLength(2);
+        });
+        listing.mockRestore();
+        const passes = (await host.store.listPendingCommands()).map((command) => command.id);
+        expect(passes).toHaveLength(2);
+        expect(await environmentsToWake(db, passes)).toEqual([]);
+        expect(wakes).toHaveLength(0);
+
+        // An agent sees the computer asleep, and that it takes tasks. Looking wakes nothing.
+        const agent = async (accessMode: "approval-required" | "full-access") => {
+          const connections = new AgentConnectionStore(db);
+          const { id } = await connections.create({
+            userId: ownerId,
+            accessMode,
+            grant: { scope: "everything" },
+            label: "Agent",
+            clientName: "Agent",
+            resource: home + mcpResourcePath,
+            expiresAt: new Date(Date.now() + 60 * 60_000),
+          });
+          const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
+          await connections.connect(id, { accessHash: credentialHash(token) });
+          return async (name: string, args: Record<string, unknown>) => {
+            const response = await host.app.inject({
+              method: "POST",
+              url: mcpResourcePath,
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization: `Bearer ${token}`,
+                host: "cc-home.example.test",
+                "mcp-protocol-version": "2025-11-25",
+                "mcp-session-id": "detached",
+                "x-forwarded-proto": "https",
+              },
+              payload: {
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: { name, arguments: args },
+              },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json<{
+              result: { isError?: boolean; structuredContent?: Record<string, unknown> };
+            }>().result;
+          };
+        };
+        const careful = await agent("approval-required");
+        const seen = await careful("opensteer_state", { area: "devices" });
+        expect(seen.structuredContent, JSON.stringify(seen)).toMatchObject({
+          view: { machines: [{ asleepSince: expect.any(String), canRunTasks: true }] },
+        });
+        // What the computer said it offers still holds: it never offered this access mode.
+        const newTask = { title: "Morning work", message: "Start work", operationKey: "asleep" };
+        const refused = await (await agent("full-access"))("opensteer_task_create", newTask);
+        expect(refused.isError).toBe(true);
+        expect(wakes).toHaveLength(0);
+        // Its new task is queued there like any other work, and that wakes the computer.
+        const created = await careful("opensteer_task_create", newTask);
+        expect(created.isError, JSON.stringify(created)).not.toBe(true);
+        const { taskId } = created.structuredContent!;
+        expect(await host.store.listPendingCommands()).toContainEqual(
+          expect.objectContaining({ type: "run.execute", threadId: taskId, environmentId }),
+        );
+        await expect.poll(() => wakes.length, { timeout: 10_000 }).toBe(1);
+      }
       const turn = await host.store.enqueueThreadInput({
         threadId: thread.id,
         requestedBy: ownerId,
@@ -1012,6 +1161,7 @@ it.each([true, false])(
       await rm(directory, { recursive: true, force: true });
     }
   },
+  120_000,
 );
 
 /**

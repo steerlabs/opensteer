@@ -631,15 +631,6 @@ async function deriveCards(
       throw new Error("Personal conversion canonical card count changed");
     return stage(cursor, canonicalKinds[canonicalKinds.indexOf(kind) + 1] ?? "ledger");
   }
-  if (kind === "run") {
-    await sql`select id from runs where id = any(${ids}::text[]) order by id for no key update`.execute(
-      tx,
-    );
-    await sql`update runs r set execute_claim_state=case
-      when exists (select 1 from commands where run_id=r.id and type='run.execute' and attempts=0 limit 1) then 'unclaimed'
-      when exists (select 1 from commands where run_id=r.id and type='run.execute' limit 1) then 'claimed'
-      else 'not-created' end where r.id = any(${ids}::text[])`.execute(tx);
-  }
   return {
     ...cursor,
     key: last,
@@ -754,7 +745,6 @@ async function deriveAttentionAsks(_tx: Tx, cursor: UpgradeCursor) {
 async function deriveAttentionLinks(tx: Tx, source: Source, cursor: UpgradeCursor) {
   await sql`update client_sync_state set
       pending_request_count=(select count(*) from personal_attention where kind='request'),
-      needs_you_count=(select count(*) from personal_attention where kind='request'),
       unread_task_count=(select count(*) from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
         where ${sidebarTaskSql("t")} and t.status<>'archived' and t.removed_at is null
           and greatest(t.latest_run_completed_at,t.latest_direct_message_at) is not null

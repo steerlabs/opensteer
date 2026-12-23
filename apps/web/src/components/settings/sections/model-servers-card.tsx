@@ -21,6 +21,7 @@ import { outcomeWords, runAction, runRead } from "../../use-action.js";
 import { Dialog } from "../../dialog.js";
 import { SegmentedControl } from "../../segmented-control.js";
 import { AiRow, EngineMark } from "./ai-row.js";
+import { InlineFailure, Notice } from "../../notice.js";
 
 /** What Connect creates: an account of `engine` for the server at `baseUrl`. */
 export interface ModelServerConnection {
@@ -309,20 +310,13 @@ export function AddModelServerDialog({
               `${computerName} connects to it, so localhost is that computer. Servers installed there are found without an address.`}
           </span>
         </label>
-        {current?.kind === "failed" ? (
-          <div className="notice notice--error" role="alert">
-            {current.message}
-          </div>
-        ) : null}
+        {current?.kind === "failed" ? <InlineFailure>{current.message}</InlineFailure> : null}
         {server ? (
-          <div
-            className={`notice${server.status === "unavailable" ? " notice--error" : ""}`}
-            role="status"
-          >
+          <Notice live tone={server.status === "unavailable" ? "caution" : "plain"}>
             {server.runtime === "generic"
               ? `Found a server. ${modelServerStateLine(server)}`
               : `Found ${modelServerName(server.runtime)}. ${modelServerStateLine(server)}`}
-          </div>
+          </Notice>
         ) : null}
         {server?.runtime === "generic" && server.status !== "unavailable" ? (
           <label className="field">

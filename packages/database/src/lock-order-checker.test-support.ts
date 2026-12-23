@@ -130,6 +130,7 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 type Target = {
   table: string;
   alias: string;
+  qualified?: string;
 };
 const reserved = new Set([
   "where",
@@ -164,9 +165,11 @@ function relation(ts: readonly Token[], start: number): Target | undefined {
   if (ts[i]?.text === "only") i++;
   let table = ts[i++]?.text;
   if (!table || table === "(" || !/^[a-z_]/iu.test(table)) return;
+  let schema: string | undefined;
   if (ts[i]?.text === ".") {
-    // The knowledge schema holds no ranked table, and its names do not resolve unqualified.
+    // The knowledge schema holds no ranked table.
     if (table === "knowledge") return;
+    schema = table;
     table = ts[i + 1]?.text;
     i += 2;
   }
@@ -174,8 +177,12 @@ function relation(ts: readonly Token[], start: number): Target | undefined {
   const explicit = ts[i]?.text === "as";
   if (explicit) i++;
   const alias = ts[i]?.text;
+  // Public tables and their temporary test stand-ins share the unqualified ranks.
+  const local = !schema || schema === "public" || schema === "pg_temp";
+  const name = local && table === "thread_work_inputs" ? "thread_inputs" : table;
   return {
-    table: table === "thread_work_inputs" ? "thread_inputs" : table,
+    table: local ? name : `${schema}.${name}`,
+    ...(schema ? { qualified: `${quote(schema)}.${quote(name)}` } : {}),
     alias: alias && !reserved.has(alias) && /^[a-z_]/iu.test(alias) ? alias : table,
   };
 }
@@ -225,13 +232,8 @@ function classify(sql: string): {
       targets.push(target);
   };
   const operation = ts[0]?.text;
-  const modifies = ts.some(
-    (token, index) =>
-      ["update", "delete", "insert"].includes(token.text) &&
-      !["for", "no", "key"].includes(ts[index - 1]?.text ?? ""),
-  );
   // Their row locks would go unseen; refusing them keeps the checker honest.
-  if (operation === "merge" || (operation === "with" && modifies))
+  if (operation === "merge" || (operation === "with" && modifiesRows(ts)))
     throw new Error(`Lock-order checker cannot classify this statement: ${sql.slice(0, 200)}`);
   const mutation =
     operation === "update"
@@ -292,6 +294,23 @@ function classify(sql: string): {
     returning: ts.some((t) => t.text === "returning" && t.depth === 0),
     ts,
   };
+}
+function modifiesRows(ts: readonly Token[]): boolean {
+  return ts.some(
+    (token, index) =>
+      ["update", "delete", "insert"].includes(token.text) &&
+      !["for", "no", "key"].includes(ts[index - 1]?.text ?? ""),
+  );
+}
+// Inserts create new rows. A data-modifying WITH is refused only inside a transaction.
+function locksRows(ts: readonly Token[]): boolean {
+  const op = ts[0]?.text;
+  if (op === "update" || op === "delete") return true;
+  if (op !== "select" && (op !== "with" || modifiesRows(ts))) return false;
+  return ts.some(
+    ({ text }, i) =>
+      text === "for" && ["update", "no", "share", "key"].includes(ts[i + 1]?.text ?? ""),
+  );
 }
 const modeStrength: Record<RowLockMode, number> = {
   "KEY SHARE": 0,
@@ -420,6 +439,11 @@ type Hold = {
   live: boolean;
 };
 const holds = new AsyncLocalStorage<Hold>();
+const productScope = new AsyncLocalStorage<true>();
+/** For the checker's own tests: statements inside count as issued by product code. */
+export function issuedByProduct<T>(run: () => Promise<T>): Promise<T> {
+  return productScope.run(true, run);
+}
 
 export const recordedLockOrderViolations: string[] = [];
 export const recordedTransactionConflicts: {
@@ -625,14 +649,13 @@ const functionLockCache = new Map<string, FunctionLocks>();
  * writes any. Its statements are read in the order they stand.
  */
 export function locksInOrderFirst(body: string, table: string): boolean {
-  const name = new RegExp(`\\b(?:from|join|update|into)\\s+(?:only\\s+)?${table}\\b`, "iu");
+  const target = `(?:only\\s+)?(?:public\\.)?${table}\\b`;
+  const name = new RegExp(`\\b(?:from|join|update|into)\\s+${target}`, "iu");
+  const write = new RegExp(`\\b(?:update|delete\\s+from)\\s+${target}`, "iu");
   for (const statement of body.replace(/--[^\n]*/gu, "").split(";")) {
     if (!name.test(statement)) continue;
     if (/\border\s+by\b[\s\S]*\bfor\s+(?:no\s+key\s+)?update\b/iu.test(statement)) return true;
-    if (
-      new RegExp(`\\b(?:update|delete\\s+from)\\s+(?:only\\s+)?${table}\\b`, "iu").test(statement)
-    )
-      return false;
+    if (write.test(statement)) return false;
   }
   return false;
 }
@@ -899,7 +922,10 @@ async function trackAdvisories(
     }
   }
 }
-const migrationCaller = /migration\/migrator\.js|packages\/database\/src\/migrations\.ts/u;
+const databaseHandle =
+  /packages\/database\/src\/(?:connection|operation-budget-executor|lock-order-checker\.test-support)\.ts$|control-plane\/src\/database\/database\.ts$/u;
+const migrationCaller =
+  /migration\/migrator\.js|packages\/database\/src\/(?:migrations|personal-state-schema)\.ts|control-plane\/src\/database\/migrations\.ts/u;
 /**
  * The code that issued a statement. Formatting a stack maps every frame through
  * the test runner's source maps, so its text is built only for an edge or a
@@ -933,6 +959,19 @@ class StatementOrigin {
     );
     return this.#fromMigration;
   }
+  /**
+   * Whether product code issued it: the nearest frame of this repository, past the database
+   * handles and their operation budget, is not a test's. A statement with no such frame counts.
+   */
+  get fromProduct(): boolean {
+    for (const frame of this.#frames) {
+      const file = frame.getFileName() || frame.getScriptNameOrSourceURL() || "";
+      if (!/\.[cm]?[jt]sx?$/u.test(file) || /node_modules|node:/u.test(file)) continue;
+      if (databaseHandle.test(file)) continue;
+      return !/\.test\.|\.test-support\.|\/fixtures\//u.test(file);
+    }
+    return true;
+  }
   get stack(): string {
     if (this.#stack === undefined) {
       const limit = Error.stackTraceLimit;
@@ -943,6 +982,20 @@ class StatementOrigin {
     }
     return this.#stack;
   }
+}
+function exemptLoneStatement(sql: string, issuer: StatementOrigin): boolean {
+  // Better Auth owns this best-effort prune. Two Account replicas can race, but the
+  // library logs a failed prune and continues. Actual deadlocks still fail the suite.
+  if (sql === 'delete from "auth_rate_limits" where "auth_rate_limits"."last_request" < $1')
+    return issuer.stack.includes("/better-auth/dist/api/rate-limiter/");
+  // The Host holds the deployment lease and has not begun serving shell or browser
+  // work. Deployment adoption uses an explicit transaction and stays checked.
+  if (sql.startsWith('update "machine_access_sessions"'))
+    return issuer.stack.includes("endAllOpenShellSessions");
+  return (
+    sql.startsWith("update browser_sessions b") &&
+    issuer.stack.includes("recoverConnectionCdpAttempts")
+  );
 }
 async function checked(
   client: Client,
@@ -1023,27 +1076,56 @@ async function checked(
       }
     }
     const result = await raw(client, config);
-    // Host and Account service schemas live in separate databases; identically
-    // named tables are different resources. Recheck after schema recreation.
-    const catalog = (
-      await raw(
-        client,
-        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
-          select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
-            and attname = 'installed_by' and not attisdropped
-        ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
-      )
-    ).rows[0]!;
-    states.set(client, {
-      ...sessionState(client),
-      tableNamespace: catalog.control_plane ? "control-plane:" : "",
-      legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
-      ...(await functionLocks(client, String(catalog.fingerprint))),
-    });
-    return result;
+    try {
+      // Host and Account service schemas live in separate databases; identically
+      // named tables are different resources. Recheck after schema recreation.
+      const catalog = (
+        await raw(
+          client,
+          `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
+            select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
+              and attname = 'installed_by' and not attisdropped
+          ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
+        )
+      ).rows[0]!;
+      states.set(client, {
+        ...sessionState(client),
+        tableNamespace: catalog.control_plane ? "control-plane:" : "",
+        legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
+        ...(await functionLocks(client, String(catalog.fingerprint))),
+      });
+      return result;
+    } catch (error) {
+      states.delete(client);
+      try {
+        await raw(client, "rollback");
+      } catch {
+        // pg-pool discards an ended client when its owner releases it.
+        await client.end().catch(() => undefined);
+      }
+      throw error;
+    }
   }
   const state = states.get(client);
   if (!state) {
+    const issuer = holds.getStore()?.origin ?? origin;
+    if (
+      locksRows(statementTokens) &&
+      !issuer.fromMigration &&
+      (productScope.getStore() || issuer.fromProduct) &&
+      !exemptLoneStatement(sql, issuer)
+    ) {
+      // A lone statement is a transaction of its own, and locks its rows like any other.
+      await checked(client, { text: "begin" }, issuer);
+      try {
+        const result = await checked(client, config, issuer);
+        await checked(client, { text: "commit" }, issuer);
+        return result;
+      } catch (error) {
+        await checked(client, { text: "rollback" }, issuer).catch(() => undefined);
+        throw error;
+      }
+    }
     await trackAdvisories(client, config, origin, sessionState(client));
     return raw(client, config);
   }
@@ -1112,7 +1194,10 @@ async function checked(
     }
   }
   if (!classification.targets.length) return raw(client, config);
-  const tables = [...new Set(classification.targets.map((t) => t.table))];
+  const names = new Map(
+    classification.targets.map(({ table, qualified }) => [table, qualified ?? quote(table)]),
+  );
+  const tables = [...names.keys()];
   // A mutation's trigger targets join only while they still exist; the first
   // table to name a target places it.
   const triggered: {
@@ -1126,12 +1211,14 @@ async function checked(
           table,
           target,
         });
+  // Use the same relation for the primary key, both snapshots and pgrowlocks.
   const catalog = await relationCatalog(client, [
-    ...tables,
-    ...triggered.map((entry) => entry.target),
+    ...names.values(),
+    ...triggered.map(({ target }) => quote(target)),
   ]);
-  for (const { target } of triggered) if (catalog.get(target)!.present) tables.push(target);
-  const keys = tables.map((table) => catalog.get(table)!.keys);
+  for (const { target } of triggered) if (catalog.get(quote(target))!.present) tables.push(target);
+  const relations = tables.map((table) => names.get(table) ?? quote(table));
+  const keys = relations.map((name) => catalog.get(name)!.keys);
   // Every table's snapshot and the transaction ID come from one statement, in
   // that order, so the statement below is bracketed by two round trips.
   const snapshots = await raw(
@@ -1139,7 +1226,7 @@ async function checked(
     tables
       .map(
         (table, index) =>
-          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
+          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${relations[index]} r union all `,
       )
       .join("") + "select -1, pg_current_xact_id()::text, null",
   );
@@ -1168,7 +1255,8 @@ async function checked(
     text: tables
       .map((table, index) => {
         const key = keyExpression(table, "r", keys[index]!);
-        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${quote(table)} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${quote(table)} r where r.xmin::text = $2`;
+        const relation = relations[index]!;
+        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text = $2`;
       })
       .join(" union all "),
     values: [
@@ -1177,7 +1265,7 @@ async function checked(
         .join(" ")
         .includes("for key share"),
       xid,
-      ...tables,
+      ...relations,
     ],
   });
   for (const [index, table] of tables.entries()) {

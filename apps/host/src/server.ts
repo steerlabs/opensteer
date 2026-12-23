@@ -38,7 +38,7 @@ import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
-import { readThreadHistory } from "@opensteer/database";
+import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import {
   androidPhoneDefinitionId,
@@ -85,7 +85,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
+import { requirePersonalOwner, personTaskReader } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -2189,6 +2189,14 @@ export async function createHostServer(
       rpcSuccess(
         await dependencies.browser.readTabStill(requireRpcSession(context).user.id, input),
       ),
+    "thread.backgroundWork.get": async ({ threadId }, context) =>
+      rpcSuccess({
+        output: await threadService.readBackgroundWork(
+          { kind: "person", userId: requireRpcSession(context).user.id },
+          threadId,
+          AbortSignal.timeout(35_000),
+        ),
+      }),
     "thread.browserUsage.get": async (input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       const thread = await dependencies.store.getThreadForOwner(input.threadId, ownerId);
@@ -2280,21 +2288,21 @@ export async function createHostServer(
     "thread.requests.list": createThreadRequestHandler(dependencies.store),
     "requests.read": createRequestReadHandler(dependencies.store),
     "attention.get": async (_input, context) => {
-      const [attention, homeName] = await Promise.all([
-        dependencies.store.notificationState.attention(requireRpcSession(context).user.id),
+      const userId = requireRpcSession(context).user.id;
+      const [waiting, homeName] = await Promise.all([
+        dependencies.store.notificationState.attention(userId),
         dependencies.store.homeComputerName(),
       ]);
-      return rpcSuccess({ ...attention, homeName });
+      return rpcSuccess({ ...waiting, homeName });
     },
-    "needsYou.get": async (input, context) =>
-      rpcSuccess(
-        await needsYouPage(dependencies.store.database, {
-          ...(input.before ? { before: input.before } : {}),
-          limit: Math.min(input.limit ?? 50, 50),
-          maxBytes: 64 * 1024,
-          userId: requireRpcSession(context).user.id,
-        }),
-      ),
+    // Released apps read only the number: what waits is listed by `requests.list`.
+    "needsYou.get": async (_input, context) => {
+      const { needsYou: count } = await dependencies.store.notificationState.attention(
+        requireRpcSession(context).user.id,
+      );
+      const window = { byteCount: 0, hasMore: false, itemCount: 0, nextBefore: null };
+      return rpcSuccess({ count, entries: [], window: { ...window, totalItems: count } });
+    },
     "tasks.list": async ({ active: _active, deviceAccessRequests: _requests, ...input }, context) =>
       personalReads.handlers["tasks.page"](input, context),
     ...personalReads.handlers,
@@ -2312,6 +2320,7 @@ export async function createHostServer(
     | "browser.hosted.hint"
     | "browser.history.get"
     | "browser.history.icons.get"
+    | "thread.backgroundWork.get"
     | "thread.browserUsage.get"
     | "tabs.get"
     | "tabs.state"
@@ -2421,6 +2430,7 @@ export async function createHostServer(
           );
         }
         const result = await dependencies.commands.updateThreadAccessMode({
+          ...(owner.sessionId ? { person: true } : {}),
           accessMode: command.accessMode,
           requestedBy: userId,
           threadId: command.threadId,
@@ -2880,6 +2890,11 @@ export async function createHostServer(
         command,
       );
     switch (command.type) {
+      case "thread.fork":
+      case "thread.rewind":
+      case "thread.markUnread":
+      case "thread.reminder":
+        return changeTaskHistory(dependencies.store.database, userId, command);
       case "thread.visit": {
         const visit = await dependencies.store.notificationState.visit({
           threadId: command.threadId,
@@ -2950,9 +2965,27 @@ export async function createHostServer(
       case "attachment.upload.discard":
         await dependencies.attachments.discard(command.attachmentId, userId);
         return { type: command.type };
-      case "thread.create":
-        return threadService.create({ kind: "person", userId }, command);
 
+      case "thread.create":
+        return threadService.create(userId, command);
+      case "ui.update": {
+        const { thread } = await threadService.start(
+          { kind: "person", userId },
+          {
+            type: "thread.start",
+            content: [{ type: "text", text: command.request ?? interfaceUpdateRequest }],
+            idempotencyKey: command.idempotencyKey,
+            title: "Update my interface",
+          },
+          session.id,
+        );
+        return { type: command.type, platform: command.platform, taskId: thread.id };
+      }
+      case "thread.start": {
+        const started = await threadService.start({ kind: "person", userId }, command, session.id);
+        const [message] = await withClientSendKeys([started.message], readSendKeys(session));
+        return { ...started, message: message! };
+      }
       case "thread.sendMessage": {
         const sent = await threadService.sendMessage(
           { kind: "person", userId },
@@ -2974,6 +3007,10 @@ export async function createHostServer(
           ...(await threadService.setLimitRecovery({ kind: "person", userId }, command)),
           type: command.type,
         };
+
+      case "thread.backgroundWork.stop":
+        await threadService.stopBackgroundWork({ kind: "person", userId }, command);
+        return { type: command.type };
 
       case "thread.stop.recheck":
         return {
@@ -4249,6 +4286,7 @@ export async function createHostServer(
       dependencies.staticDistribution.service,
       dependencies.ui && {
         service: dependencies.ui,
+        auth: dependencies.authenticator,
         secureCookies: new URL(dependencies.authenticator.publicOrigin).protocol === "https:",
       },
     );
@@ -4286,6 +4324,9 @@ export async function advertisedBootstrapMethods(
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
  */
+const interfaceUpdateRequest =
+  "Update my custom interface for this version of Opensteer. Keep my layout.";
+
 export function advertisedCapabilities(
   dependencies: Pick<
     HostServerDependencies,
@@ -4310,7 +4351,6 @@ export function advertisedCapabilities(
     "voice-run-v1",
     "thread-titles-v1",
     "message-origin-v1",
-    "task-message-model-v1",
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
@@ -4324,6 +4364,7 @@ export function advertisedCapabilities(
     "task-group-pins-v1",
     "usage-limit-recovery-v1",
     "restore-resume-v1",
+    "message-execution-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",
@@ -4339,6 +4380,7 @@ export function advertisedCapabilities(
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",
     "tab-pins-v1",
+    "tab-close-generation-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()
@@ -4756,6 +4798,10 @@ function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): st
       return `run:${message.runId}`;
     case "runner.run-working":
       return `run:${message.runId}`;
+    case "runner.model-changed":
+    case "runner.background-work":
+    case "runner.background-report":
+      return `background:${message.threadId}`;
     case "runner.output-image.publish":
       return "output-images";
     case "runner.command-accepted":

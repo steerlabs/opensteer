@@ -66,7 +66,7 @@ import {
   acceptDesktopDeploymentSelection,
   desktopSummaryFromAccess,
 } from "./desktop-deployment-selection.js";
-import { ToastProvider } from "../components/toast.js";
+import { PopUpProvider } from "../components/pop-up.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
@@ -162,10 +162,10 @@ export function desktopHostTransportIdentity(
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
     <AppUpdateProvider bridge={bridge}>
-      <ToastProvider>
+      <PopUpProvider>
         <DesktopUpdateFeedback bridge={bridge.updates} />
         <DesktopAppSurfaces bridge={bridge} />
-      </ToastProvider>
+      </PopUpProvider>
     </AppUpdateProvider>
   );
 }
@@ -966,6 +966,14 @@ export function chooserNotice(
     };
   }
   if (!place) return null;
+  if (place.source === "account" && !account.available && account.status === "error") {
+    return {
+      action: { label: "Try again", run: () => bridge.signIn() },
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      signIn: true,
+      title: "Couldn’t read your sign-in",
+    };
+  }
   if (place.source === "account" && account.status !== "signed-in") {
     // Selecting first is what lets the sign-in reopen this place by itself.
     const signIn = async () => {
@@ -982,7 +990,7 @@ export function chooserNotice(
   }
   if (place.status === "needs-remote-access" || place.statusInfo.status === "offline") {
     return {
-      action: { label: "Check again", run: () => bridge.checkDeployments() },
+      action: { label: "Try again", run: () => bridge.checkDeployments() },
       body: place.statusInfo.reason,
       signIn: false,
       title: `${place.name} isn’t available right now`,

@@ -287,6 +287,36 @@ for (const snapshotCapacity of [3, undefined])
       ).toEqual([{ epoch: 3 }]);
     });
 
+    it("ends the previous subscription when the owner pays again before cancellation can retry", async () => {
+      const { person, order, id, home } = await settle();
+      await moveToMac(person, home);
+      stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
+      const errors = vi.fn();
+      await cloud.reconcileBilling(errors);
+      expect(errors).toHaveBeenCalled();
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("active");
+
+      const renewal = await pay(person);
+      expect((await row(id)).stripeSubscriptionId).toBe(renewal.subscription);
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
+      expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
+    it("keeps the old subscription in reach if cancellation fails during the return payment", async () => {
+      const { person, order, id, home } = await settle();
+      await moveToMac(person, home);
+      stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
+      const renewal = await pay(person);
+      expect((await row(id)).stripeSubscriptionId).toBe(order.subscription);
+      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(false);
+
+      await cloud.reconcileBilling(vi.fn());
+      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(true);
+      expect((await row(id)).stripeSubscriptionId).toBe(renewal.subscription);
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
+      expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
     it("takes Opensteer back when its owner pays again, with the same browser", async () => {
       const { person, id, home, deploymentId } = await settle();
       const before = await row(id);

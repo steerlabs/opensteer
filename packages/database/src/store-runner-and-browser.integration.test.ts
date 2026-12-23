@@ -1229,9 +1229,6 @@ describeStore("PostgreSQL store", (it) => {
       threadId: thread.id,
     });
     await store.updateThreadExecutionSelection({
-      continuation: {
-        expectedProviderSessionId: abandonedBinding.providerSessionId,
-      },
       continuationIdentity: testContinuationIdentity,
       harnessInstanceId: thread.harnessInstanceId,
       idempotencyKey: "restart-recovery-explicit-new-session",

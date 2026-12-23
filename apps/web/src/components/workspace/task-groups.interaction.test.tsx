@@ -10,8 +10,8 @@ import {
 } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
-  client,
   click,
+  client,
   element,
   goTo,
   historyState,
@@ -22,6 +22,7 @@ import {
   tabSearch,
   typeInto,
   until,
+  watchStarts,
   write,
 } from "./workspace.interaction.test-support.js";
 
@@ -151,10 +152,10 @@ describe("a group's fold", () => {
     expect(row(groups.tasks[1]!)).toBeNull();
     expect(toggle("Sales").getAttribute("aria-current")).toBe("true");
     expect(toggle("Sales").getAttribute("aria-label")).toBe(
-      "Sales, 2 tasks, 2 need you, contains current task",
+      "Sales, 2 tasks, 2 asking, contains current task",
     );
     expect(heading("Sales")!.querySelector(".side-group__count")?.textContent).toBe("2");
-    expect(heading("Sales")!.querySelector('[data-state="needs-you"]')).not.toBeNull();
+    expect(heading("Sales")!.querySelector('[data-state="asking"]')).not.toBeNull();
     await click(toggle("Sales"));
     expect(toggle("Sales").hasAttribute("aria-current")).toBe(false);
     expect(row(groups.tasks[1]!)).not.toBeNull();
@@ -186,7 +187,7 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   let groups!: Awaited<ReturnType<typeof grouped>>;
   await act(async () => void (groups = await grouped(client)));
   await settle();
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const add = element<HTMLButtonElement>('[aria-label="New task in Hiring"]');
   expect(add.previousElementSibling?.getAttribute("aria-label")).toBe("Hiring actions");
   await click(add);
@@ -230,7 +231,7 @@ describe("where a new task goes", () => {
 
   it("changes to any group or out of it from its own line, and nothing else of the draft does", async () => {
     const groups = await placed();
-    const create = vi.spyOn(client, "createThread");
+    const create = watchStarts();
     const field = element<HTMLElement>("[data-composer-input]");
     await write(field, "Call Northwind");
     expect(line()).toMatch(/^Run on .+ notes Add to group$/u);

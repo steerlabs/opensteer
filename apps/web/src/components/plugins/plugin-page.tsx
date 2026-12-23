@@ -45,7 +45,6 @@ import {
   stopPluginWorkflow,
   unlinkPluginAccount,
   type InstalledPluginView,
-  type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
 import {
   useAppView,
@@ -70,13 +69,14 @@ import {
   formatWhen,
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
-import { PluginConnectDialog } from "./plugin-connect.js";
 import { PluginSharing } from "./plugin-sharing.js";
 import { PluginServer } from "./plugin-server.js";
 import { RenamePlugin } from "./rename-plugin.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 import { AccountEditButton } from "./plugin-accounts.js";
 import { EngineNotice, pluginAccountsPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
+import { InlineFailure, Notice } from "../notice.js";
+import { feedbackActions } from "@opensteer/client/feedback";
 
 /** Runs a person's action once at a time, with its failure shown where they acted. */
 function usePluginAction() {
@@ -194,29 +194,29 @@ function PluginContent({
         />
       </div>
       {plugin.status === "not-built" ? (
-        <p className="notice notice--error" role="status">
+        <InlineFailure>
           This plugin has no working version. Its last build failed, so agents can't use it. Ask
           your agent to fix it, or roll back to an earlier version below.
-        </p>
+        </InlineFailure>
       ) : status.tone === "attention" ? (
-        <p className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           Connect an account below before agents can use {plugin.name}.
-        </p>
+        </Notice>
       ) : null}
       {pluginBackgroundNotice(data) ? (
-        <p className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           {pluginBackgroundNotice(data)}
-        </p>
+        </Notice>
       ) : null}
       {data.importWarnings?.length ? (
-        <section className="notice notice--warn" aria-label="Operations left out">
+        <Notice tone="caution">
           <p>Some operations were left out of this import.</p>
           <ul>
             {data.importWarnings.map((warning, index) => (
               <li key={index}>{warning}</li>
             ))}
           </ul>
-        </section>
+        </Notice>
       ) : null}
       {data.page ? (
         <div className="plugin-page__open">
@@ -383,9 +383,8 @@ function AccountsSection({
   readonly data: InstalledPluginView;
   readonly reload: () => void;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, openPluginConnect } = useShell();
   const action = usePluginAction();
-  const [connecting, setConnecting] = useState<PluginRequirementTarget | null>(null);
   if (!data.requirements.length) return null;
   return (
     <section className="settings-group">
@@ -398,6 +397,7 @@ function AccountsSection({
             scope: requirement.scope,
           };
           const issue = pluginRequirementIssue(requirement);
+          const connect = () => openPluginConnect({ target, onChanged: reload });
           return (
             <div className="plugin-requirement" key={`${requirement.scope}:${requirement.name}`}>
               <SettingsRow
@@ -411,17 +411,13 @@ function AccountsSection({
                     <button
                       className={`btn btn--small${issue ? " btn--primary" : ""}`}
                       disabled={!requirement.consent}
-                      onClick={() => setConnecting(target)}
+                      onClick={connect}
                       type="button"
                     >
                       {requirement.links.length ? (issue ? "Review" : "Add") : "Connect"}
                     </button>
                   ) : (
-                    <button
-                      className="btn btn--small"
-                      onClick={() => setConnecting(target)}
-                      type="button"
-                    >
+                    <button className="btn btn--small" onClick={connect} type="button">
                       Change
                     </button>
                   )
@@ -466,16 +462,6 @@ function AccountsSection({
         })}
       </div>
       <SettingsError message={action.error} />
-      {connecting ? (
-        <PluginConnectDialog
-          onClose={() => setConnecting(null)}
-          onLinked={() => {
-            setConnecting(null);
-            reload();
-          }}
-          target={connecting}
-        />
-      ) : null}
     </section>
   );
 }
@@ -730,12 +716,9 @@ function RunsReadFailure({
   readonly what: string;
 }) {
   return (
-    <div className="plugin-runs-failure" role="alert">
-      <p className="settings-footnote">{readWords({ ...error, resource: what })}</p>
-      <button className="btn btn--small" onClick={retry} type="button">
-        Try again
-      </button>
-    </div>
+    <InlineFailure action={{ label: feedbackActions.tryAgain, run: retry }}>
+      {readWords({ ...error, resource: what })}
+    </InlineFailure>
   );
 }
 
@@ -1084,9 +1067,9 @@ export function WebhookSetup({
         {data && form ? (
           <>
             {data.unavailable ? (
-              <p className="notice notice--warn" role="status">
+              <Notice live tone="caution">
                 {data.unavailable}
-              </p>
+              </Notice>
             ) : null}
             {data.step === "done" ? (
               <p>This webhook is set up. {pluginWebhookStatusText(data.webhook)}.</p>

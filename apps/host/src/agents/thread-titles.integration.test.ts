@@ -199,11 +199,11 @@ integration.sequential("Thread title lifecycle", () => {
     });
     expect(chosen.thread).not.toHaveProperty("titleSource");
     const oldInput = {
-      type: "thread.create",
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: "Start task" }],
+      execution: { harnessInstanceId: f.harness.id, modelSelection },
       environmentId: f.environmentId,
-      harnessInstanceId: f.harness.id,
       idempotencyKey: randomUUID(),
-      modelSelection,
       title: "API chosen",
     };
     expect(hostApi["commands.dispatch"].payload.parse(oldInput)).toMatchObject(oldInput);
@@ -638,6 +638,7 @@ integration.sequential("Thread title lifecycle", () => {
           canRunHarness: () => true,
           commands,
           isEnvironmentConnected: () => true,
+          takesWork: () => true,
           store,
           tokens: {
             authenticate: async () => claims,
@@ -672,6 +673,7 @@ integration.sequential("Thread title lifecycle", () => {
           canRunHarness: () => true,
           commands,
           isEnvironmentConnected: () => true,
+          takesWork: () => true,
           store,
           execution: personalTestExecution(store, f),
           tokens: {
@@ -1038,7 +1040,7 @@ integration.sequential("Thread title lifecycle", () => {
         .selectFrom("clientChanges")
         .select("entityId")
         .where("sequence", "=", result.asOfSequence)
-        .where("entityKind", "in", ["attention", "item", "request"])
+        .where("entityKind", "in", ["item", "request"])
         .execute(),
     ).toEqual([]);
     expect(

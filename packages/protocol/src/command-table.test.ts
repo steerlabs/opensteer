@@ -95,7 +95,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(181);
+    expect(types).toHaveLength(188);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -237,12 +237,12 @@ describe("the command table", () => {
     expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBeUndefined();
   });
 
-  it("shares only the published build identity and draft flag across a grant", () => {
+  it("shares only the published build identity and predecessor across a grant", () => {
     const type = "ui.publish";
     const build = {
       buildId: "uib_00000000-0000-4000-8000-000000000001",
       platform: "mobile",
-      draft: true,
+      replaces: null,
     };
     const output = {
       type,
@@ -807,21 +807,29 @@ describe("the command table", () => {
     ).toBe(bashWithSecretTypeText);
   });
 
-  it("still accepts the retired task picker choice on an app's queued message only", async () => {
+  it("accepts an execution choice on sends and starts and leaves an agent's delivery to auto", async () => {
     const { parseCommandArguments } = await import("./command-arguments.js");
     const { command } = sampleCommand("thread.sendMessage");
     const chosen = {
       ...command,
-      taskModel: {
+      execution: {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000000001",
         modelSelection: { providerId: "openai", modelId: "example", options: { effort: "high" } },
       },
     };
     const app = hostApi["commands.dispatch"].payload;
     expect(app.safeParse(chosen).success).toBe(true);
-    expect(app.safeParse({ ...chosen, delivery: "steer" }).success).toBe(false);
+    expect(app.safeParse({ ...chosen, delivery: "steer" }).success).toBe(true);
+    // An app that leaves it out is a released one, which queues.
+    const { delivery: _queue, ...said } = command as typeof command & { delivery?: string };
+    expect(app.parse(said)).toMatchObject({ delivery: "queue" });
+    expect(parseCommandArguments(said).data).toMatchObject({ delivery: "auto" });
+    expect(
+      app.safeParse({ ...sampleCommand("thread.start").command, execution: chosen.execution })
+        .success,
+    ).toBe(true);
     expect(parseCommandArguments(command).success).toBe(true);
-    expect(parseCommandArguments(chosen).success).toBe(false);
+    expect(parseCommandArguments(chosen).success).toBe(true);
   });
 
   it("has a verdict for every input that could decide a command, and none for a gone one (D0b)", () => {
@@ -846,6 +854,9 @@ describe("the command table", () => {
       );
     expect(governs("tab.close", { tabIds: ["b", "a", "a"] })).toBe(
       governs("tab.close", { tabIds: ["a", "b"] }),
+    );
+    expect(governs("tab.syncLocal", { closedTabs: [{ tabId: "b", generation: 3 }] })).toBe(
+      governs("tab.syncLocal", { closedTabIds: ["b"] }),
     );
     const target = governs("settings.plugin.enabled.set", {
       target: { kind: "plugin", pluginId: "github" },

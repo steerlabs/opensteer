@@ -56,6 +56,7 @@ export * from "./browser-presentation.js";
 export * from "./surfaces.js";
 export * from "./task-family.js";
 export * from "./task-list.js";
+export * from "./task-news.js";
 export {
   taskGroupDeletion,
   taskGroupEmpty,
@@ -90,6 +91,7 @@ export * from "./action-review.js";
 export * from "./tab-pins.js";
 export * from "./tab-strip.js";
 export * from "./tab-store.js";
+export * from "./device-tabs.js";
 export * from "./tabs-client.js";
 export * from "./apps.js";
 export * from "./plugin-data.js";
@@ -108,7 +110,6 @@ export * from "./browser-editing.js";
 export * from "./browser-passkeys.js";
 
 export * from "./browser-address.js";
-export * from "./browser-presentation-wait.js";
 export * from "./automation-presentation.js";
 export * from "./schedules.js";
 export * from "./app-icons.js";
@@ -156,6 +157,7 @@ export {
   noteKey,
   tabViewerStands,
   tabAskStep,
+  slowPictureWords,
   tabWakingWords,
   tabAsleepAfterAnswer,
   type TabAsk,
@@ -174,7 +176,6 @@ export * from "./subagent-now.js";
 export * from "./node-detail.js";
 
 export * from "./personal-stream-cache.js";
-export * from "./needs-you.js";
 
 export * from "./thread-visits.js";
 
@@ -184,6 +185,11 @@ export * from "./provider-retry.js";
 export * from "./asset-urls.js";
 
 export * from "./composer-references.js";
+export * from "./composer-commands.js";
+export * from "./file-mentions.js";
+export * from "./file-diff.js";
+export * from "./task-list-view.js";
+export * from "./conversation-meter.js";
 export * from "./transcript-files.js";
 
 export * from "./tabs-contract.js";
@@ -202,4 +208,5 @@ export * from "./message-outbox-storage.js";
 export * from "./message-delivery-view.js";
 export * from "./presence.js";
 export * from "./browser-exit.js";
-export * from "./thread-handoff.js";
+export * from "./composer-execution.js";
+export * from "./task-reminders.js";

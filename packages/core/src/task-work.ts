@@ -31,7 +31,7 @@ export const TaskWorkSchema = z.strictObject({
   subagents: count,
   /** Live background commands and monitors of its own Run. */
   commands: count,
-  /** Its outstanding child tasks, by what each one's own subtree is doing. */
+  /** Its outstanding child tasks, by what each one's own subtree is doing: `needsYou` asks. */
   tasks: z.strictObject({ working: count, needsYou: count, stalled: count }),
 });
 export type TaskWork = z.infer<typeof TaskWorkSchema>;

@@ -69,6 +69,7 @@ import {
   type TabRecord,
   type TabWrite,
 } from "@opensteer/database";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { keptPins, pinnedTabRefusal } from "./pinned-tabs.js";
 import type {
@@ -1347,7 +1348,12 @@ export class TabService implements TabServicePort {
     const { closed, failed } = await this.#close(actor, tabIds, key, expectedGeneration);
     return { closed, failed };
   }
-  async #confirmedCloses(actor: TabActor, ids: readonly TabId[], expectedGeneration?: number) {
+  async #confirmedCloses(
+    actor: TabActor,
+    ids: readonly TabId[],
+    uncertain: Map<TabId, OperationOutcomeUnknown>,
+    expectedGeneration?: number,
+  ) {
     const confirmed = new Set<TabId>();
     const { database } = this.options.store;
     for (const id of ids) {
@@ -1369,6 +1375,8 @@ export class TabService implements TabServicePort {
         confirmed.add(id);
       } catch (error) {
         if (expectedGeneration !== undefined) throw error;
+        // Finish the other closes and commit only confirmed pages before reporting uncertainty.
+        if (error instanceof OperationOutcomeUnknown) uncertain.set(id, error);
       }
     }
     return confirmed;
@@ -1384,7 +1392,8 @@ export class TabService implements TabServicePort {
     const failed: TabCloseResult["failed"] = [],
       permitted = new Set<TabId>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
-    const confirmed = await this.#confirmedCloses(actor, tabIds, expectedGeneration);
+    const uncertain = new Map<TabId, OperationOutcomeUnknown>();
+    const confirmed = await this.#confirmedCloses(actor, tabIds, uncertain, expectedGeneration);
     const result = await this.options.store.close(
       ownerId,
       tabIds,
@@ -1393,6 +1402,7 @@ export class TabService implements TabServicePort {
         const denied = (await this.options.deniedRows?.(actor, rows, tx)) ?? new Set<TabId>();
         const kept = keptPins(actor, layout);
         for (const tabId of tabIds) {
+          if (uncertain.has(tabId)) continue;
           try {
             const row = rows.find((row) => row.id === tabId);
             if (!row && replayedTabIds?.includes(tabId)) {
@@ -1457,6 +1467,7 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
+    if (uncertain.size) throw uncertain.values().next().value;
     return {
       closed: result.tabIds.filter((id) => permitted.has(id)),
       failed,
@@ -1479,9 +1490,10 @@ export class TabService implements TabServicePort {
   ): Promise<TabCloseResult & { groupClosed: boolean; layout: TabLayout }> {
     const permitted = new Map<TabId, number>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
+    const uncertain = new Map<TabId, OperationOutcomeUnknown>();
     const confirmHosted =
       actor.kind !== "person" && this.options.pages.hasHostedPages?.()
-        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids)
+        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids, uncertain)
         : undefined;
     const result = await this.options.store.closeGroup(
       owner(actor),
@@ -1512,17 +1524,6 @@ export class TabService implements TabServicePort {
       only,
       confirmHosted,
     );
-    // A later arrival keeps the group, but was never asked to close.
-    const failed: TabCloseResult["failed"] = result.keptTabIds
-      .filter((id) => !only || only.includes(id))
-      .map((tabId) => ({
-        tabId,
-        error: normalizeToolError({
-          code: "not_found",
-          message: "This tab is no longer in the list.",
-          next: null,
-        }),
-      }));
     // As a close of each member finishes: viewers end and the catalog moves, once.
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {
@@ -1543,6 +1544,18 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
+    if (uncertain.size) throw uncertain.values().next().value;
+    // A later arrival keeps the group, but was never asked to close.
+    const failed: TabCloseResult["failed"] = result.keptTabIds
+      .filter((id) => !only || only.includes(id))
+      .map((tabId) => ({
+        tabId,
+        error: normalizeToolError({
+          code: "not_found",
+          message: "This tab is no longer in the list.",
+          next: null,
+        }),
+      }));
     return {
       // The store's answer, a replay's included: exactly the members this close took.
       closed: result.tabIds,
@@ -1872,6 +1885,7 @@ export class TabService implements TabServicePort {
     runnerId: RunnerId,
     profileIds: readonly BrowserProfileId[],
     database: TabDatabase,
+    sync: boolean,
   ): Promise<{ computerId: DeviceId; profileNames: Map<BrowserProfileId, string> }> {
     const ownerId = actor.ownerId;
     await this.options.authorizeMembership(actor, database);
@@ -1930,6 +1944,7 @@ export class TabService implements TabServicePort {
         for (const profileId of profileIds) {
           const profile = byId.get(profileId);
           if (!profile || profile.archivedAt !== null || deletedIds.has(profileId)) {
+            if (sync) continue;
             throw new OpensteerError({
               code: "not_found",
               message: "This browser profile is unavailable.",
@@ -1940,6 +1955,7 @@ export class TabService implements TabServicePort {
             owningRunnerId !== runnerId ||
             (profile.storageRunnerId !== null && profile.storageRunnerId !== runnerId)
           ) {
+            if (sync) continue;
             throw new OpensteerError({
               code: "forbidden",
               message: "This browser profile does not belong to this device.",
@@ -1976,6 +1992,7 @@ export class TabService implements TabServicePort {
       input.runnerId,
       profileIds,
       database,
+      command.type === "tab.syncLocal",
     );
     const tombstonedTabIds = new Set<TabId>();
     for (const { tabId } of input.tabs) {
@@ -1984,7 +2001,13 @@ export class TabService implements TabServicePort {
 
     // Pure transient `tab.syncLocal` updates (e.g. progress, pendingUrl, navigationError,
     // residency when persisted tab state didn't change) skip Postgres writes altogether.
-    if (command.type === "tab.syncLocal" && !input.closedTabIds?.length && !tombstonedTabIds.size) {
+    if (
+      command.type === "tab.syncLocal" &&
+      !input.closedTabIds?.length &&
+      !input.closedTabs?.length &&
+      profileNames.size === profileIds.length &&
+      !tombstonedTabIds.size
+    ) {
       const catalog = this.#catalogs.get(ownerId);
       if (
         catalog &&
@@ -1999,6 +2022,7 @@ export class TabService implements TabServicePort {
           if (
             !existing ||
             catalog.dirty.has(entry.tabId) ||
+            (entry.generation !== undefined && existing.generation !== entry.generation) ||
             existing.kind !== "page" ||
             existing.computer.computerId !== computerId ||
             (existing.profile?.profileId ?? null) !== entry.profileId
@@ -2105,7 +2129,10 @@ export class TabService implements TabServicePort {
     }
 
     const closedRowsToCleanup: TabRecord[] = [];
-    const closedInputSet = new Set(input.closedTabIds ?? []);
+    const closedInputSet = new Set([
+      ...(input.closedTabIds ?? []),
+      ...(input.closedTabs ?? []).map((tab) => tab.tabId),
+    ]);
     const result = await this.options.store.syncLocal(
       {
         ownerId,
@@ -2121,12 +2148,19 @@ export class TabService implements TabServicePort {
           ...(tab.generation !== undefined ? { generation: tab.generation } : {}),
         })),
         ...(input.closedTabIds?.length ? { closedTabIds: input.closedTabIds } : {}),
+        closedTabs: input.closedTabs,
         tombstonedTabIds,
       },
       { key: operationKey(actor, key), ...command },
       async (tx, rows) => {
         closedRowsToCleanup.length = 0;
-        await this.#validateLocalSyncTarget(actor, input.runnerId, profileIds, tx);
+        const allowed = await this.#validateLocalSyncTarget(
+          actor,
+          input.runnerId,
+          profileIds,
+          tx,
+          command.type === "tab.syncLocal",
+        );
         // A close may have committed while this sync was waiting for the layout lock.
         for (const { tabId } of input.tabs)
           if (this.isGuestTabTombstoned(tabId)) tombstonedTabIds.add(tabId);
@@ -2142,6 +2176,7 @@ export class TabService implements TabServicePort {
             }
           }
         }
+        return allowed.profileNames;
       },
     );
     const meta = tabMutationMeta(result);
@@ -2150,9 +2185,10 @@ export class TabService implements TabServicePort {
       for (const tabId of result.closedTabIds) this.#localTabMeta.delete(tabId);
       for (const tabId of result.closeTabIds) this.#localTabMeta.delete(tabId);
       const syncedSet = new Set(result.tabIds);
+      const staleSet = result.staleTabIds?.length ? new Set(result.staleTabIds) : null;
       const localMetaChangedIds: TabId[] = [];
       for (const entry of input.tabs) {
-        if (!syncedSet.has(entry.tabId)) continue;
+        if (!syncedSet.has(entry.tabId) || staleSet?.has(entry.tabId)) continue;
         const nextMeta = buildLocalTabMeta(entry) ?? undefined;
         const prevMeta = this.#localTabMeta.get(entry.tabId);
         if (sameLocalTabMeta(prevMeta, nextMeta)) continue;

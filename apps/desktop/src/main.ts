@@ -204,6 +204,7 @@ import {
 } from "./supervisor/local-runner-service.js";
 import { DesktopLocalRunnerTargetResolver } from "./supervisor/local-runner-authority.js";
 import {
+  hiddenDesktopLaunchArgument,
   openAtLoginChoiceFileStore,
   OpenAtLoginPolicy,
   OpenAtLoginService,
@@ -266,6 +267,7 @@ import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
+import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
 import { VerifiedDesktopSecretCryptography } from "./secrets/verified-secret-cryptography.js";
 import { AccountCloudComputerClient, AccountConnectClient } from "@opensteer/client/connections";
 import { CloudflaredConnectorSupervisor } from "./supervisor/cloudflared-connector-supervisor.js";
@@ -323,6 +325,7 @@ import {
   backgroundNoticeFileStore,
   backgroundNoticeTitle,
   DesktopBackgroundMode,
+  quitCompletelyConfirmation,
 } from "./app/background-mode.js";
 import {
   DesktopBackgroundUpdate,
@@ -332,6 +335,7 @@ import {
 } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
+import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
@@ -429,22 +433,41 @@ const shutdown = new DesktopShutdown({
     ? { beforeExit: (settled: boolean) => stopAppImageChildrenAtExit(process.pid, settled) }
     : {}),
 });
-const confirmQuit = parentedQuitQuestion({
-  focus: () => app.focus({ steal: true }),
+const quitQuestionWindow = {
   createParent: () => new BrowserWindow(quitQuestionParentOptions(app.getName())),
   showMessageBox: (parent, options) => dialog.showMessageBox(parent as BrowserWindow, options),
+} satisfies Parameters<typeof parentedQuitQuestion>[0];
+const confirmQuit = parentedQuitQuestion({
+  ...quitQuestionWindow,
+  focus: () => app.focus({ steal: true }),
 });
+/** What Quit hid before the app had started, until a person opens it again meanwhile. */
+const putAway = new Set<BaseWindow>();
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: confirmQuit,
   hideWindows: () => {
-    for (const window of BaseWindow.getAllWindows()) window.hide();
+    for (const window of BaseWindow.getAllWindows()) {
+      if (window.isVisible()) putAway.add(window);
+      window.hide();
+    }
   },
   log: reportEvent,
 });
 quitRouting.installAtReady(app, (quit) =>
   Menu.setApplicationMenu(createDesktopApplicationMenu({ quit, workspaceContents: () => null })),
 );
+/** Opened by hand while it was still starting, whether out of sight or put away by Quit. */
+let openedBeforeStart = false;
+const openBeforeStart = () => {
+  if (activeMainProcess) return;
+  openedBeforeStart = true;
+  quitRouting.openedBeforeStart();
+  for (const window of putAway) if (!window.isDestroyed()) window.showInactive();
+  putAway.clear();
+};
+app.on("activate", openBeforeStart);
+app.on("second-instance", openBeforeStart);
 app.on("window-all-closed", () => {
   // Closing the last window destroys its renderer to reclaim memory; Opensteer
   // stays alive in the menu bar with its local Home, runners, and main-process
@@ -605,7 +628,6 @@ async function runDesktop(
       media: (request) =>
         forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
-      onHomeUiBooted: (origin) => homeUi?.booted(origin, { documentId: homeUi.documentId() }),
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -698,12 +720,33 @@ async function runDesktop(
         "desktop.protected-storage.verification-failed",
         new Error(`${phase}: ${safeErrorMessage(error)}`),
       );
-      activeTelemetry?.record({
-        name: "runtime_error",
-        properties: { component: "desktop", code: "protected_storage_failed" },
-      });
     },
   });
+  const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
+  const relaunchedHidden = await takeHiddenRelaunch(hiddenRelaunchPath);
+  const wasOpenedAtLogin =
+    process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  const opensInSight = () =>
+    !quitRouting.quitBeforeStart &&
+    (openedBeforeStart ||
+      (!relaunchedHidden &&
+        shouldOpenDesktopWindowAtLaunch({ arguments: process.argv, wasOpenedAtLogin })));
+  // Everything below may assume the key's answer is in, whichever it is.
+  const keychainAnswered = await waitForProtectedStorage({
+    available: () => protectedStorage.isAsyncEncryptionAvailable(),
+    ask: parentedQuitQuestion(quitQuestionWindow),
+    inSight: opensInSight,
+    quit: () => shutdown.request("quit-before-keychain"),
+    log: reportEvent,
+    process,
+    helpers: () =>
+      app
+        .getAppMetrics()
+        .map(({ pid }) => pid)
+        .filter((pid) => pid > 0 && pid !== process.pid),
+    signal: shutdown.signal,
+  });
+  shutdown.signal.throwIfAborted();
   const dataReset = new PersonalDataReset({
     dataDirectory: loaded.config.dataDirectory,
     cryptography: protectedStorage,
@@ -738,8 +781,11 @@ async function runDesktop(
   };
   syncCrashMarkerPolicy(telemetry.state());
   const detachCrashMarkerPolicy = telemetry.subscribe(syncCrashMarkerPolicy);
-  const wasOpenedAtLogin =
-    process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  if (!keychainAnswered)
+    telemetry.record({
+      name: "runtime_error",
+      properties: { component: "desktop", code: "protected_storage_failed" },
+    });
   telemetry.recordAppStarted({
     openedAtLogin: wasOpenedAtLogin,
     firstLaunch:
@@ -1388,7 +1434,63 @@ async function runDesktop(
   // Main reads and writes each Home under that Home's own sign-in, selected or not.
   const homeApi = homeHostApi(hostTransport);
   const ownerHost = (deploymentId: string) => homeApi(DeploymentIdSchema.parse(deploymentId));
+  const powerKeepAwake = new PowerKeepAwakeService({
+    powerSaveBlocker,
+    powerMonitor,
+    store: keepAwakePreferenceFileStore(path.join(loaded.config.dataDirectory, "keep-awake.json")),
+    onLog: (event, fields) => reportEvent(event, fields),
+  });
+  void powerKeepAwake.load();
+  shutdown.add({
+    component: "desktop",
+    step: "dispose-keep-awake",
+    order: 69,
+    timeoutMs: 1_000,
+    stop: () => {
+      powerKeepAwake.dispose();
+    },
+  });
+  const browserExit = await desktopBrowserExit({
+    changed: (removable) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById("forget-browser-exit");
+      if (item) item.visible = removable;
+    },
+    packaged: app.isPackaged,
+    resources: process.resourcesPath,
+    dataDirectory: loaded.config.dataDirectory,
+    hold: (active) => powerKeepAwake.setExitCarrying(active),
+    confirm: async (homeName) =>
+      (
+        await dialog.showMessageBox({
+          type: "question",
+          message: `Use this Mac as a Cloud Browser exit for ${homeName}?`,
+          detail:
+            "Sites will see this connection’s internet address. All tabs and agents will use your upload bandwidth, including for downloads. This Mac stays awake while carrying traffic on power. Approve the background service in System Settings to continue.",
+          buttons: ["Cancel", "Continue"],
+          cancelId: 0,
+          defaultId: 0,
+        })
+      ).response === 1,
+  }).catch(() => undefined);
+  if (browserExit) {
+    const suspend = () => void browserExit.suspend().catch(() => undefined);
+    const resume = () => browserExit.resume();
+    powerMonitor.on("suspend", suspend);
+    powerMonitor.on("resume", resume);
+    shutdown.add({
+      component: "browser-exit",
+      step: "stop",
+      order: 48,
+      timeoutMs: 6000,
+      stop: async () => {
+        powerMonitor.removeListener("suspend", suspend);
+        powerMonitor.removeListener("resume", resume);
+        await browserExit.close();
+      },
+    });
+  }
   const localRunner = new LocalRunnerService(loaded.config, {
+    ...(browserExit ? { browserExit } : {}),
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
@@ -2170,6 +2272,21 @@ async function runDesktop(
       online: () => net.isOnline(),
       probe: (deploymentId, signal) => deploymentProbe.probe(deploymentId, signal),
     },
+    askKeychainAgain: keychainAnswered
+      ? null
+      : async () => {
+          // Another Home's agents may work here without the keychain: what stops them asks first.
+          const working = Object.values(localActivity()).some(Boolean);
+          const work = working ? quitCompletelyConfirmation(await activity.snapshot()) : null;
+          if (work && !(await confirmQuit(work, shutdown.signal))) return;
+          // A person asked, so it comes back in sight even where this one was opened hidden.
+          app.relaunch({
+            args: process.argv
+              .slice(1)
+              .filter((argument) => argument !== hiddenDesktopLaunchArgument),
+          });
+          shutdown.request("ask-keychain-again");
+        },
     signOutIntent,
   });
   await access.initialize({ awaitStartupRefresh: false });
@@ -2378,7 +2495,6 @@ async function runDesktop(
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
-  let onMainNotification: (deploymentId: DeploymentId) => void = () => undefined;
   const desktopNotifications = new DesktopNotificationService({
     reverifyHome: deploymentProbe.reverifyHome,
     deployments: () =>
@@ -2401,12 +2517,10 @@ async function runDesktop(
     },
     isEnabled: (deploymentId) => notificationPreferences.isEnabled(deploymentId),
     localDeviceId: (deploymentId) => localRunner.runnerIdFor(deploymentId),
-    onNotification: (deploymentId) => onMainNotification(deploymentId),
     presenter: notificationPresenter,
     transport: hostTransport,
     log: reportEvent,
   });
-  let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Only older Hosts ask the desktop for Home presence proofs. */
   const touchId = platformTouchId(systemPreferences, process.platform);
   const presencePrompt = macPresencePrompt(touchId);
@@ -2658,7 +2772,6 @@ async function runDesktop(
           { activate: true },
         );
       },
-      badgeCount: (count, deploymentId) => noteBadgeCount(count, deploymentId),
       presenter: notificationPresenter,
       activate: (target) => activateNotificationTarget(target),
       setPreference: async (deploymentId, enabled) => {
@@ -2745,6 +2858,7 @@ async function runDesktop(
           contents.reload();
         });
       const homeUiWindow = {
+        visible: windowVisible,
         url: () => contents.getURL(),
         load: (url: string) =>
           url === contents.getURL() && url.includes("#") ? reloadContents() : contents.loadURL(url),
@@ -2754,7 +2868,12 @@ async function runDesktop(
       for (const event of ["show", "hide", "minimize", "restore"] as const)
         window.on(event as "show", () => {
           background?.windowVisibility(windowVisible());
-          if (!windowVisible()) backgroundUpdate?.evaluate();
+          if (!windowVisible()) {
+            backgroundUpdate?.evaluate();
+            void desktopHomeUi
+              .hidden()
+              .catch((error) => reportNonFatal("desktop.home-ui.hidden", error));
+          }
         });
       window.once("closed", () => {
         if (appWindow === window) {
@@ -2769,9 +2888,13 @@ async function runDesktop(
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
           if (contents.isDestroyed()) return;
-          // Whichever UI the window shows asks the person. One that is no longer the window's
-          // UI is passed over: the page that replaces it attaches when it has loaded.
-          if (admittedDesktopUi(contents.getURL(), admitsHomeUi) !== null)
+          const caller = admittedDesktopUi(contents.getURL(), admitsHomeUi);
+          // The pending link is delivered again when Standard finishes loading.
+          if (caller?.kind === "home")
+            void desktopHomeUi
+              .openStandard("/")
+              .catch((error) => reportNonFatal("desktop.home-ui.consent", error));
+          else if (caller?.kind === "stock")
             contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
@@ -2865,7 +2988,6 @@ async function runDesktop(
     updater.recordInstallFailed();
     app.relaunch();
   });
-  const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
   // The new version comes back the way this one was left: in the menu bar, or showing.
   // `stillDue` is the background install's last look, right before the handoff.
   const requestInstall = async (
@@ -3050,14 +3172,8 @@ async function runDesktop(
     appSessions: computerUse.agentSessions,
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
+    browserExitCarrying: browserExit?.carrying === true,
   });
-  const powerKeepAwake = new PowerKeepAwakeService({
-    powerSaveBlocker,
-    powerMonitor,
-    store: keepAwakePreferenceFileStore(path.join(loaded.config.dataDirectory, "keep-awake.json")),
-    onLog: (event, fields) => reportEvent(event, fields),
-  });
-  void powerKeepAwake.load();
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
     deviceHomes,
@@ -3118,16 +3234,8 @@ async function runDesktop(
       powerMonitor.off("unlock-screen", syncKeepAwakePolicy);
       detachKeepAwakeAccess();
       detachKeepAwakeRunner();
-      powerKeepAwake.dispose();
     },
   });
-  // A count is the Home's that sent it, never whichever Home is selected when it lands.
-  noteBadgeCount = (count, deploymentId) => {
-    if (deploymentId) menuBarService.noteNeedsYou(deploymentId, count);
-  };
-  onMainNotification = () => {
-    void menuBarService.refresh().catch(() => undefined);
-  };
   // Quitting and updating read what is using this Mac fresh, from one place.
   const activity = new DesktopActivity({
     hostedHome,
@@ -3177,8 +3285,7 @@ async function runDesktop(
     const { response } = await dialog.showMessageBox({
       type: "question",
       message: "Use Standard on desktop and web?",
-      detail:
-        "You can review your custom interface again in Settings. Your phone sidebar stays the same.",
+      detail: "You can go back to Custom from the View menu. Your phone sidebar stays the same.",
       buttons: ["Use Standard", "Cancel"],
       defaultId: 0,
       cancelId: 1,
@@ -3200,6 +3307,22 @@ async function runDesktop(
   };
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
+      ...(browserExit
+        ? {
+            exit: {
+              visible: browserExit.removable,
+              forget: () =>
+                void browserExit
+                  .forget()
+                  .catch(() =>
+                    dialog.showErrorBox(
+                      "Removal pending",
+                      "The browser exit couldn’t be removed. Check System Settings and try again.",
+                    ),
+                  ),
+            },
+          }
+        : {}),
       quit: quitRouting.actions,
       pointSettings,
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
@@ -3214,7 +3337,14 @@ async function runDesktop(
           void mainProcess
             .activate()
             .then(() => desktopHomeUi.interfaceSettings(restore))
-            .catch((error: unknown) => reportNonFatal("desktop.home-ui.settings-failed", error)),
+            .catch((error: unknown) => {
+              reportNonFatal("desktop.home-ui.settings-failed", error);
+              if (restore)
+                dialog.showErrorBox(
+                  "Couldn’t switch interfaces.",
+                  "Check Interface Settings and try again.",
+                );
+            }),
         reload: () =>
           void desktopHomeUi
             .reload()
@@ -3443,7 +3573,6 @@ async function runDesktop(
         await mainProcess.activate();
       },
       openRow: ({ deploymentId, threadId }) => openAppAt(taskPath(threadId), deploymentId),
-      openNeedsYou: (deploymentId) => openAppAt(appRoutes.needsYou, deploymentId),
       openSettings: () => openAppAt(appRoutes.settings),
       quitCompletely: async () => {
         await background?.quitCompletely();
@@ -3670,15 +3799,7 @@ async function runDesktop(
 
   desktopSupervisorReady = true;
   if (!shutdown.requested) void desktopSupervisor.connect();
-  const relaunchedHidden = await takeHiddenRelaunch(hiddenRelaunchPath);
-  const openWindow =
-    !relaunchedHidden &&
-    !quitRouting.quitBeforeStart &&
-    shouldOpenDesktopWindowAtLaunch({
-      arguments: process.argv,
-      wasOpenedAtLogin:
-        process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin,
-    });
+  const openWindow = opensInSight();
   // Opened at login or back from a background update: straight to the menu bar.
   if (!openWindow) background.windowVisibility(false);
   const starting = mainProcess.start({ openWindow });

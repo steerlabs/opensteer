@@ -1,4 +1,4 @@
-import { createId, ModelSelectionSchema } from "@opensteer/core";
+import { createId, ModelDefaultSchema, ModelSelectionSchema } from "@opensteer/core";
 import { expect, it } from "vitest";
 import { newTaskSelection } from "./new-task-selection.js";
 
@@ -8,7 +8,7 @@ import { newTaskSelection } from "./new-task-selection.js";
  * accounts that can run there now, and falls back to the computer's default
  * (`selectionForExecutionComputer`, packages/client/src/host/execution-computers.ts). The Home's
  * `newTaskSelection` returns the remembered account whatever became of it, so once the person
- * turns that account off (or removes it) and works with another, `thread.create` refuses the
+ * turns that account off (or removes it) and works with another, `thread.start` refuses the
  * update's task as a conflict, which the update reads as "not yet": a forced update then waits
  * for an account that is not coming back, while the person's own new tasks start fine.
  */
@@ -56,4 +56,54 @@ it("starts the Home's own task on an account that can run it when the one last u
   };
   const selection = await newTaskSelection(store as never, createId("user"), environmentId);
   expect(selection?.harnessInstanceId).toBe(working);
+});
+
+it("starts the Home's own task on the model set for new tasks, wherever an account has it", async () => {
+  const environmentId = createId("environment");
+  const harnessInstanceId = createId("harnessInstance");
+  const model = (modelId: string) =>
+    ModelSelectionSchema.parse({ modelId, providerId: "anthropic", options: {} });
+  const listed = ["claude-haiku-5", "claude-opus-6"].map((id) => ({
+    ...model(id),
+    displayName: id,
+    isDefault: false,
+    options: [],
+  }));
+  const start = async (wanted: string, unavailableReason?: string) => {
+    const models = [
+      { ...listed[0]!, isDefault: true },
+      { ...listed[1]!, unavailableReason },
+    ];
+    const store = {
+      getExecutionPreferences: async () => ({
+        accessMode: "auto",
+        defaultModel: ModelDefaultSchema.parse({
+          driverKind: "claude",
+          modelSelection: model(wanted),
+        }),
+        history: [{ environmentId, harnessInstanceId, modelSelection: model("claude-haiku-5") }],
+      }),
+      getAgentHomeSettings: async () => ({ settings: {} }),
+      listHarnessInstances: async () => [
+        {
+          id: harnessInstanceId,
+          driverKind: "claude",
+          environmentId,
+          isDefault: true,
+          sourceId: "anthropic",
+          enabled: true,
+          removedAt: null,
+        },
+      ],
+      listHarnessCatalogs: async () => [
+        { harnessInstanceId, catalog: { status: "ready", models } },
+      ],
+    };
+    const selection = await newTaskSelection(store as never, createId("user"), environmentId);
+    return selection?.modelSelection.modelId;
+  };
+  expect(await start("claude-opus-6")).toBe("claude-opus-6");
+  expect(await start("claude-opus-9")).toBe("claude-haiku-5");
+  // The person's limits turned it off.
+  expect(await start("claude-opus-6", "Off in AI settings")).toBe("claude-haiku-5");
 });

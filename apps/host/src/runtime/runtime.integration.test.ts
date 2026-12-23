@@ -283,20 +283,14 @@ integration("Host vertical slice", () => {
     );
     const harnessInstanceId = harness.id;
 
-    const threadResult = await testRpcData(
-      origin,
-      "commands.dispatch",
-      {
-        environmentId,
-        harnessInstanceId,
-        idempotencyKey: "thread-1",
-        modelSelection: testModelSelection,
-        title: "Do the work",
-        type: "thread.create",
-      },
-      { headers: authorization(accessToken) },
-    );
-    if (threadResult.type !== "thread.create") throw new Error("Thread command mismatch.");
+    const threadResult = await runtime.store.createThread({
+      createdBy: bootstrap.session.user.id,
+      environmentId,
+      harnessInstanceId,
+      idempotencyKey: "thread-1",
+      modelSelection: testModelSelection,
+      title: "Do the work",
+    });
     const threadId = threadResult.thread.id;
     expect(threadResult.thread.accessMode).toBe("full-access");
     const accessModeUpdate = await testRpcData(
@@ -1237,11 +1231,11 @@ integration("Host vertical slice", () => {
       "commands.dispatch",
       {
         environmentId,
-        harnessInstanceId: codexHarness.id,
         idempotencyKey: "placement-codex-unavailable",
-        modelSelection: testModelSelection,
         title: "Must not be created",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId: codexHarness.id, modelSelection: testModelSelection },
       },
       { headers: authorization(accessToken) },
     );
@@ -1263,25 +1257,12 @@ integration("Host vertical slice", () => {
     const hiddenBrowserId = createBrowserSessionId();
     const createBody = {
       environmentId,
-      harnessInstanceId: claudeHarness.id,
-      modelSelection: { modelId: "sonnet", options: {}, providerId: "anthropic" },
+      execution: {
+        harnessInstanceId: claudeHarness.id,
+        modelSelection: { modelId: "sonnet", options: {}, providerId: "anthropic" },
+      },
       title: "Pinned to Claude on Main",
     };
-    const created = await testRpcData(
-      origin,
-      "commands.dispatch",
-      {
-        ...createBody,
-        idempotencyKey: "placement-claude",
-        type: "thread.create",
-      },
-      { headers: authorization(accessToken) },
-    );
-    if (created.type !== "thread.create") throw new Error("Thread command mismatch.");
-    expect(created).toMatchObject({
-      thread: { environmentId, harnessInstanceId: claudeHarness.id },
-      wasDuplicate: false,
-    });
     const page = (sessionId: string) => ({
       sessionId,
       tabId: "page-chosen",
@@ -1289,38 +1270,36 @@ integration("Host vertical slice", () => {
       type: "browser-page" as const,
       url: "https://shop.example/cart?item=42",
     });
-    // A page names only a browser its sender can see; otherwise nothing is sent.
+    const startCommand = (sessionId: string) => ({
+      ...createBody,
+      type: "thread.start" as const,
+      idempotencyKey: "placement-claude",
+      content: [page(sessionId), { text: "Compare with this", type: "text" as const }],
+    });
+    // A page names only a browser its sender can see; otherwise the whole start rolls back.
     const hiddenPage = await testRpcRequest(
       origin,
       "commands.dispatch",
-      {
-        content: [page(hiddenBrowserId), { text: "Compare with this", type: "text" }],
-        idempotencyKey: "first-message-hidden-page",
-        threadId: created.thread.id,
-        type: "thread.sendMessage",
-      },
+      startCommand(hiddenBrowserId),
       { headers: authorization(accessToken) },
     );
     expect(hiddenPage.status).toBe(403);
     await expect(hiddenPage.json()).resolves.toMatchObject({
       error: { message: expect.stringContaining("which you can no longer see") },
     });
-    expect(
-      (await runtime.store.readThreadForOwner(created.thread.id, ownerId, 10))?.messages,
-    ).toEqual([]);
-    const sent = await testRpcData(
+    expect(await runtime.store.hasAcceptedThreadInput(ownerId, "placement-claude")).toBe(false);
+    const created = await testRpcData(
       origin,
       "commands.dispatch",
-      {
-        content: [page(selectedBrowserId), { text: "Compare with this", type: "text" }],
-        idempotencyKey: "first-message-page",
-        threadId: created.thread.id,
-        type: "thread.sendMessage",
-      },
+      startCommand(selectedBrowserId),
       { headers: authorization(accessToken) },
     );
-    if (sent.type !== "thread.sendMessage") throw new Error("Send command mismatch.");
-    expect(sent.message.content[0]).toEqual(page(selectedBrowserId));
+    if (created.type !== "thread.start") throw new Error("Thread command mismatch.");
+    expect(created).toMatchObject({
+      thread: { environmentId, harnessInstanceId: claudeHarness.id },
+      wasDuplicate: false,
+    });
+    expect(created.message.content[0]).toEqual(page(selectedBrowserId));
     const associated = await testRpcData(
       origin,
       "thread.browserUsage.get",
@@ -1361,11 +1340,7 @@ integration("Host vertical slice", () => {
     const exactRetry = await testRpcRequest(
       origin,
       "commands.dispatch",
-      {
-        ...createBody,
-        idempotencyKey: "placement-claude",
-        type: "thread.create",
-      },
+      startCommand(selectedBrowserId),
       { headers: authorization(accessToken) },
     );
     expect(exactRetry.status).toBe(200);
@@ -1385,7 +1360,7 @@ integration("Host vertical slice", () => {
             hiddenPageSentNoMessage: true,
             selectedBrowserId,
             hiddenBrowserId,
-            firstMessageContent: sent.message.content,
+            firstMessageContent: created.message.content,
             exactReplayAfterRunnerDisconnectStatus: exactRetry.status,
             conversation: associated,
           },
@@ -1484,7 +1459,7 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
-  it("projects and broadcasts a non-retryable Runner dispatch rejection", async () => {
+  it("projects and broadcasts a non-retryable Runner dispatch rejection, and the task goes on", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-rejection-integration-"));
     const hostPort = await freePort();
     const bootId = `rbt_${randomUUID()}`;
@@ -1669,12 +1644,11 @@ integration("Host vertical slice", () => {
       ).resolves.toEqual({ status: "failed" });
       const persisted = await runtime.store.database
         .selectFrom("runs")
-        .select(["status", "failure", "runnerSafetyTerminal"])
+        .select(["status", "failure"])
         .where("id", "=", admittedRun.id)
         .executeTakeFirstOrThrow();
       expect(persisted).toMatchObject({
         status: "failed",
-        runnerSafetyTerminal: false,
         failure: {
           code: "dispatch_failed",
           message: "The AI engine could not be started.",
@@ -1683,6 +1657,36 @@ integration("Host vertical slice", () => {
         },
       });
       expect(JSON.stringify(persisted)).not.toContain(privateProviderError);
+
+      // The next message reaches the Runner with no manual step, though the database first refuses
+      // the Host between binding the Run and sending it. It is sent once, alone.
+      const sent: string[] = [];
+      runnerSocket.on("message", (frame) => {
+        const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
+        if (message.type === "host.command" && message.command.type === "run.execute")
+          sent.push(message.command.context.runId);
+      });
+      const outage = vi
+        .spyOn(runtime.store, "loadRunThreadState")
+        .mockRejectedValueOnce(
+          Object.assign(new Error("the database system is shutting down"), { code: "57P03" }),
+        );
+      const nextExecution = waitForRunnerExecution(runnerSocket);
+      const answered = waitForRunItem(realtimeSocket, "completed");
+      const next = await runtime.store.enqueueThreadInput({
+        content: [{ text: "Try again", type: "text" }],
+        idempotencyKey: "rejection-runtime-next",
+        policy: "queue",
+        requestedBy: ownerId,
+        source: { kind: "human" },
+        threadId: thread.id,
+      });
+      const execution = await nextExecution;
+      expect(outage).toHaveBeenCalledTimes(2);
+      expect(execution.command.inputs.map(({ messageId }) => messageId)).toEqual([next.message.id]);
+      answerRun(runnerSocket, execution);
+      await expect(answered).resolves.toMatchObject({ runId: next.run!.id });
+      expect(sent).toEqual([next.run!.id]);
     } finally {
       publication.abort();
       stopCatalogResponder();
@@ -1869,13 +1873,12 @@ integration("Host vertical slice", () => {
     await expect(
       runtime.store.database
         .selectFrom("runs")
-        .select(["status", "failure", "runnerSafetyTerminal"])
+        .select(["status", "failure"])
         .where("id", "=", admittedRun.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toMatchObject({
       status: "failed",
       failure: { code: "execution_binding_expired" },
-      runnerSafetyTerminal: false,
     });
   }, 60_000);
 
@@ -3835,6 +3838,48 @@ function waitForRunnerExecution(socket: WebSocket): Promise<
     };
     socket.on("message", receive);
   });
+}
+
+/** Accepts a Run and answers it, as a Runner whose engine works does. */
+function answerRun(
+  socket: WebSocket,
+  dispatched: Awaited<ReturnType<typeof waitForRunnerExecution>>,
+): void {
+  const fence = runnerFence(dispatched);
+  const { commandId, context, correlationId } = dispatched.command;
+  const run = {
+    bindingGeneration: context.bindingGeneration,
+    runId: context.runId,
+    threadId: context.threadId,
+  };
+  const event = (ordinal: number, type: string, data: Record<string, unknown>) => ({
+    event: {
+      ...run,
+      data,
+      emittedAt: new Date().toISOString(),
+      environmentId: context.environmentId,
+      ordinal,
+      type,
+    },
+    type: "runner.event",
+  });
+  for (const message of [
+    { commandId, correlationId, type: "runner.command-accepted" },
+    {
+      ...run,
+      harnessInstanceId: context.harnessInstanceId,
+      providerSessionId: context.providerSessionId,
+      providerSessionReference: "codex:00000000-0000-4000-8000-000000000001",
+      type: "runner.session-bound",
+    },
+    event(0, "run.started", { status: "running" }),
+    event(1, "assistant.message", {
+      content: [{ text: "Done.", type: "text" }],
+      messageId: createId("message"),
+    }),
+    event(2, "run.completed", { status: "completed" }),
+  ])
+    socket.send(JSON.stringify({ ...fence, ...message }));
 }
 
 async function attachThreadSocket(socket: WebSocket, threadId: ThreadId) {

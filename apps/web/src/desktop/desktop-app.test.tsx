@@ -79,7 +79,7 @@ it("keeps confirmation fenced while exposing its failure, retry and leave", asyn
       expect(button, label).toBeDefined();
       await act(async () => button!.click());
     };
-    await click("Retry");
+    await click("Try again");
     expect(retryDeviceConnection).toHaveBeenCalledWith({ deploymentId: selected.id });
     await click("Leave this Opensteer");
     expect(leaveDeployment).toHaveBeenCalledWith({ deploymentId: selected.id });
@@ -1328,6 +1328,33 @@ it.each([
   }
 });
 
+it("gives a computer whose saved sign-in can't be read a way to try again", async () => {
+  const joined: DeploymentAccessDeployment = {
+    ...accessDeployment("idle"),
+    name: "Studio",
+    source: "account",
+  };
+  const access = snapshot({ deployments: [joined] });
+  const unread = {
+    ...access,
+    account: { ...access.account, available: false, status: "error" as const },
+  };
+  const signIn = vi.fn(async () => undefined);
+  const nothing = async () => undefined;
+  const bridge = { cancel: nothing, checkDeployments: nothing, select: nothing, signIn };
+
+  // Failure mode: "Sign in again to keep using Studio", with nothing to press.
+  const notice = chooserNotice(placeAwaitingSignIn(unread), unread, bridge);
+  expect(notice?.title).toBe("Couldn’t read your sign-in");
+  expect(notice?.action?.label).toBe("Try again");
+  await notice?.action?.run();
+  expect(signIn).toHaveBeenCalledOnce();
+
+  // This computer's own Opensteer needs no sign-in, so nothing stands in front of opening it.
+  const own = { ...accessDeployment("idle"), source: "this-device" as const };
+  expect(chooserNotice(own, unread, bridge)).toBeNull();
+});
+
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
   const joined: DeploymentAccessDeployment = {
     ...accessDeployment("idle"),
@@ -2105,7 +2132,9 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain(
       "Opensteer now runs on Cloud Computer. This computer is one of your devices.",
     );
-    await act(async () => mac.button("OK").click());
+    await act(async () =>
+      document.querySelector<HTMLElement>('.pop-up [aria-label="Close"]')!.click(),
+    );
     expect(mac.bridge.dismissMainComputerNotice).toHaveBeenCalledTimes(1);
     await mac.emit(
       snapshot({

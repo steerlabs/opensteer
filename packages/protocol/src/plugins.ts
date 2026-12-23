@@ -33,6 +33,7 @@ import {
   localMcpMaxSecrets,
 } from "@opensteer/integration-core/local-mcp";
 import { PluginPagePathSchema } from "./phone-layout.js";
+import { PluginSignInServiceSchema } from "./plugin-oauth.js";
 
 /**
  * The person's side of plugins on a personal Host. Every read and command here
@@ -292,6 +293,31 @@ export const PluginAccountViewSchema = ConnectedAccountViewSchema.extend({
 });
 export type PluginAccountView = z.infer<typeof PluginAccountViewSchema>;
 
+const signInTarget = z.object({
+  pluginId: PluginIdSchema,
+  requirement: name,
+  scope: PluginScopeSchema,
+});
+/** An app the person registered at a service themselves, used there instead of Opensteer's. */
+export const PluginOwnAppViewSchema = z.object({
+  id: name,
+  service: PluginSignInServiceSchema,
+  clientId: text(2_048),
+  /** An installed plugin that signs in with it, to replace its codes through; absent for none. */
+  target: signInTarget.optional(),
+});
+export type PluginOwnAppView = z.infer<typeof PluginOwnAppViewSchema>;
+/** One service, the installed plugins that sign in to it, and one of them to set it up through. */
+export const PluginSignInViewSchema = z.object({
+  service: PluginSignInServiceSchema,
+  plugins: z
+    .array(z.object({ pluginId: PluginIdSchema, pluginName: name }))
+    .min(1)
+    .max(100),
+  target: signInTarget,
+});
+export type PluginSignInView = z.infer<typeof PluginSignInViewSchema>;
+
 export const PluginRequirementViewSchema = z.object({
   readiness: PluginAccountReadinessSchema.optional(),
   name,
@@ -501,7 +527,12 @@ export type PluginAccountFieldView = z.infer<typeof PluginAccountFieldViewSchema
 
 /** Everything the connect-account screen shows, in one read. */
 export const PluginAccountReviewViewSchema = z.object({
-  plugin: z.object({ id: PluginIdSchema, name, author: PluginAuthorSchema }),
+  plugin: z.object({
+    id: PluginIdSchema,
+    name,
+    author: PluginAuthorSchema,
+    iconRef: pluginIconRef.optional(),
+  }),
   requirement: PluginRequirementViewSchema.omit({ consent: true, links: true, readiness: true }),
   consent: PluginConsentViewSchema,
   methods: z
@@ -518,6 +549,8 @@ export const PluginAccountReviewViewSchema = z.object({
   /** Saved accounts of this provider the person can link instead. */
   accounts: z.array(ConnectedAccountViewSchema).max(100),
   linked: z.array(name).max(50),
+  /** Of those linked, the ones to review again because the plugin changed what it asks for. */
+  stale: z.array(name).max(50).optional(),
 });
 export type PluginAccountReviewView = z.infer<typeof PluginAccountReviewViewSchema>;
 
@@ -719,7 +752,13 @@ export const pluginReads = {
   },
   "plugins.accounts.list": {
     input: z.strictObject({}),
-    output: z.object({ accounts: z.array(PluginAccountViewSchema).max(500) }),
+    output: z.object({
+      accounts: z.array(PluginAccountViewSchema).max(500),
+      /** The person's own sign-in apps, one per service. Absent from an older Host, with `signIns`. */
+      ownApps: z.array(PluginOwnAppViewSchema).max(100).optional(),
+      /** The services installed plugins sign in to that take an app of the person's own. */
+      signIns: z.array(PluginSignInViewSchema).max(500).optional(),
+    }),
   },
   "plugins.account.review": {
     input: PluginTargetInputSchema,

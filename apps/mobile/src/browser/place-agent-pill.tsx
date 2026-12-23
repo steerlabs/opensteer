@@ -1,7 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import { memo, useEffect, useRef, type ReactNode } from "react";
 import { AccessibilityInfo, Pressable, StyleSheet } from "react-native";
-import { color, headerFontScaleLimit, pillHeight, radius, space } from "../theme.js";
+import { color, headerFontScaleLimit, pillHeight, radius, space, touchTarget } from "../theme.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import {
   standingSentence,
@@ -15,7 +15,6 @@ import { usePlaceAction } from "./place-bar.js";
 const dotTone: Readonly<Record<PlaceStanding, "green" | "amber" | "muted">> = {
   acting: "green",
   holding: "muted",
-  "needs-you": "amber",
 };
 
 const pillHitSlop = { bottom: space[6], left: space[4], right: space[6], top: space[6] } as const;
@@ -31,6 +30,8 @@ const pillHitSlop = { bottom: space[6], left: space[4], right: space[6], top: sp
  */
 export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   readonly hidden?: boolean | undefined;
+  /** Short of room, the agents are their dot alone; a screen reader still hears who is here. */
+  readonly mark?: boolean | undefined;
   readonly hostClient: HostClient;
   /** Optional pre-read ranking so a parent capsule and this pill share one subscription. */
   readonly ranked?: RankedPlaceAgents | undefined;
@@ -86,24 +87,17 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   const others = Math.max(0, ranked.agents.length - 1);
   const wide = props.wide === true;
   const label =
-    standing === "needs-you"
-      ? "Asking"
-      : wide && lead !== null
-        ? lead.title
-        : ranked.agents.length > 1
-          ? `${ranked.agents.length} agents`
-          : "Agent";
-  const extra = wide && standing !== "needs-you" && others > 0 ? `+${others}` : null;
+    wide && lead !== null
+      ? lead.title
+      : ranked.agents.length > 1
+        ? `${ranked.agents.length} agents`
+        : "Agent";
+  const extra = wide && others > 0 ? `+${others}` : null;
   const accessibleName =
     lead === null
       ? "Agent working here. In this tab"
       : `${lead.title}, ${standingWords(standing)}${others > 0 ? `, and ${others} more` : ""}. In this tab`;
-  const pillTone =
-    standing === "needs-you"
-      ? styles.needs
-      : standing === "acting"
-        ? styles.acting
-        : styles.holding;
+  const pillTone = standing === "acting" ? styles.acting : styles.holding;
 
   return (
     <Pressable
@@ -116,20 +110,23 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
         styles.pill,
         pillTone,
         wide && styles.wide,
+        props.mark === true && styles.mark,
         pressed && styles.pressed,
       ]}
       testID="place-agent-pill"
     >
       <StatusDot size={6} tone={dotTone[standing]} />
-      <AppText
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        style={styles.agentText}
-        tone={standing === "holding" ? "soft" : "default"}
-      >
-        {label}
-      </AppText>
+      {props.mark === true ? null : (
+        <AppText
+          maxFontSizeMultiplier={headerFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={styles.agentText}
+          tone={standing === "holding" ? "soft" : "default"}
+        >
+          {label}
+        </AppText>
+      )}
       {extra === null ? null : (
         <AppText
           maxFontSizeMultiplier={headerFontScaleLimit}
@@ -155,7 +152,7 @@ const styles = StyleSheet.create({
   },
   askText: { color: color.ember, fontWeight: "500" },
   holding: { backgroundColor: color.surfaceRaised, borderColor: color.lineStrong },
-  needs: { backgroundColor: color.amberWash, borderColor: color.amberLine },
+  mark: { width: touchTarget },
   others: { flexShrink: 0 },
   pill: {
     alignItems: "center",
@@ -166,7 +163,7 @@ const styles = StyleSheet.create({
     gap: space[4],
     height: pillHeight,
     justifyContent: "center",
-    marginEnd: space[6],
+    minWidth: pillHeight,
     paddingHorizontal: space[8],
   },
   pressed: { opacity: 0.65 },

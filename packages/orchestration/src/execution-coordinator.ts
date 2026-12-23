@@ -76,6 +76,8 @@ interface QueueEntry {
 }
 interface DispatchBackoff {
   attempts: number;
+  /** How many of those were errors the Host did not expect. */
+  unexpected: number;
   nextEligibleAt: number;
   /** When it was last recorded, on the coordinator's own count of rejections. */
   recorded: number;
@@ -91,6 +93,11 @@ const dispatchBackoffBaseMs = 1_000;
  */
 export const maxStartsInFlightPerEnvironment = 4;
 const dispatchBackoffMaxMs = 30_000;
+/**
+ * How often a Run's start is tried when the Host itself fails before sending it, such as while its
+ * database refuses connections. Nothing reached a Runner, so trying again cannot run it twice.
+ */
+const maxStartAttempts = 5;
 export class ExecutionCoordinator {
   readonly #dispatcher: DurableCommandDispatcher;
   readonly #dispatcherId: string;
@@ -175,8 +182,8 @@ export class ExecutionCoordinator {
    * agents): what it refused meanwhile is retried now, not at its backoff.
    */
   wakeEnvironment(environmentId: EnvironmentId): void {
-    for (const [commandId, backoff] of this.#dispatchBackoff)
-      if (backoff.environmentId === environmentId) this.#dispatchBackoff.delete(commandId);
+    for (const backoff of this.#dispatchBackoff.values())
+      if (backoff.environmentId === environmentId) tryNow(backoff);
     this.wake();
   }
   /**
@@ -187,7 +194,7 @@ export class ExecutionCoordinator {
    * by the wake.
    */
   retryBackedOffDispatches(): void {
-    this.#dispatchBackoff.clear();
+    for (const backoff of this.#dispatchBackoff.values()) tryNow(backoff);
     this.wake();
   }
 
@@ -455,7 +462,15 @@ export class ExecutionCoordinator {
       await this.#dispatcher.dispatch(claimed.command, signal);
       this.#dispatchBackoff.delete(command.id);
     } catch (error) {
-      const dispatchError = normalizeDispatchError(error);
+      const unexpected = command.type === "run.execute" && isUnexpected(error);
+      const failedBefore = this.#dispatchBackoff.get(command.id)?.unexpected ?? 0;
+      const dispatchError = unexpected
+        ? new CommandDispatchError(
+            startFailedMessage,
+            failedBefore + 1 < maxStartAttempts ? "retry" : "failed",
+            { cause: error, provenNotStarted: true },
+          )
+        : normalizeDispatchError(error);
       if (dispatchError.disposition === "held") {
         // Waiting is not an error: nothing is logged, and no timer is set. It is listed again
         // only once what it waits for is back, and that wakes the coordinator.
@@ -478,14 +493,17 @@ export class ExecutionCoordinator {
       if (dispatchError.disposition === "retry" || resendable) {
         await this.#settle(command.id, async () => {
           if (dispatchError.provenNotStarted) {
-            await this.#store.retryCommand(command.id, dispatchError, { provenNotStarted: true });
+            await this.#store.retryCommand(command.id, dispatchError, {
+              provenNotStarted: true,
+              ...(unexpected ? { failure: startFailedMessage } : {}),
+            });
           } else {
             await this.#store.retryCommand(command.id, dispatchError);
           }
           this.#claimedThroughPoll.delete(command.id);
           // Recorded once the retry has committed: a listing read before then
           // misses the command, and must not take it for one that left.
-          this.#backOff(command.id, command.environmentId ?? null);
+          this.#backOff(command.id, command.environmentId ?? null, unexpected);
         });
       } else if (dispatchError.disposition === "failed") {
         await this.#settle(command.id, () =>
@@ -524,9 +542,10 @@ export class ExecutionCoordinator {
    * command is wrong. Pacing each command's own retries keeps one unreachable
    * Runner from spinning the whole queue at poll speed.
    */
-  #backOff(commandId: CommandId, environmentId: EnvironmentId | null): void {
+  #backOff(commandId: CommandId, environmentId: EnvironmentId | null, unexpected: boolean): void {
     const entry = this.#dispatchBackoff.get(commandId) ?? {
       attempts: 0,
+      unexpected: 0,
       nextEligibleAt: 0,
       recorded: 0,
       environmentId,
@@ -534,6 +553,7 @@ export class ExecutionCoordinator {
     entry.nextEligibleAt =
       this.#now() + Math.min(dispatchBackoffBaseMs * 2 ** entry.attempts, dispatchBackoffMaxMs);
     entry.attempts += 1;
+    if (unexpected) entry.unexpected += 1;
     entry.recorded = ++this.#backoffRecords;
     this.#dispatchBackoff.set(commandId, entry);
   }
@@ -587,12 +607,35 @@ function commandTriggerId(command: Pick<CommandRow, "authoritySource" | "type">)
   return null;
 }
 
-function normalizeDispatchError(error: unknown): CommandDispatchError {
-  if (error instanceof CommandDispatchError) return error;
-  if (
+const startFailedMessage = "The AI engine could not be started.";
+
+function isAborted(error: unknown): boolean {
+  return (
     error instanceof CoordinatorStoppedError ||
     (error instanceof Error && error.name === "AbortError")
-  ) {
+  );
+}
+
+/**
+ * An error no rule of the Host raised, before anything was sent. A Runner's answer, or its silence
+ * once a command was sent, is always a CommandDispatchError; one that is proven unsent may only
+ * carry the Host's own error from its last checks.
+ */
+function isUnexpected(error: unknown): boolean {
+  if (error instanceof CommandDispatchError)
+    return error.provenNotStarted && error.cause instanceof Error && isUnexpected(error.cause);
+  return !(isAborted(error) || (error instanceof OpensteerError && error.code !== "internal"));
+}
+
+/** Ends a backoff's wait. It still counts the errors before it: waking is not succeeding. */
+function tryNow(backoff: DispatchBackoff): void {
+  backoff.attempts = 0;
+  backoff.nextEligibleAt = 0;
+}
+
+function normalizeDispatchError(error: unknown): CommandDispatchError {
+  if (error instanceof CommandDispatchError) return error;
+  if (isAborted(error)) {
     return new CommandDispatchError("Dispatch was aborted before sending.", "retry", {
       cause: error,
       provenNotStarted: true,
@@ -603,7 +646,7 @@ function normalizeDispatchError(error: unknown): CommandDispatchError {
       cause: error,
     });
   }
-  return new CommandDispatchError("The AI engine could not be started.", "failed", {
+  return new CommandDispatchError(startFailedMessage, "failed", {
     cause: error,
   });
 }

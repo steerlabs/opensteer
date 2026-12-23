@@ -54,7 +54,6 @@ async function mount(destination: ProblemReporting["destination"]) {
   const root = createRoot(container);
   roots.push(root);
   const context = {
-    createThreadAndSend: () => Promise.reject(new Error("Not in this test.")),
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: null,
@@ -68,8 +67,7 @@ async function mount(destination: ProblemReporting["destination"]) {
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot: { ...hostClient.getSnapshot(), connection: "connected" },
   } as unknown as ShellContext;

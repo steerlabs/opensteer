@@ -106,6 +106,7 @@ integration("agent-to-agent messaging round trip", () => {
     canRunHarness: () => true,
     commands,
     isEnvironmentConnected: () => true,
+    takesWork: () => true,
     store,
     tokens: {
       authenticate: async (token: string) => {

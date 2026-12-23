@@ -1,3 +1,4 @@
+import { rememberExecutionChoice } from "./harness-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   commitPersonalMutation,
@@ -8,7 +9,7 @@ import { refreshInputQueue } from "./waiting-inputs.js";
 import { compactionReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import {
-  type TaskMessageModel,
+  type MessageExecution,
   type TaskPurpose,
   type TaskGroupId,
   type ThreadDoneBy,
@@ -71,12 +72,10 @@ import {
   createId,
   ModelSelectionSchema,
   type ProviderContinuationIdentity,
-  type ProviderSessionId,
   ProviderContinuationIdentitySchema,
   harnessUsageLimitFailureCode,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
-  canContinueSession,
 } from "@opensteer/core";
 import { type CommandRow, type ThreadRow, type DatabaseSchema } from "./schema.js";
 import { type RevokedRunGrant } from "./run-grants.js";
@@ -94,7 +93,7 @@ import {
   admitWatchControlRequestInTransaction,
   type AdmissionMode,
 } from "./run-tool-admission.js";
-import { type DurableWindow } from "@opensteer/protocol";
+import { type DurableWindow, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { type Transaction, type Kysely, sql } from "kysely";
 import {
   findCommandByIdempotency,
@@ -116,6 +115,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import {
   keptMessageSql,
+  messageMatches,
   threadPendingRequestsSelection,
   threadVisitSelection,
   threadProviderSessionSelection,
@@ -138,7 +138,6 @@ import {
   drainAssignmentCancellation,
 } from "./assignment-store.js";
 import {
-  conversationWasLost,
   createProviderSession,
   findDelegatedThreadByIdempotency as findDelegatedThreadByIdempotencyInStore,
   delegateThreadInTransaction,
@@ -260,11 +259,13 @@ export type ThreadInputSource =
       readonly triggerId: TriggerId;
     };
 export interface EnqueueThreadInputRequest {
-  /**
-   * Retired: the model 0.1.942 apps saved with a queued message. Waiting work follows its task's
-   * choice, so this only keeps a retried send matching its first attempt.
-   */
-  readonly taskModel?: TaskMessageModel;
+  readonly execution?: MessageExecution;
+  readonly validateExecution?: (
+    environmentId: EnvironmentId,
+    driver: HarnessId,
+    mode: ThreadAccessMode,
+    catalog: import("@opensteer/protocol").HarnessInstanceCatalog | null,
+  ) => { modelSelection: ModelSelection; accessModes: readonly ThreadAccessMode[] };
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   readonly maintenance?: import("@opensteer/core").RunMaintenance;
   readonly maintenanceNowMs?: number;
@@ -274,7 +275,11 @@ export interface EnqueueThreadInputRequest {
   readonly quotedMessageId?: MessageId;
   readonly content: readonly ContentPart[];
   readonly idempotencyKey: string;
-  readonly policy: ThreadInputPolicy;
+  readonly policy: ThreadInputPolicy | "auto";
+  readonly sealDecline?: (
+    response: import("@opensteer/core").RequestResponse,
+    binding: { requestId: import("@opensteer/core").RequestId; runId: RunId; threadId: ThreadId },
+  ) => Promise<{ envelope: Buffer; keyVersion: number; requestFingerprint: string }>;
   readonly requestedBy: UserId;
   readonly source: ThreadInputSource;
   readonly threadId: ThreadId;
@@ -288,6 +293,7 @@ export interface EnqueueThreadInputRequest {
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
+    readonly recordedCatalog: HarnessInstanceCatalog | null;
     readonly steering: boolean;
   }) => void;
 }
@@ -470,7 +476,7 @@ export type AgentThreadListScope =
     };
 async function findExistingThreadCreation(
   transaction: Transaction<DatabaseSchema>,
-  input: CreateThreadInput,
+  input: Pick<CreateThreadInput, "createdBy" | "idempotencyKey">,
   requestPayload: Readonly<Record<string, unknown>>,
 ): Promise<ThreadCreationResult | undefined> {
   const existingCommand = await findCommandByIdempotency(
@@ -480,7 +486,7 @@ async function findExistingThreadCreation(
   );
   if (!existingCommand) return undefined;
   if (
-    existingCommand.type !== "thread.create" ||
+    !["thread.start", "thread.create"].includes(existingCommand.type) ||
     !existingCommand.threadId ||
     !isDeepStrictEqual(existingCommand.payload, requestPayload)
   ) {
@@ -1062,7 +1068,7 @@ export async function agentThreadPageForOwner(
               and messages.published
               and messages.kind <> 'continuation'
               and ${keptMessageSql()}
-              and jsonb_to_tsvector('simple', jsonb_path_query_array(messages.content, '$[*] ? (@.type == "text").text'), '["string"]') @@ plainto_tsquery('simple', ${search})
+              and ${messageMatches(search)}
           ))`,
         );
       }
@@ -1353,6 +1359,76 @@ export async function readThreadForOwner(
     "repeatable read",
   );
 }
+export async function startThread(
+  database: Kysely<DatabaseSchema>,
+  request: {
+    readonly createdBy: UserId;
+    readonly idempotencyKey: string;
+    readonly authority?: ThreadCallerAuthority;
+    readonly creation?: CreateThreadInput;
+    readonly validatePages?: (
+      transaction: Transaction<DatabaseSchema>,
+      threadId: ThreadId,
+    ) => Promise<void>;
+    readonly payload: Readonly<Record<string, unknown>>;
+    readonly message: Omit<
+      EnqueueThreadInputRequest,
+      "threadId" | "idempotencyKey" | "policy" | "requestedBy"
+    >;
+  },
+) {
+  return commitPersonalMutation(database, async (tx) => {
+    await lockCommandIdempotency(tx, request.createdBy, request.idempotencyKey);
+    if (request.message.source.kind === "human")
+      await tx
+        .selectFrom("personalSettings")
+        .select("ownerId")
+        .where("ownerId", "=", request.createdBy)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+    return withThreadCallerTransaction(tx, request, async (transaction) => {
+      const existing = await findExistingThreadCreation(transaction, request, request.payload);
+      if (!existing && !request.creation) throw idempotencyConflict(request.idempotencyKey);
+      // Enqueue locks the occurrence again. Take it before creation locks the environment.
+      if (!existing && request.message.source.kind === "trigger")
+        await transaction
+          .selectFrom("triggerOccurrences")
+          .select("id")
+          .where("id", "=", request.message.source.occurrenceId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+      const created =
+        existing ??
+        (await createThreadInTransaction(transaction, request.creation!, null, request.payload));
+      // Browser admission needs the new task's authority, visible only inside this transaction.
+      if (!existing) await request.validatePages?.(transaction, created.thread.id);
+      const sent = await enqueueThreadInputInTransaction(transaction, {
+        ...request.message,
+        ...(request.authority ? { authority: request.authority } : {}),
+        threadId: created.thread.id,
+        requestedBy: request.createdBy,
+        idempotencyKey: request.idempotencyKey,
+        policy: "queue",
+      });
+      if (
+        !sent.wasDuplicate &&
+        request.message.source.kind === "human" &&
+        !request.message.execution
+      )
+        await rememberExecutionChoice(transaction, request.createdBy, {
+          selection: {
+            environmentId: created.thread.environmentId,
+            harnessInstanceId: created.thread.harnessInstanceId,
+            modelSelection: created.thread.modelSelection,
+          },
+        });
+      if (sent.wasDuplicate !== created.wasDuplicate)
+        throw idempotencyConflict(request.idempotencyKey);
+      const current = await findExistingThreadCreation(transaction, request, request.payload);
+      return { ...sent, thread: current!.thread, asOfSequence: current!.asOfSequence };
+    });
+  });
+}
 export async function createThread(
   database: Kysely<DatabaseSchema>,
   input: CreateThreadInput,
@@ -1365,6 +1441,7 @@ export async function createThreadInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: CreateThreadInput,
   replaceVoiceThreadId: ThreadId | null = null,
+  startPayload?: Readonly<Record<string, unknown>>,
 ): Promise<ThreadCreationResult> {
   await requirePersonalOwner(transaction, input.createdBy);
   await lockCommandIdempotency(transaction, input.createdBy, input.idempotencyKey);
@@ -1390,7 +1467,7 @@ export async function createThreadInTransaction(
     ...(normalizedFolder ? { folder: normalizedFolder } : {}),
     accessMode: await resolveCreateThreadAccessMode(transaction, input),
   };
-  const requestPayload = canonicalCreateThreadInput(resolvedInput);
+  const requestPayload = startPayload ?? canonicalCreateThreadInput(resolvedInput);
   const existing = await findExistingThreadCreation(transaction, resolvedInput, requestPayload);
   if (existing) return existing;
   const id = input.id ?? createId("thread");
@@ -1480,7 +1557,7 @@ export async function createThreadInTransaction(
       runId: null,
       status: "succeeded",
       threadId: id,
-      type: "thread.create",
+      type: "thread.start",
     })
     .executeTakeFirstOrThrow();
   const selected = await transaction
@@ -1633,13 +1710,15 @@ export async function updateThreadExecutionSelection(
   input: {
     readonly authority?: ThreadCallerAuthority;
     readonly continuationIdentity: ProviderContinuationIdentity;
-    readonly continuation?: {
-      readonly expectedProviderSessionId: ProviderSessionId | null;
-    };
     readonly harnessInstanceId: HarnessInstanceId;
     readonly idempotencyKey: string;
     readonly modelSelection: ModelSelection;
     readonly requestedBy: UserId;
+    /**
+     * A released app's Start fresh: the session the task could go on in is let go of, and the
+     * next Run opens one with the conversation so far. One in use is left alone.
+     */
+    readonly startsFresh?: true;
     readonly threadId: ThreadId;
   },
 ): Promise<{
@@ -1654,7 +1733,6 @@ export async function updateThreadExecutionSelection(
   // continuation identity off the live catalog, which can change before a retry.
   const { nativeModelId: _nativeModelId, ...requestedSelection } = modelSelection;
   const requestPayload = {
-    continuation: input.continuation ?? null,
     harnessInstanceId: input.harnessInstanceId,
     modelSelection: requestedSelection,
     threadId: input.threadId,
@@ -1700,6 +1778,13 @@ export async function updateThreadExecutionSelection(
         ? [input.idempotencyKey, usageLimitResumeKey(peekResumeRunId)].sort()
         : [input.idempotencyKey];
       for (const key of keys) await lockCommandIdempotency(transaction, input.requestedBy, key);
+      if (!input.authority)
+        await transaction
+          .selectFrom("personalSettings")
+          .select("ownerId")
+          .where("ownerId", "=", input.requestedBy)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
       if (input.authority)
         await lockThreadCaller(
           transaction,
@@ -1807,40 +1892,23 @@ export async function updateThreadExecutionSelection(
       // Choosing records the task's choice and nothing else, so it never waits for a reply in
       // progress and picking back loses nothing. The next Run applies it as it starts
       // (`startRunOnTaskChoice`). The session the person sees is the active one until then.
-      const session = await transaction
-        .selectFrom("providerSessions")
-        .select(["id", "continuationIdentity", "harnessInstanceId"])
-        .where("threadId", "=", thread.id)
-        .where("active", "=", true)
-        .executeTakeFirst();
-      const continues =
-        session !== undefined &&
-        canContinueSession(session, {
-          continuationIdentity,
-          harnessInstanceId: input.harnessInstanceId,
-        });
-      // Ending native context the person can see takes their word for it, against that session,
-      // and so does starting again once it was lost.
-      const lost = session === undefined && (await conversationWasLost(transaction, thread));
-      if (
-        !continues &&
-        (session?.continuationIdentity || lost) &&
-        input.continuation === undefined
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Changing native provider context requires the expected current session",
-        });
-      }
-      if (
-        input.continuation &&
-        input.continuation.expectedProviderSessionId !== (session?.id ?? null)
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The selected provider session changed before this AI engine update",
-        });
-      }
+      if (input.startsFresh && input.harnessInstanceId === thread.harnessInstanceId)
+        await transaction
+          .updateTable("providerSessions")
+          .set({ active: false, updatedAt: new Date() })
+          .where("threadId", "=", thread.id)
+          .where("active", "=", true)
+          .where(({ exists, not, selectFrom }) =>
+            not(
+              exists(
+                selectFrom("runs")
+                  .select("runs.id")
+                  .whereRef("runs.providerSessionId", "=", "providerSessions.id")
+                  .where("runs.status", "in", nonTerminalRunStatuses),
+              ),
+            ),
+          )
+          .execute();
       let actualResumeRunId: RunId | null = null;
       if (
         input.harnessInstanceId !== thread.harnessInstanceId &&
@@ -1867,6 +1935,15 @@ export async function updateThreadExecutionSelection(
         activate: actualResumeRunId !== null,
       });
       const now = new Date();
+      if (!input.authority)
+        await rememberExecutionChoice(transaction, input.requestedBy, {
+          selection: {
+            environmentId: thread.environmentId,
+            harnessInstanceId: input.harnessInstanceId,
+            modelSelection,
+          },
+          accessMode: thread.accessMode,
+        });
       const selectionChanged =
         input.harnessInstanceId !== thread.harnessInstanceId ||
         !isDeepStrictEqual(modelSelection, thread.modelSelection);
@@ -1881,12 +1958,6 @@ export async function updateThreadExecutionSelection(
           ...(actualResumeRunId !== null || (leavesLimit && thread.limitRecovery?.autoResume)
             ? { limitRecovery: null }
             : {}),
-          // A confirmed end of a session that could have continued is a fresh start, and so is a
-          // confirmed start once it was lost. One that cannot continue ends anyway, so its
-          // confirmation is not kept past a pick back.
-          startsFresh:
-            thread.startsFresh ||
-            (input.continuation !== undefined && (continues || session === undefined)),
           updatedAt: now,
         })
         .where("id", "=", thread.id)
@@ -1949,6 +2020,42 @@ export async function updateThreadExecutionSelection(
   );
 }
 /**
+ * An engine that moved a task's conversation to another model stays there: asked for the old one,
+ * it would only move again. The task shows what answers now, unless the person has chosen since.
+ */
+export function followEngineModel(
+  database: Kysely<DatabaseSchema>,
+  environmentIds: readonly EnvironmentId[],
+  change: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly from: ModelSelection["modelId"];
+    readonly to: ModelSelection["modelId"];
+  },
+): Promise<void> {
+  return commitPersonalMutation(database, async (transaction) => {
+    const thread = await transaction
+      .selectFrom("threads")
+      .innerJoin("runs", "runs.harnessInstanceId", "threads.harnessInstanceId")
+      .select("threads.modelSelection")
+      .where("threads.id", "=", change.threadId)
+      .where("threads.environmentId", "in", environmentIds)
+      .where("runs.id", "=", change.runId)
+      .where("runs.threadId", "=", change.threadId)
+      .forNoKeyUpdate("threads")
+      .executeTakeFirst();
+    if (!thread || thread.modelSelection.modelId !== change.from) return;
+    const { nativeModelId: _native, ...selection } = thread.modelSelection;
+    await transaction
+      .updateTable("threads")
+      .set({ modelSelection: jsonValue({ ...selection, modelId: change.to }) })
+      .where("id", "=", change.threadId)
+      .execute();
+    await publishThreadSummary(transaction, change.threadId);
+  });
+}
+
+/**
  * A chat that is back wakes the work it held: each task in its lineage with a message waiting
  * starts it, in queue order, each in its own transaction (the task first, then what its Run
  * needs, as any queued Run is started); its Runs that were held, unlisted, while it waited are
@@ -2000,6 +2107,7 @@ export async function resumeThreadInputQueue(
     readonly authority?: ThreadCallerAuthority;
     readonly idempotencyKey: string;
     readonly requestedBy: UserId;
+    readonly runId?: import("@opensteer/core").RunId | undefined;
     readonly threadId: ThreadId;
   },
 ): Promise<{
@@ -2009,6 +2117,15 @@ export async function resumeThreadInputQueue(
   return commitPersonalMutation(database, (tx) =>
     withThreadCallerTransaction(tx, input, async (transaction) => {
       await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
+      const resumeRun = input.runId
+        ? await transaction
+            .selectFrom("runs")
+            .select(["id", "status", "runOrdinal", "requestedBy"])
+            .where("id", "=", input.runId)
+            .where("threadId", "=", input.threadId)
+            .forNoKeyUpdate()
+            .executeTakeFirst()
+        : null;
       const observed = await transaction
         .selectFrom("threads")
         .where("id", "=", input.threadId)
@@ -2043,6 +2160,7 @@ export async function resumeThreadInputQueue(
         });
       const payload = {
         type: "thread.inputQueue.resume",
+        ...(input.runId ? { runId: input.runId } : {}),
         threadId: input.threadId,
       };
       const existing = await findCommandByIdempotency(
@@ -2057,6 +2175,54 @@ export async function resumeThreadInputQueue(
           asOfSequence: await threadMutationHead(transaction, thread.id),
           thread: threadFromRow(thread),
         };
+      }
+      if (input.runId) {
+        if (
+          !resumeRun ||
+          resumeRun.requestedBy !== input.requestedBy ||
+          resumeRun.runOrdinal !== thread.nextRunOrdinal - 1 ||
+          thread.unconfirmedStopRunId !== null ||
+          !["failed", "interrupted"].includes(resumeRun.status) ||
+          thread.doneAt ||
+          thread.pendingRequestCount
+        )
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This reply can no longer be resumed.",
+          });
+        await requireExecutionEnvironmentAccess(
+          transaction,
+          thread.environmentId,
+          input.requestedBy,
+          "This computer cannot resume the task.",
+        );
+        const waiting = await transaction
+          .selectFrom("threadWorkInputs")
+          .select("messageId")
+          .where("threadId", "=", thread.id)
+          .where("state", "=", "pending")
+          .executeTakeFirst();
+        if (waiting)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Resume the waiting messages first.",
+          });
+        const unknown = await transaction
+          .selectFrom("threadInputs")
+          .select("messageId")
+          .where("runId", "=", resumeRun.id)
+          .where("state", "=", "unknown")
+          .executeTakeFirst();
+        if (unknown)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Delivery is unconfirmed. Check the task before continuing.",
+          });
+        await resumeLimitedThread(transaction, thread, {
+          requestedBy: input.requestedBy,
+          runId: input.runId,
+          manualKey: input.idempotencyKey,
+        });
       }
       await transaction
         .insertInto("commands")
@@ -2079,17 +2245,19 @@ export async function resumeThreadInputQueue(
           type: payload.type,
         })
         .execute();
-      if (thread.inputQueuePaused) {
-        await transaction
-          .updateTable("threads")
-          .set({ inputQueuePaused: false, inputQueuePausedBy: null, updatedAt: new Date() })
-          .where("id", "=", thread.id)
-          .execute();
-        await refreshInputQueue(transaction, thread.id);
-        await publishRunQueue(transaction, thread.id);
+      if (!input.runId) {
+        if (thread.inputQueuePaused) {
+          await transaction
+            .updateTable("threads")
+            .set({ inputQueuePaused: false, inputQueuePausedBy: null, updatedAt: new Date() })
+            .where("id", "=", thread.id)
+            .execute();
+          await refreshInputQueue(transaction, thread.id);
+          await publishRunQueue(transaction, thread.id);
+        }
+        await ensureQueuedRun(transaction, { ...thread, inputQueuePaused: false });
+        await projectThreadState(transaction, thread.id, new Date(), thread.inputQueuePaused);
       }
-      await ensureQueuedRun(transaction, { ...thread, inputQueuePaused: false });
-      await projectThreadState(transaction, thread.id, new Date(), thread.inputQueuePaused);
       const current = await transaction
         .selectFrom("threads")
         .selectAll()
@@ -2404,6 +2572,7 @@ export async function applyGeneratedThreadName(
 export async function updateThreadAccessMode(
   database: Kysely<DatabaseSchema>,
   input: {
+    readonly person?: true;
     readonly accessMode: ThreadAccessMode;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
@@ -2411,6 +2580,13 @@ export async function updateThreadAccessMode(
 ): Promise<ThreadUpdateResult> {
   const accessMode = ThreadAccessModeSchema.parse(input.accessMode);
   return commitPersonalMutation(database, async (transaction) => {
+    if (input.person)
+      await transaction
+        .selectFrom("personalSettings")
+        .select("ownerId")
+        .where("ownerId", "=", input.requestedBy)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
     const observed = await transaction
       .selectFrom("threads")
       .select(["id", "environmentId"])
@@ -2442,6 +2618,15 @@ export async function updateThreadAccessMode(
       .where("id", "=", input.threadId)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
+    if (input.person)
+      await rememberExecutionChoice(transaction, input.requestedBy, {
+        accessMode,
+        selection: {
+          environmentId: thread.environmentId,
+          harnessInstanceId: thread.harnessInstanceId,
+          modelSelection: thread.modelSelection,
+        },
+      });
     if (thread.accessMode === accessMode)
       return {
         asOfSequence: await threadMutationHead(transaction, observed.id),
@@ -2466,11 +2651,6 @@ export async function updateThreadAccessMode(
   });
 }
 
-/**
- * Resolves an exact Thread-create retry before checking ephemeral Runner
- * availability. HTTP admission uses this to preserve idempotency when a
- * previously successful Thread's pinned environment later disconnects.
- */
 export async function findThreadCreationByIdempotency(
   database: Kysely<DatabaseSchema>,
   input: CreateThreadInput,
@@ -2506,7 +2686,8 @@ export async function enqueueThreadInput(
     const result = await enqueueThreadInputInTransaction(transaction, input);
     await assertThreadCaller(transaction, input.authority, {
       threadId: input.threadId,
-      enqueue: input.authority?.kind === "connection" && input.policy === "queue",
+      enqueue:
+        input.authority?.kind === "connection" && input.policy !== "steer" && !input.execution,
     });
     return result;
   });

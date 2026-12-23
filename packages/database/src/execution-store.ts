@@ -2,7 +2,7 @@ import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./per
 import { publishTranscriptRun } from "./execution-changes.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
-import { freshContextBoundary } from "./fresh-context.js";
+import { freshContextBoundary, sinceClear } from "./fresh-context.js";
 import { runContextLineage } from "./run-personal-context.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -59,7 +59,6 @@ import {
   messagesFromRows,
   threadPendingRequestsSelection,
   threadVisitSelection,
-  threadLatestRunCompletedAtSelection,
   threadProviderSessionSelection,
   threadContinuationIdentitySelection,
   runFromRow,
@@ -69,7 +68,6 @@ import { readRunThreadState } from "./run-thread-state.js";
 import { newestMessageWindow } from "./message-window.js";
 
 import { assertSendEligible, executionEnvironmentAdmitted } from "./resource-access.js";
-import { hasUncertainEarlierExecution } from "./personal-run-state.js";
 import {
   assertActiveExecutionBinding as assertActiveExecutionBindingInStore,
   assertActiveGrant as assertActiveGrantInStore,
@@ -230,6 +228,33 @@ export async function isRunActive(
     .executeTakeFirst();
   return row !== undefined;
 }
+async function initialMessagesForRun(
+  db: Kysely<DatabaseSchema>,
+  threadId: ThreadId,
+  context: import("./schema.js").RunInitialContext,
+) {
+  const byId = new Map(context.activity?.map((message) => [message.id, message]));
+  const ids = context.messageIds.filter((id) => !byId.has(id));
+  if (ids.length) {
+    const rows = await db
+      .selectFrom("messages")
+      .selectAll()
+      .where("threadId", "=", threadId)
+      .where("id", "in", ids)
+      .execute();
+    for (const message of messagesFromRows(rows)) byId.set(message.id, message);
+  }
+  return context.messageIds.map((id) => {
+    const message = byId.get(id);
+    if (!message)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "The frozen initial context is incomplete",
+      });
+    return message;
+  });
+}
+
 export async function finalizeRunInitialContext(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -302,7 +327,11 @@ export async function finalizeRunInitialContext(
       }
       finalized = {
         finalized: true,
+        ...(frozen.forkAfterMessageId ? { forkAfterMessageId: frozen.forkAfterMessageId } : {}),
         messageIds: selectedIds,
+        ...(frozen.activity
+          ? { activity: frozen.activity.filter((message) => selectedIds.includes(message.id)) }
+          : {}),
         omittedCount: frozen.omittedCount + frozen.messageIds.length - selectedIds.length,
         throughSequence: frozen.throughSequence,
       };
@@ -320,24 +349,9 @@ export async function finalizeRunInitialContext(
         .where("id", "=", run.id)
         .executeTakeFirstOrThrow();
     }
-    const rows = finalized.messageIds.length
-      ? await transaction
-          .selectFrom("messages")
-          .selectAll()
-          .where("id", "in", finalized.messageIds)
-          .where("threadId", "=", run.threadId)
-          .orderBy("sequence", "asc")
-          .execute()
-      : [];
-    if (rows.length !== finalized.messageIds.length) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "The finalized initial context is incomplete",
-      });
-    }
     return {
       finalized: true,
-      messages: messagesFromRows(rows),
+      messages: await initialMessagesForRun(transaction, run.threadId, finalized),
       omittedCount: finalized.omittedCount,
       throughSequence: finalized.throughSequence,
     };
@@ -408,23 +422,9 @@ export async function loadRunDispatchContext(
     });
   }
   const initialContext = includeContext ? runRow.initialContext : null;
-  const initialMessages = initialContext?.messageIds.length
-    ? messagesFromRows(
-        await database
-          .selectFrom("messages")
-          .selectAll()
-          .where("id", "in", initialContext.messageIds)
-          .where("threadId", "=", command.threadId)
-          .orderBy("sequence", "asc")
-          .execute(),
-      )
+  const initialMessages = initialContext
+    ? await initialMessagesForRun(database, command.threadId, initialContext)
     : [];
-  if (initialContext && initialMessages.length !== initialContext.messageIds.length) {
-    throw new OpensteerError({
-      code: "conflict",
-      message: "The frozen initial context is incomplete",
-    });
-  }
   const [threadRow, inputRows, bindingRow] = await Promise.all([
     database
       .selectFrom("threads")
@@ -432,7 +432,6 @@ export async function loadRunDispatchContext(
       .select([
         threadPendingRequestsSelection,
         threadVisitSelection,
-        threadLatestRunCompletedAtSelection,
         threadProviderSessionSelection,
         threadContinuationIdentitySelection,
       ])
@@ -546,8 +545,9 @@ export async function loadRunDispatchContext(
       .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
       .selectAll("messages")
       .where("messages.threadId", "=", command.threadId)
+      .where("messages.published", "=", true)
       .where("messages.sequence", "<", firstSequence)
-      .$if(boundary !== null, (query) => query.where("messages.sequence", ">=", boundary!))
+      .$if(boundary !== null, (query) => query.where(sinceClear(boundary!)))
       .where((expression) =>
         expression.or([
           expression("threadInputs.messageId", "is", null),
@@ -644,6 +644,7 @@ export async function acquireExecutionBinding(
   },
 ): Promise<
   ThreadExecutionBinding & {
+    readonly nativeFork?: { readonly reference: string; readonly turnId: string };
     readonly grantId: GrantId;
     readonly revokedGrants: readonly RevokedRunGrant[];
   }
@@ -657,6 +658,7 @@ export async function acquireExecutionBinding(
       .innerJoin("threads", "threads.id", "runs.threadId")
       .select([
         "runs.maintenance",
+        sql<MessageId | null>`runs.initial_context->>'forkAfterMessageId'`.as("forkAfterMessageId"),
         "runs.connectionId",
         "runs.environmentId",
         "runs.harnessInstanceId",
@@ -891,26 +893,6 @@ export async function acquireExecutionBinding(
         await wakeWatches(transaction, clearedThread.environmentId);
       }
     }
-    // A reference only identifies native state; it does not prove that the
-    // first input was accepted. Earlier unstarted attempts need an ordered
-    // Runner terminal or proof that dispatch never began: a Run that was never
-    // bound, or whose execute was never claimed. Without a reference, even a
-    // confirmed start cannot be resumed.
-    if (
-      await hasUncertainEarlierExecution(transaction, {
-        threadId: session.threadId,
-        providerSessionId: session.id,
-        runOrdinal: run.runOrdinal,
-        stateLayout: session.stateLayout,
-        hasNativeReference: session.providerSessionReference !== null,
-      })
-    ) {
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "This AI session has an uncertain native start and cannot be replayed. Choose Start fresh in the AI menu to continue in this conversation.",
-      });
-    }
     const replacement = await pendingReplacementAttempt(transaction, input.runId);
     if (replacement?.reason === "recovery") {
       const lost = await transaction
@@ -982,8 +964,44 @@ export async function acquireExecutionBinding(
       runnerBootId: input.runnerBootId,
       runnerId: input.runnerId,
     });
+    // A native checkpoint is usable only at the exact final reply on this same account.
+    // A missing checkpoint, changed identity or different lineage keeps the portable history.
+    let nativeFork;
+    if (
+      run.forkAfterMessageId &&
+      !session.providerSessionReference &&
+      lineage.personLineage &&
+      !run.connectionId
+    ) {
+      const source = await transaction
+        .selectFrom("runs as prior")
+        .innerJoin("providerSessions as source", "source.id", "prior.providerSessionId")
+        .select([
+          "source.providerSessionReference",
+          "source.continuationIdentity",
+          "prior.nativeTurnId",
+        ])
+        .where("prior.terminalReplyMessageId", "=", run.forkAfterMessageId)
+        .where("prior.status", "=", "completed")
+        .where("prior.requestedBy", "=", run.requestedBy)
+        .where("prior.connectionId", "is", null)
+        .where("prior.assignmentId", "is", null)
+        .where("prior.harnessInstanceId", "=", run.harnessInstanceId)
+        .where("prior.environmentId", "=", run.environmentId)
+        .where("source.personLineage", "=", true)
+        .where("source.personalContext", "=", lineage.personalContext)
+        .executeTakeFirst();
+      if (
+        source?.nativeTurnId &&
+        source.providerSessionReference &&
+        source.continuationIdentity &&
+        sameProviderContinuationIdentity(source.continuationIdentity, continuationIdentity)
+      )
+        nativeFork = { reference: source.providerSessionReference, turnId: source.nativeTurnId };
+    }
     return {
       ...executionBindingFromRow(row),
+      ...(nativeFork ? { nativeFork } : {}),
       grantId,
       revokedGrants,
     };

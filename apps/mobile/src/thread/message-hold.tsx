@@ -26,12 +26,13 @@ function useMessageActions(options: MessageOptions): {
   readonly selecting: boolean;
   readonly stopSelecting: () => void;
 } {
-  const { code, onActivity, onReply, reportId, selectable, text, whole } = options;
+  const { code, onActivity, onFork, onReply, reportId, selectable, text, whole } = options;
   const [selecting, setSelecting] = useState(false);
   const worded = text !== "";
   const actions = useMemo(
-    () => messageActions({ code, onActivity, onReply, reportId, selectable, whole, worded }),
-    [code, onActivity, onReply, reportId, selectable, whole, worded],
+    () =>
+      messageActions({ code, onActivity, onFork, onReply, reportId, selectable, whole, worded }),
+    [code, onActivity, onFork, onReply, reportId, selectable, whole, worded],
   );
   const act = useCallback(
     (id: string): void => {
@@ -41,6 +42,9 @@ function useMessageActions(options: MessageOptions): {
           return;
         case "activity":
           onActivity?.();
+          return;
+        case "fork":
+          onFork?.();
           return;
         case "report":
           if (reportId !== undefined) contactSupport({ kind: "reply", id: reportId });
@@ -62,7 +66,7 @@ function useMessageActions(options: MessageOptions): {
           return;
       }
     },
-    [onActivity, onReply, reportId, text, whole],
+    [onActivity, onFork, onReply, reportId, text, whole],
   );
   return { act, actions, selecting, stopSelecting: () => setSelecting(false) };
 }
@@ -159,7 +163,9 @@ export function WaitingHold(props: {
 
 /** The same actions under what a hold has to leave alone: a task's selectable words, a visual. */
 export function MessageMore(
-  props: Pick<MessageOptions, "onActivity" | "onReply" | "text"> & { readonly reportId: string },
+  props: Pick<MessageOptions, "onActivity" | "onFork" | "onReply" | "text"> & {
+    readonly reportId: string;
+  },
 ): ReactNode {
   const { act, actions } = useMessageActions({ ...props, selectable: true });
   return <MessageMenu actions={actions} onAction={act} />;

@@ -9,8 +9,9 @@ import { pagePictureStyle } from "./browser-frame.js";
 /*
  * iPhone Duo cover screen (466×678, verticalBarEdge right/left, 84pt rail column whose own bar
  * UIKit stands 24pt from the edge, bottomBarInset 14)
- * laid out by Yoga. Verifies that PageRail lands on the exact same frame as TabDock, More stands
- * above Tabs, the bottom address capsule fills the 382pt column minus gutters, and nothing overlaps.
+ * laid out by Yoga. Verifies that the way out and Tabs land on the exact same frame as TabDock, the
+ * page's history stands above them, the bottom address capsule fills the 382pt column minus gutters,
+ * and nothing overlaps.
  */
 
 const state = vi.hoisted(() => ({
@@ -53,7 +54,6 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-worklets", () => ({ scheduleOnRN: () => undefined }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
-vi.mock("../ui/favicon-image.js", () => ({ FaviconImage: () => null }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
   useSafeAreaFrame: () => ({ height: 678, width: 466, x: 0, y: 0 }),
@@ -95,14 +95,13 @@ vi.mock("./place-agents.js", async (load) => ({
   ...(await load<typeof import("./place-agents.js")>()),
   useRankedPlaceAgents: () => ({ agents: [], unnamedActing: false }),
 }));
-vi.mock("./place-bar.js", () => ({
-  usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
-}));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 
 const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { PageRail } = await import("./page-rail.js");
-const { Toolbar, ToolbarButton, ToolbarMenu } = await import("./toolbar.js");
+const { PlaceBarProvider } = await import("./place-bar.js");
+const { Toolbar, ToolbarButton, ToolbarGroup, ToolbarMenu } = await import("./toolbar.js");
 const { useBottomBar } = await import("../shell/bottom-bar.js");
 const { railDockFrame, useRailDock } = await import("../shell/rail-dock.js");
 const { useContentInsets } = await import("../ui/pane.js");
@@ -133,7 +132,12 @@ function DuoCoverPage(): ReactNode {
       symbol="ellipsis"
     />
   );
-  const tabs = <ToolbarButton count={4} label="Tabs" onPress={noop} />;
+  const history = (
+    <ToolbarGroup accessibilityLabel="Page history" axis="vertical">
+      <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
+      <ToolbarButton label="Forward" onPress={noop} symbol="chevron.right" />
+    </ToolbarGroup>
+  );
   const swipe = useTabSwipe(undefined, undefined, 466, noop);
   return (
     <View style={{ flex: 1 }}>
@@ -151,19 +155,27 @@ function DuoCoverPage(): ReactNode {
         <Toolbar edge="bottom" testID="page-toolbar">
           <AddressCapsule
             acting={false}
-            back={null}
-            favicon={null}
-            forward={null}
             loading={false}
+            menu={more}
             onEdit={noop}
+            pill="words"
             swipe={swipe}
             place={place}
-            secure
             site="apple.com"
           />
         </Toolbar>
       </View>
-      {rail ? <PageRail more={more} rail={rail} shown tabs={tabs} /> : null}
+      {rail ? (
+        <PlaceBarProvider
+          action={null}
+          leave={{ exit: "conversation", onPress: noop }}
+          onShowTabs={null}
+          tabs={<ToolbarButton count={4} label="Tabs" onPress={noop} />}
+          verticalBar={false}
+        >
+          <PageRail history={history} rail={rail} shown />
+        </PlaceBarProvider>
+      ) : null}
     </View>
   );
 }
@@ -227,7 +239,7 @@ describe("the page inside the browser pane", () => {
 describe("iPhone Duo cover vertical rail layout", () => {
   for (const rtl of [false, true] as const) {
     for (const side of ["right", "left"] as const) {
-      it(`matches TabDock's frame on the ${side} rail (${rtl ? "RTL" : "LTR"}), gives the capsule the full 382pt column, and stacks More above Tabs`, async () => {
+      it(`matches TabDock's frame on the ${side} rail (${rtl ? "RTL" : "LTR"}), gives the capsule the full 382pt column, and stacks the page's history above the way out and Tabs`, async () => {
         I18nManager.isRTL = rtl;
         state.side = side;
         try {
@@ -242,15 +254,21 @@ describe("iPhone Duo cover vertical rail layout", () => {
           const addressFrame = frames.frame(
             container.querySelector('[aria-label="Address, apple.com"]')!,
           );
-          const moreFrame = frames.frame(container.querySelector('[aria-label="More"]')!);
-          const tabsFrame = frames.frame(container.querySelector('[aria-label="Tabs, 4"]')!);
+          const named = (label: string) =>
+            frames.frame(container.querySelector(`[aria-label="${label}"]`)!);
+          const tabsFrame = named("Tabs, 4");
+          // The dock's own glass is around its controls, inside its rim and inset.
+          const dockFrame = frames.frame(
+            container.querySelector('[aria-label="Conversation and tabs"]')!.parentElement!,
+          );
 
-          // Rail matches TabDock's frame without double-mirroring in RTL.
-          expect(Math.abs(railFrame.width - expected.width)).toBeLessThanOrEqual(1);
-          expect(Math.abs(railFrame.height - expected.height)).toBeLessThanOrEqual(1);
+          // The way out and Tabs match TabDock's frame without double-mirroring in RTL.
+          expect(Math.abs(dockFrame.width - expected.width)).toBeLessThanOrEqual(1);
+          expect(Math.abs(dockFrame.height - expected.height)).toBeLessThanOrEqual(1);
           expect(
-            Math.abs(678 - (railFrame.y + railFrame.height) - expected.bottom),
+            Math.abs(678 - (dockFrame.y + dockFrame.height) - expected.bottom),
           ).toBeLessThanOrEqual(1);
+          expect(Math.abs(dockFrame.x - railFrame.x)).toBeLessThanOrEqual(1);
           const expectedOffset = 24;
           if (side === "right") {
             expect(
@@ -267,12 +285,15 @@ describe("iPhone Duo cover vertical rail layout", () => {
           expect(overlaps(railFrame, toolbarFrame)).toBe(false);
           expect(overlaps(railFrame, stageFrame)).toBe(false);
 
-          // More stands cleanly above Tabs, both full 44×44 touch targets.
-          expect(moreFrame.y + moreFrame.height).toBeLessThanOrEqual(tabsFrame.y + 0.5);
-          expect(moreFrame.width).toBeGreaterThanOrEqual(43.5);
-          expect(moreFrame.height).toBeGreaterThanOrEqual(43.5);
-          expect(tabsFrame.width).toBeGreaterThanOrEqual(43.5);
-          expect(tabsFrame.height).toBeGreaterThanOrEqual(43.5);
+          // Each stands cleanly above the next, all full 44×44 touch targets, clear of the clock.
+          const controls = ["Back", "Forward", "Current task", "Tabs, 4"].map(named);
+          for (const [index, control] of controls.entries()) {
+            expect(control.width).toBeGreaterThanOrEqual(43.5);
+            expect(control.height).toBeGreaterThanOrEqual(43.5);
+            const next = controls[index + 1];
+            if (next) expect(control.y + control.height).toBeLessThanOrEqual(next.y + 0.5);
+          }
+          expect(railFrame.y).toBeGreaterThan(678 / 2);
 
           // Bottom capsule center lines up with the rail's Tabs item center!
           const capsuleCenterY = addressFrame.y + addressFrame.height / 2;

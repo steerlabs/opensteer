@@ -1,6 +1,7 @@
 import {
   historicalPluginReaders,
   historicalPluginSchema,
+  resultsThrough,
 } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from "@opensteer/core";
@@ -63,6 +64,7 @@ import {
   devicePermissionRequestsMigrationName,
   mainComputerStatusFeedMigrationName,
   restorePauseMigrationName,
+  runStartProofMigrationName,
 } from "./migrations.js";
 import { PluginStore } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
@@ -1522,7 +1524,9 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     .insertInto("pluginKv")
     .values({ pluginId: id, key: "newer", value: 3, sizeBytes: 1, updatedAt: publishedAt })
     .execute();
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect(
+    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+  ).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: "0190_plugin_access_off_or_all", direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
@@ -1569,6 +1573,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
     { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
     { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
+    { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -2034,7 +2039,9 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
   await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author)
     values (${home.userId}, ${id}, 'read-only', 'catalog')
     on conflict (owner_user_id, plugin_id) do update set access = 'read-only'`.execute(database);
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect(
+    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+  ).toEqual([
     { migrationName: "0190_plugin_access_off_or_all", direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },
@@ -2080,6 +2087,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
     { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
     { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
+    { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

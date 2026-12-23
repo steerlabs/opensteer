@@ -210,6 +210,9 @@ describe("browser_use and browser_connect targets", () => {
       expect(await run({ profileId: theirs })).toEqual(
         await run({ profileId: createId("browserProfile") }),
       );
+      expect(await run({ profileId: theirs, tabId: myTab })).toEqual(
+        await run({ profileId: theirs }),
+      );
       expect(await run({ tabId: theirTab })).toEqual(await run({ tabId: createId("tab") }));
       expect(await run({ profileId: signIn })).toEqual(
         await run({ profileId: createId("browserProfile") }),
@@ -290,26 +293,27 @@ describe("browser_connect", () => {
       note: expect.stringContaining("Typed text, scroll position and page state were lost"),
     });
   });
-  it("conceals missing and private profiles alike but explains an empty grant before lookup", async () => {
+  it("explains an empty grant only when no profile was named", async () => {
     const { handlers, ports } = fixture();
     const profiles = vi.spyOn(ports, "profiles");
-    const failure = async (grant: AgentGrant, profileId: BrowserProfileId) => {
+    const failure = async (grant: AgentGrant, profileId?: BrowserProfileId) => {
       const error = await handlers
         .browser_connect(call(connection(grant), { profileId }))
         .catch((error: unknown) => error);
       return agentToolFailure(error, "write", undefined, true);
     };
-    expect(await failure(selected(), theirs)).toMatchObject({
+    expect(await failure(selected())).toMatchObject({
       code: "forbidden",
       message: expect.stringContaining("No browser profile"),
     });
+    for (const grant of [selected(), selected(mine)])
+      for (const profileId of [theirs, signIn, createId("browserProfile")])
+        expect(await failure(grant, profileId)).toEqual({
+          code: "not_found",
+          message: hiddenTargetMessage,
+          retryable: false,
+        });
     expect(profiles).not.toHaveBeenCalled();
-    for (const profileId of [theirs, signIn])
-      expect(await failure(selected(mine), profileId)).toEqual({
-        code: "not_found",
-        message: hiddenTargetMessage,
-        retryable: false,
-      });
   });
   it("hands out an endpoint on the Home's own origin, bound to the agent's work for one interval", async () => {
     const { handlers, operations, ports } = fixture();

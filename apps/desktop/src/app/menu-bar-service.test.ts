@@ -79,7 +79,6 @@ function fakeHost(
     revision?: number;
     conflict?: boolean;
     fail?: boolean;
-    needsYou?: Readonly<Record<string, number | "unreachable">>;
     /** The computer each Home says its agents run on. */
     homeNames?: Readonly<Record<string, string>>;
     holdAttention?: boolean | string;
@@ -99,12 +98,10 @@ function fakeHost(
     vi.fn(async () => {
       if (input.holdAttention === true || input.holdAttention === deploymentId)
         await new Promise<void>(() => undefined);
-      const count = input.needsYou?.[deploymentId] ?? 0;
-      if (count === "unreachable") throw new Error("Host unreachable");
       const homeName = input.homeNames?.[deploymentId];
       return {
         ok: true as const,
-        data: { needsYou: count, unread: false, ...(homeName ? { homeName } : {}) },
+        data: homeName ? { homeName } : {},
       };
     }) as unknown as HomeHost["attention.get"];
   const hosts = new Map<string, HomeHost["attention.get"]>();
@@ -225,29 +222,8 @@ describe("menu bar state from this Mac alone", () => {
       ["An agent", "A browser profile"],
     ]);
     expect(status.stop.offline).toBe("Works even while Office is asleep.");
-    expect(status.needsYou).toBeNull();
     fake.release();
     void reading;
-  });
-
-  it("adds the questions waiting across the Homes that answer, and says nothing for one that does not", async () => {
-    const both = fakeHost({ needsYou: { dep_home: 2, dep_office: 1 } });
-    const menu = service(both.hostFor, { devices: [office()] });
-    await menu.refresh();
-    expect((await menu.status()).needsYou).toEqual({
-      line: "3 waiting for your answer",
-      deploymentId: "dep_home",
-      partial: false,
-    });
-    const unreachable = fakeHost({ needsYou: { dep_home: 0, dep_office: "unreachable" } });
-    const quiet = service(unreachable.hostFor, { devices: [office()] });
-    await quiet.refresh();
-    const status = await quiet.status();
-    expect(status.needsYou).toEqual({
-      line: "Couldn’t check Office for questions waiting",
-      deploymentId: "dep_office",
-      partial: true,
-    });
   });
 
   it("names the computer each Home's agents run on once it answers, as the app does", async () => {
@@ -283,54 +259,6 @@ describe("menu bar state from this Mac alone", () => {
     }
   });
 
-  it("shows each Home's count as it answers, as partial while another has not", async () => {
-    const fake = fakeHost({ needsYou: { dep_home: 2 }, holdAttention: "dep_office" });
-    const menu = service(fake.hostFor, { devices: [office()] });
-    const changed = vi.fn();
-    menu.subscribe(changed);
-    void menu.refresh();
-    await vi.waitFor(async () =>
-      expect((await menu.status()).needsYou).toEqual({
-        line: "At least 2 waiting for your answer",
-        deploymentId: "dep_home",
-        partial: true,
-      }),
-    );
-    expect(changed).toHaveBeenCalled();
-  });
-
-  it("keeps a newer live count when an older Home read finishes late", async () => {
-    const requested = Promise.withResolvers<void>();
-    const reply = Promise.withResolvers<Awaited<ReturnType<HomeHost["attention.get"]>>>();
-    const home = {
-      ...fakeHost().host,
-      "attention.get": () => {
-        requested.resolve();
-        return reply.promise;
-      },
-    };
-    const menu = service(home);
-    const refresh = menu.refresh();
-    await requested.promise;
-    menu.noteNeedsYou("dep_home", 3);
-    reply.resolve({ ok: true, data: { needsYou: 1, unread: false } });
-    await refresh;
-    expect((await menu.status()).needsYou?.line).toBe("3 waiting for your answer");
-  });
-
-  it("forgets a Home's count once this Mac no longer works for it", async () => {
-    const devices = [office()];
-    const menu = service(fakeHost().hostFor, { hosted: null, devices });
-    await menu.refresh();
-    menu.noteNeedsYou("dep_office", 2);
-    expect((await menu.status()).needsYou?.line).toBe("2 waiting for your answer");
-    devices.pop();
-    await menu.refresh();
-    expect((await menu.status()).needsYou).toBeNull();
-    devices.push(office());
-    expect((await menu.status()).needsYou).toBeNull();
-  });
-
   it("draws the status item from what main holds, without reading a Home", async () => {
     let phase: MenuBarInput["stop"]["phase"] = "running";
     const fake = fakeHost({ holdAttention: true });
@@ -344,22 +272,9 @@ describe("menu bar state from this Mac alone", () => {
       openAtLogin: () => new Promise(() => undefined),
       log: vi.fn(),
     });
-    expect(menu.icon()).toEqual({ attention: false, unreachable: false, stopped: false });
+    expect(menu.icon()).toEqual({ unreachable: false, stopped: false });
     phase = "stopping";
-    menu.noteNeedsYou("dep_home", 1);
-    expect(menu.icon()).toEqual({ attention: true, unreachable: false, stopped: true });
-  });
-
-  it("takes the window's live count for the Home it shows, and redraws", async () => {
-    const menu = service(fakeHost().hostFor);
-    await menu.refresh();
-    const changed = vi.fn();
-    menu.subscribe(changed);
-    menu.noteNeedsYou("dep_home", 1);
-    menu.noteNeedsYou("dep_home", 1);
-    expect(changed).toHaveBeenCalledTimes(1);
-    expect((await menu.status()).needsYou?.line).toBe("1 waiting for your answer");
-    expect((await menu.status()).icon.attention).toBe(true);
+    expect(menu.icon()).toEqual({ unreachable: false, stopped: true });
   });
 });
 
@@ -685,7 +600,7 @@ describe("menu bar popover", () => {
 });
 
 describe("menu bar item", () => {
-  const plain = { attention: false, unreachable: false, stopped: false };
+  const plain = { unreachable: false, stopped: false };
   const alpha = (bitmap: Buffer, x: number, y: number) => bitmap[(y * 32 + x) * 4 + 3];
 
   it("draws a disc, and a ring once stopped", () => {
@@ -702,14 +617,6 @@ describe("menu bar item", () => {
     expect(alpha(slashed, 16, 15)).toBe(255);
     expect(alpha(menuBarGlyph(32, plain), 18, 16)).toBe(255);
     expect(alpha(slashed, 18, 16)).toBe(0);
-  });
-
-  it("adds a small dot, set apart from the disc, when something needs the person", () => {
-    const dotted = menuBarGlyph(32, { ...plain, attention: true });
-    expect(alpha(menuBarGlyph(32, plain), 25, 25)).toBe(0);
-    expect(alpha(dotted, 25, 25)).toBe(255);
-    expect(alpha(menuBarGlyph(32, plain), 21, 21)).toBe(255);
-    expect(alpha(dotted, 21, 21)).toBe(0);
   });
 
   it("anchors the popover under the item and keeps it on the display", () => {

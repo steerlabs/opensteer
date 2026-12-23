@@ -85,7 +85,6 @@ const shellLists = {
   recentTaskIds: [],
   nextBefore: null,
   taskCounts: { active: 0, open: 0 },
-  attentionHasMore: false,
 };
 const cursor: TranscriptOrderCursor = {
   deploymentId,
@@ -120,8 +119,9 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
       epoch: replacementEpoch,
       session,
       tasks: [task],
-      visits: [],
       attention: [],
+      attentionHasMore: false,
+      visits: [],
       counts,
       ...shellLists,
     },
@@ -165,6 +165,26 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
 
 afterEach(() => vi.useRealTimers());
 
+test("web and desktop can checkpoint again when a new socket confirms the same viewer after a failed fence read", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const fence = vi.fn(cache.fence).mockRejectedValueOnce(new Error("read refused"));
+  const f = fixture({ ...cache, fence });
+  f.syncShell();
+  f.stream.flushCheckpoints();
+  await expect(fence.mock.results[0]!.value).rejects.toThrow("read refused");
+  expect(fence).toHaveBeenCalledOnce();
+  expect(storage.values.size).toBe(0);
+  f.stream.attach((frame) => {
+    if (frame.type === "client.attach") f.shell.generation = frame.generation;
+  });
+  f.syncShell();
+  f.stream.flushCheckpoints();
+  await vi.waitFor(() => expect(storage.values.size).toBe(1));
+  expect(fence).toHaveBeenCalledTimes(2);
+  f.stream.clear(false);
+});
+
 test("fences a pending write at generation replacement and checkpoints installed removals with the cursor", async () => {
   const commits: PersonalStreamCheckpoint[] = [];
   const entered = Promise.withResolvers<void>();
@@ -178,7 +198,7 @@ test("fences a pending write at generation replacement and checkpoints installed
         entered.resolve();
         await release.promise;
       }
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -233,7 +253,7 @@ test("leaving a task before the checkpoint flush still saves what it last showed
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -272,7 +292,7 @@ test("a quick return's catch-up never replaces the checkpoint a task left with",
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -305,7 +325,7 @@ test("a task let go for recency still saves its pending checkpoint", async () =>
   const f = fixture({
     ...createPersonalStreamCache(memoryCheckpointStorage()),
     commit: async (checkpoint, current) => {
-      if (current()) commits.push(checkpoint);
+      return current() && commits.push(checkpoint) > 0;
     },
   });
   f.syncShell();
@@ -468,8 +488,9 @@ test("a saved cut for another session is discarded on attach and never shown", a
             user: { ...session.user, id: otherViewer },
           },
           tasks: [otherTask],
-          visits: [],
           attention: [],
+          attentionHasMore: false,
+          visits: [],
           counts,
           ...shellLists,
           recentTaskIds: [otherTask.id],
@@ -519,8 +540,9 @@ test("a saved cut whose epoch the attach reply does not confirm is never shown, 
       epoch: replaced,
       session,
       tasks: [],
-      visits: [],
       attention: [],
+      attentionHasMore: false,
+      visits: [],
       counts,
       ...shellLists,
     },
@@ -640,8 +662,9 @@ test("a named socket close purges its task and resumes the unaffected scope", as
   const cache: PersonalStreamCache = {
     ...base,
     commit: async (checkpoint, current, fence) => {
-      await base.commit(checkpoint, current, fence);
+      const written = await base.commit(checkpoint, current, fence);
       if (current()) saved.set(checkpoint.scope.scopeKey, checkpoint);
+      return written;
     },
     removeThread: async (identity, id) => {
       await base.removeThread(identity, id);
@@ -704,8 +727,9 @@ test("a named socket close purges its task and resumes the unaffected scope", as
               epoch,
               session,
               tasks: [task],
-              visits: [],
               attention: [],
+              attentionHasMore: false,
+              visits: [],
               counts,
               ...shellLists,
             },
@@ -813,7 +837,7 @@ test("a burst of durable frames writes one checkpoint, for the changed scope onl
     scopeKey: `thread:${threadId}`,
     format: personalCacheFormat,
   });
-  expect(saved?.cursor.afterSequence).toBe("21");
+  expect(saved?.cursor?.afterSequence).toBe("21");
   // Going to the background writes what changed at once.
   f.stream.receive({
     ...f.address,
@@ -848,8 +872,9 @@ test("a task observed after the socket opened paints its saved cut and resumes f
       epoch,
       session,
       tasks: [task],
-      visits: [],
       attention: [],
+      attentionHasMore: false,
+      visits: [],
       counts,
       ...shellLists,
     },
@@ -892,8 +917,9 @@ function attachedWith(
       epoch,
       session,
       tasks: [...tasks],
-      visits: [],
       attention: [],
+      attentionHasMore: false,
+      visits: [],
       counts,
       ...shellLists,
     },
@@ -1048,7 +1074,7 @@ test("a login-bound start shows the shell and observed details without opening a
     ...shell,
     state: {
       ...shell.state,
-      counts: { ...counts, pendingRequestCount: 1, needsYouCount: 1 },
+      counts: { ...counts, pendingRequestCount: 1 },
       activeNextBefore: "active",
       nextBefore: "next",
     },
@@ -1077,7 +1103,6 @@ test("a login-bound start shows the shell and observed details without opening a
       sessionId: session.sessionId,
       can: session.can,
       pendingRequestCount: 1,
-      needsYouCount: 1,
     });
     expect(client.getSnapshot().connection).not.toBe("connected");
     expect(client.connection.getSnapshot().scope).toBeNull();
@@ -1228,8 +1253,9 @@ test.each(["viewer", "session", "deployment", "epoch"])(
             session: nextSession,
             tasks: [otherTask],
             recentTaskIds: [otherTask.id],
-            visits: [],
             attention: [],
+            attentionHasMore: false,
+            visits: [],
             counts,
           },
         });
@@ -1431,8 +1457,9 @@ test("a stalled immediate shell never holds attach or replaces the Host's confir
           viewerId,
           session: { ...session, sessionId: next },
           tasks: [],
-          visits: [],
           attention: [],
+          attentionHasMore: false,
+          visits: [],
           counts,
         },
       });
@@ -1590,4 +1617,34 @@ test("a local shell landing during a request cannot mask the Host's 401", async 
   } finally {
     warm.client.dispose();
   }
+});
+
+test("disconnect drops a revoked late shell and does not re-probe its fence", async () => {
+  const { cache } = await savedCache();
+  const saved = await cache.latestShell();
+  const late = Promise.withResolvers<typeof saved>();
+  const fence = vi.fn(cache.fence);
+  const stream = new ScopedPersonalStream(
+    { ...cache, latestShell: () => late.promise, fence },
+    undefined,
+    deploymentId,
+    undefined,
+    undefined,
+    undefined,
+    "immediate",
+  );
+  stream.attach(() => {});
+  late.resolve(saved);
+  await stream.restore();
+  await cache.removeViewer({ deploymentId, viewerId });
+  fence.mockClear();
+  stream.disconnect();
+  expect(fence).toHaveBeenCalledTimes(1);
+  await fence.mock.results[0]!.value;
+  await Promise.resolve();
+  expect(stream.shell.getSnapshot().snapshot).toBeNull();
+  // A second disconnect must not re-read the fence for the dropped late shell.
+  stream.disconnect();
+  await Promise.resolve();
+  expect(fence).toHaveBeenCalledTimes(1);
 });

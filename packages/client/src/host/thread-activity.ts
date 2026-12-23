@@ -13,7 +13,11 @@ import type {
   ThreadSummary,
   TranscriptEntry,
 } from "./client.js";
-import { accountGettingReady, threadAccountPreparing } from "./thread-placement.js";
+import {
+  accountGettingReady,
+  environmentWakesForTask,
+  threadAccountPreparing,
+} from "./thread-placement.js";
 
 /**
  * What a Thread is doing, as every surface shows it. `background` is a Run
@@ -68,6 +72,47 @@ export function threadStartsRunForMessage(input: {
   );
 }
 
+/**
+ * What Resume goes on with: the messages a stop holds or, with nothing waiting, the task's latest
+ * reply when it was stopped or failed. Null when there is nothing to go on with, or a question has
+ * to be answered first.
+ */
+export function threadResume(input: {
+  readonly entries: readonly TranscriptEntry[];
+  readonly heldCount: number;
+  readonly pendingRequest: boolean;
+  /** A usage limit that has not reset would only stop it again. */
+  readonly limited: boolean;
+  readonly thread: Pick<ThreadSummary, "status">;
+}): { readonly runId?: string } | null {
+  const { entries, heldCount, limited, pendingRequest, thread } = input;
+  if (limited || thread.status === "archived") return null;
+  if (heldCount > 0) return {};
+  if (pendingRequest || thread.status === "running" || thread.status === "waiting") return null;
+  const last = entries.findLast(
+    (entry) => entry.kind === "run" || (entry.kind === "message" && entry.messageKind === "input"),
+  );
+  // A message after it is the way on: its own reply follows.
+  if (last?.kind !== "run" || last.compaction || !last.runId) return null;
+  return last.status === "interrupted" || last.status === "failed" ? { runId: last.runId } : null;
+}
+
+/** The person's last message in full, which Up brings back into an empty composer. */
+export function lastOwnMessage(
+  entries: readonly TranscriptEntry[],
+  viewerUserId: string | null,
+): string | null {
+  const last = entries.findLast(
+    (entry) =>
+      entry.kind === "message" &&
+      entry.messageKind === "input" &&
+      entry.author.kind === "human" &&
+      entry.author.userId === viewerUserId &&
+      entry.body !== "",
+  );
+  return last?.kind === "message" && !last.previewTruncated ? last.body : null;
+}
+
 export interface ThreadStopTargetInput {
   readonly runQueue: readonly RunQueueEntry[];
   readonly thread: Pick<ThreadSummary, "id" | "inputQueuePaused" | "status">;
@@ -92,7 +137,11 @@ export function threadStopTarget(input: ThreadStopTargetInput): RunQueueEntry | 
 
 /** Why the next Run has not started, in the order a person needs it: what is true now first. */
 export type ThreadStartWaitKind =
-  "stop-unconfirmed" | "computer-offline" | "agents-stopped" | "account-preparing";
+  | "stop-unconfirmed"
+  | "computer-offline"
+  | "computer-waking"
+  | "agents-stopped"
+  | "account-preparing";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
@@ -122,7 +171,12 @@ export function threadStartWait(
     };
   }
   if (environment && !environment.connected)
-    return { kind: "computer-offline", label: `${environment.name} is offline` };
+    return environmentWakesForTask(environment)
+      ? {
+          kind: "computer-waking",
+          label: `Waking ${environment.name}. This starts once it connects.`,
+        }
+      : { kind: "computer-offline", label: `${environment.name} is offline` };
   // The person stopped agents on the computer this task runs on.
   if (environment?.agentsStoppedSince)
     return {
@@ -158,7 +212,7 @@ function nextQueuedRun(input: ThreadStopTargetInput): RunQueueEntry | null {
  */
 export type ThreadWatch =
   | {
-      readonly kind: "needs-you";
+      readonly kind: "asking";
       /** The Run still at work while the question waits, which Stop reaches; null for none. */
       readonly runId: string | null;
       readonly stopping: boolean;
@@ -182,7 +236,7 @@ export function threadWatch(
     // Answering is one way on; stopping stays the other, from the same row.
     const waiting = live ? threadStopTarget(input) : null;
     return {
-      kind: "needs-you",
+      kind: "asking",
       runId: waiting?.id ?? null,
       stopping: waiting !== null && threadActivity(input) === "stopping",
     };

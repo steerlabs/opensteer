@@ -78,15 +78,20 @@ export class CommandService {
       void settled.catch(() => undefined);
     }
   }
-  createThread(input: Parameters<OpensteerStore["createThread"]>[0]): Promise<{
-    readonly asOfSequence: Sequence;
-    readonly thread: Thread;
-    readonly wasDuplicate: boolean;
-  }> {
+  startThread(input: Parameters<OpensteerStore["startThread"]>[0]) {
     return this.#admission.execute(["personal-task-create"], byteSize(input), async () => {
-      const result = await this.#store.createThread(input);
+      const result = await this.#store.startThread(input);
+      if (!result.wasDuplicate) {
+        this.#onActivity?.();
+        this.#onExecutionQueued(result.thread.environmentId);
+      }
       return result;
     });
+  }
+  createThread(input: Parameters<OpensteerStore["createThread"]>[0]) {
+    return this.#admission.execute(["personal-task-create"], byteSize(input), () =>
+      this.#store.createThread(input),
+    );
   }
   renameThread(input: Parameters<OpensteerStore["renameThread"]>[0]): Promise<{
     readonly asOfSequence: Sequence;
@@ -129,6 +134,7 @@ export class CommandService {
     );
   }
   updateThreadAccessMode(input: {
+    readonly person?: true;
     readonly accessMode: ThreadAccessMode;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
@@ -240,6 +246,7 @@ export class CommandService {
     readonly authority?: import("@opensteer/database").ThreadCallerAuthority;
     readonly idempotencyKey: string;
     readonly requestedBy: UserId;
+    readonly runId?: import("@opensteer/core").RunId | undefined;
     readonly threadId: ThreadId;
   }): Promise<{
     readonly asOfSequence: Sequence;

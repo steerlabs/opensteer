@@ -218,20 +218,12 @@ describe("View → Standard Opensteer", () => {
     const deploymentId = createId("deployment") as DeploymentId;
     const id = "uib_" + crypto.randomUUID();
     showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: id, restoreBuildId: null });
-    expect(visible()).toEqual([
-      "Use Standard Interface…",
-      "Interface Settings…",
-      "Reload Opensteer",
-    ]);
+    expect(visible()).toEqual(["Use Standard…", "Interface Settings…", "Reload Opensteer"]);
     expect(find("standard-opensteer").type).not.toBe("checkbox");
     click("standard-opensteer");
     expect(homeUi.useStandard).toHaveBeenCalledOnce();
     showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: null, restoreBuildId: id });
-    expect(visible()).toEqual([
-      "Restore Custom Interface…",
-      "Interface Settings…",
-      "Reload Opensteer",
-    ]);
+    expect(visible()).toEqual(["Use Custom", "Interface Settings…", "Reload Opensteer"]);
     click("restore-opensteer");
     click("interface-settings");
     expect(homeUi.settings.mock.calls).toEqual([[true], [false]]);
@@ -247,5 +239,24 @@ describe("View → Standard Opensteer", () => {
     createDesktopApplicationMenu({ workspaceContents: () => null });
     const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
     expect(template.some((item) => item.label === "View")).toBe(false);
+  });
+
+  it("keeps the Remove Browser Exit menu item hidden until this Mac is chosen", () => {
+    const forget = vi.fn();
+    createDesktopApplicationMenu({
+      workspaceContents: () => null,
+      exit: { visible: false, forget },
+    });
+    const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
+    const appMenu = template.find((item) => item.role === "appMenu");
+    if (process.platform !== "darwin") {
+      expect(appMenu).toBeUndefined();
+      return;
+    }
+    const submenu = (appMenu?.submenu ?? []) as MenuItemConstructorOptions[];
+    const item = submenu.find((entry) => entry.id === "forget-browser-exit");
+    expect(item?.label).toBe("Remove Browser Exit from This Mac");
+    expect(item?.visible).toBe(false);
+    expect(forget).not.toHaveBeenCalled();
   });
 });

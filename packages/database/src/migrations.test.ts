@@ -71,6 +71,13 @@ import {
   devicePermissionRequestsMigrationName,
   mainComputerStatusFeedMigrationName,
   restorePauseMigrationName,
+  runStartProofMigrationName,
+  waitingCountContractMigrationName,
+  backgroundWorkMigrationName,
+  taskListMigrationName,
+  messageExecutionMigrationName,
+  uiSelectionMigrationName,
+  extraModelsMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
@@ -281,6 +288,14 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     devicePermissionRequestsMigrationName,
     mainComputerStatusFeedMigrationName,
     restorePauseMigrationName,
+    runStartProofMigrationName,
+    messageExecutionMigrationName,
+    extraModelsMigrationName,
+    waitingCountContractMigrationName,
+    uiSelectionMigrationName,
+    backgroundWorkMigrationName,
+    taskListMigrationName,
+    "0256_task_history",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

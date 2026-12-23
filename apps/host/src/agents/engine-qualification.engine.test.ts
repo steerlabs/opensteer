@@ -1489,7 +1489,6 @@ describe("live Home handoff between native engines", () => {
       .executeTakeFirstOrThrow();
     expect(firstSession.providerSessionReference).toEqual(expect.any(String));
     await stack.updateThreadExecution(threadId, claudeSelection, {
-      expectedProviderSessionId: firstSession.id,
       harnessInstanceId: claudeHarnessId,
     });
     const handoffCode = randomUUID();
@@ -1507,7 +1506,6 @@ describe("live Home handoff between native engines", () => {
     expect(secondRun.initialContext?.messageIds).toContain(firstRun.seedInputId);
     expect(secondRun.initialContext?.messageIds).not.toContain(secondRun.seedInputId);
     await stack.updateThreadExecution(threadId, codexSelection, {
-      expectedProviderSessionId: secondRun.providerSessionId,
       harnessInstanceId: stack.harnessInstanceId,
     });
     const third = await stack.sendMessage({

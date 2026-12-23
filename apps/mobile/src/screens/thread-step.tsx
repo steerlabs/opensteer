@@ -18,6 +18,7 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
+import { FileDiffView } from "../thread/file-diff-view.js";
 import { useNodeWatch } from "../thread/node-watch.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
@@ -147,6 +148,9 @@ function ToolDetail(props: {
         </AppText>
       ) : null}
       {body.command !== null ? <Verbatim label="Command" text={body.command} /> : null}
+      {body.files.map((file, index) => (
+        <FileDiffView file={file} key={`${index}:${file.path}`} />
+      ))}
       {body.argumentsText ? (
         <Verbatim collapsed={body.collapsed} label="Input" text={body.argumentsText} />
       ) : null}
@@ -163,7 +167,7 @@ function ToolDetail(props: {
         />
       ) : body.output ? (
         <Verbatim collapsed={body.collapsed} label={body.outputLabel} text={body.output} />
-      ) : tool.state === "running" || body.summary ? null : (
+      ) : tool.state === "running" || body.summary || body.files.length > 0 ? null : (
         <AppText role="secondary" tone="muted">
           No output
         </AppText>

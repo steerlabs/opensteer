@@ -11,7 +11,6 @@ import { phoneEnrollmentHost } from "./phone-enrollment-host.js";
 
 export type PhoneConnectionPort = Pick<
   PhoneBrowserNativePort,
-  | "initialize"
   | "fence"
   | "setForeground"
   | "onEvent"
@@ -19,7 +18,10 @@ export type PhoneConnectionPort = Pick<
   | "commitAttach"
   | "sendRelay"
   | "closeChannel"
->;
+> & {
+  /** Reads what the browser proved it can do. */
+  readonly initialize: PhoneBrowserNativePort["qualify"];
+};
 
 interface NativePhoneConnection extends Omit<PhoneConnectionPort, "onEvent" | "sendRelay"> {
   sendRelay(input: { readonly epoch: number; readonly message: string }): Promise<void>;

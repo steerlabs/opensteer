@@ -742,7 +742,24 @@ const migrationProvider = {
           `.execute(db);
         },
       },
-      "0077_personal_linux_home_machine": {
+      "0077_lock_session_refresh_tokens_in_order": {
+        async up(db) {
+          // The trigger names legacy grants. ON DELETE SET NULL then touches every token
+          // for this session, so take them all in id order before either write.
+          await sql`create or replace function public.name_legacy_app_grants() returns trigger
+            language plpgsql as $$
+            begin
+              perform 1 from public.oauth_refresh_token
+                where session_id = old.id order by id for no key update;
+              update public.oauth_refresh_token
+                set authorization_code_id = 'legacy:' || client_id || ':' || old.id
+                where session_id = old.id and authorization_code_id is null;
+              return old;
+            end
+            $$`.execute(db);
+        },
+      },
+      "0078_personal_linux_home_machine": {
         // 0069 kept a personal computer's Home in a shared cluster. It has a machine and a disk of
         // its own again, whose snapshots are its backups.
         up: async (db) => {
@@ -754,7 +771,7 @@ const migrationProvider = {
         },
       },
       // Nullable without a default: nothing is rewritten, and an Account of before reads past it.
-      "0078_main_computer_work_ready": {
+      "0079_main_computer_work_ready": {
         up: async (db) => {
           await sql`
             set local lock_timeout = '10s';

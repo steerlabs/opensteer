@@ -427,9 +427,10 @@ test("directory packaging keeps notarization and the final public archive and ve
     verify,
     /ditto -c -k --sequesterRsrc --keepParent "\$app" "\$RUNNER_TEMP\/Opensteer.zip"/,
   );
+  // The archive is rewritten before `prepare` checks it, so what ships is what was verified.
   assert.match(
     workflow.jobs.build.steps.find((step) => step.name === "Prepare checked release bytes").run,
-    /--app-zip "\$RUNNER_TEMP\/Opensteer.zip"/,
+    /desktop-update-archive\.ts "\$RUNNER_TEMP\/Opensteer\.zip"\n[^]*prepare [^]*--app-zip "\$RUNNER_TEMP\/Opensteer\.zip"/,
   );
 });
 test("signing puts its ephemeral keychain on the user search list before building", () => {

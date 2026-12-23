@@ -57,6 +57,8 @@ type FakeTab = {
   metadata: NativeTabMetadata;
   loads: number;
   form: string;
+  /** When it was last put away, which decides the first to go. */
+  putAway: number;
 };
 
 export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
@@ -92,6 +94,7 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   mountError: PhoneBrowserError | null = null;
   #next = 0;
   #covered: string | null = null;
+  #putAways = 0;
   readonly qualification: NativeQualification;
 
   constructor(
@@ -176,7 +179,8 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     return this.epoch;
   }
   #check(input: Epoch, method: string): void {
-    if (input.epoch !== this.epoch) throw new PhoneBrowserError("forbidden", "Stale native epoch.");
+    if (input.epoch !== this.epoch)
+      throw new PhoneBrowserError("target-suspended", "Stale native epoch.", "stale-epoch");
     this.calls.push({ method, input });
   }
   #tab(input: NativeTabRef, method: string): FakeTab {
@@ -196,8 +200,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       throw new PhoneBrowserError("stale-geometry", "Stale native geometry.");
     return tab;
   }
-  async initialize(input: Input<"initialize">) {
+  async initialize(input: Input<"initialize">): Promise<NativeQualification> {
     this.#check(input, "initialize");
+    return this.qualification;
+  }
+  async qualify(input: Input<"qualify">) {
+    this.#check(input, "qualify");
     return this.qualification;
   }
   async setForeground(input: Input<"setForeground">) {
@@ -377,9 +385,36 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       state: input.state,
       loads: 1,
       form: "",
+      putAway: ++this.#putAways,
     });
     if (input.state === "live") this.#covered = input.tabId;
+    else this.#makeRoom();
     return metadata;
+  }
+  /** Native alone keeps the limit, and says which page it let go. */
+  #makeRoom(): void {
+    const tabs = [...this.tabs.entries()];
+    const retained = tabs
+      .filter(([, tab]) => tab.state === "retained")
+      .sort(([, left], [, right]) => left.putAway - right.putAway);
+    const room = tabs.some(([, tab]) => tab.mounted) ? 4 : 5;
+    for (const [tabId, tab] of retained.slice(0, Math.max(0, retained.length - room))) {
+      tab.state = "discarded";
+      tab.metadata = {
+        ...tab.metadata,
+        revision: tab.metadata.revision + 1,
+        residency: "discarded",
+      };
+      const { sessionId, metadata } = tab;
+      void this.emit({
+        type: "tabChanged",
+        epoch: this.epoch,
+        sessionId,
+        tabId,
+        generation: metadata.generation,
+        metadata,
+      });
+    }
   }
   async destroyTab(input: Input<"destroyTab">) {
     this.#tab(input, "destroyTab");
@@ -389,8 +424,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     if (this.#covered === input.tabId) this.#covered = null;
   }
   async suspendTab(input: Input<"suspendTab">) {
-    this.#tab(input, "suspendTab").state = input.state;
+    const tab = this.#tab(input, "suspendTab");
+    tab.state = input.state;
+    tab.mounted = false;
+    tab.putAway = ++this.#putAways;
     if (this.#covered === input.tabId) this.#covered = null;
+    this.#makeRoom();
   }
   async resumeTab(input: Input<"resumeTab">) {
     const tab = this.#tab(input, "resumeTab");
@@ -399,8 +438,9 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   }
   #activate(tab: FakeTab) {
     if (tab.state === "discarded") {
+      const { residency: _discarded, ...metadata } = tab.metadata;
       tab.metadata = {
-        ...tab.metadata,
+        ...metadata,
         generation: ++this.#next,
         revision: 1,
         documentId: `document-${this.#next}`,
@@ -419,9 +459,18 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     if (input.presentationGeneration < tab.presentationGeneration)
       throw new PhoneBrowserError("not-actionable", "The presentation was superseded.");
     tab.presentationGeneration = input.presentationGeneration;
+    // One page is shown at a time: the last one gives way.
+    for (const other of this.tabs.values())
+      if (input.interactive && other !== tab && other.mounted) {
+        other.mounted = false;
+        other.state = "retained";
+        other.putAway = ++this.#putAways;
+      }
     tab.mounted = input.interactive;
     if (this.#covered === input.tabId) this.#covered = null;
-    return this.#activate(tab);
+    const metadata = this.#activate(tab);
+    this.#makeRoom();
+    return metadata;
   }
   async unmountTab(input: Input<"unmountTab">) {
     this.#tab(input, "unmountTab").mounted = false;

@@ -7,6 +7,7 @@ import {
   initializeMessageOutbox,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
+  heldThread,
   type MessageOutboxStorage,
 } from "@opensteer/client/host";
 import {
@@ -27,6 +28,8 @@ import {
 } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { homeDraftId } from "../home/home-draft.js";
+import type { LocalAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
 import type { NotificationPreviews } from "../notifications/notification-preview.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
 import { hostKeyFingerprint, isSameHost } from "@opensteer/deployment-authority";
@@ -221,9 +224,10 @@ async function dispatchWithin(
 }
 
 export interface MobileClientOptions {
+  readonly clearPhoneBrowser?: (id: DeploymentId) => void;
   readonly afterMessageSent?: () => void;
   readonly forgetMessageFiles?: (
-    scope: { readonly deploymentId: string; readonly userId: string; readonly threadId: string },
+    scope: LocalAttachmentDraftScope,
     uris: readonly (string | null)[],
   ) => void | Promise<void>;
   readonly notificationPreviews?: NotificationPreviews | null;
@@ -425,9 +429,11 @@ export class MobileClient {
     storageFailure: null,
   };
 
+  readonly #clearPhoneBrowser: MobileClientOptions["clearPhoneBrowser"];
   readonly #afterMessageSent: MobileClientOptions["afterMessageSent"];
   readonly #forgetMessageFiles: MobileClientOptions["forgetMessageFiles"];
   constructor(options: MobileClientOptions) {
+    this.#clearPhoneBrowser = options.clearPhoneBrowser;
     this.#afterMessageSent = options.afterMessageSent;
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
@@ -502,6 +508,7 @@ export class MobileClient {
       };
       this.#detach.push(options.lifecycle.onBackground(flush));
       if (options.lifecycle.onFreeze) this.#detach.push(options.lifecycle.onFreeze(flush));
+      if (options.lifecycle.onInactive) this.#detach.push(options.lifecycle.onInactive(flush));
     }
     this.#authStore = createSecureAuthStore(options.records, (error) =>
       this.#recordLoginIdFailure(error),
@@ -921,8 +928,9 @@ export class MobileClient {
     // Another owner's Opensteer an older catalog kept goes with its login on this phone.
     for (const deploymentId of this.catalog.memberDeploymentIdsLeftOut())
       await this.sessions.clear(deploymentId);
+    // Removed while the app was not running: its login and what it saved go before anything opens.
     const removed = this.#iphoneApps?.removedDeploymentId?.();
-    if (removed) this.#signedOut.add(removed);
+    if (removed) await this.markRemoved(removed);
     this.#selectionPreference = remembered;
     this.#selectionFileLoaded = true;
     if (this.#seed.length > 0 && catalog.deployments.length === 0) {
@@ -1096,15 +1104,14 @@ export class MobileClient {
     return this.#operations.run(async () => {
       await previewCleanup;
       await invalidation;
-      if (
-        !this.#state.catalog.deployments.some(
-          ({ authority }) => authority.document.deploymentId === id,
-        )
-      ) {
+      const { deployments } = await this.catalog.load();
+      if (!deployments.some(({ authority }) => authority.document.deploymentId === id)) {
         await this.#signedOutFile.write(this.#signedOutIds());
         return;
       }
-      await this.#signOutNow(id, { revoke: false, removed: true }).catch(() => this.#republish());
+      await this.#signOutNow(id, { revoke: false, removed: true, waitForRevoke: false }).catch(() =>
+        this.#republish(),
+      );
     });
   }
 
@@ -1440,6 +1447,12 @@ export class MobileClient {
     const attempt = ++this.#accountSignInAttempt;
     this.#publishAccountSignIn({ provider: chosen.success ? chosen.data : null });
     try {
+      // A sign-in this phone couldn't read may simply be back, with no browser to open.
+      if (
+        this.oauth.credentialStorageFailure() &&
+        (await this.oauth.state()).account.status === "signed-in"
+      )
+        return;
       const result = await this.oauth.beginAccountSignIn({
         ...(loginHint ? { loginHint } : {}),
         ...(chosen.success ? { provider: chosen.data } : {}),
@@ -2326,17 +2339,25 @@ export class MobileClient {
         },
       },
       onConfirmed: () => this.#afterMessageSent?.(),
-      onDiscarded: (scope, entry) =>
-        this.#forgetMessageFiles?.(
-          {
-            deploymentId: scope.deploymentId,
-            threadId: entry.command.threadId,
-            userId: scope.viewerId,
-          },
-          entry.localAttachmentUris ?? [],
-        ),
+      onDiscarded: (scope, { command, localAttachmentUris = [] }) => {
+        const { deploymentId, viewerId: userId } = scope;
+        return this.#forgetMessageFiles?.(
+          command.type === "thread.start"
+            ? { deploymentId, draftId: homeDraftId, kind: "new-task", userId }
+            : { deploymentId, threadId: command.threadId, userId },
+          localAttachmentUris,
+        );
+      },
       drafts: {
-        restore: (scope, entry, isCurrent) => this.drafts.restoreMessage(scope, entry, isCurrent),
+        restore: (scope, entry, isCurrent) =>
+          this.drafts.restoreMessage(
+            scope,
+            entry,
+            isCurrent,
+            entry.command.type === "thread.sendMessage"
+              ? heldThread(hostClient.getSnapshot(), entry.command.threadId)?.environmentId
+              : undefined,
+          ),
       },
       ...(this.#connection ? { session: { connection: this.#connection } } : {}),
     });
@@ -2445,10 +2466,17 @@ export class MobileClient {
     this.#locallyActivatedAttempt = this.#attachmentAttempt;
   }
 
-  async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
-    const connection = this.#requireConnection(id);
+  async #signOutNow(
+    id: DeploymentId,
+    options: { revoke: boolean; removed: boolean; waitForRevoke?: boolean } = {
+      revoke: true,
+      removed: false,
+    },
+  ): Promise<void> {
+    const connection = this.#requireConnection(id, await this.catalog.load());
     try {
-      if (usesHostNativeOAuth(connection)) await this.oauth.signOutHost(connection);
+      if (usesHostNativeOAuth(connection))
+        await this.oauth.signOutHost(connection, { removed: options.waitForRevoke === false });
       else {
         if (options.revoke) await this.#revokePersonalSession(connection, options.removed);
         await this.sessions.clear(id);
@@ -2636,6 +2664,7 @@ export class MobileClient {
       this.#state = { ...this.#state, selection: { ...this.#state.selection, hostClient: null } };
       for (const listener of this.#listeners) listener();
     }
+    this.#clearPhoneBrowser?.(id);
     await this.#denials?.invalidate(id);
   }
 
@@ -2969,19 +2998,15 @@ export class MobileClient {
   }
 
   /**
-   * Another personal computer's attention, for the computer list: one request
+   * The Mac another personal computer lives on, for the computer list: one request
    * over that computer's own route and credential, through a client that never
    * opens a socket and is disposed at once. The selection and its attachment
    * are untouched. Unreachable, refused, signed out or slow is null.
    */
-  async readAttention(
+  async readHomeName(
     deploymentId: DeploymentId | string,
     deadlineMs = 3_000,
-  ): Promise<{
-    readonly homeName?: string | null | undefined;
-    readonly needsYou: number;
-    readonly unread: boolean;
-  } | null> {
+  ): Promise<string | null> {
     const id = DeploymentIdSchema.parse(deploymentId);
     // The computer on screen answers from its own snapshot.
     if (id === this.#state.selection.deploymentId || id === this.#attachedDeploymentId) return null;
@@ -2999,7 +3024,7 @@ export class MobileClient {
           timeoutError: () => new Error("The computer did not answer in time."),
         },
       );
-      return result.ok ? result.data : null;
+      return result.ok ? (result.data.homeName ?? null) : null;
     } catch {
       return null;
     } finally {

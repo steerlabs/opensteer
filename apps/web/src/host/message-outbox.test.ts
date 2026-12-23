@@ -13,9 +13,10 @@ import {
   createMessageOutboxStorage,
   hostMessageOutbox,
   disposeMessageOutbox,
+  type StoredCommand,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { clientLoginId, createId } from "@opensteer/core";
+import { clientLoginId, createId, ModelSelectionSchema } from "@opensteer/core";
 
 import {
   composerDraftKey,
@@ -37,7 +38,7 @@ it("queues an explicit context boundary without compacting the previous session"
     freshContext: true,
     compaction: "compactFirst",
   });
-  expect(command).toMatchObject({ delivery: "queue", freshContext: true });
+  expect(command).toMatchObject({ delivery: "auto", freshContext: true });
   expect(command).not.toHaveProperty("compaction");
 });
 
@@ -49,7 +50,7 @@ it("persists and sends messages through IndexedDB without Web Locks", async () =
   const session = controlledClientSession();
   session.change({ phase: "recovering" });
   const storage = createMessageOutboxStorage(browserMessageRecords());
-  const acknowledgement = Promise.withResolvers<{ messageId: string }>();
+  const acknowledgement = Promise.withResolvers<{ messageId: string; threadId: string }>();
   const dispatch = vi.fn(() => acknowledgement.promise);
   const outbox = createMessageOutbox({
     session,
@@ -69,10 +70,10 @@ it("persists and sends messages through IndexedDB without Web Locks", async () =
     expect(dispatch).not.toHaveBeenCalled();
     session.change({ phase: "ready", readyRevision: 2 });
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), { timeout: 1_000 });
-    acknowledgement.resolve({ messageId: "ack" });
+    acknowledgement.resolve({ messageId: "ack", threadId: "thread" });
     await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]), { timeout: 1_000 });
   } finally {
-    acknowledgement.resolve({ messageId: "ack" });
+    acknowledgement.resolve({ messageId: "ack", threadId: "thread" });
     outbox.dispose();
   }
 });
@@ -102,7 +103,7 @@ it("fences a paused dispatch in another window after a refusal is edited", async
   };
   const acknowledgement = Promise.withResolvers<never>();
   const sentA = vi.fn(() => acknowledgement.promise);
-  const sentB = vi.fn(async () => ({ messageId: "delivered" }));
+  const sentB = vi.fn(async () => ({ messageId: "delivered", threadId: "thread" }));
   const drafts = { restore: async () => "restored" as const };
   const writer = createMessageOutbox({ session: a, storage: first, dispatch: sentA, drafts });
   const reader = createMessageOutbox({ session: b, storage: second, dispatch: sentB, drafts });
@@ -164,8 +165,8 @@ it("allows a replay after lease expiry, while a delayed original still fences ta
     loginId: clientLoginId("outstanding-send"),
   };
   for (const session of [first, second]) session.change({ scope, phase: "recovering" });
-  const firstReply = Promise.withResolvers<{ messageId: string }>();
-  const secondReply = Promise.withResolvers<{ messageId: string }>();
+  const firstReply = Promise.withResolvers<{ messageId: string; threadId: string }>();
+  const secondReply = Promise.withResolvers<{ messageId: string; threadId: string }>();
   const sendA = vi.fn(() => firstReply.promise);
   const sendB = vi.fn(() => secondReply.promise);
   const restore = vi.fn(async () => "restored" as const);
@@ -219,12 +220,12 @@ it("allows a replay after lease expiry, while a delayed original still fences ta
     expect(restore).not.toHaveBeenCalled();
     expect(await firstStorage.load(scope)).toHaveLength(1);
 
-    firstReply.resolve({ messageId: "confirmed-by-the-original" });
+    firstReply.resolve({ messageId: "confirmed-by-the-original", threadId: "thread" });
     await vi.waitFor(() => expect(a.getSnapshot().messages).toEqual([]), { timeout: 1000 });
     expect(await firstStorage.load(scope)).toEqual([]);
   } finally {
-    firstReply.resolve({ messageId: "finished-a" });
-    secondReply.resolve({ messageId: "finished-b" });
+    firstReply.resolve({ messageId: "finished-a", threadId: "thread" });
+    secondReply.resolve({ messageId: "finished-b", threadId: "thread" });
     a.dispose();
     b.dispose();
   }
@@ -244,7 +245,7 @@ it("keeps a shared take-back fenced when one window cannot restore its copy", as
   for (const session of [first, second]) session.change({ scope, phase: "recovering" });
   const occupied = Promise.withResolvers<"occupied">();
   const restored = Promise.withResolvers<"restored">();
-  const dispatch = vi.fn(async () => ({ messageId: "should-not-send" }));
+  const dispatch = vi.fn(async () => ({ messageId: "should-not-send", threadId: "thread" }));
   const outbox = (session: typeof first, restore: () => Promise<"occupied" | "restored">) =>
     createMessageOutbox({
       session,
@@ -306,7 +307,7 @@ it("allocates distinct send order inside IndexedDB for two writers with the same
       body: localId,
       attachments: [],
       idempotencyKey: localId,
-    }),
+    }) as StoredCommand,
   });
   await Promise.all([
     one.put(scope, row("z-first"), { append: true }),
@@ -334,7 +335,7 @@ it.each(["foreground", "recovery"] as const)(
     session.change({
       scope: { ...session.connection.getSnapshot().scope!, loginId: clientLoginId(wake) },
     });
-    const dispatch = vi.fn(async () => ({ messageId: "delivered" }));
+    const dispatch = vi.fn(async () => ({ messageId: "delivered", threadId: "thread" }));
     const reader = createMessageOutbox({
       session,
       dispatch,
@@ -354,7 +355,7 @@ it.each(["foreground", "recovery"] as const)(
       });
       await writer.put(scope, {
         localId: command.idempotencyKey,
-        command,
+        command: command as StoredCommand,
         phase: "waiting",
         attempted: false,
         createdAt: new Date().toISOString(),
@@ -486,6 +487,16 @@ describe("Edit's hand-back to the composer draft", () => {
       type: "artifact" as const,
     };
     const quotedMessageId = createId("message");
+    const environmentId = createId("environment");
+    const execution = {
+      accessMode: "approval-required" as const,
+      harnessInstanceId: createId("harnessInstance"),
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "muse",
+        options: {},
+        providerId: "meta",
+      }),
+    };
     const entry = {
       localId: "queued",
       command: {
@@ -494,6 +505,7 @@ describe("Edit's hand-back to the composer draft", () => {
         idempotencyKey: "queued",
         quotedMessageId,
         threadId,
+        execution,
         type: "thread.sendMessage" as const,
       },
       createdAt: new Date().toISOString(),
@@ -504,15 +516,24 @@ describe("Edit's hand-back to the composer draft", () => {
     drafts.update(key, {
       quote: { messageId: createId("message"), attribution: "Other", excerpt: "Other" },
     });
-    expect(restoreComposerDraft(drafts, scope, entry)).toBe("occupied");
+    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("occupied");
     expect(drafts.read(key)?.text).toBe("Newer draft");
     drafts.update(key, { quote: null });
-    expect(restoreComposerDraft(drafts, scope, entry)).toBe("restored");
-    expect(restoreComposerDraft(drafts, scope, entry)).toBe("restored");
+    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("restored");
+    expect(restoreComposerDraft(drafts, scope, entry, () => environmentId)).toBe("restored");
     expect(drafts.read(key)).toMatchObject({
       files: [{ part: file }],
       quote: { messageId: quotedMessageId },
       text: "Queued words\n\nNewer draft",
+      // The AI it was sent with is its draft's pick again, on the computer the task runs on.
+      pick: {
+        accessMode: "approval-required",
+        selection: {
+          environmentId,
+          harnessInstanceId: execution.harnessInstanceId,
+          modelSelection: execution.modelSelection,
+        },
+      },
     });
   });
 });

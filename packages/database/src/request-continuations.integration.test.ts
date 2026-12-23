@@ -238,7 +238,7 @@ describeStore("Request continuation admission", (it) => {
         .where("kind", "=", "status")
         .execute();
       expect(notices).toHaveLength(1);
-      expect(JSON.stringify(notices)).toContain("This task needs you:");
+      expect(JSON.stringify(notices)).toContain("Waiting for an answer:");
       expect(JSON.stringify(notices)).toContain(fixture.thread.id);
     });
   }
@@ -445,7 +445,14 @@ describeStore("Request continuation admission", (it) => {
           },
         },
       });
-    expect(await store.requests.markToolDelivered(held.request.id, claims)).toBe("delivered");
+    const revision = (await store.requests.revision(held.request.id))!;
+    const claim = (expected: string, signal?: AbortSignal) =>
+      store.requests.markToolDelivered(held.request.id, claims, { revision: expected, signal });
+    expect(await claim((BigInt(revision) + 1n).toString())).toBe("refused");
+    await expect(claim(revision, AbortSignal.abort(new Error("read cancelled")))).rejects.toThrow(
+      "read cancelled",
+    );
+    expect(await claim(revision)).toBe("delivered");
     expect(await store.requests.markToolDelivered(held.request.id, claims)).toBe(
       "already-delivered",
     );

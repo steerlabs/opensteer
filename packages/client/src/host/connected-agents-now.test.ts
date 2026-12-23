@@ -21,7 +21,7 @@ const seed = mockAgentWork({
   now,
   userId: "usr_0192f4a1-0000-4000-8000-000000000001",
   connections,
-  livePanel: "needs-you",
+  livePanel: "asking",
 });
 const grok = mockAgentWorkAgents.waiting;
 const claude = mockAgentWorkAgents.working;
@@ -63,14 +63,16 @@ const view = (agentLive: Record<string, AgentLive>, waitingRequests: WaitingRequ
   connectedAgentsNow({ agentLive, waitingRequests });
 
 describe("connected agents now", () => {
-  it("lists the agent asking first, then those at work, then the quiet ones, each once", () => {
+  it("lists each agent once, in an order that stays whatever it does", () => {
     const result = view(byAgent(live(chatgpt, { acting: false }), live(grok), live(claude)), [
       request,
     ]);
     expect(result.map(({ connectionId, state }) => [connectionId, state])).toEqual([
-      [claude, "needs-you"],
-      [grok, "working"],
-      [chatgpt, "quiet"],
+      ...[
+        [claude, "asking"],
+        [grok, "working"],
+        [chatgpt, "quiet"],
+      ].sort(([left], [right]) => left!.localeCompare(right!)),
     ]);
     expect(view({})).toEqual([]);
   });
@@ -135,7 +137,7 @@ describe("connected agents now", () => {
     const result = view(byAgent(live(claude)), [later, request]);
     expect(result).toMatchObject([
       {
-        state: "needs-you",
+        state: "asking",
         places: [{ name: "Travel", device: { name: "Studio Mac" } }],
         action: "Run a script in Travel?",
         waiting: request,
@@ -154,7 +156,7 @@ describe("connected agents now", () => {
       },
     };
     expect(view({}, [request, taskAsk])).toMatchObject([
-      { connectionId: claude, state: "needs-you", lastActivityAt: null },
+      { connectionId: claude, state: "asking", lastActivityAt: null },
     ]);
   });
 

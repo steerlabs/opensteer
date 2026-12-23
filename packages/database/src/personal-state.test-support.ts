@@ -73,7 +73,6 @@ export async function preparePersonalConversion(
         retainedChangeCount: 0,
         resourceRevisions: emptyPersonalResourceRevisions,
         pendingRequestCount: 0,
-        needsYouCount: 0,
         unreadTaskCount: 0,
       })
       .execute();

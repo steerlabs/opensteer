@@ -42,6 +42,7 @@ vi.mock("react-native", () => {
     FlatList: (props: {
       readonly data: readonly unknown[];
       readonly keyExtractor: (item: never) => string;
+      readonly ListFooterComponent?: ReactNode;
       readonly ListHeaderComponent?: ReactNode;
       readonly renderItem: (info: { item: never; index: number }) => ReactNode;
     }) => (
@@ -52,6 +53,7 @@ vi.mock("react-native", () => {
             {props.renderItem({ index, item: item as never })}
           </div>
         ))}
+        {props.ListFooterComponent}
       </div>
     ),
     Keyboard: { dismiss: vi.fn() },
@@ -282,7 +284,7 @@ describe("Running now on a phone", () => {
     expect(container.querySelector("button")).not.toBeNull();
   });
 
-  it("says one needs the reader, and never offers Stop on a question", async () => {
+  it("leaves a question to the task, and never offers Stop on one", async () => {
     const { hostClient, threadId } = await scene("needs");
     const capsule = render(
       <RunningNowCapsule
@@ -293,7 +295,7 @@ describe("Running now on a phone", () => {
         threadId={threadId}
       />,
     );
-    expect(labels(capsule)[0]).toMatch(/^Running now: \d subagents, 2 asking/u);
+    expect(labels(capsule)[0]).toMatch(/^Running now: \d subagents, 1 working/u);
     const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
     const audit = labels(sheet).find((label) => label.startsWith("Subagent Audit mobile CSS"))!;
     expect(audit).toMatch(/, Asking, /u);
@@ -325,6 +327,43 @@ describe("Running now on a phone", () => {
     });
   });
 
+  it("shows the latest output of what outlived a reply, and stops it", async () => {
+    const { hostClient, move, snapshot, threadId } = await scene("finished");
+    const stopBackgroundWork = vi.fn(async () => undefined);
+    Object.assign(hostClient, {
+      readBackgroundWork: async () => new Map([["server", "ready\n"]]),
+      stopBackgroundWork,
+    });
+    const leave = (stopping?: true) =>
+      move({
+        ...snapshot(),
+        threads: snapshot().threads.map((thread) =>
+          thread.id === threadId
+            ? {
+                ...thread,
+                backgroundWork: {
+                  items: [{ id: "server", kind: "command", label: "npm run dev" }],
+                  ...(stopping ? { stopping } : {}),
+                },
+              }
+            : thread,
+        ),
+      });
+    leave();
+    const container = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
+    const press = (name: string) =>
+      act(async () =>
+        container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click(),
+      );
+    expect(container.textContent).not.toContain("ready");
+    await press("Command npm run dev, running in the background");
+    await vi.waitFor(() => expect(container.textContent).toContain("ready"));
+    await press("Stop");
+    expect(stopBackgroundWork).toHaveBeenCalledExactlyOnceWith(threadId);
+    leave(true);
+    expect(labels(container)).toContain("Command npm run dev, stopping");
+  });
+
   it("closes itself once nothing runs", async () => {
     const { settle, threadId } = await scene("three");
     render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
@@ -349,7 +388,7 @@ describe("Running now on a phone", () => {
     }
   });
 
-  it("lists a task an automation of the conversation handed out, first while it needs the reader, and says so in amber", async () => {
+  it("lists a task an automation of the conversation handed out, where it was handed out, and says it asks", async () => {
     const { hostClient, move, snapshot, task, threadId } = await handedOut();
     const other = snapshot().threads.find(({ title }) => title === "Review storage integration")!;
     // A task its Run handed out and one an automation did: Running now's own model lists only the first.
@@ -381,16 +420,14 @@ describe("Running now on a phone", () => {
         threadId={threadId}
       />,
     );
-    expect(labels(capsule)[0]).toBe("Running now: 2 tasks, 1 asking, 1 working. Show the list");
-    // The reader's attention, as the app draws it everywhere: amber, on the mark of the one asking.
-    expect(capsule.querySelector('[data-dot="amber"]')).not.toBeNull();
+    expect(labels(capsule)[0]).toBe("Running now: 2 tasks, 1 working. Show the list");
     const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
     const tasks = labels(sheet).filter((label) => label.startsWith("Task "));
     expect(tasks.map((label) => label.split(",").slice(0, 2).join(","))).toEqual([
-      "Task Book a table for Friday, Asking",
       `Task ${other.title}, Working`,
+      "Task Book a table for Friday, Asking",
     ]);
-    act(() => sheet.querySelector<HTMLButtonElement>(`button[aria-label="${tasks[0]}"]`)!.click());
+    act(() => sheet.querySelector<HTMLButtonElement>(`button[aria-label="${tasks[1]}"]`)!.click());
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "Thread",
       params: { deploymentId, threadId: task.workerThread.id },

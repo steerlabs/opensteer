@@ -9,6 +9,7 @@ import { createId, TabIdSchema, type Tab } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { testDeploymentConnection } from "../test-support/deployment-fixtures.js";
 import { browserLoginId, BrowserResume } from "./browser-resume.js";
+import { rememberOpener } from "./browser/popup-openers.js";
 import { selectedTabParams } from "./browser/surface-route.js";
 import { describeDeploymentRow } from "./client/deployment-rows.js";
 import type { MobileSelection } from "./client/mobile-client.js";
@@ -31,7 +32,12 @@ const grid = showing(task, "Tabs");
 const page = {
   key: "page",
   name: "WorkspaceBrowser",
-  params: { deploymentId, tabId: tab.tabId, arrival: "card", editAddress: true },
+  params: {
+    deploymentId,
+    tabId: tab.tabId,
+    arrival: "card",
+    goTo: { typed: true, url: "https://example.org/" },
+  },
 };
 const gridRoot = {
   index: 0,
@@ -258,12 +264,27 @@ describe("browser launch preference", () => {
     expect((await coldStart()).initialState(selection, login)).toEqual(gridRoot);
   });
 
+  it("comes back to a tab the person opened from a link, as to any other", async () => {
+    const { resume, selection, host } = fixture();
+    const linked = tabFixture({ ...tab, tabId: TabIdSchema.parse("linked") });
+    host.tabs.upsertLocalTab(linked);
+    rememberOpener(selection.hostClient!, linked.tabId, tab.tabId, { popup: false });
+    const shown = { ...page, params: { ...page.params, tabId: linked.tabId } };
+    await resume.record(stack(grid, shown), selection, login);
+    expect(resume.initialState(selection, login).routes.at(-1)).toMatchObject({
+      params: { tabId: linked.tabId },
+    });
+  });
+
   it("never replays new-tab, popup or sheet actions, and keeps task navigation separate", async () => {
-    const { resume, selection } = fixture();
+    const { resume, selection, host } = fixture();
+    const popup = tabFixture({ ...tab, tabId: TabIdSchema.parse("popup") });
+    host.tabs.upsertLocalTab(popup);
+    rememberOpener(selection.hostClient!, popup.tabId, tab.tabId);
     const thread = { key: "task", name: "Thread", params: { deploymentId, threadId: "t" } };
     for (const state of [
-      stack(grid, { key: "new", name: "OpenApp" }),
-      stack(grid, page, { ...page, key: "popup", params: { ...page.params, popup: true } }),
+      stack(grid, { key: "search", name: "BrowserSearch" }),
+      stack(grid, { ...page, params: { ...page.params, tabId: popup.tabId } }),
       stack(task, thread, { key: "tabs", name: "ThreadTabs" }),
       stack(grid, page, thread),
       stack(task, thread, page, { key: "sheet", name: "BrowserTabs" }),
@@ -319,12 +340,18 @@ describe("browser launch preference", () => {
     expect(await launch()).toEqual(deploymentRoot(deploymentId));
   });
 
-  it("keeps the tab sheet's browser context through New tab and subsequent pages", async () => {
+  it("keeps the tab sheet's browser context through its search and subsequent pages", async () => {
     const { resume, selection, coldStart } = fixture();
     const thread = { key: "task", name: "Thread" };
     const direct = { ...page, key: "opener", params: { deploymentId, tabId: "direct" } };
     await resume.record(
-      stack(task, thread, direct, { key: "new", name: "OpenApp" }),
+      stack(
+        task,
+        thread,
+        direct,
+        { key: "sheet", name: "BrowserTabs" },
+        { key: "search", name: "BrowserSearch" },
+      ),
       selection,
       login,
     );

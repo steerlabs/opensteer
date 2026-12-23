@@ -21,7 +21,7 @@ import {
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { appleOrigin } from "./apple-sign-in.js";
@@ -251,6 +251,38 @@ export function createControlPlaneAuth(
             binding: createHash("sha256").update(id).digest("base64url"),
             seconds: 24 * 60 * 60,
           };
+        },
+        // A refused renewal can retire several generations. Lock them in the same order
+        // as sign-out, and repeat in separate transactions until a pass finds none so a
+        // successor committed while an earlier pass waited is retired in id order too.
+        deleteRefreshTokens: async (grant) => {
+          const scope =
+            "authorizationCodeId" in grant
+              ? { authorizationCodeId: grant.authorizationCodeId }
+              : {
+                  clientId: grant.clientId,
+                  userId: ControlPlaneAccountIdSchema.parse(grant.userId),
+                };
+          let deleted = 0;
+          do {
+            deleted = await database.transaction().execute(async (tx) => {
+              const tokens = tx.selectFrom("oauthRefreshToken").select("id");
+              const family =
+                "authorizationCodeId" in scope
+                  ? tokens.where("authorizationCodeId", "=", scope.authorizationCodeId)
+                  : tokens
+                      .where("clientId", "=", scope.clientId)
+                      .where("userId", "=", scope.userId);
+              // FOR UPDATE: these rows are about to be deleted.
+              const locked = await family.orderBy("id").forUpdate().execute();
+              if (!locked.length) return 0;
+              await tx
+                .deleteFrom("oauthRefreshToken")
+                .where(sql<boolean>`id = any(${locked.map(({ id }) => id)}::text[])`)
+                .execute();
+              return locked.length;
+            });
+          } while (deleted > 0);
         },
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
         schema: {

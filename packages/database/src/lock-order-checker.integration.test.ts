@@ -515,6 +515,82 @@ integration("PostgreSQL global lock order checker", () => {
       await client.query("rollback");
     }
   });
+  it("checks a lone statement of product code as a transaction of its own", async () => {
+    const product = (text: string) =>
+      // The statement's own frames are this test's, so its origin is given.
+      checker.issuedByProduct(() => client.query(text));
+    const names = async () =>
+      (await client.query("select name from threads order by id")).rows.map(({ name }) => name);
+    const before = await names();
+    await expect(product("update threads set name='lone'")).rejects.toThrow(
+      /unordered multi-row threads/isu,
+    );
+    // Refused, it is undone, and leaves no transaction open behind it.
+    expect(await names()).toEqual(before);
+    expect((await client.query("select pg_current_xact_id_if_assigned() as id")).rows).toEqual([
+      { id: null },
+    ]);
+    await product("update threads set name='lone' where id='a'");
+    expect(await names()).toEqual(["lone", ...before.slice(1)]);
+    await product("select id from threads order by id for no key update");
+    await expect(product("select id from threads for no key update")).rejects.toThrow(
+      /unordered multi-row threads/isu,
+    );
+    // A test arranging its rows is not product code.
+    await client.query("update threads set name=upper(id)");
+  });
+  it("rolls back a lone statement when checker setup fails after BEGIN", async () => {
+    // Shadow the catalog for this session so the checker's first read after BEGIN fails.
+    await client.query("create temporary table pg_attribute (dummy int)");
+    try {
+      await expect(
+        checker.issuedByProduct(() => client.query("update threads set name='x' where id='a'")),
+      ).rejects.toMatchObject({ code: "42703", message: expect.stringContaining("attrelid") });
+      expect(client.getTransactionStatus()).toBe("I");
+    } finally {
+      if (client.getTransactionStatus() !== "I") await client.query("rollback");
+      await client.query("drop table pg_temp.pg_attribute");
+    }
+  });
+  it("checks the engine's qualified table both alone and inside a transaction", async () => {
+    await client.query("create schema plugin_engine");
+    try {
+      await client.query(
+        "create table plugin_engine.plugin_engine_workflow_runs (id text primary key, status text)",
+      );
+      await client.query(
+        "insert into plugin_engine.plugin_engine_workflow_runs values ('b'), ('a')",
+      );
+      const update = "update plugin_engine.plugin_engine_workflow_runs set status='errored'";
+      await expect(checker.issuedByProduct(() => client.query(update))).rejects.toThrow(
+        /unordered multi-row plugin_engine\.plugin_engine_workflow_runs/u,
+      );
+      await client.query("begin");
+      try {
+        await client.query(
+          'select id from "plugin_engine"."plugin_engine_workflow_runs" as runs order by id for no key update of runs',
+        );
+        expect((await client.query(update)).rowCount).toBe(2);
+      } finally {
+        await client.query("rollback");
+      }
+    } finally {
+      await client.query("drop schema plugin_engine cascade");
+    }
+  });
+  it("recognizes test cleanup through the Host database operation budget", async () => {
+    const database = createDatabase({
+      connectionString: process.env.OPENSTEER_TEST_DATABASE_URL!,
+      maxConnections: 1,
+    });
+    try {
+      await sql`create temporary table threads (id text primary key)`.execute(database);
+      await sql`insert into threads values ('a'), ('b')`.execute(database);
+      await database.deleteFrom("threads").execute();
+    } finally {
+      await database.destroy();
+    }
+  });
   it("refuses data-modifying statements whose row locks it cannot see", async () => {
     await client.query("begin");
     try {

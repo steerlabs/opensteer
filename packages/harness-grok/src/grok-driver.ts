@@ -13,6 +13,8 @@ import {
 } from "@opensteer/core";
 import {
   AcpHarnessAdapter,
+  AcpCommandCatalog,
+  closeAcpSessionBestEffort,
   createAcpProtocolClient,
   acpMcpTool,
   normalizeAcpUpdate,
@@ -147,10 +149,8 @@ const initializeTimeoutMs = 20_000;
 const grokRpcTimeoutMs = 60_000;
 const grokSessionLoadTimeoutMs = 90_000;
 const grokInactivityTimeoutMs = 15 * 60_000;
-export const defaultGrokCancelGraceMs = 2_000;
 
 export interface GrokHarnessDependencies {
-  readonly cancelGraceMs?: number;
   readonly executable: string;
   readonly fetch?: typeof fetch;
   readonly protocolLogDirectory?: string;
@@ -159,7 +159,6 @@ export interface GrokHarnessDependencies {
 }
 
 interface ResolvedGrokDependencies {
-  readonly cancelGraceMs: number;
   readonly executable: string;
   readonly fetch: typeof fetch;
   readonly protocolLogDirectory: string | undefined;
@@ -180,7 +179,6 @@ export class GrokHarnessDriver implements HarnessDriver {
 
   constructor(dependencies: GrokHarnessDependencies) {
     this.#dependencies = {
-      cancelGraceMs: dependencies.cancelGraceMs ?? defaultGrokCancelGraceMs,
       executable: dependencies.executable,
       fetch: dependencies.fetch ?? fetch,
       protocolLogDirectory: dependencies.protocolLogDirectory,
@@ -244,7 +242,7 @@ export class GrokHarnessDriver implements HarnessDriver {
       listing = undefined;
     }
 
-    const initialized = await inspectGrokAcp(
+    const { initialized, commands } = await inspectGrokAcp(
       this.#dependencies,
       context.workingDirectory,
       environment.values,
@@ -285,6 +283,7 @@ export class GrokHarnessDriver implements HarnessDriver {
           ...(usage ? { usage } : {}),
         },
       ],
+      commands,
       detail: `Grok ${version} is ready`,
       models,
       setupMethods: grokSetupMethods(context.providerState),
@@ -458,8 +457,6 @@ class GrokHarnessAdapter implements HarnessAdapter {
       HarnessSessionContext,
       Awaited<ReturnType<typeof grokProcessEnvironment>>
     >();
-    const spawnWithCancelGrace: typeof spawnSupervised = (options) =>
-      withGrokCancelGrace(dependencies.spawn(options), dependencies.cancelGraceMs);
     this.#delegate = new AcpHarnessAdapter(
       instanceId,
       {
@@ -493,7 +490,6 @@ class GrokHarnessAdapter implements HarnessAdapter {
             policy: {
               accessModeIds: grokAccessModeIds,
               cancel: {
-                behavior: "cancel-and-kill",
                 metadata: { cancelTrigger: "ctrl_c" },
               },
               clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
@@ -529,7 +525,7 @@ class GrokHarnessAdapter implements HarnessAdapter {
           };
         },
       },
-      { spawn: spawnWithCancelGrace },
+      { spawn: dependencies.spawn },
     );
   }
 
@@ -554,28 +550,6 @@ class GrokHarnessAdapter implements HarnessAdapter {
   close(): Promise<void> {
     return this.#delegate.close();
   }
-}
-
-/**
- * Ensures `cancel-and-kill` gives Grok a bounded SIGTERM grace window to flush
- * state and stop live background subagents instead of force-killing immediately
- * with `terminate(0)`.
- */
-export function withGrokCancelGrace(
-  process: SupervisedProcess,
-  graceMs: number = defaultGrokCancelGraceMs,
-): SupervisedProcess {
-  const minimumGraceMs = Math.max(0, graceMs);
-  return {
-    child: process.child,
-    exited: process.exited,
-    stderr: process.stderr,
-    stdout: process.stdout,
-    terminate: (requestedGraceMs?: number) =>
-      process.terminate(
-        requestedGraceMs === undefined ? undefined : Math.max(requestedGraceMs, minimumGraceMs),
-      ),
-  };
 }
 
 export function grokLaunchArguments(accessMode: ThreadAccessMode): readonly string[] {
@@ -1000,7 +974,8 @@ async function inspectGrokAcp(
   continuationKey: string,
   secrets: readonly string[],
   signal: AbortSignal,
-): Promise<AcpInspectionSnapshot> {
+) {
+  const catalog = new AcpCommandCatalog();
   const protocolLogger = createProviderProtocolLogger({
     directory: dependencies.protocolLogDirectory,
     driver: "grok",
@@ -1026,7 +1001,7 @@ async function inspectGrokAcp(
       readTextFile: async () => {
         throw new OpensteerError({ code: "forbidden", message: "Inspection cannot read files" });
       },
-      update: () => undefined,
+      update: catalog.update,
     },
     process,
     protocolLogger,
@@ -1034,13 +1009,24 @@ async function inspectGrokAcp(
     version: 1,
   });
   try {
-    return await client.initialize({
+    const initialized = await client.initialize({
       capabilities: { elicitation: false, fileSystem: "none", terminal: false },
       deadlineMs: initializeTimeoutMs,
       info: { name: "opensteer", version: "0.0.0" },
       metadata: { clientType: "extension" },
       signal,
     });
+    // Grok can list models before sign-in. Native commands are scoped to an opened session.
+    const session = await client
+      .newSession(
+        { cwd, additionalDirectories: [], mcpServers: [] },
+        AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+      )
+      .catch(() => undefined);
+    signal.throwIfAborted();
+    if (!session) return { initialized, commands: [] };
+    await closeAcpSessionBestEffort(client, session.sessionId);
+    return { initialized, commands: catalog.get(session.sessionId) };
   } catch (error) {
     const stderrTail = await waitForStderrTail(stderrCollector);
     if (signal.aborted) throw error;

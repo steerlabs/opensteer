@@ -30,6 +30,9 @@ If your Account offers a [Linux workspace](linux-workspace.md), its programs and
 files live on a separate disk. Moving off a Cloud Computer keeps that disk for 30
 days. Deleting the Cloud Computer deletes that disk too.
 
+An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
+shell and the Cloud Browser, and cannot control desktop apps on it.
+
 [Workers](linux-workspace.md#workers) use your computer’s files and sign-ins
 directly. Stopping a worker does not undo changes it made to those files.
 
@@ -47,8 +50,12 @@ release its Opensteer account names.
 - [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
   must be online to fill them, even when you approve a request from your phone.
 - An iPhone screen added on a Mac appears separately until you link it from that iPhone's
-  device page. If the phone loses contact with your Home, an open tab in its own browser
-  can keep working locally for up to 30 minutes.
+  device page.
+- With no contact to your Home, a phone still lists the tabs it last knew, and those in its
+  own browser keep working. A tab on another computer opens when that computer is back.
+  The phone keeps no copy of Guest tabs, only that you closed one until your Home knows.
+  An update of the phone app can drop what you opened or closed since the phone last reached
+  your Home.
 
 ## Interrupted work
 

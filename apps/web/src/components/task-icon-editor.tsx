@@ -4,6 +4,7 @@ import { useTaskSnapshot } from "./task-rows.js";
 import { Popover } from "./popover.js";
 import { TaskIconPicker } from "./task-icon-picker.js";
 import { act, failureWords } from "./use-action.js";
+import { InlineFailure } from "./notice.js";
 
 export function TaskIconEditor({
   anchor,
@@ -47,11 +48,7 @@ export function TaskIconEditor({
               });
           }}
         />
-        {error ? (
-          <p className="workspace-icon-picker__error" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {error ? <InlineFailure>{error}</InlineFailure> : null}
       </div>
     </Popover>
   );

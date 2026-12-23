@@ -15,6 +15,7 @@ import {
 } from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
+  HarnessCommand,
   HarnessDefaultModelAlias,
   HarnessModelDescriptor,
   HarnessObservedConnection,
@@ -57,6 +58,8 @@ export interface ThreadPlacementOption {
   /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
   readonly capturedAt?: string | null | undefined;
   /** Whether the engine reported a full catalog or a partial subset (e.g. one backend failed). */
+  /** What `/` runs in a message here: the engine's own commands and skills. */
+  readonly commands?: readonly HarnessCommand[] | undefined;
   readonly completeness?: HarnessCatalogCompleteness | undefined;
   readonly continuationIdentity: ProviderContinuationIdentity | null;
   /** Optional dynamic "Default (<model>)" alias declared by the engine (e.g. fx, kiro). */
@@ -77,6 +80,8 @@ export interface ThreadPlacementOption {
   /** ISO timestamp when this account last produced a ready catalog, if ever. */
   readonly lastReadyAt?: string | null | undefined;
   readonly models: readonly HarnessModelDescriptor[];
+  /** Models the account lists but cannot run now; each `unavailableReason` says why. */
+  readonly unavailableModels?: readonly HarnessModelDescriptor[] | undefined;
   readonly observedConnections: readonly HarnessObservedConnection[];
   readonly modelSelection: ModelSelection;
   /** True when the listed models are retained from the last good catalog during a transient error. */
@@ -253,6 +258,15 @@ export function resolveThreadPlacement(
   return selected;
 }
 
+/** Asleep, and woken by the next task sent there: its Home takes tasks for it meanwhile. */
+export function environmentWakesForTask(
+  environment: Pick<EnvironmentSummary, "can" | "connected">,
+): boolean {
+  return (
+    !environment.connected && environment.can.executeTasks && environment.can.wakeWorkspace === true
+  );
+}
+
 function placementOption(
   environment: EnvironmentSummary,
   harness: HarnessSummary,
@@ -289,6 +303,7 @@ function placementOption(
       ? {}
       : { automaticEligible: harness.automaticEligible }),
     capturedAt: catalog?.capturedAt ?? null,
+    commands: catalog?.status === "ready" ? catalog.commands : undefined,
     completeness:
       catalog?.status === "ready" ? (catalog.completeness ?? "complete") : ("complete" as const),
     continuationIdentity: null,
@@ -317,7 +332,14 @@ function placementOption(
     options: {},
     providerId: "unavailable",
   });
-  if (!environment.connected) {
+  // It takes tasks while it sleeps, and says what it offered when it was here.
+  const asleep = environmentWakesForTask(environment);
+  // A sign-in needs the computer itself.
+  const setup = (methods: ThreadPlacementOption["setupMethods"], offered = true) => ({
+    setupAvailable: offered && !asleep && methods.length > 0,
+    setupMethods: methods,
+  });
+  if (!environment.connected && !asleep) {
     return {
       ...base,
       availability: "disconnected",
@@ -393,15 +415,16 @@ function placementOption(
               ? "unavailable"
               : "runtime-check",
       available: false,
-      detail: catalog?.detail ?? "Checking models on this work location",
+      detail:
+        asleep && catalog?.status === "authentication-required"
+          ? "Asleep. Wake this computer to sign in"
+          : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,
       observedConnections: catalog?.connections ?? [],
       // The Home starts a sign-in only for an engine that asks for one or is ready: one still
       // being checked, or that failed to inspect, cannot take it.
-      setupAvailable:
-        catalog?.status === "authentication-required" && catalog.setupMethods.length > 0,
-      setupMethods: catalog?.setupMethods ?? [],
+      ...setup(catalog?.setupMethods ?? [], catalog?.status === "authentication-required"),
     };
   }
   const runnableModels = catalog.models.filter((model) => !model.unavailableReason);
@@ -427,8 +450,7 @@ function placementOption(
             : (catalog.detail ?? "This AI engine did not report any models"),
       models: catalog.models,
       observedConnections: catalog.connections,
-      setupAvailable: catalog.setupMethods.length > 0,
-      setupMethods: catalog.setupMethods,
+      ...setup(catalog.setupMethods),
       modelSelection: unavailableSelection,
     };
   }
@@ -438,14 +460,15 @@ function placementOption(
     available: true,
     continuationIdentity: catalog.continuationIdentity,
     detail:
+      (asleep ? "Asleep. A task wakes this computer" : undefined) ??
       (catalog.retained ? catalog.detail : undefined) ??
       advertised?.note ??
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,
+    unavailableModels: catalog.models.filter((model) => model.unavailableReason),
     modelSelection: defaultSelection ?? unavailableSelection,
     observedConnections: catalog.connections,
-    setupAvailable: catalog.setupMethods.length > 0,
-    setupMethods: catalog.setupMethods,
+    ...setup(catalog.setupMethods),
   };
 }
 

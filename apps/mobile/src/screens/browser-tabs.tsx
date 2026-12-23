@@ -1,4 +1,4 @@
-import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import type { TabId, WorkOwner } from "@opensteer/core";
 import {
   CommonActions,
@@ -8,15 +8,17 @@ import {
 } from "@react-navigation/native";
 import { useCallback, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import { useBrowsing } from "../browser/local-tabs.js";
 import { selectedTabParams, type PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
 import { useTabsHeld, useTaskTabScope } from "../tabs/use-tabs.js";
-import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
+import { useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space } from "../theme.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
 import { useConnectionReady } from "../ui/connection-live.js";
+import type { BrowserSearchRoute } from "./browser-search.js";
 import { useAttachedHost } from "./deployment-gate.js";
 import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 
@@ -31,8 +33,8 @@ export type BrowserTabsScreenProps = StaticScreenProps<{
  * The one tab list over the tab it was opened from, that tab ringed, as
  * Safari's tab button shows tabs. Choosing any tab — a page, a window, a
  * phone or an app — puts it in front in that tab's place; an agent's mark
- * opens that agent's task as the tab's own bar does; `+` goes to the new-tab
- * page once the sheet has closed. Opened from a tab a conversation opened, it
+ * opens that agent's task as the tab's own bar does; `+` and the field open
+ * search over the sheet. Opened from a tab a conversation opened, it
  * starts with that conversation's tabs, and its scope can show every tab.
  */
 export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
@@ -60,7 +62,7 @@ function BrowserTabs(props: {
   const navigation = useNavigation();
   const insets = useContentInsets();
   const hereId = useHereDeviceId(deploymentId);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const browsing = useBrowsing(hostClient);
   const syncing = useTabsSyncing(hostClient);
   const held = useTabsHeld(hostClient);
   const ready = useConnectionReady(hostClient.connection);
@@ -103,14 +105,9 @@ function BrowserTabs(props: {
     },
     [navigation],
   );
-  // The new-tab page opens over the tab, as the sheet closes, never over the sheet.
-  const newTab = useCallback(
-    (guest: boolean) => {
-      navigation.goBack();
-      navigation.dispatch(
-        StackActions.push("OpenApp", { deploymentId, ...(guest ? { guest: true } : {}) }),
-      );
-    },
+  const search = useCallback(
+    (from: Pick<BrowserSearchRoute, "guest" | "tabs">) =>
+      navigation.dispatch(StackActions.push("BrowserSearch", { deploymentId, ...from })),
     [deploymentId, navigation],
   );
 
@@ -120,9 +117,8 @@ function BrowserTabs(props: {
   return (
     <View style={[styles.sheet, { paddingTop: insets.top }]}>
       <TabList
-        deploymentId={deploymentId}
         empty={
-          syncing ? (
+          syncing && !held ? (
             <AppText role="secondary" style={styles.finding} tone="muted">
               Finding tabs…
             </AppText>
@@ -132,10 +128,11 @@ function BrowserTabs(props: {
         hostClient={hostClient}
         matches={matches}
         onDone={() => navigation.goBack()}
-        onNewGuestTab={browsing ? () => newTab(true) : null}
-        onNewTab={() => newTab(false)}
+        onNewGuestTab={browsing ? () => search({ guest: true }) : null}
+        onNewTab={() => search({})}
         onOpen={choose}
         onOpenAgent={openAgent}
+        onSearch={() => search({ tabs: true })}
         selectedTabId={tabId}
         sheet
         task={task}
@@ -145,8 +142,6 @@ function BrowserTabs(props: {
 }
 
 const tabsTitle = "Tabs";
-
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 const styles = StyleSheet.create({
   finding: { paddingHorizontal: space[4], paddingTop: space[12] },

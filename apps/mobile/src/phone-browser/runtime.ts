@@ -9,9 +9,21 @@ import type { PhoneBrowserManager } from "./manager.js";
 let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
-let signedOutDeployment: string | null = null;
+const signedOutDeployments = new Set<string>();
+/** Who was last signed in to each deployment: this phone's pages were opened by them. */
+const readers = new Map<string, string>();
+/** This phone's browser could not start, as on a launch too slow for it. It keeps trying. */
+let failed = false;
+/** How long it waits before it tries again: twice as long each time. */
+const firstRetryMs = 1_000;
+const longestRetryMs = 30_000;
 let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
+
+export function clearPhoneBrowser(deploymentId: string) {
+  signedOutDeployments.add(deploymentId);
+  if (deploymentId === enrolledDeployment) reconcileEnrollment?.();
+}
 
 /** Keep sync alive across route changes, scoped to the enrolled deployment and reader. */
 export function attachPhoneBrowserHost(
@@ -27,17 +39,24 @@ export function attachPhoneBrowserHost(
     const snapshot = hostClient.getSnapshot();
     // Session expiry clears the snapshot's deployment along with the viewer.
     if (snapshot.deploymentId === deploymentId || snapshot.deploymentId === null) {
-      if (snapshot.session === "authentication-required" && signedOutDeployment !== deploymentId) {
-        signedOutDeployment = deploymentId;
-        reconcileEnrollment?.();
+      if (
+        snapshot.session === "authentication-required" &&
+        !signedOutDeployments.has(deploymentId)
+      ) {
+        clearPhoneBrowser(deploymentId);
       } else if (
         snapshot.deploymentId === deploymentId &&
         snapshot.session === "authenticated" &&
-        snapshot.user &&
-        signedOutDeployment === deploymentId
+        snapshot.user
       ) {
-        signedOutDeployment = null;
-        reconcileEnrollment?.();
+        const { id } = snapshot.user;
+        const before = readers.get(deploymentId) ?? id;
+        readers.set(deploymentId, id);
+        // The pages are not the next person's: as at a sign-out, their browser starts with none.
+        if (before !== id) clearPhoneBrowser(deploymentId);
+        if (signedOutDeployments.delete(deploymentId)) {
+          reconcileEnrollment?.();
+        }
       }
     }
     const next =
@@ -63,9 +82,12 @@ export function attachPhoneBrowserHost(
 }
 
 const listeners = new Set<() => void>();
+const notify = () => {
+  for (const listener of listeners) listener();
+};
 const publish = (value: PhoneBrowserManager | null) => {
   manager = value;
-  for (const listener of listeners) listener();
+  notify();
 };
 
 export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
@@ -78,16 +100,24 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   let starting = false;
   let initializing: PhoneBrowserManager | null = null;
   let stopped = Promise.resolve();
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryMs = firstRetryMs;
+  const startOver = () => {
+    clearTimeout(retry);
+    failed = false;
+    retryMs = firstRetryMs;
+  };
 
   const reconcile = () => {
     const current = platform.getEnrollment();
     const next =
-      current && current.deploymentId !== signedOutDeployment && !sameEnrollment(current, erased)
+      current && !signedOutDeployments.has(current.deploymentId) && !sameEnrollment(current, erased)
         ? current
         : null;
     if (!sameEnrollment(next, enrollment)) {
       enrollment = next;
       enrolledDeployment = next?.deploymentId ?? null;
+      startOver();
       ++generation;
       starting = false;
       const old = manager ?? initializing;
@@ -95,9 +125,10 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
       if (old) {
         stopped = old.dispose().catch(() => undefined);
         publish(null);
-      }
+      } else notify();
     }
     if (!active || !next || manager || starting) return;
+    clearTimeout(retry);
     starting = true;
     const revision = generation;
     void (async () => {
@@ -126,13 +157,23 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
     })()
       .catch(() => undefined)
       .finally(() => {
-        if (revision === generation) starting = false;
+        if (revision !== generation) return;
+        starting = false;
+        failed = manager === null;
+        if (!failed) return;
+        notify();
+        retry = setTimeout(reconcile, retryMs);
+        retryMs = Math.min(2 * retryMs, longestRetryMs);
       });
   };
   reconcileEnrollment = reconcile;
   platform.subscribeEnrollment(reconcile);
   AppState.addEventListener("change", (state) => {
     active = state === "active";
+    if (active && failed) {
+      startOver();
+      notify();
+    }
     reconcile();
   });
   platform.subscribeErasure(async (deploymentId) => {
@@ -168,4 +209,11 @@ function getServerManager(): PhoneBrowserManager | null {
 
 export function usePhoneBrowserManager(): PhoneBrowserManager | null {
   return useSyncExternalStore(subscribeManager, getManager, getServerManager);
+}
+
+const isStarting = () => enrolledDeployment !== null && manager === null && !failed;
+
+/** Whether this phone's browser is still on its way: the pages it keeps wait for it. */
+export function usePhoneBrowserStarting(): boolean {
+  return useSyncExternalStore(subscribeManager, isStarting, isStarting);
 }

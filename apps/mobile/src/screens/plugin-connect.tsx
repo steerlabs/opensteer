@@ -1,490 +1,612 @@
 import {
-  createPluginAccountAttempt,
-  forgetPluginOAuthApp,
-  linkPluginAccount,
-  pluginAccountComplete,
-  pluginAccountValues,
-  pluginConsentLines,
-  pluginLinkableAccounts,
-  pluginSignInRetryable,
+  pluginOwnAppSteps,
   readPluginAccountReview,
-  type PluginAccountReviewView,
+  type PluginConnectField,
+  type PluginConnectPick,
+  type PluginConnectPress,
+  type PluginConnectView,
   type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
-import { usePluginSignIn } from "@opensteer/client/react";
+import { usePluginConnect } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useScreenAction, settingsFooter } from "../ui/client-feedback.js";
+import { useHeaderHeight } from "@react-navigation/elements";
+import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import * as Haptics from "expo-haptics";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type ScrollViewInstance,
+} from "react-native";
+import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
+import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
+import { color, material, radius, space, touchTarget } from "../theme.js";
+import { AddressText } from "../ui/address-text.js";
+import { isAddress } from "../ui/address-words.js";
+import { ChoiceMenu } from "../ui/choice-menu.js";
+import { useCopy } from "../ui/copy-mark.js";
+import { RowMarkIcon, type RowMark } from "../ui/integration-icon.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
+import { appear, bubblePop, enter } from "../ui/motion.js";
+import { useContentInsets } from "../ui/pane.js";
+import { PluginFact } from "../ui/plugin-fact.js";
+import {
+  AppText,
+  DisplayTitle,
+  Field,
+  monoFontFamily,
+  PrimaryButton,
+  QuietButton,
+} from "../ui/primitives.js";
+import { useCenteredContentInsets } from "../ui/screen.js";
+import { SecretField } from "../ui/secret-field.js";
+import { SheetGroup, sheetRow, sheetRowPressed } from "../ui/sheet-scroll.js";
+import { useStackedLayout } from "../ui/stacked-layout.js";
+import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { NativeSettingsPage } from "./native-settings-page.js";
-import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
-import { addressDetail } from "../ui/sentence-parts.js";
 
 type Params = StaticScreenProps<{
   readonly deploymentId: string;
   readonly pluginId: string;
   readonly requirement: string;
   readonly scope: "app" | "user";
+  /** `own-app` only adds an app of the person's own, to sign in with later. */
+  readonly purpose?: "connect" | "own-app";
+  /** The plugin was installed the moment before. */
+  readonly installed?: boolean;
 }>;
 
 /**
- * Connecting an account to one plugin requirement, from its page or from the
- * Request that asks for it: what linking agrees to, then the ways in. Closing
- * leaves a sign-in in the browser running; only Cancel ends it.
+ * Connecting an account to one plugin requirement, wherever it was asked for: the connect window
+ * a computer shows, drawn for a phone. Leaving it leaves a sign-in in the browser running; only
+ * Cancel ends it.
  */
 export function PluginConnectScreen({ route }: Params): ReactNode {
-  const { deploymentId, pluginId, requirement, scope } = route.params;
+  const {
+    deploymentId,
+    installed = false,
+    pluginId,
+    purpose = "connect",
+    requirement,
+    scope,
+  } = route.params;
   const host = useAttachedHost(deploymentId);
   const target = useMemo(() => ({ pluginId, requirement, scope }), [pluginId, requirement, scope]);
   return host ? (
-    <Connect host={host} target={target} />
+    <Connect
+      deploymentId={deploymentId}
+      host={host}
+      installed={installed}
+      purpose={purpose}
+      target={target}
+    />
   ) : (
     <DeploymentGate deploymentId={deploymentId} />
   );
 }
 
-function Connect({ host, target }: { host: HostClient; target: PluginRequirementTarget }) {
+function Connect({
+  deploymentId,
+  host,
+  installed,
+  purpose,
+  target,
+}: {
+  readonly deploymentId: string;
+  readonly host: HostClient;
+  readonly installed: boolean;
+  readonly purpose: "connect" | "own-app";
+  readonly target: PluginRequirementTarget;
+}) {
   const navigation = useNavigation();
-  const review = usePluginRead(
+  const mobile = useMobileClient();
+  const surface = useMemo(() => mobile.pluginSignInSurface(), [mobile]);
+  const read = usePluginRead(
     host,
     () => readPluginAccountReview(host, target),
     `plugin-account-review:${target.pluginId}:${target.requirement}:${target.scope}`,
     "what this plugin asks for",
     { pluginId: target.pluginId },
   );
-  const done = () => {
-    if (navigation.canGoBack()) navigation.goBack();
+  const review = read.data ?? null;
+  const connecting = usePluginConnect({
+    client: host,
+    surface,
+    target,
+    review,
+    purpose,
+    onReviewChanged: () => void read.reload(),
+    onConnected: () => undefined,
+    onOpenAccount: () => navigation.navigate("SettingsAccount", { deploymentId }),
+    onDone: () => {
+      if (navigation.canGoBack()) navigation.goBack();
+    },
+  });
+  const view: PluginConnectView =
+    !review && read.error
+      ? {
+          ...connecting,
+          loading: false,
+          error: read.error,
+          primary: { label: "Try again", press: () => void read.reload() },
+        }
+      : connecting;
+  return (
+    <ConnectWindow
+      installed={installed}
+      mark={
+        review && {
+          definitionId: review.requirement.provider,
+          name: review.requirement.providerName,
+          plugin: { hostClient: host, iconRef: review.plugin.iconRef },
+        }
+      }
+      view={view}
+    />
+  );
+}
+
+const canPress = (press: PluginConnectPress | null): press is PluginConnectPress =>
+  press !== null && !press.busy && !press.disabled;
+const follow = ({ press, url }: PluginConnectPress) => {
+  if (url) void Linking.openURL(url).catch(() => undefined);
+  press();
+};
+
+/**
+ * One screen of the window: its parts from the top, and at its foot the main button, which stays
+ * where it is from the first screen to the last and stands on the keyboard while someone types.
+ */
+export function ConnectWindow({
+  installed = false,
+  mark,
+  view,
+}: {
+  readonly installed?: boolean;
+  /** Null until what the plugin asks for is read. */
+  readonly mark: RowMark | null;
+  readonly view: PluginConnectView;
+}): ReactNode {
+  const column = useCenteredContentInsets();
+  const { bottom } = useContentInsets();
+  const bar = useHeaderHeight();
+  // On a phone on its side the button follows what it agrees to, which it would otherwise cover.
+  const pinned = useWindowDimensions().height >= shortWindow;
+  const { accounts, back, copy, fields, primary, ways } = view;
+  const waiting = view.screen === "waiting" && primary?.busy === true;
+  const scroll = useRef<ScrollViewInstance>(null);
+  // Each screen starts at its own top.
+  useEffect(() => scroll.current?.scrollTo({ animated: false, y: 0 }), [view.screen]);
+  useSaid(view);
+  useSystemBack(back);
+  const submit = () => {
+    if (canPress(primary) && !primary.url) follow(primary);
   };
-  if (!review.data)
+  const foot = (
+    <View
+      style={[
+        styles.foot,
+        pinned ? column : styles.footFollowing,
+        { paddingBottom: bottom + space[8] },
+      ]}
+    >
+      {primary ? (
+        <PrimaryButton
+          busy={primary.busy === true}
+          disabled={primary.disabled === true}
+          label={primary.label}
+          onPress={() => follow(primary)}
+          prominent
+          // Under way in the browser, not in this button.
+          quietBusy={waiting}
+        />
+      ) : view.loading ? (
+        <PrimaryButton busy label="Getting ready" onPress={() => undefined} prominent />
+      ) : null}
+      {/* Its line stays when it is empty, so the button above never shifts. */}
+      <View style={styles.links}>
+        {view.note ? (
+          <AppText role="secondary" style={styles.note} tone="muted">
+            {view.note}
+          </AppText>
+        ) : null}
+        {back ? <QuietButton label="Back" onPress={back} tone="soft" /> : null}
+        {view.links.map((link) => (
+          <QuietButton
+            disabled={link.disabled === true}
+            key={link.label}
+            label={link.label}
+            onPress={() => follow(link)}
+            tone="soft"
+          />
+        ))}
+      </View>
+    </View>
+  );
+  return (
+    <KeyboardAvoidingView
+      // iOS finds where it stands in the card. Android can ask before the bar above it is laid out,
+      // and there the window's foot is the screen's: the bar's height is all it needs.
+      automaticOffset={Platform.OS === "ios"}
+      behavior="padding"
+      // The foot's own rest below the button goes under the keyboard, not above it.
+      keyboardVerticalOffset={(Platform.OS === "ios" ? 0 : bar) - bottom}
+      style={styles.screen}
+    >
+      <LayoutAnimationConfig skipEntering>
+        <ScrollView
+          contentContainerStyle={[styles.content, column]}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          ref={scroll}
+          style={styles.scroll}
+        >
+          {/* It stays while the words under it change, so the screens read as one window. */}
+          <View style={styles.mark}>
+            {mark ? <RowMarkIcon mark={mark} size={markSize} /> : <View style={styles.markPlace} />}
+            {view.screen === "done" ? (
+              <Animated.View entering={bubblePop} style={styles.tick}>
+                <Symbol name="checkmark" size={13} tint={color.background} weight="bold" />
+              </Animated.View>
+            ) : null}
+          </View>
+          <Animated.View entering={enter} key={mark ? view.screen : "reading"} style={styles.parts}>
+            <View style={styles.head}>
+              {view.step ? (
+                <View
+                  accessibilityLabel={`Step ${view.step} of ${pluginOwnAppSteps}`}
+                  accessible
+                  style={styles.steps}
+                >
+                  {Array.from({ length: pluginOwnAppSteps }, (_, index) => (
+                    <View
+                      key={index}
+                      style={[styles.step, index < view.step! && styles.stepReached]}
+                    />
+                  ))}
+                  <AppText role="caption" tone="muted">
+                    Step {view.step} of {pluginOwnAppSteps}
+                  </AppText>
+                </View>
+              ) : installed && view.screen === "connect" ? (
+                <View style={styles.steps}>
+                  <Symbol name="checkmark" size={13} tint={color.green} />
+                  <AppText role="caption" tone="muted">
+                    Installed. Now connect it.
+                  </AppText>
+                </View>
+              ) : null}
+              <View accessibilityRole="header">
+                <DisplayTitle size="small">{view.title}</DisplayTitle>
+              </View>
+              {view.text ? (
+                <View style={styles.text}>
+                  {waiting ? <ActivityIndicator color={color.muted} /> : null}
+                  <AppText style={styles.textWords} tone="soft">
+                    {view.text}
+                  </AppText>
+                </View>
+              ) : null}
+            </View>
+            {view.facts.length ? (
+              <View style={styles.facts}>
+                {view.facts.map((fact) => (
+                  <PluginFact fact={fact} key={fact.key} />
+                ))}
+              </View>
+            ) : null}
+            {accounts ? <AccountPick pick={accounts} /> : null}
+            {ways ? <MenuField pick={ways} /> : null}
+            {copy ? <CopyValue label={copy.label} value={copy.value} /> : null}
+            {view.permissions.length ? <Permissions permissions={view.permissions} /> : null}
+            {fields.map((field, index) => (
+              <ConnectField
+                field={field}
+                key={field.key}
+                last={index === fields.length - 1}
+                onSubmit={submit}
+              />
+            ))}
+            {/* With what it is about, not at the foot, where a long one would move the button. */}
+            {view.error ? (
+              <Animated.View
+                accessibilityRole="alert"
+                entering={appear}
+                onLayout={() => scroll.current?.scrollToEnd({ animated: true })}
+              >
+                <AppText role="secondary" tone="danger">
+                  {view.error}
+                </AppText>
+              </Animated.View>
+            ) : null}
+          </Animated.View>
+          {pinned ? null : foot}
+        </ScrollView>
+        {pinned ? foot : null}
+      </LayoutAnimationConfig>
+    </KeyboardAvoidingView>
+  );
+}
+
+/** What changed is said aloud and felt: the control that led here may be gone. */
+function useSaid({ error, screen, text, title }: PluginConnectView): void {
+  const words = error ?? [title, text].filter(Boolean).join(". ");
+  const last = useRef(words);
+  useEffect(() => {
+    if (last.current === words) return;
+    last.current = words;
+    AccessibilityInfo.announceForAccessibility(words);
+  }, [words]);
+  useEffect(() => {
+    if (screen === "done") void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [screen]);
+  useEffect(() => {
+    if (error) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+  }, [error]);
+}
+
+/** Android's Back takes one step back in setup, and closes the window from its first screen. */
+function useSystemBack(back: (() => void) | null): void {
+  const latest = useRef(back);
+  latest.current = back;
+  const steps = back !== null;
+  useFocusEffect(
+    useCallback(() => {
+      if (!steps) return;
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        latest.current?.();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [steps]),
+  );
+}
+
+/** Saved accounts to use, one of them chosen, as a list whose names are read whole. */
+function AccountPick({ pick }: { readonly pick: PluginConnectPick }): ReactNode {
+  return (
+    <View accessibilityLabel={pick.label} accessibilityRole="radiogroup">
+      <SheetGroup>
+        {pick.choices.map((choice) => {
+          const checked = choice.value === pick.value;
+          return (
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityState={{ checked }}
+              key={choice.value}
+              onPress={() => pick.pick(choice.value)}
+              style={({ pressed }) => [sheetRow, pressed && sheetRowPressed]}
+            >
+              <View style={styles.words}>
+                <AppText role={checked ? "bodyMedium" : "body"}>{choice.label}</AppText>
+                {choice.detail ? (
+                  <AppText role="secondary" tone="muted">
+                    {choice.detail}
+                  </AppText>
+                ) : null}
+              </View>
+              {checked ? <Symbol name="checkmark" size={15} tint={color.ember} /> : null}
+            </Pressable>
+          );
+        })}
+      </SheetGroup>
+    </View>
+  );
+}
+
+/** One of a few answers, named beside its label and changed in the platform's own menu. */
+function MenuField({
+  pick,
+}: {
+  readonly pick: Pick<PluginConnectPick, "choices" | "label" | "pick" | "value">;
+}): ReactNode {
+  const chosen = pick.choices.find(({ value }) => value === pick.value)?.label ?? "Choose…";
+  return (
+    <View style={styles.menuField}>
+      <AppText role="secondaryMedium" tone="soft">
+        {pick.label}
+      </AppText>
+      <ChoiceMenu
+        accessibilityLabel={`${pick.label}, ${chosen}`}
+        choices={pick.choices.map(({ label, value }) => ({ id: value, title: label }))}
+        label={chosen}
+        onChoose={pick.pick}
+      />
+    </View>
+  );
+}
+
+/** Something to paste at the service: the whole of it copies. */
+function CopyValue({ label, value }: { readonly label: string; readonly value: string }) {
+  const { copied, copy } = useCopy({ onFailure: () => Alert.alert("Couldn’t copy", value) });
+  const stacked = useStackedLayout();
+  return (
+    <Pressable
+      accessibilityHint="Copies it"
+      accessibilityLabel={copied ? "Copied" : `${label}, ${value}`}
+      accessibilityRole="button"
+      onPress={() => void copy(value)}
+      style={({ pressed }) => [
+        styles.copy,
+        stacked ? styles.copyStacked : styles.copyRow,
+        pressed && styles.pressed,
+      ]}
+    >
+      <View style={stacked ? undefined : styles.words}>
+        <AddressText role="secondary" style={styles.mono} value={value} />
+      </View>
+      <AppText role="secondaryMedium" tone="ember">
+        {copied ? "Copied" : "Copy"}
+      </AppText>
+    </Pressable>
+  );
+}
+
+function Permissions({ permissions }: { readonly permissions: readonly string[] }): ReactNode {
+  const [shown, setShown] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityLabel={`Permissions it needs, ${permissions.length}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: shown }}
+        onPress={() => setShown((current) => !current)}
+        style={({ pressed }) => [styles.disclosure, pressed && styles.disclosurePressed]}
+      >
+        <AppText role="secondary" tone="soft">
+          Permissions it needs
+        </AppText>
+        <AppText role="secondary" tone="muted">
+          {permissions.length}
+        </AppText>
+        <Symbol name={shown ? "chevron.up" : "chevron.down"} size={12} tint={color.muted} />
+      </Pressable>
+      {shown ? (
+        <Animated.View entering={enter} style={styles.permissions}>
+          {permissions.map((permission) =>
+            isAddress(permission) ? (
+              <AddressText key={permission} role="caption" style={styles.mono} value={permission} />
+            ) : (
+              <AppText key={permission} role="caption" style={styles.mono}>
+                {permission}
+              </AppText>
+            ),
+          )}
+        </Animated.View>
+      ) : null}
+    </View>
+  );
+}
+
+function ConnectField({
+  field,
+  last,
+  onSubmit,
+}: {
+  readonly field: PluginConnectField;
+  readonly last: boolean;
+  readonly onSubmit: () => void;
+}): ReactNode {
+  const label = field.optional ? `${field.label} (optional)` : field.label;
+  if (field.choices)
     return (
-      <NativeSettingsPage
-        sections={[
-          {
-            key: "loading",
-            title: "",
-            rows: [
-              {
-                key: "loading",
-                kind: "text",
-                label: review.error ?? "Loading what this plugin asks for…",
-              },
-            ],
-          },
-        ]}
+      <MenuField
+        pick={{
+          label,
+          choices: field.choices.map((value) => ({ value, label: value, detail: null })),
+          value: field.value,
+          pick: field.change,
+        }}
       />
     );
-  const body = { host, onLinked: done, review: review.data, target };
-  return review.data.signIn ? (
-    <ConnectWithSignIn {...body} />
-  ) : (
-    <ConnectBody {...body} signIn={[]} />
+  const Input = field.secret ? SecretField : Field;
+  return (
+    <Input
+      {...(field.description ? { hint: field.description } : {})}
+      input={{
+        autoCapitalize: "none",
+        autoComplete: "off",
+        autoCorrect: false,
+        keyboardType: field.numeric ? "decimal-pad" : "default",
+        onChangeText: field.change,
+        // The keyboard's own key goes on to the next field, and from the last does what the
+        // button does.
+        onSubmitEditing: last ? onSubmit : () => KeyboardController.setFocusTo("next"),
+        returnKeyType: last ? "done" : "next",
+        spellCheck: false,
+        submitBehavior: last ? "blurAndSubmit" : "submit",
+        // A name over a hidden code reads to iOS as a website's login, unless neither is one.
+        textContentType: "oneTimeCode",
+        value: field.value,
+      }}
+      label={label}
+    />
   );
 }
 
-type BodyProps = {
-  host: HostClient;
-  onLinked: () => void;
-  review: PluginAccountReviewView;
-  target: PluginRequirementTarget;
-};
-function ConnectWithSignIn(props: BodyProps) {
-  const signIn = useSignInSections({
-    host: props.host,
-    onLinked: props.onLinked,
-    providerName: props.review.requirement.providerName,
-    target: props.target,
-  });
-  return <ConnectBody {...props} signIn={signIn} />;
-}
+/** Shorter than any phone held upright. */
+const shortWindow = 480;
+const markSize = 56;
+const tickSize = 24;
 
-function ConnectBody(props: BodyProps & { signIn: readonly NativeSettingsSection[] }) {
-  const { host, review, target } = props;
-  const action = usePluginAction(
-    host,
-    `connect:${target.pluginId}:${target.requirement}:${target.scope}`,
-    "connect the account",
-    "connected",
-  );
-  const createAccount = useMemo(() => createPluginAccountAttempt(host), [host]);
-  const [method, setMethod] = useState(review.methods[0]?.method ?? null);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [label, setLabel] = useState("");
-  const fields = review.methods.find((entry) => entry.method === method)?.fields ?? [];
-  const saved = pluginLinkableAccounts(review);
-  const provider = review.requirement.providerName;
-  const sections: NativeSettingsSection[] = [
-    {
-      key: "consent",
-      title: "What linking agrees to",
-      rows: pluginConsentLines({
-        consent: review.consent,
-        author: review.plugin.author,
-        pluginName: review.plugin.name,
-        providerName: provider,
-      }).flatMap((line) => [
-        { key: line.key, kind: "text" as const, label: line.text },
-        // A decision: each site the credential may reach is a row of its own, drawn whole as an
-        // address, apart from every name the plugin gives.
-        ...line.sites.map((site) => ({
-          addressIn: "label" as const,
-          key: `${line.key}:${site}`,
-          kind: "text" as const,
-          label: site,
-        })),
-      ]),
-      ...(action.footer ? { footer: action.footer } : {}),
-    },
-  ];
-  sections.push(...props.signIn);
-  if (saved.length)
-    sections.push({
-      key: "saved",
-      title: "Use a saved account",
-      rows: saved.map((account) => ({
-        key: account.id,
-        kind: "button" as const,
-        label: account.label,
-        ...(account.linked ? { detail: `Linked to ${review.plugin.name}` } : {}),
-        disabled: action.pending !== null,
-        onPress: () =>
-          action.run(`link:${account.id}`, async () => {
-            await linkPluginAccount(host, target, account.id, review.consent);
-            props.onLinked();
-          }),
-      })),
-    });
-  if (review.methods.length)
-    sections.push({
-      key: "key",
-      title: saved.length || review.signIn ? "Or add an API key" : "Add an API key",
-      rows: [
-        ...(review.methods.length > 1
-          ? [
-              {
-                key: "method",
-                kind: "chips" as const,
-                label: "How to connect",
-                value: method ?? "",
-                choices: review.methods.map((entry) => ({
-                  value: entry.method,
-                  label: entry.label,
-                })),
-                onChange: setMethod,
-              },
-            ]
-          : []),
-        ...fields.map((field): NativeSettingsRow =>
-          field.choices
-            ? {
-                key: field.name,
-                kind: "chips",
-                label: field.required ? field.title : `${field.title} (optional)`,
-                value: values[field.name] ?? "",
-                choices: field.choices.map((choice) => ({
-                  value: String(choice),
-                  label: String(choice),
-                })),
-                onChange: (value) => setValues({ ...values, [field.name]: value }),
-              }
-            : {
-                key: field.name,
-                kind: "input",
-                label: field.required ? field.title : `${field.title} (optional)`,
-                secure: !field.plain && field.type === "string",
-                value: values[field.name] ?? "",
-                onChange: (value) => setValues({ ...values, [field.name]: value }),
-              },
-        ),
-        {
-          key: "label",
-          kind: "input",
-          label: "Name (optional)",
-          value: label,
-          onChange: setLabel,
-        },
-        {
-          key: "create",
-          kind: "primary",
-          pinned: true,
-          label: action.pending === "create" ? "Connecting…" : "Save and link",
-          disabled: !method || !pluginAccountComplete(fields, values) || action.pending !== null,
-          onPress: () =>
-            method &&
-            action.run("create", async () => {
-              await createAccount({
-                provider: review.requirement.provider,
-                method,
-                fields: pluginAccountValues(fields, values),
-                ...(label.trim() ? { label: label.trim() } : {}),
-                link: { ...target, consent: review.consent },
-              });
-              props.onLinked();
-            }),
-        },
-      ],
-    });
-  if (!review.methods.length && !saved.length && !review.signIn)
-    sections.push({
-      key: "none",
-      title: "",
-      rows: [
-        { key: "none", kind: "text", label: `${provider} accounts can't be connected from here.` },
-      ],
-    });
-  return <NativeSettingsPage sections={sections} />;
-}
-
-/** The sign-in part of the page: its rows follow the shared sign-in step by step. */
-function useSignInSections(input: {
-  host: HostClient;
-  onLinked: () => void;
-  providerName: string;
-  target: PluginRequirementTarget;
-}): NativeSettingsSection[] {
-  const mobile = useMobileClient();
-  const surface = useMemo(() => mobile.pluginSignInSurface(), [mobile]);
-  const { flow, state } = usePluginSignIn({
-    client: input.host,
-    surface,
-    target: input.target,
-    providerName: input.providerName,
-  });
-  const [ownApp, setOwnApp] = useState(false);
-  const [clientId, setClientId] = useState("");
-  const [clientSecret, setClientSecret] = useState("");
-  const [remember, setRemember] = useState(true);
-  const [forgetting, setForgetting] = useState<string | null>(null);
-  const forget = useScreenAction(
-    input.host,
-    `plugin-oauth-forget:${input.target.pluginId}:${input.target.requirement}`,
-    {
-      label: "forget this app",
-      done: "removed",
-      execute: (app: string) => forgetPluginOAuthApp(input.host, app),
-    },
-  );
-  const linked = state.step === "ended" && state.end.kind === "completed";
-  const reported = useRef(false);
-  useEffect(() => {
-    if (!linked || reported.current) return;
-    reported.current = true;
-    input.onLinked();
-  }, [linked, input]);
-  if (state.step === "preparing")
-    return [
-      {
-        key: "sign-in",
-        title: "Sign in",
-        rows: [{ key: "preparing", kind: "text", label: "Getting sign-in ready…" }],
-      },
-    ];
-  if (state.step === "ended") {
-    if (state.end.kind === "completed") return [];
-    const { end } = state;
-    return [
-      {
-        key: "sign-in",
-        title: "Sign in",
-        rows: [
-          {
-            key: "ended",
-            kind: "status",
-            tone: end.kind === "cancelled" ? "neutral" : "bad",
-            label: end.message,
-          },
-          ...(pluginSignInRetryable(end)
-            ? [
-                {
-                  key: "again",
-                  kind: "button" as const,
-                  label: end.kind === "review-changed" ? "Review again" : "Try again",
-                  onPress: () => void flow.prepare(),
-                },
-              ]
-            : []),
-        ],
-        ...(end.kind === "account-link-required"
-          ? {
-              footer: {
-                text: "Sign in on the computer your agents run on, then try again.",
-              },
-            }
-          : {}),
-      },
-    ];
-  }
-  const { choices } = state;
-  if (!choices.options.length && !choices.ownApp) return [];
-  if (state.step === "waiting")
-    return [
-      {
-        key: "sign-in",
-        title: "Sign in",
-        rows: [
-          {
-            key: "waiting",
-            kind: "status",
-            tone: "attention",
-            label: "Finish signing in in the browser. This updates by itself.",
-          },
-          {
-            key: "cancel",
-            kind: "button",
-            label: state.cancelling ? "Cancelling…" : "Cancel sign-in",
-            destructive: true,
-            disabled: state.cancelling,
-            onPress: () => void flow.cancel(),
-          },
-          ...(state.statusFailed
-            ? [
-                {
-                  key: "recheck",
-                  kind: "button" as const,
-                  label: "Try again",
-                  detail: "Couldn't load authorization status.",
-                  onPress: () => flow.retryStatus(),
-                },
-              ]
-            : []),
-        ],
-        ...(state.issue ? { footer: { text: state.issue } } : {}),
-      },
-    ];
-  const busy = state.step === "starting";
-  const form = choices.ownApp;
-  const rows: NativeSettingsRow[] = choices.options.map((option, index) =>
-    index === 0 && option.kind === "one-click"
-      ? {
-          key: option.key,
-          kind: "primary",
-          label: busy && state.key === option.key ? "Opening…" : option.label,
-          disabled: busy || forgetting !== null,
-          onPress: () => flow.start({ option }),
-        }
-      : {
-          key: option.key,
-          kind: "button",
-          label: busy && state.key === option.key ? "Opening…" : option.label,
-          ...(option.detail ? { detail: option.detail } : {}),
-          disabled: busy || forgetting !== null,
-          onPress: () => flow.start({ option }),
-          ...(option.savedApp
-            ? {
-                actions: [
-                  {
-                    label: "Forget this app",
-                    destructive: true,
-                    onPress: () => {
-                      const app = option.savedApp!;
-                      setForgetting(app);
-                      void forget
-                        .run(app)
-                        .then((result) =>
-                          result.kind === "confirmed" ? flow.prepare() : undefined,
-                        )
-                        .finally(() => setForgetting(null));
-                    },
-                  },
-                ],
-              }
-            : {}),
-        },
-  );
-  const sections: NativeSettingsSection[] = [
-    {
-      key: "sign-in",
-      title: "Sign in",
-      rows: [
-        ...rows,
-        ...(form && !ownApp
-          ? [
-              {
-                key: "own",
-                kind: "button" as const,
-                label: "Use your own OAuth app",
-                opens: true,
-                disabled: busy,
-                onPress: () => setOwnApp(true),
-              },
-            ]
-          : []),
-      ],
-      ...(forget.line
-        ? { footer: settingsFooter(forget.line)! }
-        : state.step === "choosing" && state.issue
-          ? { footer: { text: state.issue } }
-          : choices.options[0]?.kind === "one-click" && choices.options[0].detail
-            ? { footer: { text: choices.options[0].detail } }
-            : choices.oneClickUnavailable
-              ? { footer: { text: choices.oneClickUnavailable } }
-              : {}),
-    },
-  ];
-  if (form && ownApp) {
-    const ready =
-      clientId.trim() !== "" && (form.secret !== "required" || clientSecret.trim() !== "");
-    sections.push({
-      key: "own-app",
-      title: "Your own OAuth app",
-      rows: [
-        {
-          key: "redirect",
-          kind: "status",
-          tone: "neutral",
-          label: "Register this as the redirect URL",
-          ...addressDetail(form.redirectUri),
-        },
-        ...(form.scopes.length
-          ? [
-              {
-                key: "scopes",
-                kind: "text" as const,
-                label: "It asks for",
-                detail: form.scopes.join(" "),
-              },
-            ]
-          : []),
-        { key: "id", kind: "input", label: "Client ID", value: clientId, onChange: setClientId },
-        ...(form.secret === "none"
-          ? []
-          : [
-              {
-                key: "secret",
-                kind: "input" as const,
-                label: form.secret === "optional" ? "Client secret (optional)" : "Client secret",
-                secure: true,
-                value: clientSecret,
-                onChange: setClientSecret,
-              },
-            ]),
-        {
-          key: "remember",
-          kind: "toggle",
-          label: "Remember this app",
-          detail: "Offer it again for the next sign-in",
-          value: remember,
-          onChange: setRemember,
-        },
-        {
-          key: "go",
-          kind: "primary",
-          label: busy && state.key === "own-app" ? "Opening…" : "Sign in with this app",
-          disabled: !ready || busy,
-          onPress: () =>
-            flow.start({
-              ownApp: {
-                clientId,
-                ...(form.secret === "none" ? {} : { clientSecret }),
-                save: remember,
-              },
-            }),
-        },
-      ],
-    });
-  }
-  return sections;
-}
+const styles = StyleSheet.create({
+  content: { flexGrow: 1, paddingTop: space[16] },
+  copy: {
+    ...material.plate,
+    borderRadius: radius.md,
+    gap: space[12],
+    minHeight: touchTarget + space[12],
+    paddingHorizontal: space[14],
+    paddingVertical: space[10],
+  },
+  copyRow: { alignItems: "center", flexDirection: "row" },
+  // The address takes the whole width, with Copy under it.
+  copyStacked: { alignItems: "stretch" },
+  disclosure: {
+    alignItems: "center",
+    alignSelf: "flex-start",
+    borderRadius: radius.sm,
+    flexDirection: "row",
+    gap: space[8],
+    minHeight: touchTarget,
+  },
+  disclosurePressed: { opacity: 0.6 },
+  facts: { gap: space[16] },
+  foot: { gap: space[4], paddingTop: space[12] },
+  footFollowing: { marginTop: "auto" },
+  head: { gap: space[8] },
+  links: {
+    alignContent: "center",
+    alignItems: "center",
+    columnGap: space[8],
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    minHeight: touchTarget,
+  },
+  mark: { height: markSize, marginBottom: space[20], width: markSize },
+  markPlace: {
+    backgroundColor: color.surfaceRaised,
+    borderRadius: radius.lg,
+    height: markSize,
+    width: markSize,
+  },
+  menuField: { alignItems: "flex-start", gap: space[6] },
+  mono: { fontFamily: monoFontFamily },
+  note: { flexShrink: 1, textAlign: "center" },
+  parts: { gap: space[24], paddingBottom: space[24] },
+  permissions: { gap: space[8], paddingTop: space[4] },
+  pressed: { backgroundColor: color.surfacePressed },
+  screen: { backgroundColor: color.background, flex: 1 },
+  scroll: { flex: 1 },
+  step: { backgroundColor: color.lineStrong, borderRadius: radius.full, height: 4, width: 24 },
+  stepReached: { backgroundColor: color.ember },
+  steps: { alignItems: "center", flexDirection: "row", gap: space[6] },
+  text: { alignItems: "center", flexDirection: "row", gap: space[10] },
+  textWords: { flexShrink: 1 },
+  // Cut out of the mark's corner by a ring of the ground it stands on.
+  tick: {
+    alignItems: "center",
+    backgroundColor: color.green,
+    borderColor: color.background,
+    borderRadius: radius.full,
+    borderWidth: 2,
+    bottom: -space[6],
+    height: tickSize,
+    justifyContent: "center",
+    position: "absolute",
+    right: -space[6],
+    width: tickSize,
+  },
+  words: { flex: 1, minWidth: 0 },
+});

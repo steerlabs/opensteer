@@ -35,7 +35,7 @@ export function platformGuideSectionsForRun(input: {
   const lifetime = [
     voiceCall
       ? "Work in this call ends when the person hangs up."
-      : "You and your native subagents stop when this turn ends.",
+      : "After your reply, only work your tools run in the background can go on, and its result starts your next turn. A process detached with nohup or & ends with the reply.",
     automations && "Automations can run later.",
     delegates &&
       "Delegated tasks can keep running and use a different computer or model. The parent task receives their final replies automatically and talks to the person.",
@@ -88,7 +88,7 @@ export function connectionInstructionsFor(
     ...(names.has("discover")
       ? ["discover lists what is shared, with the IDs the tools below take."]
       : []),
-    ...(direct.length ? [`Do the work yourself: ${direct.join("; ")}.`] : []),
+    ...(direct.length ? [`Available directly: ${direct.join("; ")}.`] : []),
     ...(hasDirectWork
       ? [
           "The person can watch what you do and stop it at any time.",
@@ -96,7 +96,7 @@ export function connectionInstructionsFor(
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
-          "unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there; stop, tell them, and ask them to press Resume. declined_by_person: do not retry that action.",
+          "unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there. declined_by_person: do not retry that action.",
         ]
       : []),
     ...(hasDirectWork && names.has("opensteer_task_create")
@@ -115,7 +115,7 @@ export function connectionInstructionsFor(
     // A selected grant holds only what the person chose; asking is how it learns of a need.
     ...(names.has("ask_person") && grant.scope === "selected"
       ? [
-          "If you need something you do not have, use ask_person to say what and why. The person can share more under Connected agents.",
+          "ask_person can explain a need but cannot grant access. The person can share more under Connected agents.",
         ]
       : []),
     ...(names.has("opensteer_commands")

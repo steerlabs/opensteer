@@ -17,6 +17,7 @@ export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
 export * from "./automation-failure-store.js";
 export * from "./browser-source-store.js";
+export * from "./background-work-store.js";
 export * from "./channel-store.js";
 export * from "./bridge-ingress.js";
 export * from "./bridge-admission.js";
@@ -64,6 +65,7 @@ export { readIntegrationAccountBinding } from "./integration-account-binding.js"
 
 export { requestSettlementActor } from "./request-settlement.js";
 export * from "./memory-pass-store.js";
+export { environmentsToWake } from "./memory-wake-window.js";
 
 export * from "./agent-connection-store.js";
 export * from "./agent-connection-tokens.js";
@@ -88,9 +90,11 @@ export * from "./administration-command.js";
 export * from "./personal-desktop-update-store.js";
 
 export * from "./agent-thread-history.js";
+export { changeTaskHistory, wakeTaskReminders } from "./task-history.js";
 export {
   encodeThreadHistoryCursor,
   isThreadHistoryCursor,
+  searchTaskMessages,
   readThreadHistory,
 } from "./thread-history.js";
 export { assignmentSummaryInTransaction } from "./assignment-store.js";
@@ -138,7 +142,6 @@ export {
 export * from "./personal-settings-store.js";
 export { voiceHistories } from "./voice-store.js";
 export * from "./personal-transaction.js";
-export * from "./needs-you-store.js";
 export { readPersonalDetailSnapshot, readPersonalShellSnapshot } from "./snapshot-store.js";
 export { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 export { readTranscriptOverlays } from "./personal-overlay-store.js";
@@ -179,14 +182,14 @@ export {
 export type { RequestResponseSendFence } from "./command-store.js";
 export { createRunFinishDrain, drainRunFinish } from "./run-finalization.js";
 export { transcriptIdentity, toolCallId } from "./transcript-store.js";
-export { getThreadForOwner, wakeChatQueues } from "./thread-store.js";
+export { followEngineModel, getThreadForOwner, wakeChatQueues } from "./thread-store.js";
 export { requestFromRow } from "./request-persistence.js";
 export { connectionRequests } from "./request-agent-response.js";
 export { executionNodeFromRow } from "./thread-row-mappers.js";
 export { isEligibleBrowserRunner } from "./browser-home-store.js";
 export { decorateQueueEntries, readQueueLeaseHolders } from "./personal-queue-view.js";
 export { republishThreads } from "./thread-status.js";
-export { returnHintResources } from "./personal-snapshot-store.js";
+export { personalCounts, returnHintResources } from "./personal-snapshot-store.js";
 
 export {
   acquireBrowserStandardCdpLease,

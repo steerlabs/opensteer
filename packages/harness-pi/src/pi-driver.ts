@@ -1,9 +1,14 @@
 import {
   createProviderProtocolLogger,
+  engineCommands,
+  contextMeasurement,
+  slashInput,
+  SubagentNodes,
   workerEligibility,
   toolOutputWithImages,
   type HarnessLog,
   type ProviderProtocolLogger,
+  backgroundWakeId,
 } from "@opensteer/harness";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
@@ -11,6 +16,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { randomUUID } from "node:crypto";
 import { mkdir, open as openFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -31,6 +37,9 @@ import {
   type ModelSelection,
   type PendingRequest,
   type RequestId,
+  RequestFormFieldSchema,
+  requestFormAnswersProblem,
+  type RequestFormField,
   type RequestResponse,
   type ToolIdentity,
   type UserId,
@@ -453,9 +462,9 @@ export class PiHarnessDriver implements HarnessDriver {
         status: "authentication-required",
       };
     }
-    let models: readonly HarnessModelDescriptor[];
+    let catalog: Awaited<ReturnType<typeof readPiCatalog>>;
     try {
-      models = await readPiCatalog(
+      catalog = await readPiCatalog(
         this.#dependencies,
         environment,
         context.workingDirectory,
@@ -468,6 +477,7 @@ export class PiHarnessDriver implements HarnessDriver {
       }
       throw error;
     }
+    const { models, commands } = catalog;
     if (models.length === 0) {
       return {
         detail: `Pi reported no ${row.label} models for this account`,
@@ -503,6 +513,7 @@ export class PiHarnessDriver implements HarnessDriver {
       ],
       detail: `Pi is signed in to ${row.label} and ready`,
       models: grouped.models,
+      commands,
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
       ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
       workerEligibility: workerEligibility(credentialKind),
@@ -666,6 +677,11 @@ interface BufferedSteer {
 }
 
 interface ActiveTurn {
+  readonly commandBytes: Map<string, number>;
+  readonly asyncAgents: Set<string>;
+  readonly nodes: SubagentNodes;
+  waitingForAgents?: boolean;
+  wakeTimer?: ReturnType<typeof setTimeout>;
   /** Number of `agent_start` events observed in this turn. */
   agentStartCount: number;
   /**
@@ -751,7 +767,14 @@ class PiHarnessSession implements HarnessSession {
   readonly #dependencies: PiHarnessDependencies;
   readonly #log: HarnessLog | undefined;
   readonly #onClose: (session: PiHarnessSession) => void;
-  readonly #pendingRequests = new Map<RequestId, PendingApproval>();
+  readonly #pendingRequests = new Map<
+    RequestId,
+    | PendingApproval
+    | { kind: "dialog"; method: string; extensionRequestId: string; field: RequestFormField }
+  >();
+  #wake: undefined | { id: string; events: PiMessage[] };
+  #allowWake = false;
+  #asyncRuns: Record<string, unknown>[] = [];
   readonly #processLifetime = new AbortController();
   readonly #protocolLogger: ProviderProtocolLogger;
   readonly #publisher: TurnPublisher;
@@ -852,15 +875,21 @@ class PiHarnessSession implements HarnessSession {
         message: "Pi session already has an active turn",
       });
     }
-    const message = [
+    const first = run.inputs[0];
+    const slash = slashInput(first);
+    const prompt = inputsToPiPrompt(run.inputs, run, run.attachments);
+    const notices = [
       this.#context.machineAccessNotice,
       initialContinuationContextPrompt(this.#context),
-      inputsToPiPrompt(run.inputs, run, run.attachments),
-    ]
-      .filter((part): part is string => Boolean(part))
+    ];
+    const message = (slash ? [prompt, ...notices] : [...notices, prompt])
+      .filter(Boolean)
       .join("\n\n");
     const images = await piImages("prompt", run.inputs, message, run.attachments);
     const active: ActiveTurn = {
+      commandBytes: new Map(),
+      asyncAgents: new Set(),
+      nodes: new SubagentNodes((e) => this.#publish(e)),
       agentStartCount: 0,
       answered: false,
       assistantMessages: 0,
@@ -918,6 +947,7 @@ class PiHarnessSession implements HarnessSession {
       usage: emptyUsage(),
       usageReported: false,
     };
+    this.#allowWake = false;
     this.#activeTurn = active;
     this.#settled = new Deferred<void>();
     const abort = () => {
@@ -936,10 +966,40 @@ class PiHarnessSession implements HarnessSession {
         this.#publishTerminal(active, "interrupted");
         return;
       }
+      const wake = this.#wake;
+      if (wake && run.inputs.some((input) => backgroundWakeId(input) === wake.id)) {
+        this.#wake = undefined;
+        this.#ensureRunStarted(active);
+        for (const event of wake.events) this.#handleEvent(event);
+        await active.completion.promise;
+        return;
+      }
+      const compact =
+        slash && first && run.inputs.length === 1 && !images.length
+          ? /^\/compact(?:\s+([\s\S]*))?$/u.exec(
+              resolvedInputParts(first, run.attachments).body.trim(),
+            )
+          : null;
+      if (compact) {
+        this.#ensureRunStarted(active);
+        const customInstructions = compact[1]?.trim();
+        active.manualCompactInFlight = true;
+        await this.#requireClient().requireOk(
+          "compact",
+          customInstructions ? { customInstructions } : {},
+          null,
+        );
+        this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
+        return;
+      }
       active.promptInFlight = true;
       let response: PiMessage;
       try {
-        response = await this.#requireClient().command("prompt", { message, images });
+        response = await this.#requireClient().command(
+          "prompt",
+          { message, images },
+          slash ? null : undefined,
+        );
       } finally {
         active.promptInFlight = false;
       }
@@ -955,7 +1015,7 @@ class PiHarnessSession implements HarnessSession {
       const disposition = isRecord(response.data)
         ? optionalString(response.data.disposition)
         : undefined;
-      if (disposition === "handled") {
+      if (disposition === "handled" || (slash && !disposition && !active.sawAgentActivity)) {
         active.promptMayBeCommandOnly = true;
         if (
           !active.sawAgentActivity &&
@@ -984,6 +1044,7 @@ class PiHarnessSession implements HarnessSession {
         }
       }
     } finally {
+      clearTimeout(active.wakeTimer);
       active.retry.dispose();
       run.signal.removeEventListener("abort", abort);
       if (active.stalledCleanup) await active.stalledCleanup;
@@ -1166,6 +1227,21 @@ class PiHarnessSession implements HarnessSession {
     this.#assertUsable();
     const pending = this.#pendingRequests.get(requestId);
     if (!pending) throw new OpensteerError({ code: "not_found", message: "Pi Request not found" });
+    if (pending.kind === "dialog") {
+      if (
+        response.kind !== "form" ||
+        requestFormAnswersProblem([pending.field], response.answers, response.attachments)
+      )
+        throw invalidPiRequestResponse();
+      const value = response.answers.answer?.[0];
+      this.#pendingRequests.delete(requestId);
+      await this.#requireClient().send({
+        type: "extension_ui_response",
+        id: pending.extensionRequestId,
+        ...(pending.method === "confirm" ? { confirmed: value === "yes" } : { value }),
+      });
+      return;
+    }
     if (response.kind !== "choice" || !piApprovalOptionIds.has(response.optionId)) {
       throw invalidPiRequestResponse();
     }
@@ -1601,7 +1677,108 @@ class PiHarnessSession implements HarnessSession {
     }
   }
 
+  #updateAsyncAgents(active: ActiveTurn) {
+    for (const run of this.#asyncRuns) {
+      if (
+        typeof run.id !== "string" ||
+        !active.asyncAgents.has(run.id) ||
+        typeof run.state !== "string" ||
+        !["complete", "partial", "failed", "rejected", "stopped"].includes(run.state)
+      )
+        continue;
+      if (
+        Array.isArray(run.children) &&
+        run.children.some(
+          (child) =>
+            isRecord(child) &&
+            child.kind === "step" &&
+            (child.state === "running" || child.state === "queued"),
+        )
+      )
+        continue;
+      active.asyncAgents.delete(run.id);
+      active.nodes.complete(
+        run.id,
+        run.state === "stopped"
+          ? "interrupted"
+          : run.state === "failed" || run.state === "rejected"
+            ? "failed"
+            : "completed",
+      );
+    }
+    if (!active.asyncAgents.size && active.waitingForAgents && !active.wakeTimer) {
+      // pi-subagents batches its own follow-up. Give it time to start before prompting.
+      active.wakeTimer = setTimeout(() => {
+        if (
+          active.terminal ||
+          active.interruptRequested ||
+          !active.waitingForAgents ||
+          active.asyncAgents.size
+        )
+          return;
+        void this.#requireClient()
+          .requireOk("prompt", { message: "The background agents finished. Report their results." })
+          .catch((error) =>
+            this.#publishFailure(
+              active,
+              toHarnessError(error, "Pi could not resume after the background agents finished"),
+            ),
+          );
+      }, 5000);
+      active.wakeTimer.unref();
+    }
+  }
+
   #handleEvent(event: PiMessage): void {
+    if (this.#closed) {
+      if (event.type === "agent_settled") this.#settled?.resolve();
+      return;
+    }
+    const current = this.#activeTurn;
+    if (
+      event.type === "extension_ui_request" &&
+      event.method === "setWidget" &&
+      event.widgetKey === "subagent-async" &&
+      Array.isArray(event.widgetLines)
+    ) {
+      const prefix = "PI_SUBAGENT_ASYNC_JSON:";
+      for (const line of event.widgetLines) {
+        if (typeof line !== "string" || !line.startsWith(prefix)) continue;
+        const snapshot = safeJson(line.slice(prefix.length));
+        if (!isRecord(snapshot) || !Array.isArray(snapshot.runs)) continue;
+        this.#asyncRuns = snapshot.runs.filter(isRecord);
+        if (current && !current.terminal) this.#updateAsyncAgents(current);
+      }
+      return;
+    }
+    if (!current || current.terminal) {
+      if (
+        event.type === "agent_start" &&
+        this.#allowWake &&
+        !this.#wake &&
+        this.#context.onBackgroundWork
+      ) {
+        const id = randomUUID();
+        this.#wake = { id, events: [] };
+        this.#context.onBackgroundWork({
+          type: "running",
+          id,
+          kind: "scheduled",
+          label: "Pi started a follow-up",
+        });
+        this.#context.onBackgroundWork({
+          type: "ended",
+          id,
+          outcome: "completed",
+          wakeId: id,
+          wake: "Pi started a follow-up turn.",
+        });
+      }
+      if (this.#wake) {
+        this.#wake.events.push(event);
+        return;
+      }
+    }
     switch (event.type) {
       case "extension_ui_request":
         this.#handleExtensionUiRequest(event);
@@ -1641,6 +1818,12 @@ class PiHarnessSession implements HarnessSession {
     }
     switch (event.type) {
       case "agent_start":
+        if (active.waitingForAgents) {
+          active.waitingForAgents = false;
+          clearTimeout(active.wakeTimer);
+          delete active.wakeTimer;
+          this.#publish({ type: "run.phase", data: { phase: "turn" } });
+        }
         active.agentStartCount += 1;
         active.sawAgentActivity = true;
         active.settleWhenIdle = false;
@@ -1695,6 +1878,35 @@ class PiHarnessSession implements HarnessSession {
         active.retry.recover();
         this.#publishToolStarted(event);
         break;
+      case "tool_execution_update": {
+        const id = optionalString(event.toolCallId);
+        const partial = event.partialResult;
+        if (
+          !id ||
+          (event.toolName !== "bash" && event.toolName !== "powershell") ||
+          !isRecord(partial) ||
+          !Array.isArray(partial.content)
+        )
+          break;
+        const tail = Buffer.from(
+          partial.content
+            .filter(isRecord)
+            .map((part) => (typeof part.text === "string" ? part.text : ""))
+            .join(""),
+        );
+        const truncation = isRecord(partial.details) ? partial.details.truncation : undefined;
+        const total = isRecord(truncation)
+          ? (optionalNumber(truncation.totalBytes) ?? tail.length)
+          : tail.length;
+        const previous = active.commandBytes.get(id) ?? 0;
+        if (total <= previous) break;
+        active.commandBytes.set(id, total);
+        let start = Math.max(0, tail.length - (total - previous));
+        while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
+        const text = tail.subarray(start).toString();
+        if (text) this.#publish({ type: "tool.delta", data: { callId: id, text } });
+        break;
+      }
       case "tool_execution_end":
         this.#publishToolCompleted(event);
         break;
@@ -1869,6 +2081,11 @@ class PiHarnessSession implements HarnessSession {
       this.#publishFailure(active, failure);
       return;
     }
+    if (!active.interruptRequested && active.asyncAgents.size) {
+      active.waitingForAgents = true;
+      this.#publish({ type: "run.phase", data: { phase: "background", holdsCompletion: true } });
+      return;
+    }
     this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
   }
 
@@ -1926,9 +2143,6 @@ class PiHarnessSession implements HarnessSession {
       }
       return;
     }
-    // The person's own extensions share this channel. Their status, widget,
-    // title and editor updates need no answer, and a dialog that is not the
-    // Opensteer extension's is cancelled: nobody is at Pi's own UI to answer it.
     if (method !== "input" && method !== "select" && method !== "confirm" && method !== "editor") {
       return;
     }
@@ -1940,20 +2154,53 @@ class PiHarnessSession implements HarnessSession {
     } catch {
       request = undefined;
     }
-    if (!request) {
-      this.#protocolLogger.logMeta("user_extension_dialog_cancelled", {
-        method,
-        title: optionalString(event.title)?.slice(0, 200) ?? null,
-      });
-      void this.#cancelExtensionRequest(id);
-      return;
-    }
     const active = this.#activeTurn;
     if (!active || active.terminal || active.interruptRequested) {
       void this.#cancelExtensionRequest(id);
       return;
     }
     this.#ensureRunStarted(active);
+    if (!request) {
+      const title = optionalString(event.title) || "Pi extension";
+      const choices =
+        method === "confirm"
+          ? [
+              { value: "yes", label: "Yes" },
+              { value: "no", label: "No" },
+            ]
+          : method === "select" && Array.isArray(event.options)
+            ? event.options.map((value) => ({ label: value, value }))
+            : undefined;
+      const parsed = RequestFormFieldSchema.safeParse({
+        id: "answer",
+        prompt: [title, optionalString(event.message)].filter(Boolean).join("\n").slice(0, 20000),
+        choices,
+        custom: choices === undefined,
+      });
+      if (!parsed.success || method === "editor" || (method === "select" && !choices?.length)) {
+        void this.#cancelExtensionRequest(id);
+        return;
+      }
+      const field = parsed.data;
+      const requestId = createId("request");
+      this.#pendingRequests.set(requestId, {
+        extensionRequestId: id,
+        kind: "dialog",
+        method,
+        field,
+      });
+      this.#publish({
+        type: "request.opened",
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            { kind: "dialog", field, toolCallId: id },
+            active,
+          ),
+        },
+      });
+      return;
+    }
     if (request.kind === "tool") {
       void this.#runOpensteerTool(id, request, active);
       return;
@@ -2089,7 +2336,9 @@ class PiHarnessSession implements HarnessSession {
 
   #pendingRequest(
     requestId: RequestId,
-    request: Extract<PiExtensionRequest, { kind: "command" | "file-change" }>,
+    request:
+      | Extract<PiExtensionRequest, { kind: "command" | "file-change" }>
+      | { kind: "dialog"; field: RequestFormField; toolCallId: string },
     active: ActiveTurn,
   ): PendingRequest {
     return {
@@ -2097,13 +2346,16 @@ class PiHarnessSession implements HarnessSession {
       cancellationReason: null,
       createdAt: new Date().toISOString(),
       id: requestId,
-      kind: "harness.approval",
+      kind: request.kind === "dialog" ? "harness.input" : "harness.approval",
       mode: "live",
       originatingOccurrenceId: null,
       originatingRunId: active.runId,
       originatingThreadId: this.#context.threadId,
-      payload: { kind: "harness.approval" },
-      presentation: piApprovalPresentation(request),
+      payload: { kind: request.kind === "dialog" ? "harness.input" : "harness.approval" },
+      presentation:
+        request.kind === "dialog"
+          ? { kind: "form", fields: [request.field], title: "Pi extension" }
+          : piApprovalPresentation(request),
       requestedBy: active.requestedBy,
       requiredActor: "requester",
       resolvedAt: null,
@@ -2175,6 +2427,9 @@ class PiHarnessSession implements HarnessSession {
     active.assistantMessages += 1;
     active.thinking.clear();
     accumulateUsage(active.usage, message.usage);
+    const used = isRecord(message.usage) ? message.usage.totalTokens : undefined;
+    if (typeof used === "number" && Number.isSafeInteger(used) && used > 0)
+      this.#publish(contextMeasurement(used));
     if (message.stopReason === "error") {
       // Pi emits the failed assistant `message_end` before `auto_retry_start`
       // or overflow compaction, so hold this error until Pi either recovers or
@@ -2217,11 +2472,35 @@ class PiHarnessSession implements HarnessSession {
         ? (event.result as JsonObject)
         : undefined;
     const content = Array.isArray(result?.content) ? result.content : [];
+    const details = isRecord(result?.details) ? result.details : undefined;
+    const structured = isRecord(result?.structuredContent) ? result.structuredContent : undefined;
+    const code =
+      event.toolName === "bash" || event.toolName === "powershell"
+        ? (optionalNumber(structured?.exit_code) ?? optionalNumber(details?.exitCode))
+        : undefined;
+    const active = this.#activeTurn;
+    if (
+      active &&
+      event.toolName === "subagent" &&
+      typeof details?.asyncId === "string" &&
+      !event.isError
+    ) {
+      active.asyncAgents.add(details.asyncId);
+      active.nodes.ensure(details.asyncId, {
+        nativeRef: details.asyncId,
+        originCallId: callId,
+        awaited: true,
+      });
+      this.#updateAsyncAgents(active);
+    }
     this.#publish({
       data: {
         callId,
-        isError: event.isError === true,
-        output: toolOutputWithImages(content, this.#context.imageStore),
+        isError: event.isError === true || Boolean(code),
+        output: {
+          ...toolOutputWithImages(content, this.#context.imageStore),
+          ...(typeof code === "number" && Number.isSafeInteger(code) ? { exitCode: code } : {}),
+        },
       },
       type: "tool.completed",
     });
@@ -2394,6 +2673,8 @@ class PiHarnessSession implements HarnessSession {
   #publishTerminal(active: ActiveTurn, status: "completed" | "interrupted"): void {
     active.retry.dispose();
     if (!this.#publisher.claimTerminal(active)) return;
+    this.#allowWake = status === "completed" && !this.#closed;
+    active.nodes.endAll(status);
     active.toolLifetime.abort(new Error(`Pi turn ${status}`));
     // Every terminal path goes through here, so this is the one place that can
     // promise no Request outlives its Run.
@@ -2410,6 +2691,7 @@ class PiHarnessSession implements HarnessSession {
   #publishFailure(active: ActiveTurn, error: OpensteerError): void {
     active.retry.dispose();
     if (!this.#publisher.claimTerminal(active)) return;
+    active.nodes.endAll("failed");
     active.toolLifetime.abort(error);
     // Including a failure the Run never asked for: a process that died while a
     // person was looking at an approval leaves that Request unanswerable.
@@ -2776,7 +3058,7 @@ export function piProcessArguments(options: {
 /** Pi's `thinkingLevel`, from the "Thinking" option the catalog offered. */
 function piThinkingOption(selection: ModelSelection): string | undefined {
   const thinking = selection.options.thinking;
-  return typeof thinking === "string" && thinking ? thinking : undefined;
+  return piThinkingLevelOrder.find((level) => level === thinking);
 }
 
 /** The exact id this account's provider answers to, never the canonical one. */
@@ -2830,8 +3112,9 @@ function inputsToPiPrompt(
   }
   const reportPrompt = harnessTurnPreamble(turn, (input) => piInputBody(input, attachments, false));
   return [
-    ...(reportPrompt ? [reportPrompt] : []),
+    ...(reportPrompt && !slashInput(inputs[0]) ? [reportPrompt] : []),
     ...inputs.map((input) => projectPiInput(input, attachments)),
+    ...(reportPrompt && slashInput(inputs[0]) ? [reportPrompt] : []),
   ].join("\n\n");
 }
 
@@ -3314,15 +3597,19 @@ async function readPiCatalog(
   workingDirectory: string,
   row: PiSourceRow,
   signal: AbortSignal,
-): Promise<readonly HarnessModelDescriptor[]> {
+) {
   const result = await runPiCommand({
-    args: ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-context-files"],
+    args: ["--mode", "rpc", "--no-context-files"],
     cwd: workingDirectory,
     environment,
     launch: piLaunch(dependencies),
     maxOutputBytes: 32 * 1_024 * 1_024,
     signal,
-    stdin: `${JSON.stringify({ id: "catalog", type: "get_available_models" })}\n`,
+    stdin: [
+      JSON.stringify({ id: "catalog", type: "get_available_models" }),
+      JSON.stringify({ id: "commands", type: "get_commands" }),
+      "",
+    ].join("\n"),
     timeoutMs: piCatalogTimeoutMs,
   });
   const response = piProtocolLines(result.stdout)
@@ -3333,7 +3620,28 @@ async function readPiCatalog(
     .at(0);
   if (!response) throw protocolError("Pi did not return an available-model list");
   const models = response.data.models.filter((model) => model.provider === row.provider);
-  return assertPiCatalogSize(piModelDescriptors(models, row));
+  const entries = piProtocolLines(result.stdout).flatMap((line) => {
+    const value = safeJson(line);
+    if (
+      !isRecord(value) ||
+      value.command !== "get_commands" ||
+      !isRecord(value.data) ||
+      !Array.isArray(value.data.commands)
+    )
+      return [];
+    return value.data.commands.filter(isRecord).map((command) => ({
+      name: command.name,
+      kind: command.source === "skill" ? "skill" : "command",
+      description: command.description,
+    }));
+  });
+  return {
+    models: assertPiCatalogSize(piModelDescriptors(models, row)),
+    commands: engineCommands([
+      { name: "compact", argumentHint: "Optional instructions" },
+      ...entries,
+    ]),
+  };
 }
 
 function assertPiCatalogSize(

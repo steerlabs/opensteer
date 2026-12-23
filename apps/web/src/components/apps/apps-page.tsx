@@ -30,6 +30,7 @@ import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
 import { openAppTab, ownAppsFilter } from "./own-apps.js";
+import { InlineFailure, Notice } from "../notice.js";
 
 export function AppsPage() {
   const { hostClient, openMobileNavigation } = useShell();
@@ -67,7 +68,7 @@ export function AppsPage() {
           <LoadingRows label="Loading apps" />
         ) : null}
         {state.notices.map((notice) => (
-          <p className="notice" key={notice.pluginId} role={notice.message ? "alert" : "status"}>
+          <Notice key={notice.pluginId} live>
             <span>
               {appNoticeTitle(notice)}
               {notice.message ? `. ${notice.message}` : null}
@@ -78,10 +79,10 @@ export function AppsPage() {
                 onClick={() => list.dismissFailure(notice.pluginId)}
                 type="button"
               >
-                Dismiss
+                Close
               </button>
             ) : null}
-          </p>
+          </Notice>
         ))}
         {apps?.length === 0 ? (
           <p className="apps-empty">
@@ -193,17 +194,17 @@ const AppTile = memo(function AppTile({
         </Link>
       </div>
       {failure ? (
-        <p className="notice notice--error" role="alert">
+        <InlineFailure>
           <span>{failure.message}</span>
           <button
-            aria-label="Dismiss"
+            aria-label="Close"
             className="icon-btn"
             onClick={() => list.dismissFailure(plugin.id)}
             type="button"
           >
             <Icon name="close" />
           </button>
-        </p>
+        </InlineFailure>
       ) : null}
     </li>
   );

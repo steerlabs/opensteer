@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icon.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 import { copyText } from "@opensteer/shared/clipboard";
 
 /**
@@ -17,7 +17,7 @@ export function CopyMark({
   label: string;
   text: string | (() => string);
 }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -34,7 +34,7 @@ export function CopyMark({
           void copyText(typeof text === "string" ? text : text()).then((success) =>
             success
               ? setCopied(true)
-              : toast.error("Copy was blocked. Select the text to copy it."),
+              : popUps.failed("Copy was blocked. Select the text to copy it."),
           );
         }}
         title={label}

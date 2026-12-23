@@ -41,16 +41,14 @@ export function MobileMediaSurface({
     },
     [onState, refreshAuth],
   );
-  // Surface terminal cold credential failures so the view can offer Try again instead of staying blank.
+  // Surface terminal cold credential failures so the view can offer Try again instead of staying
+  // blank, and take that back once a credential is asked for again or arrives.
+  const unauthorized = mock === null && endpoint === null && error !== null && !retrying;
   useEffect(() => {
-    if (mock !== null || endpoint !== null || error === null || retrying) return;
-    onState({
-      phase: "failed",
-      reason: "auth-unavailable",
-      stale: true,
-      hasPicture: false,
-    });
-  }, [endpoint, error, mock, onState, retrying]);
+    if (!unauthorized) return;
+    onState({ phase: "failed", reason: "auth-unavailable", stale: true, hasPicture: false });
+    return () => onState({ phase: "connecting", stale: true, hasPicture: false });
+  }, [onState, unauthorized]);
 
   if (mock) return <MockMediaSurface media={mock} {...props} onMediaState={onMediaState} />;
   return NativeSurface && endpoint ? (

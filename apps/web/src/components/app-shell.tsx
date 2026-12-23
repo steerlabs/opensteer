@@ -1,16 +1,13 @@
-import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import { DesktopWebLinkDeliverySchema } from "@opensteer/protocol/desktop";
 import { VoiceAsk } from "./voice-ask.js";
 import { VoiceIsland } from "./voice.js";
 import { WorkspaceVoice } from "./workspace/voice-navigation.js";
 import {
-  hostMessageOutbox,
-  assertMessageLogin,
-  changedTaskDraft,
   startAccountSignIn,
   type AccountSignInFlow,
   type RequestedSignIn,
   type LoopbackAuthRelay,
+  type RequestTarget,
 } from "@opensteer/client/host";
 import {
   desktopWebLinksReady,
@@ -21,7 +18,7 @@ import {
 } from "../desktop/web-links.js";
 import { openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
-import { provisionalThreadTitle, RequestIdSchema, type TaskGroupId } from "@opensteer/core";
+import { RequestIdSchema, type ExecutionPreferences, type NotificationView } from "@opensteer/core";
 import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
 import {
   createContext,
@@ -47,8 +44,7 @@ import {
   type DesktopNotificationTarget,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
-import { type ExecutionPreferences, type ThreadAccessMode } from "@opensteer/core";
-import { conversationPath, useMediaQuery } from "../ui-utils.js";
+import { conversationPath, useMediaQuery, windowInForeground } from "../ui-utils.js";
 import {
   ConnectionGateScope,
   ShellConnectionPill,
@@ -57,8 +53,11 @@ import {
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { PointProvider } from "./point/point.js";
 import { observeLocalExecutionStatus } from "../desktop/local-execution-status.js";
-import { onNotificationActivated, showNotification } from "../desktop/notifications.js";
-import { isReadingThread } from "./thread-reading.js";
+import {
+  onNotificationActivated,
+  showNotification,
+  toldInWindow,
+} from "../desktop/notifications.js";
 import {
   canRespondToRequests,
   defaultThreadPlacement,
@@ -68,21 +67,17 @@ import {
   sameStableHostSnapshot,
   threadPlacementOptions,
   unwrapRpcResult,
-  type ExecutionChoice,
-  type ExecutionSelection,
   type TabDestination,
   type HostClient,
   type HostSnapshot,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
   askTarget,
-  attentionKnown,
-  attentionTarget,
+  asksKnown,
+  waitingTarget,
   readAskWithNoTask,
-  taskAttention,
   heldThread,
   listedRowThreadId,
-  mutationIdempotencyKey,
   taskAfter,
   taskDoneConfirmation,
   taskList,
@@ -96,19 +91,9 @@ import {
   useClientConnection,
   useHostSelector,
   useHostSelectorWhen,
+  useTaskNewsIn,
 } from "@opensteer/client/react";
-import {
-  sendMessageCommand,
-  storageUnavailable,
-  type PendingSubmission,
-} from "../host/message-outbox.js";
 import { Sidebar, type SidebarProps } from "./sidebar.js";
-import {
-  cleanTaskStartJournals,
-  composerDrafts,
-  reserveComposerTaskStart,
-} from "./composer-drafts.js";
-import { belongsToPreviousLogin, draftTaskStart, startTask } from "./home/task-start.js";
 import { SidebarChromeProvider } from "./sidebar-chrome.js";
 import { useChromeConnectEnvironment } from "./chrome/chrome-environment.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
@@ -140,21 +125,16 @@ import {
   useSettingsOpen,
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
-import { needsYouSearchParam } from "./workspace/paths.js";
-import { DeploymentOperationBanner } from "./deployment-operation.js";
-import {
-  ReviewInterface,
-  type InterfaceSelection,
-  StandardInterfaceNotice,
-  WebInterfaceRefresh,
-} from "./settings/sections/interface.js";
+import { askSearchParam } from "./workspace/paths.js";
+import { DeploymentOperation } from "./deployment-operation.js";
+import { WebInterfaceRefresh } from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
   migrateStoredDeviceNotificationsToDesktop,
 } from "./devices/device-preferences.js";
-import { FinishSetupBar, SetUpThisMac } from "./devices/set-up-this-mac.js";
-import { DeviceConnectedNoticeBar } from "./devices/device-connected-notice-bar.js";
+import { FinishSetup, SetUpThisMac } from "./devices/set-up-this-mac.js";
+import { DeviceConnected } from "./devices/device-connected.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
 import {
   PaneResizeHandle,
@@ -166,38 +146,17 @@ import {
   AccountSignInDialog,
   type AddHarnessAccount,
 } from "./account-sign-in-dialog.js";
-import { useToast } from "./toast.js";
-import { presentFailure } from "./use-action.js";
+import { usePopUps, useStandingPopUp } from "./pop-up.js";
+import { presentFailure, type ReportFailure, popUpError } from "./use-action.js";
+import { PluginConnectWindow, type PluginConnectInput } from "./plugins/plugin-connect.js";
 import { openAppLink } from "./apps/app-links.js";
 import { browserHere, useBrowserHereFor } from "./computers/here.js";
 import { thisComputerRunnerId } from "./this-computer.js";
 import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
-
-interface TaskStartDraft {
-  readonly draftKey: string | null;
-  readonly draftRevision: string | undefined;
-  readonly confirmLegacy: boolean;
-  readonly folder?: string | null;
-  /** The group of the person's it starts in. */
-  readonly groupId?: TaskGroupId | null;
-  readonly scope: ClientScope | null;
-}
+import { feedbackActions } from "@opensteer/client/feedback";
+import { StandingAsks } from "./task-news.js";
 
 export interface ShellContext {
-  /**
-   * Starts a task and keeps its first message, words and files, in the
-   * outbox that delivers it. Failures are thrown for the caller's action.
-   */
-  createThreadAndSend: (
-    message: PendingSubmission,
-    selection: ExecutionSelection | null,
-    accessMode: ThreadAccessMode,
-    draft: TaskStartDraft,
-  ) => Promise<{
-    readonly id: string;
-    readonly draftGeneration: string;
-    readonly preserveDraft?: true;
-  }>;
   defaultPlacement: ThreadPlacementOption | undefined;
   /**
    * The Desktop's deployment-access state, already filtered by one revision
@@ -225,7 +184,8 @@ export interface ShellContext {
   /** Returns from Settings to the workspace address left behind, or Home if opened there. */
   leaveSettings: () => void;
   openMobileNavigation: () => void;
-  openInterfaceReview: (selection: InterfaceSelection) => void;
+  /** Opens the window that connects an account to a plugin, over whatever is showing. */
+  openPluginConnect: (input: PluginConnectInput) => void;
   addHarnessAccount: ((input: AddHarnessAccount) => void) | null;
   openHarnessAuthentication:
     | ((
@@ -238,8 +198,8 @@ export interface ShellContext {
   placements: ThreadPlacementOption[];
   /** True while the Host realtime connection is connecting or reconnecting. */
   reconnecting?: boolean | undefined;
-  rememberExecution: (choice: ExecutionChoice) => void;
-  reportActionError: (error: unknown) => void;
+  /** A pop-up for a failure whose own control is gone, naming what failed. */
+  reportFailure: ReportFailure;
   /** Marks shared Done or reopens a task; a refusal is reported here. */
   setTaskDone: (threadId: string, done: boolean) => void;
   /** Environments whose local Runner on this device is actively starting up. */
@@ -320,11 +280,24 @@ const sidebarWidthRange: PaneSizeRange = {
 };
 const selectHostSnapshot = (snapshot: HostSnapshot) => snapshot;
 const selectNothing = () => null;
-/** Tasks that need the reader, each once: what the sidebar's count and the app's badge both say. */
-const selectAttentionCount = (snapshot: HostSnapshot) =>
-  snapshot.needsYouCount ?? taskAttention(snapshot).length;
+/** Where a notification leads, or null when what arrived names no place. */
+function desktopNotificationTarget(deploymentId: string, notification: NotificationView) {
+  const target = DesktopNotificationTargetSchema.safeParse({
+    body: notification.body,
+    deploymentId,
+    ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
+    kind: notification.kind,
+    messageId: notification.messageId,
+    notificationId: notification.id,
+    requestId: notification.requestId,
+    threadId: notification.threadId,
+    title: notification.title,
+  });
+  return target.success ? target.data : null;
+}
 
-export { needsYouSearchParam };
+/** How many questions wait on the person: the number on the app's own icon. */
+const selectPendingRequests = (snapshot: HostSnapshot) => snapshot.pendingRequestCount ?? 0;
 
 export function AppShell({
   children = <Outlet />,
@@ -349,10 +322,10 @@ export function AppShell({
   settings?: ReactNode;
 }) {
   const snapshot = useHostSelector(hostClient, selectHostSnapshot, sameStableHostSnapshot);
-  const attention = useHostSelector(hostClient, selectAttentionCount);
+  const pendingRequests = useHostSelector(hostClient, selectPendingRequests);
   // Let the router switch from the launcher to the new tab before withdrawing its dock.
   const launchingBrowser = useDeferredValue(!!useHostedLaunch(hostClient));
-  const toast = useToast();
+  const popUps = usePopUps();
   // The address beneath Settings while it is open: the workspace stays exactly where it was.
   const location = useLocation();
   const settingsOpen = useSettingsOpen();
@@ -380,7 +353,7 @@ export function AppShell({
       changedAt: Date.now(),
     };
   const [webLinkFailure, setWebLinkFailure] = useState<{
-    message: string;
+    words: string;
     actions: WebLinkFailureActions;
   } | null>(null);
   const navigateTo = useNavigate();
@@ -399,14 +372,13 @@ export function AppShell({
   // The shell carries the sidebar's width; its seam writes the width it is held at straight here.
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
-  // A notification or the menu bar asked for a question waiting, for this Deployment: the one a
-  // notification names, else the first. It opens once tasks and asks are read (`attentionKnown`),
-  // so it lands on the question rather than an empty Home.
+  // A notification or a link named an ask, for this Deployment. It opens once tasks and asks are
+  // read (`asksKnown`), so it lands on the question rather than an empty Home.
   const [askWanted, setAskWanted] = useState<{
     readonly deploymentId: string;
-    readonly requestId: string | null;
+    readonly requestId: string;
   } | null>(null);
-  const attentionRead = useHostSelector(hostClient, attentionKnown);
+  const asksRead = useHostSelector(hostClient, asksKnown);
   const [accountSignIn, setAccountSignIn] = useState<{
     readonly added: boolean;
     readonly continued: boolean;
@@ -561,8 +533,8 @@ export function AppShell({
       },
       (error, actions) => {
         const message = failureWords(error, "open this link");
-        if (actions) setWebLinkFailure({ message, actions });
-        else toast.error(message);
+        if (actions) setWebLinkFailure({ words: message, actions });
+        else popUps.failed(message);
       },
     );
   }, [
@@ -571,7 +543,7 @@ export function AppShell({
     snapshot.deploymentId,
     snapshot.user?.id,
     hostClient,
-    toast,
+    popUps,
   ]);
   const localActivationReady =
     hostingRunnerId !== null
@@ -612,12 +584,9 @@ export function AppShell({
   );
 
   // Only for an action whose own control is gone by the time it answers.
-  const reportActionError = useCallback(
-    (error: unknown) => {
-      const words = failureWords(error);
-      if (words) toast.error(words);
-    },
-    [toast],
+  const reportFailure = useCallback<ReportFailure>(
+    (action) => popUpError(popUps, action),
+    [popUps],
   );
   const doneReview = useActionReview(hostClient);
   const { address: currentAddress, openConversation, threadPath } = nav;
@@ -642,17 +611,16 @@ export function AppShell({
       const perform = () => performTaskDone(threadId, done);
       const thread = heldThread(hostClient.getSnapshot(), threadId);
       if (done && thread && taskUnderWay(thread)) doneReview.ask(action, perform);
-      else void reviewHostAction(hostClient, action, perform)?.confirm().catch(reportActionError);
+      else
+        void reviewHostAction(hostClient, action, perform)
+          ?.confirm()
+          .catch(reportFailure(done ? "mark this task Done" : "reopen this task"));
     },
-    [hostClient, performTaskDone, reportActionError, doneReview.ask],
+    [hostClient, performTaskDone, reportFailure, doneReview.ask],
   );
   // The Host owns what this person chose last, for every app they open
   // against this Deployment; the snapshot is the only copy.
   const executionPreferences: ExecutionPreferences = snapshot.executionPreferences;
-  const rememberExecution = useCallback(
-    (choice: ExecutionChoice) => void hostClient.rememberExecution(choice).catch(reportActionError),
-    [hostClient, reportActionError],
-  );
   const closeMobileNavigation = useCallback(() => setMobileNavigationOpen(false), []);
   const openMobileNavigation = useCallback(() => setMobileNavigationOpen(true), []);
   // Who may sign in is the Host's call for each work location. Reading the
@@ -685,11 +653,11 @@ export function AppShell({
       options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
     ) => {
       if (!harnessAuthenticationEnvironmentIds.has(placement.environmentId)) {
-        toast.error(`${placement.whereLabel} does not allow signing agents in from here.`);
+        popUps.failed(`${placement.whereLabel} does not allow signing agents in from here.`);
         return;
       }
       if (!placement.setupAvailable) {
-        toast.error(
+        popUps.failed(
           `Sign in isn’t available for ${placement.accountName} on ${placement.whereLabel}: ${placement.detail}`,
         );
         return;
@@ -718,7 +686,7 @@ export function AppShell({
         whereLabel: placement.whereLabel,
       });
     },
-    [harnessAuthenticationEnvironmentIds, hostClient, loopbackRelay, thisMachineId, toast],
+    [harnessAuthenticationEnvironmentIds, hostClient, loopbackRelay, thisMachineId, popUps],
   );
   // Leaving a Deployment stops this view and cleans up unfinished new accounts.
   // An existing account's challenge may still be open on another device.
@@ -769,27 +737,27 @@ export function AppShell({
         await hostClient.refresh();
         return true;
       } catch (error) {
-        reportActionError(error);
+        reportFailure("refresh the models")(error);
         return false;
       }
     },
-    [hostClient, reportActionError],
+    [hostClient, reportFailure],
   );
   const closeAccountSignIn = useCallback(
     (flow: AccountSignInFlow, intent?: "leave") => {
       setAccountSignIn(null);
-      // The dialog is gone by now, so a cleanup that failed has only a toast left to say so.
+      // The dialog is gone by now, so a cleanup that failed has only a pop-up left to say so.
       void flow.cancel(intent).then(() => {
         const state = flow.getState();
-        if (state.kind === "failed") toast.error(state.message);
+        if (state.kind === "failed") popUps.failed(state.message);
       });
     },
-    [toast],
+    [popUps],
   );
   const finishAccountSignIn = useCallback(
     (label: string | null, added: boolean) => {
       setAccountSignIn(null);
-      toast.success(
+      popUps.done(
         added
           ? label
             ? `Added ${label}`
@@ -799,83 +767,10 @@ export function AppShell({
             : "Signed in",
       );
     },
-    [toast],
-  );
-
-  const createThreadAndSend = useCallback(
-    async (
-      message: PendingSubmission,
-      selection: ExecutionSelection | null,
-      accessMode: ThreadAccessMode,
-      { draftKey, confirmLegacy, draftRevision, folder, groupId, scope }: TaskStartDraft,
-    ) => {
-      // The first message is kept, under the login the Host confirmed, before
-      // anything sends it; the new task's composer is no part of its delivery.
-      const outbox = hostMessageOutbox(hostClient);
-      if (!outbox || !draftKey || !scope) throw storageUnavailable();
-      if (!draftRevision) throw changedTaskDraft();
-      const scopeKey = clientScopeKey(scope)!;
-      const assertLogin = () =>
-        assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
-      assertLogin();
-      const held = composerDrafts.read(draftKey);
-      if (
-        held?.startGeneration &&
-        held.startPending !== false &&
-        !held.startScope &&
-        (await belongsToPreviousLogin(scopeKey, draftKey, held.startGeneration))
-      )
-        throw storageUnavailable();
-      const { generation, assertCurrent, beginCreation } = await reserveComposerTaskStart(
-        composerDrafts,
-        draftKey,
-        scopeKey,
-        draftRevision,
-        assertLogin,
-      );
-      // A new generation can reuse the journal slot only after its predecessor's receipt is retired.
-      await cleanTaskStartJournals(draftKey);
-      const prepared = sendMessageCommand("", message);
-      const thread = await startTask({
-        records: draftTaskStart(JSON.stringify([scopeKey, draftKey]), generation),
-        message: {
-          content: prepared.content,
-          ...(prepared.compaction ? { compaction: prepared.compaction } : {}),
-          ...(prepared.quotedMessageId ? { quotedMessageId: prepared.quotedMessageId } : {}),
-        },
-        assertCurrent,
-        legacyStart: composerDrafts.read(draftKey)?.start,
-        confirmLegacy,
-        creation: selection && {
-          accessMode,
-          environmentId: selection.environmentId,
-          ...(folder ? { folder } : {}),
-          ...(groupId ? { groupId } : {}),
-          harnessInstanceId: selection.harnessInstanceId,
-          modelSelection: selection.modelSelection,
-          generateTitle: true,
-          title: provisionalThreadTitle(message.body || message.attachments[0]?.name || ""),
-        },
-        creationKey: () => mutationIdempotencyKey("thread"),
-        messageKey: message.idempotencyKey,
-        createThread: (creation) => beginCreation(() => hostClient.createThread(creation, scope)),
-        enqueue: (command) =>
-          outbox.enqueue(command, {
-            handoff: true,
-            expectedLogin: scope,
-            assertCurrent,
-            consumedDraft: { key: draftKey, revision: draftRevision },
-          }),
-        hasLegacyHandoff: (key) => outbox.hasHandoff(scope, key, "legacy"),
-      });
-      assertLogin();
-      return { ...thread, draftGeneration: generation };
-    },
-    [hostClient],
+    [popUps],
   );
 
   useEffect(() => {
-    void cleanTaskStartJournals().catch(() => {});
     if (nativeDesktopBridge) migrateStoredDeviceNotificationsToDesktop();
   }, [nativeDesktopBridge]);
 
@@ -883,11 +778,32 @@ export function AppShell({
 
   // One subscription for this attached client. The Host has already decided
   // that this reader gets this notification — membership, mute and what they
-  // have read; what is left to decide here is only whether they are looking at
-  // that conversation right now.
+  // have read; what is left to decide here is only where to say it: nowhere for
+  // the conversation on screen, a pop-up in the window they are in, and the
+  // system's own notification when that window is not in front.
+  const openTold = useRef<(target: NotificationView) => void>(() => undefined);
+  const tellTaskNews = useTaskNewsIn(
+    popUps,
+    hostClient,
+    useCallback((notification) => openTold.current(notification), []),
+  );
+  const viewedPath = useRef(location.pathname);
+  viewedPath.current = location.pathname;
+  const conversation = useRef<OpenConversation>({ shown: true, show: () => undefined });
   useEffect(() => {
     return hostClient.subscribeNotifications((notification) => {
-      if (notification.threadId && isReadingThread(notification.threadId)) return;
+      const viewed = hostClient.getSnapshot().deploymentId;
+      if (!viewed) return;
+      if (windowInForeground()) {
+        toldInWindow(viewed, notification.id);
+        if (
+          notification.threadId === null ||
+          viewedPath.current !== conversationPath(notification.threadId) ||
+          !conversation.current.shown
+        )
+          tellTaskNews(notification);
+        return;
+      }
       if (
         notification.kind === "device-connected" &&
         notification.deviceId &&
@@ -896,28 +812,17 @@ export function AppShell({
       ) {
         return;
       }
-      const viewed = hostClient.getSnapshot().deploymentId;
-      if (nativeDesktopBridge && viewed && !deviceNotificationsOn(viewed)) return;
+      if (nativeDesktopBridge && !deviceNotificationsOn(viewed)) return;
       // Parsed here because a notification addresses a destination: one that
       // does not name a Deployment is not worth interrupting anybody with.
-      const target = DesktopNotificationTargetSchema.safeParse({
-        body: notification.body,
-        deploymentId: hostClient.getSnapshot().deploymentId,
-        ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
-        kind: notification.kind,
-        messageId: notification.messageId,
-        notificationId: notification.id,
-        requestId: notification.requestId,
-        threadId: notification.threadId,
-        title: notification.title,
-      });
-      if (!target.success) return;
-      void showNotification(target.data).catch(() => {
+      const target = desktopNotificationTarget(viewed, notification);
+      if (!target) return;
+      void showNotification(target).catch(() => {
         // A notification this browser or desktop declined to show is not
         // worth reporting: what it points at is unread in its Thread either way.
       });
     });
-  }, [hostClient, nativeDesktopBridge, thisMachineId]);
+  }, [hostClient, nativeDesktopBridge, tellTaskNews, thisMachineId]);
 
   // Opening one notification: its conversation, at the exact message when it
   // names one. A request has no anchor of its own; its Thread shows it pending.
@@ -930,13 +835,15 @@ export function AppShell({
     (target: DesktopNotificationTarget) => {
       if (!deploymentId || target.deploymentId !== deploymentId) return;
       if (target.kind === "device-connected") {
-        void Promise.resolve(navigateTo("/settings/devices")).catch(reportActionError);
+        void Promise.resolve(navigateTo("/settings/devices")).catch(reportFailure("open Devices"));
         return;
       }
       // A connected agent's ask or the Home's own belongs to no task: it opens where its
       // Request is answered, once the asks are read.
       if (target.threadId === null) {
-        setAskWanted({ deploymentId: target.deploymentId, requestId: target.requestId ?? null });
+        if (target.requestId)
+          setAskWanted({ deploymentId: target.deploymentId, requestId: target.requestId });
+        else openConversation("/");
         return;
       }
       openConversation(
@@ -948,8 +855,14 @@ export function AppShell({
             : undefined,
       );
     },
-    [deploymentId, navigateTo, openConversation, reportActionError],
+    [deploymentId, navigateTo, openConversation, reportFailure],
   );
+  openTold.current = (notification) => {
+    const target = deploymentId && desktopNotificationTarget(deploymentId, notification);
+    if (!target) return;
+    conversation.current.show();
+    openNotification(target);
+  };
   useEffect(() => {
     // The Desktop's own activation is subscribed once, above the app; a second
     // subscription here would navigate the same click twice.
@@ -961,83 +874,58 @@ export function AppShell({
     openNotification(notificationTarget);
     onNotificationTargetOpened?.();
   }, [deploymentId, notificationTarget, onNotificationTargetOpened, openNotification]);
-  // The Mac menu bar's count of questions waiting opens the first of them.
   useEffect(() => {
     const search = new URLSearchParams(location.search);
-    if (!deploymentId || !search.has(needsYouSearchParam)) return;
-    // `?needs-you=<requestId>` names the ask to open (a reference to one outside any task).
-    const asked = RequestIdSchema.safeParse(search.get(needsYouSearchParam));
-    setAskWanted({ deploymentId, requestId: asked.success ? asked.data : null });
-    void Promise.resolve(navigateTo(location.pathname, { replace: true })).catch(reportActionError);
-  }, [
-    deploymentId,
-    location.key,
-    location.pathname,
-    location.search,
-    navigateTo,
-    reportActionError,
-  ]);
+    if (!deploymentId || !search.has(askSearchParam)) return;
+    const asked = RequestIdSchema.safeParse(search.get(askSearchParam));
+    if (asked.success) setAskWanted({ deploymentId, requestId: asked.data });
+    void Promise.resolve(navigateTo(location.pathname, { replace: true })).catch(
+      reportFailure("open this question"),
+    );
+  }, [deploymentId, location.key, location.pathname, location.search, navigateTo, reportFailure]);
+  const openAsk = useCallback(
+    (target: RequestTarget) => {
+      switch (target.kind) {
+        case "task":
+          openConversation(conversationPath(target.threadId), { focusRequest: target.requestId });
+          return;
+        case "agent":
+          openConversation(agentViewPath(target.connectionId), {
+            focusRequest: target.requestId,
+          });
+          return;
+        case "home":
+          openConversation("/", { focusRequest: target.requestId });
+      }
+    },
+    [openConversation],
+  );
   useEffect(() => {
-    if (askWanted === null || askWanted.deploymentId !== deploymentId || !attentionRead) return;
+    if (askWanted === null || askWanted.deploymentId !== deploymentId || !asksRead) return;
     setAskWanted(null);
-    const wanted = askWanted.requestId;
-    if (
-      wanted !== null &&
-      !hostClient.getSnapshot().waitingRequests.some(({ request }) => request.id === wanted)
-    ) {
-      // Answered or gone since it was named: where it was asked (the agent's view shows its
-      // asks, answered ones too), never another ask that happens to be waiting.
-      void readAskWithNoTask(hostClient, wanted)
-        .then((request) => {
-          const target = request ? askTarget(request) : null;
-          openConversation(
-            target?.kind === "agent"
-              ? agentViewPath(target.connectionId)
-              : target?.kind === "task"
-                ? conversationPath(target.threadId)
-                : "/",
-            target ? { focusRequest: wanted } : undefined,
-          );
-        })
-        .catch(() => openConversation("/"));
+    const target = waitingTarget(hostClient.getSnapshot(), askWanted.requestId);
+    if (target) {
+      openAsk(target);
       return;
     }
-    // A task's ask opens that task at the Request; a connected agent's, its agent view; the
-    // Home's own, Home, where it is answered in place above the composer. Answered since it was
-    // announced, with nothing else waiting: Home, where new work starts.
-    const target = attentionTarget(hostClient.getSnapshot(), askWanted.requestId);
-    switch (target?.kind) {
-      case "task":
-        openConversation(conversationPath(target.threadId), { focusRequest: target.requestId });
-        return;
-      case "agent":
-        openConversation(agentViewPath(target.connectionId), {
-          focusRequest: target.requestId,
-        });
-        return;
-      case "home":
-        openConversation("/", { focusRequest: target.requestId });
-        return;
-      case undefined:
-        openConversation("/");
-    }
-  }, [askWanted, attentionRead, deploymentId, hostClient, openConversation]);
+    // Answered or gone since it was named: where it was asked, which shows its answer, never
+    // another ask that happens to be waiting.
+    void readAskWithNoTask(hostClient, askWanted.requestId)
+      .then((request) => (request ? openAsk(askTarget(request)) : openConversation("/")))
+      .catch(() => openConversation("/"));
+  }, [askWanted, asksRead, deploymentId, hostClient, openAsk, openConversation]);
 
-  // Away from the window, the app's icon counts the questions waiting on this
-  // person, as the collapsed sidebar does. Leaving this Deployment clears it.
+  // Away from the window, the app's icon counts the questions waiting on this person. Leaving
+  // this Deployment clears it.
   useEffect(() => {
     if (!localBridge) return;
-    // The count names the Home it is for, so the menu bar never credits it to
-    // another; clearing on the way out names none.
-    const show = (count: number, from: string | null) =>
-      void localBridge
-        .setBadgeCount({ count, ...(from ? { deploymentId: from } : {}) })
-        .catch(() => {
-          // A badge the operating system will not draw changes nothing the app shows.
-        });
-    show(attention, deploymentId ?? null);
-    return () => show(0, null);
-  }, [attention, deploymentId, localBridge]);
+    const show = (count: number) =>
+      void localBridge.setBadgeCount({ count }).catch(() => {
+        // A badge the operating system will not draw changes nothing the app shows.
+      });
+    show(pendingRequests);
+    return () => show(0);
+  }, [localBridge, pendingRequests]);
 
   useEffect(() => {
     if (!localBridge || !localExecutionDeploymentId) {
@@ -1114,11 +1002,10 @@ export function AppShell({
   }, [hostedEnvironmentId, personalSetup, snapshot.environments, viewedLocalExecutionStatus]);
 
   // The request can settle and disappear while the window is still switching.
-  const [interfaceReview, openInterfaceReview] = useState<InterfaceSelection | null>(null);
+  const [pluginConnect, openPluginConnect] = useState<PluginConnectInput | null>(null);
   // The one shell for everything AppShell draws, routed or not.
   const shell = useMemo<ShellContext>(
     () => ({
-      createThreadAndSend,
       defaultPlacement,
       deploymentAccess,
       desktopBridge: localBridge,
@@ -1131,22 +1018,20 @@ export function AppShell({
       localRunner,
       leaveSettings: nav.leaveSettings,
       openMobileNavigation,
-      openInterfaceReview,
+      openPluginConnect,
       addHarnessAccount: harnessAuthenticationEnvironmentIds.size > 0 ? addHarnessAccount : null,
       openHarnessAuthentication:
         harnessAuthenticationEnvironmentIds.size > 0 ? openHarnessAuthentication : null,
       placements,
       reconnecting,
-      rememberExecution,
       refreshHarnessCatalog,
-      reportActionError,
+      reportFailure,
       setTaskDone,
       snapshot,
       startingEnvironmentIds,
       thisMachineId,
     }),
     [
-      createThreadAndSend,
       defaultPlacement,
       deploymentAccess,
       desktopDeployment,
@@ -1163,9 +1048,8 @@ export function AppShell({
       openHarnessAuthentication,
       placements,
       reconnecting,
-      rememberExecution,
       refreshHarnessCatalog,
-      reportActionError,
+      reportFailure,
       setTaskDone,
       snapshot,
       startingEnvironmentIds,
@@ -1226,7 +1110,6 @@ export function AppShell({
   const workspace = (
     <ThisDeviceProvider value={thisDevice}>
       <WorkspaceProvider
-        attention={attention}
         localMachine={localMachine}
         nav={nav}
         openDrawer={openMobileNavigation}
@@ -1234,12 +1117,9 @@ export function AppShell({
         toggleSidebar={toggleSidebarShortcut}
       >
         <WorkspaceInteractions hostClient={hostClient}>
-          {webLinkFailure ? (
-            <DesktopWebLinkFailureNotice
-              {...webLinkFailure}
-              onResolve={() => setWebLinkFailure(null)}
-            />
-          ) : null}
+          <WebLinkFailure failure={webLinkFailure} onResolve={() => setWebLinkFailure(null)} />
+          <ConversationShown at={conversation} />
+          <StandingAsks hostClient={hostClient} onOpen={openAsk} />
           {doneReview.review ? (
             <Dialog
               labelledBy="task-done-confirmation-title"
@@ -1256,7 +1136,7 @@ export function AppShell({
                     onClick={() => {
                       const result = doneReview.review?.confirm();
                       doneReview.dismiss();
-                      void result?.catch(reportActionError);
+                      void result?.catch(reportFailure("mark this task Done"));
                     }}
                   >
                     Mark Done
@@ -1302,7 +1182,7 @@ export function AppShell({
                       try {
                         await hostClient.loadEarlierTasks();
                       } catch (error) {
-                        reportActionError(error);
+                        reportFailure("load earlier tasks")(error);
                         throw error;
                       }
                     }}
@@ -1315,11 +1195,7 @@ export function AppShell({
                     hostClient={hostClient}
                     onThisComputer={desktopDeployment?.onThisComputer ?? false}
                   />
-                  {/* The one foreground operation, above whichever page is routed below
-              it, because it outlives navigation and every mutating control on
-              those pages is disabled while it runs. */}
-                  <DeploymentOperationBanner bridge={localBridge} snapshot={deploymentAccess} />
-                  <StandardInterfaceNotice />
+                  <DeploymentOperation bridge={localBridge} snapshot={deploymentAccess} />
                   {accountSignIn && accountSignInAside ? (
                     <AccountSignInAside
                       flow={accountSignIn.flow}
@@ -1332,8 +1208,8 @@ export function AppShell({
                       title={accountSignIn.title}
                     />
                   ) : null}
-                  {thisDevice ? <FinishSetupBar device={thisDevice} /> : null}
-                  <DeviceConnectedNoticeBar />
+                  {thisDevice ? <FinishSetup device={thisDevice} /> : null}
+                  <DeviceConnected />
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider
                     onRestore={toggleSidebar}
@@ -1349,7 +1225,7 @@ export function AppShell({
                             chromeSignIn={chromeSignIn}
                             hostClient={hostClient}
                             hostConnected={snapshot.connection === "connected"}
-                            onReportError={reportActionError}
+                            reportFailure={reportFailure}
                           />
                         }
                       >
@@ -1368,12 +1244,12 @@ export function AppShell({
                   />
                 ) : null}
 
-                {interfaceReview && (
-                  <ReviewInterface
-                    choice={interfaceReview}
-                    onClose={() => openInterfaceReview(null)}
+                {pluginConnect ? (
+                  <PluginConnectWindow
+                    input={pluginConnect}
+                    onClose={() => openPluginConnect(null)}
                   />
-                )}
+                ) : null}
                 {accountSignIn && !accountSignInAside ? (
                   <AccountSignInDialog
                     continued={accountSignIn.continued}
@@ -1651,36 +1527,46 @@ function navigationDrawerElement() {
   return document.getElementById("app-sidebar");
 }
 
-export function DesktopWebLinkFailureNotice({
-  message,
-  actions,
+/** The open conversation: whether it is on screen, or put away beside a place, and what shows it. */
+interface OpenConversation {
+  readonly shown: boolean;
+  readonly show: () => void;
+}
+
+function ConversationShown({ at }: { readonly at: { current: OpenConversation } }) {
+  const { dock, phone, work } = useWorkspace();
+  const shown = !work || phone || dock.open;
+  useEffect(() => {
+    at.current = { shown, show: dock.show };
+  }, [at, dock.show, shown]);
+  return null;
+}
+
+/** A web link another app handed to Opensteer that could not be opened. */
+export function WebLinkFailure({
+  failure,
   onResolve,
 }: {
-  message: string;
-  actions: WebLinkFailureActions;
-  onResolve: () => void;
+  readonly failure: { readonly words: string; readonly actions: WebLinkFailureActions } | null;
+  readonly onResolve: () => void;
 }) {
-  return (
-    <div className="notice" role="alert">
-      <p>Could not open a web link. {message}</p>
-      <button
-        type="button"
-        onClick={() => {
+  useStandingPopUp(
+    "web-link",
+    failure && {
+      title: failure.words,
+      tone: "failed",
+      action: {
+        label: feedbackActions.tryAgain,
+        run: () => {
           onResolve();
-          void actions.retry();
-        }}
-      >
-        Retry
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          onResolve();
-          void actions.dismiss();
-        }}
-      >
-        Dismiss
-      </button>
-    </div>
+          void failure.actions.retry();
+        },
+      },
+      onClose: () => {
+        onResolve();
+        void failure.actions.dismiss();
+      },
+    },
   );
+  return null;
 }

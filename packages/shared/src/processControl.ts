@@ -1,4 +1,22 @@
+import { realpathSync } from "node:fs";
 import type { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Whether `moduleUrl` is the script Node was started with, resolving symlinks
+ * on both sides so services and CLIs invoked through a link still run.
+ */
+export function startedDirectly(
+  moduleUrl: string,
+  entryPath: string | undefined = process.argv[1],
+): boolean {
+  if (!entryPath) return false;
+  try {
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(entryPath);
+  } catch {
+    return false;
+  }
+}
 
 /** Desktop supplies the verified native owner to every supervised Node child. */
 export const processSupervisorExecutableVariable = "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE";

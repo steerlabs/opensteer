@@ -26,6 +26,7 @@ import {
   isTransactionConflict,
   withDatabaseTransaction,
 } from "./connection.js";
+import { withoutDatabaseOperationSignal } from "./operation-budget.js";
 import {
   inheritExecutionClock,
   isOfflineSettlement,
@@ -64,7 +65,7 @@ type TargetDb = Kysely<DatabaseSchema>;
 export type PersonalMutationTransaction = Transaction<DatabaseSchema>;
 type ScopeAuthority = PersonalScopeKey | "deployment";
 type State = Selectable<ClientSyncStateTable>;
-type Counter = "pendingRequestCount" | "needsYouCount" | "unreadTaskCount";
+type Counter = "pendingRequestCount" | "unreadTaskCount";
 
 interface ChangeIdentity {
   readonly scopeKey: PersonalScopeKey;
@@ -141,6 +142,8 @@ export type PersonalCommitReaction =
   | { readonly type: "automationFailuresChanged" }
   | { readonly type: "deadlinesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
+  /** Something a task left running was ordered to end. */
+  | { readonly type: "backgroundWorkStopped" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
   /** A plugin's own connection was replaced or ended: its owner's connections changed. */
@@ -313,7 +316,9 @@ function notify(
     }
   };
   try {
-    const pending = callback();
+    // What a commit wakes is work of its own: it must not keep the committer's time limit, which a
+    // loop's timer would otherwise carry into every later pass, long after the limit ran out.
+    const pending = withoutDatabaseOperationSignal(callback);
     if (pending) void pending.catch(onFailure);
   } catch (error) {
     onFailure(error);
@@ -355,7 +360,6 @@ class Mutation {
   readonly #inputQueues = new Set<ThreadId>();
   readonly #counters = {
     pendingRequestCount: 0,
-    needsYouCount: 0,
     unreadTaskCount: 0,
   };
   #pendingRequestsChanged = false;
@@ -719,7 +723,6 @@ class Mutation {
           lastCommitAt: this.hasVisibleChange ? at : state.lastCommitAt,
           resourceRevisions: revisions,
           pendingRequestCount: state.pendingRequestCount + this.#counters.pendingRequestCount,
-          needsYouCount: state.needsYouCount + this.#counters.needsYouCount,
           unreadTaskCount: state.unreadTaskCount + this.#counters.unreadTaskCount,
           ...(this.#pendingRequestsChanged ? { pendingRequestsRevision: head } : {}),
         })
@@ -828,11 +831,12 @@ async function writePersonalMutation<Result>(
   tx: PersonalMutationTransaction,
   mutation: Mutation,
   action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
+  schema: "current" | "released" = "current",
 ) {
   active.set(tx, mutation);
   const result = await action(tx, mutation);
   for (const id of [...mutation.touchedThreads].sort())
-    if (await recountPendingRequests(tx, mutation, id)) {
+    if (await recountPendingRequests(tx, mutation, id, schema)) {
       mutation.subtreeWorkChanged(id);
       await publishThreadSummary(tx, id);
       await refreshAssignmentWorkerSummaries(tx, id);
@@ -854,7 +858,7 @@ async function writePersonalMutation<Result>(
       [...mutation.subtreeWorkDirty],
       [...new Set([...mutation.summariesWritten, ...mutation.ownWorkDirty])],
     );
-    await publishThreadSummaryValues(tx, mutation, mutation.summariesWritten, work);
+    await publishThreadSummaryValues(tx, mutation, mutation.summariesWritten, work, schema);
   }
   const notice = await mutation.write(tx);
   return { result, notice, mutation };
@@ -864,6 +868,7 @@ async function writePersonalMutation<Result>(
  * Home, the subsequent conversion derives them from the repaired rows. */
 export async function repairPersonalStateInMigration(
   tx: PersonalMutationTransaction,
+  schema: "current" | "released",
   repair: (projectionsReady: boolean) => Promise<void>,
 ): Promise<void> {
   const state = await lockMutationState(tx);
@@ -872,7 +877,12 @@ export async function repairPersonalStateInMigration(
     return;
   }
   try {
-    const { mutation } = await writePersonalMutation(tx, new Mutation(state), () => repair(true));
+    const { mutation } = await writePersonalMutation(
+      tx,
+      new Mutation(state),
+      () => repair(true),
+      schema,
+    );
     if (mutation.authorityScopes.size)
       throw new Error("Migration projection repair cannot dispatch authority changes");
   } finally {
@@ -940,11 +950,20 @@ async function recountPendingRequests(
   tx: PersonalMutationTransaction,
   mutation: PersonalMutation,
   threadId: ThreadId,
+  schema: "current" | "released",
 ) {
   const pending = threadPendingRequestsCount;
   const changed = await tx
     .updateTable("threads")
-    .set({ pendingRequestCount: pending })
+    .set({
+      pendingRequestCount: pending,
+      // The schemas repaired by 0153 and 0156 predate reminders.
+      ...(schema === "current"
+        ? {
+            snoozedUntil: sql<Date | null>`case when ${pending}>pending_request_count then null else snoozed_until end`,
+          }
+        : {}),
+    })
     .where("id", "=", threadId)
     .where("pendingRequestCount", "<>", pending)
     .returning(["id", "pendingRequestCount", "doneAt", "status", "failureCode"])

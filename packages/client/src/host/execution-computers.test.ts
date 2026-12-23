@@ -16,6 +16,8 @@ import {
   resolveDeviceDisplayName,
   selectionForExecutionComputer,
   showTaskComputerLabel,
+  canStartTaskOnComputer,
+  wakesForTask,
 } from "./execution-computers.js";
 import { visibleDeviceConnectedNotices } from "../computers/computers.js";
 import { threadPlacementOptions } from "./thread-placement.js";
@@ -280,7 +282,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: true,
-        detail: "Home · Online",
+        detail: "Home · Awake",
         environmentId: "env-home",
         glyph: "compact",
         home: true,
@@ -292,7 +294,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: true,
-        detail: "Online",
+        detail: "Awake",
         environmentId: "env-laptop",
         glyph: "laptop",
         home: false,
@@ -304,7 +306,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: false,
-        detail: "Offline",
+        detail: "Asleep",
         environmentId: "env-offline",
         glyph: "desktop",
         home: false,
@@ -1053,10 +1055,10 @@ describe("executionComputers", () => {
       ],
     });
     expect(computers.map(({ detail, name, temporary }) => ({ detail, name, temporary }))).toEqual([
-      { detail: "Home · Online", name: "Mac mini", temporary: false },
-      { detail: "Temporary · Online", name: "Cloud box", temporary: true },
+      { detail: "Home · Awake", name: "Mac mini", temporary: false },
+      { detail: "Temporary · Awake", name: "Cloud box", temporary: true },
       {
-        detail: "Temporary · Offline · removed if not back within 10 minutes",
+        detail: "Temporary · Not responding · removed if not back within 10 minutes",
         name: "Shutting down",
         temporary: true,
       },
@@ -1191,6 +1193,36 @@ describe("executionComputers", () => {
   });
 });
 
+it("starts a task on a computer that sleeps only where its Home wakes it for one", () => {
+  const away = (can: EnvironmentSummary["can"], change: Partial<EnvironmentSummary> = {}) =>
+    executionComputers({
+      environments: [
+        makeEnvironment("env-cloud", "main", "Cloud Computer", {
+          can,
+          connected: false,
+          managedWorkspace: true,
+          status: "disconnected",
+          ...change,
+        }),
+      ],
+      machines: [],
+    })[0]!;
+  const asleep = away({ executeTasks: true, wakeWorkspace: true });
+  expect([canStartTaskOnComputer(asleep), wakesForTask(asleep)]).toEqual([true, true]);
+  // Shut down or not known to sleep, stopped by the person, or a Mac with its lid closed.
+  for (const computer of [
+    away({ executeTasks: false, wakeWorkspace: true }),
+    away(
+      { executeTasks: true, wakeWorkspace: true },
+      { agentsStoppedSince: "2026-02-04T01:00:00Z" },
+    ),
+    away({ executeTasks: true }, { managedWorkspace: undefined }),
+  ])
+    expect([canStartTaskOnComputer(computer), wakesForTask(computer)]).toEqual([false, false]);
+  const awake = away({ executeTasks: true }, { connected: true, status: "connected" });
+  expect([canStartTaskOnComputer(awake), wakesForTask(awake)]).toEqual([true, false]);
+});
+
 it("offers wake only for an offline, eligible, linked device and grants no execution rights", () => {
   const asleep = makeEnvironment("env-linux", "local", "Linux", {
     can: { executeTasks: false, wakeWorkspace: true },
@@ -1220,7 +1252,7 @@ it("offers wake only for an offline, eligible, linked device and grants no execu
   expect(
     check({ kind: "main", managedWorkspace: true, connected: true, can: { executeTasks: true } })
       .detail,
-  ).toBe("Online");
+  ).toBe("On");
   expect(check({ connected: true }).canWakeWorkspace).toBeUndefined();
   expect(check({ runnerId: null }).canWakeWorkspace).toBeUndefined();
   expect(check({ agentsStoppedSince: "2026-02-04T01:00:00Z" }).canWakeWorkspace).toBeUndefined();

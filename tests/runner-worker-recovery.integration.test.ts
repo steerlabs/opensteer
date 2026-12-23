@@ -112,17 +112,15 @@ it
       stack = runtime;
       const model = runtime.initialCatalog.models[0]!;
       const createThread = async () => {
-        const created = await runtime.api["commands.dispatch"]({
-          type: "thread.create",
+        const created = await runtime.host.store.createThread({
+          createdBy: (await runtime.host.store.firstUser())!.id,
           idempotencyKey: crypto.randomUUID(),
           environmentId: runtime.environmentId,
           harnessInstanceId: runtime.harnessInstanceId,
           modelSelection: { providerId: model.providerId, modelId: model.modelId, options: {} },
           title: "Worker restart",
         });
-        if (!created.ok || created.data.type !== "thread.create")
-          throw new Error("Thread creation failed");
-        return created.data.thread.id;
+        return created.thread.id;
       };
       const threadId = await createThread();
       const send = async (target = threadId) => {

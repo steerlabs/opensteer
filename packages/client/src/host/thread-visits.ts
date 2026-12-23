@@ -61,6 +61,7 @@ export function trackThreadVisits(
   let reply: string | undefined;
   let visit: string | null | undefined;
   let target: string | null = null;
+  let firstMark: string | null | undefined;
   // Token deltas change none of these inputs, so they stop at the comparisons.
   const presentedVisitTime = (): string | null => {
     const snapshot = client.getSnapshot();
@@ -68,7 +69,13 @@ export function trackThreadVisits(
       threads = snapshot.threads;
       thread = threads.find((candidate) => candidate.id === threadId);
     }
-    const nextCompletion = latestThreadNewsAt(thread);
+    // A task marked unread while already on screen stays unread until a new visit.
+    if (thread && firstMark === undefined) firstMark = thread.markedUnreadAt ?? null;
+    const nextCompletion = latestThreadNewsAt(
+      thread?.markedUnreadAt && thread.markedUnreadAt !== firstMark
+        ? { ...thread, markedUnreadAt: null }
+        : thread,
+    );
     const nextReply = snapshot.publishedReplyAt[threadId];
     const nextVisit = snapshot.threadVisits[threadId] ?? thread?.lastVisitedAt;
     if (nextCompletion === completion && nextReply === reply && nextVisit === visit) return target;

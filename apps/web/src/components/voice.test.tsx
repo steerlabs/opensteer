@@ -22,7 +22,7 @@ vi.mock("./app-shell.js", () => ({
       subscribe: () => () => undefined,
     },
     snapshot: { threads: [], user: null, waitingRequests: [] },
-    reportActionError: vi.fn(),
+    reportFailure: vi.fn(),
   }),
 }));
 vi.mock("./workspace/composer-context.js", () => ({ useComposerContext: () => null }));

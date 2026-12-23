@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { canContinueSession, planSessionTransition } from "./task-selection.js";
-import { ProviderContinuationIdentitySchema } from "./models.js";
+import { ModelDefaultSchema } from "./execution-preferences.js";
+import {
+  canContinueSession,
+  planSessionTransition,
+  selectionForExecutionComputer,
+  type TaskPlacement,
+} from "./task-selection.js";
+import { ModelSelectionSchema, ProviderContinuationIdentitySchema } from "./models.js";
 
 const identity = (key: string, driverKind = "codex") =>
   ProviderContinuationIdentitySchema.parse({
@@ -13,13 +19,13 @@ const personalSameLogin = {
   continuationIdentity: identity("a"),
 };
 const work = { harnessInstanceId: "work", continuationIdentity: identity("b") };
-const session = { ...personal, personalContext: true };
+const session = { ...personal, personalContext: true, resumable: true };
 const plan = (input: Partial<Parameters<typeof planSessionTransition>[0]>) =>
   planSessionTransition({
     session,
     account: personal,
     personalContext: true,
-    startsFresh: false,
+    freshContext: false,
     ...input,
   });
 
@@ -38,6 +44,8 @@ describe("planSessionTransition", () => {
   it("starts a new session when nothing native can carry over", () => {
     expect(plan({ session: null })).toBe("replace");
     expect(plan({ account: work })).toBe("replace");
+    // A Run was bound to it, and its engine never named a conversation to resume.
+    expect(plan({ session: { ...session, resumable: false } })).toBe("replace");
     // The account now signs in as someone else.
     expect(plan({ account: { ...personal, continuationIdentity: identity("c") } })).toBe("replace");
     // Another account whose identity is unknown cannot be shown to be the same login.
@@ -48,8 +56,8 @@ describe("planSessionTransition", () => {
   });
 
   it("starts a new session when asked, or when the Run's personal context differs", () => {
-    expect(plan({ startsFresh: true })).toBe("replace");
-    expect(plan({ startsFresh: true, account: personalSameLogin })).toBe("replace");
+    expect(plan({ freshContext: true })).toBe("replace");
+    expect(plan({ freshContext: true, account: personalSameLogin })).toBe("replace");
     expect(plan({ personalContext: false })).toBe("replace");
   });
 });
@@ -61,5 +69,72 @@ describe("canContinueSession", () => {
     expect(canContinueSession(personal, { ...work, harnessInstanceId: "personal" })).toBe(false);
     expect(canContinueSession({ ...personal, continuationIdentity: null }, personal)).toBe(true);
     expect(canContinueSession({ ...personal, continuationIdentity: null }, work)).toBe(false);
+  });
+});
+
+describe("selectionForExecutionComputer", () => {
+  const selection = (modelId: string, options = {}) =>
+    ModelSelectionSchema.parse({ modelId, options, providerId: "anthropic" });
+  const placement = (
+    harnessInstanceId: string,
+    models: readonly string[],
+    extra: Partial<TaskPlacement> = {},
+  ): TaskPlacement => ({
+    available: true,
+    defaultAccount: false,
+    driverKind: "claude",
+    environmentId: "mac",
+    harnessInstanceId,
+    modelSelection: selection(models[0]!),
+    models: models.map((modelId) => ({
+      ...selection(modelId),
+      aliases: modelId === "claude-opus-6" ? ["opus"] : [],
+      displayName: modelId,
+      isDefault: false,
+      options: [{ id: "fast", type: "toggle", defaultValue: false }],
+    })),
+    ...extra,
+  });
+  const history = [
+    { environmentId: "mac", harnessInstanceId: "a", modelSelection: selection("claude-haiku-5") },
+  ];
+  const wanted = (modelId: string, driverKind = "claude") =>
+    ModelDefaultSchema.parse({ driverKind, modelSelection: selection(modelId, { fast: true }) });
+  const start = (defaultModel: ReturnType<typeof wanted> | undefined, ...rest: TaskPlacement[]) => {
+    const chosen = selectionForExecutionComputer({
+      environmentId: "mac",
+      defaultModel,
+      history,
+      placements: [placement("a", ["claude-haiku-5", "claude-opus-6"]), ...rest],
+    });
+    return [chosen?.harnessInstanceId, chosen?.modelSelection.modelId];
+  };
+
+  it("starts on the model set for new tasks before the one used last", () => {
+    expect(start(undefined)).toEqual(["a", "claude-haiku-5"]);
+    expect(start(wanted("claude-opus-6"))).toEqual(["a", "claude-opus-6"]);
+    expect(start(wanted("opus"))).toEqual(["a", "claude-opus-6"]);
+  });
+
+  it("uses the engine's default account that has it, and never one kept out of defaults", () => {
+    const main = placement("b", ["claude-opus-6"], { defaultAccount: true });
+    expect(start(wanted("claude-opus-6"), main)).toEqual(["b", "claude-opus-6"]);
+    expect(
+      start(
+        wanted("claude-fable-6"),
+        placement("c", ["claude-fable-6"], { automaticEligible: false }),
+      ),
+    ).toEqual(["a", "claude-haiku-5"]);
+  });
+
+  it("falls back where no account there has it", () => {
+    expect(start(wanted("claude-opus-9"))).toEqual(["a", "claude-haiku-5"]);
+    expect(start(wanted("claude-opus-6", "codex"))).toEqual(["a", "claude-haiku-5"]);
+    expect(
+      start(
+        wanted("claude-fable-6"),
+        placement("d", ["claude-fable-6"], { environmentId: "linux" }),
+      ),
+    ).toEqual(["a", "claude-haiku-5"]);
   });
 });

@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { transcriptImageRead, useImageActions, type ImageRead } from "./image-actions.js";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -35,9 +35,9 @@ function render(read: ImageRead) {
   root = createRoot(host);
   act(() =>
     root!.render(
-      <ToastProvider>
+      <PopUpProvider>
         <Shown read={read} />
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   const image = [...document.querySelectorAll("button")].find(

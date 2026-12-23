@@ -52,6 +52,7 @@ export function generateOpencodeText(
       });
       const server = await OpencodeServer.start({
         ...(dependencies.arguments ? { args: dependencies.arguments } : {}),
+        ambient: context.providerState.kind === "ambient",
         configHome,
         cacheHome: opencodeCacheHome(context.providerState),
         dataHome: join(directory, "data"),

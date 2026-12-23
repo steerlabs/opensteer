@@ -6,9 +6,9 @@
  * Use NO KEY UPDATE for exclusive state fences, SHARE for live-parent checks.
  * FOR UPDATE needs an adjacent deletion/referenced-key reason (source guard enforced).
  * The integration pg-client checker observes actual row identities and this rank list.
- * It checks explicit transactions only; a lone statement outside one still must lock
- * multiple rows in key order. Only a top-level ORDER BY on a locking read counts as
- * ordered, and it refuses MERGE and data-modifying WITH, whose locks it cannot see.
+ * It checks every transaction, and a lone statement of product code as one of its own.
+ * Only a top-level ORDER BY on a locking read counts as ordered. Inside a transaction it
+ * refuses MERGE and data-modifying WITH, whose locks it cannot see; a lone one goes unseen.
  */
 export const databaseLockOrder = [
   "client_sync_state",
@@ -206,8 +206,7 @@ export const databaseLockOrder = [
   "plugins",
   "plugin_versions",
   "ui_builds",
-  // An update is recorded and started under its platform's builds.
-  "ui_updates",
+  "ui_release_jobs",
   "app_servers",
   "plugin_servers",
   "plugin_server_secrets",
@@ -292,6 +291,11 @@ export const databaseLockOrder = [
   "plugin_owner_settings",
   "plugin_agent_settings",
   "plugin_oauth_records",
+  // The Host settles saved engine work at restore and skips missed schedules at Resume.
+  "plugin_engine.plugin_engine_workflow_runs",
+  "plugin_engine.plugin_engine_scheduled_runs",
+  "plugin_engine.plugin_engine_event_deliveries",
+  "plugin_engine.plugin_engine_schedules",
   // Deferred invalidations and sorted generation updates follow all source mutations.
   "integration_authority_pending",
   "tool_calls",
@@ -309,6 +313,7 @@ export const databaseLockOrder = [
   "plugin_registry_version_ids",
   "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
+  "control-plane:telemetry_events",
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",
   "control-plane:auth_rate_limits",
@@ -334,6 +339,7 @@ export const databaseLockOrder = [
   // Deployment authority precedes Connect resources and credentials.
   "control-plane:deployments",
   "control-plane:deployment_connect_resources",
+  "control-plane:deployment_connect_orphans",
   "control-plane:deployment_connect_operations",
   "control-plane:deployment_credentials",
   "control-plane:deployment_connect",

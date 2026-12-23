@@ -11,6 +11,7 @@ import { z } from "zod";
  * them with the rules it applies to any other source.
  */
 export const RunnerWorkerSecretsMessageSchema = z.strictObject({
+  browserExit: z.literal(true).optional(),
   secrets: z.record(z.string(), z.string()),
   /** Local-stop mode delivered over IPC (`null` = running, ISO = stopped). */
   agentsStoppedSince: z.iso.datetime().nullable().optional(),

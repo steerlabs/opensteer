@@ -1,6 +1,7 @@
 import { createId, ModelSelectionSchema } from "@opensteer/core";
 import type {
   HarnessAdapter,
+  HarnessBackgroundEvent,
   HarnessEvent,
   HarnessInput,
   HarnessRunInput,
@@ -229,10 +230,121 @@ async function runFixture(scenario: string, settings?: OpencodeHarnessDependenci
 }
 
 describe("OpenCode v2 adapter", () => {
+  it("follows two detached commands, wakes once and removes the survivor on Stop", async () => {
+    const f = await setup("detached");
+    const background: HarnessBackgroundEvent[] = [];
+    const session = await f.open({ onBackgroundWork: (event) => background.push(event) });
+    const observer = observe(session);
+    try {
+      await session.execute(f.turn());
+      await vi.waitFor(
+        () =>
+          expect(background).toContainEqual(
+            expect.objectContaining({
+              id: "shell_b",
+              type: "ended",
+              output: "shell_b",
+              outcome: "failed",
+              wake: expect.stringContaining("exit 9"),
+            }),
+          ),
+        { timeout: 4000 },
+      );
+      expect(background).toContainEqual(
+        expect.objectContaining({ type: "running", id: "shell_a", output: "shell_a" }),
+      );
+    } finally {
+      await f.adapter.close();
+      await observer.done;
+    }
+    expect(background.filter((e) => e.type === "ended" && e.wake)).toHaveLength(1);
+    expect(
+      (await f.capture())
+        .filter((c) => c.method === "DELETE" && c.path?.startsWith("/api/shell/"))
+        .map((c) => c.path),
+    ).toEqual(["/api/shell/shell_a"]);
+  });
+  it("uses ambient provider configuration without credential or saved-permission changes", async () => {
+    const f = await setup("happy");
+    const environment = {
+      ...f.context.environment,
+      XDG_CONFIG_HOME: join(f.directory, "own-config"),
+      XDG_DATA_HOME: join(f.directory, "own-data"),
+    };
+    const config = join(environment.XDG_CONFIG_HOME, "opencode", "opencode.json");
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ model: "opencode/union-alpha" }));
+    const providerState = {
+      ...f.context.providerState,
+      kind: "ambient" as const,
+      providerHomeDirectory: undefined,
+    };
+    const sourceId = "local";
+    const inventory = await f.driver.inspect({
+      config: {},
+      sourceId,
+      providerState,
+      environment,
+      signal: f.context.signal,
+      workingDirectory: f.directory,
+    });
+    expect(inventory).toMatchObject({
+      status: "ready",
+      commands: [{ name: "compact" }, { name: "review" }, { name: "example", kind: "skill" }],
+    });
+    const adapter = await f.driver.create({
+      config: {},
+      sourceId,
+      instanceId: f.context.harnessInstanceId,
+    });
+    adapters.push(adapter);
+    const session = await adapter.startSession({
+      ...f.context,
+      providerState,
+      environment,
+      modelSelection: { ...f.context.modelSelection, nativeModelId: "opencode/union-alpha" },
+    });
+    const observer = observe(session);
+    try {
+      await session.execute({ ...f.turn("/review src"), environment });
+      await session.execute({ ...f.turn("/compact"), environment });
+      const calls = await f.capture();
+      // Their keys are read only to keep them out of logs.
+      expect(
+        calls.filter(
+          (c) =>
+            (c.path?.startsWith("/api/credential") && c.method !== "GET") ||
+            c.path?.includes("permission/saved"),
+        ),
+      ).toEqual([]);
+      expect(calls.find((c) => c.path?.endsWith("/command") && c.method === "POST")?.body).toEqual({
+        name: "review",
+        text: "src",
+      });
+      expect(calls.some((c) => c.path?.endsWith("/compact"))).toBe(true);
+      expect(observer.events.filter((e) => e.type === "run.completed")).toHaveLength(2);
+      expect(await readFile(config, "utf8")).toBe(
+        JSON.stringify({ model: "opencode/union-alpha" }),
+      );
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+  });
   it("publishes text, reasoning, stable tool identities and exactly-once usage", async () => {
     const fx = await runFixture("happy");
     await fx.execution;
     expect(textDeltas(fx.events), JSON.stringify(fx.events)).toBe("Ready");
+    expect(fx.events.filter((e) => e.type === "tool.delta").map((e) => e.data.text)).toEqual([
+      "fix",
+      "ture",
+    ]);
+    expect(fx.events.find((e) => e.type === "tool.completed")?.data.output).toMatchObject({
+      exitCode: 0,
+    });
+    expect(fx.events.find((e) => e.type === "run.context-measured")?.data).toMatchObject({
+      usedTokens: 13,
+    });
     expect(fx.events).toContainEqual({
       type: "reasoning.delta",
       data: { blockId: expect.any(String), text: "Think" },

@@ -12,7 +12,8 @@ import {
   type HarnessSummary,
 } from "@opensteer/client/host";
 import { HarnessModelDescriptorSchema, type HostApiCommandOutput } from "@opensteer/protocol";
-import { AiEngineSettings, ModelAccessSettings } from "./ai-engines.js";
+import { AiEngineSettings, DefaultModelSettings, ModelAccessSettings } from "./ai-engines.js";
+import { ExtraModels } from "./ai-account-models.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -657,7 +658,7 @@ describe("an account's own settings", () => {
     await open();
     expect([...container.querySelectorAll("dt")].map(({ textContent }) => textContent)).toEqual([
       "5h",
-      "weekly",
+      "Weekly",
     ]);
     expect(container.querySelector("dl")?.textContent).toContain("12% used · resets ");
   });
@@ -1143,4 +1144,64 @@ it("saves one provider or one model, and can restore unrestricted selection", as
   await click("Edit");
   await click("Allow all");
   expect(client.getSnapshot().executionPreferences.allowedModels).toBeUndefined();
+});
+
+it("sets the model new tasks start on, and goes back to the last one used", async () => {
+  const client = new MockHostClient();
+  clients.push(client);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  roots.push(root);
+  await act(async () => root.render(<DefaultModelSettings client={client} />));
+  const select = () => node.querySelector("select")!;
+  const choose = (value: string) =>
+    act(async () => {
+      select().value = value;
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  expect(select().selectedOptions[0]?.textContent).toBe("Last used");
+  const { value } = select().options[1]!;
+  await choose(value);
+  const { defaultModel } = client.getSnapshot().executionPreferences;
+  expect(`${defaultModel?.driverKind}/${defaultModel?.modelSelection.providerId}`).toBe(
+    value.split("/").slice(0, 2).join("/"),
+  );
+  expect(select().value).toBe(value);
+  await choose("");
+  expect(client.getSnapshot().executionPreferences.defaultModel).toBeUndefined();
+});
+
+it("adds models an account runs that its engine does not list, and takes them away", async () => {
+  const client = new MockHostClient();
+  clients.push(client);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  roots.push(root);
+  const account = () =>
+    client.getSnapshot().harnesses.find(({ driverKind }) => driverKind === "codex")!;
+  const listed = () =>
+    client
+      .getSnapshot()
+      .environments.flatMap(({ harnessCatalogs }) => harnessCatalogs)
+      .find(({ harnessInstanceId }) => harnessInstanceId === account().id)!
+      .models.map(({ modelId }) => modelId as string);
+  const before = listed();
+  const save = async (text: string) => {
+    await act(async () => root.render(<ExtraModels account={account()} client={client} />));
+    const input = node.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => node.querySelector<HTMLButtonElement>('[type="submit"]')!.click());
+    await act(async () => root.render(<ExtraModels account={account()} client={client} />));
+    expect(node.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
+  };
+  await save(`gpt-9-sol, ${before[0]}`);
+  // One the engine already lists is there once.
+  expect(listed()).toEqual([...before, "gpt-9-sol"]);
+  await save("");
+  expect(listed()).toEqual(before);
 });

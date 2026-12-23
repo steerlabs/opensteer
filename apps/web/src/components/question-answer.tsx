@@ -38,6 +38,7 @@ import {
   useQuestionSession,
   useQuestionSessionKey,
 } from "./question-session.js";
+import { InlineFailure } from "./notice.js";
 
 /** What engines title a question with no words of its own; its prompt says it all. */
 export const untitledQuestion = "More information needed";
@@ -191,12 +192,7 @@ export function QuestionBody({
         </div>
       ) : null}
       {ownField ? <AnswerField composer={false} disabled={disabled} request={request} /> : null}
-      {session.failure ? (
-        <p className="question__failure" role="alert">
-          <Icon name="alert-circle" />
-          <span>{session.failure}</span>
-        </p>
-      ) : null}
+      <InlineFailure>{session.failure}</InlineFailure>
       {switchable || ownButton || request.kind === "person.question" ? (
         <div className="question__actions">
           {switchable ? (

@@ -18,7 +18,7 @@ import { requestAnswer, useAction } from "../use-action.js";
 import { ActionNote } from "../action-rows.js";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
-import { PluginConnectDialog } from "./plugin-connect.js";
+import { ConnectFact } from "./plugin-connect.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 
 /**
@@ -115,33 +115,16 @@ function AccountAction({
   readonly request: Request;
   readonly view: Extract<PluginRequestView, { kind: "account" }>;
 }) {
+  const { openPluginConnect } = useShell();
   const { pending, respond, line } = useRespond(request);
-  const [connecting, setConnecting] = useState(false);
-  const [target] = useState(view.target);
   return (
     <>
-      <ul className="plugin-consent__lines">
-        {pluginConsentLines({
-          consent: view.consent,
-          author: view.plugin.author,
-          pluginName: view.plugin.name,
-          providerName: null,
-        })
-          // The Request's own detail already says what linking trusts.
-          .filter((line) => line.key === "sites" || line.key === "credential")
-          .map((line) => (
-            <li className="plugin-consent__line" key={line.key}>
-              <span>
-                {line.text}
-                {/* Each site the credential may reach, apart from the plugin's names. */}
-                {line.sites.map((site) => (
-                  <span className="plugin-consent__site" key={site}>
-                    {" "}
-                    {site}
-                  </span>
-                ))}
-              </span>
-            </li>
+      <ul className="connect-window__facts connect-window__facts--card">
+        {pluginConsentLines({ consent: view.consent, author: view.plugin.author })
+          // Who wrote it is over this list, and Connect opens the window that says the rest.
+          .filter(({ key }) => key === "credential")
+          .map((fact) => (
+            <ConnectFact fact={fact} key={fact.key} />
           ))}
       </ul>
       <div className="action-buttons">
@@ -156,20 +139,13 @@ function AccountAction({
         <button
           className="btn btn--primary"
           disabled={disabled || pending !== null}
-          onClick={() => setConnecting(true)}
+          onClick={() => openPluginConnect({ target: view.target })}
           type="button"
         >
-          Connect account
+          Connect
         </button>
       </div>
       {line}
-      {connecting ? (
-        <PluginConnectDialog
-          onClose={() => setConnecting(false)}
-          onLinked={() => setConnecting(false)}
-          target={target}
-        />
-      ) : null}
     </>
   );
 }

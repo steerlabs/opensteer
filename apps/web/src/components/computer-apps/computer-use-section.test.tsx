@@ -829,7 +829,7 @@ describe("ComputerUseBlock", () => {
     expect(pendingRow?.querySelector('[role="alert"]')?.textContent).toBe(
       "Couldn't confirm this change.",
     );
-    expect(container.querySelector(".notice--error")).toBeNull();
+    expect(container.querySelectorAll(".inline-failure")).toHaveLength(1);
   });
 
   it("keeps an automatic approval pending if the owner session is revoked", async () => {
@@ -880,7 +880,7 @@ describe("ComputerUseBlock", () => {
       "Couldn't confirm this change.",
     );
     expect(sessionRow?.querySelector("button")?.textContent).toBe("Stop");
-    expect(container.querySelector(".notice--error")).toBeNull();
+    expect(container.querySelectorAll(".inline-failure")).toHaveLength(1);
   });
 });
 

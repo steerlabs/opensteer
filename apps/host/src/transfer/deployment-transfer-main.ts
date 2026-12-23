@@ -3,12 +3,12 @@ import { createReadStream, createWriteStream, constants as fsConstants } from "n
 import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
+import { startedDirectly } from "@opensteer/shared/processControl";
 import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
@@ -258,8 +258,7 @@ export async function deploymentTransferMain(
   }
 }
 
-const entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(entry).href) {
+if (startedDirectly(import.meta.url)) {
   deploymentTransferMain(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

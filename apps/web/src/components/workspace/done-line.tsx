@@ -10,7 +10,7 @@ import {
 import type { QuietTaskDays } from "@opensteer/core";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { act, failureWords } from "../use-action.js";
 import { TaskMark } from "./task-mark.js";
 import { TaskOriginLine } from "../agent-work.js";
@@ -183,7 +183,7 @@ function QuietMovedCard({
   readonly rows: readonly TaskRow[];
   readonly origins: ReadonlyMap<string, readonly SentencePart[]>;
 }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
   const moveBack = async (targets: readonly TaskRow[]) => {
     setMoving((held) => new Set([...held, ...targets.map(({ threadId }) => threadId)]));
@@ -215,7 +215,7 @@ function QuietMovedCard({
       return next;
     });
     const words = failureWords(failure);
-    if (words) toast.error(words);
+    if (words) popUps.failed(words);
   };
   return (
     <div className="quiet-moved">

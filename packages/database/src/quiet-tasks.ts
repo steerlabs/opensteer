@@ -1,6 +1,7 @@
 import { nonTerminalRunStatuses, type ThreadId, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type RawBuilder } from "kysely";
-import { latestRunCompletion, threadUnreadPredicate } from "./thread-visits.js";
+import { threadUnreadPredicate } from "./thread-visits.js";
+import { hasBackgroundWork } from "./background-work-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 
@@ -15,8 +16,10 @@ import { sidebarTaskSql } from "./sidebar-task.js";
  */
 function quietTask(now: Date): RawBuilder<boolean> {
   return sql<boolean>`${sidebarTaskSql("thread")} and thread.done_at is null
+    and thread.snoozed_until is null
     and not thread.pinned
     and thread.status = 'idle'
+    and not ${hasBackgroundWork("thread")}
     and person.disabled_at is null and settings.quiet_task_days > 0
     and greatest(thread.updated_at, visit.updated_at)
       <= ${now}::timestamptz - make_interval(days => settings.quiet_task_days)
@@ -34,7 +37,7 @@ function quietTask(now: Date): RawBuilder<boolean> {
     and not exists (
       select 1 from requests where originating_thread_id = thread.id and status = 'pending')
     and not ${threadUnreadPredicate(
-      sql<Date | null>`greatest(${latestRunCompletion(sql`thread.id`)}, thread.latest_direct_message_at)`,
+      sql<Date | null>`greatest(thread.latest_run_completed_at, thread.latest_direct_message_at,thread.marked_unread_at)`,
       sql`visit.last_visited_at`,
     )}`;
 }

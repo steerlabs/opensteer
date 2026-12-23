@@ -421,7 +421,7 @@ export function LinuxWorkspaceSettings({
           labelledBy="linux-connect-title"
           title={
             personalLinux
-              ? "Retry setup?"
+              ? "Try setup again?"
               : reconnect
                 ? "Connect Linux again?"
                 : "Connect Linux to Opensteer?"

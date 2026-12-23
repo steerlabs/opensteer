@@ -18,8 +18,9 @@ import {
   hostApi,
   AccountUnlinkSchema,
   AgentThreadSendMessageSchema,
+  AgentThreadStartSchema,
   HarnessSignInProposalSchema,
-  InterfaceReviewProposalSchema,
+  InterfaceChoiceSchema,
   IphoneScreenAttachProposalSchema,
   type HostApiCommand,
 } from "./host-api.js";
@@ -284,10 +285,23 @@ const stored = () => undefined;
 
 export const commandTable: CommandTable = {
   // Tasks, inputs, Requests
+  "thread.start": {
+    family: "tasks",
+    agentSchemas: () => [AgentThreadStartSchema],
+    scope: "task",
+    faces: one("widen-self"),
+    governsKinds: ["task"],
+    governs: (c) => ({
+      ...resource("task", c.parentThreadId ?? null),
+      ...(c.execution?.accessMode ? { mode: c.execution.accessMode } : {}),
+    }),
+    effect: "database",
+  },
+  // Released apps only: an agent starts a task with its message.
   "thread.create": {
     family: "tasks",
     scope: "task",
-    faces: one("widen-self"),
+    faces: [personView],
     governsKinds: ["task"],
     governs: (c) => ({
       ...resource("task", c.parentThreadId ?? null),
@@ -317,7 +331,10 @@ export const commandTable: CommandTable = {
     scope: "task",
     faces: one("widen-self"),
     governsKinds: ["task"],
-    governs: task,
+    governs: (c) => ({
+      ...task(c),
+      ...(c.execution?.accessMode ? { mode: c.execution.accessMode } : {}),
+    }),
   },
   "thread.inputQueue.resume": {
     family: "tasks",
@@ -343,6 +360,14 @@ export const commandTable: CommandTable = {
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
+  },
+  "thread.backgroundWork.stop": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
   },
   "thread.input.steer": {
     family: "tasks",
@@ -396,8 +421,41 @@ export const commandTable: CommandTable = {
   "thread.input.edit": {
     family: "tasks",
     scope: "task",
-    // The new revision is written as the person's own words (a human author): only they edit it.
-    faces: one("identity"),
+    // The new revision is written as the person's own words and may carry their files: only they
+    // edit it. An agent withdraws its own message and sends another.
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
+  "thread.fork": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
+  "thread.rewind": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
+  "thread.reminder": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
+  "thread.markUnread": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
     governsKinds: ["task"],
     governs: task,
     effect: "database",
@@ -598,13 +656,9 @@ export const commandTable: CommandTable = {
     },
     after: (output) => {
       const build = z.object({ build: UiBuildSchema }).safeParse(output).data?.build;
-      if (!build?.draft || !build.review) return;
-      const { platform, buildId, review } = build;
-      const preview = platform === "web" ? "Preview interface" : "Review phone sidebar";
-      const notice = review.taskId
-        ? ` Desktop and web show “${preview}” in the publishing task while this draft is eligible.`
-        : "";
-      return `Draft staged. The active interface is unchanged. The owner can apply it in Settings → General → Interface.${notice} You can ask the owner to review it now with opensteer_command ${JSON.stringify({ command: { type: "ui.activate", platform, buildId, expectedActiveBuildId: review.replaces } })}.`;
+      if (!build) return;
+      const { platform, buildId, replaces } = build;
+      return `Published. Ask the owner to use this interface with opensteer_command ${JSON.stringify({ command: { type: "ui.activate", platform, buildId, expectedActiveBuildId: replaces } })}.`;
     },
     editor: null,
     faces: one("preference"),
@@ -615,12 +669,10 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     personOnHome: true,
-    agentSchemas: () => [InterfaceReviewProposalSchema],
+    agentSchemas: () => [InterfaceChoiceSchema],
     personProposal: {
-      // The confirmation belongs to the owner's review screen. Older clients
-      // also use this field list to withhold generic approval.
       localFields: ["confirmation"],
-      next: "The owner reviews this exact switch in the Request or Settings → General → Interface. opensteer_state ui shows the active build for each platform.",
+      next: "The owner chooses this exact interface in the request. opensteer_state ui shows the active build for each platform.",
     },
     editor: { screen: "general-settings" },
     faces: one("preference"),
@@ -631,8 +683,7 @@ export const commandTable: CommandTable = {
   "ui.update": {
     family: "home",
     scope: "home",
-    editor: { screen: "general-settings" },
-    faces: one("preference", { personOnly: true }),
+    faces: [personView],
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
@@ -715,6 +766,14 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
   "harness.model.configure": {
+    family: "engines",
+    scope: "home",
+    faces: one("preference"),
+    governsKinds: ["engine"],
+    governs: (c) => resource("engine", c.harnessInstanceId),
+    effect: "database",
+  },
+  "harness.extraModels.set": {
     family: "engines",
     scope: "home",
     faces: one("preference"),
@@ -1806,6 +1865,7 @@ export const commandTable: CommandTable = {
       ...resource("tabs"),
       ids: sorted([
         ...(Array.isArray(c.tabs) ? c.tabs.map((tab) => tab.tabId) : []),
+        ...(Array.isArray(c.closedTabs) ? c.closedTabs.map((tab) => tab.tabId) : []),
         ...(Array.isArray(c.closedTabIds) ? c.closedTabIds : []),
       ]),
     }),

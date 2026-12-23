@@ -194,7 +194,7 @@ describe("the conversation's family", () => {
     expect(button.getAttribute("aria-label")).toContain("1 task running");
     expect(button.getAttribute("aria-label")).toContain("1 automation");
     expect(button.getAttribute("aria-label")).toContain("one is asking");
-    expect(button.querySelector(".task-family-button__attention")).not.toBeNull();
+    expect(button.getAttribute("aria-label")).toContain("one is asking");
     await click(button);
     expect(element('[aria-label="Running"]').textContent).toContain("Running · 1");
     expect(element('[aria-label="Automations"]').textContent).toContain("Morning check");

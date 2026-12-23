@@ -1,4 +1,6 @@
+import type { ModelDefault } from "./execution-preferences.js";
 import type { SelectionModelDescriptor } from "./model-candidates.js";
+import { findModel } from "./model-selection.js";
 import {
   ModelSelectionSchema,
   sameProviderContinuationIdentity,
@@ -46,18 +48,28 @@ export type SessionTransition = "continue" | "rebind" | "replace";
 
 export function planSessionTransition(input: {
   /** The task's active session; null when it has none. */
-  readonly session: (SessionAccount & { readonly personalContext: boolean }) | null;
+  readonly session:
+    | (SessionAccount & {
+        readonly personalContext: boolean;
+        /**
+         * Whether an engine can take the session up: it names a native conversation to resume, or
+         * no Run was ever bound to it. A Run that failed before its engine named one leaves neither.
+         */
+        readonly resumable: boolean;
+      })
+    | null;
   /** The task's chosen account, with its identity when the Home knows it. */
   readonly account: SessionAccount;
   /** Whether this Run may use the person's personal context. */
   readonly personalContext: boolean;
   /** The person asked for a fresh start, or the Run's message did. */
-  readonly startsFresh: boolean;
+  readonly freshContext: boolean;
 }): SessionTransition {
   const { account, session } = input;
   if (
     !session ||
-    input.startsFresh ||
+    input.freshContext ||
+    !session.resumable ||
     session.personalContext !== input.personalContext ||
     !canContinueSession(session, account)
   )
@@ -73,6 +85,7 @@ export function planSessionTransition(input: {
  */
 export interface TaskPlacement {
   readonly environmentId: string;
+  readonly driverKind: string;
   readonly harnessInstanceId: string;
   readonly available: boolean;
   /** Whether nothing-chosen defaults may use it; only an explicit `false` says no. */
@@ -144,13 +157,8 @@ export function resolveExecutionSelection(
       option.environmentId === candidate.environmentId &&
       option.harnessInstanceId === candidate.harnessInstanceId,
   );
-  const model = placement?.models.find(
-    (descriptor) =>
-      !descriptor.unavailableReason &&
-      descriptor.providerId === candidate.modelSelection.providerId &&
-      descriptor.modelId === candidate.modelSelection.modelId,
-  );
-  if (!placement || !model) return null;
+  const model = placement && findModel(placement.models, candidate.modelSelection);
+  if (!placement || !model || model.unavailableReason) return null;
   return {
     environmentId: placement.environmentId,
     harnessInstanceId: placement.harnessInstanceId,
@@ -168,18 +176,53 @@ export function executionSelectionForPlacement(placement: TaskPlacement): TaskSe
 }
 
 /**
- * The account and model for new work on a computer: the newest choice remembered there while it
- * can still run, else that computer's default account, else any account a default may use. Null
- * when nothing on that computer can run yet (for example before signing in).
+ * The model the person set for new tasks, on the account of its engine that new work uses on this
+ * computer. Null when nothing is set or no account there has it.
+ */
+export function selectionForDefaultModel(input: {
+  readonly defaultModel?: ModelDefault | undefined;
+  readonly environmentId: string;
+  readonly placements: readonly TaskPlacement[];
+}): TaskSelection | null {
+  const { defaultModel, environmentId, placements } = input;
+  if (!defaultModel) return null;
+  const accounts = placements.filter(
+    (option) =>
+      option.environmentId === environmentId &&
+      option.driverKind === defaultModel.driverKind &&
+      automaticallyRunnable(option),
+  );
+  for (const { harnessInstanceId } of [
+    ...accounts.filter((option) => option.defaultAccount),
+    ...accounts.filter((option) => !option.defaultAccount),
+  ]) {
+    const { modelSelection } = defaultModel;
+    const chosen = resolveExecutionSelection(
+      { environmentId, harnessInstanceId, modelSelection },
+      placements,
+    );
+    if (chosen) return chosen;
+  }
+  return null;
+}
+
+/**
+ * The account and model for new work on a computer: the model the person set for new tasks when an
+ * account there has it, else the newest choice remembered there while it can still run, else that
+ * computer's default account, else any account a default may use. Null when nothing on that
+ * computer can run yet (for example before signing in).
  */
 export function selectionForExecutionComputer(input: {
   readonly environmentId: string;
+  readonly defaultModel?: ModelDefault | undefined;
   readonly history: readonly TaskSelection[];
   readonly placements: readonly TaskPlacement[];
 }): TaskSelection | null {
   const envPlacements = input.placements.filter(
     (placement) => placement.environmentId === input.environmentId,
   );
+  const preferred = selectionForDefaultModel(input);
+  if (preferred) return preferred;
   const remembered = input.history.find((entry) => entry.environmentId === input.environmentId);
   const resolved = resolveExecutionSelection(remembered, envPlacements);
   if (resolved) return resolved;

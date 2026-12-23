@@ -18,7 +18,12 @@ import { z } from "zod";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { engineActiveVersions, engineDemand, engineInventoryEmpty } from "./engine-storage.js";
+import {
+  engineActiveVersions,
+  engineDemand,
+  engineInventoryEmpty,
+  type EngineInventory,
+} from "./engine-storage.js";
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
@@ -1192,7 +1197,7 @@ export class PluginService {
       this.#pulls.delete(id);
     }
   }
-  #inventoryEmpty(kind: "apps" | "accounts"): Promise<boolean> {
+  #inventoryEmpty(kind: EngineInventory): Promise<boolean> {
     return engineInventoryEmpty(this.#options.databaseUrl, kind, this.#options.owner).catch(
       () => false,
     );
@@ -1200,7 +1205,7 @@ export class PluginService {
   installedInventoryEmpty(): Promise<boolean> {
     return this.#inventoryEmpty("apps");
   }
-  #method<K extends PluginOperation>(operation: K, inventory?: "apps" | "accounts") {
+  #method<K extends PluginOperation>(operation: K, inventory?: EngineInventory) {
     return async (
       input: PluginInput<K>,
       context: PluginCaller,
@@ -1261,6 +1266,9 @@ export class PluginService {
   readonly detailSection = this.#method("detailSection");
   readonly saveOAuthApp = this.#method("saveOAuthApp");
   readonly removeOAuthApp = this.#method("removeOAuthApp");
+  readonly oauthApps = this.#method("oauthApps", "signInApps");
+  readonly keyRejected = this.#method("keyRejected");
+  readonly identifyAccount = this.#method("identifyAccount");
   readonly createApiKeyAccount = this.#method("createApiKeyAccount");
   readonly updateAccount = this.#method("updateAccount");
   readonly removeAccount = this.#method("removeAccount");

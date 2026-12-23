@@ -1,4 +1,3 @@
-import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { DesktopSecretCryptography } from "./protected-json-file.js";
 
 const readinessProbe = "opensteer-desktop-protected-storage-readiness-v1";
@@ -9,17 +8,20 @@ export interface DesktopSecretCryptographyVerificationFailure {
 }
 
 /**
- * Electron can report that asynchronous encryption is available before the
- * operating-system key store has actually granted access. This adapter proves
- * the complete encrypt/decrypt path once and shares that result across every
- * protected Desktop store.
+ * Whether the operating system really let this process have its key. Electron can say encryption
+ * is available when the key was refused, so this proves the complete encrypt/decrypt path.
+ *
+ * It asks once, as Electron does: the key is read once per process, and a refusal stands until the
+ * app is opened again. The answer has no time limit, because lateness is not one. macOS holds the
+ * key while a person reads its prompt or its keychain service is busy, and Electron delivers it
+ * whenever it comes. Startup is the one place that waits (`protected-storage-wait.ts`); everything
+ * later finds the answer in.
  */
 export class VerifiedDesktopSecretCryptography implements DesktopSecretCryptography {
   readonly #cryptography: DesktopSecretCryptography;
   readonly #onVerificationFailure:
     ((failure: DesktopSecretCryptographyVerificationFailure) => void) | undefined;
   #verification: Promise<boolean> | null = null;
-  #verified = false;
 
   constructor(
     cryptography: DesktopSecretCryptography,
@@ -47,18 +49,8 @@ export class VerifiedDesktopSecretCryptography implements DesktopSecretCryptogra
     return this.#cryptography.getSelectedStorageBackend();
   }
 
-  async isAsyncEncryptionAvailable(): Promise<boolean> {
-    if (this.#verified) return true;
-    this.#verification ??= withTimeout(this.#verify(), 5_000, {
-      timeoutError: () => new Error("Protected storage verification timed out."),
-    }).catch(() => false);
-    try {
-      const verified = await this.#verification;
-      if (verified) this.#verified = true;
-      return verified;
-    } finally {
-      this.#verification = null;
-    }
+  isAsyncEncryptionAvailable(): Promise<boolean> {
+    return (this.#verification ??= this.#verify());
   }
 
   async #verify(): Promise<boolean> {

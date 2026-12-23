@@ -3,7 +3,7 @@ import {
   type TelemetryBatchRequest,
   type TelemetryEvent,
 } from "@opensteer/control-plane-protocol/telemetry";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 
 const maxEventPastAgeMs = 30 * 24 * 60 * 60 * 1_000;
@@ -67,17 +67,24 @@ export class ControlPlaneTelemetryStore {
     batchLimit = 5_000,
   ): Promise<number> {
     const cutoff = new Date(now.getTime() - retentionDays * dayMs);
-    const result = await this.#database
-      .deleteFrom("telemetryEvents")
-      .where("eventId", "in", (eb) =>
-        eb
-          .selectFrom("telemetryEvents")
-          .select("eventId")
-          .where("receivedAt", "<", cutoff)
-          .limit(batchLimit),
-      )
-      .executeTakeFirst();
-    return Number(result.numDeletedRows ?? 0n);
+    return this.#database.transaction().execute(async (tx) => {
+      const expired = await tx
+        .selectFrom("telemetryEvents")
+        .select("eventId")
+        .where("receivedAt", "<", cutoff)
+        .orderBy("receivedAt")
+        .orderBy("eventId")
+        .limit(batchLimit)
+        // FOR UPDATE: concurrent retention sweeps delete the oldest batch first.
+        .forUpdate()
+        .execute();
+      if (!expired.length) return 0;
+      const result = await tx
+        .deleteFrom("telemetryEvents")
+        .where(sql<boolean>`event_id = any(${expired.map(({ eventId }) => eventId)}::uuid[])`)
+        .executeTakeFirst();
+      return Number(result.numDeletedRows);
+    });
   }
 }
 

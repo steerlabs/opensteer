@@ -90,7 +90,6 @@ export interface ClientSyncStateTable {
   lastCommitAt: Timestamp;
   resourceRevisions: Generated<DurablePersonalResourceRevisions>;
   pendingRequestCount: Generated<number>;
-  needsYouCount: Generated<number>;
   unreadTaskCount: Generated<number>;
   /** The commit that last changed the pending Requests or what their list shows. */
   pendingRequestsRevision: Generated<string>;
@@ -242,7 +241,8 @@ export interface PersonalAttentionTable {
   revision: Generated<string>;
 }
 
-export const uncertainEarlierRun =
+/** Read only by the index this conversion made; 0235 dropped both. */
+const uncertainEarlierRun =
   "started_at is null and binding_generation is not null and not runner_safety_terminal and execute_claim_state <> 'unclaimed'";
 
 /**

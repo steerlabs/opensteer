@@ -128,6 +128,8 @@ async function createPowerConnection(input: {
   readonly device: RunnerDevice;
   readonly hostUrl: string;
   readonly platform: "darwin" | "linux";
+  readonly sleepsWhenIdle?: boolean;
+  readonly updateHeld?: () => boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "opensteer-runner-power-"));
   tempRoots.push(root);
@@ -159,6 +161,8 @@ async function createPowerConnection(input: {
       events.emit("connected");
     },
     platform: input.platform,
+    ...(input.sleepsWhenIdle ? { sleepsWhenIdle: true } : {}),
+    ...(input.updateHeld ? { updateHeld: input.updateHeld } : {}),
     runtimeVersion: "0.0.0",
     shellModule: {
       descriptor: {
@@ -260,6 +264,53 @@ describe("ReconnectingHostConnection power sleep notification", () => {
 });
 
 describe("ReconnectingHostConnection planned stop notification", () => {
+  it.each([
+    {
+      name: "a Cloud Computer going to sleep",
+      cloud: true,
+      held: true,
+      says: ["runner.power.sleeping", "runner.stopping"],
+    },
+    {
+      name: "a Cloud Computer shut down or updated",
+      cloud: true,
+      held: false,
+      says: ["runner.stopping"],
+    },
+    { name: "a Mac held for its update", cloud: false, held: true, says: ["runner.stopping"] },
+  ])("says what the stop of $name is", async ({ cloud, held, says }) => {
+    const host = await startMockPowerHost(true, true);
+    const { connection, connected } = await createPowerConnection({
+      device: cloud
+        ? { form: "server", platform: "linux" }
+        : { app: "opensteer", form: "laptop", platform: "macos" },
+      hostUrl: host.url,
+      platform: cloud ? "linux" : "darwin",
+      sleepsWhenIdle: cloud,
+      updateHeld: () => held,
+    });
+    const ready = connected();
+    const abort = new AbortController();
+    const running = connection.run(abort.signal);
+    try {
+      await ready;
+      expect(host.descriptors[0]?.capabilities).toContain(runnerPowerStateCapability);
+      const stopping = connection.notifyStopping();
+      const said = () =>
+        host.received
+          .map((frame) => frame.type)
+          .filter((type) => type === "runner.power.sleeping" || type === "runner.stopping");
+      await vi.waitFor(() => expect(said()).toContain("runner.stopping"));
+      host.answerStops();
+      await stopping;
+      expect(said()).toEqual(says);
+    } finally {
+      abort.abort();
+      await running;
+      await host.close();
+    }
+  });
+
   it("waits for the Home to record the stop, once per connection", async () => {
     const host = await startMockPowerHost(false, true);
     const { connection, connected } = await createPowerConnection({

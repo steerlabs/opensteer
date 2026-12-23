@@ -348,6 +348,9 @@ export const SettingsLayerContext = createContext<SettingsLayer | null>(null);
 /** The address Settings shows, while it is open; only the dialog's routes read it. */
 export const SettingsAddressContext = createContext<Location | null>(null);
 
+/** Where Settings fills the window instead of lying over the middle of it (dialogs.css). */
+export const settingsFillQuery = "(max-width: 900px)";
+
 /** Whether Settings is open over the workspace this is part of. */
 export function useSettingsOpen(): boolean {
   return useContext(SettingsLayerContext)?.open ?? false;
@@ -452,6 +455,21 @@ export function newTaskAt({
   readonly search: string;
 }): { readonly groupId: string | null } | null {
   return pathname === "/" ? { groupId: new URLSearchParams(search).get("group") } : null;
+}
+
+/** What a history entry keeps. */
+function entryState(state: unknown): object {
+  return typeof state === "object" && state !== null ? state : {};
+}
+
+/**
+ * The choice that brought the person to Home to write, by New task or a question the Home asks,
+ * rather than to look at the page beside it. Each choice is another one; what the page saves in
+ * the same entry is none.
+ */
+export function homeChoice(state: unknown): number | null {
+  const kept = entryState(state);
+  return "homeChoice" in kept && typeof kept.homeChoice === "number" ? kept.homeChoice : null;
 }
 
 /** The connected agent whose view a path shows, if it shows one. */
@@ -712,11 +730,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       const { pathname, search: current, hash, state } = latest.current;
       // Always in place: writing down what an entry did is never a step of its own, even under
       // Settings, where a push would close it.
-      go(
-        { pathname, search: current, hash: hash ?? "" },
-        { ...(typeof state === "object" && state !== null ? state : {}), ...patch },
-        true,
-      );
+      go({ pathname, search: current, hash: hash ?? "" }, { ...entryState(state), ...patch }, true);
     },
     [go],
   );
@@ -746,14 +760,20 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       if (options?.messageId) params.set("messageId", options.messageId);
       if (options?.draftId) params.set("draft", options.draftId);
       if (options?.subagent) params.set("subagent", options.subagent);
+      const choice = pathname === "/" ? { homeChoice: Date.now() } : undefined;
       // The place stays, so a replaced entry keeps what its place saved there.
       go(
         { pathname, search: searchString(params) },
         options?.focusRequest
-          ? { focusRequest: options.focusRequest }
+          ? { focusRequest: options.focusRequest, ...choice }
           : options?.replace
             ? latest.current.state
-            : undefined,
+            : // Chosen again where it shows already, a new task still comes forward, and the page
+              // beside it keeps what it saved there.
+              choice && {
+                ...(latest.current.pathname === "/" ? entryState(latest.current.state) : {}),
+                ...choice,
+              },
         options?.replace,
       );
     },

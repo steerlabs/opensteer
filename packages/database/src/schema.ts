@@ -18,7 +18,7 @@ import type {
   DeviceDriverRole,
   TaskGroupId,
 } from "@opensteer/core";
-import type { TaskMessageModel, TaskPurpose } from "@opensteer/core";
+import type { MessageExecution, TaskPurpose } from "@opensteer/core";
 import type { z } from "zod";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 
@@ -117,6 +117,7 @@ import type {
   BrowserSessionOpenerRecord,
   BrowserTabOpenBinding,
   HarnessInstanceCatalog,
+  HarnessModelDescriptor,
   StoredDevicePolicy,
   RunnerAuxiliaryFrameFence,
   RunnerDevice,
@@ -152,14 +153,6 @@ export type NullableTimestamp = ColumnType<
   Date | string | null
 >;
 export type JsonColumn<T> = ColumnType<T, T, T>;
-
-/**
- * Why the Home started an interface update: a new interface epoch, a Host API minimum past the
- * active build, or phones on a runtime version the active mobile build was not made for.
- */
-export type UiUpdateCause =
-  | { readonly kind: "epoch"; readonly epoch: number }
-  | { readonly kind: "minimum"; readonly minimumHostApiVersion: number };
 
 export interface DeploymentTable {
   id: DeploymentId;
@@ -750,6 +743,8 @@ interface HarnessInstanceTable {
   isDefault: boolean;
   /** Who this account talks to; one of the sources its engine declares. */
   sourceId: string;
+  /** Models the person says this account runs that its engine does not list. */
+  extraModels: Generated<readonly HarnessModelDescriptor[]>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   removedAt: NullableTimestamp;
@@ -795,6 +790,11 @@ interface SecurityAuditTable {
 }
 
 export interface ThreadTable {
+  rewindOrdinal: Generated<number>;
+  forkAfterMessageId: Generated<MessageId | null>;
+  markedUnreadAt: Generated<Date | null>;
+  snoozedUntil: Generated<Date | null>;
+  forkedFrom: Generated<{ threadId: ThreadId; title: string } | null>;
   askedAt: Timestamp;
   doneAt: Generated<Date | null>;
   /** Set only while Done, when the Host moved the task there because nothing touched it. */
@@ -812,6 +812,10 @@ export interface ThreadTable {
   failurePreview: Generated<string | null>;
   usageLimitResetAt: Generated<Date | null>;
   limitRecovery: Generated<import("@opensteer/core").ThreadLimitRecovery | null>;
+  /** What it left running after its replies. */
+  backgroundWork: Generated<import("./background-work-store.js").TaskBackgroundWork | null>;
+  /** The to-do list its agent last wrote. */
+  taskList: Generated<import("./task-list-store.js").HeldTaskList | null>;
   runStartHoldReason: Generated<RunStartHoldReason | null>;
   /** Unresolved unproven-stop Run whose boot containment has not yet been confirmed. */
   unconfirmedStopRunId: Generated<RunId | null>;
@@ -852,8 +856,6 @@ export interface ThreadTable {
    */
   harnessInstanceId: HarnessInstanceId;
   modelSelection: JsonColumn<ModelSelection>;
-  /** The person asked that the next Run start a new provider session; that Run clears it. */
-  startsFresh: Generated<boolean>;
   status: "idle" | "running" | "waiting" | "failed" | "archived";
   createdBy: UserId;
   createdByPrincipalId: PrincipalId;
@@ -919,8 +921,8 @@ export interface AttachmentTable {
 }
 
 export interface ThreadInputTable {
-  /** Retired: what 0.1.942 saved with a queued message. Waiting work follows its task's choice. */
-  taskModel: Generated<TaskMessageModel | null>;
+  /** Applied only as the message starts a Run. */
+  execution: Generated<MessageExecution | null>;
   approvalSort: Generated<number>;
   freshContext: Generated<boolean>;
   assignmentId: Generated<AssignmentId | null>;
@@ -975,6 +977,9 @@ export interface RunReportContext {
 }
 
 export interface RunInitialContext {
+  readonly forkAfterMessageId?: MessageId;
+  /** Historical evidence is frozen here. It never enters the task as a new message. */
+  readonly activity?: readonly import("@opensteer/core").Message[];
   readonly finalized?: true;
   readonly messageIds: readonly MessageId[];
   readonly omittedCount: number;
@@ -982,11 +987,10 @@ export interface RunInitialContext {
 }
 
 export interface RunTable {
+  nativeTurnId: Generated<string | null>;
   revision: Generated<string>;
   latestPlace: Generated<PlaceView | null>;
   terminalReplyMessageId: Generated<MessageId | null>;
-  runnerSafetyTerminal: Generated<boolean>;
-  executeClaimState: Generated<"not-created" | "unclaimed" | "claimed">;
   finishIntent: Generated<FinishIntent | null>;
   /** The digest of the last Runner statement this Run admitted; it outlives the Run's receipts. */
   lastRunnerDigest: Generated<Buffer | null>;
@@ -2365,10 +2369,20 @@ export interface DatabaseSchema {
     scanStatus: "complete" | "failed";
     metadata: JsonColumn<readonly { fullName: string; description: string; digest: string }[]>;
   };
+  uiReleaseJobs: {
+    source: string;
+    release: string;
+    outcome: Generated<"pending" | "updated" | "failed" | "skipped" | "superseded">;
+    result: string | null;
+    merged: string | null;
+    reason: string | null;
+  };
   uiBuilds: {
-    /** Previously selected web build kept for review while Standard is active. */
-    restoreOnStandard: Generated<boolean>;
-    review: JsonColumn<import("@opensteer/protocol").UiBuildReview> | null;
+    previous: Generated<boolean>;
+    revoked: Generated<boolean>;
+    replaces: string | null;
+    customRevision: string | null;
+    desktopBridgeVersion: number | null;
     active: Generated<boolean>;
     buildId: string;
     platform: import("@opensteer/protocol").UiPlatform;
@@ -2413,24 +2427,6 @@ export interface DatabaseSchema {
      * replaced.
      */
     carriedConnectionIds: Generated<string[]>;
-  };
-  uiUpdates: {
-    request: string | null;
-    id: string;
-    /** Only a web build has updates: a phone layout depends on no source. */
-    platform: "web";
-    /** Why the Home started it, once per platform and cause; null when someone asked for it. */
-    cause: JsonColumn<UiUpdateCause> | null;
-    /**
-     * The build it replaces: the build the update publishes keeps every connection behind it,
-     * read as it publishes.
-     */
-    buildId: string;
-    /** Its task, once started; the Home starts the update while this and `refusal` are null. */
-    threadId: ThreadId | null;
-    /** Why its task could not start, when that will not clear by itself: it is not tried again. */
-    refusal: string | null;
-    createdAt: Timestamp;
   };
   agentHomeSettings: {
     computerId: RunnerId;

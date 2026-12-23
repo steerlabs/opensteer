@@ -312,7 +312,7 @@ spending-limited OPENAI_API_KEY / ANTHROPIC_API_KEY or machine sign-ins, never l
 Special cases:
   - Antigravity checks Google's release channel on demand. Qualify with -t 'downloaded Antigravity'.
   - To refresh Claude Code in the Runner image, run pnpm exec tsx scripts/container-claude.ts.
-  - To import model display data for review, run pnpm exec tsx scripts/provider-models.ts.
+  - Models refresh on their own from the model-data branch. To refresh the bundled copy, run pnpm exec tsx scripts/provider-models.ts.
   - Sign-in timeout: apps/host/src/browser/password-sign-in-timeout.engine.test.ts.
   - New models: verify against the account's live engine catalog (never hardcode unlisted
     models) and review role rankings in packages/core/src/background-models.ts.

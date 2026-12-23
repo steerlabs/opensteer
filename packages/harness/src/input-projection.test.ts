@@ -106,6 +106,18 @@ describe("a person's input header", () => {
   const sent = (origin?: MessageOrigin) =>
     harnessInputHeader(input(origin), "Remind me at 9", "America/New_York").split("\n")[2];
 
+  it("preserves slash text in the first block before author and timing context", () => {
+    const text = "/review   this\nsecond line";
+    const command = { ...input(), content: [{ type: "text" as const, text }] };
+    expect(resolvedInputSequence(command, undefined)).toEqual([
+      { type: "text", text },
+      { type: "text", text: expect.stringContaining("Sent:") },
+    ]);
+    expect(harnessInputHeader(command, text)).toMatch(
+      /^\/review   this\nsecond line\n\n\[Opensteer input\]/u,
+    );
+  });
+
   it("states when it was sent in the sender's zone, and from which app", () => {
     expect(sent({ app: "ios", device: "phone", timeZone: "Europe/Paris" })).toBe(
       "Sent: Thursday, October 8, 2026, 8:13 PM GMT+2 (2026-10-08T20:13+02:00), from the iPhone app; that device's time zone is Europe/Paris.",

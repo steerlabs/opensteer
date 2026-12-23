@@ -28,11 +28,14 @@ import {
   CorrelationIdSchema,
   HomeFileOutputImageExtensionSchema,
   agentHomeFilesCapability,
+  interfaceUpdateCapability,
+  interfaceUpdateTimeoutMs,
   agentHomeHandoverPath,
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
   taskFilesCapability,
+  fileSearchCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
   pluginServersCapability,
@@ -47,6 +50,7 @@ import {
   agentSessionGuardsCapability,
   appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
+  machineAccessAsleepCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -87,6 +91,7 @@ import {
   runRetryCapability,
   messagePhaseCapability,
   runWorkingCapability,
+  taskTitleCapability,
   runPlacementCapability,
   type RunnerChallenge,
   type RunnerCommand,
@@ -376,6 +381,8 @@ export interface ReconnectingHostConnectionOptions {
   readonly agentsStoppedSince?: string | null;
   readonly containment?: ExecutionContainment;
   readonly updateHeld?: () => boolean;
+  /** This computer is held to put it to sleep once it is idle, and its Home can wake it again. */
+  readonly sleepsWhenIdle?: boolean;
   /** How long a wake probe waits for any Host frame before replacing a silent socket. */
   readonly wakeProbeTimeoutMs?: number;
 }
@@ -464,6 +471,7 @@ export class ReconnectingHostConnection {
   readonly #agentsStoppedSince: string | null | undefined;
   readonly #containment: ExecutionContainment | undefined;
   readonly #updateHeld: () => boolean;
+  readonly #sleepsWhenIdle: boolean;
   #moduleWork = 0;
   #updateModules: readonly RunnerModuleHandler[] = [];
   /** The socket the Home accepted agent-stop notices on, and how to stop telling it. */
@@ -548,6 +556,7 @@ export class ReconnectingHostConnection {
     this.#wakeProbeTimeoutMs = options.wakeProbeTimeoutMs ?? wakeProbeTimeoutMs;
     this.#containment = options.containment;
     this.#updateHeld = options.updateHeld ?? (() => false);
+    this.#sleepsWhenIdle = options.sleepsWhenIdle === true;
     if (
       !options.agents &&
       !options.browserBridge &&
@@ -716,10 +725,11 @@ export class ReconnectingHostConnection {
   }
 
   /**
-   * Whether this computer reports sleep transitions to its Home. Linux servers
-   * and Android Agent Phones never advertise or send power-state frames.
+   * Whether this computer reports sleep transitions to its Home. A Cloud Computer does;
+   * other Linux servers and Android Agent Phones never advertise or send power-state frames.
    */
   #supportsPowerState(): boolean {
+    if (this.#sleepsWhenIdle) return true;
     const devicePlatform = this.#device?.platform;
     if (devicePlatform === "linux" || devicePlatform === "android") return false;
     if (devicePlatform === "macos" || devicePlatform === "windows") return true;
@@ -728,8 +738,8 @@ export class ReconnectingHostConnection {
 
   /**
    * Tells the Home on the current primary connection that this computer is
-   * about to sleep. Best effort, sent at most once per connection, and never
-   * sent on Linux or Android.
+   * about to sleep. Best effort, sent at most once per connection, and only by
+   * a computer that reports sleep.
    */
   notifySleeping(): Promise<void> {
     if (!this.#supportsPowerState()) return Promise.resolve();
@@ -747,8 +757,12 @@ export class ReconnectingHostConnection {
    * crash. Shutdown keeps the connection open until this resolves: the Home
    * counts a loss only once the Runner disconnects. Never rejects, and gives up
    * after `stoppingRecordTimeoutMs`.
+   *
+   * A Cloud Computer going to sleep holds its Runner and only then stops it, so a stop under the
+   * hold says that first. An update or the person's shutdown holds nothing: it reads as offline.
    */
   async notifyStopping(): Promise<void> {
+    if (this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
     const active = this.#activeSink;
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
@@ -969,6 +983,7 @@ export class ReconnectingHostConnection {
         supportsHarnessCatalogV2,
         supportsUsageWindowProviderIds,
         supportsCatalogSignInAge,
+        supportsTaskWork,
         welcome,
       } = await this.#authenticate(
         socket,
@@ -978,7 +993,7 @@ export class ReconnectingHostConnection {
       this.#authenticatedSocket = socket;
       authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
-        new WebSocketMessageSink(socket, this.#fence, supportsHarnessCatalogV2),
+        new WebSocketMessageSink(socket, this.#fence, supportsHarnessCatalogV2, supportsTaskWork),
         (runId) => this.#refreshRunCredentials(socket, runId),
         welcome.acceptsAttemptStopState === true,
         welcome.acceptsAutomationScripts === true
@@ -1027,6 +1042,7 @@ export class ReconnectingHostConnection {
           supportsHarnessCatalogReconciled,
           supportsUsageWindowProviderIds,
           supportsCatalogSignInAge,
+          supportsTaskWork,
         },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
@@ -1092,6 +1108,7 @@ export class ReconnectingHostConnection {
     readonly supportsHarnessCatalogV2: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly supportsCatalogSignInAge: boolean;
+    readonly supportsTaskWork: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
     const first = await nextHostMessage(iterator, signal, "Host did not issue a Runner challenge");
@@ -1222,6 +1239,7 @@ export class ReconnectingHostConnection {
       supportsHarnessCatalogV2,
       supportsUsageWindowProviderIds,
       supportsCatalogSignInAge: first.catalogSignInAge === true,
+      supportsTaskWork: first.taskWork === true,
       welcome: response,
     };
   }
@@ -1257,7 +1275,13 @@ export class ReconnectingHostConnection {
         ...runnerCapabilities(harnessDrivers),
         ...(this.#browserExit ? ["browser-exit-v1" as const] : []),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
-          ? [agentHomeFilesCapability, agentHomeTransferCapability, taskFilesCapability]
+          ? [
+              agentHomeFilesCapability,
+              interfaceUpdateCapability,
+              agentHomeTransferCapability,
+              taskFilesCapability,
+              fileSearchCapability,
+            ]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
         ...(this.#integrationsModule?.servesBuiltinPlugins?.()
@@ -1801,6 +1825,7 @@ export class ReconnectingHostConnection {
       readonly supportsHarnessCatalogReconciled: boolean;
       readonly supportsUsageWindowProviderIds: boolean;
       readonly supportsCatalogSignInAge: boolean;
+      readonly supportsTaskWork: boolean;
     },
     handlers: readonly {
       readonly handler: RunnerModuleHandler;
@@ -1838,6 +1863,7 @@ export class ReconnectingHostConnection {
           supportsHarnessCatalogReconciled: hostCapabilities.supportsHarnessCatalogReconciled,
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
           supportsCatalogSignInAge: hostCapabilities.supportsCatalogSignInAge,
+          supportsTaskWork: hostCapabilities.supportsTaskWork,
         })
       : reachOnlyWorkSession(sink, undefined, hostCapabilities.supportsHarnessCatalogReconciled);
     this.#work = { socket, work };
@@ -2076,7 +2102,10 @@ export const stoppedWorkAllowed = {
   "host.app.start": false,
   "host.app.stop": false,
   "host.apps.sync": false,
+  "host.background-report.ack": true,
   "host.background-text": false,
+  "host.background-work.read": true,
+  "host.background-work.stop": true,
   "host.command": false,
   "host.discover-model-servers": true,
   "host.executions.acked": true,
@@ -2087,9 +2116,11 @@ export const stoppedWorkAllowed = {
   "host.home-files.download": true,
   "host.home-files.instructions": true,
   "host.home-files.list": true,
+  "host.home-files.interface": true,
   "host.home-files.pack": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
+  "host.home-files.search": true,
   "host.home-files.write": false,
   "host.inspect-harnesses": true,
   "host.live.resync": false,
@@ -2176,6 +2207,8 @@ interface AgentsWorkSessionOptions {
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
   readonly supportsCatalogSignInAge?: boolean;
+  /** Whether the connected Host keeps what a task leaves running (`runner.background-work`). */
+  readonly supportsTaskWork?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -2230,6 +2263,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
     options.agents.runtime.setHostMessagePhaseEvents(options.messagePhaseEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
+    options.agents.runtime.setHostBackgroundWork(options.supportsTaskWork === true);
     options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
     this.#outputImageTransfers = createHttpHomeFilesTransferClient(
@@ -2365,6 +2399,25 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.live.resync":
         this.#options.agents.runtime.resynchronizeLive(message.runId);
         return;
+      case "host.background-report.ack":
+        this.#options.agents.runtime.acknowledgeBackgroundReport(message.reportId);
+        return;
+      case "host.background-work.stop":
+        // Takes hold before any Run sent after it, which waits for the engine to end. Nothing
+        // else waits.
+        void this.#inOrder(async () => {
+          void this.#options.agents.runtime.stopBackgroundWork(message.threadId, message.through);
+        });
+        return;
+      case "host.background-work.read":
+        void this.#options.sink
+          .send({
+            type: "runner.background-work.output",
+            requestId: message.requestId,
+            output: this.#options.agents.runtime.readBackgroundWork(message.threadId),
+          })
+          .catch(() => this.#options.fail("Background output response failed"));
+        return;
       case "host.thread.stop.recheck": {
         void this.#options.agents.runtime
           .recheckThreadStop(message.threadId)
@@ -2416,9 +2469,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.list":
       case "host.home-files.read":
       case "host.home-files.resolve":
+      case "host.home-files.search":
       case "host.home-files.download":
       case "host.home-files.write":
       case "host.home-files.instructions":
+      case "host.home-files.interface":
       case "host.home-files.pack":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
@@ -2911,7 +2966,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
       const signal = AbortSignal.any([
         this.#signal,
         controller.signal,
-        AbortSignal.timeout(computerAppMaxTimeoutMs),
+        AbortSignal.timeout(
+          request.type === "host.home-files.interface"
+            ? interfaceUpdateTimeoutMs
+            : computerAppMaxTimeoutMs,
+        ),
       ]);
       const data = await this.#homeFiles.handle(request, signal);
       await this.#options.sink.send({ ...echo, data, ok: true });
@@ -3311,9 +3370,11 @@ function reachOnlyWorkSession(
         case "host.home-files.list":
         case "host.home-files.read":
         case "host.home-files.resolve":
+        case "host.home-files.search":
         case "host.home-files.download":
         case "host.home-files.write":
         case "host.home-files.instructions":
+        case "host.home-files.interface":
         case "host.home-files.pack":
         case "host.home-files.cancel":
           await sink.send({
@@ -3358,6 +3419,16 @@ function reachOnlyWorkSession(
             fence: message.fence,
             ok: false,
             error: notRunningAgents,
+          });
+          return;
+        case "host.background-report.ack":
+        case "host.background-work.stop":
+          return;
+        case "host.background-work.read":
+          await sink.send({
+            type: "runner.background-work.output",
+            requestId: message.requestId,
+            output: [],
           });
           return;
         case "host.thread.stop.recheck":
@@ -3585,6 +3656,7 @@ export class WebSocketMessageSink implements RunnerMessageSink {
   readonly #fence: RunnerConnectionFenceLedger;
   readonly #socket: WebSocket;
   readonly #supportsHarnessCatalogV2: boolean;
+  readonly #supportsTaskWork: boolean;
   #closed = false;
   #queuedBytes = 0;
   #tail = Promise.resolve();
@@ -3593,10 +3665,12 @@ export class WebSocketMessageSink implements RunnerMessageSink {
     socket: WebSocket,
     fence: RunnerConnectionFenceLedger,
     supportsHarnessCatalogV2 = true,
+    supportsTaskWork = true,
   ) {
     this.#fence = fence;
     this.#socket = socket;
     this.#supportsHarnessCatalogV2 = supportsHarnessCatalogV2;
+    this.#supportsTaskWork = supportsTaskWork;
   }
 
   send(message: RunnerOperationalReport): Promise<void> {
@@ -3607,8 +3681,9 @@ export class WebSocketMessageSink implements RunnerMessageSink {
       // this is, so nothing upstream can address a superseded connection.
       // Storage replies echo the complete storage fence from their request.
       // A second top-level fence would violate their strict wire schema.
+      const told = this.#supportsTaskWork ? message : withoutTaskWork(message);
       let parsed = RunnerOperationalMessageSchema.parse(
-        "fence" in message ? message : { ...this.#fence.fence, ...message },
+        "fence" in told ? told : { ...this.#fence.fence, ...told },
       );
       const wireMessage = (
         value: ReturnType<typeof RunnerOperationalMessageSchema.parse>,
@@ -3794,6 +3869,7 @@ export function runnerCapabilities(
     messagePhaseCapability,
     runWorkingCapability,
     runPlacementCapability,
+    taskTitleCapability,
     "settings-plugin-policy-v1",
     "assignments-v1",
     "attempts-v1",
@@ -3821,6 +3897,7 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
+    machineAccessAsleepCapability,
     automaticEngineUpdatesCapability,
   ];
 }
@@ -3997,6 +4074,30 @@ function stripUsageWindowProviderIds(catalog: HarnessInstanceCatalog): HarnessIn
       };
     }),
   };
+}
+
+/** Leaves out what a Host that did not say `taskWork` would refuse the connection for. */
+function withoutTaskWork(message: RunnerOperationalReport): RunnerOperationalReport {
+  if (message.type === "runner.harness-catalog")
+    return {
+      ...message,
+      catalogs: message.catalogs.map((catalog) => {
+        if (catalog.status !== "ready") return catalog;
+        const { commands: _commands, ...rest } = catalog;
+        return rest;
+      }),
+    };
+  if (message.type !== "runner.event") return message;
+  const { event } = message;
+  if (event.type === "tool.completed" && event.data.output) {
+    const { exitCode: _exitCode, ...output } = event.data.output;
+    return { ...message, event: { ...event, data: { ...event.data, output } } };
+  }
+  if (event.type === "run.compaction") {
+    const { beforeTokens: _before, afterTokens: _after, ...data } = event.data;
+    return { ...message, event: { ...event, data } };
+  }
+  return message;
 }
 
 /**

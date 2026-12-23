@@ -669,20 +669,17 @@ describe("focus never lands on the body", () => {
 });
 
 describe("a task asking something", () => {
-  it("comes first, says what it asks on its own row, and opens on the question beside the place", async () => {
+  it("says so with one dot on its own row, and opens on the question beside the place", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     const snapshot = client.getSnapshot();
-    const asking = taskList(snapshot).open.find((row) => row.tone === "needs-you");
+    const asking = taskList(snapshot).open.find((row) => row.tone === "asking");
     const ask = taskAttention(snapshot).find(({ threadId }) => threadId === asking?.threadId);
     if (!asking || !ask) throw new Error("The mock lists no task asking something");
     const tasks = element(".side-section--tasks");
     const row = element(`.side-task[data-thread-id="${asking.threadId}"]`);
-    expect(tasks.querySelector(".side-task[data-thread-id]")?.className).toContain(
-      "side-task--needs-you",
-    );
-    expect(row.querySelector(".side-task__ask")?.textContent).toBe(ask.title);
-    expect(row.querySelector(".task-state--needs-you")).not.toBeNull();
+    expect(row.querySelectorAll(".task-state--asking")).toHaveLength(1);
+    expect(row.textContent).not.toContain(ask.title);
     const open = row.querySelector<HTMLAnchorElement>(".side-task__main")!;
     expect(open.getAttribute("aria-label")).toBe(`${asking.title} — asking: ${ask.title}`);
     expect(tasks.textContent).not.toMatch(/needs? you/iu);
@@ -867,12 +864,12 @@ describe("sidebar Tasks until Done", () => {
 });
 
 describe("narrow screens", () => {
-  it("≤ 900px: the drawer's button carries how many questions are waiting", async () => {
+  it("≤ 900px: the drawer's button only opens the drawer, however much waits", async () => {
     await mount("/", { width: 820 });
     const button = element<HTMLButtonElement>(".conv-header .drawer-btn");
-    const waiting = taskAttention(client.getSnapshot()).length;
-    expect(waiting).toBeGreaterThan(0);
-    expect(button.getAttribute("aria-label")).toMatch(/^Open sidebar, \d+ /u);
+    expect(taskAttention(client.getSnapshot()).length).toBeGreaterThan(0);
+    expect(button.getAttribute("aria-label")).toBe("Open sidebar");
+    expect(button.textContent).toBe("");
   });
 
   it("≤ 700px: a place opens full screen with the conversation as a sheet", async () => {
@@ -881,6 +878,68 @@ describe("narrow screens", () => {
     });
     expect(element(".workspace").className).toContain("workspace--phone-stage");
     expect(element(".thread").className).toContain("thread--sheet");
+  });
+
+  describe("≤ 700px: a page open and no task", () => {
+    const home = () => element(".tasks-home").className;
+    const handle = () => element<HTMLButtonElement>(".tasks-home .thread__sheet-handle");
+    const newTask = () => click(element('.sidebar [aria-label="New task"]'));
+
+    it("gives the page the screen, with New task folded under it until asked", async () => {
+      await mount((source) => `/${tabSearch(pageTab(source))}`, { width: 390 });
+      expect(home()).toContain("thread--sheet-closed");
+      expect(handle().getAttribute("aria-expanded")).toBe("false");
+      expect(handle().textContent).toContain("New task");
+      expect(document.querySelector(".tasks-home .conv-header")).toBeNull();
+      await click(handle());
+      expect(home()).toContain("thread--sheet-open");
+      await click(handle());
+      expect(home()).toContain("thread--sheet-closed");
+    });
+
+    it("brings New task forward when it is chosen, and the page when a page is", async () => {
+      const kept = { note: "what the page saved" };
+      await mount(
+        (source) => ({ pathname: "/", search: tabSearch(pageTab(source)), state: kept }),
+        { width: 390 },
+      );
+      await newTask();
+      expect(home()).toContain("thread--sheet-open");
+      expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(pageTab())));
+      expect(historyState).toMatchObject(kept);
+      await click(handle());
+      // The page beside it saves something of its own in the same entry.
+      const { path: pathname, search } = history.at(-1)!;
+      await act(async () =>
+        goTo!(
+          { pathname, search },
+          { replace: true, state: { ...(historyState as object), at: 2 } },
+        ),
+      );
+      expect(home(), "what the page saves opens nothing").toContain("thread--sheet-closed");
+      await newTask();
+      expect(home()).toContain("thread--sheet-open");
+      const other = placeList(client.getSnapshot()).find(
+        (item) => item.kind === "page" && item.key !== pageTab().key,
+      )!;
+      await click(element(`.side-tab[data-place-key="${other.key}"] .side-tab__main`));
+      expect(home()).toContain("thread--sheet-closed");
+    });
+
+    it("opens New task from a task whose page stays", async () => {
+      await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`, {
+        width: 390,
+      });
+      await newTask();
+      expect(history.at(-1)!.path).toBe("/");
+      expect(home()).toContain("thread--sheet-open");
+    });
+
+    it("alone, New task is no sheet", async () => {
+      await mount("/", { width: 390 });
+      expect(home()).not.toContain("thread--sheet");
+      expect(document.querySelector(".tasks-home .conv-header")).not.toBeNull();
+    });
   });
 });
 

@@ -1610,7 +1610,7 @@ describe("DeploymentAccessService", () => {
 
     expect(service.snapshot().directoryFailure).toEqual({
       code: "directory-rejected",
-      detail: "Couldn't complete this action.",
+      detail: "Couldn't read your account.",
       retryable: false,
     });
     service.dispose();
@@ -1846,21 +1846,45 @@ describe("DeploymentAccessService", () => {
       service.dispose();
     });
 
-    it("says plainly that the keychain still refuses, when it does", async () => {
+    it("asks no process that was refused: every way to try again opens the app again", async () => {
+      const own = deployment({ name: "This Mac", onThisComputer: true });
+      // A Home at its own address needs its saved sign-in, and nothing here starts it.
+      const native = deployment({ name: "Studio" });
+      for (const selected of [own, native]) {
+        const askKeychainAgain = vi.fn(async () => undefined);
+        const fixture = fakePorts({
+          deployments: [own, native],
+          personal: { ...personalStatus, deploymentId: own.id, state: "repair-required" },
+          selectedDeploymentId: selected.id,
+        });
+        const service = new DeploymentAccessService(
+          { ...fixture.ports, askKeychainAgain },
+          fixture.options,
+        );
+        await service.initialize();
+        fixture.emitAccount(keychainRefused);
+        await settle();
+
+        await service.signIn();
+        await service.retry();
+        await service.createPersonalDeployment();
+        // Failure mode: "Try again" repeats a refusal Electron keeps until the process ends.
+        expect(askKeychainAgain).toHaveBeenCalledTimes(3);
+        expect(fixture.beginSignIn).not.toHaveBeenCalled();
+        expect(fixture.ports.personal.start).not.toHaveBeenCalled();
+        service.dispose();
+      }
+    });
+
+    it("opens no browser when the saved sign-in is simply back", async () => {
       const fixture = fakePorts();
-      fixture.beginSignIn.mockRejectedValueOnce(
-        new Error("macOS Keychain is not accepting protected storage."),
-      );
       const service = new DeploymentAccessService(fixture.ports, fixture.options);
       await service.initialize();
       fixture.emitAccount(keychainRefused);
       await settle();
-      const refused = await service.signIn().catch((error: unknown) => error);
-      expect(refused).toEqual(
-        new DeploymentAccessRefusal(
-          "Opensteer still can’t use this Mac’s keychain. Unlock the login keychain, then try again.",
-        ),
-      );
+      vi.spyOn(fixture.ports.account, "currentState").mockResolvedValue(signedInAccount());
+      await service.signIn();
+      expect(fixture.beginSignIn).not.toHaveBeenCalled();
       service.dispose();
     });
 
@@ -3080,6 +3104,7 @@ function fakePorts(
       online: () => network.online,
       probe,
     },
+    askKeychainAgain: null,
   };
   return {
     abandonAuthorization,

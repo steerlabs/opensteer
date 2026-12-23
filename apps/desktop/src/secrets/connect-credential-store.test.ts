@@ -201,6 +201,22 @@ describe("DesktopConnectCredentialStore", () => {
     ).toBe(false);
   });
 
+  it("refuses, and never says Connect is off, when its record can't be decrypted", async () => {
+    const state = connectState();
+    const { deploymentId } = state.credential!;
+    const cryptography = fakeCryptography();
+    const store = new DesktopConnectCredentialStore({
+      cryptography,
+      dataDirectory: await temporaryDirectory(),
+    });
+    await store.save(deploymentId, state);
+    cryptography.decryptStringAsync = async () => {
+      throw new Error("Error while decrypting the ciphertext.");
+    };
+    // Failure mode: null is "off", which revokes the Host's working route at the next launch.
+    await expect(store.load(deploymentId)).rejects.toThrow("cannot be decrypted");
+  });
+
   it("deletes a retired protocol-1 credential cache without reading its authority", async () => {
     const dataDirectory = await temporaryDirectory();
     const cryptography = fakeCryptography();

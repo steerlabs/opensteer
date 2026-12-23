@@ -172,6 +172,18 @@ integration.sequential("thread input queue promotion", () => {
           threadId: thread.id,
         });
         bindingGeneration = binding.bindingGeneration;
+        // An engine names its conversation before it starts answering.
+        if (phase === "running")
+          await store.bindProviderSession({
+            bindingGeneration,
+            harnessInstanceId: harness.id,
+            providerSessionId: binding.providerSessionId,
+            providerSessionReference: `${suffix}-native`,
+            runId: initial.run.id,
+            runnerBootId,
+            runnerId,
+            threadId: thread.id,
+          });
       }
       if (phase === "running") {
         await store.commitRunnerEvent({
@@ -467,6 +479,499 @@ integration.sequential("thread input queue promotion", () => {
       return { run, context, commandId: next.commandId };
     }
 
+    it("edits a waiting pick with a ready upload and keeps it on a second edit", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, attachments } = storeFixture;
+      const f = await fixture("edit-upload");
+      const execution = { harnessInstanceId: f.harness.id, modelSelection };
+      const target = { threadId: f.thread.id, requestedBy: f.userId };
+      const sent = await store.enqueueThreadInput({
+        ...target,
+        execution,
+        source: { kind: "human" },
+        policy: "queue",
+        content: [{ type: "text", text: "waiting" }],
+        idempotencyKey: "edit-original",
+      });
+      const reserved = await attachments.reserve({
+        idempotencyKey: "upload-claim",
+        mediaType: "text/plain",
+        name: "notes.txt",
+        sizeBytes: 5,
+        uploaderId: f.userId,
+      });
+      await attachments.complete({
+        attachmentId: reserved.id,
+        install: async () => undefined,
+        sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        uploaderId: f.userId,
+      });
+      const content = [
+        {
+          artifactId: reserved.id,
+          mediaType: "text/plain",
+          name: "notes.txt",
+          sizeBytes: 5,
+          type: "artifact" as const,
+        },
+      ];
+
+      for (const expectedRevision of [0, 1])
+        await store.editThreadInput({
+          ...target,
+          messageId: sent.message.id,
+          expectedRevision,
+          sessionId: createId("authSession"),
+          deviceLabel: "Phone",
+          content: [...content, { type: "text", text: String(expectedRevision) }],
+          idempotencyKey: "edit" + expectedRevision,
+        });
+      expect((await attachments.get(reserved.id))?.messageId).toBe(sent.message.id);
+      expect((await store.getThreadInputQueue(target)).items[0]?.input.execution).toEqual(
+        execution,
+      );
+    });
+    it("auto declines the engine approval and parks a native steer until the answer lands", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, database } = storeFixture;
+      const f = await fixture("approval-auto");
+      const runId = f.initial.run!.id;
+      const request = PendingRequestSchema.parse({
+        callId: "call-parked-steer",
+        cancellationReason: null,
+        createdAt: new Date().toISOString(),
+        id: createId("request"),
+        kind: "harness.approval",
+        mode: "live",
+        originatingOccurrenceId: null,
+        originatingRunId: runId,
+        originatingThreadId: f.thread.id,
+        payload: { kind: "harness.approval" },
+        presentation: {
+          detail: "Confirm action",
+          kind: "choice",
+          options: [
+            { hint: "reject-once", id: "no", label: "No" },
+            { hint: "confirm", id: "yes", label: "Yes" },
+          ],
+          title: "Continue?",
+        },
+        requestedBy: f.userId,
+        requiredActor: "requester",
+        resolvedAt: null,
+        resolvedBy: null,
+        response: null,
+        status: "pending",
+      });
+      for (const ordinal of [1, 2]) {
+        await store.commitRunnerEvent({
+          environmentId: f.environmentId,
+          event: pendingEvent({
+            bindingGeneration: f.bindingGeneration,
+            data: {
+              request:
+                ordinal === 1 ? request : { ...request, callId: "second", id: createId("request") },
+            },
+            environmentId: f.environmentId,
+            ordinal,
+            runId,
+            threadId: f.thread.id,
+            type: "request.opened",
+          }),
+          runnerBootId: f.runnerBootId,
+          runnerId: f.runnerId,
+        });
+      }
+      const sent = await store.enqueueThreadInput({
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        policy: "auto",
+        source: { kind: "human" },
+        content: [{ type: "text", text: "instead" }],
+        idempotencyKey: "instead",
+        sealDecline: async (response) => {
+          expect(response).toEqual({ kind: "choice", optionId: "no" });
+          return { envelope: Buffer.from("sealed"), keyVersion: 1, requestFingerprint: "declined" };
+        },
+      });
+      expect(sent.disposition).toBe("steering");
+      expect(
+        await database
+          .selectFrom("commands")
+          .select("id")
+          .where("type", "=", "request.respond")
+          .where("runId", "=", runId)
+          .execute(),
+      ).toHaveLength(2);
+    });
+    it.for(["approval-required", "full-access"] as const)(
+      "leaves a Full access reply alone unless the agent writing has its mode: %s",
+      async (accessMode, { storeFixture }) => {
+        const { store, fixture, database } = storeFixture;
+        const f = await fixture(`auto-agent-${accessMode}`);
+        const connections = new AgentConnectionStore(database);
+        const connection = await connections.create({
+          userId: f.userId,
+          label: "Agent",
+          clientName: "Agent",
+          accessMode,
+          resource: "https://test-host.invalid/internal/v1/mcp",
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        await connections.connect(connection.id, { accessHash: randomUUID() });
+        await database
+          .updateTable("threads")
+          .set({ accessMode: "full-access", originConnectionId: connection.id })
+          .where("id", "=", f.thread.id)
+          .execute();
+        await database
+          .updateTable("runs")
+          .set({ accessMode: "full-access", connectionId: connection.id })
+          .where("threadId", "=", f.thread.id)
+          .execute();
+        const sent = await store.enqueueThreadInput({
+          authority: {
+            kind: "connection",
+            connectionId: connection.id,
+            userId: f.userId,
+            accessMode,
+          },
+          content: [{ type: "text", text: "Also this" }],
+          idempotencyKey: `auto-agent-${accessMode}`,
+          policy: "auto",
+          requestedBy: f.userId,
+          source: { kind: "connection", connectionId: connection.id },
+          threadId: f.thread.id,
+        });
+        expect(sent.disposition).toBe(accessMode === "full-access" ? "steering" : "pending");
+      },
+    );
+    it("applies a change of effort only when the running engine takes the message", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, database, queued } = storeFixture;
+      const f = await fixture("auto-effort");
+      const selection = { ...modelSelection, options: { effort: "high" } };
+      const sent = await store.enqueueThreadInput({
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        policy: "auto",
+        source: { kind: "human" },
+        execution: { harnessInstanceId: f.harness.id, modelSelection: selection },
+        content: [{ type: "text", text: "Use more effort next time" }],
+        idempotencyKey: "auto-effort",
+      });
+      const choice = async () =>
+        (
+          await database
+            .selectFrom("threads")
+            .select("modelSelection")
+            .where("id", "=", f.thread.id)
+            .executeTakeFirstOrThrow()
+        ).modelSelection;
+      expect(sent.disposition).toBe("steering");
+      expect(await choice()).toEqual(modelSelection);
+      await store.claimCommand(sent.command!.id, "effort-dispatch");
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          type: "message.injected",
+          ordinal: 1,
+          bindingGeneration: f.bindingGeneration,
+          environmentId: f.environmentId,
+          threadId: f.thread.id,
+          runId: f.initial.run!.id,
+          data: { messageId: sent.message.id },
+        }),
+      });
+      expect(await choice()).toEqual(selection);
+      await queued(f, "with-effort");
+      await storeFixture.complete(f, 2);
+      const next = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("threadId", "=", f.thread.id)
+        .where("type", "=", "run.execute")
+        .where("status", "=", "pending")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(next.id, "after-effort");
+      expect((await store.loadRunDispatchContext(next.id)).run.modelSelection).toEqual(selection);
+    });
+    it.for(["turn", "background"] as const)(
+      "a model switch during %s only interrupts a reply",
+      async (phase, { storeFixture }) => {
+        const { store, database, fixture } = storeFixture;
+        const f = await fixture("auto-model-" + phase);
+        await database
+          .updateTable("runs")
+          .set({ phase, backgroundHoldsCompletion: true })
+          .where("id", "=", f.initial.run!.id)
+          .execute();
+        const model = {
+          ...modelSelection,
+          modelId: ModelSelectionSchema.parse({ ...modelSelection, modelId: "next-model" }).modelId,
+        };
+        const target = { threadId: f.thread.id, requestedBy: f.userId };
+        await store.enqueueThreadInput({
+          ...target,
+          policy: "auto",
+          source: { kind: "human" },
+          execution: { harnessInstanceId: f.harness.id, modelSelection: model },
+          content: [{ type: "text", text: "Take over" }],
+          idempotencyKey: "auto-model",
+        });
+        expect(
+          await database
+            .selectFrom("commands")
+            .select("id")
+            .where("type", "=", "run.interrupt")
+            .where("runId", "=", f.initial.run!.id)
+            .execute(),
+        ).toHaveLength(phase === "turn" ? 1 : 0);
+        expect((await store.getThreadInputQueue(target)).items[0]?.input.waitsFor).toBe(
+          phase === "background" ? "background-work" : undefined,
+        );
+      },
+    );
+    it("auto switches engines only during the reply", async ({ storeFixture }) => {
+      const { store, fixture, database } = storeFixture;
+      const f = await fixture("auto-switch");
+      const work = await account(storeFixture, f, "Other", otherLogin);
+      const target = { requestedBy: f.userId, threadId: f.thread.id };
+      const sent = await store.enqueueThreadInput({
+        ...target,
+        policy: "auto",
+        source: { kind: "human" },
+        execution: { harnessInstanceId: work.id, modelSelection },
+        content: [{ type: "text", text: "switch" }],
+        idempotencyKey: "switch",
+      });
+      expect(sent.disposition).toBe("pending");
+      expect(
+        await database
+          .selectFrom("commands")
+          .select("payload")
+          .where("type", "=", "run.interrupt")
+          .where("runId", "=", f.initial.run!.id)
+          .execute(),
+      ).toMatchObject([{ payload: { keepQueueRunning: true } }]);
+    });
+    it("resumes the latest interrupted reply only once, even after a lost acknowledgement", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, database } = storeFixture;
+      const f = await fixture("manual-resume");
+      const runId = f.initial.run!.id;
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          bindingGeneration: f.bindingGeneration,
+          environmentId: f.environmentId,
+          threadId: f.thread.id,
+          runId,
+          ordinal: 1,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+      const request = {
+        threadId: f.thread.id,
+        runId,
+        requestedBy: f.userId,
+        idempotencyKey: "resume",
+      };
+      await store.resumeThreadInputQueue(request);
+      await store.resumeThreadInputQueue(request);
+      await expect(
+        store.resumeThreadInputQueue({ ...request, idempotencyKey: "stale" }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      const seeds = await database
+        .selectFrom("threadInputs")
+        .select("authoritySource")
+        .where("threadId", "=", f.thread.id)
+        .where("state", "=", "pending")
+        .execute();
+      expect(seeds).toMatchObject([
+        { authoritySource: { cause: "manual-continuation", sourceRunId: runId } },
+      ]);
+    });
+    it("creates one task and one seed across devices and rolls back a refused start", async ({
+      storeFixture,
+    }) => {
+      const { fixture, store, database } = storeFixture;
+      const f = await fixture("atomic-start");
+      const execution = { harnessInstanceId: f.harness.id, modelSelection };
+      const request = {
+        createdBy: f.userId,
+        idempotencyKey: "start",
+        payload: { type: "thread.start" },
+        message: {
+          source: { kind: "human" as const },
+          content: [{ type: "text" as const, text: "hello" }],
+          execution,
+        },
+      };
+      const creation = {
+        ...execution,
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        title: "hello",
+        idempotencyKey: "start",
+      };
+      await expect(
+        store.startThread({
+          ...request,
+          creation,
+          message: {
+            ...request.message,
+            validateExecution: () => {
+              throw new Error("refused");
+            },
+          },
+        }),
+      ).rejects.toThrow("refused");
+      expect(
+        await database.selectFrom("threads").select("id").where("title", "=", "hello").execute(),
+      ).toHaveLength(0);
+      const [a, b] = await Promise.all([
+        store.startThread({ ...request, creation }),
+        store.startThread({ ...request, creation }),
+      ]);
+      expect(a.thread.id).toBe(b.thread.id);
+      expect(a.message.id).toBe(b.message.id);
+      expect(a.wasDuplicate).not.toBe(b.wasDuplicate);
+      const again = await store.startThread(request);
+      expect(again.message.id).toBe(a.message.id);
+      expect(again.wasDuplicate).toBe(true);
+    });
+    it("a person resumes a paused queue offline and replay after removal never interrupts twice", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, database } = storeFixture;
+      const f = await fixture("paused-offline");
+      const work = await account(storeFixture, f, "Work", otherLogin);
+      await database
+        .updateTable("threads")
+        .set({ inputQueuePaused: true, inputQueuePausedBy: f.userId })
+        .where("id", "=", f.thread.id)
+        .execute();
+      await database
+        .updateTable("runners")
+        .set({ lastSeenAt: null })
+        .where("id", "=", f.runnerId)
+        .execute();
+      const target = { threadId: f.thread.id, requestedBy: f.userId };
+      const request = {
+        ...target,
+        source: { kind: "human" as const },
+        policy: "auto" as const,
+        content: [{ type: "text" as const, text: "When you're back" }],
+        idempotencyKey: "offline",
+        execution: { harnessInstanceId: work.id, modelSelection },
+      };
+      const sent = await store.enqueueThreadInput(request);
+      expect(sent.disposition).toBe("pending");
+      expect((await store.getThreadInputQueue(target)).items[0]?.input.execution).toEqual(
+        request.execution,
+      );
+      await database
+        .updateTable("runners")
+        .set({ revokedAt: new Date() })
+        .where("id", "=", f.runnerId)
+        .execute();
+      const replay = await store.enqueueThreadInput(request);
+      expect(replay.wasDuplicate).toBe(true);
+      expect(replay.message.id).toBe(sent.message.id);
+      const fresh = await store.enqueueThreadInput({ ...request, idempotencyKey: "removed" });
+      expect(fresh.input.cancelReason).toBe("computer-removed");
+      expect(
+        await database
+          .selectFrom("commands")
+          .select("id")
+          .where("type", "=", "run.interrupt")
+          .where("runId", "=", f.initial.run!.id)
+          .execute(),
+      ).toHaveLength(1);
+    });
+    it("keeps picks with reordered messages and replays before checking a changed catalog", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, move, queued, database } = storeFixture;
+      const f = await fixture("picked");
+      const work = await account(storeFixture, f, "Work", otherLogin);
+      const request = {
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        source: { kind: "human" as const },
+        content: [{ type: "text" as const, text: "work" }],
+        policy: "queue" as const,
+        idempotencyKey: "work",
+        execution: { harnessInstanceId: work.id, modelSelection },
+      };
+      const [plain, picked] = await Promise.all([
+        queued(f, "plain", "phone"),
+        store.enqueueThreadInput(request),
+      ]);
+      const replay = await store.enqueueThreadInput({
+        ...request,
+        validateExecution: () => {
+          throw new Error("catalog changed");
+        },
+      });
+      expect(replay.message.id).toBe(picked.message.id);
+      expect(replay.wasDuplicate).toBe(true);
+      await move(f, picked.message.id, plain.message.id, "first");
+      const target = { threadId: f.thread.id, requestedBy: f.userId };
+      const waiting = await store.getThreadInputQueue(target);
+      expect(waiting.items[0]).toMatchObject({
+        canSteer: false,
+        message: { id: picked.message.id },
+      });
+      expect(
+        (
+          await database
+            .selectFrom("threads")
+            .select("harnessInstanceId")
+            .where("id", "=", f.thread.id)
+            .executeTakeFirstOrThrow()
+        ).harnessInstanceId,
+      ).toBe(f.harness.id);
+      const { run } = await startNext(storeFixture, f);
+      expect(run.harnessInstanceId).toBe(work.id);
+      expect(run.seedInputId).toBe(picked.message.id);
+      expect((await store.getExecutionPreferences(f.userId)).history[0]?.harnessInstanceId).toBe(
+        work.id,
+      );
+    });
+    it("cancelling a pick leaves the next message on the original account", async ({
+      storeFixture,
+    }) => {
+      const { store, fixture, queued } = storeFixture;
+      const f = await fixture("cancel-pick");
+      const work = await account(storeFixture, f, "Work", otherLogin);
+      const target = { threadId: f.thread.id, requestedBy: f.userId };
+      const picked = await store.enqueueThreadInput({
+        ...target,
+        source: { kind: "human" },
+        content: [{ type: "text", text: "work" }],
+        policy: "queue",
+        idempotencyKey: "work",
+        execution: { harnessInstanceId: work.id, modelSelection },
+      });
+      await queued(f, "plain");
+      await store.cancelThreadInput({
+        ...target,
+        idempotencyKey: "cancel",
+        messageId: picked.message.id,
+      });
+      expect((await startNext(storeFixture, f)).run.harnessInstanceId).toBe(f.harness.id);
+    });
     it("keeps the reply in progress and its session while the choice changes, and a pick back loses nothing", async ({
       storeFixture,
     }) => {
@@ -481,7 +986,6 @@ integration.sequential("thread input queue promotion", () => {
         (await store.getThreadInputQueue(target)).items.map((item) => item.canSteer);
       expect(await canSteer()).toEqual([true]);
 
-      // Ending the session the person sees takes their word for it, but never waits for the reply.
       const toWork = {
         ...target,
         continuationIdentity: otherLogin,
@@ -489,13 +993,7 @@ integration.sequential("thread input queue promotion", () => {
         idempotencyKey: "to-work",
         modelSelection,
       };
-      await expect(store.updateThreadExecutionSelection(toWork)).rejects.toMatchObject({
-        code: "conflict",
-      });
-      const picked = await store.updateThreadExecutionSelection({
-        ...toWork,
-        continuation: { expectedProviderSessionId: run.providerSessionId },
-      });
+      const picked = await store.updateThreadExecutionSelection(toWork);
       expect(picked.thread).toMatchObject({
         harnessInstanceId: work.id,
         providerSessionId: run.providerSessionId,
@@ -544,6 +1042,75 @@ integration.sequential("thread input queue promotion", () => {
       expect(await sessions(storeFixture, f.thread.id)).toEqual(before);
     });
 
+    it("freezes command tails, changes and errors with the conversation", async ({
+      storeFixture,
+    }) => {
+      const { database, fixture, queued, store } = storeFixture;
+      const f = await fixture("handoff-evidence");
+      const work = await account(storeFixture, f, "Work", otherLogin);
+      const tail = "🙂".repeat(2000);
+      await database
+        .insertInto("toolCalls")
+        .values(
+          [
+            { kind: "edit" as const, paths: ["src/example.ts"] },
+            ...Array.from({ length: 201 }, () => ({ kind: "command" as const, target: "pwd" })),
+            { kind: "command" as const, target: "pnpm test" },
+            { kind: "read" as const, result: { error: "Missing file" } },
+          ].map((step, i) => ({
+            id: "tc_evidence_" + i,
+            threadId: f.thread.id,
+            runId: f.initial.run!.id,
+            attemptId: null,
+            bindingGeneration: null,
+            nodeId: null,
+            callId: "call_" + i,
+            origin: "host-harness" as const,
+            tool: jsonValue({ namespace: "codex", name: "shell" }),
+            integration: null,
+            step: jsonValue({ ...step, effect: "write" }),
+            arguments: jsonValue({}),
+            argumentDigest: null,
+            status: "completed" as const,
+            output: jsonValue(
+              "target" in step && step.target === "pnpm test"
+                ? { exitCode: 1, text: "omitted" + tail }
+                : { text: "" },
+            ),
+            isError: step.kind === "read" || ("target" in step && step.target === "pnpm test"),
+            startedAt: new Date(),
+            completedAt: new Date(Date.now() + i),
+            completionOrder: String(i + 1),
+          })),
+        )
+        .execute();
+      await store.updateThreadExecutionSelection({
+        continuationIdentity: otherLogin,
+        harnessInstanceId: work.id,
+        idempotencyKey: "handoff-with-evidence",
+        modelSelection,
+        requestedBy: f.userId,
+        threadId: f.thread.id,
+      });
+      await queued(f, "handoff");
+      const { context, commandId } = await startNext(storeFixture, f);
+      const records = context.initialContext!.messages;
+      const parts = records.flatMap((message) => message.content);
+      expect(parts).toContainEqual({ type: "text", text: "Changed files: src/example.ts" });
+      expect(parts.slice(-2)).toEqual([
+        { type: "text", text: "Command: pnpm test\nExit code: 1\n" + tail },
+        { type: "text", text: "Error: Missing file" },
+      ]);
+      const subset = records.slice(-2);
+      await store.finalizeRunInitialContext({
+        commandId,
+        messageIds: subset.map((message) => message.id),
+      });
+      expect((await store.loadRunDispatchContext(commandId)).initialContext?.messages).toEqual(
+        subset,
+      );
+    });
+
     it("starts the next Run on another account with the conversation so far", async ({
       storeFixture,
     }) => {
@@ -552,7 +1119,6 @@ integration.sequential("thread input queue promotion", () => {
       const run = f.initial.run!;
       const work = await account(storeFixture, f, "Work", otherLogin);
       await store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: run.providerSessionId },
         continuationIdentity: otherLogin,
         harnessInstanceId: work.id,
         idempotencyKey: "to-work",
@@ -619,7 +1185,6 @@ integration.sequential("thread input queue promotion", () => {
       const f = await fixture("no-new-identity");
       const target = await account(storeFixture, f, "Other", otherLogin);
       await store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: f.initial.run!.providerSessionId },
         continuationIdentity: otherLogin,
         harnessInstanceId: target.id,
         idempotencyKey: "move-without-identity",
@@ -639,6 +1204,38 @@ integration.sequential("thread input queue promotion", () => {
         to: "native",
       });
     });
+
+    it.for([
+      { moved: true, says: { kind: "handoff", from: "native", to: "native" } },
+      { moved: false, says: undefined },
+    ])(
+      "after a Run whose engine never named its conversation, says an account changed only if it did (moved: $moved)",
+      async ({ moved, says }, { storeFixture }) => {
+        const { database, fixture, queued, store } = storeFixture;
+        const f = await fixture("unnamed");
+        await database
+          .updateTable("providerSessions")
+          .set({ providerSessionReference: null })
+          .where("threadId", "=", f.thread.id)
+          .execute();
+        if (moved)
+          await store.updateThreadExecutionSelection({
+            continuationIdentity: otherLogin,
+            harnessInstanceId: (await account(storeFixture, f, "Work", otherLogin)).id,
+            idempotencyKey: "move",
+            modelSelection,
+            requestedBy: f.userId,
+            threadId: f.thread.id,
+          });
+        await queued(f, "next");
+        const { run, context } = await startNext(storeFixture, f);
+        expect(run.providerSessionId).not.toBe(f.initial.run!.providerSessionId);
+        expect(run.reportContext?.executionChange).toEqual(says);
+        expect(context.initialContext?.messages.map(({ id }) => id)).toContain(
+          f.initial.message.id,
+        );
+      },
+    );
 
     it("moves the session to another account signed in to the same provider identity", async ({
       storeFixture,
@@ -671,61 +1268,6 @@ integration.sequential("thread input queue promotion", () => {
       ]);
     });
 
-    it("starts fresh from the next Run when asked while a reply runs", async ({ storeFixture }) => {
-      const { database, fixture, queued, store } = storeFixture;
-      const f = await fixture("choice-fresh");
-      const run = f.initial.run!;
-      const target = { requestedBy: f.userId, threadId: f.thread.id };
-      const fresh = {
-        ...target,
-        continuation: { expectedProviderSessionId: run.providerSessionId },
-        continuationIdentity,
-        harnessInstanceId: f.harness.id,
-        idempotencyKey: "fresh",
-        modelSelection,
-      };
-      await expect(
-        store.updateThreadExecutionSelection({
-          ...fresh,
-          idempotencyKey: "fresh-stale",
-          continuation: { expectedProviderSessionId: createId("providerSession") },
-        }),
-      ).rejects.toMatchObject({ code: "conflict" });
-      expect((await store.updateThreadExecutionSelection(fresh)).thread.providerSessionId).toBe(
-        run.providerSessionId,
-      );
-      expect((await store.updateThreadExecutionSelection(fresh)).wasDuplicate).toBe(true);
-      // The same request after the AI engine's catalog changed under it, and another one.
-      const retried = {
-        ...fresh,
-        continuationIdentity: otherLogin,
-        modelSelection: { ...modelSelection, nativeModelId: "renamed-since" },
-      };
-      expect((await store.updateThreadExecutionSelection(retried)).wasDuplicate).toBe(true);
-      await expect(
-        store.updateThreadExecutionSelection({
-          ...fresh,
-          modelSelection: { ...modelSelection, options: { effort: "high" } },
-        }),
-      ).rejects.toMatchObject({ code: "conflict" });
-      const waiting = await queued(f, "after-fresh");
-      expect((await store.getThreadInputQueue(target)).items).toMatchObject([
-        { message: { id: waiting.message.id }, canSteer: false },
-      ]);
-      const { run: next, context } = await startNext(storeFixture, f);
-      expect(next.providerSessionId).not.toBe(run.providerSessionId);
-      expect(next.harnessInstanceId).toBe(f.harness.id);
-      expect(next.reportContext?.executionChange).toBeUndefined();
-      expect(context.initialContext?.messages.map(({ id }) => id)).toContain(f.initial.message.id);
-      expect(
-        await database
-          .selectFrom("threads")
-          .select("startsFresh")
-          .where("id", "=", f.thread.id)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ startsFresh: false });
-    });
-
     it("binds a Run that started before the choice changed, on what it started with", async ({
       storeFixture,
     }) => {
@@ -734,7 +1276,6 @@ integration.sequential("thread input queue promotion", () => {
       const run = f.initial.run!;
       const work = await account(storeFixture, f, "Work", otherLogin);
       await store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: run.providerSessionId },
         continuationIdentity: otherLogin,
         harnessInstanceId: work.id,
         idempotencyKey: "to-work",
@@ -776,7 +1317,6 @@ integration.sequential("thread input queue promotion", () => {
       const work = await account(storeFixture, f, "Work", otherLogin);
       const effort = { ...modelSelection, options: { effort: "high" } };
       await store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: run.providerSessionId },
         continuationIdentity: otherLogin,
         harnessInstanceId: work.id,
         idempotencyKey: "to-work",
@@ -1120,9 +1660,7 @@ integration.sequential("thread input queue promotion", () => {
       });
     },
   );
-  it("checks the new and saved access mode and model before replacing any call", async ({
-    storeFixture,
-  }) => {
+  it("checks the new and saved access mode before replacing any call", async ({ storeFixture }) => {
     const { store, fixture } = storeFixture;
     const f = await fixture("voice-engine");
     const account = {
@@ -1151,13 +1689,6 @@ integration.sequential("thread input queue promotion", () => {
         execution: { ...execution, accessModes: ["full-access"] },
       }),
     ).rejects.toMatchObject(unavailable);
-    await expect(
-      store.startVoiceCall({
-        ...account,
-        sessionId: randomUUID(),
-        execution: { ...execution, models: [] },
-      }),
-    ).rejects.toMatchObject(unavailable);
     expect(await store.resolveVoiceCall(f.ownerId, sessionId)).toMatchObject({
       threadId,
       status: "queued",
@@ -1184,9 +1715,6 @@ integration.sequential("thread input queue promotion", () => {
     });
     const thread = await store.getThreadForOwner(call.threadId, f.ownerId);
     await store.updateThreadExecutionSelection({
-      continuation: {
-        expectedProviderSessionId: thread!.providerSessionId,
-      },
       continuationIdentity: {
         ...continuationIdentity,
         continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
@@ -1546,7 +2074,7 @@ integration.sequential("thread input queue promotion", () => {
       threadId: call.threadId,
     });
   });
-  it("claims a ready upload once and replays the exact accepted send after binding", async ({
+  it("keeps a file with its first message, replays that send exactly and takes the file again", async ({
     storeFixture,
   }) => {
     const { fixture, attachments, store } = storeFixture;
@@ -1605,20 +2133,18 @@ integration.sequential("thread input queue promotion", () => {
     });
     expect(replay.wasDuplicate).toBe(true);
     expect(replay.message.id).toBe(sent.message.id);
-    await expect(
-      store.enqueueThreadInput({
-        content,
-        idempotencyKey: "send-again",
-        policy: "queue",
-        requestedBy: f.userId,
-        source: {
-          kind: "human",
-        },
-        threadId: f.thread.id,
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
+    const again = await store.enqueueThreadInput({
+      content,
+      idempotencyKey: "send-again",
+      policy: "queue",
+      requestedBy: f.userId,
+      source: {
+        kind: "human",
+      },
+      threadId: f.thread.id,
     });
+    expect(again.message.id).not.toBe(sent.message.id);
+    expect((await attachments.get(reserved.id))?.messageId).toBe(sent.message.id);
   });
   it("refuses unready, foreign and forged artifacts before durable admission", async ({
     storeFixture,
@@ -1754,7 +2280,7 @@ integration.sequential("thread input queue promotion", () => {
       ).map((entry) => entry.id),
     ).toEqual([reserved.id]);
   });
-  it("transfers a withdrawn never-admitted attachment to one edited send while preserving old replay", async ({
+  it("sends a withdrawn message's file again, and shows it to a Run only once a message with it was sent", async ({
     storeFixture,
   }) => {
     const { fixture, attachments, store } = storeFixture;
@@ -1799,13 +2325,8 @@ integration.sequential("thread input queue promotion", () => {
       requestedBy: f.userId,
       threadId: f.thread.id,
     });
-    const contenders = await Promise.allSettled([send("edited-send-one"), send("edited-send-two")]);
-    expect(contenders.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    const accepted = contenders.find((result) => result.status === "fulfilled");
-    if (!accepted || accepted.status !== "fulfilled") throw new Error("Expected one edited send");
-    expect((await attachments.get(reserved.id))?.messageId).toBe(accepted.value.message.id);
+    expect((await send("edited-send")).message.id).not.toBe(original.message.id);
     expect((await send("original-edit-send")).message.id).toBe(original.message.id);
-    expect((await attachments.get(reserved.id))?.messageId).toBe(accepted.value.message.id);
     expect(
       await attachments.listForRun({
         after: null,
@@ -1814,64 +2335,6 @@ integration.sequential("thread input queue promotion", () => {
         threadId: f.thread.id,
       }),
     ).toEqual([]);
-  });
-  it("can edit the same file after a promoted steer is proven refused and withdrawn", async ({
-    storeFixture,
-  }) => {
-    const { fixture, attachments, store } = storeFixture;
-    const f = await fixture("attachment-refused-edit");
-    const reserved = await attachments.reserve({
-      idempotencyKey: "upload-refused-edit",
-      mediaType: "text/plain",
-      name: "draft.txt",
-      sizeBytes: 5,
-      uploaderId: f.userId,
-    });
-    await attachments.complete({
-      attachmentId: reserved.id,
-      install: async () => undefined,
-      sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-      uploaderId: f.userId,
-    });
-    const content = [
-      {
-        artifactId: reserved.id,
-        mediaType: "text/plain",
-        name: "draft.txt",
-        sizeBytes: 5,
-        type: "artifact" as const,
-      },
-    ];
-    const send = (idempotencyKey: string) =>
-      store.enqueueThreadInput({
-        content,
-        idempotencyKey,
-        policy: "queue",
-        requestedBy: f.userId,
-        source: {
-          kind: "human",
-        },
-        threadId: f.thread.id,
-      });
-    const original = await send("original-refused-edit");
-    const promotion = await store.steerThreadInput({
-      expectedRunId: f.initial.run!.id,
-      idempotencyKey: "promote-refused-edit",
-      messageId: original.message.id,
-      requestedBy: f.userId,
-      threadId: f.thread.id,
-    });
-    if (!promotion.command) throw new Error("Expected a steer command");
-    await store.refuseSteer(promotion.command.id, "Provider refused the steer");
-    await store.cancelThreadInput({
-      idempotencyKey: "withdraw-refused-edit",
-      messageId: original.message.id,
-      requestedBy: f.userId,
-      threadId: f.thread.id,
-    });
-    const edited = await send("edited-refused-send");
-    expect((await attachments.get(reserved.id))?.messageId).toBe(edited.message.id);
-    expect((await send("original-refused-edit")).message.id).toBe(original.message.id);
   });
   it("keeps accepted input durable without creating a future Run and promotes the same message idempotently", async ({
     storeFixture,
@@ -2822,7 +3285,21 @@ integration.sequential("thread input queue promotion", () => {
       const cancel = await send("connection-cancel");
       const move = await send("connection-move");
       const steer = await send("connection-steer");
-      if (revoked) await connections.revoke(f.userId, author.connectionId);
+      if (revoked) {
+        await connections.revoke(f.userId, author.connectionId);
+        await expect(
+          store.enqueueThreadInput({
+            authority: author,
+            content: [{ type: "text", text: "Try a new pick" }],
+            execution: { harnessInstanceId: f.harness.id, modelSelection },
+            idempotencyKey: "after-revocation",
+            policy: "auto",
+            requestedBy: f.userId,
+            source: { kind: "connection", connectionId: author.connectionId },
+            threadId: f.thread.id,
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+      }
       const person = {
         requestedBy: f.userId,
         threadId: f.thread.id,
@@ -5448,6 +5925,48 @@ integration.sequential("thread input queue promotion", () => {
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
   });
+
+  it.for([
+    { failure: undefined, ends: { failure: null, status: "interrupted" } },
+    {
+      failure: "The AI engine could not be started.",
+      ends: {
+        failure: expect.objectContaining({ message: "The AI engine could not be started." }),
+        status: "failed",
+      },
+    },
+  ])(
+    "ends a call that cannot wait for another try, saying why when the Host failed ($failure)",
+    async ({ ends, failure }, { storeFixture }) => {
+      const { database, fixture, store } = storeFixture;
+      const f = await fixture("voice-retry", { phase: "queued" });
+      const call = await store.startVoiceCall({
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harness.id,
+        ownerId: f.userId,
+        sessionId: randomUUID(),
+      });
+      if (call.busy) throw new Error("Expected idle voice thread");
+      const execute = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", call.runId)
+        .where("type", "=", "run.execute")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(execute.id, "voice-retry");
+      await store.retryCommand(execute.id, new Error("private"), {
+        failure,
+        provenNotStarted: true,
+      });
+      await expect(
+        database
+          .selectFrom("runs")
+          .select(["failure", "status"])
+          .where("id", "=", call.runId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual(ends);
+    },
+  );
 
   it("requeues a batchedInExecute steer cleanly when retrying a bound voice Run with provenNotStarted", async ({
     storeFixture,

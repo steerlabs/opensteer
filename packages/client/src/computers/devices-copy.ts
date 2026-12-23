@@ -47,11 +47,8 @@ export const devicesCopy = {
   "devices.main.mac": "Awake",
   "devices.main.server": "On",
   "devices.main.cloud": "On",
-  "devices.status.online": "Online",
   "devices.status.asleep": "Asleep · seen {time}",
   "devices.status.asleepNow": "Asleep",
-  "devices.status.offline": "Offline · seen {time}",
-  "devices.status.offlineNow": "Offline",
   "devices.status.needsUpdate": "Update Opensteer on {device}",
   "devices.status.awake": "Awake",
   "devices.status.on": "On",
@@ -64,6 +61,7 @@ export const devicesCopy = {
   "devices.status.signInAgain": "Needs to sign in again",
   "devices.status.screenThrough": "iPhone Screen · through {device}",
   "devices.asleep.explain": "Its tabs and apps wait until it wakes. Agents can’t use it meanwhile.",
+  "devices.asleep.wakes": "A task or an agent’s SSH connection wakes it.",
   "devices.temporary.badge": "Temporary",
   "devices.temporary.explain":
     "This computer is removed once it has been disconnected for 10 minutes. A restart or a short network drop keeps it.",
@@ -71,7 +69,7 @@ export const devicesCopy = {
     "Temporary: remove this computer once it has been disconnected for 10 minutes",
   "devices.temporary.optionDetail":
     "For a cloud machine you will shut down. A restart or a short network drop keeps it. Tasks still running there fail when it is removed.",
-  "devices.temporary.away": "Offline · removed if not back within 10 minutes",
+  "devices.temporary.away": "Not responding · removed if not back within 10 minutes",
   "devices.switch.browser": "Browser",
   "devices.switch.apps": "Screen & apps",
   "devices.switch.files": "Files",

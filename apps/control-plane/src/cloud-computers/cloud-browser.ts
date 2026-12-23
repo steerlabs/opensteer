@@ -79,6 +79,7 @@ export type ControllerRequest = {
 }[keyof Bodies];
 
 type Login = NonNullable<z.infer<typeof login>>;
+/** Adapters return `{ exitVersionChanged: true }` when /exit replies 409 with "exit version changed". */
 export type BrowserControllerPort = (
   request: ControllerRequest,
   signal?: AbortSignal,
@@ -489,10 +490,11 @@ export class CloudBrowsers {
           const binding: BrowserExit = device
             ? { kind: "device", deviceId: device.registration }
             : { kind: "proxy", endpointId: endpointId!, country: country! };
-          const needsExit =
-            row.endpointId !== endpointId ||
-            row.country !== country ||
-            row.appliedVersion !== row.exitVersion;
+          const changed = row.endpointId !== endpointId || row.country !== country;
+          const needsExit = changed || row.appliedVersion !== row.exitVersion;
+          // Even a sleeping browser can still hold the previous proxy. An operator
+          // reassignment needs a conditional restart before it can use the new one.
+          const replaceProxy = changed && row.endpointId !== null && !!proxy;
           if (!watch && !row.startAttempted)
             await tx
               .updateTable("cloudComputerBrowsers")
@@ -506,7 +508,12 @@ export class CloudBrowsers {
               : needsExit
                 ? {
                     path: "/exit",
-                    body: { browser, exit: binding, ifVersion: row.fleetAcknowledgedVersion ?? 0 },
+                    body: {
+                      browser,
+                      exit: binding,
+                      ifVersion: row.fleetAcknowledgedVersion ?? 0,
+                      ...(replaceProxy ? { applyNow: true as const } : {}),
+                    },
                   }
                 : row.state === "first"
                   ? {

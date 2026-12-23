@@ -764,6 +764,16 @@ export class CloudComputerStore {
           await refund();
           return;
         }
+        // Moving away marks the computer canceled before Stripe confirms it. Keep the old
+        // subscription ID until we know Stripe can no longer bill it.
+        try {
+          const previous = await this.#storedSubscription(existing);
+          if (billingStatus(previous) !== "canceled")
+            await this.#options.stripe.cancel(previous.id);
+        } catch {
+          await defer();
+          return;
+        }
         const billing = billingStatus(subscription);
         const now = this.#now();
         // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
@@ -960,6 +970,17 @@ export class CloudComputerStore {
       .executeTakeFirst();
   }
 
+  async #storedSubscription(row: Computer) {
+    const subscription = await this.#options.stripe.subscription(row.stripeSubscriptionId);
+    if (
+      subscription.id !== row.stripeSubscriptionId ||
+      subscription.customer !== row.stripeCustomerId
+    ) {
+      throw new ControlPlaneError("unavailable", "Stripe returned a different subscription");
+    }
+    return subscription;
+  }
+
   /**
    * Brings a Cloud Computer's billing up to date with Stripe. A row whose deletion is requested
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
@@ -982,10 +1003,7 @@ export class CloudComputerStore {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!row || row.tombstonedAt) return;
-    const subscription = await this.#options.stripe.subscription(id);
-    if (subscription.id !== id || subscription.customer !== row.stripeCustomerId) {
-      throw new ControlPlaneError("unavailable", "Stripe returned a different subscription");
-    }
+    const subscription = await this.#storedSubscription(row);
     const billing = billingStatus(subscription);
     // Nobody pays for a computer Opensteer left. The row says so already.
     if (row.leftAt && !row.deletionRequestedAt) {

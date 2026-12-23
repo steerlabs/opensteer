@@ -13,7 +13,6 @@ import {
   RunIdSchema,
   TaskGroupIdSchema,
   ModelSelectionSchema,
-  ProviderSessionIdSchema,
   ThreadAccessModeSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
@@ -131,7 +130,7 @@ export const opensteer_task_delegate = defineAgentTool({
   targetFields: ["taskId"],
   title: "Delegate work",
   description:
-    "Start a delegated task, or continue a finished one with taskId. It knows only message and places, so give it the goal, the context and what done means, and never secrets. Its result returns to this task by itself, waking you if your turn has ended, so polling gains nothing; keep delegationId for status, wait or cancel. That result is its final reply once nothing of it is pending (a Request, a task it delegated, queued input); a failed Run returns an error. It works on one delegation at a time and receives Agent home's AGENTS.md wherever it runs, but finds Agent home's skills and files only on the Home computer, and over ssh elsewhere. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their `link`, verbatim.",
+    "Start a delegated task, or continue a finished one with taskId. It knows only message and places, so give it the goal, the context and what done means, and never secrets. Questions and results arrive here mid-reply when your engine allows it, otherwise on your next turn. A stopped child tells you it stopped. Keep delegationId for status, wait or cancel. A child returns its final reply once it has no pending work, or an error if it fails. It works on one delegation at a time and receives Agent home's AGENTS.md wherever it runs, but finds Agent home's skills and files only on the Home computer, and over ssh elsewhere. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their `link`, verbatim.",
   input: z
     .strictObject({
       mode: z.enum(["async", "wait"]).default("async"),
@@ -161,7 +160,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
       folder: ThreadFolderSchema.optional().describe(
-        "New task working directory: relative to Agent home (created if missing), or an existing absolute path for full-access. Its AGENTS.md is read beside Agent home's.",
+        "A new task on this computer inherits your folder. Pass a path relative to Agent home or, with full access, an existing absolute path. For a separate copy, make a git worktree yourself and pass its folder.",
       ),
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; it keeps its computer, AI account, model and folder.",
@@ -212,7 +211,7 @@ export const opensteer_delegation_cancel = defineAgentTool({
   name: "opensteer_delegation_cancel",
   title: "Cancel a delegation",
   description:
-    "Stop a delegation for good: its task's Runs, its Requests and the tasks it delegated (opensteer_task_interrupt pauses instead). A finished task keeps its result and can be continued. The returned status confirms whether it stopped.",
+    "Stop a delegation for good: its task's Runs, its Requests and the tasks it delegated. A finished task keeps its result and can be continued. The returned status confirms whether it stopped.",
   input: z.strictObject({ delegationId: AssignmentIdSchema }),
   output: TaskSchema,
   access: "write",
@@ -257,7 +256,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
+    "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. A stopped child reports back to its parent. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
   input: z.strictObject({ taskId: TargetTaskIdSchema }),
   output: ThreadInterruptOutputSchema.or(TaskDecisionSchema),
   access: "write",
@@ -305,15 +304,12 @@ export const opensteer_task_configure = defineAgentTool({
   targetFields: ["taskId"],
   title: "Configure a task",
   description:
-    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. continuation confirms a known native-session switch. What new tasks start with is the settings area of opensteer_state, changed with opensteer_command execution.preferences.remember.",
+    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. If the session cannot continue, the new engine gets the conversation so far. What new tasks start with is the settings area of opensteer_state, changed with opensteer_command execution.preferences.remember.",
   input: z
     .strictObject({
       taskId: TargetTaskIdSchema,
       aiAccountId: HarnessInstanceIdSchema.optional(),
       modelSelection: ModelSelectionSchema.optional(),
-      continuation: z
-        .strictObject({ expectedProviderSessionId: ProviderSessionIdSchema.nullable() })
-        .optional(),
     })
     .superRefine((input, ctx) => {
       if (!input.aiAccountId && !input.modelSelection)
@@ -374,7 +370,7 @@ export const opensteer_task_create = defineAgentTool({
   name: "opensteer_task_create",
   title: "Create a task",
   description:
-    "Start a standalone top-level task of its own, such as one per scheduled run, with no parent or delegation; never a substitute for opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "Start a standalone top-level task of its own, such as one per scheduled run, independent of the caller, unlike opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
     .omit({ taskId: true, places: true, topLevel: true })
@@ -388,9 +384,7 @@ export const opensteer_task_create = defineAgentTool({
     .extend({
       ...TaskDecisionFields,
       initialMessageId: MessageIdSchema.optional(),
-      disposition: z
-        .enum(["cancelled", "pending", "steering", "run-queued", "unconfirmed"])
-        .optional(),
+      disposition: z.enum(["cancelled", "pending", "steering", "run-queued"]).optional(),
     })
     .or(TaskDecisionSchema),
   access: "write",

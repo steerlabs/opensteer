@@ -20,10 +20,13 @@ import type {
   TriggerWatchActivationId,
   UserId,
 } from "@opensteer/core";
-import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
+import { createId, findModel, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
+  interfaceUpdateCapability,
+  interfaceUpdateTimeoutMs,
   taskFilesCapability,
+  fileSearchCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
   pluginServersUpdateReason,
@@ -296,6 +299,7 @@ export interface RunnerRegistryHooks {
     identity: RunnerIdentity,
     report: import("@opensteer/protocol").RunnerAgentInstructionsReport,
   ): Promise<void>;
+  onAgentHomeReady?(): void;
   onAgentHomeReport?(
     identity: RunnerIdentity,
     report: RunnerAgentHomeReport,
@@ -359,6 +363,21 @@ export interface RunnerRegistryHooks {
   onHarnessDriverChanged?(identity: RunnerIdentity): Promise<void>;
   onSessionBound?(identity: RunnerIdentity, binding: RunnerSessionBound): Promise<void>;
   onRunWorking?(identity: RunnerIdentity, working: RunnerRunWorking): Promise<void>;
+  /** What a task has running after its replies changed. */
+  onBackgroundWork?(
+    identity: RunnerIdentity,
+    list: MessageOf<"runner.background-work">,
+  ): Promise<void>;
+  /** An engine moved a task's conversation to another of its models. */
+  onModelChanged?(
+    identity: RunnerIdentity,
+    change: MessageOf<"runner.model-changed">,
+  ): Promise<void>;
+  /** News of such work. False leaves it owed, and the Runner sends it again. */
+  onBackgroundReport?(
+    identity: RunnerIdentity,
+    report: MessageOf<"runner.background-report">,
+  ): Promise<boolean>;
   onTriggerResult?(
     identity: RunnerIdentity,
     result: RunnerTriggerResult,
@@ -420,6 +439,15 @@ export interface RunnerRegistryHooks {
       }
     >
   >;
+}
+type MessageOf<Type extends RunnerOperationalMessage["type"]> = Extract<
+  RunnerOperationalMessage,
+  { readonly type: Type }
+>;
+type TaskAnswer = MessageOf<"runner.thread.stop.recheck.result" | "runner.background-work.output">;
+interface PendingTaskAnswer {
+  readonly resolve: (answer: TaskAnswer) => void;
+  readonly reject: (error: unknown) => void;
 }
 interface PendingAck {
   rejectedBeforeAdmission?: true;
@@ -563,18 +591,8 @@ interface RunnerConnection {
       reject: (error: unknown) => void;
     }
   >;
-  readonly pendingStopRechecks: Map<
-    string,
-    {
-      resolve: (
-        result: Extract<
-          RunnerOperationalMessage,
-          { readonly type: "runner.thread.stop.recheck.result" }
-        >,
-      ) => void;
-      reject: (error: unknown) => void;
-    }
-  >;
+  /** Questions about one task's processes, by the id their answers repeat. */
+  readonly pendingTaskAnswers: Map<string, PendingTaskAnswer>;
   /**
    * Work that may have crossed the transport boundary on this exact socket.
    * An acknowledgement can be lost after the Runner accepted a command. The Host must retain ownership
@@ -703,6 +721,21 @@ const maximumHarnessCatalogRetryMs = 30 * 60_000;
  * without leaving a powered-off or abandoned computer marked asleep forever.
  */
 export const runnerMaxAsleepDurationMs = 7 * 24 * 60 * 60 * 1_000;
+interface RunnerSleep {
+  readonly since: number;
+  readonly generation: number;
+  /** The Home can wake it: it is asleep for as long as nothing does. */
+  readonly wakeable: boolean;
+  /** What it said of its tasks and engines when it was last connected. */
+  readonly agents: RunnerDescriptor["modules"]["agents"];
+}
+/** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
+function homeWakes(platform: string | null): boolean {
+  return platform === "linux";
+}
+function sleepExpired(sleep: RunnerSleep, now: number): boolean {
+  return !sleep.wakeable && now - sleep.since >= runnerMaxAsleepDurationMs;
+}
 /**
  * A fresh heartbeat arriving more than this long after `runner.power.sleeping`
  * proves the computer stayed awake (e.g. sleep cancelled or Dark Wake), so a
@@ -766,8 +799,8 @@ export class RunnerRegistry {
    * newer one came and went is still refused.
    */
   readonly #highestGeneration = new Map<RunnerId, number>();
-  /** Timestamp (`asleepSince`) for disconnected Runners that reported sleep. */
-  readonly #asleep = new Map<RunnerId, { readonly since: number; readonly generation: number }>();
+  /** Disconnected Runners that reported sleep. */
+  readonly #asleep = new Map<RunnerId, RunnerSleep>();
   /**
    * Runners whose computer had agents stopped by the person when their last
    * connection ended. In memory only: a Home restart forgets it, and the
@@ -898,7 +931,7 @@ export class RunnerRegistry {
       pendingAppSyncs: new Map(),
       pendingRunFiles: new Map(),
       pendingHomeFiles: new Map(),
-      pendingStopRechecks: new Map(),
+      pendingTaskAnswers: new Map(),
       agentHomeReady: false,
       ownedRunIds: new Set(),
       ownedRunBindings: new Map(),
@@ -1075,6 +1108,21 @@ export class RunnerRegistry {
   isAvailable(environmentId: EnvironmentId): boolean {
     return this.#byEnvironment.has(environmentId);
   }
+  /** Work for the environment is taken now: its computer is connected, or asleep and woken for it. */
+  takesWork(environmentId: EnvironmentId): boolean {
+    return this.isAvailable(environmentId) || this.#sleepingAgents(environmentId) !== undefined;
+  }
+  #sleepingAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
+    for (const [runnerId, { agents }] of this.#asleep)
+      if (agents?.environmentIds.includes(environmentId) && this.wakesForWork(runnerId))
+        return agents;
+    return undefined;
+  }
+  /** What the environment's computer offers for tasks: now, or as it said before the Home let it sleep. */
+  offeredAgents(environmentId: EnvironmentId): RunnerSleep["agents"] {
+    const connection = this.#byEnvironment.get(environmentId);
+    return connection ? connection.identity.modules.agents : this.#sleepingAgents(environmentId);
+  }
 
   /**
    * Whether durable commands may be sent to the environment's Runner: it is
@@ -1111,12 +1159,13 @@ export class RunnerRegistry {
   /**
    * When this disconnected Runner reported it was going to sleep, or null when
    * it is online, never reported sleep, was removed, or exceeded the sleep bound.
+   * A computer the Home can wake has no bound.
    */
   asleepSince(runnerId: RunnerId, generation?: number): Date | null {
     if (this.#closing || this.#byRunner.has(runnerId)) return null;
     const sleep = this.#asleep.get(runnerId);
     if (!sleep) return null;
-    if (this.#now() - sleep.since >= runnerMaxAsleepDurationMs) {
+    if (sleepExpired(sleep, this.#now())) {
       this.#asleep.delete(runnerId);
       return null;
     }
@@ -1133,6 +1182,22 @@ export class RunnerRegistry {
   isRunnerAsleep(runnerId: RunnerId): boolean {
     return this.asleepSince(runnerId) !== null;
   }
+  /** The computer sleeps and its Home can wake it: work for it is taken now, and starts it. */
+  wakesForWork(runnerId: RunnerId): boolean {
+    return this.isRunnerAsleep(runnerId) && this.#asleep.get(runnerId)?.wakeable === true;
+  }
+
+  /**
+   * The person shut down the computer the Home wakes: it is off, not asleep, until it connects.
+   * Returns whose recorded sleep that ends.
+   */
+  wakeRefused(): readonly { readonly runnerId: RunnerId; readonly generation: number }[] {
+    const off = [...this.#asleep].flatMap(([runnerId, { generation, wakeable }]) =>
+      wakeable ? [{ runnerId, generation }] : [],
+    );
+    for (const { runnerId } of off) this.#asleep.delete(runnerId);
+    return off;
+  }
 
   /**
    * Restores persisted sleep state after a Host restart so disconnected sleeping
@@ -1144,17 +1209,21 @@ export class RunnerRegistry {
       readonly runnerId: RunnerId;
       readonly generation: number;
       readonly asleepSince: Date;
+      readonly platform: string | null;
+      readonly agents: RunnerSleep["agents"];
     }[],
   ): void {
     const now = this.#now();
     for (const entry of entries) {
       if (this.#byRunner.has(entry.runnerId)) continue;
-      const since = entry.asleepSince.getTime();
-      if (!Number.isFinite(since) || now - since >= runnerMaxAsleepDurationMs) continue;
-      this.#asleep.set(entry.runnerId, {
+      const sleep = {
         generation: entry.generation,
-        since,
-      });
+        since: entry.asleepSince.getTime(),
+        wakeable: homeWakes(entry.platform),
+        agents: entry.agents,
+      };
+      if (!Number.isFinite(sleep.since) || sleepExpired(sleep, now)) continue;
+      this.#asleep.set(entry.runnerId, sleep);
     }
   }
 
@@ -1501,10 +1570,8 @@ export class RunnerRegistry {
   }
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
-    if (!connection || connection.readiness.get("agents")?.readiness === "unavailable") {
-      return false;
-    }
-    const advertised = connection.identity.modules.agents?.harnessDrivers.find(
+    if (connection?.readiness.get("agents")?.readiness === "unavailable") return false;
+    const advertised = this.offeredAgents(environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === driverKind,
     );
     return advertised !== undefined && advertised.readiness !== "unavailable";
@@ -1515,6 +1582,8 @@ export class RunnerRegistry {
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
+    /** The models last recorded for the account: what judges an image while its computer sleeps. */
+    readonly recordedCatalog?: HarnessInstanceCatalog | null;
     readonly steering?: boolean;
   }): string | null {
     const capabilities = this.#byEnvironment.get(input.environmentId)?.identity.capabilities;
@@ -1523,7 +1592,7 @@ export class RunnerRegistry {
     const parts = input.content.filter((part) => part.type === "artifact");
     if (parts.length === 0) return null;
     const connection = this.#byEnvironment.get(input.environmentId);
-    const advertised = connection?.identity.modules.agents?.harnessDrivers.find(
+    const advertised = this.offeredAgents(input.environmentId)?.harnessDrivers.find(
       (driver) => driver.driverKind === input.driverKind,
     );
     if (!advertised || advertised.readiness === "unavailable" || !advertised.messageAttachments) {
@@ -1544,16 +1613,16 @@ export class RunnerRegistry {
         return `Image ${image.name} exceeds the selected AI engine's verified input size`;
       }
     }
-    const catalog = connection?.catalogCache.get(input.harnessInstanceId)?.catalog;
+    const catalog = connection
+      ? connection.catalogCache.get(input.harnessInstanceId)?.catalog
+      : input.recordedCatalog;
     if (catalog?.status !== "ready") {
       return "The selected AI engine's image input capability is unverified";
     }
-    const model = catalog.models.find(
-      (candidate) =>
-        candidate.providerId === input.modelSelection.providerId &&
-        candidate.modelId === input.modelSelection.modelId,
-    );
-    if (!model || model.acceptsImages === undefined) {
+    const model = findModel(catalog.models, input.modelSelection);
+    // An id nobody lists: the engine takes the picture or says it cannot.
+    if (!model) return null;
+    if (model.acceptsImages === undefined) {
       return "The selected model's image input capability is unverified";
     }
     if (!model.acceptsImages) return "The selected model does not accept images";
@@ -1604,11 +1673,7 @@ export class RunnerRegistry {
     if (catalog?.status !== "ready") return false;
     // The canonical pair is what a selection and a descriptor are matched on
     // everywhere else, so it is what they are matched on here.
-    const model = catalog.models.find(
-      (candidate) =>
-        candidate.providerId === input.modelSelection.providerId &&
-        candidate.modelId === input.modelSelection.modelId,
-    );
+    const model = findModel(catalog.models, input.modelSelection);
     return model?.acceptsImages === true;
   }
 
@@ -1622,9 +1687,9 @@ export class RunnerRegistry {
     environmentId: EnvironmentId,
     driverKind: HarnessId,
   ): readonly ThreadAccessMode[] | undefined {
-    const advertised = this.#byEnvironment
-      .get(environmentId)
-      ?.identity.modules.agents?.harnessDrivers.find((driver) => driver.driverKind === driverKind);
+    const advertised = this.offeredAgents(environmentId)?.harnessDrivers.find(
+      (driver) => driver.driverKind === driverKind,
+    );
     if (!advertised || advertised.readiness === "unavailable") return undefined;
     return advertised.accessModes;
   }
@@ -2565,8 +2630,20 @@ export class RunnerRegistry {
         reason: "unsupported-runner",
         message: "Update the Home computer to access Agent home files",
       });
+    if (
+      request.type === "host.home-files.interface" &&
+      !connection.identity.capabilities.includes(interfaceUpdateCapability)
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Update the main computer to build interfaces.",
+      });
     const task = "root" in request && typeof request.root === "object" ? request.root : undefined;
-    if (task && !connection.identity.capabilities.includes(taskFilesCapability))
+    if (
+      (task && !connection.identity.capabilities.includes(taskFilesCapability)) ||
+      (request.type === "host.home-files.search" &&
+        !connection.identity.capabilities.includes(fileSearchCapability))
+    )
       throw new OpensteerError({
         code: "conflict",
         reason: "unsupported-runner",
@@ -2594,7 +2671,9 @@ export class RunnerRegistry {
           pending.promise,
           connection.peer.send({ ...fence, ...request, requestId }),
         ]).then(([result]) => result),
-        runFileRequestTimeoutMs,
+        request.type === "host.home-files.interface"
+          ? interfaceUpdateTimeoutMs + 5000
+          : runFileRequestTimeoutMs,
         signal,
         "The Home computer did not finish the Agent home file operation in time",
       );
@@ -2719,6 +2798,49 @@ export class RunnerRegistry {
     threadId: ThreadId,
     signal: AbortSignal,
   ): Promise<{ readonly proven: boolean }> {
+    const answer = await this.#askAboutTask(
+      environmentId,
+      { type: "host.thread.stop.recheck", threadId },
+      signal,
+    );
+    if (answer.type !== "runner.thread.stop.recheck.result") throw wrongTaskAnswer();
+    return { proven: answer.proven };
+  }
+
+  /** The latest output of what a task left running there. */
+  async readBackgroundWork(environmentId: EnvironmentId, threadId: ThreadId, signal: AbortSignal) {
+    const answer = await this.#askAboutTask(
+      environmentId,
+      { type: "host.background-work.read", threadId },
+      signal,
+    );
+    if (answer.type !== "runner.background-work.output") throw wrongTaskAnswer();
+    return answer.output;
+  }
+
+  /** Orders an end to what a task had running in list `through`. A Runner away hears it later. */
+  async stopBackgroundWork(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    through: number,
+  ): Promise<void> {
+    const connection = this.#byEnvironment.get(environmentId);
+    await connection?.peer.send({
+      ...connection.identity.fence,
+      type: "host.background-work.stop",
+      threadId,
+      through,
+    });
+  }
+
+  async #askAboutTask(
+    environmentId: EnvironmentId,
+    question: {
+      readonly type: "host.thread.stop.recheck" | "host.background-work.read";
+      readonly threadId: ThreadId;
+    },
+    signal: AbortSignal,
+  ): Promise<TaskAnswer> {
     const connection = this.#byEnvironment.get(environmentId);
     if (!connection?.attached) {
       const asleep = connection ? this.isRunnerAsleep(connection.identity.runnerId) : false;
@@ -2730,36 +2852,23 @@ export class RunnerRegistry {
     }
     signal.throwIfAborted();
     const fence = connection.identity.fence;
-    const requestId = CorrelationIdSchema.parse(`stop-recheck:${randomUUID()}`);
-    const pending =
-      deferred<
-        Extract<RunnerOperationalMessage, { readonly type: "runner.thread.stop.recheck.result" }>
-      >();
-    connection.pendingStopRechecks.set(requestId, pending);
+    const requestId = CorrelationIdSchema.parse(`task:${randomUUID()}`);
+    const pending = deferred<TaskAnswer>();
+    connection.pendingTaskAnswers.set(requestId, pending);
     try {
       const result = await withDeadline(
         Promise.all([
           pending.promise,
-          connection.peer.send({
-            ...fence,
-            requestId,
-            threadId,
-            type: "host.thread.stop.recheck",
-          }),
+          connection.peer.send({ ...fence, ...question, requestId }),
         ]).then(([answer]) => answer),
         30_000,
         signal,
-        "That device did not answer the stop check in time",
+        "That device did not answer in time",
       );
-      if (!sameRunnerConnectionFence(result, fence)) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Stop check response belongs to another connection",
-        });
-      }
-      return { proven: result.proven };
+      if (!sameRunnerConnectionFence(result, fence)) throw wrongTaskAnswer();
+      return result;
     } finally {
-      connection.pendingStopRechecks.delete(requestId);
+      connection.pendingTaskAnswers.delete(requestId);
     }
   }
 
@@ -3191,6 +3300,7 @@ export class RunnerRegistry {
             (await this.#runHook(() =>
               this.#hooks.onAgentHomeReport?.(connection.identity, message, signal),
             )) === true;
+          if (connection.agentHomeReady) this.#hooks.onAgentHomeReady?.();
         }
         break;
       case "runner.output-image.publish":
@@ -3778,7 +3888,26 @@ export class RunnerRegistry {
         connection.pendingHomeFiles.get(message.requestId)?.resolve(message);
         break;
       case "runner.thread.stop.recheck.result":
-        connection.pendingStopRechecks.get(message.requestId)?.resolve(message);
+      case "runner.background-work.output":
+        connection.pendingTaskAnswers.get(message.requestId)?.resolve(message);
+        break;
+      case "runner.model-changed":
+        await this.#runHook(() => this.#hooks.onModelChanged?.(connection.identity, message));
+        break;
+      case "runner.background-work":
+        await this.#runHook(() => this.#hooks.onBackgroundWork?.(connection.identity, message));
+        break;
+      case "runner.background-report":
+        if (
+          await this.#runHook(() => this.#hooks.onBackgroundReport?.(connection.identity, message))
+        )
+          await connection.peer
+            .send({
+              ...connection.identity.fence,
+              type: "host.background-report.ack",
+              reportId: message.reportId,
+            })
+            .catch(() => undefined);
         break;
       case "runner.harness-catalog-invalidated":
         connection.catalogGenerations.set(
@@ -4116,10 +4245,12 @@ export class RunnerRegistry {
         now - connection.sleepAnnouncedAtMs <= graceMs
       ) {
         for (const [id, sleep] of this.#asleep)
-          if (now - sleep.since >= runnerMaxAsleepDurationMs) this.#asleep.delete(id);
+          if (sleepExpired(sleep, now)) this.#asleep.delete(id);
         this.#asleep.set(connection.identity.runnerId, {
           generation: connection.identity.connectionGeneration,
           since: connection.sleepAnnouncedAtMs,
+          wakeable: homeWakes(connection.identity.device?.platform ?? null),
+          agents: connection.identity.modules.agents,
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);
@@ -4172,7 +4303,7 @@ export class RunnerRegistry {
     for (const pending of connection.pendingApps.values()) pending.reject(error);
     for (const pending of connection.pendingRunFiles.values()) pending.reject(error);
     for (const pending of connection.pendingHomeFiles.values()) pending.reject(error);
-    for (const pending of connection.pendingStopRechecks.values()) pending.reject(error);
+    for (const pending of connection.pendingTaskAnswers.values()) pending.reject(error);
     connection.pendingAcks.clear();
     connection.pendingCatalogs.clear();
     connection.pendingHarnessAuthentications.clear();
@@ -4185,7 +4316,7 @@ export class RunnerRegistry {
     connection.pendingAppSyncs.clear();
     connection.pendingRunFiles.clear();
     connection.pendingHomeFiles.clear();
-    connection.pendingStopRechecks.clear();
+    connection.pendingTaskAnswers.clear();
     connection.ownedRunIds.clear();
     connection.ownedRunBindings.clear();
     connection.ownedTriggerOccurrenceIds.clear();
@@ -4334,6 +4465,13 @@ function stripAmbiguousFullDiskAccess(facts: DeviceFacts): DeviceFacts {
   const { "full-disk-access": _ambiguous, ...permissions } = facts.permissions;
   return { ...facts, permissions };
 }
+function wrongTaskAnswer() {
+  return new OpensteerError({
+    code: "conflict",
+    message: "That device answered another question",
+  });
+}
+
 function connectionFenceOf(message: RunnerOperationalMessage): RunnerConnectionFence {
   return "fence" in message ? message.fence : message;
 }

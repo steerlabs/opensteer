@@ -1,4 +1,5 @@
 import {
+  MessageExecutionViewSchema,
   MessageIdSchema,
   ExecutionNodeViewSchema,
   taskWorkIsIdle,
@@ -13,10 +14,8 @@ import {
   AuthSessionIdSchema,
   DeploymentIdSchema,
   utf8ByteLength,
-  requestTitleText,
   type Thread,
   type Request,
-  type ThreadInputQueue,
 } from "@opensteer/core";
 import {
   PersonalNetworkShellSnapshotSchema,
@@ -31,7 +30,12 @@ import {
   type TranscriptItem,
 } from "@opensteer/protocol/transcript";
 import { toolCallStep, toolCardStatus, type PersonalInputQueue } from "@opensteer/protocol";
-import type { TranscriptFixtureSnapshot, ThreadSummary, TranscriptEntry } from "../host/client.js";
+import type {
+  FixtureInputQueue,
+  ThreadSummary,
+  TranscriptEntry,
+  TranscriptFixtureSnapshot,
+} from "../host/client.js";
 import { messageBody } from "../host/transcript.js";
 
 type MockTranscriptSnapshot = TranscriptFixtureSnapshot;
@@ -130,19 +134,6 @@ export function mockScopedShell(
     );
   const listed = new Set<string>(tasks.map(({ id }) => id));
   const activeIds = active.map(({ thread }) => thread.id).filter((id) => listed.has(id));
-  const attention = (snapshot.needsYou?.entries ?? [])
-    .slice(0, 200)
-    .map(({ navigation, request }) => ({
-      id: request.id,
-      kind: "request",
-      threadId: request.originatingThreadId,
-      revision,
-      title:
-        navigation.kind === "task"
-          ? navigation.title
-          : requestTitleText(request.presentation).slice(0, 240),
-    }));
-
   return PersonalNetworkShellSnapshotSchema.parse({
     deploymentId: snapshot.deploymentId,
     viewerId: snapshot.user?.id,
@@ -164,17 +155,17 @@ export function mockScopedShell(
       active: activeIds.length,
       open: snapshot.tasks?.window.totalItems ?? recent.length,
     },
+    attention: [],
+    attentionHasMore: false,
     visits: Object.entries(snapshot.threadVisits).flatMap(([threadId, lastVisitedAt]) =>
       listed.has(threadId) ? [{ threadId, lastVisitedAt, revision }] : [],
     ),
     counts: {
       pendingRequestCount: snapshot.waitingRequests.length,
       pendingRequestsRevision: mockPendingRequestsRevision(snapshot.waitingRequests),
-      needsYouCount: snapshot.needsYou?.count ?? 0,
+      needsYouCount: 0,
       unreadTaskCount: [...threads.values()].filter(({ thread }) => thread.unread).length,
     },
-    attention,
-    attentionHasMore: (snapshot.needsYou?.entries.length ?? 0) > attention.length,
     ...(snapshot.mainComputer ? { mainComputer: snapshot.mainComputer } : {}),
   });
 }
@@ -803,7 +794,7 @@ export function boundedMockPage(items: TranscriptItem[], ascending = false, maxB
 }
 
 export function mockInputQueue(
-  queue: ThreadInputQueue,
+  queue: FixtureInputQueue,
   revision: string,
   ownsLease: (leaseId: string, messageId: string) => boolean,
 ): PersonalInputQueue {
@@ -812,7 +803,7 @@ export function mockInputQueue(
     paused: queue.paused,
     steerRunId: queue.steerRunId,
     revision,
-    items: queue.items.map(({ message, input, lease, ...actions }, index) => ({
+    items: queue.items.map(({ message, input, lease, execution, waitsFor, ...actions }, index) => ({
       message: {
         id: message.id,
         revision: message.edit?.revision ?? 0,
@@ -823,7 +814,13 @@ export function mockInputQueue(
         attachments: message.content.filter((part) => part.type === "artifact").slice(0, 6),
         truncated: false,
       },
-      input: { messageId: input.messageId, queueRank: String(index), state: input.state },
+      input: {
+        messageId: input.messageId,
+        queueRank: String(index),
+        state: input.state,
+        ...(execution ? { execution: MessageExecutionViewSchema.parse(execution) } : {}),
+        ...(waitsFor ? { waitsFor } : {}),
+      },
       lease: lease
         ? {
             deviceLabel: lease.deviceLabel,

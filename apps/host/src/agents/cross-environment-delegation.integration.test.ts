@@ -121,6 +121,7 @@ integration("personal task delegation lifecycle", () => {
     canRunHarness: () => true,
     commands,
     isEnvironmentConnected: () => true,
+    takesWork: () => true,
     store,
     tokens: {
       authenticate: async (token: string) => {
@@ -1196,16 +1197,17 @@ integration("personal task delegation lifecycle", () => {
     expect(messageText(returned[0]!.content)).toBe(
       `Task completed: Mattress comparison\nTask: ${(await readToolRecords(store, task)).thread.id} · Delegation: ${task.delegationId}\n\n${finalReply}`,
     );
-    // The parent is still mid-turn, so the result waits as its next work item.
+    // The parent's engine can take the result in the current Run.
     const returnInput = await database
       .selectFrom("threadInputs")
-      .select(["assignmentId", "policy", "state"])
+      .select(["assignmentId", "policy", "runId", "state"])
       .where("messageId", "=", returned[0]!.id)
       .executeTakeFirstOrThrow();
     expect(returnInput).toEqual({
       assignmentId: null,
       policy: "queue",
-      state: "pending",
+      runId: fixture.parent.runId,
+      state: "claimed",
     });
 
     // Later work in the task Thread is unbound and never rewrites the result.
@@ -1378,12 +1380,13 @@ integration("personal task delegation lifecycle", () => {
     expect(
       await database
         .selectFrom("threadInputs")
-        .select(["policy", "state"])
+        .select(["policy", "runId", "state"])
         .where("messageId", "=", returned[0]!.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({
       policy: "queue",
-      state: "pending",
+      runId: fixture.parent.runId,
+      state: "claimed",
     });
   });
   it("stays open across durable Requests and completes with the continuation Run's reply", async () => {
@@ -1770,29 +1773,27 @@ integration("personal task delegation lifecycle", () => {
     });
     await drainReturns();
     await drainReturns();
-    // Both tasks were started by the same Run, so their results wait in one return.
+    // Each result reaches the live parent once, even across repeated drains.
     const returned = await returnMessages(fixture.parentThreadId);
     expect(
-      returned.map(({ content }) =>
+      returned.flatMap(({ content }) =>
         messageText(content)
           .split("\n")
           .filter((line) => line.startsWith("Task ") && !line.startsWith("Task Thread:")),
       ),
-    ).toEqual([["Task failed: Trial terms", "Task completed: Delivery windows"]]);
+    ).toEqual(["Task failed: Trial terms", "Task completed: Delivery windows"]);
     const policies = await database
       .selectFrom("threadInputs")
-      .select("policy")
+      .select(["policy", "state", "runId"])
       .where(
         "messageId",
         "in",
         returned.map(({ id }) => id),
       )
       .execute();
-    expect(policies).toEqual([
-      {
-        policy: "queue",
-      },
-    ]);
+    expect(policies).toEqual(
+      returned.map(() => ({ policy: "queue", state: "claimed", runId: fixture.parent.runId })),
+    );
     acceptanceEvidence.push({
       caseId: "L09",
       runnerFailureAssignmentId: runnerFailure.delegationId,
@@ -1800,7 +1801,7 @@ integration("personal task delegation lifecycle", () => {
       returnMessageCount: returned.length,
     });
   });
-  it("stays open when a person stops its Run and finishes after the person's next message", async () => {
+  it("reports a stopped child once and leaves the person's next message unassigned", async () => {
     const fixture = await createFixture();
     const task = await delegate(fixture.token, {
       message: "Summarize the reviews",
@@ -1809,8 +1810,8 @@ integration("personal task delegation lifecycle", () => {
     await reply(interrupted, "Halfway through the reviews.");
     await end(interrupted, "interrupted");
     expect(await assignmentRow(task.delegationId)).toMatchObject({
-      resultText: null,
-      status: "open",
+      resultText: "The task was stopped.",
+      status: "cancelled",
     });
     await expect(store.drainPendingAssignmentReturns()).resolves.toMatchObject({
       failures: [],
@@ -1818,6 +1819,11 @@ integration("personal task delegation lifecycle", () => {
       held: 0,
       more: false,
     });
+    const returns = await returnMessages(fixture.parentThreadId);
+    expect(returns).toHaveLength(1);
+    expect(messageText(returns[0]!.content)).toBe(
+      `Task cancelled: Summarize the reviews\nTask: ${interrupted.threadId} · Delegation: ${task.delegationId}`,
+    );
     const nudge = await commands.enqueueThreadInput({
       content: [
         {
@@ -1833,20 +1839,23 @@ integration("personal task delegation lifecycle", () => {
       },
       threadId: (await readToolRecords(store, task)).thread.id,
     });
-    expect(nudge.input.assignmentId).toBe(task.delegationId);
+    expect(nudge.input.assignmentId).toBeNull();
     const resumed = await activateRun(fixture, nudge.run!.id);
-    expect(await runAssignment(resumed.runId)).toBe(task.delegationId);
+    expect(await runAssignment(resumed.runId)).toBeNull();
     await reply(resumed, "Summary: reviewers favour the medium-firm model.");
     await end(resumed, "completed");
     expect(await assignmentRow(task.delegationId)).toMatchObject({
-      resultRunId: resumed.runId,
-      status: "completed",
+      resultRunId: interrupted.runId,
+      status: "cancelled",
+      resultText: "The task was stopped.",
     });
+    await drainReturns();
+    expect(await returnMessages(fixture.parentThreadId)).toEqual(returns);
     acceptanceEvidence.push({
       caseId: "L10+L23",
       assignmentId: task.delegationId,
       interruptedRunId: interrupted.runId,
-      resultRunId: resumed.runId,
+      resultRunId: interrupted.runId,
     });
   });
   it("stops a queued task so nothing starts, and tells the parent without starting its turn", async () => {
@@ -2332,30 +2341,18 @@ integration("personal task delegation lifecycle", () => {
       fixture,
       (await readToolRecords(store, followUp)).run!.id,
     );
+    const request = await openDurableRequest(fixture, firstFollowUpRun);
     await reply(firstFollowUpRun, "Checking return shipping now.");
-    await end(firstFollowUpRun, "interrupted");
+    await end(firstFollowUpRun, "completed");
     await selectModel(
       (await readToolRecords(store, task)).thread.id,
       fixture.lentHarnessInstanceId,
       alternateModel,
     );
-    const nudge = await commands.enqueueThreadInput({
-      content: [
-        {
-          text: "Please finish the return shipping check",
-          type: "text",
-        },
-      ],
-      idempotencyKey: `model-follow-up-${randomUUID()}`,
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: (await readToolRecords(store, task)).thread.id,
-    });
-    expect(nudge.input.assignmentId).toBe(followUp.delegationId);
-    const finalFollowUpRun = await activateRun(fixture, nudge.run!.id);
+    await declineRequest(fixture, request.request.id);
+    await drainContinuations();
+    const finalFollowUpRun = await activateRun(fixture, (await queuedRun(followUp.taskId)).id);
+    expect(await runAssignment(finalFollowUpRun.runId)).toBe(followUp.delegationId);
     expect((await list()).find(({ id }) => id === followUp.delegationId)?.modelLabel).toBe(
       alternateModel.modelId,
     );

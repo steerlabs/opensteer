@@ -39,14 +39,9 @@ vi.mock("./tab-host.js", () => ({
 
 // The real tab host, for its own re-presentation: its native view and screen chrome stand in here.
 const nativeHost = vi.hoisted(() => ({ focused: true, ready: null as (() => void) | null }));
-vi.mock("react-native", () => ({
-  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
-}));
+vi.mock("react-native", () => ({}));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "native-host" }));
-vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => nativeHost.focused,
-  useNavigation: () => ({ setOptions: () => undefined }),
-}));
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => nativeHost.focused }));
 vi.mock("react-native-reanimated", () => ({
   default: { createAnimatedComponent: (component: unknown) => component },
 }));
@@ -55,9 +50,6 @@ vi.mock("../../modules/phone-browser/index.js", () => ({
     nativeHost.ready = onReady;
     return null;
   },
-}));
-vi.mock("../browser/floating-bar.js", () => ({
-  edgeSwipe: (history: { canGoBack: boolean }) => (history.canGoBack ? "page" : "leave"),
 }));
 vi.mock("../browser/floating-page.js", () => ({ usePageChrome: () => null }));
 
@@ -96,8 +88,6 @@ function presentation(patch: Partial<PhoneTabPresentation> = {}): PhoneTabPresen
     documentId: "document",
     geometryRevision: 1,
     dialog: null,
-    offlineStanding: "online",
-    offlineStandingUntil: null,
     ...patch,
   };
 }
@@ -260,8 +250,6 @@ test("the native view stays mounted from first paint through lost admission and 
     f.render(front);
     expect(f.viewers.open).toBe(1);
     expect(f.container.textContent).toBe("Presented session");
-    f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
-    expect(f.container.textContent).toBe("Presented session");
     const original = f.container.firstChild;
     f.render(background);
     expect(f.container.textContent).toBe("Presented session");
@@ -277,10 +265,9 @@ test("the native view stays mounted from first paint through lost admission and 
   }
 });
 
-test("offline and covered by this phone, the page is drawn without waiting on the Host", () => {
+test("with no Host, the page is drawn without waiting on it", () => {
   const f = fixture();
   try {
-    f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
     f.render(front, false);
     expect(f.viewers.retained).toEqual([]);
     expect(f.container.textContent).toBe("Presented session");
@@ -290,11 +277,11 @@ test("offline and covered by this phone, the page is drawn without waiting on th
   }
 });
 
-test("a tab this phone no longer holds says so as a fact about the tab", () => {
+test("a tab whose page just ended here leaves the words to the screen around it", () => {
   const f = fixture({ held: null });
   try {
     f.render(front);
-    expect(f.container.textContent).toBe("This tab could not open.");
+    expect(f.container.textContent).toBe("");
     expect(f.activateTab).not.toHaveBeenCalled();
   } finally {
     act(() => f.root.unmount());

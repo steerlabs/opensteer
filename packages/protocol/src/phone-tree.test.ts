@@ -26,7 +26,6 @@ const menu = [
 /** Every element, with every prop it takes. */
 const everything = [
   { type: "Tabs" },
-  { type: "NeedsYou" },
   {
     type: "Section",
     title: "Elsewhere",
@@ -51,7 +50,7 @@ const everything = [
         type: "Row",
         title: "Launch checklist",
         subtitle: "Slack · #launch",
-        status: "needs-you",
+        status: "asking",
         badge: "3",
         time: "2026-12-09T10:00:00Z",
         icon: "bubble.left",
@@ -225,7 +224,7 @@ describe("readPhoneTree", () => {
       { type: "Text", children: "y" },
     ]);
     expect(read?.dropped).toEqual([
-      'tree[0] (Row): status "paused" is not one of working, needs-you, ready, failed, done',
+      'tree[0] (Row): status "paused" is not one of working, asking, ready, failed, done',
       'tree[0] (Row): icon "rocket" is not an icon the phone draws, such as plus, ellipsis, checkmark, folder or doc',
       "tree[0] (Row): menu a list is not a list of 1–12 items",
       'tree[0] (Row): Row has no prop "extra" (it takes title, subtitle, status, badge, time, icon, onPress, menu)',
@@ -233,8 +232,8 @@ describe("readPhoneTree", () => {
       "tree[2] (Row): left out: title 5 is not a string of 1–200 characters",
       "tree[3] (Task): left out: Task needs thread (a thread id (thr_ and a UUID))",
       'tree[4] (Icon): left out: name "rocket" is not an icon the phone draws, such as plus, ellipsis, checkmark, folder or doc',
-      'tree[5]: "Marquee" is not an element; elements are View, Text, Pressable, Icon, Section, Row, Tabs, NeedsYou, Tasks, Done, Task',
-      "tree[6]: an element needs a type, one of View, Text, Pressable, Icon, Section, Row, Tabs, NeedsYou, Tasks, Done, Task",
+      'tree[5]: "Marquee" is not an element; elements are View, Text, Pressable, Icon, Section, Row, Tabs, Tasks, Done, Task',
+      "tree[6]: an element needs a type, one of View, Text, Pressable, Icon, Section, Row, Tabs, Tasks, Done, Task",
       "tree[7] (View): style.position is not a style the phone takes",
       "tree[7] (View): style.color applies to Text only",
       'tree[7] (View): style.width "wide" is not a number from 0 to 1000 or a percentage such as "50%"',
@@ -776,7 +775,7 @@ describe("readPhoneTree", () => {
             {
               type: "Row",
               title: "Launch",
-              status: "needs-you",
+              status: "asking",
               onPress: { screen: "/thread?row=a" },
             },
             { type: "Row", title: "Pricing", onPress: { screen: "/thread?row=b" } },
@@ -784,6 +783,26 @@ describe("readPhoneTree", () => {
             { type: "Icon", name: "ellipsis" },
           ],
         },
+        { type: "Tasks" },
+      ],
+      dropped: [],
+    });
+  });
+
+  it("reads a tree already in use, whose strip and status had other names, with nothing dropped", () => {
+    expect(
+      readPhoneTree({
+        tree: [
+          { type: "Tabs" },
+          { type: "NeedsYou" },
+          { type: "Row", title: "Launch", status: "needs-you" },
+          { type: "Tasks" },
+        ],
+      }),
+    ).toEqual({
+      tree: [
+        { type: "Tabs" },
+        { type: "Row", title: "Launch", status: "asking" },
         { type: "Tasks" },
       ],
       dropped: [],

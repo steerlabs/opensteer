@@ -23,6 +23,7 @@ import { topLevelThread } from "./thread-lineage.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
 import { bindAnswerAttachments, lockAnswerAttachments } from "./attachment-store.js";
+import { getHarnessCatalog } from "./harness-store.js";
 import {
   AssignmentIdSchema,
   BrowserProfileIdSchema,
@@ -100,6 +101,7 @@ import {
   BrowserSessionIdSchema,
   PasswordSignInRequestResponseSchema,
   type DurableWindow,
+  type HarnessInstanceCatalog,
   type PasswordSignInRequestResponse,
 } from "@opensteer/protocol";
 import {
@@ -549,6 +551,7 @@ export class RequestStore {
         readonly environmentId: EnvironmentId;
         readonly harnessInstanceId: HarnessInstanceId;
         readonly modelSelection: ModelSelection;
+        readonly recordedCatalog: HarnessInstanceCatalog | null;
         readonly steering: false;
       },
     ) => void;
@@ -664,6 +667,11 @@ export class RequestStore {
             environmentId: reader.environmentId,
             harnessInstanceId: reader.harnessInstanceId,
             modelSelection: reader.modelSelection,
+            recordedCatalog: await getHarnessCatalog(
+              transaction,
+              reader.environmentId,
+              reader.harnessInstanceId,
+            ),
             steering: false,
           });
           await bindAnswerAttachments(transaction, {
@@ -3010,6 +3018,7 @@ export class RequestStore {
   async markToolDelivered(
     requestId: RequestId,
     claims: Parameters<typeof assertActiveGrant>[1],
+    read?: { revision: string; signal?: AbortSignal | undefined },
   ): Promise<"delivered" | "already-delivered" | "refused"> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const run = await transaction
@@ -3043,7 +3052,19 @@ export class RequestStore {
         })
         .where("requestId", "=", requestId)
         .where("status", "=", "waiting")
+        .$if(!!read, (query) =>
+          query.where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("requests")
+                .select("id")
+                .where("id", "=", requestId)
+                .where("revision", "=", read!.revision),
+            ),
+          ),
+        )
         .executeTakeFirst();
+      read?.signal?.throwIfAborted();
       if (updated.numUpdatedRows === 1n) return "delivered";
       const existing = await transaction
         .selectFrom("requestContinuations")
@@ -3907,7 +3928,7 @@ async function createRequestInTransaction(
       await enqueueChannelConversationStatus(transaction, {
         conversationId: target.conversationId,
         // One line and a link: what is asked, and every answer, stay in Opensteer.
-        text: `This task needs you: ${links.threadUrl(run.threadId)}`,
+        text: `Waiting for an answer: ${links.threadUrl(run.threadId)}`,
       });
     }
   }
@@ -4601,7 +4622,7 @@ async function waitingRequestPresentations(
 ): Promise<ReadonlyMap<RequestId, WaitingRequestPresentation>> {
   const outermost = new Map(
     requests.flatMap((request) => {
-      // A Request of no task shows where it is: in Needs You, not inside a task.
+      // A Request of no task shows where it is, not inside a task.
       const threadId = held.get(request.id)?.at(-1)?.parentThreadId ?? request.originatingThreadId;
       return threadId === null ? [] : [[request.id, threadId] as const];
     }),

@@ -9,8 +9,10 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { memo, useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useBrowsing } from "../browser/local-tabs.js";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
+import type { BrowserSearchRoute } from "./browser-search.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { useTabZoom, type ReadCard } from "../shell/tab-zoom.js";
 import { useLastShownTab } from "../tabs/last-tab.js";
@@ -67,8 +69,6 @@ export const TabsPlace = memo(function TabsPlace(props: TabsProps): ReactNode {
   );
 });
 
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
-
 const selectReader = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 
@@ -121,18 +121,19 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   const noRow = useVerticalBar() && originThreadId === undefined;
   const top = useContentInsets().top;
   const syncing = useTabsSyncing(hostClient);
+  const held = useTabsHeld(hostClient);
   const hereId = useHereDeviceId(deploymentId);
   const lastShown = useLastShownTab(hostClient);
-  const canOpen = useHostSelector(hostClient, selectCanOpen);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
-  const openApp = useCallback(
-    () => navigation.dispatch(StackActions.push("OpenApp", { deploymentId })),
+  const browsing = useBrowsing(hostClient);
+  const canOpen = useHostSelector(hostClient, selectCanOpen) || browsing;
+  const search = useCallback(
+    (from: Pick<BrowserSearchRoute, "guest" | "tabs">) =>
+      navigation.dispatch(StackActions.push("BrowserSearch", { deploymentId, ...from })),
     [deploymentId, navigation],
   );
-  const openGuest = useCallback(
-    () => navigation.dispatch(StackActions.push("OpenApp", { deploymentId, guest: true })),
-    [deploymentId, navigation],
-  );
+  const openNewTab = useCallback(() => search({}), [search]);
+  const openGuest = useCallback(() => search({ guest: true }), [search]);
+  const searchTabs = useCallback(() => search({ tabs: true }), [search]);
   const reopen = useScreenAction(
     hostClient,
     tabActionKey("reopenLast", "list"),
@@ -207,13 +208,12 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   return (
     <Screen edgeToEdge>
       <TabList
-        deploymentId={deploymentId}
         empty={
-          syncing ? (
+          syncing && !held ? (
             <PlaceholderRows />
           ) : (
             <EmptyTabs title="No tabs yet" detail="Tabs you and your agents open appear here.">
-              {canOpen ? <SecondaryButton compact label="New tab" onPress={openApp} /> : null}
+              {canOpen ? <SecondaryButton compact label="New tab" onPress={openNewTab} /> : null}
               <SecondaryButton
                 busy={reopen.running}
                 compact
@@ -228,10 +228,11 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
         hostClient={hostClient}
         matches={matches}
         task={task}
-        onNewTab={canOpen ? openApp : null}
+        onNewTab={canOpen ? openNewTab : null}
         onOpen={open}
         onOpenAgent={openAgent}
         onNewGuestTab={browsing ? openGuest : null}
+        onSearch={searchTabs}
         selectedCard={selectedCard}
         selectedTabId={lastShown}
         shown={focused}

@@ -29,12 +29,12 @@ function fixture() {
 
 test("returns the native epoch after the iPhone connection is configured", async () => {
   const { views, connection, port } = fixture();
-  vi.spyOn(views, "initialize").mockResolvedValue({ ...views.qualification, epoch: 0 });
+  vi.spyOn(views, "qualify").mockResolvedValue({ ...views.qualification, epoch: 0 });
   vi.spyOn(connection, "configure").mockImplementation(async () => {
     views.epoch = 3;
   });
   await expect(
-    port.initialize({ epoch: 0, deploymentId: "deployment", runnerId: "runner" }),
+    port.qualify({ epoch: 0, deploymentId: "deployment", runnerId: "runner" }),
   ).resolves.toMatchObject({ epoch: 3 });
   expect(port.currentEpoch?.()).toBe(3);
 });
@@ -123,6 +123,7 @@ test.each([
 
 test.each([
   "initialize",
+  "qualify",
   "setForeground",
   "ensureProfile",
   "listProfiles",
@@ -160,7 +161,7 @@ test.each([
 });
 
 test.each([
-  ["initialize", "configure"],
+  ["qualify", "configure"],
   ["setForeground", "setForeground"],
   ["verifyAttach", "verifyAttach"],
   ["commitAttach", "commitAttach"],

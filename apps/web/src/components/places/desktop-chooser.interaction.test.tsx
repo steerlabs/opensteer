@@ -45,6 +45,7 @@ function place(overrides: Partial<DeploymentAccessDeployment> = {}) {
 async function mount(
   deployments: readonly ReturnType<typeof place>[],
   account: {
+    readonly available?: boolean;
     readonly status?: "signed-in" | "signed-out" | "error";
     readonly detail?: string;
   } = {},
@@ -55,7 +56,7 @@ async function mount(
 ) {
   const snapshot = DeploymentAccessSnapshotSchema.parse({
     account: {
-      available: true,
+      available: account.available ?? true,
       status: account.status ?? "signed-in",
       detail: account.detail,
     },
@@ -102,6 +103,28 @@ async function click(selector: string) {
   await act(async () => target!.click());
 }
 
+describe("a saved sign-in that can't be read", () => {
+  const unread = { available: false, status: "error" } as const;
+
+  it("can be read again from a list with nothing selected", async () => {
+    const account = { source: "account" } as const;
+    const fixture = await mount(
+      [place(account), place({ ...account, id: createId("deployment"), name: "Studio" })],
+      unread,
+    );
+    // Failure mode: a list of computers that won't open, and no sign-in to press.
+    await act(async () => button("Sign inSign in to open Opensteer")!.click());
+    expect(fixture.signIn).toHaveBeenCalledOnce();
+  });
+
+  it("stands in the way of no Opensteer that opens without it", async () => {
+    const own = place({ source: "this-device", onThisComputer: true });
+    const fixture = await mount([own], unread);
+    await act(async () => button("Open")!.click());
+    expect(fixture.select).toHaveBeenCalledWith({ deploymentId: own.id });
+  });
+});
+
 describe("an account with one Opensteer", () => {
   it("is never a list: a place that is ready opens by itself, with nothing to press", async () => {
     const lab = place();
@@ -142,8 +165,8 @@ describe("an account with one Opensteer", () => {
     const fixture = await mount([lab]);
     expect(document.querySelector("h1")?.textContent).toBe("Lab server isn’t available right now");
     expect(document.body.textContent).toContain("This server did not answer.");
-    expect(buttons()).toEqual(["Check again", "Open anyway"]);
-    await act(async () => button("Check again")!.click());
+    expect(buttons()).toEqual(["Try again", "Open anyway"]);
+    await act(async () => button("Try again")!.click());
     expect(fixture.checkDeployments).toHaveBeenCalled();
     await act(async () => button("Open anyway")!.click());
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
@@ -202,7 +225,7 @@ describe("a legacy account with two or more Opensteers that can open", () => {
       [...document.querySelectorAll(".place-row__actions button")].map(
         (action) => action.textContent,
       ),
-    ).toEqual(["Open anyway", "Check again"]);
+    ).toEqual(["Open anyway", "Try again"]);
     await click(".place-row__actions button");
     expect(fixture.select).toHaveBeenCalledWith({ deploymentId: lab.id });
   });

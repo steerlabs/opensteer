@@ -317,19 +317,23 @@ export function fileCheckpointStorage(
       if (scan === pendingScan && scan.size > 0) await Promise.all([...scan.keys()].map(retryScan));
       return [...entries].map(([key, entry]) => ({ key, ...entry }));
     },
+    // Null says there is nothing. What could not be read now rejects.
     read: async (key) => {
       const scan = pendingScan;
-      if (!(await available())) return null;
+      await started();
       const name = nameOf(key);
       if (scan === pendingScan && scan.has(name)) await retryScan(name);
+      if (pendingScan.has(name)) throw new Error("This saved state could not be read.");
       const entry = entries.get(key);
       if (!entry) return null;
-      const file = await privateFiles
-        .readFile(`${directory}/${name}`, personalCheckpointMaxBytes + headerMaxBytes)
-        .catch(() => null);
+      const file = await privateFiles.readFile(
+        `${directory}/${name}`,
+        personalCheckpointMaxBytes + headerMaxBytes,
+      );
       const held = file && parseHeader(file.subarray(0, headerMaxBytes), file.byteLength);
       if (!file || held?.key !== key) return null;
       const session = await sessionOf(held.viewer.deploymentId);
+      if (session.kind === "unknown") throw new Error("This login could not be read.");
       if (
         session.kind !== "held" ||
         session.label !== held.session ||

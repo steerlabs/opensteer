@@ -1,6 +1,5 @@
 import { createId, type RequestPresentation } from "@opensteer/core";
 import { expect } from "vitest";
-import { needsYouPage } from "./needs-you-store.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import {
   describeStore,
@@ -80,6 +79,45 @@ async function continuations(f: StoreFixture) {
 }
 
 describeStore("person questions", (it) => {
+  it("allows only one matching caller to claim an approved script", async ({ storeFixture: f }) => {
+    const run = await f.startRunFixture("single-script-review");
+    const requests = f.store.requests;
+    const { request } = await requests.create({
+      callId: "script:computer_use:once",
+      scriptReview: "matching",
+      kind: "person.question",
+      mode: "durable",
+      originatingRunId: run.run.id,
+      originatingThreadId: run.thread.id,
+      payload: { kind: "person.question" },
+      presentation: {
+        ...presentation,
+        fields: [
+          {
+            ...presentation.fields[0]!,
+            id: "decision",
+            choices: [
+              { label: "Allow", value: "allow" },
+              { label: "Decline", value: "deny" },
+            ],
+          },
+        ],
+      },
+      requestedBy: run.userId,
+      requiredActor: "owner",
+    });
+    const claim = () => requests.claimScriptReview(request.id, "matching");
+    expect(await claim()).toBe(false);
+    await requests.answerPersonQuestion({
+      requestId: request.id,
+      expectedRevision: (await requests.revision(request.id))!,
+      resolvedBy: run.userId,
+      response: { kind: "form", answers: { decision: ["allow"] } },
+    });
+    expect(await requests.claimScriptReview(request.id, "changed")).toBe(false);
+    expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
+  });
+
   it("raises one card for the same pending question, however many Runs ask it", async ({
     storeFixture: f,
   }) => {
@@ -90,10 +128,8 @@ describeStore("person questions", (it) => {
     expect((await ask(f, run, "other", "Archive the thread?")).request.id).not.toBe(
       first.request.id,
     );
-    const page = await needsYouPage(f.database, { userId: run.userId });
-    expect(page.entries.map((entry) => entry.kind === "request" && entry.request.id)).toContain(
-      first.request.id,
-    );
+    const page = await f.store.requests.waitingOnUserPage({ userId: run.userId, limit: 100 });
+    expect(page.requests.map(({ request }) => request.id)).toContain(first.request.id);
   });
 
   it("takes only the asked person's answer, only once, and wakes the task with it", async ({

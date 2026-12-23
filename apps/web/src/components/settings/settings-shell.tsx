@@ -15,6 +15,7 @@ import { useConnectionPillSlot } from "../connection-shell.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { ShellContext, useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
+import { PluginConnectWindow, type PluginConnectInput } from "../plugins/plugin-connect.js";
 import { useVoiceValue } from "@opensteer/client/react";
 import { VoiceButton, VoiceDock } from "../voice.js";
 import { Icon } from "../icon.js";
@@ -24,6 +25,7 @@ import {
   settingsSectionForPath,
   type SettingsSection,
 } from "./copy.js";
+import { settingsFillQuery } from "../workspace/navigation.js";
 import { SettingsNavigation } from "./settings-navigation.js";
 import { SectionHeader, SettingsDestination, type SettingsView } from "./primitives.js";
 import { MessagingPage } from "../messaging-page.js";
@@ -70,7 +72,7 @@ export function SettingsShell() {
   const shell = useShell();
   const voice = useVoiceValue(({ phase, notice }) => phase !== "idle" || notice !== null);
   const location = useLocation();
-  const mobile = useMediaQuery("(max-width: 900px)");
+  const mobile = useMediaQuery(settingsFillQuery);
   const [listAt, setListAt] = useState<string | null>(null);
   const [main, setMain] = useState<HTMLDivElement | null>(null);
   useConnectionPillSlot(main);
@@ -99,12 +101,15 @@ export function SettingsShell() {
         : null,
     [deployment, identity, kind, shell.desktopBridge, shell.snapshot.sessionSurface],
   );
+  // Opened from Settings, the window is drawn in it, in its look, and outlasts the page that asked.
+  const [pluginConnect, openPluginConnect] = useState<PluginConnectInput | null>(null);
   const context = useMemo(
     () =>
       view
         ? ({
             ...shell,
             openMobileNavigation: openList,
+            openPluginConnect,
             settingsView: view,
           } satisfies SettingsContext)
         : null,
@@ -141,6 +146,12 @@ export function SettingsShell() {
           >
             <ShellContext value={context}>
               <Outlet context={context} />
+              {pluginConnect ? (
+                <PluginConnectWindow
+                  input={pluginConnect}
+                  onClose={() => openPluginConnect(null)}
+                />
+              ) : null}
             </ShellContext>
           </div>
         </div>

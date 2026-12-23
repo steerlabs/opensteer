@@ -81,7 +81,7 @@ const dayMs = 24 * hourMs;
 const workspaceHosts = Object.keys(workspaceMcpServers);
 
 export function pluginInputNext(executionId: string) {
-  return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
+  return `Waiting for the person's input in the task. Call plugin_resume(${JSON.stringify({ executionId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
 }
 
 /** A connected agent's direct plugin run: its scoped caller key ends with its operation's id. */
@@ -684,21 +684,31 @@ export class PluginExecutions {
     // Recovery also runs when only the sandbox restarts. Device calls and their
     // pending questions still belong to this Home.
     const devices = this.options.service.deviceExecutions().map(({ id }) => id);
-    await database
-      .updateTable("pluginExecutions")
-      .$if(devices.length > 0, (q) => q.where("id", "not in", devices))
-      .set({ contactLostAt: new Date() })
-      .where((eb) =>
-        eb.or([
-          eb("connectionId", "is not", null),
-          eb("ownerCallDigest", "is not", null),
-          eb("scheduledRunId", "is not", null),
-        ]),
-      )
-      .where("engineUnsent", "is distinct from", true)
-      .where("terminalEvidenceAt", "is", null)
-      .where("contactLostAt", "is", null)
-      .execute();
+    await database.transaction().execute(async (tx) => {
+      const lost = await tx
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .$if(devices.length > 0, (q) => q.where("id", "not in", devices))
+        .where((eb) =>
+          eb.or([
+            eb("connectionId", "is not", null),
+            eb("ownerCallDigest", "is not", null),
+            eb("scheduledRunId", "is not", null),
+          ]),
+        )
+        .where("engineUnsent", "is distinct from", true)
+        .where("terminalEvidenceAt", "is", null)
+        .where("contactLostAt", "is", null)
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
+      if (lost.length > 0)
+        await tx
+          .updateTable("pluginExecutions")
+          .set({ contactLostAt: new Date() })
+          .where(sql<boolean>`id = any(${lost.map(({ id }) => id)}::text[])`)
+          .execute();
+    });
     for (const row of await this.options.records.unfinished()) {
       if (this.#submissions.has(row.id) || row.scheduledRunId || devices.includes(row.id)) continue;
       if (pendingWrite(row)) {
@@ -963,7 +973,7 @@ export class PluginExecutions {
         await this.options.service.cancel({ execution: execution.id }, this.#context(row));
         throw new OpensteerError({
           code: "bad_request",
-          message: "Plugin interaction is too large to present exactly in Needs you.",
+          message: "Plugin interaction is too large to present exactly in the task.",
           next: "Reduce the call's arguments or input form. Earlier calls may have taken effect; check current state before starting new work.",
         });
       }
@@ -1097,7 +1107,7 @@ export class PluginExecutions {
               ? "The execution is running. No answer is needed."
               : phase === "answered"
                 ? "The answer was received. Continue with plugin_resume and this executionId."
-                : "Waiting for the person in Needs you. After the answer, plugin_resume accepts this executionId.",
+                : "Waiting for the person in the task. After the answer, plugin_resume accepts this executionId.",
     };
   }
   #savedResult(row: PluginExecutionRecord) {

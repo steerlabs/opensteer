@@ -10,9 +10,12 @@ import {
 } from "@opensteer/client/connections";
 import {
   clientIssue,
-  clientIssueActions,
+  feedbackActions,
+  failureSentence,
   presentClientIssue,
   type ClientIssue,
+  type FailureWords,
+  type PopUps,
 } from "@opensteer/client/feedback";
 import { useClientAction } from "@opensteer/client/react";
 import { desktopRefusalWords } from "@opensteer/protocol/desktop";
@@ -170,11 +173,11 @@ export function actionLine(issue: ClientIssue, check: (() => void) | null): Acti
   const said = presentClientIssue(issue);
   return {
     key,
-    text: said.title,
+    text: failureSentence(said),
     tone: issue.code === "rejected" ? "danger" : "muted",
     link:
       said.action === "check" && check !== null
-        ? { label: clientIssueActions.check, onPress: check }
+        ? { label: feedbackActions.check, onPress: check }
         : null,
   };
 }
@@ -223,24 +226,37 @@ export async function runAction<O>(
 /** The app's own words for an outcome its work refused with a `Refusal`. */
 const refusals = new WeakMap<ActionOutcome<unknown>, string>();
 
-/** The words for an outcome that wasn't confirmed; null when it was, or there is nothing to say. */
-export function outcomeWords(outcome: ActionOutcome<unknown>): string | null {
+const said = (issue: ClientIssue): FailureWords => {
+  const { title, detail } = presentClientIssue(issue);
+  return { title, detail };
+};
+
+/** What an outcome that wasn't confirmed says; null when it was, or there is nothing to say. */
+function outcomeFailure(outcome: ActionOutcome<unknown>): FailureWords | null {
   if (outcome.kind === "confirmed") return null;
   const refused = refusals.get(outcome);
-  if (refused !== undefined) return refused;
-  return outcome.issue === null ? null : presentClientIssue(outcome.issue).title;
+  if (refused !== undefined) return { title: refused, detail: null };
+  return outcome.issue === null ? null : said(outcome.issue);
+}
+
+/** What an unconfirmed outcome says, in one line for beside its control. */
+export function outcomeWords(outcome: ActionOutcome<unknown>): string | null {
+  const failure = outcomeFailure(outcome);
+  return failure && failureSentence(failure);
 }
 
 /** A read's own failure, in its own words: never the connection's. */
 export function readWords(issue: ClientIssue | null | undefined): string | null {
-  return issue ? presentClientIssue(issue).title : null;
+  return issue ? failureSentence(presentClientIssue(issue)) : null;
 }
 
-/** For an action whose control is gone by the time it answers: only then a toast. */
-export function toastOutcome(toast: { readonly error: (message: string) => void }) {
+type FailedPopUp = Pick<PopUps, "failed">;
+
+/** For an action whose control is gone by the time it answers: only then a pop-up. */
+export function popUpOutcome(popUps: FailedPopUp) {
   return (outcome: ActionOutcome<unknown>): void => {
-    const words = outcomeWords(outcome);
-    if (words) toast.error(words);
+    const failure = outcomeFailure(outcome);
+    if (failure) popUps.failed(failure);
   };
 }
 
@@ -262,7 +278,7 @@ export async function runRead<T>(
     if (state && (state.phase !== "ready" || state.network === "offline"))
       return { ok: false, words: null };
     const issue = clientIssue(error, { operation: "read", label: spec.resource });
-    return { ok: false, words: issue ? presentClientIssue(issue).title : null };
+    return { ok: false, words: readWords(issue) };
   }
 }
 
@@ -310,15 +326,20 @@ export async function act<O>(
  * confirmed action into a failure, and never shows an exception's text.
  */
 export function failureWords(reason: unknown): string | null {
-  if (reason instanceof Refusal) return reason.words;
-  return reason instanceof ActionNotDone ? outcomeWords(reason.outcome) : null;
+  const failure = actFailure(reason);
+  return failure && failureSentence(failure);
 }
 
-/** `failureWords` as a toast, for an action whose control is gone by its answer. */
-export function toastFailure(toast: { readonly error: (message: string) => void }) {
+function actFailure(reason: unknown): FailureWords | null {
+  if (reason instanceof Refusal) return { title: reason.words, detail: null };
+  return reason instanceof ActionNotDone ? outcomeFailure(reason.outcome) : null;
+}
+
+/** `failureWords` as a pop-up, for an action whose control is gone by its answer. */
+export function popUpFailure(popUps: FailedPopUp) {
   return (reason: unknown): void => {
-    const words = failureWords(reason);
-    if (words) toast.error(words);
+    const failure = actFailure(reason);
+    if (failure) popUps.failed(failure);
   };
 }
 
@@ -333,22 +354,23 @@ export function refusalReason(reason: unknown): string | null {
 }
 
 /**
- * A toast for a failure whose control is gone, from work that did not run
- * through `act`: classified once by the shared presenter, never its own text.
+ * A pop-up for a failure whose control is gone, from work that did not run through `act`:
+ * classified once by the shared presenter, never its own text. `action` is the whole verb
+ * phrase, as "Couldn’t {action}." says it.
  */
-export function toastError(
-  toast: { readonly error: (message: string) => void },
-  label = "do this",
-) {
+export function popUpError(popUps: FailedPopUp, action: string) {
   return (reason: unknown): void => {
     if (reason instanceof ActionNotDone || reason instanceof Refusal) {
-      toastFailure(toast)(reason);
+      popUpFailure(popUps)(reason);
       return;
     }
-    const issue = clientIssue(reason, { operation: "action", label });
-    if (issue) toast.error(presentClientIssue(issue).title);
+    const issue = clientIssue(reason, { operation: "action", label: action });
+    if (issue) popUps.failed(said(issue));
   };
 }
+
+/** `popUpError` with the layer already held: what a screen is handed to say a failure with. */
+export type ReportFailure = (action: string) => (error: unknown) => void;
 
 const pendingDisposals = new WeakMap<object, ReturnType<typeof setTimeout>>();
 
@@ -387,7 +409,8 @@ export const requestAnswer = {
  */
 export function presentFailure(
   reason: unknown,
-  label = "do this",
+  /** The whole verb phrase, as "Couldn’t {label}." says it. */
+  label: string,
   done?: string,
   happened?: string,
 ): string {
@@ -395,7 +418,12 @@ export function presentFailure(
   if (reason instanceof ActionNotDone) return outcomeWords(reason.outcome) ?? "";
   const issue = clientIssue(reason, { operation: "action", label });
   return issue
-    ? presentClientIssue({ ...issue, ...(done ? { done } : {}), ...(happened ? { happened } : {}) })
-        .title
+    ? failureSentence(
+        presentClientIssue({
+          ...issue,
+          ...(done ? { done } : {}),
+          ...(happened ? { happened } : {}),
+        }),
+      )
     : "";
 }

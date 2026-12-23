@@ -90,7 +90,6 @@ describe("notifications bridge methods", () => {
     const homeA = createId("deployment");
     const homeB = createId("deployment");
     const originA = desktopHomeUiOrigin(homeA);
-    const badgeCount = vi.fn();
     const context = {
       options: {
         bridgeToken: "b".repeat(43),
@@ -100,7 +99,6 @@ describe("notifications bridge methods", () => {
         },
         notifications: {
           openSettings: async () => undefined,
-          badgeCount,
         },
       },
     } as unknown as DesktopBridgeContext;
@@ -111,7 +109,7 @@ describe("notifications bridge methods", () => {
     const makeEvent = () => ({ sender, senderFrame: frame }) as unknown as IpcMainInvokeEvent;
 
     handler(makeEvent(), { bridgeToken: "b".repeat(43), input: { count: 3 } });
-    expect(badgeCount).toHaveBeenCalledExactlyOnceWith(3, homeA);
+    expect(appMock.setBadgeCount).toHaveBeenCalledExactlyOnceWith(3);
     expect(() =>
       handler(makeEvent(), {
         bridgeToken: "b".repeat(43),

@@ -25,7 +25,7 @@ import {
   HttpHostClient,
   hostMessageOutbox,
   createMessageOutboxStorage,
-  enqueueDraftReply,
+  enqueueDraft,
   messageStorageFingerprint,
   type HostClient,
 } from "@opensteer/client/host";
@@ -63,7 +63,7 @@ import { createDeploymentCredentials } from "./deployment-credentials.js";
 import { getMobileMediaHost } from "../browser/media-host-registry.js";
 import { createHostNetwork } from "../platform/host-network.js";
 import { phoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
-import { newTaskDraftKey, threadDraftRevision } from "./thread-drafts.js";
+import { threadDraftRevision } from "./thread-drafts.js";
 import { offlineAttachment as fixture } from "../../test-support/offline-attachment.js";
 import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
@@ -827,6 +827,41 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     },
   );
 
+  it("signs back in without a browser once a phone locked at launch is unlocked", async () => {
+    const saved = new MemorySecureStore();
+    await createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore: saved }).write(
+      "account",
+      JSON.stringify(legacyAccountCredential()),
+    );
+    // A new launch: the same Keychain, and nothing of it in memory yet.
+    const secureStore = new MemorySecureStore();
+    for (const key of saved.keys) secureStore.put(key, saved.peek(key)!);
+    let locked = true;
+    const read = secureStore.getItemAsync.bind(secureStore);
+    vi.spyOn(secureStore, "getItemAsync").mockImplementation(async (...input) => {
+      if (locked) throw new Error("User interaction is not allowed.");
+      return read(...input);
+    });
+    const port = testPort({ held: false, realCredentials: true });
+    const { client } = open(port.factory, undefined, {
+      accountOrigin,
+      records: createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore }),
+    });
+    try {
+      await client.initialize();
+      expect(client.getSnapshot().account.account.status).toBe("error");
+      const browser = vi.spyOn(client.oauth, "beginAccountSignIn");
+      // Whatever launch was still reading has met the lock.
+      await client.oauth.state();
+      locked = false;
+      await client.signInAccount();
+      expect(browser).not.toHaveBeenCalled();
+      expect((await client.oauth.state()).account.status).toBe("signed-in");
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("rechecks Account sign-in when a connection changes source on the same route", async () => {
     const port = testPort({ held: false, realCredentials: true });
     const { client } = open(port.factory, undefined, { accountOrigin });
@@ -1429,6 +1464,44 @@ describe("MobileClient startup selection", () => {
       expect(await records.read(`personal.${serverId}`)).toBeNull();
     } finally {
       client.dispose();
+    }
+  });
+
+  it("lets go of a login and all it saved when this phone was removed while the app was closed", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const records = createSecureRecordStore({
+      keyPrefix: "opensteer.auth",
+      secureStore: new MemorySecureStore(),
+    });
+    let removed: string | null = null;
+    const iphoneApps: IphoneAppsOwner = {
+      enrolledDeploymentId: () => null,
+      removedDeploymentId: () => removed,
+      stop: () => null,
+      tellHost: async () => "unconfirmed",
+      sessionBound: () => false,
+      onRemoved: () => () => {},
+    };
+    for (removed of [null, serverId]) {
+      await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
+      const port = testPort({ held: true });
+      const { client } = open(port.factory, files, { iphoneApps, records });
+      try {
+        await client.catalog.upsertAndSelect(connectComputer(1));
+        await client.initialize();
+        // The Home itself stays listed: Set up again signs this phone back in.
+        expect(client.getSnapshot().rows).toHaveLength(1);
+        const login = await records.read(`personal.${serverId}`);
+        if (removed) expect(login).toBeNull();
+        else expect(login).toContain(personalSession().token);
+        expect(port.streamCleared.length > 0).toBe(removed !== null);
+        if (removed) {
+          expect(port.attached).toEqual([]);
+          expect(files.text("/private/signed-out.json")).toContain(serverId);
+        }
+      } finally {
+        client.dispose();
+      }
     }
   });
 
@@ -3362,7 +3435,7 @@ describe("MobileClient per-deployment sign out", () => {
  * - J2: a Host that cannot be told holds up or undoes the sign-out, or the
  *   person is never told the Host still lists the iPhone.
  */
-describe("MobileClient other computers' attention", () => {
+describe("MobileClient other computers' names", () => {
   const otherComputer = () =>
     asInput(
       testDeploymentConnection({
@@ -3372,8 +3445,11 @@ describe("MobileClient other computers' attention", () => {
       }),
     );
 
-  it.each([false, true])("reads scoped attention for a verified computer (%s)", async (devices) => {
-    const input = vi.fn(async () => ({ ok: true, data: { needsYou: 1, unread: false } }));
+  it.each([false, true])("reads a verified computer's name (%s)", async (devices) => {
+    const input = vi.fn(async () => ({
+      ok: true,
+      data: { homeName: "Mac mini" },
+    }));
     const port = testPort({
       held: true,
       verification: { status: "compatible", capabilities: devices ? ["devices-v1"] : [] },
@@ -3389,7 +3465,7 @@ describe("MobileClient other computers' attention", () => {
     await client.catalog.upsertAndSelect(connectComputer(1));
     await client.catalog.upsert(otherComputer());
     await client.initialize();
-    await client.readAttention(otherId);
+    await client.readHomeName(otherId);
     expect(input).toHaveBeenCalledWith({ deviceAccessRequests: "include" });
     client.dispose();
   });
@@ -3406,14 +3482,10 @@ describe("MobileClient other computers' attention", () => {
     expect(selection.deploymentId).toBe(serverId);
     const before = port.attached.length;
 
-    expect(await client.readAttention(serverId)).toBeNull();
+    expect(await client.readHomeName(serverId)).toBeNull();
     expect(port.attached).toHaveLength(before);
 
-    await expect(client.readAttention(otherId)).resolves.toEqual({
-      homeName: "Mac mini",
-      needsYou: expect.any(Number),
-      unread: expect.any(Boolean),
-    });
+    await expect(client.readHomeName(otherId)).resolves.toBe("Mac mini");
     expect(port.attached.slice(before).map(({ deploymentId }) => deploymentId)).toEqual([otherId]);
     expect(port.disposed).toEqual([otherId]);
     expect(client.getSnapshot().selection.deploymentId).toBe(selection.deploymentId);
@@ -3441,7 +3513,7 @@ describe("MobileClient other computers' attention", () => {
     await client.catalog.upsert(otherComputer());
     await client.initialize();
     await settle();
-    await expect(client.readAttention(otherId, 20)).resolves.toBeNull();
+    await expect(client.readHomeName(otherId, 20)).resolves.toBeNull();
     expect(port.disposed).toEqual([otherId]);
     client.dispose();
 
@@ -3449,7 +3521,7 @@ describe("MobileClient other computers' attention", () => {
     const second = open(signedOut.factory).client;
     await second.catalog.upsert(otherComputer());
     await second.initialize();
-    await expect(second.readAttention(otherId)).resolves.toBeNull();
+    await expect(second.readHomeName(otherId)).resolves.toBeNull();
     expect(signedOut.attached).toEqual([]);
     second.dispose();
   });
@@ -4494,6 +4566,29 @@ describe("MobileClient and this iPhone's apps", () => {
     expect(await client.sessions.load(DeploymentIdSchema.parse(serverId))).toBeNull();
     const row = client.getSnapshot().rows.find((candidate) => candidate.deploymentId === serverId);
     expect(row?.status).toBe("needs-sign-in");
+    client.dispose();
+  });
+
+  it("awaits OAuth revocation on explicit signOut of a bound phone, while markRemoved does not", async () => {
+    const port = testPort({ held: false, realCredentials: true });
+    const iphone = boundOwner(serverId);
+    const { client } = open(port.factory, undefined, { iphoneApps: iphone.owner });
+    const home = testDeploymentConnection({ home: true, deploymentId: serverId });
+    await client.catalog.upsertAndSelect(asInput(home));
+    await client.initialize();
+    await client.select(serverId);
+    await settle();
+
+    const signOutHost = vi
+      .spyOn(client.oauth, "signOutHost")
+      .mockRejectedValueOnce(new Error("Revocation unconfirmed"))
+      .mockResolvedValueOnce({ status: "signed-out" } as never);
+
+    await expect(client.signOut(serverId)).rejects.toThrow("Revocation unconfirmed");
+    expect(signOutHost).toHaveBeenNthCalledWith(1, expect.anything(), { removed: false });
+
+    await client.markRemoved(serverId);
+    expect(signOutHost).toHaveBeenNthCalledWith(2, expect.anything(), { removed: true });
     client.dispose();
   });
 
@@ -5822,11 +5917,12 @@ it("wakes the selected connection before waiting on an app-focus directory refre
   }
 });
 
-it.each(["background", "freeze"] as const)(
+it.each(["background", "freeze", "inactive"] as const)(
   "flushes pending drafts and checkpoints on %s without a debounce timer",
   async (event) => {
     const background = new Set<() => void>();
     const freeze = new Set<() => void>();
+    const inactive = new Set<() => void>();
     const flushSavedState = vi.fn();
     const { client, privateFiles } = open(
       testPort({
@@ -5849,6 +5945,10 @@ it.each(["background", "freeze"] as const)(
             freeze.add(listener);
             return () => freeze.delete(listener);
           },
+          onInactive: (listener) => {
+            inactive.add(listener);
+            return () => inactive.delete(listener);
+          },
         },
       },
     );
@@ -5867,7 +5967,7 @@ it.each(["background", "freeze"] as const)(
         },
       );
       expect(await privateFiles.readFile("/private/drafts.json", 16_384)).toBeNull();
-      for (const listener of event === "background" ? background : freeze) listener();
+      for (const listener of { background, freeze, inactive }[event]) listener();
       await edit;
       const stored = (await privateFiles.readFile("/private/drafts.json", 16_384))!;
       expect(new TextDecoder().decode(stored)).toContain("held before suspension");
@@ -6351,7 +6451,7 @@ describe("mobile offline attachment", () => {
     idempotencyKey: id,
   });
 
-  it("sends a pre-upgrade reply, first message and queue after a new Host session", async () => {
+  it("sends a pre-upgrade reply and queue after a new Host session", async () => {
     const { client, selection, verifyEpoch, threadId, deploymentId, files } = await fixture(
       true,
       true,
@@ -6366,14 +6466,7 @@ describe("mobile offline attachment", () => {
     const { drafts } = client;
     await drafts.writeDraft(deploymentId, viewerId, threadId, "reply");
     const revision = threadDraftRevision(drafts.readDraft(deploymentId, viewerId, threadId))!;
-    await drafts.bindReply(saved, threadId, revision);
-    const draftKey = newTaskDraftKey("home");
-    await drafts.claimTaskStart(deploymentId, viewerId, draftKey, {
-      threadId: draftKey,
-      ownerScope: key,
-      text: "first",
-      idempotencyKey: "first",
-    });
+    await drafts.bindSend(saved, threadId, revision);
     const folder = "/private/message-outbox";
     await files.ensureDirectory(folder);
     // Write the shipped record format independently of the current scope builder.
@@ -6410,43 +6503,41 @@ describe("mobile offline attachment", () => {
     await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
     expect(host.getSnapshot().sessionId).not.toBe(previousSession);
     const scope = host.connection.getSnapshot().scope!;
-    const reply = await enqueueDraftReply(outbox, scope, message(threadId, "reply"), {
+    const reply = await enqueueDraft(outbox, scope, message(threadId, "reply"), {
+      target: threadId,
       revision,
       assertCurrent: () => expect(clientScopeKey(host.connection.getSnapshot().scope)).toBe(key),
-      bindDraft: () => drafts.bindReply(scope, threadId, revision),
-    });
-    const held = await drafts.bindTaskStartLogin(
-      deploymentId,
-      viewerId,
-      draftKey,
-      "first",
-      clientScopeKey(scope)!,
-    );
-    expect(held?.ownerScope).toBe(key);
-    await outbox.enqueue(message(threadId, held!.idempotencyKey), {
-      expectedLogin: scope,
-      handoff: true,
+      bindDraft: () => drafts.bindSend(scope, threadId, revision),
     });
     await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
     expect(
       dispatch.mock.calls.map(
         ([command]) => command.type === "thread.sendMessage" && command.idempotencyKey,
       ),
-    ).toEqual(["queued", "offline", reply, "first"]);
+    ).toEqual(["queued", "offline", reply]);
   });
 
   it.each(["connection", "sidebar", "open"] as const)(
     "rebuilds after access lost on %s retry",
     async (retry) => {
-      const { client, selection, verifyEpoch, openWebSocket, threadId, deploymentId } =
-        await fixture();
+      const {
+        client,
+        selection,
+        verifyEpoch,
+        openWebSocket,
+        threadId,
+        deploymentId,
+        clearPhoneBrowser,
+      } = await fixture();
       verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
       const connection = selection().session!.connection;
       connection.retry();
       await vi.waitFor(() => expect(connection.getSnapshot().phase).toBe("ready"));
       const old = selection().hostClient!;
+      expect(clearPhoneBrowser).not.toHaveBeenCalled();
       openWebSocket.mock.results.at(-1)!.value.emit("close", { code: 4403 });
       await vi.waitFor(() => expect(connection.getSnapshot().issue?.code).toBe("access-lost"));
+      expect(clearPhoneBrowser).toHaveBeenCalledWith(deploymentId);
       expect(selection().hostClient).toBeNull();
       expect(connection.getSnapshot().scope).toBeNull();
       if (retry === "connection") connection.retry();
@@ -6515,6 +6606,114 @@ describe("mobile offline attachment", () => {
     );
     (next.selection().hostClient as HttpHostClient).flushSavedState();
     await vi.waitFor(async () => expect(await next.cache.latestShell(deploymentId)).not.toBeNull());
+  });
+
+  /** A phone that listed its tabs from the Home, then was killed; and its files. */
+  async function usedPhone() {
+    const first = await fixture();
+    first.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    first.selection().session!.connection.retry();
+    const host = () => first.selection().hostClient as HttpHostClient;
+    await vi.waitFor(() => expect(host()?.getSnapshot().tabs.complete).toBe(true));
+    const { rows, strip } = host().getSnapshot().tabs;
+    const ordered = strip.ordered.filter((id) => rows.get(id)!.profile !== null);
+    const { user } = host().getSnapshot();
+    host().flushSavedState();
+    await vi.waitFor(async () => expect(await savedTabs(first.files)).toHaveLength(1));
+    first.client.dispose();
+    return { files: first.files, ordered, userId: user!.id };
+  }
+  type Files = Awaited<ReturnType<typeof fixture>>["files"];
+  /** The header of each saved list of tabs, which names whose it is. */
+  const savedTabs = async (files: Files) =>
+    (await files.listFiles("/checkpoints"))
+      .map((name) => files.text(`/checkpoints/${name}`)!.split("\n")[0]!)
+      .filter((header) => header.includes('\\"tabs\\"'));
+  const restarted = (files: Files) => fixture(false, true, undefined, undefined, undefined, files);
+
+  it("lists this phone's tabs after a restart that reaches no Home", async () => {
+    const { files, ordered } = await usedPhone();
+    const next = await restarted(files);
+    await next.client.waitForInitialShell();
+    const { tabs, user } = next.selection().hostClient!.getSnapshot();
+    expect(user).not.toBeNull();
+    expect(tabs.strip.ordered).toEqual(ordered);
+    expect(next.fetch).not.toHaveBeenCalled();
+    expect(next.openWebSocket).not.toHaveBeenCalled();
+    // Kept under the checkpoint root, outside backups, and nowhere among the phone's documents.
+    for (const name of await files.listFiles(files.root))
+      expect(files.text(`${files.root}/${name}`)).not.toContain(ordered[0]);
+  });
+
+  it.each(["signs out", "removes the Home"] as const)(
+    "erases its tabs when the person %s, though one was closed as they did",
+    async (how) => {
+      const { files, ordered } = await usedPhone();
+      const next = await restarted(files);
+      await next.client.waitForInitialShell();
+      const host = next.selection().hostClient as HttpHostClient;
+      const write = files.writeFileAtomic.bind(files);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.spyOn(files, "writeFileAtomic").mockImplementation(async (path, content) => {
+        if (path.startsWith("/checkpoints/") && !path.endsWith("fences.json")) {
+          entered.resolve();
+          await release.promise;
+        }
+        return write(path, content);
+      });
+      const tabs = host.getSnapshot().tabs;
+      tabs.updateDeviceTabs((d) => d.close(tabs.get(ordered[0]!)!));
+      host.flushSavedState();
+      await entered.promise;
+      const leaving =
+        how === "signs out"
+          ? next.client.signOut(next.deploymentId)
+          : next.client.remove(next.deploymentId);
+      // The phone can't reach the Home to end the session there; here it ends all the same.
+      tabs.updateDeviceTabs((d) => d.close(tabs.get(ordered[1]!)!));
+      host.flushSavedState();
+      release.resolve();
+      await leaving.catch(() => undefined);
+      await vi.waitFor(async () => expect(await savedTabs(files)).toEqual([]));
+      next.client.dispose();
+      const after = await restarted(files);
+      await after.client.waitForInitialShell();
+      expect(await savedTabs(files)).toEqual([]);
+      expect(after.attached.at(-1)?.getSnapshot().tabs.rows.size ?? 0).toBe(0);
+    },
+  );
+
+  it("shows nobody the tabs of the person before them", async () => {
+    const { files, userId } = await usedPhone();
+    const next = await restarted(files);
+    await next.client.waitForInitialShell();
+    const host = next.selection().hostClient!;
+    expect(host.getSnapshot().tabs.rows.size).toBeGreaterThan(0);
+    const other = createId("user");
+    const shell = next.home.client.scopedShell.bind(next.home.client);
+    vi.spyOn(next.home.client, "scopedShell").mockImplementation((through) => {
+      const cut = shell(through)!;
+      return {
+        ...cut,
+        viewerId: other,
+        session: { ...cut.session!, user: { ...cut.session!.user, id: other } },
+      };
+    });
+    next.home.publish("999999");
+    const seen: { user: string | undefined; tabs: number }[] = [];
+    host.subscribe(() => {
+      const { tabs, user } = host.getSnapshot();
+      seen.push({ user: user?.id, tabs: tabs.rows.size });
+    });
+    next.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.getSnapshot().user?.id).toBe(other));
+    const arrived = seen.find(({ user }) => user === other);
+    expect(arrived?.tabs).toBe(0);
+    await vi.waitFor(async () =>
+      expect((await savedTabs(files)).some((header) => header.includes(userId))).toBe(false),
+    );
   });
 
   it("keeps an offline client hidden during a slow sign-out even on reconnect", async () => {
@@ -6848,7 +7047,8 @@ describe("mobile offline attachment", () => {
   it.each(["host-too-old", "client-too-old", "identity-mismatch"] as const)(
     "retains the saved shell on disk only for an update after %s",
     async (verdict) => {
-      const { selection, verifyEpoch, cache, deploymentId, authorization } = await fixture();
+      const { selection, verifyEpoch, cache, deploymentId, authorization, clearPhoneBrowser } =
+        await fixture();
       await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
       const old = selection().hostClient!;
       const atClear: (HostClient | null)[] = [];
@@ -6866,6 +7066,9 @@ describe("mobile offline attachment", () => {
       const shell = await cache.latestShell(deploymentId);
       expect(shell === null).toBe(verdict === "identity-mismatch");
       expect(atClear).toEqual(verdict === "identity-mismatch" ? [null] : []);
+      expect(clearPhoneBrowser.mock.calls).toEqual(
+        verdict === "identity-mismatch" ? [[deploymentId]] : [],
+      );
     },
   );
 
@@ -7079,7 +7282,7 @@ describe("mobile verification boundary", () => {
         await client.catalog.upsert(connectComputer(1));
         await client.catalog.upsert(asInput(testDeploymentConnection({ deploymentId: otherId })));
         await client.initialize();
-        if (path === "attention") expect(await client.readAttention(serverId)).toBeNull();
+        if (path === "attention") expect(await client.readHomeName(serverId)).toBeNull();
         else if (path === "revoke")
           await expect(client.signOut(serverId)).rejects.toMatchObject({
             reason: "identity-mismatch",

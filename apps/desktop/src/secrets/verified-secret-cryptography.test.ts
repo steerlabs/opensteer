@@ -33,38 +33,32 @@ describe("VerifiedDesktopSecretCryptography", () => {
     ).resolves.toBe(false);
   });
 
-  it("retries after a failure and shares a successful verification", async () => {
+  it("asks once per process, as Electron does, and reports a refusal once", async () => {
     const cryptography = delegate();
-    let unlocked = false;
-    cryptography.encryptStringAsync = vi.fn(async (plaintext) => {
-      if (!unlocked) throw new Error("login keychain is locked");
-      return Buffer.from(plaintext, "utf8");
+    cryptography.encryptStringAsync = vi.fn(async () => {
+      throw new Error("login keychain is locked");
     });
-    const verified = new VerifiedDesktopSecretCryptography(cryptography);
+    const onVerificationFailure = vi.fn();
+    const verified = new VerifiedDesktopSecretCryptography(cryptography, {
+      onVerificationFailure,
+    });
 
     await expect(verified.isAsyncEncryptionAvailable()).resolves.toBe(false);
-    unlocked = true;
-    await expect(
-      Promise.all([verified.isAsyncEncryptionAvailable(), verified.isAsyncEncryptionAvailable()]),
-    ).resolves.toEqual([true, true]);
-    await expect(verified.isAsyncEncryptionAvailable()).resolves.toBe(true);
-    expect(cryptography.encryptStringAsync).toHaveBeenCalledTimes(2);
+    await expect(verified.isAsyncEncryptionAvailable()).resolves.toBe(false);
+    expect(cryptography.encryptStringAsync).toHaveBeenCalledOnce();
+    expect(onVerificationFailure).toHaveBeenCalledOnce();
   });
-  it("bounds an unresolved readiness probe and retries without releasing the old probe", async () => {
-    vi.useFakeTimers();
+
+  it("shares one probe between everyone who asks while the key is on its way", async () => {
     const cryptography = delegate();
-    vi.spyOn(cryptography, "isAsyncEncryptionAvailable").mockImplementationOnce(
-      () => new Promise<boolean>(() => {}),
-    );
+    const key = Promise.withResolvers<boolean>();
+    vi.mocked(cryptography.isAsyncEncryptionAvailable).mockReturnValue(key.promise);
     const verified = new VerifiedDesktopSecretCryptography(cryptography);
-    try {
-      const first = verified.isAsyncEncryptionAvailable();
-      await vi.advanceTimersByTimeAsync(5_000);
-      await expect(first).resolves.toBe(false);
-      await expect(verified.isAsyncEncryptionAvailable()).resolves.toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+
+    const answers = [verified.isAsyncEncryptionAvailable(), verified.isAsyncEncryptionAvailable()];
+    key.resolve(true);
+    await expect(Promise.all(answers)).resolves.toEqual([true, true]);
+    expect(cryptography.encryptStringAsync).toHaveBeenCalledOnce();
   });
 });
 

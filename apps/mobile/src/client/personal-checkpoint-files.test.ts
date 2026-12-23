@@ -92,7 +92,7 @@ test("unreadable denial state preserves files but refuses reads and writes until
   vi.spyOn(files, "listFiles").mockRejectedValueOnce(new Error("Documents unavailable"));
   const denials = checkpointDenials(files, async () => {});
   const storage = fileCheckpointStorage(files, directory, denials.guard(signedIn("login-1")));
-  expect(await storage.read(key("shell"))).toBeNull();
+  await expect(storage.read(key("shell"))).rejects.toThrow("could not be read");
   expect(await storage.write(key("new"), "private", guard)).toBe(false);
   expect(await onDisk(files)).toEqual(before);
   await denials.retry();
@@ -271,7 +271,8 @@ test("a Keychain error during the sweep preserves every file and is asked again 
   expect(await reopened.list()).toHaveLength(3);
   expect(lookup).toHaveBeenCalledTimes(1);
   expect(remove).not.toHaveBeenCalled();
-  expect(await reopened.read(key("shell"))).toBeNull();
+  // Not the same as nothing saved: that would be written over.
+  await expect(reopened.read(key("shell"))).rejects.toThrow("could not be read");
   expect(await reopened.write(key("shell"), record("new"), guard)).toBe(false);
   expect(await onDisk(fs)).toEqual(before);
   expect(lookup).toHaveBeenCalledTimes(3);
@@ -297,7 +298,7 @@ test("unavailable fences block reads, writes and clears until the existing fence
   const writes = vi.spyOn(fs, "writeFileAtomic");
   const storage = fileCheckpointStorage(fs, directory, signedIn("login-1"));
   expect(await storage.list()).toEqual([]);
-  expect(await storage.read(key("shell"))).toBeNull();
+  await expect(storage.read(key("shell"))).rejects.toThrow("temporarily unreadable");
   expect(await storage.write(key("shell"), record("stale"), guard)).toBe(false);
   await expect(storage.fences()).rejects.toThrow("temporarily unreadable");
   await expect(storage.clear(() => true, viewer)).rejects.toThrow("temporarily unreadable");
@@ -310,6 +311,31 @@ test("unavailable fences block reads, writes and clears until the existing fence
   expect(await storage.write(key("shell"), record("fresh"), { ...guard, fence: 4 })).toBe(true);
   expect(new TextDecoder().decode((await read(path, 4096))!)).toBe(before);
 });
+
+test.each(["its header", "all of it"] as const)(
+  "a record is there again once %s can be read, and is never taken for a missing one",
+  async (part) => {
+    const fs = new MemoryPrivateFilesystem();
+    await saved(fs);
+    const read = fs.readFile.bind(fs);
+    const failing = vi.spyOn(fs, "readFile").mockImplementation(async (path, maxBytes) => {
+      if (!path.endsWith("fences.json")) throw new Error("The file is protected.");
+      return read(path, maxBytes);
+    });
+    const storage = fileCheckpointStorage(fs, directory, signedIn("login-1"), {
+      ...(part === "all of it" && {
+        readHeader: async (path, maxHeaderBytes) => {
+          const file = (await read(path, 2 * 1024 * 1024))!;
+          return { prefix: file.subarray(0, maxHeaderBytes), size: file.byteLength };
+        },
+      }),
+    });
+    await expect(storage.read(key("shell"))).rejects.toThrow();
+    expect(await storage.read(key("never saved"))).toBeNull();
+    failing.mockRestore();
+    expect(await storage.read(key("shell"))).toBe(record("shell"));
+  },
+);
 
 test("sweeps a large body through the bounded header reader without decoding its contents", async () => {
   const fs = new MemoryPrivateFilesystem();
