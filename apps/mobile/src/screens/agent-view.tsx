@@ -52,7 +52,7 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 export type AgentViewScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
   readonly connectionId: string;
-  /** The ask a notification or Needs you opened the view for: the view opens at it. */
+  /** The ask a notification or a pop-up opened the view for: the view opens at it. */
   readonly requestId?: string;
 }>;
 
@@ -167,7 +167,7 @@ function AgentView(props: {
   useEffect(() => {
     notifications.readingLatest(shown, navigationFocused && !sidebarVisible && readingLatest);
   }, [navigationFocused, notifications, readingLatest, shown, sidebarVisible]);
-  // Opened for one ask (a notification, Needs you), the view opens at it and keeps it in view
+  // Opened for one ask (a notification, a pop-up), the view opens at it and keeps it in view
   // while the history above it loads, until the reader scrolls on their own.
   const focus = useRef(requestId);
   const askAt = useRef(new Map<string, number>());

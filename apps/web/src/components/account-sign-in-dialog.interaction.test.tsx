@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TabId } from "@opensteer/core";
 import type { AccountSignInFlow, AccountSignInState } from "@opensteer/client/host";
 import { AccountSignInAside, AccountSignInDialog } from "./account-sign-in-dialog.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -348,7 +349,9 @@ describe("while the person is in the Home's browser tab", () => {
     roots.push(root);
     await act(async () =>
       root.render(
-        <AccountSignInAside flow={flowAt(state)} title="Sign in to Antigravity" {...handlers} />,
+        <PopUpProvider>
+          <AccountSignInAside flow={flowAt(state)} title="Sign in to Antigravity" {...handlers} />
+        </PopUpProvider>,
       ),
     );
     return handlers;
@@ -365,10 +368,11 @@ describe("while the person is in the Home's browser tab", () => {
 
   it("keeps the sign-in going, and can go back or cancel", async () => {
     const handlers = await aside(waiting);
-    expect(document.body.textContent).toContain("finish signing in in the browser tab");
+    expect(document.body.textContent).toContain("Finish signing in in the browser tab.");
     expect(handlers.onReturn).not.toHaveBeenCalled();
-    const buttons = [...document.querySelectorAll("button")];
-    await act(async () => buttons.find((item) => item.textContent === "Cancel")?.click());
+    const back = document.querySelector<HTMLElement>(".pop-up__action");
+    expect(back?.textContent).toBe("Back to sign-in");
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Close"]')?.click());
     expect(handlers.onCancel).toHaveBeenCalledTimes(1);
   });
 

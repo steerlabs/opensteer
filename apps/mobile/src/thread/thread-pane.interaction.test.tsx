@@ -1,6 +1,6 @@
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import type { MediaSubscribeTarget } from "@opensteer/media";
-import type { HostSnapshot, NamedPlace } from "@opensteer/client/host";
+import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -19,6 +19,7 @@ import {
   disposeMessageOutbox,
   createMessageOutboxStorage,
   hostMessageOutbox,
+  newTaskExecution,
   placeList,
   RunPlaceStore,
   toMessageEntry,
@@ -281,7 +282,12 @@ vi.mock("react-native", async () => {
       }, [props.visible, props.onDismiss]);
       return <div data-modal-visible={props.visible !== false}>{props.children}</div>;
     },
-    ScrollView: ({ children }: Children) => <div>{children}</div>,
+    ScrollView: ({
+      accessibilityLabel,
+      children,
+    }: Children & { readonly accessibilityLabel?: string }) => (
+      <div aria-label={accessibilityLabel}>{children}</div>
+    ),
     KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
     PanResponder: { create: () => ({ panHandlers: {} }) },
     PixelRatio: { get: () => 3 },
@@ -830,6 +836,7 @@ vi.mock("../ui/composer-action.js", () => ({
     readonly disabled: boolean;
     readonly kind: "send" | "stop" | "resume";
     readonly label: string;
+    readonly longPress?: { readonly onPress: () => void };
     readonly onPress: () => void;
   }) => (
     <button
@@ -837,6 +844,7 @@ vi.mock("../ui/composer-action.js", () => ({
       data-kind={props.kind}
       disabled={props.disabled}
       onClick={props.onPress}
+      onContextMenu={props.longPress?.onPress}
     >
       {props.kind}
     </button>
@@ -1404,7 +1412,8 @@ function fakeHost(initial: FixtureHostSnapshot) {
   const dispatch = vi.fn(async (command: { readonly type: string; readonly sessionId?: string }) =>
     command.type === "integration.computer.session.stop"
       ? (await stopComputerSession({ sessionId: command.sessionId! }), { type: command.type })
-      : { type: command.type, message: { id: createId("message") } },
+      : // A new task the Host makes is this fixture's own one.
+        { type: command.type, message: { id: createId("message"), threadId: workId } },
   );
   const stopRun = vi.fn(async (_threadId: string) => undefined);
   const stopTask = vi.fn(async (_threadId: string) => undefined);
@@ -1454,7 +1463,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     save: vi.fn(async (_content: readonly object[]) => ({ editedAt: at, revision: 1 })),
     touch: vi.fn(),
   };
-  const queueViews = new WeakMap<ThreadInputQueue, ReturnType<typeof mockInputQueue>>();
+  const queueViews = new WeakMap<FixtureInputQueue, ReturnType<typeof mockInputQueue>>();
   const views = new Map<string, ReturnType<typeof buildTranscriptView>>();
   const noRows = [] as const;
   function buildTranscriptView(value: TranscriptFixtureSnapshot, id: string) {
@@ -2441,8 +2450,10 @@ describe("a voice conversation while Opensteer is replying", () => {
     const { container, headers } = await mount(host, conversationId);
 
     expect(occurrences(container, waiting.body)).toBe(1);
+    // Every sent message offers "Edit from here", which is not the queue's Edit.
+    const words = text(container).replaceAll("Edit from here", "");
     for (const control of queueControls) {
-      expect(text(container)).not.toContain(control);
+      expect(words).not.toContain(control);
       expect(hasButton(container, control)).toBe(false);
     }
     expect(container.querySelector('[aria-label="Queued messages"]')).toBeNull();
@@ -2519,7 +2530,7 @@ describe("a voice conversation while Opensteer is replying", () => {
     });
   });
 
-  it("sends what is typed beside an approval as a message, and leaves the approval to its buttons", async () => {
+  it("sends what is typed past an approval to the Home, which declines it and passes the words on", async () => {
     const chat = chatAtWork();
     const approval: Request = {
       callId: "call-approval",
@@ -2575,7 +2586,7 @@ describe("a voice conversation while Opensteer is replying", () => {
     expect(sent(host.dispatch)).toEqual(["thread.sendMessage"]);
     expect(host.dispatch.mock.calls[0]?.[0]).toMatchObject({
       content: [{ text: "Use the staging list instead", type: "text" }],
-      delivery: "queue",
+      delivery: "auto",
       threadId: conversationId,
       type: "thread.sendMessage",
     });
@@ -2632,7 +2643,7 @@ describe("a voice conversation while Opensteer is replying", () => {
     expect(sent(host.dispatch)).toEqual(["thread.sendMessage"]);
     expect(host.dispatch.mock.calls[0]?.[0]).toMatchObject({
       content: [{ text: "Try Friday instead", type: "text" }],
-      delivery: "queue",
+      delivery: "auto",
     });
   });
 });
@@ -3902,7 +3913,7 @@ describe("a conversation's own title in its bar", () => {
 
     expect(text(container)).toContain(conversationTitle);
     expect(hasButton(container, conversationTitle)).toBe(false);
-    expect(hasButton(container, "Retry")).toBe(false);
+    expect(hasButton(container, "Try again")).toBe(false);
   });
 
   // Ways the conversation's actions can go missing: its title answers a tap
@@ -4037,12 +4048,11 @@ describe("a phone carrying a steering decision from the previous release", () =>
           status: 409,
         });
       }
-      return { type: command.type, message: { id: createId("message") } };
+      return { type: command.type, message: { id: createId("message"), threadId: workId } };
     });
-    const { container, drafts } = await mount(host, conversationId, { files: previousRelease() });
+    const { container } = await mount(host, conversationId, { files: previousRelease() });
 
     expect(host.dispatch).not.toHaveBeenCalled();
-    expect(drafts.readTaskStart(deploymentId, userId, conversationId)).toBeNull();
     expect(container.querySelector('[aria-label="Message"]')).not.toBeNull();
 
     await type(container, "Message", "One more thing");
@@ -4083,7 +4093,6 @@ describe("a phone carrying a steering decision from the previous release", () =>
 
     // Nothing leaves the phone by itself, and the draft is whole.
     expect(host.dispatch).not.toHaveBeenCalled();
-    expect(drafts.readTaskStart(deploymentId, userId, conversationId)).toBeNull();
     expect(
       container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
     ).toBe(held.draftText);
@@ -4105,7 +4114,7 @@ describe("a phone carrying a steering decision from the previous release", () =>
             type: "artifact",
           },
         ],
-        delivery: "queue",
+        delivery: "auto",
         quotedMessageId: quote.messageId,
         threadId: conversationId,
         type: "thread.sendMessage",
@@ -4295,6 +4304,29 @@ describe("a task", () => {
     expect(button(container, "Stop the task").dataset["kind"]).toBe("stop");
     expect(hasButton(container, "Stop the reply")).toBe(false);
     expect(headers.at(-1)?.title).toBe(base.threads.find(({ id }) => id === workId)?.title);
+  });
+
+  it("queues on a held Send, and Stop takes its place", async () => {
+    const task = taskAtWork();
+    const host = fakeHost(
+      snapshotFor({
+        entries: task.entries,
+        run: { id: task.runId, status: "running" },
+        threadId: workId,
+      }),
+    );
+    const { container } = await mount(host, workId);
+    await type(container, "Message", "Then the fees");
+    const held = button(container, "Send message");
+    await act(async () => {
+      held.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    await settle();
+    expect(host.dispatch.mock.calls.map(([command]) => command)).toContainEqual(
+      expect.objectContaining({ delivery: "queue", type: "thread.sendMessage" }),
+    );
+    // The same button, so the press that queued still ends on it (`ComposerAction` ignores that).
+    expect(button(container, "Stop the task")).toBe(held);
   });
 
   it.each([false, true])(
@@ -4525,7 +4557,10 @@ describe("a task", () => {
       await settle();
       expect(body()).toBe(bubble);
     } finally {
-      ack.resolve({ type: "thread.sendMessage", message: { id: createId("message") } });
+      ack.resolve({
+        type: "thread.sendMessage",
+        message: { id: createId("message"), threadId: workId },
+      });
     }
   });
 
@@ -4580,7 +4615,10 @@ describe("a task", () => {
       await settle();
       expect(body()).toBe(bubble);
     } finally {
-      ack.resolve({ type: "thread.sendMessage", message: { id: createId("message") } });
+      ack.resolve({
+        type: "thread.sendMessage",
+        message: { id: createId("message"), threadId: workId },
+      });
     }
   });
 
@@ -5117,7 +5155,7 @@ describe("a task", () => {
       "resume",
     );
     await press(container, "Resume");
-    expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId);
+    expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId, undefined);
   });
 
   it("waits out a usage limit in the turn it stopped, and offers Resume once it has reset", async () => {
@@ -5215,7 +5253,7 @@ describe("paging back through a long task", () => {
       list.onScrollEndDrag?.();
     });
     expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(1);
-    await press(container, "Retry loading earlier messages");
+    await press(container, "Try loading earlier messages again");
     expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
     expect(rows(container).map(({ key }) => key)).toEqual([older.id, latest.id]);
     expect(container.textContent).not.toContain("Couldn’t load earlier messages.");
@@ -5448,7 +5486,7 @@ describe("renaming a task on a phone", () => {
         await client.load();
         const template = client.getSnapshot().threads.find((thread) => thread.purpose === "task")!;
         const seed = "Prepare the mobile launch with a detailed milestone schedule";
-        const thread = await client.createThread({
+        const thread = await client.seedTask({
           accessMode: template.accessMode,
           environmentId: template.environmentId,
           harnessInstanceId: template.harnessInstanceId,
@@ -6466,7 +6504,7 @@ describe("the Voice Thread", () => {
 });
 
 it("offers voice on Home's composer but not on a new task's", async () => {
-  const { FirstMessageComposer, firstMessageExecution } = await import("./first-message.js");
+  const { FirstMessageComposer } = await import("./first-message.js");
   const host = fakeHost({
     ...snapshotFor({ entries: [], run: null, threadId: workId }),
     voiceThreadId: null,
@@ -6484,8 +6522,7 @@ it("offers voice on Home's composer but not on a new task's", async () => {
     <VoiceContext value={voice.controller}>
       <FirstMessageComposer
         blocker={null}
-        held={false}
-        execution={firstMessageExecution(host.client.getSnapshot())}
+        execution={newTaskExecution(host.client.getSnapshot(), undefined)}
         hostClient={host.client}
         inputRef={{ current: null }}
         onChangeText={vi.fn()}
@@ -6689,7 +6726,7 @@ it("gives a focused reply the whole row, then restores the switch beside the sam
 });
 
 it("opens a resting first-message bar while what it carries has something to say, steps the dock aside, and counts a quote under +", async () => {
-  const { FirstMessageComposer, firstMessageExecution } = await import("./first-message.js");
+  const { FirstMessageComposer } = await import("./first-message.js");
   const { TabDockYieldContext } = await import("../shell/tab-dock-room.js");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   const { container, root } = await mount(host, workId);
@@ -6718,8 +6755,7 @@ it("opens a resting first-message bar while what it carries has something to say
     <TabDockYieldContext value={stepAside}>
       <FirstMessageComposer
         blocker={null}
-        held={false}
-        execution={firstMessageExecution(host.client.getSnapshot())}
+        execution={newTaskExecution(host.client.getSnapshot(), undefined)}
         hostClient={host.client}
         inputRef={{ current: null }}
         onChangeText={vi.fn()}
@@ -6791,9 +6827,6 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
   const { NewTaskPane } = await import("../screens/new-task.js");
   const page = includedPage();
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  const thread = host.client.getSnapshot().threads.find(({ id }) => id === workId)!;
-  const createThread = vi.fn(async () => thread);
-  Object.assign(host.client, { createThread });
   const drafts = createThreadDraftStore({
     filePath: "/private/new-task.json",
     now: () => new Date(at),
@@ -6857,16 +6890,16 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
       expect(send?.disabled).toBe(false);
       send!.click();
     });
-    expect(createThread).toHaveBeenCalledOnce();
-    expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
-    expect(flashes).toEqual([]);
     await settle();
-    expect(host.dispatch.mock.calls.map(([command]) => command)).toContainEqual(
+    expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
+    // The task drew it from what this phone sent, before its own transcript came back.
+    expect(flashes).toEqual([]);
+    expect(host.dispatch.mock.calls.map(([command]) => command)).toEqual([
       expect.objectContaining({
-        type: "thread.sendMessage",
-        content: expect.arrayContaining([page]),
+        type: "thread.start",
+        content: [{ type: "text", text: "Research this question" }, page],
       }),
-    );
+    ]);
   } finally {
     observer.disconnect();
   }
@@ -6875,12 +6908,8 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
 it("becomes the task as Send is pressed, before the Host has made it", async () => {
   const { NewTaskPane } = await import("../screens/new-task.js");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  const thread = host.client.getSnapshot().threads.find(({ id }) => id === workId)!;
-  let made!: () => void;
-  const createThread = vi.fn(
-    () => new Promise<typeof thread>((resolve) => (made = () => resolve(thread))),
-  );
-  Object.assign(host.client, { createThread });
+  const answer = Promise.withResolvers<Awaited<ReturnType<typeof host.dispatch>>>();
+  host.dispatch.mockReturnValueOnce(answer.promise);
   const { container, drafts, root } = await mount(host, workId);
   harness.activeHost = host.client;
   await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Compare quotes");
@@ -6901,12 +6930,18 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   expect(text(container)).toContain("What do you want to get done?");
 
   await press(container, "Send message");
-  expect(createThread).toHaveBeenCalledOnce();
+  await settle();
+  expect(sent(host.dispatch)).toEqual(["thread.start"]);
   expect(onStarted).not.toHaveBeenCalled();
   expect(text(container)).not.toContain("What do you want to get done?");
   expect(occurrences(container, "Compare quotes")).toBe(1);
 
-  await act(async () => made());
+  await act(async () =>
+    answer.resolve({
+      type: "thread.start",
+      message: { id: createId("message"), threadId: workId },
+    }),
+  );
   await settle();
   expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
   // Under the task fading in, this screen still shows what was sent.
@@ -6920,103 +6955,21 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   expect(occurrences(container, "Compare quotes")).toBe(0);
 });
 
-it("never saves a moment holding neither the words sent nor the message they became", async () => {
-  const { NewTaskPane } = await import("../screens/new-task.js");
-  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  Object.assign(host.client, { createThread: vi.fn(() => new Promise(() => undefined)) });
-  const files = new MemoryPrivateFilesystem();
-  const saved: string[] = [];
-  const write = files.writeFileAtomic.bind(files);
-  files.writeFileAtomic = async (path: string, content: Uint8Array | string) => {
-    saved.push(typeof content === "string" ? content : new TextDecoder().decode(content));
-    await write(path, content);
-  };
-  const { container, drafts, root } = await mount(host, workId, { files });
-  harness.activeHost = host.client;
-  await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Compare quotes");
-  await act(async () =>
-    root.render(
-      <NewTaskPane
-        groupId={null}
-        onGroup={() => undefined}
-        autoFocus={false}
-        deploymentId={deploymentId}
-        hostClient={host.client}
-        onStarted={() => true}
-        avoidKeyboard={false}
-      />,
-    ),
-  );
-  const first = saved.findIndex((content) => content.includes("Compare quotes"));
-  await press(container, "Send message");
-  await settle();
-  expect(drafts.readTaskStart(deploymentId, userId, newTaskDraftKey(newDraftId))?.text).toBe(
-    "Compare quotes",
-  );
-  expect(saved.slice(first).every((content) => content.includes("Compare quotes"))).toBe(true);
-});
-
-it("resumes New task creation under the same keys when Ask is opened again after a lost answer", async () => {
-  const { NewTaskPane } = await import("../screens/new-task.js");
-  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  const thread = host.client.getSnapshot().threads.find(({ id }) => id === workId)!;
-  const createThread = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("Connection lost"))
-    .mockResolvedValue(thread);
-  Object.assign(host.client, { createThread });
-  const { container, drafts, root } = await mount(host, workId);
-  await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Research this page");
-  const included = includedPage();
-  await drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [included]);
-  const draw = () => (
-    <NewTaskPane
-      groupId={null}
-      onGroup={() => undefined}
-      autoFocus={false}
-      deploymentId={deploymentId}
-      hostClient={host.client}
-      onStarted={() => false}
-      avoidKeyboard={false}
-    />
-  );
-  await act(async () => root.render(draw()));
-  await press(container, "Send message");
-  expect(createThread).toHaveBeenCalledTimes(1);
-  const held = drafts.readTaskStart(deploymentId, userId, newTaskDraftKey(newDraftId))!;
-  expect(held).not.toBeNull();
-  await act(async () => root.render(<div />));
-  // Already handed over under its keys, it goes on by itself; nothing asks again.
-  await act(async () => root.render(draw()));
-  expect(createThread).toHaveBeenCalledTimes(2);
-  expect(createThread.mock.calls[1]).toEqual(createThread.mock.calls[0]);
-  expect(host.dispatch.mock.calls.map(([command]) => command)).toContainEqual(
-    expect.objectContaining({
-      type: "thread.sendMessage",
-      idempotencyKey: held.idempotencyKey,
-      content: expect.arrayContaining([included]),
-    }),
-  );
-});
-
-it("says beside the held message when this phone couldn't queue it, and Retry hands it over under the same key without making the task again", async () => {
+it("says when this phone couldn't queue a new task, and the words are there to send again", async () => {
   const { NewTaskPane } = await import("../screens/new-task.js");
   const { ClientOperationError } = await import("@opensteer/client/connections");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  const thread = host.client.getSnapshot().threads.find(({ id }) => id === workId)!;
-  const createThread = vi.fn(async () => thread);
-  Object.assign(host.client, { createThread });
   const { container, drafts, root } = await mount(host, workId);
   harness.activeHost = host.client;
-  const outbox = hostMessageOutbox(host.client)!;
-  const enqueue = vi.spyOn(outbox, "enqueue").mockRejectedValueOnce(
+  const enqueue = vi.spyOn(hostMessageOutbox(host.client)!, "enqueue").mockRejectedValueOnce(
     new ClientOperationError("Too many messages waiting.", "blocked", {
       kind: "local",
       reason: "queue-full",
       retryable: false,
     }),
   );
-  await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Compare quotes");
+  const draftKey = newTaskDraftKey(newDraftId);
+  await drafts.writeDraft(deploymentId, userId, draftKey, "Compare quotes");
   const onStarted = vi.fn(() => true);
   await act(async () =>
     root.render(
@@ -7033,107 +6986,16 @@ it("says beside the held message when this phone couldn't queue it, and Retry ha
   );
   await press(container, "Send message");
   await settle();
-  const held = drafts.readTaskStart(deploymentId, userId, newTaskDraftKey(newDraftId))!;
-  expect(held.startedThreadId).toBe(workId);
   expect(text(container)).toContain("Too many messages waiting.");
-  expect(onStarted).not.toHaveBeenCalled();
+  expect(host.dispatch).not.toHaveBeenCalled();
+  expect(drafts.readDraft(deploymentId, userId, draftKey)?.text).toBe("Compare quotes");
 
-  await press(container, "Retry");
-  await settle();
-  expect(createThread).toHaveBeenCalledOnce();
-  expect(enqueue).toHaveBeenCalledTimes(2);
-  expect(enqueue.mock.calls[1]![0].idempotencyKey).toBe(held.idempotencyKey);
-  expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
-  expect(drafts.readTaskStart(deploymentId, userId, newTaskDraftKey(newDraftId))).toBeNull();
-});
-
-it.each(["replacement login", "interrupted cleanup"] as const)(
-  "keeps the first-message handoff safe after %s",
-  async (scenario) => {
-    const { NewTaskPane } = await import("../screens/new-task.js");
-    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-    const thread = host.client.getSnapshot().threads.find(({ id }) => id === workId)!;
-    const createThread = vi.fn(async () => thread);
-    Object.assign(host.client, { createThread });
-    const { container, drafts, root } = await mount(host, workId);
-    harness.activeHost = host.client;
-    const outbox = hostMessageOutbox(host.client)!;
-    const enqueue = vi.spyOn(outbox, "enqueue");
-    if (scenario === "replacement login") enqueue.mockRejectedValueOnce(new Error("queue full"));
-    else vi.spyOn(drafts, "clearTaskStart").mockRejectedValueOnce(new Error("disk full"));
-    const draftKey = newTaskDraftKey(newDraftId);
-    await drafts.writeDraft(deploymentId, userId, draftKey, "Old login's first message");
-    const onStarted = vi.fn(() => true);
-    const draw = () => (
-      <NewTaskPane
-        groupId={null}
-        onGroup={() => undefined}
-        autoFocus={false}
-        deploymentId={deploymentId}
-        hostClient={host.client}
-        onStarted={onStarted}
-        avoidKeyboard={false}
-      />
-    );
-    await act(async () => root.render(draw()));
-    await press(container, "Send message");
-    await settle();
-    expect(drafts.readTaskStart(deploymentId, userId, draftKey)?.startedThreadId).toBe(workId);
-    expect(enqueue).toHaveBeenCalledOnce();
-    await act(async () => root.render(<div />));
-    let reopenedEnqueue: ReturnType<typeof vi.spyOn> | undefined;
-    if (scenario === "replacement login") {
-      host.move({ ...host.client.getSnapshot(), sessionId: createId("authSession") });
-    } else {
-      expect(outbox.getSnapshot().messages).toEqual([]);
-      disposeMessageOutbox(host.client);
-      outboxClients.delete(host.client);
-      connectFixtureOutbox(host.client, drafts);
-      reopenedEnqueue = vi.spyOn(hostMessageOutbox(host.client)!, "enqueue");
-    }
-    await act(async () => root.render(draw()));
-    await settle();
-    expect(createThread).toHaveBeenCalledOnce();
-    expect(enqueue).toHaveBeenCalledOnce();
-    if (scenario === "replacement login") expect(onStarted).not.toHaveBeenCalled();
-    else {
-      expect(reopenedEnqueue).not.toHaveBeenCalled();
-      expect(drafts.readTaskStart(deploymentId, userId, draftKey)).toBeNull();
-      expect(sent(host.dispatch)).toHaveLength(1);
-    }
-  },
-);
-
-it("doesn't start a new task offline, says so above the composer and keeps the draft", async () => {
-  const { NewTaskPane } = await import("../screens/new-task.js");
-  const host = fakeHost({
-    ...snapshotFor({ entries: [], run: null, threadId: workId }),
-    network: "offline",
-  });
-  const createThread = vi.fn();
-  Object.assign(host.client, { createThread });
-  const { container, drafts, root } = await mount(host, workId);
-  await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(newDraftId), "Research this");
-  await act(async () =>
-    root.render(
-      <NewTaskPane
-        groupId={null}
-        onGroup={() => undefined}
-        autoFocus={false}
-        deploymentId={deploymentId}
-        hostClient={host.client}
-        onStarted={() => false}
-        avoidKeyboard={false}
-      />,
-    ),
-  );
   await press(container, "Send message");
-  expect(text(container)).toContain("Not started. You're offline.");
-  expect(createThread).not.toHaveBeenCalled();
-  expect(drafts.readTaskStart(deploymentId, userId, newTaskDraftKey(newDraftId))).toBeNull();
-  expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(newDraftId))?.text).toBe(
-    "Research this",
-  );
+  await settle();
+  // The same words are the same send, whichever try carried them.
+  expect(enqueue.mock.calls[1]![0].idempotencyKey).toBe(enqueue.mock.calls[0]![0].idempotencyKey);
+  expect(onStarted).toHaveBeenCalledExactlyOnceWith(workId);
+  expect(drafts.readDraft(deploymentId, userId, draftKey)).toBeNull();
 });
 
 // A cold offline Home swallowed a refused save: the words stayed on screen
@@ -7271,27 +7133,6 @@ describe("a new task Ask started", () => {
     expect(text(third.container)).not.toContain("Research page");
   });
 
-  it("gives a refused message back to the draft it came from, under new keys next time", async () => {
-    const files = new MemoryPrivateFilesystem();
-    const { container, drafts } = await open(files);
-    const key = newTaskDraftKey(newDraftId);
-    const createThread = vi.fn().mockRejectedValue(
-      new HostClientRequestError({
-        code: "workspace_not_ready",
-        message: "Not ready.",
-        status: 409,
-      }),
-    );
-    Object.assign(harness.activeHost!, { createThread });
-    await type(container, "Message", "Refused words");
-    await press(container, "Send message");
-    expect(createThread).toHaveBeenCalledOnce();
-    await settle();
-    expect(drafts.readTaskStart(deploymentId, userId, key)).toBeNull();
-    expect(drafts.readDraft(deploymentId, userId, key)?.text).toBe("Refused words");
-    expect(field(container)).toBe("Refused words");
-  });
-
   it("never shows another reader's Ask page", async () => {
     const files = new MemoryPrivateFilesystem();
     const page = included();
@@ -7327,8 +7168,7 @@ describe("a new task Ask started", () => {
     harness.drafts = drafts;
     harness.activeHost = host.client;
     const key = newTaskDraftKey(newDraftId);
-    const createThread = vi.fn(async (_input: Record<string, unknown>) => ({ id: "thr_dictated" }));
-    Object.assign(host.client, { createThread });
+    connectFixtureOutbox(host.client, drafts);
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -7372,7 +7212,7 @@ describe("a new task Ask started", () => {
     await speech.emit({ type: "ended", reason: "completed", error: null });
     expect(drafts.readDraft(deploymentId, userId, key)?.text).toBe("Check my calendar");
     expect(field(container)).toBe("Check my calendar");
-    expect(createThread).not.toHaveBeenCalled();
+    expect(host.dispatch).not.toHaveBeenCalled();
 
     // Send directly from DictationBar stops, saves, and starts the new task with the combined words.
     await press(container, "Start dictation (English)");
@@ -7381,10 +7221,13 @@ describe("a new task Ask started", () => {
     await press(container, "Send message");
     expect(speech.port.stop).toHaveBeenCalled();
     await speech.emit({ type: "ended", reason: "completed", error: null });
-    expect(createThread).toHaveBeenCalledOnce();
-    expect(createThread.mock.calls[0]?.[0]).toMatchObject({
-      title: "Check my calendar for tomorrow",
-    });
+    await settle();
+    expect(host.dispatch.mock.calls.map(([command]) => command)).toEqual([
+      expect.objectContaining({
+        type: "thread.start",
+        content: [{ type: "text", text: "Check my calendar for tomorrow" }],
+      }),
+    ]);
   });
 });
 
@@ -7620,7 +7463,7 @@ describe("the Run's page above the conversation", () => {
         );
         expect(original!.querySelector("img[src]")).toBeNull();
         expect(original!.textContent).toContain("Native place is minimized on Mac mini.");
-        expect(original!.textContent).not.toContain("Retry");
+        expect(original!.textContent).not.toContain("Try again");
       }
 
       const samePreview = preview();
@@ -7919,7 +7762,6 @@ it("keeps a declined message's text, files and quote without claiming or dispatc
   const before = structuredClone(drafts.readDraft(deploymentId, userId, workId));
   await press(container, "Send message");
   expect(drafts.readDraft(deploymentId, userId, workId)).toEqual(before);
-  expect(drafts.readTaskStart(deploymentId, userId, workId)).toBeNull();
   expect(host.dispatch).not.toHaveBeenCalledWith(
     expect.objectContaining({ type: "thread.sendMessage" }),
   );

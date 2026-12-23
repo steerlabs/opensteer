@@ -1,3 +1,4 @@
+import { useMessageHistory } from "@opensteer/client/react";
 import { accessSteps } from "@opensteer/client/react";
 import { AccessFailure, SettledAccess } from "./access/receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -88,6 +89,7 @@ import {
   CHATGPT_USAGE_URL,
   assistantByline,
   incomingMessageAction,
+  isPlatformNote,
   conversationActivities,
   conversationActivityTurn,
   conversationPlaces,
@@ -184,7 +186,7 @@ import { Popover } from "./popover.js";
 import { PlaceChip, ReplyPlaces } from "./surface-chips.js";
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 import { TaskMark } from "./workspace/task-mark.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
 import { AreaLink } from "./workspace/area-link.js";
@@ -192,6 +194,7 @@ import { DelegationLine } from "./task-line.js";
 import { EditedMark } from "./message-revisions.js";
 import { AgentFolds, AgentGroupRow, AgentRow, AgentsLive, WorkflowRow } from "./subagent-rows.js";
 import { act, failureWords } from "./use-action.js";
+import { InlineFailure } from "./notice.js";
 
 /**
  * The newest rows stay drawn wherever the reader is, so streaming and following the tail never
@@ -1592,11 +1595,15 @@ function ReplyMenu({
   /** Its bubbles each copy their own part, so copying all of it needs saying. */
   whole: boolean;
 }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const moreRef = useRef<HTMLButtonElement | null>(null);
   useActivityAnchor(activityPanelId, moreRef);
   const menuId = useId();
+  const fork = useMessageHistory(message)?.fork;
   const items: ReplyMenuItem[] = [
+    ...(fork
+      ? [{ icon: "fork" as const, label: "Fork from here", run: () => fork(message.id) }]
+      : []),
     ...(onReply && message.body
       ? [{ icon: "reply" as const, label: "Reply", run: () => onReply(message) }]
       : []),
@@ -1608,8 +1615,8 @@ function ReplyMenu({
             run: () => {
               void copyText(message.body).then((success) =>
                 success
-                  ? toast.success("Reply copied")
-                  : toast.error("Copy was blocked. Select the text to copy it."),
+                  ? popUps.done("Reply copied")
+                  : popUps.failed("Copy was blocked. Select the text to copy it."),
               );
             },
           },
@@ -2003,7 +2010,7 @@ function TurnContent({
         </div>
       ) : !folded && deferred.error ? (
         <button className="trace__earlier" type="button" onClick={deferred.retry}>
-          Couldn’t load steps · Retry
+          Couldn’t load steps · Try again
         </button>
       ) : null}
       {trace.hidden > 0 ? (
@@ -2300,7 +2307,7 @@ export function TranscriptMessage({
     );
   }
 
-  if (message.author.kind === "platform" && message.author.cause === "run-recovery") {
+  if (isPlatformNote(message.author)) {
     return <RecoveryNote author={message.author} message={message} reveal={reveal} />;
   }
 
@@ -2347,7 +2354,53 @@ const DeliveryFeedback = createContext<{
   readonly shown: ReadonlySet<string>;
   readonly notes: ReadonlyMap<string, string>;
   readonly note: (key: string, words: string | null) => void;
+  /** Hears that a message's words are back in the draft it was written in. */
+  readonly restored?: (key: string) => void;
 } | null>(null);
+
+/** New tasks this device still holds, each drawn as the message its task will open with. */
+export function HeldStarts({
+  client,
+  entries,
+  onRestored,
+  viewerUserId,
+}: {
+  readonly client: HostClient;
+  readonly entries: readonly MessageEntry[];
+  readonly onRestored: (key: string) => void;
+  readonly viewerUserId: string;
+}) {
+  const [notes, setNotes] = useState<ReadonlyMap<string, string>>(new Map());
+  const feedback = {
+    note: (key: string, words: string | null) =>
+      setNotes((held) => {
+        const next = new Map(held);
+        if (words === null) next.delete(key);
+        else next.set(key, words);
+        return next;
+      }),
+    notes,
+    restored: onRestored,
+    shown: new Set(entries.map((entry) => entry.id)),
+  };
+  if (entries.length === 0) return null;
+  return (
+    <DeliveryFeedback value={feedback}>
+      <TranscriptHostClientContext value={client}>
+        <section aria-label="Starting" className="tasks-home__starts">
+          {entries.map((entry) => (
+            <TranscriptMessage
+              key={entry.id}
+              message={entry}
+              reveal={null}
+              viewerUserId={viewerUserId}
+            />
+          ))}
+        </section>
+      </TranscriptHostClientContext>
+    </DeliveryFeedback>
+  );
+}
 
 /** Above a message that joined the turn under way rather than waiting for the next. */
 function SteerMark() {
@@ -2422,7 +2475,7 @@ function OwnMessage({
   const [since] = useState(() => Date.now());
   const labels = presentDeliveryActions();
   const unconfirmed = local?.issue?.code === "unconfirmed";
-  const toast = useToast();
+  const popUps = usePopUps();
   // Taking a message back touches only what this device keeps. Edit moves the
   // whole message into the draft, above any words there, before the bubble goes.
   const takeBack = useAction(
@@ -2439,7 +2492,7 @@ function OwnMessage({
           if (action === "remove") {
             await outbox.removeLocalCopy(sendKey);
             if (unconfirmed)
-              toast.success(
+              popUps.done(
                 presentClientIssue({
                   code: "message-removed-locally",
                   ...(computer ? { name: computer } : {}),
@@ -2447,9 +2500,11 @@ function OwnMessage({
               );
             return;
           }
+          const takenBack = action === "edit" ? await outbox.restoreDraft(sendKey) : null;
+          if (takenBack === "restored") deliveryFeedback?.restored?.(sendKey);
           words =
-            action === "edit"
-              ? presentMessageTakeBack(await outbox.restoreDraft(sendKey))
+            takenBack !== null
+              ? presentMessageTakeBack(takenBack)
               : action === "retry"
                 ? (await outbox.retry(sendKey)) === "settled"
                   ? presentMessageTakeBack("sent")
@@ -2471,6 +2526,7 @@ function OwnMessage({
   }, [reveal]);
   const [arrived] = useState(() => !queued && justSent(message.createdAt, Date.now()));
   // A waiting message is taken back from these, whether it has words or files alone.
+  const history = useMessageHistory(message);
   const waitingMarks =
     local?.phase === "waiting" && !queued
       ? menu.map((action) => (
@@ -2484,6 +2540,33 @@ function OwnMessage({
           </button>
         ))
       : [];
+  if (history && !queued)
+    waitingMarks.push(
+      <button
+        aria-label="Edit from here"
+        className="mark"
+        key="rewind"
+        onClick={() => history.edit(message)}
+        title="Edit from here"
+        type="button"
+      >
+        <Icon name="pencil" />
+      </button>,
+    );
+  const fork = queued ? null : history?.fork;
+  if (fork)
+    waitingMarks.push(
+      <button
+        aria-label="Fork from here"
+        className="mark"
+        key="fork"
+        onClick={() => fork(message.id)}
+        title="Fork from here"
+        type="button"
+      >
+        <Icon name="fork" />
+      </button>,
+    );
   return (
     <MessageDelivery
       attempted={local?.attempted ?? true}
@@ -2538,11 +2621,7 @@ function OwnMessage({
         ) : takeBack.line ? (
           <ActionLine line={takeBack.line} />
         ) : null}
-        {message.delivery ? (
-          <p className="form-actions__error" role="alert">
-            {message.delivery.reason}
-          </p>
-        ) : null}
+        {message.delivery ? <InlineFailure>{message.delivery.reason}</InlineFailure> : null}
       </div>
     </MessageDelivery>
   );
@@ -2628,7 +2707,7 @@ function MessagePlaces({
 type UpdateAuthor = Exclude<MessageEntry["author"], { kind: "human" }>;
 
 /**
- * What Opensteer noted when it recovered a Run: one line naming it, opening in
+ * What Opensteer noted about the task, such as a recovered Run: one line naming it, opening in
  * place to what was said.
  */
 function RecoveryNote({
@@ -2667,11 +2746,7 @@ function RecoveryNote({
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </button>
       </div>
-      {message.delivery ? (
-        <p className="form-actions__error" role="alert">
-          {message.delivery.reason}
-        </p>
-      ) : null}
+      {message.delivery ? <InlineFailure>{message.delivery.reason}</InlineFailure> : null}
       {open ? (
         <div className="update-line__body" id={bodyId}>
           <MessagePages pages={message.pages ?? []} />
@@ -2840,11 +2915,7 @@ function InputMessage({
           </button>
         ) : null}
       </article>
-      {message.delivery ? (
-        <p className="form-actions__error" role="alert">
-          {message.delivery.reason}
-        </p>
-      ) : null}
+      {message.delivery ? <InlineFailure>{message.delivery.reason}</InlineFailure> : null}
     </div>
   );
 }
@@ -3020,11 +3091,7 @@ function UsageLimitOutcome({ limit }: { limit: ActiveUsageLimit }) {
           })}
         </div>
       ) : null}
-      {steps.error ? (
-        <p className="turn-notice__error" role="alert">
-          {steps.error}
-        </p>
-      ) : null}
+      {steps.error ? <InlineFailure>{steps.error}</InlineFailure> : null}
     </TurnNotice>
   );
 }
@@ -3083,7 +3150,7 @@ function RunOutcome({
                   .finally(() => setRechecking(false));
               }}
             >
-              {rechecking ? "Checking…" : "Check again"}
+              {rechecking ? "Checking…" : "Try again"}
             </button>
             {recheckNote ? <p className="action-note">{recheckNote}</p> : null}
           </div>

@@ -35,7 +35,7 @@ export function platformGuideSectionsForRun(input: {
   const lifetime = [
     voiceCall
       ? "Work in this call ends when the person hangs up."
-      : "You and your native subagents stop when this turn ends.",
+      : "After your reply, only work your tools run in the background can go on, and its result starts your next turn. A process detached with nohup or & ends with the reply.",
     automations && "Automations can run later.",
     delegates &&
       "Delegated tasks can keep running and use a different computer or model. The parent task receives their final replies automatically and talks to the person.",

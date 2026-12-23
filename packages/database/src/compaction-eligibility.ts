@@ -28,9 +28,7 @@ export async function compactionIsEligible(
     !isSidebarTask(thread) ||
     thread.status === "archived" ||
     thread.doneAt ||
-    thread.inputQueuePaused ||
-    // Its next Run starts a new session, so the one there is nothing to compact.
-    thread.startsFresh
+    thread.inputQueuePaused
   )
     return false;
   const policy = await database
@@ -173,7 +171,7 @@ export async function compactionReturnHints(
     .select(
       sql<boolean>`coalesce(
       ${sidebarTaskSql("thread")} and thread.team_id is null and thread.status <> 'archived'
-      and thread.done_at is null and not thread.input_queue_paused and not thread.starts_fresh
+      and thread.done_at is null and not thread.input_queue_paused
       and exists (select 1 from personal_settings p where p.owner_id = thread.created_by
         and p.idle_compaction_policy->>'mode' <> 'off')
       and harness.enabled and harness.driver_kind = 'claude'

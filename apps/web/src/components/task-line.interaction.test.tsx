@@ -19,7 +19,7 @@ import { MockHostClient, withToolStep } from "@opensteer/client/mock";
 import { AppShell } from "./app-shell.js";
 import { HomeRoute } from "./home/home-route.js";
 import { ThreadRoute } from "./thread-view.js";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -124,7 +124,7 @@ async function chatWith(
   roots.push(root);
   await act(async () =>
     root.render(
-      <ToastProvider>
+      <PopUpProvider>
         <MemoryRouter initialEntries={[`/tasks/${home}`]}>
           <Routes>
             <Route element={<AppShell hostClient={client} />}>
@@ -133,7 +133,7 @@ async function chatWith(
             </Route>
           </Routes>
         </MemoryRouter>
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   return { client, node, tasks: made, update };
@@ -251,7 +251,7 @@ describe("a task's row in the conversation that handed it out", () => {
       ([task]) => [askingAbout(clients[0]!, task!, "Book the 7:00 PM table at Adda?")],
     );
     const [line] = lines(node);
-    expect(line!.dataset.tone).toBe("needs-you");
+    expect(line!.dataset.tone).toBe("asking");
     expect(secondLine(line!)).toBe("Task·Asked you a question");
     expect(line!.querySelector('[data-tone="attention"]')).not.toBeNull();
     // Answered where Chat docks its tasks' questions, never on the row.
@@ -272,11 +272,7 @@ describe("tasks one turn handed out together", () => {
       ],
       ([, asking]) => [askingAbout(clients[0]!, asking!, "Which quarter should I use?")],
     );
-    expect(lines(node).map((line) => line.dataset.tone)).toEqual([
-      "finished",
-      "needs-you",
-      "working",
-    ]);
+    expect(lines(node).map((line) => line.dataset.tone)).toEqual(["finished", "asking", "working"]);
     expect(secondLine(lines(node)[1]!)).toBe("Asked you a question");
     expect(node.querySelectorAll("a.agent-step__head")).toHaveLength(3);
     // The conversation's subagents fold beside it; this is the tasks' own group row.

@@ -16,6 +16,8 @@
     "test:access-rules": "tsx scripts/access-rules-journey.ts",
     "test:large-transcript": "tsx scripts/large-transcript-journey.ts",
     "test:model-picker": "tsx scripts/model-picker-journey.ts",
+    "test:sending": "tsx scripts/sending-journey.ts",
+    "test:task-features": "tsx scripts/task-features-journey.ts",
     "test:sidebar-split": "tsx scripts/sidebar-split-journey.ts",
     "test:start-page-computers": "tsx scripts/start-page-computers-journey.ts",
     "test:long-thread": "tsx scripts/long-thread-journey.ts",

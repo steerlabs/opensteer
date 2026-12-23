@@ -1054,7 +1054,7 @@ it("takes over a Mac window using the drawn media generation and dimensions", as
     }),
   );
   expect(container.textContent).toContain("Not live right now.");
-  expect(container.textContent).not.toContain("Retry");
+  expect(container.textContent).not.toContain("Try again");
 });
 
 it("cancels a held touch immediately on layout change even while touch-down receipt is outstanding", async () => {

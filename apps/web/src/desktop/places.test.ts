@@ -93,7 +93,7 @@ it('calls a Home on a Mac "Mac" under its own name, from the one table of kinds'
     status: "idle",
     statusInfo: placeStatus.unavailable("host-too-old", name),
   });
-  const facts = (homeName: string | null) => ({ homeName, needsYou: 0, unread: false });
+  const facts = (homeName: string | null) => ({ homeName });
   const rows = placeRows(
     {
       account: { available: true, status: "signed-in" },

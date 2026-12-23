@@ -1,4 +1,4 @@
-/* ---------- Know what needs you: the top right of Maya's MacBook screen, mid-call ---------- */
+/* ---------- An agent asks: the top right of Maya's MacBook screen, mid-call ---------- */
 .ny {
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --amber: #dfb36b;
@@ -77,15 +77,6 @@
 .ny__glyph {
   width: 17px;
   height: 17px;
-}
-.ny__gap,
-.ny__dot {
-  opacity: 0;
-  transition: opacity 200ms;
-}
-.ny.is-attn .ny__gap,
-.ny.is-attn .ny__dot {
-  opacity: 1;
 }
 .ny__item .ny__battery {
   width: 22px;

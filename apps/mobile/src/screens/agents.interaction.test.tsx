@@ -242,7 +242,7 @@ describe("the list of agents on the phone", () => {
     // Names plain, never quoted; no section names, no state words of their own.
     expect(page.textContent).not.toMatch(/[“”]/u);
     expect(page.textContent?.replace("Connected agents", "")).not.toMatch(
-      /Needs you|Connected|Disconnected/u,
+      /Connected|Disconnected/u,
     );
     // At work: ringed, a green dot, where it works on the first line and the step under it.
     const claude = rowNamed(page, "Claude, working")!;

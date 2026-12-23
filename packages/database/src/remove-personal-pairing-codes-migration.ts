@@ -14,7 +14,7 @@ export const removePersonalPairingCodesMigrationName =
  */
 export async function applyRemovePersonalPairingCodes(database: Kysely<DatabaseSchema>) {
   const transaction = database as Transaction<DatabaseSchema>;
-  await repairPersonalStateInMigration(transaction, async (projectionsReady) => {
+  await repairPersonalStateInMigration(transaction, "released", async (projectionsReady) => {
     const pending = await sql<{ id: RequestId }>`
       select id from requests
       where status = 'pending'

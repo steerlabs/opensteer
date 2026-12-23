@@ -2003,11 +2003,11 @@ it("shows Check again on an unproven stop and calls recheckThreadStop without an
     );
   });
   expect(container.textContent).toContain("Couldn’t confirm this stopped");
-  expect(container.textContent).toContain("Check again");
+  expect(container.textContent).toContain("Try again");
   expect(container.textContent).not.toContain("Force unlock");
   expect(container.textContent).not.toContain("Ignore");
   const button = [...container.querySelectorAll("button")].find(
-    (node) => node.textContent === "Check again",
+    (node) => node.textContent === "Try again",
   );
   expect(button).toBeDefined();
   await act(async () => {

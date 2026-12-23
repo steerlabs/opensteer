@@ -173,7 +173,6 @@ function statusItem(input: {
       setOpenAtLogin: async () => undefined,
       openApp: async () => undefined,
       openRow: async () => undefined,
-      openNeedsYou: async () => undefined,
       openSettings: async () => undefined,
       quitCompletely: async () => undefined,
     },
@@ -239,7 +238,7 @@ function statusItem(input: {
   return { menuBar, window, text, buttons, click, shows, capture };
 }
 
-const plain: MenuBarIcon = { attention: false, unreachable: false, stopped: false };
+const plain: MenuBarIcon = { unreachable: false, stopped: false };
 const stoppedIcon: MenuBarIcon = { ...plain, stopped: true };
 
 /**
@@ -793,21 +792,29 @@ async function homeStop(): Promise<void> {
   );
   assert(codex, "The Home did not expose the fixture engine");
   const fixtureHarness = codex;
-  const createTask = async (title: string) =>
-    z.object({ thread: z.object({ id: z.string() }) }).parse(
-      await home.rpc("commands.dispatch", {
-        type: "thread.create",
-        idempotencyKey: randomUUID(),
-        environmentId: home.manifest.environmentId,
-        harnessInstanceId: fixtureHarness.id,
-        modelSelection: {
-          modelId: "gpt-5.6-sol",
-          providerId: "openai",
-          options: { effort: "low" },
-        },
-        title,
-      }),
-    ).thread;
+  const startTask = async (title: string, text: string) =>
+    z
+      .object({
+        thread: z.object({ id: z.string() }),
+        run: z.object({ id: z.string() }).nullable(),
+      })
+      .parse(
+        await home.rpc("commands.dispatch", {
+          type: "thread.start" as const,
+          content: [{ type: "text", text }],
+          execution: {
+            harnessInstanceId: fixtureHarness.id,
+            modelSelection: {
+              modelId: "gpt-5.6-sol",
+              providerId: "openai",
+              options: { effort: "low" },
+            },
+          },
+          idempotencyKey: randomUUID(),
+          environmentId: home.manifest.environmentId,
+          title,
+        }),
+      );
   const sendTo = async (threadId: string, text: string) =>
     z.object({ run: z.object({ id: z.string() }).nullable() }).parse(
       await home.rpc("commands.dispatch", {
@@ -845,9 +852,12 @@ async function homeStop(): Promise<void> {
       .items.find((entry) => entry.kind === "run" && entry.runId === runId);
 
   // Task 1: active Run + agent browser tab in use + follow-up queued to resume after Stop.
-  const task = await createTask("Stop journey task");
+  const firstRun = await startTask(
+    "Stop journey task",
+    `Keep working until Stop\nAGENT_TAB_URL=${agentPageUrl}`,
+  );
+  const task = firstRun.thread;
   const taskState = () => taskStateFor(task.id);
-  const firstRun = await sendTo(task.id, `Keep working until Stop\nAGENT_TAB_URL=${agentPageUrl}`);
   assert(firstRun.run, "Stop journey task did not start an initial run");
   const stoppedRunId = firstRun.run.id;
   await waitFor(
@@ -869,8 +879,8 @@ async function homeStop(): Promise<void> {
   held("task-and-agent-browser-tab-in-use-before-stop", { agentTabs: gate.agentTabs });
 
   // Task 2: a queue the person manually paused before Stop must stay paused after Resume.
-  const pausedTask = await createTask("Manually paused queue task");
-  const pausedFirst = await sendTo(pausedTask.id, "Pause this task before Stop");
+  const pausedFirst = await startTask("Manually paused queue task", "Pause this task before Stop");
+  const pausedTask = pausedFirst.thread;
   assert(pausedFirst.run, "Paused task did not start an initial run");
   await waitFor(
     "paused task running before manual interrupt",

@@ -1,13 +1,13 @@
 import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
 import { z } from "zod";
-import { computerGlyph, type ComputerGlyph } from "../computers/computers.js";
-import { deviceWords } from "../computers/devices-copy.js";
 import {
-  deviceStoppedLabel,
-  isDeviceAsleep,
-  isDeviceStopped,
-  isTemporaryComputer,
-} from "../computers/devices.js";
+  computerGlyph,
+  computerPresence,
+  isServerMachine,
+  type ComputerGlyph,
+} from "../computers/computers.js";
+import { deviceWords } from "../computers/devices-copy.js";
+import { deviceStoppedLabel, isDeviceStopped, isTemporaryComputer } from "../computers/devices.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import { deviceReasonLabel, machineSelfRunnerId } from "./device-projection.js";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./execution-preferences.js";
 import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
 
+import { selectionForDefaultModel } from "@opensteer/core";
 export { selectionForExecutionComputer } from "@opensteer/core";
 import {
   automaticallyRunnable,
@@ -349,9 +350,13 @@ export function resolveComposerExecution(
       : null;
   const activeRemembered =
     environmentId !== null
-      ? (input.executionPreferences.history.find(
-          (entry) => entry.environmentId === environmentId,
-        ) ?? null)
+      ? (selectionForDefaultModel({
+          defaultModel: input.executionPreferences.defaultModel,
+          environmentId,
+          placements: runnable,
+        }) ??
+        input.executionPreferences.history.find((entry) => entry.environmentId === environmentId) ??
+        null)
       : remembered;
   const mainIds =
     environmentId === null
@@ -483,8 +488,7 @@ function computerDetail(
   if (!environment.connected) {
     // Gone, a temporary computer takes no new task: it is removed unless it returns in time.
     if (temporary) return `${temporary} · ${deviceWords("devices.temporary.away")}`;
-    if (machine && isDeviceAsleep(machine)) return mark("Asleep");
-    return mark("Offline");
+    return mark(environmentPresence(environment, machine, false));
   }
   if (!environment.can.executeTasks) {
     const tasks = machine?.capabilities?.find((entry) => entry.id === "agents");
@@ -508,7 +512,21 @@ function computerDetail(
     }
     return mark("Unavailable");
   }
+  const presence = environmentPresence(environment, machine, true);
   return environment.kind === "main" && !environment.managedWorkspace
-    ? "Home · Online"
-    : mark("Online");
+    ? `Home · ${presence}`
+    : mark(presence);
+}
+
+/** How the computer of one environment is: a Cloud Computer or a server never sleeps. */
+export function environmentPresence(
+  environment: Pick<EnvironmentSummary, "managedWorkspace">,
+  machine: Pick<MachineSummary, "kind"> | undefined,
+  awake: boolean,
+): string {
+  return computerPresence({
+    awake,
+    alwaysOn:
+      environment.managedWorkspace === true || (machine !== undefined && isServerMachine(machine)),
+  });
 }

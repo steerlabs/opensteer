@@ -475,6 +475,8 @@ function installWindow(
   if (marker !== undefined) values.set("opensteer.oidc.auto-attempt", marker);
   const local = new Map(Object.entries(kept));
   const assign = vi.fn();
+  // The standard interface: a custom one marks the page.
+  vi.stubGlobal("document", { documentElement: { dataset: {} } });
   vi.stubGlobal("window", {
     localStorage: {
       getItem: (key: string) => local.get(key) ?? null,

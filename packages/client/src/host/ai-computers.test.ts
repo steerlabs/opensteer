@@ -115,10 +115,10 @@ describe("which computer Settings → AI opens on", () => {
     const shown = read([second, cloud]);
     expect(shown.selected).toMatchObject({ id: "9", main: true, name: "Cloud Computer" });
     expect(shown.options.map(({ label }) => label)).toEqual([
-      "Cloud Computer (Main) · Offline",
+      "Cloud Computer (Main) · Not responding",
       "MacBook Pro 2",
     ]);
-    expect(shown.accountsDetail).toBe("Main computer · Offline");
+    expect(shown.accountsDetail).toBe("Main computer · Not responding");
   });
 
   it("is the one asked for while it exists, and the main one once it is gone", () => {
@@ -179,7 +179,7 @@ describe("the computers it offers", () => {
         { id: "3", name: "Office", connected: false },
         main,
       ]),
-    ).toEqual(["MacBook Pro (Main)", "Office · Offline", "Travel · Asleep"]);
+    ).toEqual(["MacBook Pro (Main)", "Office · Asleep", "Travel · Asleep"]);
   });
 
   it("offers every computer where none is known to run tasks", () => {
@@ -215,7 +215,7 @@ describe("the computers it offers", () => {
         ],
         { here: "rnr_3" },
       ),
-    ).toEqual(["MacBook Pro (Main) · Offline", "Desk (This computer)", "Attic · Stopped"]);
+    ).toEqual(["MacBook Pro (Main) · Asleep", "Desk (This computer)", "Attic · Stopped"]);
     // A computer whose device hasn't loaded still has a name.
     expect(
       aiComputers({
@@ -234,12 +234,12 @@ describe("what the page says about the computer it shows", () => {
     const all = [second, studio, main];
     const detail = (requested: string, here: string | null = null) =>
       read(all, { here, requested }).accountsDetail;
-    expect(detail("9")).toBe("Main computer · Online");
-    expect(detail("1")).toBe("Online");
-    expect(detail("1", "rnr_1")).toBe("This Mac · Online");
-    expect(detail("5")).toBe("Offline");
+    expect(detail("9")).toBe("Main computer · Awake");
+    expect(detail("1")).toBe("Awake");
+    expect(detail("1", "rnr_1")).toBe("This Mac · Awake");
+    expect(detail("5")).toBe("Asleep");
     expect(read([second, { ...main, connected: false }]).accountsDetail).toBe(
-      "Main computer · Offline",
+      "Main computer · Asleep",
     );
   });
 
@@ -249,7 +249,7 @@ describe("what the page says about the computer it shows", () => {
       expect(shown.accountsDetail).toBeNull();
       expect(shown.serversDetail).toBeNull();
       expect(shown.backgroundNote).toBe("Ask your agent to change these.");
-      expect(read([{ ...main, connected: false }], { here }).accountsDetail).toBe("Offline");
+      expect(read([{ ...main, connected: false }], { here }).accountsDetail).toBe("Asleep");
     }
   });
 
@@ -264,7 +264,7 @@ describe("what the page says about the computer it shows", () => {
     );
     expect(shown.shortcut).toBeNull();
     expect(read([companion, { ...main, connected: false }], { here: "rnr_1" }).accountsDetail).toBe(
-      "On MacBook Pro (Main) · Offline",
+      "On MacBook Pro (Main) · Asleep",
     );
   });
 
@@ -297,7 +297,7 @@ describe("the shortcut between this computer and the main one", () => {
       const here: Computer = { ...second, platform };
       expect(shortcut("rnr_1", null, [here, main])?.label).toBe("Switch to this computer");
       expect(read([here, main], { here: "rnr_1", requested: "1" }).accountsDetail).toBe(
-        "This computer · Online",
+        "This computer · Awake",
       );
     }
   });

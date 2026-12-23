@@ -195,20 +195,15 @@ export async function configureAgent(
     if (mode) await write(mode, actual, true);
     else await client.setMode(sessionId, actual, signal);
   } else {
-    const selected = selection.options["agent-mode"];
+    const saved = selection.options["agent-mode"];
     const mode = options.find((o) => isMode(o) && !managedByDriver(agent, o));
+    const selected =
+      typeof saved === "string" &&
+      (mode?.options?.some((o) => o.value === saved) ??
+        snapshot.modes?.availableModes.some((m) => m.id === saved))
+        ? saved
+        : undefined;
     const activeMode = selected ?? mode?.currentValue ?? snapshot.modes?.currentModeId;
-    if (typeof selected === "string") {
-      const allowed =
-        mode?.options?.some((o) => o.value === selected) ??
-        snapshot.modes?.availableModes.some((m) => m.id === selected);
-      if (!allowed)
-        throw new OpensteerError({
-          code: "harness_error",
-          message:
-            "The selected agent mode is no longer available. Refresh the account and select another mode.",
-        });
-    }
     if (
       context.accessMode !== "full-access" &&
       typeof activeMode === "string" &&
@@ -252,6 +247,13 @@ export async function configureAgent(
   // previous write in this loop, so the UI never confirms an ignored choice.
   for (const [id, value] of Object.entries(selection.options)) {
     if (id === "agent-mode" || value === undefined) continue;
+    if (options.some((option) => managedByDriver(agent, option) && optionKey(option) === id)) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message:
+          "The saved " + id + " setting is controlled by thread access. Remove the override.",
+      });
+    }
     const entry = options.find(
       (o) => !managedByDriver(agent, o) && !isMode(o) && optionKey(o) === id,
     );
@@ -280,10 +282,10 @@ export async function configureAgent(
         (typeof value === "string" && entry.options?.some((o) => o.value === value))
       )
     ) {
-      throw new OpensteerError({
-        code: "harness_error",
-        message: `This model does not offer the selected ${id} setting. Refresh the account and choose a supported value.`,
-      });
+      onWarning?.(
+        "The agent no longer offers the saved " + id + " setting. Using the agent default.",
+      );
+      continue;
     }
     if (agent === "kiro" && isEffort(entry)) {
       try {

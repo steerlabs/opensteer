@@ -1,4 +1,5 @@
 import {
+  backgroundWakeId,
   toolOutputWithImages,
   workerEligibility,
   type HarnessProcessLaunchWrapper,
@@ -43,15 +44,36 @@ import {
   redactNetworkCredentials,
 } from "@opensteer/shared/safeMessage";
 import { ClaudeContextMeasurement } from "./context-measurement.js";
+import {
+  claudeAutoUnavailableNotice,
+  claudeBypassUnavailableNotice,
+  claudeRemovalRefusal,
+  isClaudeRemovalSafetyCheck,
+  readClaudeModeLimits,
+  type ClaudeModeLimits,
+} from "./claude-modes.js";
+import { claudePlanUsage, type ClaudePlanUsage } from "./plan-limits.js";
+import { ClaudeSessionWork, type ClaudeSessionCron } from "./session-work.js";
+import {
+  claudeCommandCatalog,
+  claudeSkillMentions,
+  mentionableClaudeSkills,
+  opensWithSlashCommand,
+  withClaudeSkillDispatch,
+  type ClaudeSkillTarget,
+} from "./skill-dispatch.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import {
   createSdkMcpServer,
+  forkSession as anthropicForkSession,
   getSessionMessages as anthropicGetSessionMessages,
   resolveSettings as anthropicResolveSettings,
   tool,
@@ -62,6 +84,7 @@ import {
   type ElicitationRequest,
   type ElicitationResult,
   type GetSessionMessagesOptions,
+  type HookCallback,
   type McpServerConfig,
   type McpSetServersResult,
   type ModelInfo,
@@ -98,6 +121,7 @@ import {
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
+  recoveryNoteCauses,
   opensteerToolNamespace,
   type HarnessInstanceId,
   type PendingRequest,
@@ -188,7 +212,6 @@ import {
   claudeTaskListId,
   extractAssistantRateLimitRejection,
   formatClaudeFrameTag,
-  isClaudeBenignPostTerminalFrame,
   isClaudeBypassPermissionsDisabledText,
   isClaudeConversationNotFoundResult,
   isClaudeConversationNotFoundText,
@@ -206,7 +229,6 @@ import {
   claudeHistoryEndsOnFailedRequest,
   claudeProgramWasReplaced,
   claudeResumeSessionAt,
-  isBypassPermissionsDisabledInConfigDir,
   liveProcessMissedTranscriptMessages,
   readClaudeTranscriptMessages,
   type ClaudeTranscriptMessage,
@@ -216,6 +238,8 @@ const requiredRuntimeCapabilities = ["interrupt_receipt_v1", "interrupt_cancel_q
 
 /** The tools that start a subagent or workflow; `Task` is the subagent tool's older name. */
 const claudeDelegationTools = ["Agent", "Task", "Workflow"] as const;
+/** The tools Claude Code can move to the background while they run. */
+const claudeMovableTools: ReadonlySet<string> = new Set(["Agent", "Bash", "PowerShell", "Task"]);
 /** Timeout for utility inspection starts; Run queries use `claudeQueryInitializeTimeoutMs`. */
 const startupTimeoutMs = 30_000;
 /** On a starved computer, ending a start early could lose the sign-in it is renewing. */
@@ -239,6 +263,24 @@ const subagentAttributionWaitMs = 2_000;
  * finished task wakes, the CLI's own grace for it; nothing says one is queued.
  */
 const backgroundWakeGraceMs = 5_000;
+/** The longest one model request may stay silent before the Run fails, as in T3 Code. */
+const claudeSilentRequestMs = 10 * 60_000;
+/**
+ * How long a steer keeps trying to move one tool to the background: Claude
+ * Code can take seconds to register a running shell as a task it can move.
+ */
+const claudeSteerMoveAttempts = 15;
+const claudeSteerMoveIntervalMs = 1_000;
+/** How long a tool call of a turn no Run has taken waits for that Run, in the seconds hooks count. */
+const claudeRunWaitSeconds = 24 * 60 * 60;
+const claudePlanUsageTimeoutMs = 5_000;
+const claudePendingServersMs = 10_000;
+/**
+ * Claude Code stops a background command after 30 minutes, or after the
+ * timeout the agent gives it, which it caps at two hours unless told
+ * otherwise. A server the agent leaves running outlives that.
+ */
+const claudeMaxCommandMs = 7 * 24 * 60 * 60_000;
 
 /** `supportedModels()` lists the model it recommends under this value, beside the model's own rows. */
 const claudeRecommendedModelValue = "default";
@@ -250,6 +292,9 @@ const claudeEffortOptionId = "effort";
  */
 const claudeEngineDefaultEffort = "default";
 const claudeFastModeOptionId = "fast";
+const claudeUltracodeOptionId = "ultracode";
+const claudeContextOptionId = "context";
+const claudeThinkingOptionId = "thinking";
 /** Claude's background shells and monitors: the commands `background_wait` may mark awaited. */
 const claudeCommandTaskTypes: ReadonlySet<string> = new Set([
   "local_bash",
@@ -334,12 +379,14 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   close(): void;
   interrupt(): Promise<unknown>;
   stopTask(taskId: string): Promise<void>;
+  backgroundTasks?(toolUseId?: string): Promise<boolean>;
+  mcpServerStatus?(): Promise<{ readonly name: string; readonly status: string }[]>;
   setModel?(model: string): Promise<void>;
   setPermissionMode?(mode: PermissionMode): Promise<void>;
   applyFlagSettings?(settings: {
     effortLevel?: NonNullable<Options["effort"]>;
     fastMode?: boolean | null;
-    precomputeCompactionEnabled?: boolean;
+    ultracode?: boolean | null;
   }): Promise<unknown>;
   initializationResult?(): Promise<unknown>;
   setMcpServers?(servers: Record<string, McpServerConfig>): Promise<McpSetServersResult>;
@@ -347,6 +394,7 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
 }
 
 export interface ClaudeAgentSdk {
+  forkSession?: typeof anthropicForkSession;
   query(parameters: {
     readonly options: Options;
     readonly prompt: string | AsyncIterable<SDKUserMessage>;
@@ -378,6 +426,8 @@ export interface ClaudeAgentSdk {
 export interface ClaudeInspection {
   readonly account: AccountInfo | undefined;
   readonly models: readonly ModelInfo[];
+  readonly commands?: ReturnType<typeof claudeCommandCatalog>;
+  readonly planUsage?: ClaudePlanUsage;
 }
 
 export interface ClaudeHarnessDependencies {
@@ -523,12 +573,32 @@ interface PendingTaskFrames {
   latestProgress?: SDKTaskProgressMessage;
 }
 
+/** A root tool call that has not returned. */
+interface OpenToolCall {
+  readonly name: string;
+  /** The API message that made it, with every other call of the same message. */
+  readonly messageId: string | undefined;
+  /** Whether it runs in the background; undefined until its arguments are complete. */
+  background: boolean | undefined;
+}
+
+/** What is known of a background command, for when it stays behind. */
+interface BackgroundCommand {
+  readonly callId?: string;
+  readonly kind: "command" | "monitor";
+  readonly label?: string;
+}
+
 interface ActiveTurn {
+  lastAssistantUuid?: string;
   readonly abortController: AbortController;
   /** Live background tasks, by task id: the roster Claude replaces on every change. */
   readonly background: Set<string>;
   readonly backgroundSeen: Set<string>;
   readonly finishedBackgroundCommands: Set<string>;
+  readonly commands: Map<string, BackgroundCommand>;
+  /** The root's calls of the Monitor tool: their tasks look like any other command. */
+  readonly monitorCalls: Set<string>;
   backgroundHoldsCompletion?: boolean;
   readonly retry: ProviderRetryTracker;
   /** Ends the Run once a woken turn did not come. */
@@ -539,6 +609,21 @@ interface ActiveTurn {
   wakePending: boolean;
   /** Every `shouldQuery: true` client UUID pushed in this turn (initial + steered). */
   readonly promptUuids: Set<string>;
+  /** Of those, the ones Claude has not said it started reading. */
+  readonly unread: Set<string>;
+  /**
+   * Whether this Run gets the engine's frames. A warm engine may have started
+   * a turn by itself; its frames stay held until the Run takes them, in order.
+   */
+  attached: boolean;
+  /** Turns Claude started by itself that this Run took and that have not ended. */
+  takenTurns: number;
+  /** Commands an earlier Run left behind that this one waits for. */
+  readonly awaitedEarlier: Set<string>;
+  /** Runs out when a model request has been silent too long. */
+  silence?: NodeJS.Timeout;
+  /** Whether a loop is moving foreground work aside for an unread message. */
+  movingWork: boolean;
   /** Snapshot of messages pushed before query open, enabling clean pre-init retry. */
   readonly initialMessages: SDKUserMessage[];
   /** True when the turn's inputs are trigger/watch/platform task notifications. */
@@ -555,15 +640,6 @@ interface ActiveTurn {
    * result, which is not a reply.
    */
   readonly contextOnly: Set<string>;
-  /**
-   * Client message UUIDs pushed during this turn whose trailing
-   * `command_lifecycle` (`state: "completed"`) receipt has not yet arrived.
-   * Claude emits that receipt right after `result`, when the turn is already
-   * terminal or `#activeTurn` has cleared; consuming only an expected receipt
-   * preserves warm reuse while keeping every other post-terminal frame fatal
-   * to reuse.
-   */
-  readonly pendingLifecycleReceipts: Set<string>;
   /** The last result said more of the person's sends wait to run as turns. */
   queuedTurns: boolean;
   /** What the Run consumed, as of its latest turn; stated once, when it ends. */
@@ -731,10 +807,11 @@ const claudeHarnessCapabilities: HarnessCapabilities = Object.freeze({
   toolCalls: true,
   userInput: true,
   warmReuse: true,
-  warmSelection: { model: true, options: ["effort", "fast"] },
+  warmSelection: { model: true, options: ["effort", "fast", "ultracode", "context"] },
 });
 
 export const claudeAgentSdk: ClaudeAgentSdk = {
+  forkSession: anthropicForkSession,
   getSessionMessages: (sessionId, options) => anthropicGetSessionMessages(sessionId, options),
   inspectModels: inspectClaudeModels,
   query: (parameters) => withoutClaudeCanUseToolShadowedWarning(() => anthropicQuery(parameters)),
@@ -760,7 +837,7 @@ function spawnClaudeAuthenticationProcess(
   return { ...supervised, child: { stdin: supervised.child.stdin } };
 }
 
-/** A start of Claude that reads the account and runs nothing. */
+/** A start of Claude that reads the account and runs nothing, under none of the person's settings. */
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
   managedSettings: claudeUtilityManagedSettings,
@@ -771,6 +848,24 @@ const claudeInspectionOptions = {
   strictMcpConfig: true,
   tools: [],
 } satisfies Options;
+
+/**
+ * The start that reads the account also reads the person's own commands and
+ * skills, and the settings a Run reads can point Claude Code at another
+ * service or name its models. So unlike the other utility starts it loads
+ * their settings and plugins. Hooks, servers and connectors still stay off.
+ */
+const claudeAccountInspectionOptions = {
+  ...claudeInspectionOptions,
+  managedSettings: { ...claudeUtilityManagedSettings, disableBundledSkills: false },
+  settingSources: ["user", "project", "local"],
+} satisfies Options;
+const claudeAccountInspectionEnvironment = {
+  ...claudeUtilityEnvironment,
+  CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+  CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: undefined,
+  CLAUDE_CODE_DISABLE_WORKFLOWS: undefined,
+};
 
 async function inspectClaudeModels(
   options: Options,
@@ -787,8 +882,23 @@ async function inspectClaudeModels(
   let query: ReturnType<typeof warm.query> | undefined;
   try {
     query = warm.query(pendingClaudePrompt(promptAbort.signal));
-    const [models, account] = await Promise.all([query.supportedModels(), query.accountInfo()]);
-    return { account, models };
+    const live = query;
+    const [models, account, commands, skills, planUsage] = await Promise.all([
+      live.supportedModels(),
+      live.accountInfo(),
+      live.supportedCommands().catch(() => []),
+      live
+        .reloadSkills()
+        .then((reloaded) => reloaded.skills)
+        .catch(() => []),
+      readClaudePlanUsage(live),
+    ]);
+    return {
+      account,
+      commands: claudeCommandCatalog(commands, new Set(skills.map((skill) => skill.name))),
+      models,
+      ...(planUsage ? { planUsage } : {}),
+    };
   } finally {
     const close = () => {
       signal.removeEventListener("abort", abort);
@@ -798,6 +908,26 @@ async function inspectClaudeModels(
     };
     if (hold) void hold.over().then(close);
     else close();
+  }
+}
+
+/** An observation, never a precondition: a slow or missing answer reads as no usage. */
+async function readClaudePlanUsage(
+  query: ReturnType<typeof anthropicQuery>,
+): Promise<ClaudePlanUsage | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      // Without `skipBehaviors` it first scans every transcript of the last week.
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      new Promise<undefined>((resolveTimer) => {
+        timer = setTimeout(() => resolveTimer(undefined), claudePlanUsageTimeoutMs);
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1156,7 +1286,7 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     fields: [],
     kind: "first-party",
     label: "Anthropic",
-    quota: "none",
+    quota: "windows",
     sourceId: "anthropic",
     stateKinds: ["ambient", "isolated"],
   },
@@ -1518,8 +1648,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     try {
       const environment: Record<string, string | undefined> = {
         ...(await claudeProviderEnvironment(context.environment, config, context.providerState)),
-        ...claudeUtilityEnvironment,
-        CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+        ...claudeAccountInspectionEnvironment,
       };
       const signInFile =
         config.provider === "anthropic" ? await claudeSignInFile(context) : undefined;
@@ -1534,7 +1663,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
           {
             abortController,
             cwd: context.workingDirectory,
-            ...claudeInspectionOptions,
+            ...claudeAccountInspectionOptions,
             env: environment,
             pathToClaudeCodeExecutable: dependencies.executable,
           },
@@ -1553,7 +1682,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             : [],
         );
       }
-      const { account, models } = inspection;
+      const { account, commands, models, planUsage } = inspection;
       if (config.provider === "anthropic" && !isClaudeAccountAuthenticated(account)) {
         return claudeAuthenticationRequired(config, context.providerState);
       }
@@ -1580,10 +1709,16 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         context.providerState.kind === "isolated" &&
         (await claudeProfileApiKey(context.providerState).read()) !== undefined;
       const connection = claudeConnectionSummary(account, config.provider, hasStoredApiKey);
+      const usage =
+        config.provider === "anthropic"
+          ? claudePlanUsage(planUsage, descriptors, new Date().toISOString())
+          : undefined;
       return {
-        connections: [connection],
+        ...(commands ? { commands } : {}),
+        connections: [usage ? { ...connection, usage } : connection],
         detail: "Claude Code is signed in and ready",
         models: descriptors,
+        firstParty: config.provider === "anthropic" && usesAnthropic(inspection),
         lightModel: resolveLightModel(descriptors, claudeLightModels),
         setupMethods: claudeSetupMethods(config, context.providerState),
         workerEligibility: workerEligibility(connection.authKind, { subscription: true }),
@@ -1800,6 +1935,8 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly #dependencies: ClaudeHarnessDependencies;
   readonly #log: HarnessLog | undefined;
   readonly #sessions = new HarnessSessionRegistry<ClaudeHarnessSession>("Claude");
+  /** What a task was already told about its settings and servers, whichever session said it. */
+  readonly #told = new Set<string>();
 
   constructor(
     instanceId: HarnessInstanceId,
@@ -1940,7 +2077,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
               prompt,
               options: {
                 ...options,
-                model: modelSelection.nativeModelId ?? modelSelection.modelId,
+                model: claudeModel(modelSelection),
                 ...claudeEffortOptions(modelSelection.options),
               },
             }),
@@ -1974,6 +2111,27 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
   async startSession(context: HarnessSessionContext): Promise<HarnessSession> {
     this.#sessions.assertOpen();
     assertFreshProviderSessionContext(context);
+    const fork = context.nativeFork;
+    const sdk = this.#dependencies.sdk;
+    // The SDK history API reads the process profile, even when the CLI runs in a private one.
+    const home =
+      context.providerState.providerHomeDirectory ??
+      context.environment.CLAUDE_CONFIG_DIR ??
+      (context.environment.HOME && join(context.environment.HOME, ".claude"));
+    const local =
+      process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME && join(process.env.HOME, ".claude"));
+    if (
+      fork &&
+      !context.worker &&
+      sdk.forkSession &&
+      (sdk !== claudeAgentSdk || (home && local && resolve(home) === resolve(local)))
+    ) {
+      const copy = await sdk
+        .forkSession(fork.reference, { dir: context.workspacePath, upToMessageId: fork.turnId })
+        .catch(() => null);
+      if (copy && copy.sessionId !== fork.reference)
+        return this.resumeSession(copy.sessionId, { ...context, initialContext: null });
+    }
     // Claude names the conversation, so a fresh session picks a reference this
     // adapter is not already serving before it asks the runtime for one.
     let reference = randomUUID();
@@ -2023,6 +2181,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
       this.#config,
       dependencies,
       (session) => this.#sessions.release(session),
+      this.#told,
       this.#log,
     );
   }
@@ -2030,7 +2189,6 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
 
 class ClaudeHarnessSession implements HarnessSession {
   #providerSessionReference: string;
-  readonly #adoptedSessionIds = new Set<string>();
   readonly events: AsyncIterable<HarnessEvent>;
   readonly #config: ClaudeHarnessConfig;
   readonly #log: HarnessLog | undefined;
@@ -2044,9 +2202,23 @@ class ClaudeHarnessSession implements HarnessSession {
   readonly #acceptedElicitations = new Set<string>();
   /** Changes to the background roster and the SDK tool use the same queue. */
   readonly #backgroundChanges = new MutationQueue();
+  /** The engine's frames, one at a time: a Run first replays what was held for it. */
+  readonly #frames = new MutationQueue();
+  readonly #work = new ClaudeSessionWork(() => this.#context.onBackgroundWork);
+  /** Settles once a Run holds this session; a turn Claude started by itself acts only then. */
+  #attached = new Deferred<void>();
+  /** The account's record of what each task was already told once. */
+  readonly #told: Set<string>;
+  #modeLimits: ClaudeModeLimits | undefined;
+  /** Skills a person can name inside a sentence, once Claude has listed them. */
+  #mentionable: readonly string[] = [];
+  #title: string | undefined;
+  /** Whether Claude reports when it starts reading each message, as every supported one does. */
+  #reportsReading = false;
   readonly #skillPlugin: ClaudeSkillPlugin | undefined;
   readonly #startedToolCalls = new Set<string>();
-  readonly #openRootToolCalls = new Set<string>();
+  /** The root's calls still running, in the order Claude made them. */
+  readonly #openRootToolCalls = new Map<string, OpenToolCall>();
   /**
    * Calls opened from the stream, before their arguments had arrived. The
    * complete block restates each once, because `tool.started` is the record
@@ -2063,6 +2235,15 @@ class ClaudeHarnessSession implements HarnessSession {
    * of its blocks.
    */
   #streamMessageId: string | undefined;
+  #streamModel = "";
+  #streaming = false;
+  /**
+   * The newest thinking block of a message, while nothing else followed it.
+   * Claude 5.1 and later write what they say before a tool call as a second
+   * thinking block; that one is a message to the person.
+   */
+  #lastThinking:
+    { readonly messageId: string; readonly text: string; readonly follows: boolean } | undefined;
   /**
    * The text of this Claude turn's newest `assistant.message`: its result
    * restates the last text block, which is already recorded.
@@ -2084,8 +2265,8 @@ class ClaudeHarnessSession implements HarnessSession {
   #settled: Deferred<void> | undefined;
   #reusable = true;
   #sessionApprovalGranted = false;
-  #bypassDowngradedToDefault = false;
-  #bypassDowngradeNoticed = false;
+  /** The mode Full access runs in when Claude's settings refuse it. */
+  #bypassFallback: "auto" | "default" | undefined;
   #lastClaudeConfigDir: string | undefined;
   #activeTurn: ActiveTurn | undefined;
   #thinkingBlockCounter = 0;
@@ -2112,11 +2293,12 @@ class ClaudeHarnessSession implements HarnessSession {
     config: ClaudeHarnessConfig,
     dependencies: ClaudeHarnessDependencies,
     onClose: (session: ClaudeHarnessSession) => void,
+    told: Set<string>,
     skillPlugin: ClaudeSkillPlugin | undefined,
     log?: HarnessLog,
   ) {
+    this.#told = told;
     this.#providerSessionReference = providerSessionReference;
-    this.#adoptedSessionIds.add(providerSessionReference);
     this.#context = context;
     this.#config = config;
     this.#dependencies = dependencies;
@@ -2143,6 +2325,7 @@ class ClaudeHarnessSession implements HarnessSession {
     config: ClaudeHarnessConfig,
     dependencies: ClaudeHarnessDependencies,
     onClose: (session: ClaudeHarnessSession) => void,
+    told: Set<string>,
     log?: HarnessLog,
   ): Promise<ClaudeHarnessSession> {
     if (context.signal.aborted) {
@@ -2164,6 +2347,7 @@ class ClaudeHarnessSession implements HarnessSession {
       config,
       dependencies,
       onClose,
+      told,
       context.worker ? context.worker.skillPlugin : await synthesizeSkillPlugin(context),
       log,
     );
@@ -2181,6 +2365,11 @@ class ClaudeHarnessSession implements HarnessSession {
       throw new OpensteerError({
         code: "conflict",
         message: "Compaction requires an existing native session",
+      });
+    if (run.maintenance && this.#work.holding)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Claude is working on a turn of its own",
       });
     const environment = mergeEnvironments(this.#context.environment, run.environment);
     const nodes = new SubagentNodes((event) => {
@@ -2213,13 +2402,15 @@ class ClaudeHarnessSession implements HarnessSession {
       },
     );
     const active: ActiveTurn = {
-      contextMeasurement: new ClaudeContextMeasurement(),
+      contextMeasurement: new ClaudeContextMeasurement(
+        this.#contextWindows.get(claudeModel(this.#context.modelSelection)),
+      ),
       maintenance: run.maintenance !== undefined,
       compactionReason:
         run.maintenance?.reason ??
         (run.inputs.some((input) =>
           input.content.some(
-            (part) => part.type === "text" && part.text.trim().toLowerCase() === "/compact",
+            (part) => part.type === "text" && /^\/compact(?:\s|$)/iu.test(part.text),
           ),
         )
           ? "manual"
@@ -2241,6 +2432,8 @@ class ClaudeHarnessSession implements HarnessSession {
       background: new Set(),
       backgroundSeen: new Set(),
       finishedBackgroundCommands: new Set(),
+      commands: new Map(),
+      monitorCalls: new Set(),
       retry: new ProviderRetryTracker({
         publish: (event) => this.#publish(event),
         onBudgetExceeded: (record) => {
@@ -2261,6 +2454,11 @@ class ClaudeHarnessSession implements HarnessSession {
       idle: false,
       wakePending: false,
       promptUuids: new Set(),
+      unread: new Set(),
+      attached: false,
+      takenTurns: 0,
+      awaitedEarlier: new Set(),
+      movingWork: false,
       initialMessages: [],
       isTaskNotificationTurn:
         run.inputs.length > 0 &&
@@ -2272,7 +2470,6 @@ class ClaudeHarnessSession implements HarnessSession {
         ),
       unanswered: new Set(),
       contextOnly: new Set(),
-      pendingLifecycleReceipts: new Set(),
       queuedTurns: false,
       childToolCalls: new Map(),
       completion: new Deferred<void>(),
@@ -2302,6 +2499,8 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#unrestatedBlocks.text = 0;
     this.#unrestatedBlocks.thinking = 0;
     this.#streamMessageId = undefined;
+    this.#streaming = false;
+    this.#lastThinking = undefined;
     this.#lastTextSegment = undefined;
     this.#stopCandidate = undefined;
     this.#heldText = undefined;
@@ -2322,9 +2521,11 @@ class ClaudeHarnessSession implements HarnessSession {
       await this.#runTurn(run, active);
     } finally {
       active.retry.dispose();
+      clearTimeout(active.silence);
       run.signal.removeEventListener("abort", abort);
       this.#lastTurn = active;
       if (this.#activeTurn === active) this.#activeTurn = undefined;
+      this.#attached = new Deferred<void>();
       active.completion.resolve();
     }
   }
@@ -2366,7 +2567,11 @@ class ClaudeHarnessSession implements HarnessSession {
     ) {
       return false;
     }
-    if (!this.#context.worker && this.#live.executableRealpath !== undefined) {
+    if (
+      !this.#context.worker &&
+      !this.#work.active &&
+      this.#live.executableRealpath !== undefined
+    ) {
       const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
       if (claudeProgramWasReplaced(this.#live.executableRealpath, currentRealpath)) {
         this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
@@ -2381,7 +2586,8 @@ class ClaudeHarnessSession implements HarnessSession {
     return true;
   }
 
-  #isQuiescent(active: ActiveTurn): boolean {
+  /** Whether nothing of the Run is left in the engine but the commands that stay behind. */
+  #isQuiescent(active: ActiveTurn, staying: readonly string[] = []): boolean {
     return (
       !active.interrupted &&
       !active.startupTimedOut &&
@@ -2389,7 +2595,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#pendingRequests.size === 0 &&
       this.#openRootToolCalls.size === 0 &&
       active.childOpenTools.size === 0 &&
-      active.nodes.liveKeys().length === 0 &&
+      active.nodes.liveKeys().every((key) => staying.includes(key.slice("task:".length))) &&
       active.pendingChildFrames.size === 0 &&
       active.pendingTaskFrames.size === 0 &&
       active.pendingParents.size === 0 &&
@@ -2406,10 +2612,7 @@ class ClaudeHarnessSession implements HarnessSession {
 
   async #closeQuery(target: LiveQuery | undefined = this.#live): Promise<void> {
     if (!target) return;
-    if (this.#live === target) {
-      this.#live = undefined;
-      this.#ledger = undefined;
-    }
+    if (this.#live === target) this.#forgetLive();
     if (target.closing) return target.closing;
     target.closing = (async () => {
       this.#protocolLogger.logOutgoing("query.close", {
@@ -2479,6 +2682,13 @@ class ClaudeHarnessSession implements HarnessSession {
     return target.closing;
   }
 
+  /** The live process ended or is about to, with everything it kept. */
+  #forgetLive(): void {
+    this.#live = undefined;
+    this.#ledger = undefined;
+    this.#work.end();
+  }
+
   async #applySelection(): Promise<void> {
     const live = this.#live;
     if (!live) return;
@@ -2487,22 +2697,25 @@ class ClaudeHarnessSession implements HarnessSession {
     const effort = claudeEffortOptions(next.options).effort;
     if (
       (effort === undefined && claudeEffortOptions(live.selection.options).effort !== undefined) ||
+      // Claude Code reads the thinking switch only as it starts.
+      claudeThinks(next) !== claudeThinks(live.selection) ||
       !live.query.setModel ||
       !live.query.applyFlagSettings
     ) {
-      await this.#closeQuery(live);
-      this.#ledger = undefined;
+      // A turn Claude already started keeps the selection it started with.
+      if (!this.#work.holding) await this.#closeQuery(live);
       return;
     }
     try {
-      const model = next.nativeModelId ?? next.modelId;
-      if (model !== (live.selection.nativeModelId ?? live.selection.modelId)) {
+      const model = claudeModel(next);
+      if (model !== claudeModel(live.selection)) {
         this.#protocolLogger.logOutgoing("query.set_model", { model });
         await live.query.setModel(model);
       }
       const flagSettings = {
         ...(effort ? { effortLevel: effort } : {}),
         fastMode: next.options[claudeFastModeOptionId] === true ? true : null,
+        ultracode: next.options[claudeUltracodeOptionId] === true ? true : null,
       };
       this.#protocolLogger.logOutgoing("query.apply_flag_settings", flagSettings);
       await live.query.applyFlagSettings(flagSettings);
@@ -2524,35 +2737,11 @@ class ClaudeHarnessSession implements HarnessSession {
           typeof message.uuid === "string" &&
           message.uuid.length > 0
         ) {
+          // After a compaction Claude states the messages it kept once more.
+          if (message.type === "assistant" && live.emittedMessageUuids.has(message.uuid)) continue;
           live.emittedMessageUuids.add(message.uuid);
         }
-        const active = this.#activeTurn;
-        if (!active || active.terminal) {
-          if (this.#consumeExpectedTerminalCommandReceipt(message, active ?? this.#lastTurn)) {
-            continue;
-          }
-          if (this.#isBenignPostTerminalMessage(message)) {
-            continue;
-          }
-          this.#reusable = false;
-          continue;
-        }
-        if (
-          message.type === "system" &&
-          (message.subtype === "background_tasks_changed" ||
-            message.subtype === "task_started" ||
-            message.subtype === "task_updated" ||
-            message.subtype === "task_notification")
-        ) {
-          await this.#backgroundChanges.run(async () => {
-            if (live.superseded || this.#live !== live) return;
-            await this.#handleMessage(message, active);
-            this.#publishBackgroundPhase(active);
-          });
-        } else {
-          await this.#handleMessage(message, active);
-          if (message.type === "user") this.#publishBackgroundPhase(active);
-        }
+        await this.#frames.run(() => this.#receive(message, live));
       }
     } catch (error) {
       if (!live.superseded && this.#live === live && this.#activeTurn) {
@@ -2563,48 +2752,96 @@ class ClaudeHarnessSession implements HarnessSession {
       if (!live.superseded && this.#live === live) {
         live.query.close();
         live.abort.abort();
-        this.#live = undefined;
+        this.#forgetLive();
         this.#reusable = false;
         live.input.end();
-        this.#ledger = undefined;
         this.#settled?.resolve();
       }
     }
   }
 
-  #matchesKnownSessionId(sessionId: unknown): boolean {
-    if (sessionId === undefined) return true;
-    return (
-      typeof sessionId === "string" &&
-      (sessionId === this.#providerSessionReference || this.#adoptedSessionIds.has(sessionId))
-    );
+  async #receive(message: SDKMessage, live: LiveQuery): Promise<void> {
+    if (live.superseded || this.#live !== live) return;
+    if (message.type === "system" && message.subtype === "task_notification") {
+      const active = this.#runningTurn();
+      const running = this.#work.isRunning(message.task_id);
+      await this.#work.finish(message, active !== undefined);
+      if (active && running) {
+        active.awaitedEarlier.delete(message.task_id);
+        // Claude reads about it in this Run: at its next step, or in a turn of its own.
+        active.wakePending = true;
+        this.#endIfSettled(active);
+      }
+    }
+    if (
+      (message.type === "system" &&
+        "task_id" in message &&
+        typeof message.task_id === "string" &&
+        this.#work.owns(message.task_id)) ||
+      this.#handledWithoutRun(message)
+    )
+      return;
+    const active = this.#activeTurn;
+    if (active) await this.#dispatch(message, active, live);
   }
 
-  #isBenignPostTerminalMessage(message: SDKMessage): boolean {
-    if (!isClaudeBenignPostTerminalFrame(message)) return false;
-    return this.#matchesKnownSessionId(Reflect.get(message, "session_id"));
+  /** The Run that gets the engine's frames now, if one does. */
+  #runningTurn(): ActiveTurn | undefined {
+    const active = this.#activeTurn;
+    return active && active.attached && !active.terminal ? active : undefined;
   }
 
-  /**
-   * Matches exactly Claude's trailing `command_lifecycle` (`state: "completed"`)
-   * receipt for a client message UUID pushed by this completed, non-interrupted
-   * turn. Every other non-benign frame arriving after terminal — including
-   * background task notifications, stray assistant output, duplicate receipts,
-   * or mismatched session IDs — still retires the query.
-   */
-  #consumeExpectedTerminalCommandReceipt(
-    message: SDKMessage,
-    turn: ActiveTurn | undefined,
-  ): boolean {
-    if (!turn || !turn.terminal || turn.interrupted) return false;
-    const frame: string = message.type;
-    if (frame !== "command_lifecycle") return false;
-    if (Reflect.get(message, "state") !== "completed") return false;
-    const sessionId: unknown = Reflect.get(message, "session_id");
-    if (!this.#matchesKnownSessionId(sessionId)) return false;
-    const commandUuid: unknown = Reflect.get(message, "command_uuid");
-    if (typeof commandUuid !== "string") return false;
-    return turn.pendingLifecycleReceipts.delete(commandUuid);
+  /** Between Runs, a turn Claude starts by itself is kept for the Run it wakes. */
+  #handledWithoutRun(message: SDKMessage): boolean {
+    if (this.#runningTurn()) return false;
+    if (claudeFocusedPane(message)) this.#reusable = false;
+    else if (this.#work.hold(message) && !this.#context.onBackgroundWork) this.#reusable = false;
+    return true;
+  }
+
+  async #dispatch(message: SDKMessage, active: ActiveTurn, live: LiveQuery): Promise<void> {
+    if (
+      message.type === "system" &&
+      (message.subtype === "background_tasks_changed" ||
+        message.subtype === "task_started" ||
+        message.subtype === "task_updated" ||
+        message.subtype === "task_notification")
+    ) {
+      await this.#backgroundChanges.run(async () => {
+        if (live.superseded || this.#live !== live) return;
+        await this.#handleMessage(message, active);
+        this.#publishBackgroundPhase(active);
+      });
+      return;
+    }
+    await this.#handleMessage(message, active);
+    if (message.type === "user") this.#publishBackgroundPhase(active);
+  }
+
+  /** Gives a Run the engine: first whatever Claude did by itself since the last one. */
+  async #attach(active: ActiveTurn, live: LiveQuery): Promise<void> {
+    await this.#frames.run(async () => {
+      const { frames, turns } = this.#work.take();
+      active.attached = true;
+      active.takenTurns = turns;
+      this.#attached.resolve();
+      try {
+        for (const frame of frames) {
+          if (this.#runningTurn() !== active) return;
+          await this.#dispatch(frame, active, live);
+        }
+      } catch (error) {
+        active.transportError = error;
+        this.#reusable = false;
+        this.#settled?.resolve();
+      }
+    });
+  }
+
+  /** Lets a tool of a turn Claude started by itself run only once a Run holds the session. */
+  async #awaitRun(): Promise<ActiveTurn | undefined> {
+    while (!this.#closed && !this.#activeTurn?.attached) await this.#attached.promise;
+    return this.#activeTurn;
   }
 
   async stopNode(nodeId: ExecutionNodeId): Promise<void> {
@@ -2612,14 +2849,16 @@ class ClaudeHarnessSession implements HarnessSession {
     const key = active?.nodes.keyForNode(nodeId);
     const taskId =
       key && active
-        ? [...active.agentCalls].find(
-            ([id, value]) => value === key && active.knownTasks.has(id),
-          )?.[0]
+        ? key.startsWith("task:")
+          ? key.slice("task:".length)
+          : [...active.agentCalls].find(
+              ([id, value]) => value === key && active.knownTasks.has(id),
+            )?.[0]
         : undefined;
     if (!active || active.terminal || active.interrupted || !key || !taskId || !active.query)
       throw new OpensteerError({
         code: "conflict",
-        message: "Claude has no stoppable task for this subagent",
+        message: "Claude has no stoppable task for this work",
       });
     await active.query.stopTask(taskId);
   }
@@ -2651,6 +2890,8 @@ class ClaudeHarnessSession implements HarnessSession {
         message: "Claude steering was cancelled before the message entered the turn",
       });
     }
+    // It only says why Claude started the turn this Run already took.
+    if (this.#work.took(backgroundWakeId(input.input))) return;
     await this.#pushInput(active, input.input, {
       attachments: input.attachments,
       priority: "next",
@@ -2658,6 +2899,49 @@ class ClaudeHarnessSession implements HarnessSession {
       signal: input.signal,
       steered: true,
     });
+    if (input.input.author.kind === "human") void this.#moveWorkAside(active);
+  }
+
+  /**
+   * Claude reads a message only between steps, so a person's message moves a
+   * long foreground command or subagent to the background, where it goes on.
+   */
+  async #moveWorkAside(active: ActiveTurn): Promise<void> {
+    if (active.movingWork) return;
+    active.movingWork = true;
+    const attempts = new Map<string, number>();
+    try {
+      while (
+        this.#runningTurn() === active &&
+        !active.interrupted &&
+        [...active.unread].some((uuid) => active.unanswered.has(uuid))
+      ) {
+        for (const [callId, call] of this.#openRootToolCalls) {
+          const tried = attempts.get(callId) ?? 0;
+          if (!this.#canMoveAside(callId, call) || tried >= claudeSteerMoveAttempts) continue;
+          attempts.set(callId, tried + 1);
+          const moved = await active.query?.backgroundTasks?.(callId).catch(() => false);
+          if (moved) call.background = true;
+        }
+        await delay(claudeSteerMoveIntervalMs, undefined, { ref: false });
+      }
+    } finally {
+      active.movingWork = false;
+    }
+  }
+
+  #canMoveAside(callId: string, call: OpenToolCall): boolean {
+    // Unknown until its arguments are complete.
+    if (call.background !== false || !claudeMovableTools.has(call.name)) return false;
+    if (this.#streaming && call.messageId === this.#streamMessageId) return false;
+    // Claude starts the next call of one message once this one leaves the foreground, so a call
+    // that later ones wait for has to finish where it is.
+    let after = false;
+    for (const [otherId, other] of this.#openRootToolCalls) {
+      if (after && other.messageId === call.messageId) return false;
+      if (otherId === callId) after = true;
+    }
+    return true;
   }
 
   async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
@@ -2766,7 +3050,8 @@ class ClaudeHarnessSession implements HarnessSession {
     environment: Readonly<Record<string, string | undefined>>,
   ): Promise<void> {
     const live = this.#live;
-    if (!live || this.#context.worker) return;
+    // Replacing the process would end the work it still runs.
+    if (!live || this.#context.worker || this.#work.active) return;
     const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
     if (claudeProgramWasReplaced(live.executableRealpath, currentRealpath)) {
       this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
@@ -2794,8 +3079,16 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
-  async #inspectResumePlan(claudeConfigDir: string | undefined): Promise<ResumePlan> {
-    if (!this.#hasProviderTranscript) {
+  /**
+   * How a new process takes up the conversation. Only a Run that continues an
+   * interrupted reply goes on with that turn; to anyone's own message after a
+   * Stop, the interruption is history like the rest.
+   */
+  async #inspectResumePlan(
+    claudeConfigDir: string | undefined,
+    continuing: boolean,
+  ): Promise<ResumePlan> {
+    if (!this.#hasProviderTranscript || !continuing) {
       return { resumeInterruptedTurn: false };
     }
     let messages: readonly ClaudeTranscriptMessage[] | undefined;
@@ -2855,32 +3148,63 @@ class ClaudeHarnessSession implements HarnessSession {
     };
   }
 
-  async #resolveProactiveBypassDowngrade(claudeConfigDir: string | undefined): Promise<boolean> {
-    if (this.#context.accessMode !== "full-access") return false;
-    if (this.#bypassDowngradedToDefault) return true;
-    const disabledInFiles = await isBypassPermissionsDisabledInConfigDir(
-      claudeConfigDir,
-      this.#context.workspacePath,
-    );
-    if (disabledInFiles) {
-      this.#bypassDowngradedToDefault = true;
-      return true;
-    }
+  /** Which modes Claude's settings turn off, read once per session. */
+  async #readModeLimits(claudeConfigDir: string | undefined): Promise<ClaudeModeLimits> {
     const resolveSettings = this.#dependencies.sdk.resolveSettings;
-    if (resolveSettings && !this.#context.worker) {
-      const resolved = await resolveSettings({
-        cwd: this.#context.workspacePath,
-        settingSources:
-          this.#context.providerState.kind === "isolated"
-            ? ["project", "local"]
-            : ["user", "project", "local"],
-      }).catch(() => undefined);
-      if (resolved?.effective?.permissions?.disableBypassPermissionsMode === "disable") {
-        this.#bypassDowngradedToDefault = true;
-        return true;
-      }
-    }
-    return false;
+    this.#modeLimits ??= await readClaudeModeLimits({
+      claudeConfigDir,
+      workspacePath: this.#context.workspacePath,
+      ...(resolveSettings && !this.#context.worker
+        ? {
+            resolve: () =>
+              resolveSettings({
+                cwd: this.#context.workspacePath,
+                settingSources:
+                  this.#context.providerState.kind === "isolated"
+                    ? ["project", "local"]
+                    : ["user", "project", "local"],
+              }),
+          }
+        : {}),
+    });
+    return this.#modeLimits;
+  }
+
+  /** Full access that Claude's settings refuse runs in the nearest mode they allow. */
+  #fallBackFromBypass(limits: ClaudeModeLimits): "auto" | "default" {
+    this.#bypassFallback = limits.autoDisabledBy ? "default" : "auto";
+    return this.#bypassFallback;
+  }
+
+  /** Claude says at init which mode it runs in; settings are only one reason it is another. */
+  async #tellMode(
+    active: ActiveTurn,
+    requested: PermissionMode,
+    effective: PermissionMode,
+  ): Promise<void> {
+    if (this.#bypassFallback)
+      this.#tellOnce(active, `bypass:${effective}`, {
+        event: "claude.permission_mode_downgraded",
+        message: claudeBypassUnavailableNotice(effective === "auto" ? "auto" : "default"),
+        fields: { requested: "bypassPermissions", effective },
+      });
+    else if (requested === "auto" && effective !== "auto")
+      this.#tellOnce(active, "auto-unavailable", {
+        event: "claude.auto_mode_unavailable",
+        message: claudeAutoUnavailableNotice(
+          (await this.#readModeLimits(this.#lastClaudeConfigDir)).autoDisabledBy,
+        ),
+        fields: { requested, effective },
+      });
+  }
+
+  /** Settings and servers stay as they are between sessions, so a task hears of each once. */
+  #tellOnce(active: ActiveTurn, key: string, notice: QueuedNotice): void {
+    const told = `${this.#context.threadId}:${key}`;
+    if (this.#told.has(told)) return;
+    this.#told.add(told);
+    active.pendingNotices.push(notice);
+    if (active.sawInit) this.#flushPendingNotices(active);
   }
 
   #buildMcpServers(
@@ -3030,15 +3354,26 @@ class ClaudeHarnessSession implements HarnessSession {
       liveRef.current = live;
       if (spawnedStderrCollector) active.stderrCollector = spawnedStderrCollector;
       this.#live = live;
+      active.attached = true;
+      this.#attached.resolve();
       void this.#readQuery(live);
 
+      const deliver = async () => {
+        // The first process of a session lists the person's skills only now.
+        const initialMessages = await Promise.all(
+          active.initialMessages.map((message) => this.#withSkills(message)),
+        );
+        // A process that ended meanwhile takes nothing more; its reader reports why.
+        if (this.#live === live) {
+          for (const msg of initialMessages) liveInput.push(msg);
+          active.input.drainTo(liveInput);
+          active.input = liveInput;
+        }
+        return { status: "ready" as const, live };
+      };
+
       const supportsSetMcpServers = deferMcp && typeof query.setMcpServers === "function";
-      if (!supportsSetMcpServers) {
-        for (const msg of active.initialMessages) liveInput.push(msg);
-        active.input.drainTo(liveInput);
-        active.input = liveInput;
-        return { status: "ready", live };
-      }
+      if (!supportsSetMcpServers) return deliver();
 
       if (typeof query.initializationResult === "function") {
         // Swallow early rejections here (matching T3 Code) so fast startup crashes
@@ -3049,6 +3384,9 @@ class ClaudeHarnessSession implements HarnessSession {
           active.abortController.signal,
           live.readerDone.promise,
         );
+        const initialization = initOutcome.kind === "ok" ? initOutcome.value : undefined;
+        if (isRecord(initialization) && Array.isArray(initialization.commands))
+          this.#mentionable = mentionableClaudeSkills(initialization.commands);
         if (initOutcome.kind === "timeout") {
           live.superseded = true;
           await this.#closeQuery(live);
@@ -3097,10 +3435,7 @@ class ClaudeHarnessSession implements HarnessSession {
         });
         if (active.sawInit) this.#flushPendingNotices(active);
       }
-      for (const msg of active.initialMessages) liveInput.push(msg);
-      active.input.drainTo(liveInput);
-      active.input = liveInput;
-      return { status: "ready", live };
+      return deliver();
     };
 
     const allServerNames = Object.keys(this.#buildMcpServers(new AbortController(), false));
@@ -3195,7 +3530,7 @@ class ClaudeHarnessSession implements HarnessSession {
         if (!seed)
           throw new OpensteerError({ code: "bad_request", message: "Compaction seed is missing" });
         await this.#pushInput(active, seed, { prompt: "/compact", shouldQuery: true });
-      } else await this.#pushTurnInputs(active, run.inputs, run, run.attachments);
+      }
       const environment = this.#context.worker
         ? buildClaudeEnvironment(active.environment, this.#config)
         : await claudeProviderEnvironment(
@@ -3205,6 +3540,12 @@ class ClaudeHarnessSession implements HarnessSession {
           );
       await this.#checkWarmFreshness(environment);
       await this.#applySelection();
+      // An input that only says why Claude started a turn of its own is not sent back to it.
+      const inputs = this.#live
+        ? run.inputs.filter((input) => !this.#work.took(backgroundWakeId(input)))
+        : run.inputs;
+      if (!run.maintenance && (inputs.length > 0 || run.inputs.length === 0))
+        await this.#pushTurnInputs(active, inputs, run, run.attachments);
       active.sawInit = this.#live !== undefined;
       active.usageBaseline = this.#ledger;
       active.usageBaselineKnown = !this.#live || this.#ledger !== undefined;
@@ -3221,29 +3562,33 @@ class ClaudeHarnessSession implements HarnessSession {
       if (this.#live) {
         activeLive = this.#live;
         active.stderrCollector = activeLive.stderrCollector;
-        for (const msg of active.initialMessages) activeLive.input.push(msg);
-        active.input.drainTo(activeLive.input);
-        active.input = activeLive.input;
+        this.#applyTitle(activeLive);
         active.sawInit = true;
         active.query = activeLive.query;
         if (!active.started && !active.terminal) {
           active.onWorking?.();
         }
+        await this.#attach(active, activeLive);
+        for (const msg of active.initialMessages) activeLive.input.push(msg);
+        active.input.drainTo(activeLive.input);
+        active.input = activeLive.input;
+        // Another Run already showed the whole turn this one was started for.
+        if (inputs.length === 0 && !run.maintenance && active.takenTurns === 0)
+          this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
-        const resumePlan = await this.#inspectResumePlan(profile);
-        const proactiveDowngrade = await this.#resolveProactiveBypassDowngrade(profile);
-        let permissionOverride: PermissionMode | undefined = proactiveDowngrade
-          ? "default"
-          : undefined;
-        if (proactiveDowngrade && !this.#bypassDowngradeNoticed) {
-          this.#bypassDowngradeNoticed = true;
-          active.pendingNotices.push({
-            event: "claude.permission_mode_downgraded",
-            message:
-              "Claude Code could not use Full access (bypassPermissions) because settings disable it; this thread is running with approval checks (default mode).",
-            fields: { requested: "bypassPermissions", effective: "default" },
-          });
+        const resumePlan = await this.#inspectResumePlan(
+          profile,
+          run.inputs.some(
+            ({ author }) => author.kind === "platform" && recoveryNoteCauses.has(author.cause),
+          ),
+        );
+        let permissionOverride: PermissionMode | undefined;
+        if (this.#context.accessMode === "full-access") {
+          const limits = await this.#readModeLimits(profile);
+          permissionOverride =
+            this.#bypassFallback ??
+            (limits.bypassDisabled ? this.#fallBackFromBypass(limits) : undefined);
         }
 
         const runAttempt = async (): Promise<void> => {
@@ -3257,6 +3602,7 @@ class ClaudeHarnessSession implements HarnessSession {
             permissionOverride,
           );
           active.query = activeLive.query;
+          this.#applyTitle(activeLive);
           if (startupTimer) clearTimeout(startupTimer);
           const initDeadlineMs =
             this.#dependencies.initializeTimeoutMs ?? claudeQueryInitializeTimeoutMs;
@@ -3272,14 +3618,14 @@ class ClaudeHarnessSession implements HarnessSession {
         await runAttempt();
 
         // If Full access (bypassPermissions) was refused before init by a non-root
-        // policy check, downgrade cleanly to default mode and retry once.
+        // policy check, retry once in the mode it falls back to.
         if (
           !active.terminal &&
           !active.interrupted &&
           !active.sawInit &&
           !active.startupTimedOut &&
           this.#context.accessMode === "full-access" &&
-          permissionOverride !== "default"
+          permissionOverride === undefined
         ) {
           const stderr = await this.#flushStderr(active, activeLive);
           const errText =
@@ -3290,20 +3636,12 @@ class ClaudeHarnessSession implements HarnessSession {
                 : "";
           const combined = `${errText}\n${stderr}`;
           if (isClaudeBypassPermissionsDisabledText(combined)) {
-            this.#bypassDowngradedToDefault = true;
-            this.#bypassDowngradeNoticed = true;
             this.#reusable = true;
-            permissionOverride = "default";
+            permissionOverride = this.#fallBackFromBypass(await this.#readModeLimits(profile));
             if (activeLive) {
               activeLive.superseded = true;
               await this.#closeQuery(activeLive);
             }
-            active.pendingNotices.push({
-              event: "claude.permission_mode_downgraded",
-              message:
-                "Claude Code refused Full access (bypassPermissions); continuing with approval checks (default mode).",
-              fields: { requested: "bypassPermissions", effective: "default" },
-            });
             await runAttempt();
           }
         }
@@ -3428,6 +3766,71 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
+  /** A Run whose turn an earlier Run took and showed has nothing left to say. */
+  #endAlreadyShown(active: ActiveTurn): void {
+    this.#ensureRunStarted(active);
+    this.#completeRun(active);
+  }
+
+  /** Names the conversation in Claude's own list after the task. */
+  #applyTitle(live: LiveQuery): void {
+    const title = claudeSessionTitle(this.#context.title);
+    if (!title || title === this.#title) return;
+    this.#title = title;
+    // `rename_session` is a control request the SDK sends but does not type.
+    const request: unknown = Reflect.get(live.query, "request");
+    if (typeof request !== "function") return;
+    void Promise.resolve(
+      Reflect.apply(request, live.query, [{ source: "host", subtype: "rename_session", title }]),
+    ).catch(() => {
+      if (this.#title === title) this.#title = undefined;
+    });
+  }
+
+  /** The message with the last skill it names as a command Claude runs. */
+  async #withSkills(message: SDKUserMessage): Promise<SDKUserMessage> {
+    const { content } = message.message;
+    if (typeof content === "string" || message.origin?.kind !== "human") return message;
+    const last = content.at(-1);
+    // A command takes the rest of the message as its arguments, as the person wrote them.
+    if (last?.type === "text" && opensWithSlashCommand(last.text)) return message;
+    const known = new Set([
+      ...this.#mentionable,
+      ...(this.#context.skills?.skills ?? []).map((skill) => skill.fullName),
+    ]);
+    const mentioned = new Set(
+      content
+        .flatMap((block) => (block.type === "text" ? claudeSkillMentions(block.text) : []))
+        .filter((name) => known.has(name)),
+    );
+    if (mentioned.size === 0) return message;
+    const targets = new Map<string, ClaudeSkillTarget>();
+    for (const name of mentioned)
+      // Only a message that names several needs to know which Claude may not load by itself.
+      targets.set(name, mentioned.size > 1 ? await this.#skillTarget(name) : {});
+    return withClaudeSkillDispatch(message, targets);
+  }
+
+  async #skillTarget(name: string): Promise<ClaudeSkillTarget> {
+    const selected = this.#context.skills?.skills.find((skill) => skill.fullName === name);
+    const folders = selected
+      ? [selected.path]
+      : [
+          join(this.#context.workspacePath, ".claude", "skills", name),
+          ...(this.#lastClaudeConfigDir ? [join(this.#lastClaudeConfigDir, "skills", name)] : []),
+        ];
+    for (const folder of folders) {
+      const path = join(folder, "SKILL.md");
+      const text = await readFile(path, "utf8").catch(() => undefined);
+      if (text === undefined) continue;
+      const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(text)?.[1] ?? "";
+      return /^disable-model-invocation:\s*true\s*$/mu.test(frontmatter)
+        ? { userOnlyPath: path }
+        : {};
+    }
+    return {};
+  }
+
   async #pushTurnInputs(
     active: ActiveTurn,
     inputs: readonly HarnessInput[],
@@ -3448,27 +3851,17 @@ class ClaudeHarnessSession implements HarnessSession {
       (count, input) => count + resolvedInputParts(input, attachments).images.length,
       0,
     );
-    const prompts = inputs.map((input, index) =>
-      index === 0 && reportPrompt
-        ? `${reportPrompt}\n\n${contentToPrompt(input, attachments)}`
-        : contentToPrompt(input, attachments),
-    );
+    const prompts = inputs.map((input) => contentToPrompt(input, attachments));
     assertClaudeInputBytes(
       [
         ...prompts,
+        ...(reportPrompt ? [reportPrompt] : []),
         currentRunContextPrompt(this.#context.machineAccessNotice),
         ...(initialContext ? [initialContext] : []),
       ],
       maxTurnInputBytes,
     );
     for (const [index, input] of inputs.entries()) {
-      const prompt = prompts[index];
-      if (prompt === undefined) {
-        throw new OpensteerError({
-          code: "harness_error",
-          message: "Claude turn input projection lost an input",
-        });
-      }
       await this.#pushInput(active, input, {
         attachments,
         deliveryImageCount,
@@ -3477,7 +3870,6 @@ class ClaudeHarnessSession implements HarnessSession {
         ...(index === inputs.length - 1
           ? { currentRunContext: this.#context.machineAccessNotice }
           : {}),
-        prompt,
         shouldQuery: index === inputs.length - 1,
       });
     }
@@ -3501,7 +3893,16 @@ class ClaudeHarnessSession implements HarnessSession {
       readonly deliveryImageCount?: number;
     },
   ): Promise<void> {
-    const prompt = options.prompt ?? contentToPrompt(input, options.attachments);
+    const projected = options.prompt ?? contentToPrompt(input, options.attachments);
+    const command = options.prompt ? undefined : slashCommandText(input, options.attachments);
+    // Claude runs a command only from the last text block, exactly as the person wrote it, so
+    // what Opensteer adds goes in a block of its own before it.
+    const prompt =
+      command === undefined
+        ? options.reportPrompt
+          ? `${options.reportPrompt}\n\n${projected}`
+          : projected
+        : command;
     assertClaudeInputBytes(
       options.currentRunContext
         ? [prompt, currentRunContextPrompt(options.currentRunContext)]
@@ -3510,6 +3911,12 @@ class ClaudeHarnessSession implements HarnessSession {
     );
     const images = resolvedInputParts(input, options.attachments).images;
     const blocks: ClaudeContentBlock[] = [];
+    if (options.initialContext) blocks.push({ text: options.initialContext, type: "text" });
+    const context = [
+      command !== undefined || images.length > 0 ? options.reportPrompt : undefined,
+      command === undefined ? undefined : claudeCommandContext(input),
+    ].filter((text): text is string => Boolean(text));
+    if (context.length > 0) blocks.push({ text: context.join("\n\n"), type: "text" });
     if (images.length === 0) blocks.push({ text: prompt, type: "text" });
     else {
       const maxBytes = nativeImageBase64Budget({
@@ -3520,7 +3927,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // One image at a time keeps decoding memory bounded to a single picture.
       for (const part of resolvedInputSequence(input, options.attachments)) {
         if (part.type === "text") {
-          blocks.push({ text: part.text, type: "text" });
+          if (command === undefined) blocks.push({ text: part.text, type: "text" });
           continue;
         }
         const prepared = await prepareNativeImage(part.attachment, {
@@ -3536,8 +3943,14 @@ class ClaudeHarnessSession implements HarnessSession {
           type: "image",
         });
       }
+      if (command !== undefined) blocks.push({ text: command, type: "text" });
     }
-    if (options.initialContext) blocks.unshift({ text: options.initialContext, type: "text" });
+    // A client uuid lets each result say which of these messages it consumed.
+    const uuid = randomUUID();
+    const built = contentToUserMessage(input, prompt, { ...options, blocks, uuid });
+    // The first process of a session has not listed the person's skills yet.
+    const sdkMessage =
+      this.#live || options.steered || active.query ? await this.#withSkills(built) : built;
     if (options.signal?.aborted)
       throw new OpensteerError({
         code: "conflict",
@@ -3548,19 +3961,16 @@ class ClaudeHarnessSession implements HarnessSession {
         code: "conflict",
         message: "Claude input stream is already closed",
       });
-    // A client uuid lets each result say which of these messages it consumed.
-    const uuid = randomUUID();
-    active.pendingLifecycleReceipts.add(uuid);
     if (!options.shouldQuery) active.contextOnly.add(uuid);
     else {
       active.promptUuids.add(uuid);
+      active.unread.add(uuid);
       if (options.steered) active.unanswered.add(uuid);
     }
     if (options.steered) {
       this.#releaseHeldText();
       this.#stopCandidate = undefined;
     }
-    const sdkMessage = contentToUserMessage(input, prompt, { ...options, blocks, uuid });
     this.#protocolLogger.logOutgoing("user.message", {
       uuid,
       shouldQuery: options.shouldQuery,
@@ -3597,6 +4007,8 @@ class ClaudeHarnessSession implements HarnessSession {
     const opensteerTools = this.#context.agentTools.tools.map((name) => `mcp__opensteer__${name}`);
     const { options: selectedOptions } = this.#context.modelSelection;
     const resumePlan = config.resumePlan;
+    const title = claudeSessionTitle(this.#context.title);
+    if (!this.#hasProviderTranscript) this.#title = title;
     const options: Omit<Options, "maxTurns" | "maxBudgetUsd"> = {
       abortController,
       // The Host plan is the authority for product tools. Letting
@@ -3604,15 +4016,43 @@ class ClaudeHarnessSession implements HarnessSession {
       // provider-specific approval noise; the Host still reauthorizes every
       // actual call against the live Run binding.
       allowedTools: [...new Set(["ToolSearch", backgroundWaitTool, ...opensteerTools])],
-      canUseTool: (name, input, options) => {
-        const current = this.#activeTurn;
+      canUseTool: async (name, input, options) => {
+        const current = await this.#awaitRun();
         return current
           ? this.#canUseTool(current)(name, input, options)
-          : Promise.resolve({
-              behavior: "deny",
-              interrupt: true,
-              message: "No Run holds this session",
-            });
+          : { behavior: "deny", interrupt: true, message: "The Claude session is closed" };
+      },
+      hooks: {
+        // Bypassed and allowed tools ask nobody, so this is where a tool waits for a Run.
+        PreToolUse: [
+          {
+            hooks: [
+              async () => {
+                // Claude lets a tool go once its hook runs out of time, so this answers first.
+                const run = await Promise.race([
+                  this.#awaitRun(),
+                  delay((claudeRunWaitSeconds - 60) * 1_000, undefined, { ref: false }),
+                ]);
+                if (
+                  run &&
+                  !run.maintenance &&
+                  !run.interrupted &&
+                  !run.abortController.signal.aborted
+                )
+                  return {};
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason: "Nothing is running this task now.",
+                  },
+                };
+              },
+            ],
+            timeout: claudeRunWaitSeconds,
+          },
+        ],
+        Stop: [{ hooks: [this.#noteScheduledJobs] }],
       },
       onElicitation: (request, options) => this.#onElicitation(request, options),
       onUserDialog: (request, options) => this.#onUserDialog(request, options),
@@ -3626,6 +4066,9 @@ class ClaudeHarnessSession implements HarnessSession {
       env: {
         ...environment,
         ENABLE_TOOL_SEARCH: "true",
+        ...(environment.BASH_MAX_TIMEOUT_MS === undefined
+          ? { BASH_MAX_TIMEOUT_MS: String(claudeMaxCommandMs) }
+          : {}),
         CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(environment, this.#context.threadId),
         ...(this.#hasProviderTranscript && environment.MCP_CONNECTION_NONBLOCKING === undefined
           ? { MCP_CONNECTION_NONBLOCKING: "0" }
@@ -3639,10 +4082,13 @@ class ClaudeHarnessSession implements HarnessSession {
             }
           : {}),
       },
-      title: "Opensteer",
+      // A resumed session keeps its stored title, so `#applyTitle` renames that one.
+      ...(title ? { title } : {}),
       promptSuggestions: false,
       includePartialMessages: true,
-      thinking: { type: "adaptive", display: "summarized" },
+      thinking: claudeThinks(this.#context.modelSelection)
+        ? { type: "adaptive", display: "summarized" }
+        : { type: "disabled" },
       // Opensteer's servers join the person's own; when two-phase registration
       // is active, `mcpServers` is registered post-init via `setMcpServers()`.
       ...(config.omitMcpServers
@@ -3651,7 +4097,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
-      model: this.#context.modelSelection.nativeModelId ?? this.#context.modelSelection.modelId,
+      model: claudeModel(this.#context.modelSelection),
       pathToClaudeCodeExecutable: this.#dependencies.executable,
       permissionMode: access.permissionMode,
       ...(access.allowDangerouslySkipPermissions ? { allowDangerouslySkipPermissions: true } : {}),
@@ -3733,18 +4179,24 @@ class ClaudeHarnessSession implements HarnessSession {
         : { sessionId: this.#providerSessionReference }),
       // The Host admits only a level Claude Code listed for this model.
       ...claudeEffortOptions(selectedOptions),
-      // Flag settings opt into fast mode, disable background precomputed
-      // compaction, and surface thinking summaries in SDK output.
+      // Flag settings opt into fast mode and surface thinking summaries in SDK output.
       settings: {
-        precomputeCompactionEnabled: false,
         showThinkingSummaries: true,
         // A worker's workspace is on another filesystem, where hooks cannot run.
         ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
+        ...(selectedOptions[claudeUltracodeOptionId] === true ? { ultracode: true } : {}),
       },
     };
     return options;
   }
+
+  /** Claude's own list of its wake-ups, `/loop` and cron jobs, whole as each turn ends. */
+  readonly #noteScheduledJobs: HookCallback = async (input) => {
+    if (input.hook_event_name === "Stop" && input.session_crons)
+      this.#work.schedule(input.session_crons as readonly ClaudeSessionCron[]);
+    return {};
+  };
 
   async #onElicitation(
     request: ElicitationRequest,
@@ -4055,12 +4507,15 @@ class ClaudeHarnessSession implements HarnessSession {
         !active.abortController.signal.aborted
           ? active
           : undefined;
-      const live = new Set(
-        current &&
-          [...current.background].filter(
-            (id) => current.nodes.state(`task:${id}`)?.kind === "task",
-          ),
-      );
+      const earlier = new Set(current && this.#work.runningIds());
+      const live = new Set([
+        ...earlier,
+        ...(current
+          ? [...current.background].filter(
+              (id) => current.nodes.state(`task:${id}`)?.kind === "task",
+            )
+          : []),
+      ]);
       const requested = new Set(ids);
       const unknown = [...requested].filter((id) => !live.has(id));
       if (!current || unknown.length > 0) {
@@ -4074,7 +4529,11 @@ class ClaudeHarnessSession implements HarnessSession {
           ],
         };
       }
-      for (const id of requested) current.nodes.update(`task:${id}`, { awaited: waiting });
+      for (const id of requested) {
+        if (!earlier.has(id)) current.nodes.update(`task:${id}`, { awaited: waiting });
+        else if (waiting) current.awaitedEarlier.add(id);
+        else current.awaitedEarlier.delete(id);
+      }
       this.#publishBackgroundPhase(current);
       return {
         content: [
@@ -4163,11 +4622,23 @@ class ClaudeHarnessSession implements HarnessSession {
     active: ActiveTurn,
     nodeId: ExecutionNodeId | undefined,
   ): Promise<PermissionResult> {
+    const reason = stripVTControlCharacters(options.decisionReason ?? "").trim();
+    if (
+      toolName === "Bash" &&
+      this.#live?.permissionMode === "bypassPermissions" &&
+      options.matchedAskRule === undefined &&
+      isClaudeRemovalSafetyCheck(reason)
+    )
+      return Promise.resolve({ behavior: "deny", message: claudeRemovalRefusal(reason) });
     const requestId = createId("request");
     const callId = requireNonEmptyString(options.toolUseID, "Claude tool call id");
+    // The person approves the command itself; Claude's own words only summarize it.
+    const command = typeof input.command === "string" && input.command.trim() ? input.command : "";
+    const summary = options.description ?? options.title;
     const detail = [
-      options.description ?? options.title ?? describeToolRequest(toolName, input),
-      options.decisionReason,
+      command || summary || describeToolRequest(toolName, input),
+      ...(command ? [summary] : []),
+      reason,
     ]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
@@ -4365,17 +4836,21 @@ class ClaudeHarnessSession implements HarnessSession {
     }
 
     if (active.terminal || active.interrupted) return;
+    this.#watchRequest(message, active);
     // Claude reports where each uuid-stamped message is in its queue in a frame
     // the SDK does not type. Results already say which messages a turn consumed.
     const frame: string = message.type;
     if (frame === "command_lifecycle") {
-      if (Reflect.get(message, "state") === "completed") {
-        const commandUuid: unknown = Reflect.get(message, "command_uuid");
-        if (typeof commandUuid === "string") {
-          active.pendingLifecycleReceipts.delete(commandUuid);
-          this.#lastTurn?.pendingLifecycleReceipts.delete(commandUuid);
-        }
-      }
+      const uuid: unknown = Reflect.get(message, "command_uuid");
+      const state: unknown = Reflect.get(message, "state");
+      if (typeof uuid !== "string" || !active.promptUuids.has(uuid)) return;
+      this.#reportsReading = true;
+      if (state === "queued") return;
+      active.unread.delete(uuid);
+      // Claude took it off its queue unread, so no turn will answer it.
+      if (state === "cancelled" || state === "discarded" || state === "refused")
+        active.unanswered.delete(uuid);
+      if (state !== "started") this.#endIfSettled(active);
       return;
     }
 
@@ -4383,16 +4858,8 @@ class ClaudeHarnessSession implements HarnessSession {
     // Close the query via the failure path; interrupt may never be acknowledged.
     const subtype: unknown = Reflect.get(message, "subtype");
     if (message.type === "system" && subtype === "ui_panes") {
-      const paneId: unknown = Reflect.get(message, "focus_requested_id");
-      if (typeof paneId === "string" && paneId.trim()) {
-        const panes: unknown = Reflect.get(message, "panes");
-        const pane: unknown = Array.isArray(panes)
-          ? panes.find((entry: unknown) => isRecord(entry) && entry.id === paneId)
-          : undefined;
-        const plugin =
-          isRecord(pane) && typeof pane.plugin === "string" && pane.plugin.trim()
-            ? pane.plugin.trim()
-            : paneId.trim();
+      const plugin = claudeFocusedPane(message);
+      if (plugin) {
         this.#markUnusable(
           `The Claude Code plugin "${plugin}" is waiting for input in its terminal pane, which Opensteer cannot show. Disable the plugin for Opensteer sessions, or run the task in the Claude Code terminal.`,
         );
@@ -4408,7 +4875,6 @@ class ClaudeHarnessSession implements HarnessSession {
       ) {
         const previous = this.#providerSessionReference;
         this.#providerSessionReference = message.session_id;
-        this.#adoptedSessionIds.add(message.session_id);
         this.#protocolLogger.logMeta("session_id_adopted", {
           previous,
           adopted: message.session_id,
@@ -4433,8 +4899,13 @@ class ClaudeHarnessSession implements HarnessSession {
             reported: message.permissionMode,
           });
         }
+        const requested = this.#live.permissionMode;
         this.#live.permissionMode = message.permissionMode;
+        if (!active.sawInit) await this.#tellMode(active, requested, message.permissionMode);
       }
+      this.#tellServerProblems(active, message.mcp_servers);
+      if (!active.sawInit && message.mcp_servers.some(({ status }) => status === "pending"))
+        void this.#checkPendingServers(active);
       // Every turn opens with its own init: one after the first is a turn a
       // finished task woke, or a message steered in, inside this same Run.
       if (active.sawInit && active.idle && !active.terminal) {
@@ -4457,7 +4928,7 @@ class ClaudeHarnessSession implements HarnessSession {
       const previous = new Set(active.background);
       active.background.clear();
       for (const task of message.tasks)
-        if (!task.ambient)
+        if (!task.ambient && !this.#work.owns(task.task_id))
           this.#backgroundTask(active, task.task_id, task.description, null, task.task_type);
       for (const taskId of previous) {
         const key = active.agentCalls.get(taskId) ?? `task:${taskId}`;
@@ -4494,6 +4965,8 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#settleBackgroundTask(active, message);
       return;
     }
+    // A compaction the person asked for reports its start ahead of the turn's init.
+    if (this.#noteCompaction(message, active)) return;
     // Output-only pre-init guard: passive/system/plugin frames before `init`
     // (e.g. `hook_started`, `commands_changed`, unknown future system subtypes)
     // are logged and ignored; only turn-output frames before `init` are rejected
@@ -4544,11 +5017,18 @@ class ClaudeHarnessSession implements HarnessSession {
         type: message.type,
         subtype: typeof subtype === "string" ? subtype : null,
       });
+      this.#noteInformation(message, active);
       return;
     }
 
     if (message.type === "system" && message.subtype === "task_started") {
       active.knownTasks.add(message.task_id);
+      if (claudeCommandTaskTypes.has(message.task_type ?? ""))
+        this.#noteCommand(active, message.task_id, {
+          callId: message.tool_use_id ?? null,
+          label: message.description,
+          taskType: message.task_type ?? null,
+        });
       if (message.tool_use_id && !claudeCommandTaskTypes.has(message.task_type ?? "")) {
         const key = message.tool_use_id;
         active.agentCalls.set(message.task_id, key);
@@ -4620,8 +5100,9 @@ class ClaudeHarnessSession implements HarnessSession {
       return;
     }
 
-    active.contextMeasurement.accept(message, Date.now());
+    if (active.contextMeasurement.accept(message, Date.now())) this.#publishContext(active);
     if (message.type === "system") {
+      this.#noteInformation(message, active);
       if (subtype === "api_retry") {
         this.#ensureRunStarted(active);
         const attempt = Reflect.get(message, "attempt");
@@ -4643,24 +5124,6 @@ class ClaudeHarnessSession implements HarnessSession {
           message: errorMessage,
         });
       }
-      const result: unknown = Reflect.get(message, "compact_result");
-      const status =
-        subtype === "compact_boundary" || result === "success"
-          ? "created"
-          : result === "failed"
-            ? "failed"
-            : subtype === "status" && Reflect.get(message, "status") === "compacting"
-              ? "running"
-              : null;
-      if (status) {
-        // A native /compact can report progress before anything else of the Run.
-        this.#ensureRunStarted(active);
-        if (status === "failed") active.compactionFailed = true;
-        this.#publish({
-          type: "run.compaction",
-          data: { status, reason: active.compactionReason },
-        });
-      }
     }
     if (active.idle && (message.type === "stream_event" || message.type === "assistant")) {
       active.idle = false;
@@ -4675,13 +5138,18 @@ class ClaudeHarnessSession implements HarnessSession {
       return;
     }
     if (message.type === "assistant") {
+      if (message.uuid) active.lastAssistantUuid = message.uuid;
       this.#ensureRunStarted(active);
       if (!message.error && message.message.content.length > 0) active.retry.recover();
       // A message the stream did not carry, such as the CLI's non-streaming
       // retry of a stream that failed, ends whatever that stream left open.
       if (this.#streamMessageId !== undefined && message.message.id !== this.#streamMessageId)
         this.#endStreamMessage();
-      const detail = this.#handleAssistantContent(message.message.content, !!message.error);
+      const detail = this.#handleAssistantContent(
+        message.message.content,
+        !!message.error,
+        message.message,
+      );
       this.#lastAssistantError = message.error ? { code: message.error, detail } : undefined;
       const assistantRateLimit = extractAssistantRateLimitRejection(message);
       if (assistantRateLimit) this.#planRejection = assistantRateLimit;
@@ -4706,11 +5174,9 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#releaseHeldText();
         this.#stopCandidate = undefined;
       }
-      this.#handleUserContent(
-        message.message.content,
-        isRecord(message.tool_use_result) &&
-          message.tool_use_result.taskType === CLAUDE_WORKFLOW_TASK_TYPE,
-      );
+      // The request that carries a tool's result also carries every notification that waited.
+      if (this.#handlesToolResult(message.message.content)) active.wakePending = false;
+      this.#handleUserContent(message.message.content, message.tool_use_result);
       await this.#settleSubagents(message.message.content, message.tool_use_result, active);
       return;
     }
@@ -4724,6 +5190,14 @@ class ClaudeHarnessSession implements HarnessSession {
       return;
     }
     if (message.type === "result") {
+      const model = claudeModel(this.#context.modelSelection);
+      const windowTokens = message.modelUsage?.[model]?.contextWindow;
+      if (windowTokens) {
+        this.#contextWindows.set(model, windowTokens);
+        active.contextMeasurement.holds(windowTokens);
+        this.#publishContext(active);
+      }
+      if (active.takenTurns > 0) active.takenTurns -= 1;
       // Detect broken/missing native session BEFORE `#ensureRunStarted` so a
       // pre-start broken session qualifies for transparent Attempt 2 rotation.
       if (isClaudeConversationNotFoundResult(message)) {
@@ -4787,7 +5261,10 @@ class ClaudeHarnessSession implements HarnessSession {
         : claudeUsageDelta(active.usageBaseline, message, active.usageBaselineKnown === true);
       this.#ledger = message;
       if (usage) active.usage = usage;
-      for (const uuid of consumed) active.unanswered.delete(uuid);
+      for (const uuid of consumed) {
+        active.unanswered.delete(uuid);
+        active.unread.delete(uuid);
+      }
       active.queuedTurns = (message.queued_turn_count ?? 0) > 0;
       if (
         message.terminal_reason === "aborted_streaming" ||
@@ -4806,6 +5283,13 @@ class ClaudeHarnessSession implements HarnessSession {
       const signIn = this.#context.worker?.signInFailure?.();
       if (reported && signIn?.refused) this.#context.worker?.signInRefused?.();
       const failure = workerSignInFailure(reported, signIn);
+      // Claude goes on to the next turn after a failed one, so a message it has yet to read
+      // still gets its answer.
+      if (failure && this.#owesTurn(active)) {
+        this.#heldText = undefined;
+        this.#emitNotice(active, { event: "claude.earlier_turn_failed", message: failure.message });
+        return;
+      }
       if (failure) {
         // Whole text held here is the failure's detail; streamed text is
         // still the reader's live tail, which the Runner keeps on its own.
@@ -4838,11 +5322,11 @@ class ClaudeHarnessSession implements HarnessSession {
       // The turn answered. Work it started in the background keeps the Run,
       // and so does a steered message Claude runs as a turn of its own.
       if (
-        active.background.size > 0 ||
-        this.#workflowRunning(active) ||
+        this.#awaitsWork(active) ||
         active.wakePending ||
         active.unanswered.size > 0 ||
-        active.queuedTurns
+        active.queuedTurns ||
+        this.#owesTurn(active)
       ) {
         active.idle = true;
         this.#publishBackgroundPhase(active, true);
@@ -4853,12 +5337,57 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
+  /** Turns still to come: one Claude started by itself, or one for a message it has not read. */
+  #owesTurn(active: ActiveTurn): boolean {
+    return active.takenTurns > 0 || (this.#reportsReading && active.unread.size > 0);
+  }
+
+  /**
+   * Whether work in the background keeps the Run open: a subagent, a workflow,
+   * or a command the agent said it waits for. Any other command goes on
+   * without the Run where the Runner keeps the session for it.
+   */
+  #awaitsWork(active: ActiveTurn): boolean {
+    return (
+      active.awaitedEarlier.size > 0 ||
+      this.#workflowRunning(active) ||
+      [...active.background].some((taskId) => !this.#staysBehind(active, taskId))
+    );
+  }
+
+  #staysBehind(active: ActiveTurn, taskId: string): boolean {
+    const node = active.nodes.state(`task:${taskId}`);
+    return this.#context.onBackgroundWork !== undefined && node?.kind === "task" && !node.awaited;
+  }
+
+  /** Moves what the reply leaves running from the Run to the session, before the Run ends. */
+  #leaveWork(active: ActiveTurn): void {
+    const staying = [...active.background].filter((taskId) => this.#staysBehind(active, taskId));
+    for (const taskId of staying) active.background.delete(taskId);
+    if (!this.#reusable || !this.#isQuiescent(active, staying)) {
+      this.#reusable = false;
+      return;
+    }
+    for (const taskId of staying) {
+      const key = `task:${taskId}`;
+      const { callId, kind, label } = active.commands.get(taskId) ?? {};
+      this.#work.leave(taskId, {
+        kind: kind ?? "command",
+        label: label ?? "Background command",
+        ...(callId ? { callId } : {}),
+      });
+      active.nodes.complete(key, "completed", { result: "Still running in the background" });
+    }
+  }
+
   #publishBackgroundPhase(active: ActiveTurn, entering = false): void {
     if (!active.idle || active.terminal || active.interrupted) return;
     const holdsCompletion =
       active.wakePending ||
       active.unanswered.size > 0 ||
       active.queuedTurns ||
+      active.awaitedEarlier.size > 0 ||
+      this.#owesTurn(active) ||
       active.nodes.liveKeys().some((key) => active.nodes.state(key)?.kind !== "task") ||
       [...active.background].some((id) => active.nodes.state(`task:${id}`)?.awaited !== false);
     if (!entering && holdsCompletion === active.backgroundHoldsCompletion) return;
@@ -4877,11 +5406,11 @@ class ClaudeHarnessSession implements HarnessSession {
     active.retry.dispose();
     if (active.endTimer) clearTimeout(active.endTimer);
     if (!this.#publisher.claimTerminal(active)) return;
-    if (!this.#isQuiescent(active)) this.#reusable = false;
+    this.#leaveWork(active);
     this.#cancelPendingRequests("Claude Run ended before the user responded", "run-ended");
     active.nodes.endAll();
     this.#publishUsage(active);
-    this.#publish(runEndedEvent("completed"));
+    this.#publish(runEndedEvent("completed", { nativeTurnId: active.lastAssistantUuid }));
     this.#settled?.resolve();
   }
 
@@ -4891,15 +5420,9 @@ class ClaudeHarnessSession implements HarnessSession {
    * the Run waits the CLI's own grace for one first.
    */
   #endIfSettled(active: ActiveTurn): void {
-    if (
-      !active.idle ||
-      active.terminal ||
-      active.background.size > 0 ||
-      this.#workflowRunning(active)
-    )
-      return;
+    if (!active.idle || active.terminal || this.#awaitsWork(active)) return;
     // A message Claude has not answered yet starts a turn of its own.
-    if (active.unanswered.size > 0 || active.queuedTurns) return;
+    if (active.unanswered.size > 0 || active.queuedTurns || this.#owesTurn(active)) return;
     if (!active.wakePending) {
       this.#completeRun(active);
       return;
@@ -4908,10 +5431,10 @@ class ClaudeHarnessSession implements HarnessSession {
     active.endTimer = setTimeout(() => {
       if (
         active.idle &&
-        active.background.size === 0 &&
-        !this.#workflowRunning(active) &&
+        !this.#awaitsWork(active) &&
         active.unanswered.size === 0 &&
-        !active.queuedTurns
+        !active.queuedTurns &&
+        !this.#owesTurn(active)
       ) {
         active.wakePending = false;
         this.#completeRun(active);
@@ -4935,14 +5458,45 @@ class ClaudeHarnessSession implements HarnessSession {
     if (active.agentCalls.has(taskId) || (toolUseId && active.nodes.nodeId(toolUseId))) return;
     if (taskType !== null && !claudeCommandTaskTypes.has(taskType)) return;
     const key = `task:${taskId}`;
+    const command = this.#noteCommand(active, taskId, {
+      callId: toolUseId,
+      label: description,
+      taskType,
+    });
     this.#ensureRunStarted(active);
     active.nodes.ensure(key, {
       kind: "task",
       nativeRef: taskId,
-      originCallId: toolUseId,
+      originCallId: command.callId ?? null,
+      stopSupported: true,
       title: description,
     });
     if (toolUseId) active.nodes.update(key, { originCallId: toolUseId, title: description });
+  }
+
+  /** Adds what a frame says of a command: the roster that moves one aside names no call. */
+  #noteCommand(
+    active: ActiveTurn,
+    taskId: string,
+    stated: {
+      readonly callId: string | null;
+      readonly label: string | null;
+      readonly taskType: string | null;
+    },
+  ): BackgroundCommand {
+    const known = active.commands.get(taskId);
+    const callId = stated.callId ?? known?.callId;
+    const label = stated.label ?? known?.label;
+    const command: BackgroundCommand = {
+      ...(callId ? { callId } : {}),
+      kind:
+        stated.taskType?.startsWith("monitor") || (callId && active.monitorCalls.has(callId))
+          ? "monitor"
+          : (known?.kind ?? "command"),
+      ...(label ? { label } : {}),
+    };
+    active.commands.set(taskId, command);
+    return command;
   }
 
   /** A background task finished; its notification may wake a turn of its own. */
@@ -4974,12 +5528,167 @@ class ClaudeHarnessSession implements HarnessSession {
 
   /** What the Run consumed, stated once and always before its terminal event. */
   #publishUsage(active: ActiveTurn): void {
-    const measurement = active.contextMeasurement.snapshot();
-    if (measurement) this.#publish({ data: measurement, type: "run.context-measured" });
+    this.#publishContext(active);
     const usage = active.usage;
     if (!usage) return;
     delete active.usage;
     this.#publish({ data: usage, type: "run.usage" });
+  }
+
+  /** How much each model holds, as finished turns of this session said. */
+  readonly #contextWindows = new Map<string, number>();
+
+  /** The size of the conversation, each time Claude states a new one. */
+  #publishContext(active: ActiveTurn): void {
+    const measurement = active.contextMeasurement.take();
+    if (measurement) this.#publish({ data: measurement, type: "run.context-measured" });
+  }
+
+  /** Whether the frame only reports how a compaction goes. */
+  #noteCompaction(message: SDKMessage, active: ActiveTurn): boolean {
+    if (message.type !== "system") return false;
+    const reason = active.compactionReason;
+    if (message.subtype === "compact_boundary") {
+      const { post_tokens: after, pre_tokens: before } = message.compact_metadata;
+      this.#ensureRunStarted(active);
+      this.#publish({
+        type: "run.compaction",
+        data: {
+          status: "created",
+          reason,
+          ...(isTokenCount(before) ? { beforeTokens: before } : {}),
+          ...(isTokenCount(after) && after > 0 ? { afterTokens: after } : {}),
+        },
+      });
+      active.contextMeasurement.compacted(isTokenCount(after) ? after : 0, Date.now());
+      this.#publishContext(active);
+      return true;
+    }
+    if (message.subtype !== "status") return false;
+    if (message.compact_result === "failed") {
+      this.#ensureRunStarted(active);
+      active.compactionFailed = true;
+      this.#publish({ type: "run.compaction", data: { status: "failed", reason } });
+    } else if (message.status === "compacting") {
+      this.#ensureRunStarted(active);
+      this.#publish({ type: "run.compaction", data: { status: "running", reason } });
+    } else return false;
+    return true;
+  }
+
+  /** What Claude Code tells its terminal and a person here would otherwise never learn. */
+  #noteInformation(message: SDKMessage, active: ActiveTurn): void {
+    if (message.type !== "system") return;
+    if (message.subtype === "model_refusal_fallback") {
+      if (message.scope !== "local")
+        this.#noteModelSwitch(message.original_model, message.fallback_model);
+    } else if (message.subtype === "informational" && message.level !== "info") {
+      // A Stop hook's own message repeats after every turn; one that ends the turn explains it.
+      if (
+        message.level === "notice" &&
+        message.content.startsWith("Stop says: ") &&
+        message.prevent_continuation !== true
+      )
+        return;
+      const restriction: unknown = Reflect.get(message, "model_restriction");
+      if (
+        isRecord(restriction) &&
+        typeof restriction.requested_model === "string" &&
+        typeof restriction.effective_model === "string"
+      )
+        this.#noteModelSwitch(restriction.requested_model, restriction.effective_model);
+    } else return;
+    active.pendingNotices.push({
+      event: `claude.${message.subtype}`,
+      message: message.content,
+    });
+    if (active.sawInit) this.#flushPendingNotices(active);
+  }
+
+  /** Claude moved the whole conversation to another model, so the task follows it. */
+  #noteModelSwitch(original: string, fallback: string): void {
+    const live = this.#live;
+    const from = original.trim().replace(/\[1m\]$/iu, "");
+    const to = fallback.trim().replace(/\[1m\]$/iu, "");
+    if (!live || !from || !to || from === to) return;
+    // The next Run's selection is compared with the model Claude now runs.
+    const { nativeModelId: _native, ...selection } = live.selection;
+    live.selection = { ...selection, modelId: ModelIdSchema.parse(to) };
+    this.#context.onModelChanged?.({ from, to });
+  }
+
+  /** The person's own servers that cannot be used, each named once per task. */
+  #tellServerProblems(
+    active: ActiveTurn,
+    servers: readonly { readonly name: string; readonly status: string }[],
+  ): void {
+    for (const { name, status } of servers) {
+      // A claude.ai connector nobody connected also reports that it needs a sign-in.
+      if (builtInMcpServerNames.has(name) || name.startsWith("claude.ai ")) continue;
+      if (status !== "failed" && status !== "needs-auth") continue;
+      this.#tellOnce(active, `server:${name}:${status}`, {
+        event: "claude.mcp_server_unavailable",
+        message:
+          status === "needs-auth"
+            ? `Your MCP server "${name}" needs you to sign in, so its tools are missing here. Sign in with /mcp in Claude Code on this computer.`
+            : `Your MCP server "${name}" could not start, so its tools are missing here. Check it with /mcp in Claude Code on this computer.`,
+        fields: { server: name, status },
+      });
+    }
+  }
+
+  /** Servers still connecting as the turn began are read again once Claude has had time. */
+  async #checkPendingServers(active: ActiveTurn): Promise<void> {
+    await delay(claudePendingServersMs, undefined, { ref: false });
+    if (this.#runningTurn() !== active || !active.query?.mcpServerStatus) return;
+    const servers = await active.query.mcpServerStatus().catch(() => []);
+    if (this.#runningTurn() === active) this.#tellServerProblems(active, servers);
+  }
+
+  /**
+   * Partial messages are on, so a request the API received streams within
+   * seconds; a gateway can hold one open for good without Claude Code noticing.
+   * Tools, questions and approvals run between requests, and a subagent's own
+   * frames say nothing about the root's request.
+   */
+  #watchRequest(message: SDKMessage, active: ActiveTurn): void {
+    const frame: string = message.type;
+    if ("parent_tool_use_id" in message && message.parent_tool_use_id) return;
+    if (
+      message.type === "system" &&
+      message.subtype.startsWith("task_") &&
+      !(message.subtype === "task_started" && (message.spawn_depth ?? 1) <= 1)
+    )
+      return;
+    clearTimeout(active.silence);
+    delete active.silence;
+    const requested =
+      (message.type === "system" &&
+        message.subtype === "status" &&
+        message.status === "requesting") ||
+      (frame === "command_lifecycle" &&
+        Reflect.get(message, "state") === "started" &&
+        active.promptUuids.has(String(Reflect.get(message, "command_uuid"))));
+    if (!requested) return;
+    active.silence = setTimeout(() => {
+      if (active.terminal || active.interrupted || this.#pendingRequests.size > 0) return;
+      active.interrupted = true;
+      const failure = new OpensteerError({
+        code: "timeout",
+        message: `Claude sent nothing for ${claudeSilentRequestMs / 60_000} minutes, so this reply was stopped. The API, or a gateway in front of it, is not responding. Send a message to try again.`,
+        retryable: true,
+      });
+      this.#abortActive(active, failure);
+      this.#publishFailure(active, failure);
+    }, claudeSilentRequestMs);
+    active.silence.unref();
+  }
+
+  #handlesToolResult(content: unknown): boolean {
+    return (
+      Array.isArray(content) &&
+      content.some((block: unknown) => isRecord(block) && block.type === "tool_result")
+    );
   }
 
   #handleStreamEvent(event: SDKMessage extends never ? never : unknown): void {
@@ -4990,6 +5699,12 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#endStreamMessage();
       const message = isRecord(event.message) ? event.message : undefined;
       this.#streamMessageId = typeof message?.id === "string" ? message.id : undefined;
+      this.#streamModel = typeof message?.model === "string" ? message.model : "";
+      this.#streaming = true;
+      return;
+    }
+    if (event.type === "message_stop") {
+      this.#streaming = false;
       return;
     }
     if (event.type === "message_delta") {
@@ -5005,6 +5720,8 @@ class ClaudeHarnessSession implements HarnessSession {
     if (event.type === "content_block_start") {
       this.#releaseHeldText();
       const contentBlock = isRecord(event.content_block) ? event.content_block : undefined;
+      if (contentBlock?.type !== "thinking")
+        this.#publishUpdateBefore(contentBlock?.type, this.#streamMessageId, this.#streamModel);
       if (contentBlock?.type === "tool_use") {
         this.#stopCandidate = undefined;
         const callId = requireNonEmptyString(contentBlock.id, "Claude tool call id");
@@ -5012,7 +5729,11 @@ class ClaudeHarnessSession implements HarnessSession {
         if (typeof event.index === "number") this.#streamToolCalls.set(event.index, callId);
         if (!this.#startedToolCalls.has(callId)) {
           this.#startedToolCalls.add(callId);
-          this.#openRootToolCalls.add(callId);
+          this.#openRootToolCalls.set(callId, {
+            background: undefined,
+            messageId: this.#streamMessageId,
+            name,
+          });
           this.#streamedArgumentToolCalls.add(callId);
           this.#publish({
             data: {
@@ -5046,6 +5767,7 @@ class ClaudeHarnessSession implements HarnessSession {
       if (!block) return;
       this.#streamBlocks.delete(index);
       if (!block.restated) this.#unrestatedBlocks[block.kind] += 1;
+      if (block.kind === "thinking") this.#noteThinking(this.#streamMessageId, block.text);
       if (!block.text.trim()) return;
       if (block.kind === "text") this.#holdText(block.text, true);
       else
@@ -5105,15 +5827,21 @@ class ClaudeHarnessSession implements HarnessSession {
    * it restates nothing, and its text is the failure's detail, never a
    * message of the turn.
    */
-  #handleAssistantContent(content: unknown, error: boolean): string {
+  #handleAssistantContent(
+    content: unknown,
+    error: boolean,
+    { id: messageId, model }: { readonly id: string; readonly model: string },
+  ): string {
     if (!Array.isArray(content)) return "";
     let text = "";
     for (const block of content) {
       if (!isRecord(block) || typeof block.type !== "string") continue;
       if (block.type === "text" && typeof block.text === "string") {
         text += block.text;
-        if (!error && !this.#restatesStreamedBlock("text") && block.text.trim())
-          this.#holdText(block.text, false);
+        if (!error && !this.#restatesStreamedBlock("text")) {
+          this.#lastThinking = undefined;
+          if (block.text.trim()) this.#holdText(block.text, false);
+        }
         continue;
       }
       this.#releaseHeldText();
@@ -5122,6 +5850,8 @@ class ClaudeHarnessSession implements HarnessSession {
         const callId = requireNonEmptyString(block.id, "Claude tool call id");
         const name = requireNonEmptyString(block.name, "Claude tool name");
         const restates = this.#streamedArgumentToolCalls.delete(callId);
+        if (!restates) this.#publishUpdateBefore(block.type, messageId, model);
+        this.#stopCandidate = undefined;
         if (restates) {
           for (const [index, streamingCallId] of this.#streamToolCalls) {
             if (streamingCallId === callId) this.#streamToolCalls.delete(index);
@@ -5129,7 +5859,12 @@ class ClaudeHarnessSession implements HarnessSession {
         }
         if (restates || !this.#startedToolCalls.has(callId)) {
           this.#startedToolCalls.add(callId);
-          this.#openRootToolCalls.add(callId);
+          this.#openRootToolCalls.set(callId, {
+            background: isRecord(block.input) && block.input.run_in_background === true,
+            messageId,
+            name,
+          });
+          if (name === "Monitor") this.#activeTurn?.monitorCalls.add(callId);
           this.#publish({
             data: { arguments: block.input ?? {}, callId, tool: claudeToolIdentity(name) },
             type: "tool.started",
@@ -5140,20 +5875,40 @@ class ClaudeHarnessSession implements HarnessSession {
         !error &&
         block.type === "thinking" &&
         typeof block.thinking === "string" &&
-        !this.#restatesStreamedBlock("thinking") &&
-        block.thinking.trim()
+        !this.#restatesStreamedBlock("thinking")
       ) {
-        this.#publish({
-          data: {
-            blockId: this.#nextThinkingBlockId(),
-            text: truncateThinkingText(block.thinking),
-          },
-          type: "reasoning.completed",
-        });
+        this.#noteThinking(messageId, block.thinking);
+        if (block.thinking.trim())
+          this.#publish({
+            data: {
+              blockId: this.#nextThinkingBlockId(),
+              text: truncateThinkingText(block.thinking),
+            },
+            type: "reasoning.completed",
+          });
       }
     }
     if (text) this.#latestAssistantText = text;
     return text;
+  }
+
+  #noteThinking(messageId: string | undefined, text: string): void {
+    if (messageId === undefined) return;
+    this.#lastThinking = { follows: this.#lastThinking?.messageId === messageId, messageId, text };
+  }
+
+  /** What Claude wrote for the person just before a tool call, when it wrote it as thinking. */
+  #publishUpdateBefore(kind: unknown, messageId: string | undefined, model: string): void {
+    const update = this.#lastThinking;
+    this.#lastThinking = undefined;
+    if (
+      kind === "tool_use" &&
+      update?.follows &&
+      update.messageId === messageId &&
+      update.text.trim() &&
+      claudeWritesUpdatesAsThinking(model)
+    )
+      this.#publishText(update.text);
   }
 
   /**
@@ -5194,6 +5949,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#unrestatedBlocks.text = 0;
     this.#unrestatedBlocks.thinking = 0;
     this.#streamMessageId = undefined;
+    this.#streaming = false;
   }
 
   #holdText(text: string, streamed: boolean): void {
@@ -5221,8 +5977,10 @@ class ClaudeHarnessSession implements HarnessSession {
     });
   }
 
-  #handleUserContent(content: unknown, workflowLaunch = false): void {
+  #handleUserContent(content: unknown, toolUseResult: unknown): void {
     if (!Array.isArray(content)) return;
+    const workflowLaunch =
+      isRecord(toolUseResult) && toolUseResult.taskType === CLAUDE_WORKFLOW_TASK_TYPE;
     this.#releaseHeldText();
     for (const block of content) {
       if (!isRecord(block) || block.type !== "tool_result") continue;
@@ -5232,10 +5990,13 @@ class ClaudeHarnessSession implements HarnessSession {
         data: {
           callId,
           isError: block.is_error === true,
-          output: toolOutputWithImages(
-            workflowLaunch ? "Workflow launch acknowledged" : (block.content ?? null),
-            this.#context.imageStore,
-          ),
+          output: {
+            ...toolOutputWithImages(
+              workflowLaunch ? "Workflow launch acknowledged" : (block.content ?? null),
+              this.#context.imageStore,
+            ),
+            ...claudeExitCode(block, toolUseResult),
+          },
         },
         type: "tool.completed",
       });
@@ -5466,7 +6227,10 @@ class ClaudeHarnessSession implements HarnessSession {
           callId,
           isError: block.is_error === true,
           nodeId,
-          output: toolOutputWithImages(block.content ?? null, this.#context.imageStore),
+          output: {
+            ...toolOutputWithImages(block.content ?? null, this.#context.imageStore),
+            ...claudeExitCode(block, line.tool_use_result),
+          },
         },
         type: "tool.completed",
       });
@@ -5519,6 +6283,9 @@ class ClaudeHarnessSession implements HarnessSession {
     return [
       this.#context.platformGuide,
       `Before ending a turn that still needs the result of a background command or monitor, call ${backgroundWaitTool} with its Claude task ID.`,
+      this.#context.onBackgroundWork
+        ? `A background command keeps running after your reply, until its timeout: 30 minutes unless you set one. Start a server or watcher that should stay up with timeout ${claudeMaxCommandMs}.`
+        : undefined,
       this.#config.systemPrompt,
       this.#context.instructions,
     ]
@@ -5529,13 +6296,14 @@ class ClaudeHarnessSession implements HarnessSession {
   #publishFailure(active: ActiveTurn, error: OpensteerError | ClaudeProviderFailure): void {
     active.retry.dispose();
     if (!this.#publisher.claimTerminal(active)) return;
-    const preservesQuery =
+    if (
       "preserveSession" in error &&
       error.preserveSession &&
       this.#live !== undefined &&
-      active.sawInit &&
-      this.#isQuiescent(active);
-    if (!preservesQuery) this.#reusable = false;
+      active.sawInit
+    )
+      this.#leaveWork(active);
+    else this.#reusable = false;
     this.#cancelPendingRequests("Claude Run ended before the user responded", "run-ended");
     active.nodes.endAll();
     this.#publishUsage(active);
@@ -5660,6 +6428,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#abortActive(active, new Error("Claude session stopped"));
       await active.completion.promise;
     }
+    this.#attached.resolve();
     await this.#closeQuery();
     this.#cancelPendingRequests("Claude session stopped", "run-ended");
     this.#context.signal.removeEventListener("abort", this.#lifetimeAbortListener);
@@ -5680,6 +6449,62 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#publisher.latchUnusable(error);
     throw error;
   }
+}
+
+/**
+ * The exit code of a shell command. Claude states one only in a failure, and
+ * says instead what it means when a code other than zero is no failure, so a
+ * finished command with neither ended with zero.
+ */
+function claudeExitCode(
+  block: Record<string, unknown>,
+  toolUseResult: unknown,
+): { readonly exitCode?: number } {
+  if (block.is_error === true) {
+    const stated =
+      typeof toolUseResult === "string" && typeof block.content === "string"
+        ? /^Exit code (\d+)(?:\n|$)/u.exec(block.content)
+        : null;
+    return stated ? { exitCode: Number(stated[1]) } : {};
+  }
+  return isRecord(toolUseResult) &&
+    typeof toolUseResult.stdout === "string" &&
+    toolUseResult.interrupted === false &&
+    toolUseResult.backgroundTaskId === undefined &&
+    toolUseResult.returnCodeInterpretation === undefined
+    ? { exitCode: 0 }
+    : {};
+}
+
+const isTokenCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** One line, as Claude's list of conversations shows it. */
+function claudeSessionTitle(title: string | undefined): string | undefined {
+  return title?.replace(/\s+/gu, " ").trim() || undefined;
+}
+
+/** Claude 5.1 and later write what they say before a tool call as a second thinking block. */
+function claudeWritesUpdatesAsThinking(model: string): boolean {
+  const version = /claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/u.exec(model);
+  if (!version) return false;
+  const major = Number(version[1]);
+  return major > 5 || (major === 5 && Number(version[2] ?? 0) >= 1);
+}
+
+/** The plugin that waits for input in a terminal pane, which nothing here can show. */
+function claudeFocusedPane(message: SDKMessage): string | undefined {
+  const subtype: unknown = Reflect.get(message, "subtype");
+  if (message.type !== "system" || subtype !== "ui_panes") return undefined;
+  const paneId: unknown = Reflect.get(message, "focus_requested_id");
+  if (typeof paneId !== "string" || !paneId.trim()) return undefined;
+  const panes: unknown = Reflect.get(message, "panes");
+  const pane: unknown = Array.isArray(panes)
+    ? panes.find((entry: unknown) => isRecord(entry) && entry.id === paneId)
+    : undefined;
+  return isRecord(pane) && typeof pane.plugin === "string" && pane.plugin.trim()
+    ? pane.plugin.trim()
+    : paneId.trim();
 }
 
 function validateProviderSessionReference(reference: string): string {
@@ -6207,6 +7032,21 @@ function contentToPrompt(
   return sent ? `${sent}\n\n${body}` : body;
 }
 
+/** A person's text that Claude has to run as a command: exactly what they wrote. */
+function slashCommandText(
+  input: HarnessInput,
+  attachments: ReadonlyMap<string, ResolvedAttachment> | undefined,
+): string | undefined {
+  if (input.author.kind !== "human") return undefined;
+  const { body } = resolvedInputParts(input, attachments);
+  return opensWithSlashCommand(body) ? body : undefined;
+}
+
+/** What Opensteer says about a message whose own text must stay a command. */
+function claudeCommandContext(input: HarnessInput): string | undefined {
+  return input.quote ? harnessInputHeader(input, "").trimEnd() : harnessSentLine(input);
+}
+
 /**
  * Whether Claude reads a text input under the shared header. Claude Code's own
  * origin names a person or a peer agent in full, but an automation only as a
@@ -6274,7 +7114,6 @@ function contentToUserMessage(
   prompt: string,
   options: {
     readonly blocks?: readonly ClaudeContentBlock[];
-    readonly reportPrompt?: string;
     readonly currentRunContext?: string;
     readonly priority?: SDKUserMessage["priority"];
     readonly shouldQuery: boolean;
@@ -6291,9 +7130,6 @@ function contentToUserMessage(
                 type: "text" as const,
               },
             ]
-          : []),
-        ...(options.reportPrompt && options.blocks?.some((block) => block.type === "image")
-          ? [{ text: options.reportPrompt, type: "text" as const }]
           : []),
         ...(options.blocks ?? [{ text: prompt, type: "text" as const }]),
       ],
@@ -6999,6 +7835,15 @@ class BoundedTextCollector {
 
 const claudeLightModels = backgroundLightModels("claude");
 
+/** The person's settings may send Claude Code to a cloud, a gateway or a router's own models. */
+function usesAnthropic({ account, models }: ClaudeInspection): boolean {
+  const recommended = models.find(({ value }) => value === claudeRecommendedModelValue);
+  return (
+    (account?.apiProvider ?? "firstParty") === "firstParty" &&
+    (recommended?.resolvedModel ?? "claude-").startsWith("claude-")
+  );
+}
+
 function claudeCatalogModels(models: readonly ModelInfo[]): readonly HarnessModelDescriptor[] {
   const providerId = ModelProviderIdSchema.parse("anthropic");
   const groups = new Map<string, ModelInfo[]>();
@@ -7071,6 +7916,14 @@ function claudeCatalogModels(models: readonly ModelInfo[]): readonly HarnessMode
     };
   });
 }
+
+/** The model as Claude Code takes it: a larger context is a suffix on the id. */
+function claudeModel({ modelId, nativeModelId, options }: ModelSelection): string {
+  const model = nativeModelId ?? modelId;
+  return options[claudeContextOptionId] === "1m" ? `${model}[1m]` : model;
+}
+
+const claudeThinks = ({ options }: ModelSelection) => options[claudeThinkingOptionId] !== false;
 
 function claudeEffortOptions(options: ModelSelection["options"]): Pick<Options, "effort"> {
   const effort = options[claudeEffortOptionId];

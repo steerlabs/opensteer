@@ -1,6 +1,10 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { agentCardLabel, type RunningNow as RunningNowModel } from "@opensteer/client/host";
-import { useRunningNow } from "@opensteer/client/react";
+import {
+  agentCardLabel,
+  runningCommandWords,
+  type RunningNow as RunningNowModel,
+} from "@opensteer/client/host";
+import { useBackgroundOutput, useRunningNow } from "@opensteer/client/react";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { SubagentStop } from "./subagent-stop.js";
@@ -65,7 +69,9 @@ export const RunningNow = memo(function RunningNow({
         .join(" ")}
       inert={!live}
     >
-      {open && live ? <RunningList id={listId} model={live} /> : null}
+      {open && live ? (
+        <RunningList id={listId} live={reachable} model={live} threadId={threadId} />
+      ) : null}
       <button
         aria-controls={open ? listId : undefined}
         aria-expanded={open}
@@ -101,8 +107,22 @@ export const RunningNow = memo(function RunningNow({
   );
 });
 
-function RunningList({ id, model }: { id: string; model: RunningNowModel }) {
+function RunningList({
+  id,
+  live,
+  model,
+  threadId,
+}: {
+  id: string;
+  live: boolean;
+  model: RunningNowModel;
+  threadId: string;
+}) {
+  const { hostClient } = useShell();
   const open = useOpenAgent();
+  const [shown, setShown] = useState<string | null>(null);
+  const output = useBackgroundOutput(hostClient, live && shown !== null ? threadId : null);
+  const left = model.commands.flatMap((command) => (command.left ? [command.left] : []));
   return (
     <ul className="running-now__list" id={id}>
       {model.rows.map(({ card, depth, within }) => (
@@ -148,31 +168,96 @@ function RunningList({ id, model }: { id: string; model: RunningNowModel }) {
           </span>
         </li>
       ))}
-      {model.commands.map((command) => (
-        <li className="running-now__row running-now__row--command" key={command.key}>
-          <span className="running-now__open">
+      {model.commands.map((command) => {
+        const { left: item } = command;
+        const words = runningCommandWords(command);
+        const line = (
+          <>
             <span className="trace-line__icon running-now__command-glyph">
-              <Icon name="terminal" />
+              <Icon name={item?.kind === "scheduled" ? "clock" : "terminal"} />
             </span>
             <span className="agent-step__text">
               <span className="running-now__title">
-                <span className="trace-line__label">Command</span>
+                <span className="trace-line__label">{words.name}</span>
                 <span className="trace-line__detail trace-line__detail--code">
                   {command.command}
                 </span>
               </span>
-              <span className="agent-step__l2">Running in the background</span>
+              <span className="agent-step__l2">{words.state}</span>
             </span>
-            <AgentElapsed
-              className="trace-line__duration agent-step__time"
-              endedAt={null}
-              startedAt={command.startedAt}
-            />
-          </span>
-          <span className="running-now__stop" />
+            {command.startedAt ? (
+              <AgentElapsed
+                className="trace-line__duration agent-step__time"
+                endedAt={null}
+                startedAt={command.startedAt}
+              />
+            ) : null}
+          </>
+        );
+        const looking = item !== undefined && shown === item.id;
+        return (
+          <li className="running-now__row running-now__row--command" key={command.key}>
+            {item && item.kind !== "scheduled" ? (
+              <button
+                aria-expanded={looking}
+                aria-label={`Output of ${command.command}`}
+                className="running-now__open"
+                onClick={() => setShown(looking ? null : item.id)}
+                type="button"
+              >
+                {line}
+              </button>
+            ) : (
+              <span className="running-now__open">{line}</span>
+            )}
+            <span className="running-now__stop" />
+            {looking ? (
+              <pre className="trace-code running-now__output">
+                {live
+                  ? output?.get(item.id)?.trimEnd() || "No output yet"
+                  : "Its output shows when this computer is back."}
+              </pre>
+            ) : null}
+          </li>
+        );
+      })}
+      {left.length ? (
+        <li className="running-now__row">
+          <StopLeft count={left.length} stopping={left[0]!.stopping} threadId={threadId} />
         </li>
-      ))}
+      ) : null}
     </ul>
+  );
+}
+
+/** Ends everything that outlived a reply: it runs in one AI session, which ends whole. */
+function StopLeft({
+  count,
+  stopping,
+  threadId,
+}: {
+  count: number;
+  stopping: boolean;
+  threadId: string;
+}) {
+  const { hostClient, reportFailure } = useShell();
+  const [asked, setAsked] = useState(false);
+  return (
+    <button
+      className="btn btn--small running-now__stop-left"
+      disabled={stopping || asked}
+      onClick={() => {
+        setAsked(true);
+        void hostClient
+          .stopBackgroundWork(threadId)
+          .catch(reportFailure("stop what this task left running"))
+          .finally(() => setAsked(false));
+      }}
+      type="button"
+    >
+      <Icon name="stop" />
+      {stopping || asked ? "Stopping…" : count === 1 ? "Stop" : `Stop all ${count}`}
+    </button>
   );
 }
 

@@ -365,7 +365,7 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
           subject: { kind: "task", id: task!.id },
         },
       });
-      // It is in Needs you.
+      // It waits in the task.
       expect(
         await storeFixture.database
           .selectFrom("personalAttention")
@@ -382,7 +382,7 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
         .execute();
       expect(notices).toHaveLength(1);
       const text = JSON.stringify(notices[0]!.content);
-      expect(text).toContain("This task needs you:");
+      expect(text).toContain("Waiting for an answer:");
       expect(text).toContain(task!.id);
       expect(text).not.toContain("Choose a profile");
       expect(text).not.toContain("Read email");

@@ -96,20 +96,14 @@ export function agentAuthorizationRoot(deploymentId: string, requestId: string):
 }
 
 /**
- * A Needs you link names a Home with something waiting and nothing more: it opens over Home and,
- * once the Home is read, gives way to where that ask is answered (`NeedsYou`).
+ * A question that belongs to no task opens over Home and, once the Home is read, gives way to
+ * where it is answered (`Ask`). A link that names none opens Home.
  */
-export function needsYouRoot(deploymentId: string, requestId?: string): InitialState {
-  return {
-    index: 1,
-    routes: [
-      { name: "Home", params: { deploymentId } },
-      {
-        name: "NeedsYou",
-        params: { deploymentId, ...(requestId === undefined ? {} : { requestId }) },
-      },
-    ],
-  };
+export function askRoot(deploymentId: string, requestId: string | null): InitialState {
+  const home = { name: "Home", params: { deploymentId } };
+  return requestId === null
+    ? { index: 0, routes: [home] }
+    : { index: 1, routes: [home, { name: "Ask", params: { deploymentId, requestId } }] };
 }
 
 /** The catalog is the root only until this phone has a selected Deployment. */
@@ -149,9 +143,8 @@ export function applicationLinkState(
       ? agentAuthorizationRoot(deploymentId, outcome.requestId)
       : outcome.kind === "devices"
         ? devicesRoot(deploymentId)
-        : outcome.kind === "needs-you"
-          ? // Whatever waits first, once the Home is read: a task, an agent, or the Home's own.
-            needsYouRoot(deploymentId, outcome.requestId)
+        : outcome.kind === "ask"
+          ? askRoot(deploymentId, outcome.requestId)
           : threadRoot({
               deploymentId,
               threadId: outcome.threadId,

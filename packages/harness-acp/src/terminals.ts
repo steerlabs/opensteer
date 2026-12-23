@@ -125,6 +125,7 @@ function mergeEnvironment(
  * (such as Devin).
  */
 export function createAcpClientTerminals(options: {
+  readonly onUpdate?: (sessionId: string, update: Record<string, unknown>) => void;
   readonly defaultCwd: string | (() => string);
   readonly environment: Readonly<Record<string, string>> | (() => Readonly<Record<string, string>>);
   readonly shellCommands?: boolean;
@@ -259,6 +260,11 @@ export function createAcpClientTerminals(options: {
           for await (const chunk of stream) {
             appendOutput(terminal.buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
             enforceTotalOutputLimit();
+            options.onUpdate?.(params.sessionId, {
+              sessionUpdate: "terminal_output_chunk",
+              terminalId,
+              data: chunk,
+            });
           }
         } catch {
           // Ignore teardown read errors.
@@ -280,6 +286,11 @@ export function createAcpClientTerminals(options: {
           ]);
           terminal.exitStatus = status;
           terminal.exit.resolve(status);
+          options.onUpdate?.(params.sessionId, {
+            sessionUpdate: "terminal_update",
+            terminalId,
+            exitStatus: status,
+          });
         });
 
       return { terminalId };

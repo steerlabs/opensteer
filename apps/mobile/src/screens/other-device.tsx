@@ -1,3 +1,4 @@
+import { deviceWords } from "@opensteer/client/computers";
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { usePlugin } from "@opensteer/client/react";
@@ -103,7 +104,10 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
             key: "computer",
             kind: "button" as const,
             label: `Through ${computer.name}`,
-            detail: computer.status === "online" ? "Online" : `Waiting for ${computer.name}`,
+            detail:
+              computer.status === "online"
+                ? deviceWords("devices.status.awake")
+                : `Waiting for ${computer.name}`,
             opens: true,
             onPress: () =>
               navigation.navigate("SettingsDeviceDetail", { deploymentId, machineId: computer.id }),

@@ -1,3 +1,4 @@
+import { interfaceUpdates, updateInterface } from "./interface-update.js";
 import { createHash } from "node:crypto";
 import { appMaxBytes, isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
 import { homedir } from "node:os";
@@ -38,6 +39,7 @@ import {
   resolveTaskFolder,
 } from "./agent-home.js";
 import { AgentHomeHandoverError, AgentHomePacker } from "./agent-home-handover.js";
+import { FileSearch } from "./file-search.js";
 
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
@@ -229,6 +231,7 @@ export class HomeFilesHandler {
   readonly #homeDirectory: string | undefined;
   readonly #transfers: HomeFilesTransferClient | undefined;
   readonly #packer: AgentHomePacker;
+  readonly #search = new FileSearch();
   #agentHomePath: string | undefined;
 
   constructor(options: {
@@ -285,12 +288,29 @@ export class HomeFilesHandler {
           return await this.#read(request, signal);
         case "host.home-files.resolve":
           return await this.#resolve(request, signal);
+        case "host.home-files.search": {
+          const { root } = await this.#pinRoot(request.root ?? "agent-home", signal);
+          return { kind: "search", ...(await this.#search.find(root, request.query, signal)) };
+        }
         case "host.home-files.download":
           return await this.#download(request, signal);
         case "host.home-files.write":
           return await this.#write(request, signal);
         case "host.home-files.instructions":
           return await this.#instructions(signal);
+        case "host.home-files.interface":
+          if (!this.#agentHomePath)
+            throw new HomeFilesError("unavailable", "Agent home is not ready.");
+          return await updateInterface(
+            {
+              home: this.#agentHomePath,
+              updates: interfaceUpdates(this.#dataDirectory),
+              keep: (directory, name, bytes) => this.#keep(directory, name, bytes, signal),
+            },
+            request.custom,
+            request.release,
+            signal,
+          );
         case "host.home-files.pack":
           return await this.#pack(request, signal);
       }
@@ -330,7 +350,11 @@ export class HomeFilesHandler {
 
   async #pinRoot(rootKind: HomeFileRootKind, signal: AbortSignal) {
     let root =
-      rootKind === "output-images" ? join(this.#dataDirectory, "images") : this.#agentHomePath;
+      rootKind === "output-images"
+        ? join(this.#dataDirectory, "images")
+        : rootKind === "interface-update"
+          ? interfaceUpdates(this.#dataDirectory)
+          : this.#agentHomePath;
     if (typeof rootKind === "object") {
       if (rootKind.workspace === "away") root = join(this.#dataDirectory, "workspace");
       if (rootKind.folder) {
@@ -366,7 +390,10 @@ export class HomeFilesHandler {
     request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.list" }>,
     signal: AbortSignal,
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "list" }>> {
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot("agent-home", signal);
+    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(
+      request.root ?? "agent-home",
+      signal,
+    );
     if (request.expectedRootScope && request.expectedRootScope !== rootScope)
       throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
     const listing = await this.#helper.filesList(
@@ -697,6 +724,30 @@ export class HomeFilesHandler {
       filesWritten: entries.length,
       rootScope,
     };
+  }
+
+  /** A new file in a folder of Agent home, through no link that a task put in the way. */
+  async #keep(
+    directory: string,
+    name: string,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { root, expectedRootIdentity } = await this.#pinRoot("agent-home", signal);
+    await this.#helper
+      .createDirectory({ root, path: directory, expectedRootIdentity }, signal)
+      .catch((error: unknown) => {
+        if (!(error instanceof NativeFsHelperError && error.code === "already-exists")) throw error;
+      });
+    await this.#helper.writeBinary(
+      {
+        root,
+        path: `${directory}/${name}`,
+        contentBase64: Buffer.from(bytes).toString("base64"),
+        expectedRootIdentity,
+      },
+      signal,
+    );
   }
 }
 

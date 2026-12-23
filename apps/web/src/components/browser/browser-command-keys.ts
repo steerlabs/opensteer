@@ -3,6 +3,7 @@ import { autofillKeeps, type BrowserCommand } from "@opensteer/client/host";
 import type { BrowserSurfaceId } from "@opensteer/core";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { forwardedShortcutKey, isBrowserPageKey } from "../workspace/shortcuts.js";
+import { type ReportFailure } from "../use-action.js";
 
 interface BrowserCommandKeys {
   /** The native page's autofill chooser is shown and keeps its own keys. */
@@ -29,7 +30,7 @@ interface BrowserCommandKeys {
   /** The toolbar's Stop, which also forgets the person's pending visit. */
   stop: () => void;
   send: (command: BrowserCommand) => void;
-  onReportError: (error: unknown) => void;
+  reportFailure: ReportFailure;
 }
 
 /** DOM keys and native menu keys enter once, before streamed-page input. */
@@ -136,11 +137,11 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
     if (!options.visible) return;
     void bridge
       ?.setNavigationAvailable?.({ hardReload: options.live && options.hardReload })
-      .catch(current.current.onReportError);
+      .catch(current.current.reportFailure("update the page’s menu"));
     return () => {
       void bridge
         ?.setNavigationAvailable?.({ hardReload: false })
-        .catch(current.current.onReportError);
+        .catch(current.current.reportFailure("update the page’s menu"));
     };
   }, [bridge, options.visible, options.live, options.hardReload]);
 }

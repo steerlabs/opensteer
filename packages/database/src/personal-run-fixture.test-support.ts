@@ -1,4 +1,9 @@
-import { HarnessIdSchema, UserIdSchema, type RunId } from "@opensteer/core";
+import {
+  HarnessIdSchema,
+  sameProviderContinuationIdentity,
+  UserIdSchema,
+  type RunId,
+} from "@opensteer/core";
 import type { PersonalRunFixturePort } from "./store.integration.test-support.js";
 import {
   testModelSelection,
@@ -90,9 +95,12 @@ export async function startPersonalQueuedRunFixture(
     .select("harnessInstanceId")
     .where("id", "=", runId)
     .executeTakeFirstOrThrow();
+  const catalog = await store.getHarnessCatalog(thread.environmentId, harnessInstanceId);
+  const continuationIdentity =
+    (catalog?.status === "ready" ? catalog.continuationIdentity : null) ?? testContinuationIdentity;
   const binding = await store.acquireExecutionBinding({
     bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-    continuationIdentity: testContinuationIdentity,
+    continuationIdentity,
     harnessInstanceId,
     leaseTokenHash: crypto.randomUUID(),
     runnerBootId,
@@ -104,7 +112,11 @@ export async function startPersonalQueuedRunFixture(
     bindingGeneration: binding.bindingGeneration,
     harnessInstanceId,
     providerSessionId: binding.providerSessionId,
-    providerSessionReference: `fixture:${thread.id}`,
+    providerSessionReference:
+      binding.providerSessionReference ??
+      (sameProviderContinuationIdentity(continuationIdentity, testContinuationIdentity)
+        ? `fixture:${thread.id}`
+        : `fixture:${binding.providerSessionId}`),
     runId,
     runnerBootId,
     runnerId: environment.runnerId,

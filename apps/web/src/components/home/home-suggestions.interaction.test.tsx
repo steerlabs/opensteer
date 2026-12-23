@@ -18,6 +18,7 @@ import {
   element,
   mount,
   until,
+  watchStarts,
   write,
 } from "../workspace/workspace.interaction.test-support.js";
 
@@ -103,7 +104,7 @@ it("keeps the suggestions area hidden without the plugin", async () => {
 it("fills the composer with Home setup, selects the Home computer, and waits for Send", async () => {
   await mount("/", { mock: { suggestions: { setup: "offered" } } });
   await expectSuggestions(homeSetupStarter.title);
-  const createThread = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const computerPicker = () => element<HTMLButtonElement>('button[aria-label^="Computer:"]');
 
   await click(computerPicker());
@@ -122,7 +123,7 @@ it("fills the composer with Home setup, selects the Home computer, and waits for
     expect(computerPicker().textContent).toContain("Mac mini");
   });
   expect(suggestionTitles()).toEqual([]);
-  expect(createThread).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
 });
 
 it("dismisses Home setup before the server responds and persists the dismissal", async () => {

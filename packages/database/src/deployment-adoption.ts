@@ -250,7 +250,7 @@ export async function completeDeploymentAdoption(
     let rebound: Omit<DeploymentAdoptionReport, keyof typeof settled> | undefined;
     // The Personal mutation fence first, as in every Personal write, then main_computer, then
     // rebind/identity, then personal_remote_account_link (strictly following databaseLockOrder).
-    await repairPersonalStateInMigration(transaction, async () => {
+    await repairPersonalStateInMigration(transaction, "current", async () => {
       // The old computer went on counting its feed after the archive was written (its own move's
       // last steps, at least), so no app may resume here from a place it reached there.
       await transaction
@@ -438,7 +438,7 @@ export async function holdAfterRestore(
   installFence?: (transaction: Transaction<DatabaseSchema>) => Promise<void>,
   personalLinux = false,
 ): Promise<void> {
-  await repairPersonalStateInMigration(tx, async () => {
+  await repairPersonalStateInMigration(tx, "current", async () => {
     const main = await tx.selectFrom("mainComputer").selectAll().executeTakeFirst();
     if (
       main?.sealedAt ||
@@ -627,7 +627,7 @@ function settlementStep(database: Kysely<DatabaseSchema>) {
   return <Result>(work: (transaction: Transaction<DatabaseSchema>) => Promise<Result>) =>
     withDatabaseTransaction(database, async (transaction) => {
       let result: { value: Result } | undefined;
-      await repairPersonalStateInMigration(transaction, async () => {
+      await repairPersonalStateInMigration(transaction, "current", async () => {
         result = { value: await work(transaction) };
       });
       return result!.value;

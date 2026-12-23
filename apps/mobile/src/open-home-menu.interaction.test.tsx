@@ -62,7 +62,6 @@ const harness = vi.hoisted(() => {
   let rows: readonly Row[] = [row, secondRow];
   let selectionId: string | null = null;
   let subject: string | null = null;
-  let attention = 12;
   let preventRemove = false;
   let homeMounts = 0;
   let cloudScreen: unknown = { kind: "none" };
@@ -100,7 +99,7 @@ const harness = vi.hoisted(() => {
       notify();
     }),
     portalOrigin: null,
-    readAttention: vi.fn(async () => ({ homeName: null, needsYou: attention, unread: false })),
+    readHomeName: vi.fn(async () => null),
     refreshDirectory: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
     signInAccount: vi.fn(async () => undefined),
@@ -115,7 +114,6 @@ const harness = vi.hoisted(() => {
 
   return {
     client,
-    getAttention: () => attention,
     getCloudScreen: () => cloudScreen,
     getHomeMounts: () => homeMounts,
     getPreventRemove: () => preventRemove,
@@ -130,12 +128,11 @@ const harness = vi.hoisted(() => {
       rows = [row, secondRow];
       selectionId = null;
       subject = null;
-      attention = 12;
       preventRemove = false;
       homeMounts = 0;
       cloudScreen = { kind: "none" };
       client.openDeployment.mockClear();
-      client.readAttention.mockClear();
+      client.readHomeName.mockClear();
     },
     row,
     setCloudRows: () => {
@@ -179,7 +176,7 @@ vi.mock("@opensteer/client/react", async (importOriginal) => ({
     screen: harness.getCloudScreen(),
     work: [],
   }),
-  useHostSelector: () => ({ homeName: null, needsYou: 0, unread: false }),
+  useHostSelector: () => null,
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
@@ -215,7 +212,7 @@ vi.mock("./iphone-apps/context.js", () => ({
   useIphoneAppsState: () => ({ snapshot: { enrollment: null } }),
 }));
 vi.mock("./ui/mobile-client-context.js", () => ({
-  useHostValue: () => harness.getAttention(),
+  useHostValue: () => false,
   useMobileClient: () => harness.client,
   useMobileSelector: (select: (state: unknown) => unknown) => select(harness.client.getSnapshot()),
   useMobileState: () => harness.client.getSnapshot(),
@@ -586,7 +583,7 @@ describe("opening a Home from Your Opensteers", () => {
       'section[data-route="Home"] header button[aria-label^="Menu"]',
     );
     expect(menuButton, "Menu button must be on the Tasks screen").not.toBeNull();
-    expect(menuButton?.getAttribute("aria-label")).toBe("Menu, 12 waiting for your answer");
+    expect(menuButton?.getAttribute("aria-label")).toBe("Menu");
     act(() => {
       menuButton!.click();
     });

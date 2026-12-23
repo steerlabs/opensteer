@@ -13,7 +13,6 @@ import type {
   EnvironmentId,
   HarnessInstanceId,
   NotificationView,
-  ProviderSessionId,
   ThreadAccessMode,
 } from "@opensteer/core";
 import type { HarnessInstanceCatalogView, HarnessModelDescriptor } from "@opensteer/protocol";
@@ -109,7 +108,6 @@ export interface VerticalStack {
     modelSelection: ModelSelection,
     options?: {
       readonly harnessInstanceId?: HarnessInstanceId;
-      readonly expectedProviderSessionId?: ProviderSessionId | null;
       readonly idempotencyKey?: string;
     },
   ): Promise<void>;
@@ -321,6 +319,7 @@ export function waitForRealtimeMessage(
 }
 
 export interface PersonalVerticalRuntime {
+  readonly host: HostRuntime;
   readonly api: HostApiClient;
   readonly environmentId: import("@opensteer/core").EnvironmentId;
   readonly harnessInstanceId: import("@opensteer/core").HarnessInstanceId;
@@ -383,19 +382,17 @@ export function createPersonalVerticalStack(
     sessionCookie: runtime.sessionCookie,
     hostOrigin: runtime.hostOrigin,
     async createThread(input) {
-      const response = await runtime.api["commands.dispatch"]({
-        type: "thread.create",
-        idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
-        ...(input.generateTitle ? { generateTitle: true } : {}),
-        environmentId: runtime.environmentId,
-        harnessInstanceId: runtime.harnessInstanceId,
-        modelSelection: input.modelSelection,
-        title: input.title ?? "Fixture task",
-      });
-      if (!response.ok) throw new Error(response.error.message);
-      if (response.data.type !== "thread.create")
-        throw new Error("Host returned another command's receipt");
-      return response.data.thread.id;
+      return (
+        await runtime.host.store.createThread({
+          createdBy: (await runtime.host.store.firstUser())!.id,
+          idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+          ...(input.generateTitle ? { generateTitle: true } : {}),
+          environmentId: runtime.environmentId,
+          harnessInstanceId: runtime.harnessInstanceId,
+          modelSelection: input.modelSelection,
+          title: input.title ?? "Fixture task",
+        })
+      ).thread.id;
     },
     queueMessage: send,
     async sendMessage(input) {

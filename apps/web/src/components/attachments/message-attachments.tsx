@@ -11,6 +11,7 @@ import { attachmentDetail, isInlineImageType } from "@opensteer/client/composer-
 import { useImageActions } from "../image-actions.js";
 import { useReferenceScope } from "../references/reference-scope.js";
 import { useNearViewport } from "../use-near-viewport.js";
+import { InlineFailure } from "../notice.js";
 
 /**
  * The HostClient available to transcript content. Without one, attachments
@@ -171,11 +172,7 @@ function FileAttachment({
           {pending ? <span className="spinner" /> : <Icon name="download" />}
         </span>
       </button>
-      {error ? (
-        <p className="form-actions__error message-attachment__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </>
   );
 }

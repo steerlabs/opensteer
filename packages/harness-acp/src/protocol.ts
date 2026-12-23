@@ -1028,6 +1028,7 @@ function parseV2IdleState(update: unknown): AcpPromptResult | undefined {
 }
 
 function parsePromptError(value: unknown): AcpPromptResultError | undefined {
+  if (typeof value === "string" && value.trim()) return { message: value };
   if (!isRecord(value)) return undefined;
   const message =
     typeof value.message === "string" && value.message.trim().length > 0

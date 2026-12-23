@@ -40,15 +40,11 @@ import type {
   RunAttemptTable,
   ThreadInputTable,
 } from "./schema.js";
-import { latestRunCompletion } from "./thread-visits.js";
 import { isSidebarTask } from "./sidebar-task.js";
 export const threadVisitSelection = sql<Date | null>`(
   select last_visited_at from thread_visits
   where thread_id = threads.id and user_id = (select owner_id from personal_settings)
 )`.as("lastVisitedAt");
-export const threadLatestRunCompletedAtSelection = latestRunCompletion(sql`threads.id`).as(
-  "latestRunCompletedAt",
-);
 export const threadPendingRequestsSelection = sql<number>`threads.pending_request_count`.as(
   "pendingRequests",
 );
@@ -67,6 +63,8 @@ export const threadStartedByOtherSelection = sql<boolean>`(
 type ThreadReadRow = {
   readonly lastVisitedAt?: Date | null;
   readonly latestRunCompletedAt?: Date | null;
+  readonly markedUnreadAt?: Date | null;
+  readonly snoozedUntil?: Date | null;
   readonly latestDirectMessageAt?: Date | null;
   readonly usageLimitResetAt?: Date | null;
   readonly failureProviderCode?: string | null;
@@ -113,6 +111,8 @@ function threadValueFromRow(row: ThreadReadRow) {
     ...row,
     lastVisitedAt: row.lastVisitedAt?.toISOString() ?? null,
     latestRunCompletedAt: row.latestRunCompletedAt?.toISOString() ?? null,
+    markedUnreadAt: row.markedUnreadAt?.toISOString() ?? null,
+    snoozedUntil: row.snoozedUntil?.toISOString() ?? null,
     latestDirectMessageAt: row.latestDirectMessageAt?.toISOString() ?? null,
     ...(row.usageLimitResetAt === undefined
       ? {}
@@ -162,6 +162,17 @@ export function messageFromRow(
  */
 export function isRetiredMessageRow(row: Pick<Selectable<MessageTable>, "author">): boolean {
   return (row.author as { readonly kind?: unknown }).kind === "team-member";
+}
+export function messageMatches(search: string) {
+  return sql<boolean>`jsonb_to_tsvector('simple', jsonb_path_query_array(messages.content, '$[*] ? (@.type == "text").text'), '["string"]') @@ plainto_tsquery('simple', ${search})`;
+}
+/**
+ * Whether a rewind took a sent message out of its task. One still waiting, or whose Run never
+ * started, isn't published either, and still counts.
+ */
+export function rewoundMessageSql() {
+  return sql<boolean>`(not messages.published and exists (select 1 from thread_inputs sent
+    where sent.message_id = messages.id and sent.state = 'delivered'))`;
 }
 /** The same rule as `isRetiredMessageRow`, for a query that pages or counts messages. */
 export function keptMessageSql(alias = "messages") {

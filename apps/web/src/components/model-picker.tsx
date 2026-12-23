@@ -1,5 +1,6 @@
-import type { ModelPreferenceEntry } from "@opensteer/core";
+import type { ModelPreferenceEntry, ThreadAccessMode } from "@opensteer/core";
 import {
+  Fragment,
   useEffect,
   useEffectEvent,
   useId,
@@ -22,6 +23,7 @@ import {
   modelSettings,
   placementForSelection,
   placementAccountTitle,
+  accessModeLabel,
   accessModeOptions,
   railShortcutTarget,
   reasoningLevel,
@@ -37,7 +39,9 @@ import {
   type PickerNavAction,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { ManageAccountsLink, type AccountFixes } from "./account-picker.js";
+import { useModelName } from "@opensteer/client/react";
+import { Link } from "react-router";
+import { aiSettingsPath, ManageAccountsLink, type AccountFixes } from "./account-picker.js";
 import { AccessModePanel, accessModeGlyph } from "./access-mode-control.js";
 import type { ExecutionSettings } from "./execution-settings.js";
 import { ModelSettingsPanel, LevelMeter } from "./model-options-picker.js";
@@ -45,13 +49,9 @@ import { composerFold } from "./fold-to-fit.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { engineProviderId, ProviderLogo } from "./provider-brand.js";
+import { PlanLimits } from "./usage-meter.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
 
-export interface FreshStartAction {
-  readonly onClearContext?: (() => void) | undefined;
-  readonly label: string;
-  readonly onSelect: () => void;
-}
 export function EngineMark({ driverKind }: { readonly driverKind: string }) {
   const providerId = engineProviderId(driverKind);
   return providerId ? <ProviderLogo providerId={providerId} /> : <Icon name="sparkles" />;
@@ -71,11 +71,14 @@ interface ModelPickerProps extends AccountFixes, ModelPickerActions {
   blocked?: ExecutionSelection | null;
   disabled?: boolean;
   favorites?: readonly ModelPreferenceEntry[] | undefined;
-  freshStart?: FreshStartAction | undefined;
+  /** How much the work may do, which every engine is measured against. */
+  accessMode?: ThreadAccessMode | undefined;
+  /** The mode the picked engine runs in, by name, where it cannot keep that one. */
+  changedMode?: string | null;
+  onClearContext?: (() => void) | undefined;
   hiddenModels?: readonly ModelPreferenceEntry[] | undefined;
   history: readonly ExecutionSelection[];
-  /** False when the choice needs the menu out of its way, whatever it could still set. */
-  onSelect: (route: ExecutionRoute) => boolean | void;
+  onSelect: (route: ExecutionRoute) => void;
   onAccount?: ((placement: ThreadPlacementOption) => void) | undefined;
   placements: readonly ThreadPlacementOption[];
   reconnecting?: boolean | undefined;
@@ -92,7 +95,9 @@ export function ModelPicker({
   blocked = null,
   disabled,
   favorites,
-  freshStart,
+  accessMode,
+  changedMode = null,
+  onClearContext,
   hiddenModels,
   history,
   onAuthenticate,
@@ -125,8 +130,12 @@ export function ModelPicker({
   const route = findRoute(placements, selection ?? blocked);
   const placement =
     route?.placement ?? (blocked ? placementForSelection(placements, blocked) : null);
-  const label = route?.model.displayName ?? blocked?.modelSelection.modelId ?? "Choose AI";
-  const named = [placement?.engineName, label, summary].filter(Boolean).join(" · ");
+  const label =
+    useModelName(
+      route?.model.modelId ?? blocked?.modelSelection.modelId ?? null,
+      route?.model.displayName,
+    ) ?? "Choose AI";
+  const named = [placement?.engineName, label, changedMode, summary].filter(Boolean).join(" · ");
   const pending =
     blocked !== null &&
     route === null &&
@@ -179,6 +188,7 @@ export function ModelPicker({
         <span className="exec-pill__label" data-fold={composerFold.model} data-fold-floor={64}>
           {label}
         </span>
+        {changedMode ? <span className="exec-summary">· {changedMode}</span> : null}
         {summary ? (
           <span className="exec-summary" data-fold={composerFold.reasoning}>
             <span className="exec-summary__words">{summary}</span>
@@ -205,6 +215,7 @@ export function ModelPicker({
         >
           <EnginePickerPanel
             ref={panelRef}
+            accessMode={accessMode}
             blocked={blocked}
             favorites={favorites}
             hiddenModels={hiddenModels}
@@ -235,20 +246,11 @@ export function ModelPicker({
             settings={settings}
             view={view}
             onView={setView}
-            freshStart={
-              freshStart
-                ? {
-                    label: freshStart.label,
-                    onClearContext: freshStart.onClearContext
-                      ? () => {
-                          close();
-                          freshStart.onClearContext?.();
-                        }
-                      : undefined,
-                    onSelect: () => {
-                      close();
-                      freshStart.onSelect();
-                    },
+            onClearContext={
+              onClearContext
+                ? () => {
+                    close();
+                    onClearContext();
                   }
                 : undefined
             }
@@ -310,6 +312,7 @@ function listRows(menu: ExecutionMenu, unfolded: ReadonlySet<string>): ListRow[]
       if (group.expanded) section(group.subProvider.id, group.models, group.legacyModels);
     }
   }
+  rows.push(...menu.unavailableModels.map(modelRow));
   return rows;
 }
 
@@ -355,12 +358,13 @@ interface PickerPanelHandle {
 interface PanelProps extends AccountFixes, ModelPickerActions {
   blocked: ExecutionSelection | null;
   favorites?: readonly ModelPreferenceEntry[] | undefined;
-  freshStart?: FreshStartAction | undefined;
+  accessMode?: ThreadAccessMode | undefined;
+  onClearContext?: (() => void) | undefined;
   hiddenModels?: readonly ModelPreferenceEntry[] | undefined;
   history: readonly ExecutionSelection[];
   /** The choice is made and leaves nothing to set. */
   onClose?: (() => void) | undefined;
-  onSelect: (route: ExecutionRoute) => boolean | void;
+  onSelect: (route: ExecutionRoute) => void;
   onAccount?: ((placement: ThreadPlacementOption) => void) | undefined;
   placements: readonly ThreadPlacementOption[];
   ref?: Ref<PickerPanelHandle> | undefined;
@@ -370,9 +374,10 @@ interface PanelProps extends AccountFixes, ModelPickerActions {
   onView?: ((view: string | null) => void) | undefined;
 }
 export function EnginePickerPanel({
+  accessMode,
   blocked,
   favorites,
-  freshStart,
+  onClearContext,
   hiddenModels,
   history,
   onAuthenticate,
@@ -412,6 +417,7 @@ export function EnginePickerPanel({
       executionMenu({
         placements,
         history,
+        accessMode,
         selection: inForce,
         browsing,
         browsingPlacement,
@@ -421,6 +427,7 @@ export function EnginePickerPanel({
         ...(hiddenModels ? { hiddenModels } : {}),
       }),
     [
+      accessMode,
       browsing,
       browsingPlacement,
       expanded,
@@ -592,10 +599,10 @@ export function EnginePickerPanel({
   }));
 
   const pick = (route: ExecutionRoute) => {
-    const kept = onSelect(route) !== false && settings !== null;
+    onSelect(route);
     const { effect } = step({
       type: "model-picked",
-      hasOptions: kept && modelSettings(route.model, {}).length > 0,
+      hasOptions: settings !== null && modelSettings(route.model, {}).length > 0,
     });
     if (effect === "close") {
       onClose?.();
@@ -613,8 +620,9 @@ export function EnginePickerPanel({
     setExpanded(open);
   };
   const press = (row: ListRow) => {
-    if (row.kind === "model") pick(row.model.route);
-    else if (row.kind === "group") toggle(row.group);
+    if (row.kind === "model") {
+      if (row.model.unavailable === null) pick(row.model.route);
+    } else if (row.kind === "group") toggle(row.group);
     else if (row.kind === "fold") {
       const next = new Set(unfolded);
       if (!next.delete(row.section)) next.add(row.section);
@@ -744,7 +752,6 @@ export function EnginePickerPanel({
       </button>
     );
   };
-  const updates = menu.updateRequiredModels;
   const freshness = formatCatalogFreshnessLabel(menu.freshness);
   const refreshing = askable !== null && checking.has(askable);
   return (
@@ -805,45 +812,43 @@ export function EnginePickerPanel({
               <h3 className="picker__heading">Account</h3>
               <div role="radiogroup" aria-label="Account">
                 {accounts.map((item) => (
-                  <button
-                    key={item.placement.harnessInstanceId}
-                    type="button"
-                    className="picker__row"
-                    role="radio"
-                    aria-checked={item.selected}
-                    disabled={!item.placement.available || !onAccount}
-                    onClick={() => onAccount?.(item.placement)}
-                  >
-                    <span className="picker__check">
-                      {item.selected ? <Icon name="check" /> : null}
-                    </span>
-                    <span className="picker__label-stack">
-                      <span>{item.title}</span>
-                      <small
-                        className={item.exhausted ? "execution-menu__exhausted" : "picker__detail"}
-                      >
-                        {item.detail}
-                      </small>
-                    </span>
-                  </button>
+                  <Fragment key={item.placement.harnessInstanceId}>
+                    <button
+                      type="button"
+                      className="picker__row"
+                      role="radio"
+                      aria-checked={item.selected}
+                      disabled={!item.placement.available || !onAccount}
+                      onClick={() => onAccount?.(item.placement)}
+                    >
+                      <span className="picker__check">
+                        {item.selected ? <Icon name="check" /> : null}
+                      </span>
+                      <span className="picker__label-stack">
+                        <span>{item.title}</span>
+                        <small
+                          className={
+                            item.exhausted ? "execution-menu__exhausted" : "picker__detail"
+                          }
+                        >
+                          {item.detail}
+                        </small>
+                      </span>
+                    </button>
+                    {item.limits.length > 0 ? (
+                      <div className="execution-menu__limits">
+                        <PlanLimits limits={item.limits} />
+                      </div>
+                    ) : null}
+                  </Fragment>
                 ))}
               </div>
-              {freshStart?.onClearContext ? (
-                <button className="picker__row" type="button" onClick={freshStart.onClearContext}>
+              {onClearContext ? (
+                <button className="picker__row" type="button" onClick={onClearContext}>
                   <span className="picker__label-stack">
                     <span>Clear context for next message</span>
                     <small className="picker__detail">
                       Keep the transcript and leave earlier messages out.
-                    </small>
-                  </span>
-                </button>
-              ) : null}
-              {freshStart ? (
-                <button className="picker__row" type="button" onClick={freshStart.onSelect}>
-                  <span className="picker__label-stack">
-                    <span>{freshStart.label}</span>
-                    <small className="picker__detail">
-                      Start a new session with recent messages.
                     </small>
                   </span>
                 </button>
@@ -923,7 +928,7 @@ export function EnginePickerPanel({
                 {menu.account.harnessAuthenticationAllowed ? (
                   <AccountAction
                     kind={menu.account.setupAvailable ? "sign-in" : "refresh"}
-                    label={menu.account.setupAvailable ? "Sign in" : "Check again"}
+                    label={menu.account.setupAvailable ? "Sign in" : "Try again"}
                     onAuthenticate={onAuthenticate}
                     onRefresh={recheck}
                     placement={menu.account}
@@ -962,17 +967,12 @@ export function EnginePickerPanel({
                 showEngine={menu.results !== null || menu.browsingFavorites}
               />
             )}
-            {updates.length > 0 && !query ? (
-              <p
-                className="execution-menu__notice"
-                title={updates.map((model) => model.displayName).join(", ")}
-              >
-                {updates.length === 1
-                  ? "1 newer model requires"
-                  : `${updates.length} newer models require`}{" "}
-                updating {menu.browsed?.name}
+            {menu.updatesRequired.map((update) => (
+              <p className="execution-menu__notice" key={update.key}>
+                {update.words}{" "}
+                <Link to={aiSettingsPath(update.environmentId)}>Update {update.engineName}</Link>
               </p>
-            ) : null}
+            ))}
             {settable ? (
               <section
                 aria-label={`${options.model.displayName} settings`}
@@ -1219,10 +1219,11 @@ function ModelRow({
   readonly place: { readonly index: number; readonly of: number } | null;
   readonly showEngine: boolean;
 }) {
+  const detail = model.unavailable ?? model.description;
   const details = [
     // The description says where a search result runs, which is all that tells
     // one account's copy from another's.
-    ...(model.description ? [`${control.id}-detail`] : []),
+    ...(detail ? [`${control.id}-detail`] : []),
     ...(model.isNew ? [`${control.id}-new`] : []),
   ].join(" ");
   // The engine's default is a way to a model listed below, which carries the star.
@@ -1233,9 +1234,12 @@ function ModelRow({
         {...control}
         role="menuitemradio"
         aria-checked={model.checked}
+        aria-disabled={model.unavailable !== null || undefined}
         aria-describedby={details || undefined}
         aria-keyshortcuts={starred ? "Meta+D Control+D" : undefined}
-        aria-label={model.name}
+        aria-label={[model.name, model.accessMode && accessModeLabel(model.accessMode)]
+          .filter(Boolean)
+          .join(" · ")}
         aria-posinset={place?.index}
         aria-setsize={place?.of}
         className={starred ? "picker__row has-star" : "picker__row"}
@@ -1247,16 +1251,24 @@ function ModelRow({
         ) : null}
         <span className="picker__label-stack">
           <span className="execution-model__name">
-            <span className="picker__label">{model.name}</span>
+            <span className="picker__label">
+              {model.name}
+              {model.accessMode ? (
+                <span className="execution-model__mode">
+                  {" · "}
+                  {accessModeLabel(model.accessMode)}
+                </span>
+              ) : null}
+            </span>
             {model.isNew ? (
               <span className="execution-model__new" id={`${control.id}-new`}>
                 New
               </span>
             ) : null}
           </span>
-          {model.description ? (
+          {detail ? (
             <span className="picker__detail" id={`${control.id}-detail`}>
-              {model.description}
+              {detail}
             </span>
           ) : null}
         </span>

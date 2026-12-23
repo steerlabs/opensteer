@@ -71,7 +71,7 @@ export function refreshRequestState(
     const title = utf8Prefix(row.presentation.title, 240);
     const request = requestFromRow(row);
     // A Request of no task (an agent's own, a Home ask) is in no transcript and no task's state:
-    // the person reaches it through Needs You, which its attention keeps.
+    // the person reaches it on its agent's own page, or on Home.
     if (threadId !== null) {
       const scopeKey = nodeId ? (`node:${nodeId}` as const) : (`thread:${threadId}` as const);
       if (request.status !== "pending") {

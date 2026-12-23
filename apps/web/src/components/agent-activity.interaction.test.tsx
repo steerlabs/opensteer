@@ -66,7 +66,6 @@ function TestWorkspace({
   const nav = useWorkspaceNavigation({ deploymentId: null, userId: null });
   return (
     <WorkspaceProvider
-      attention={0}
       nav={onShow ? { ...nav, showPlace: onShow } : nav}
       openDrawer={() => undefined}
     >
@@ -1450,7 +1449,7 @@ describe("the usage limit a Thread waits on", () => {
     setThreadLimitRecovery.mockRejectedValueOnce(new Error("offline"));
     const failing = draw();
     await press(failing, "Resume at reset");
-    expect(failing.querySelector(".turn-notice__error")?.textContent).toMatch(/Couldn.t/u);
+    expect(failing.querySelector(".inline-failure")?.textContent).toMatch(/Couldn.t/u);
   });
 
   it("leaves only what needs no Host to a reader who can't answer", () => {
@@ -2009,7 +2008,7 @@ describe("a message the reader opened", () => {
         body: words,
         createdAt: at(2),
         id: "opened-recovery",
-        messageKind: "input",
+        messageKind: "continuation",
         runId: null,
       },
     ];
@@ -2354,9 +2353,9 @@ describe("deferred turn work hydration", () => {
       rejectLoad(new Error("offline"));
       await Promise.resolve();
     });
-    expect(container.textContent).toContain("Retry");
+    expect(container.textContent).toContain("Try again");
     const retry = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Retry"),
+      btn.textContent?.includes("Try again"),
     );
     expect(retry).toBeDefined();
     await act(async () => {
@@ -2431,10 +2430,10 @@ describe("deferred turn work hydration", () => {
 
     expect(loadDeferredWork).toHaveBeenCalledTimes(1);
     expect(loadDeferredWork).toHaveBeenCalledWith("chat-deferred", "tool:chat-anchor");
-    expect(document.body.textContent).toContain("Retry");
+    expect(document.body.textContent).toContain("Try again");
 
     const retry = Array.from(document.body.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Retry"),
+      btn.textContent?.includes("Try again"),
     );
     expect(retry).toBeDefined();
     await act(async () => {

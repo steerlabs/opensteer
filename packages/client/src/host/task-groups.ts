@@ -120,7 +120,7 @@ export function taskGroupWords(
     label: [
       name,
       count && `${count} ${count === "1" ? "task" : "tasks"}`,
-      asking > 0 && `${asking} ${asking === 1 ? "needs" : "need"} you`,
+      asking > 0 && `${asking} asking`,
       working && "working",
       unread && "unread",
     ]
@@ -136,7 +136,7 @@ export function taskGroupEmpty(hasMore: boolean): string {
 
 export function taskGroupState(rows: readonly Pick<TaskRow, "tone" | "unread">[]): TaskGroupState {
   return {
-    asking: rows.filter(({ tone }) => tone === "needs-you").length,
+    asking: rows.filter(({ tone }) => tone === "asking").length,
     working: rows.some(({ tone }) => tone === "working"),
     unread: rows.some(({ unread }) => unread),
   };

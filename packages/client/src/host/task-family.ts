@@ -32,7 +32,7 @@ export interface FamilyTask {
   readonly tone: AssignmentTone;
   readonly moving: boolean;
   /** A question this reader answers holds it up, here or inside it. */
-  readonly needsYou: boolean;
+  readonly asking: boolean;
   /** What the word cannot say: the question, the step, what blocks it, or a result that went nowhere. */
   readonly detail: string | null;
   /** When it settled; null while it is under way. */
@@ -103,10 +103,10 @@ export function familyAutomations(
  * streaming transcript cannot redraw the header. Null when there is no family.
  */
 export interface TaskFamilyGlance {
-  /** Up to three running children's marks, the ones that need the reader first. */
+  /** Up to three running children's marks. */
   readonly marks: readonly TaskMark[];
   readonly running: number;
-  readonly needsYou: boolean;
+  readonly asking: boolean;
   readonly automations: number;
   readonly earlier: number;
 }
@@ -121,21 +121,10 @@ export function taskFamilyGlance(reader: FamilyReader, threadId: string): TaskFa
   // Ended automations count as earlier, so their tasks never lose the way in.
   const earlier = settled.length + ended;
   if (open.length === 0 && earlier === 0 && automations === 0) return null;
-  const asking = open.map(
-    (assignment) =>
-      [
-        assignment,
-        requestWaitingOnAssignment(reader.waitingRequests, assignment.id) !== null,
-      ] as const,
-  );
-  // `sort` is stable and mutates this fresh array; Hermes lacks `toSorted`.
-  asking.sort(([, left], [, right]) => Number(right) - Number(left));
   return {
-    marks: asking
-      .slice(0, familyGlanceMarks)
-      .map(([assignment]) => assignmentMark(assignment, reader)),
+    marks: open.slice(0, familyGlanceMarks).map((assignment) => assignmentMark(assignment, reader)),
     running: open.length,
-    needsYou: asking.some(([, needsYou]) => needsYou),
+    asking: open.some(({ id }) => requestWaitingOnAssignment(reader.waitingRequests, id) !== null),
     automations,
     earlier,
   };
@@ -148,7 +137,7 @@ export function sameTaskFamilyGlance(
   if (left === null || right === null) return left === right;
   return (
     left.running === right.running &&
-    left.needsYou === right.needsYou &&
+    left.asking === right.asking &&
     left.automations === right.automations &&
     left.earlier === right.earlier &&
     left.marks.length === right.marks.length &&
@@ -216,7 +205,7 @@ function familyTask(assignment: AssignmentSummary, reader: FamilyReader): Family
     word: presentation.word,
     tone: presentation.tone,
     moving: presentation.moving,
-    needsYou:
+    asking:
       presentation.open &&
       requestWaitingOnAssignment(reader.waitingRequests, assignment.id) !== null,
     detail: presentation.detail?.text ?? null,
@@ -246,7 +235,7 @@ function sameFamilyTask(left: FamilyTask, right: FamilyTask): boolean {
     left.word === right.word &&
     left.tone === right.tone &&
     left.moving === right.moving &&
-    left.needsYou === right.needsYou &&
+    left.asking === right.asking &&
     left.detail === right.detail &&
     left.finishedAt === right.finishedAt
   );

@@ -19,8 +19,8 @@ describe("what a collapsed group says", () => {
     expect(taskGroupState([])).toEqual({ asking: 0, working: false, unread: false });
     expect(
       taskGroupState([
-        { tone: "needs-you", unread: true },
-        { tone: "needs-you", unread: false },
+        { tone: "asking", unread: true },
+        { tone: "asking", unread: false },
         { tone: "working", unread: false },
         { tone: "finished", unread: false },
       ]),
@@ -37,7 +37,7 @@ describe("what a heading says", () => {
     });
     expect(
       taskGroupWords("Sales", 12, false, { asking: 2, working: true, unread: true }).label,
-    ).toBe("Sales, 12 tasks, 2 need you, working, unread");
+    ).toBe("Sales, 12 tasks, 2 asking, working, unread");
   });
 
   it("claims no total, and no emptiness, while the list holds more than was read", () => {

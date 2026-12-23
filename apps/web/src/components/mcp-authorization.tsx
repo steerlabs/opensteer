@@ -50,6 +50,7 @@ import { AgentGrantEditor, ConnectionModeChoices } from "./settings/agent-grant-
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { QrCode } from "./first-run/qr-code.js";
+import { InlineFailure, Notice } from "./notice.js";
 
 type Load =
   | { readonly kind: "loading" }
@@ -373,9 +374,7 @@ export function AgentConsent({
     <>
       {load.kind === "loading" ? <p role="status">{agentWords("consent.loading")}</p> : null}
       {load.kind === "missing" ? (
-        <p className="notice notice--error" role="alert">
-          {agentWords("consent.missing")}
-        </p>
+        <InlineFailure>{agentWords("consent.missing")}</InlineFailure>
       ) : null}
       {load.kind === "expired" ? (
         <ConsentEnded
@@ -634,17 +633,18 @@ function ConsentForm({
           </span>
         </p>
       ) : (
-        <p className="agent-consent__warning" role="note">
-          {facts ? (
-            <SentenceText parts={agentSentence("consent.unexpected", { agent: named })} />
-          ) : (
-            identity.who.warning
-          )}
-        </p>
+        <Notice tone="caution">
+          <p>
+            {facts ? (
+              <SentenceText parts={agentSentence("consent.unexpected", { agent: named })} />
+            ) : (
+              identity.who.warning
+            )}
+          </p>
+        </Notice>
       )}
       {code && facts && facts.sameAgent > 1 ? (
-        <p className="notice notice--warn" role="alert">
-          <Icon name="alert-circle" />
+        <Notice live tone="caution">
           <span>
             <SentenceText
               parts={agentSentence(
@@ -654,7 +654,7 @@ function ConsentForm({
               )}
             />
           </span>
-        </p>
+        </Notice>
       ) : null}
       {code ? (
         <div className="field agent-consent__code-field">
@@ -681,11 +681,7 @@ function ConsentForm({
             type="text"
             value={code.value}
           />
-          {code.wrong ? (
-            <p className="notice notice--error" role="alert">
-              {agentWords("consent.code.mismatch")}
-            </p>
-          ) : null}
+          {code.wrong ? <InlineFailure>{agentWords("consent.code.mismatch")}</InlineFailure> : null}
         </div>
       ) : null}
       {grants?.client.accessRulesAvailable?.() ? (
@@ -763,15 +759,11 @@ function ConsentForm({
         )}
       </p>
       {changed ? (
-        <p className="notice notice--warn" role="alert">
+        <Notice live tone="caution">
           {agentWords("consent.error.verificationChanged")}
-        </p>
+        </Notice>
       ) : null}
-      {error ? (
-        <p className="notice notice--error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
       <div className="form-actions">
         <button className="btn" disabled={disabled} onClick={() => onDecide(false)} type="button">
           {busy === "deny" ? agentWords("consent.denying") : agentWords("consent.deny")}
@@ -881,9 +873,7 @@ export function McpAuthorizationLaunch({
     return (
       <LaunchPage>
         <SectionHeader title={agentWords("consent.launch.title")} />
-        <p className="notice notice--error" role="alert">
-          {agentWords("consent.launch.invalid")}
-        </p>
+        <InlineFailure>{agentWords("consent.launch.invalid")}</InlineFailure>
       </LaunchPage>
     );
   if (launch.kind === "ended")

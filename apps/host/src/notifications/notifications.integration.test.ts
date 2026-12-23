@@ -621,7 +621,9 @@ integration("Notifications", () => {
       (n) => n.kind === "run-failed" && n.runId === failing.runId,
       "failure",
     );
-    expect(failure.body).toBe("Opensteer couldn't finish: The engine could not continue.");
+    expect(failure.body).toBe(
+      "Opensteer couldn't finish: Codex could not finish this reply. The engine could not continue. Check the last action before trying again.",
+    );
     await waitFor(
       async () => publications.find((entry) => entry.notificationId === failure.id),
       "committed failure publication",

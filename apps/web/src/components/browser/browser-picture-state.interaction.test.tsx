@@ -106,7 +106,7 @@ describe("a page's picture", () => {
     // Keys still reach the page while the picture is gone.
     expect(keyboard().disabled).toBe(false);
     const retry = [...state.querySelectorAll("button")].find(
-      (button) => button.textContent === "Retry",
+      (button) => button.textContent === "Try again",
     )!;
     await click(retry);
     expect(pictures.attaches()).toBe(subscriptions + 1);
@@ -146,7 +146,7 @@ describe("a page's picture", () => {
     expect(element(".browser-stale").textContent).toBe("Waking this tab…");
     expect(
       [...document.querySelectorAll(".browser-stage button")].some(
-        (button) => button.textContent === "Retry",
+        (button) => button.textContent === "Try again",
       ),
     ).toBe(false);
     expect(keyboard().disabled).toBe(false);

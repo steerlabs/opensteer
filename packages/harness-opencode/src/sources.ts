@@ -19,7 +19,17 @@ export const opencodeCompatibleProviderId = "opensteer";
  */
 const keySourceDetail = "Opensteer signs OpenCode in with an API key.";
 
+export const opencodeLocalSourceId = "local";
 export const opencodeSources: readonly HarnessSourceDescriptor[] = [
+  {
+    sourceId: opencodeLocalSourceId,
+    label: "OpenCode on this computer",
+    kind: "gateway",
+    quota: "none",
+    fields: [],
+    detail: "Uses the providers and sign-ins in your OpenCode configuration.",
+    stateKinds: ["ambient"],
+  },
   {
     detail:
       "OpenCode's own model gateway. Its free models run with no credential; add a Zen API key for the rest.",
@@ -182,6 +192,7 @@ export const opencodeSources: readonly HarnessSourceDescriptor[] = [
 export const opencodeApiKeySetupMethodId = "opencode-api-key";
 
 export function opencodeSetupMethods(sourceId: string): readonly HarnessSetupMethod[] {
+  if (sourceId === opencodeLocalSourceId) return [];
   const source = opencodeSources.find((candidate) => candidate.sourceId === sourceId);
   return [
     {

@@ -1,4 +1,5 @@
 import {
+  useDefaultModel,
   useIdleCompactionSettings,
   useModelAccess,
   useUsageLimitRecoverySettings,
@@ -22,6 +23,7 @@ export function AiSettingsController(): ReactNode {
   const idleCompaction = useIdleCompactionSettings(hostClient);
   const usageLimitRecovery = useUsageLimitRecoverySettings(hostClient);
   const modelAccess = useModelAccess(hostClient);
+  const defaultModel = useDefaultModel(hostClient);
   const form = (
     backgroundModels: BackgroundModelsForm | null,
     aiAccounts: AiSettingsAccounts | null,
@@ -36,6 +38,7 @@ export function AiSettingsController(): ReactNode {
           },
         }
       }
+      defaultModel={defaultModel}
       modelAccess={modelAccess}
       {...(hostClient ? { idleCompaction, usageLimitRecovery } : {})}
       onChooseModel={() => {

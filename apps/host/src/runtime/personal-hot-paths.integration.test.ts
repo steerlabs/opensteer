@@ -25,7 +25,7 @@ import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { DefaultPluginSeeder } from "../plugins/default-plugins.js";
-import { createId } from "@opensteer/core";
+import { ModelSelectionSchema, createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, writeFile } from "node:fs/promises";
@@ -276,8 +276,8 @@ it.skipIf(Boolean(reportPath))(
       // One work read covers the shell's task windows together; one more reads the main
       // computer's row, which the shell shows (paused, moving, moved). Post-handler session
       // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
-      // `requireSession` (20 -> 17).
-      expect(shellSql).toHaveLength(17);
+      // `requireSession` (20 -> 17). The shell no longer reads an attention list (17 -> 16).
+      expect(shellSql).toHaveLength(16);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -314,7 +314,9 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * attempts, and plugins as parts: startup reads placements, open attempts and pending data
  * removals through the one server path, with the old app, local server, package and installation
  * stores' reads gone, and the grant's server read names `transportId` and `launch`. Interface
- * updates now start only on request, so startup no longer checks for active builds or pending updates.
+ * updates check the active selection on startup for each platform. Startup also reconciles
+ * running background work and outstanding stops, and no longer reads a separate attention list.
+ * Existing queries carry reminders, extra models, missed session history and stopped child results.
  * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
  * One Opensteer on one main computer adds single-row reads of `main_computer`: a direct operation
  * reads it where it admits work (held while paused or moving) and, with a shared lock, where it
@@ -1350,20 +1352,18 @@ it.skipIf(!reportPath)(
       });
 
       // Leave the measured Run live. A separate task receives repeated turns through the Runner wire.
-      const created = (await rpc(
-        host.api["commands.dispatch"]({
-          type: "thread.create",
-          idempotencyKey: "dispatch-task",
-          environmentId: runner.environmentId,
-          harnessInstanceId: runner.harnessInstanceId,
-          modelSelection: {
-            modelId: "gpt-5.6-sol",
-            options: { effort: "low" },
-            providerId: "openai",
-          },
-          title: "Hot path dispatch",
+      const created = await host.store.createThread({
+        createdBy: host.ownerId,
+        idempotencyKey: "dispatch-task",
+        environmentId: runner.environmentId,
+        harnessInstanceId: runner.harnessInstanceId,
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "gpt-5.6-sol",
+          options: { effort: "low" },
+          providerId: "openai",
         }),
-      )) as { thread: { id: typeof run.threadId } };
+        title: "Hot path dispatch",
+      });
       await measure(
         "send input through Run delivery",
         iterations,

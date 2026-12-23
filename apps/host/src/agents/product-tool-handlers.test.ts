@@ -573,7 +573,7 @@ describe("Product tool handlers", () => {
     });
   });
 
-  it("refuses by name when a selected model is unavailable on the hosting computer", async () => {
+  it("names what the hosting computer offers when it has none of a chosen model's lab", async () => {
     const current = thread(currentThreadId, nativeHarnessId, "Owner task", null, {});
     const delegateThread = vi.fn();
     const { service } = makeService({
@@ -600,7 +600,7 @@ describe("Product tool handlers", () => {
       service.handle("run-token", {
         requestId: crypto.randomUUID(),
         message: "Do work",
-        model: testModelSelection,
+        model: ModelSelectionSchema.parse({ ...testModelSelection, providerId: "anthropic" }),
         type: "thread.delegate",
       }),
     ).rejects.toMatchObject({
@@ -1340,6 +1340,7 @@ function makeService(options: {
     },
     readAgentTaskWork: async () => new Map(),
     listEnvironmentsForUser,
+    getAllowedModels: async () => undefined,
     getHarnessCatalog: async () =>
       options.harnessCatalog === undefined ? readyCatalog() : options.harnessCatalog,
     listHarnessCatalogs: async () => [],

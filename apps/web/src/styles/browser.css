@@ -99,12 +99,6 @@
   background-color: var(--fill-quiet);
 }
 
-.chat-toggle .attention-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-}
-
 /* Taller than the shared popover: the whole menu should be readable without
    scrolling on a phone, where it also holds the page's navigation. */
 .popover--surface {
@@ -416,6 +410,18 @@
   outline: none;
 }
 
+.browser-stage__failure {
+  position: absolute;
+  z-index: var(--layer-raised);
+  inset: auto var(--space-10) var(--space-10);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background:
+    var(--sheen) var(--fill-plate),
+    var(--surface-elevated);
+}
+
 .browser-input-notice {
   position: absolute;
   z-index: var(--layer-raised);
@@ -519,25 +525,6 @@
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-/* Errors */
-
-.browser-action-error {
-  padding: var(--space-8) var(--space-10);
-  border: 1px solid var(--red-line);
-  border-radius: var(--radius-xs);
-  color: var(--red-text);
-  background: var(--sheen) var(--fill-plate);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  box-shadow: var(--edge-attention);
-}
-
-.browser-stage > .browser-action-error {
-  position: absolute;
-  z-index: var(--layer-raised);
-  inset: auto var(--space-10) var(--space-10);
 }
 
 /* A choice that exists is shown, not hidden in a select: every option and
@@ -1103,13 +1090,14 @@ a.place-row:focus-visible {
   }
 
   /* Opened, one body scrolls — the conversation, then what waits on the
-     reader — and the composer stays pinned under it, above the keyboard. */
+     reader — and the composer stays pinned under it, above the keyboard. A
+     short conversation fills it, so a question still stands on the composer. */
   .thread--sheet-open {
     height: 100%;
   }
 
   .thread--sheet-open .thread__conversation {
-    flex: none;
+    flex: 1 0 auto;
     min-height: 0;
   }
 

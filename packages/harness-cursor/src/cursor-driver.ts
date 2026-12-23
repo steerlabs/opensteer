@@ -37,6 +37,7 @@ import {
   durableHistoryWindowNotice,
   harnessInputHeader,
   harnessTurnPreamble,
+  slashInput,
   initialContinuationContextPrompt,
   nativeImageBase64Budget,
   opensteerToolIdentity,
@@ -622,6 +623,7 @@ export class CursorHarnessDriver implements HarnessDriver {
       ],
       detail: "Cursor SDK is signed in and ready",
       lightModel: resolveLightModel(grouped.models, cursorLightModels()),
+      commands: [{ name: "compact", kind: "command" }],
       models: grouped.models,
       setupMethods: cursorSetupMethods(),
       status: "ready",
@@ -926,6 +928,9 @@ interface ActiveSubagentState {
 }
 
 interface ActiveTurn {
+  answerPasses: number;
+  stepAnswered: boolean;
+  repeatStopped: boolean;
   assistantReply: CursorTransportFailure;
   assistantText: string;
   compacted: boolean;
@@ -963,6 +968,7 @@ class CursorHarnessSession implements HarnessSession {
   #abortListener: () => void;
   #sdkSession: CursorSdkSessionHandle;
   #activeTurn: ActiveTurn | undefined;
+  readonly #shells = new Set<string>();
   #skillCatalog: string | undefined;
   #guidanceDelivered = false;
   #lastMachineAccessNotice: string | undefined;
@@ -986,6 +992,26 @@ class CursorHarnessSession implements HarnessSession {
     this.#platform = options.platform;
     this.#protocolLogger = options.protocolLogger;
     this.#sdkSession = options.sdkSession;
+    void this.#sdkSession.exited?.then((reason) => {
+      if (this.#closed) return;
+      for (const id of this.#shells) {
+        this.#context.onBackgroundWork?.({
+          type: "ended",
+          id,
+          outcome: "failed",
+          ...(!this.#activeTurn?.interruptRequested
+            ? {
+                wake:
+                  reason +
+                  " Cursor could not report the result of shell " +
+                  id +
+                  ". Check the command before retrying.",
+              }
+            : {}),
+        });
+      }
+      this.#shells.clear();
+    });
     this.#skillCatalog = options.skillCatalog;
     this.providerSessionReference = options.sdkSession.agentId;
     this.events = this.#publisher.events;
@@ -1124,10 +1150,16 @@ class CursorHarnessSession implements HarnessSession {
     const isCompact =
       run.inputs.length === 1 &&
       run.inputs[0]?.kind === "input" &&
-      resolvedInputParts(run.inputs[0], run.attachments).body.trim() === "/compress" &&
+      slashInput(run.inputs[0]) &&
+      ["/compact", "/compress"].includes(
+        resolvedInputParts(run.inputs[0], run.attachments).body.trim(),
+      ) &&
       (run.attachments?.size ?? 0) === 0;
 
     const active: ActiveTurn = {
+      answerPasses: 0,
+      stepAnswered: false,
+      repeatStopped: false,
       assistantReply: new CursorTransportFailure(),
       assistantText: "",
       compacted: isCompact,
@@ -1198,6 +1230,33 @@ class CursorHarnessSession implements HarnessSession {
 
         const handle = await this.#sdkSession.send({
           listenBackgroundShells: true,
+          onBackgroundShell: ({ id, command, type, stopped, exitCode }) => {
+            if (this.#closed) return;
+            if (type === "started") {
+              if (active.interruptRequested) {
+                void this.#sdkSession.stopBackgroundShell(id).catch(() => undefined);
+                return;
+              }
+              this.#shells.add(id);
+              this.#context.onBackgroundWork?.({
+                type: "running",
+                kind: "command",
+                id,
+                label: command || "Cursor shell",
+              });
+            } else if (this.#shells.delete(id)) {
+              const outcome = stopped ? "cancelled" : exitCode ? "failed" : "completed";
+              const exit = exitCode === undefined ? "" : " (exit " + exitCode + ")";
+              this.#context.onBackgroundWork?.({
+                type: "ended",
+                id,
+                outcome,
+                ...(!stopped && !active.interruptRequested && !this.#activeTurn?.interruptRequested
+                  ? { wake: "Background command " + outcome + exit + ": " + command }
+                  : {}),
+              });
+            }
+          },
           message,
           onDelta: (update) => this.#handleDelta(active, update),
           onStartupPhase: (phase) => {
@@ -1245,7 +1304,13 @@ class CursorHarnessSession implements HarnessSession {
         this.#lastMachineAccessNotice = this.#context.machineAccessNotice;
       }
 
-      const result = await started.handle.wait;
+      if (active.repeatStopped) this.#stopRepeatedAnswer(active);
+      const result = await Promise.race([started.handle.wait, active.completed.promise]);
+      if (active.repeatStopped) {
+        await this.#finalizeTurn(active, active.interruptRequested ? "interrupted" : "completed");
+        return;
+      }
+      if (!result) return;
       if (active.finalized) return;
 
       if (
@@ -1282,7 +1347,9 @@ class CursorHarnessSession implements HarnessSession {
       }
     } catch (error) {
       if (!active.finalized) {
-        if (active.interruptRequested || this.#closed || isCursorCancellationError(error)) {
+        if (active.repeatStopped && !active.interruptRequested) {
+          await this.#finalizeTurn(active, "completed");
+        } else if (active.interruptRequested || this.#closed || isCursorCancellationError(error)) {
           await this.#finalizeTurn(active, "interrupted");
         } else {
           await this.#finalizeTurn(
@@ -1322,6 +1389,8 @@ class CursorHarnessSession implements HarnessSession {
         message: "Cursor steer input cannot be empty",
       });
     }
+    active.answerPasses = 0;
+    active.stepAnswered = false;
     const outcome = await active.run.steer(text);
     const normalized = normalizeSteerOutcome(outcome);
     if (normalized === "delivered" || normalized === "queued") return;
@@ -1403,7 +1472,7 @@ class CursorHarnessSession implements HarnessSession {
 
     const textParts: string[] = [
       ...notices,
-      ...(includeStaticGuidance ? [initialContinuationContextPrompt(this.#context)] : []),
+      initialContinuationContextPrompt(this.#context),
       ...(reportPrompt ? [reportPrompt] : []),
     ].filter((part): part is string => Boolean(part));
 
@@ -1435,7 +1504,9 @@ class CursorHarnessSession implements HarnessSession {
           mimeType,
         });
       }
-      textParts.push(harnessInputHeader(input, chunks.join("\n")));
+      const text = harnessInputHeader(input, chunks.join("\n"));
+      if (input === run.inputs[0] && slashInput(input)) textParts.unshift(text);
+      else textParts.push(text);
     }
 
     const prompt = textParts.filter(Boolean).join("\n\n");
@@ -1449,8 +1520,44 @@ class CursorHarnessSession implements HarnessSession {
     return images.length === 0 ? prompt : { images, text: prompt };
   }
 
+  #stopRepeatedAnswer(active: ActiveTurn): void {
+    void active.run?.cancel().catch(() => undefined);
+    const timer = setTimeout(() => active.completed.resolve(), cursorInterruptTimeoutMs);
+    timer.unref();
+    void active.completed.promise.then(() => clearTimeout(timer));
+  }
+
   #handleDelta(active: ActiveTurn, update: InteractionUpdate): void {
-    if (active.finalized) return;
+    if (active.finalized || active.repeatStopped) return;
+    // A dropped stream can resume the checkpoint after an answer indefinitely.
+    // Allow one resume to deliver turn-ended. Real progress resets the count.
+    switch (update.type) {
+      case "step-started":
+        active.stepAnswered = false;
+        if (active.answerPasses >= 2) {
+          active.repeatStopped = true;
+          if (active.run) this.#stopRepeatedAnswer(active);
+          return;
+        }
+        break;
+      case "text-delta":
+        active.stepAnswered = true;
+        break;
+      case "step-completed":
+        if (active.stepAnswered || active.answerPasses) active.answerPasses++;
+        if (this.#sdkSession.isAlive()) void this.#measureContext(active);
+        break;
+      case "turn-ended":
+      case "user-message-appended":
+      case "partial-tool-call":
+      case "tool-call-started":
+      case "tool-call-delta":
+      case "tool-call-completed":
+      case "summary-started":
+      case "summary-completed":
+        active.stepAnswered = false;
+        active.answerPasses = 0;
+    }
     if (update.type === "turn-ended") {
       active.turnEnded = true;
       if (update.usage) {
@@ -1521,9 +1628,12 @@ class CursorHarnessSession implements HarnessSession {
             : typeof update.event.toolCallId === "string"
               ? update.event.toolCallId
               : undefined;
-        const target =
-          (callId ? active.tools.get(callId) : undefined) ??
-          [...active.tools.values()].reverse().find((item) => item.toolCall.type === "shell");
+        const shells = [...active.tools.values()].filter((item) => item.toolCall.type === "shell");
+        const target = callId
+          ? active.tools.get(callId)
+          : shells.length === 1
+            ? shells[0]
+            : undefined;
         if (!target || target.toolCall.type !== "shell") return;
         const chunk =
           update.type === "shell-tool-call-delta"
@@ -1623,7 +1733,16 @@ class CursorHarnessSession implements HarnessSession {
         ? ToolOutputSchema.parse(rawOutput)
         : toolOutputWithImages(rawOutput, this.#context.imageStore);
     this.#publish({
-      data: { callId, isError, output },
+      data: {
+        callId,
+        isError,
+        output:
+          toolCall.type === "shell" &&
+          toolCall.result?.status === "success" &&
+          Number.isSafeInteger(toolCall.result.value.exitCode)
+            ? { ...output, exitCode: toolCall.result.value.exitCode }
+            : output,
+      },
       type: "tool.completed",
     });
   }
@@ -1740,6 +1859,27 @@ class CursorHarnessSession implements HarnessSession {
     }
   }
 
+  async #measureContext(active: ActiveTurn, final = false) {
+    const contextUsage = await this.#sdkSession.readContextUsage().catch(() => undefined);
+    if (
+      active === this.#activeTurn &&
+      (!active.finalized || final) &&
+      contextUsage &&
+      contextUsage.maxTokens > 0
+    ) {
+      this.#publish({
+        data: {
+          measuredAt: Date.now(),
+          promptCacheTtlMs: null,
+          requestStartedAt: active.startedAtMs,
+          usedTokens: Math.max(0, Math.round(contextUsage.usedTokens)),
+          windowTokens: Math.round(contextUsage.maxTokens),
+        },
+        type: "run.context-measured",
+      });
+    }
+  }
+
   async #finalizeTurn(
     active: ActiveTurn,
     status: "completed" | "interrupted" | "failed",
@@ -1769,18 +1909,7 @@ class CursorHarnessSession implements HarnessSession {
 
     // Publish context measurement and turn usage before terminal event.
     if (this.#sdkSession.isAlive()) {
-      const contextUsage = await this.#sdkSession.readContextUsage().catch(() => undefined);
-      if (contextUsage && contextUsage.maxTokens > 0) {
-        this.#publish({
-          data: {
-            measuredAt: Date.now(),
-            promptCacheTtlMs: null,
-            requestStartedAt: active.startedAtMs,
-            usedTokens: Math.max(0, Math.round(contextUsage.usedTokens)),
-          },
-          type: "run.context-measured",
-        });
-      }
+      await this.#measureContext(active, true);
     }
     if (active.usage) {
       this.#publish({ data: active.usage, type: "run.usage" });
@@ -1836,6 +1965,12 @@ class CursorHarnessSession implements HarnessSession {
     const active = this.#activeTurn;
     if (active && !active.finalized) active.interruptRequested = true;
     try {
+      await Promise.all(
+        [...this.#shells].map((id) =>
+          this.#sdkSession.stopBackgroundShell(id).catch(() => undefined),
+        ),
+      );
+      this.#shells.clear();
       await active?.run?.cancel().catch(() => undefined);
       await this.#sdkSession.close().catch(() => undefined);
       await this.#protocolLogger.close().catch(() => undefined);
@@ -2027,6 +2162,13 @@ function cursorToolOutput(toolCall: ToolCall, streamedOutput: string): unknown {
       }),
     };
   }
+  // The call names only the file: what changed in it is in the result.
+  if (
+    toolCall.type === "edit" &&
+    toolCall.result.status === "success" &&
+    toolCall.result.value.diffString
+  )
+    return toolCall.result.value.diffString;
   if (toolCall.result.status === "success") return toolCall.result.value;
   return (
     toolCall.result.error ??

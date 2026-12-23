@@ -716,18 +716,13 @@ export class HostSession implements HostSessionRecovery {
       return observation(
         resolved,
         "blocked",
-        presentActionFailure(error, "This connection was refused."),
+        presentActionFailure(error, "connect"),
         error instanceof HostSessionExchangeError ? error.reason : undefined,
       );
     }
-    throw new HostSessionError(
-      "unavailable",
-      presentActionFailure(
-        error,
-        "This Opensteer is unavailable for the moment. Try again shortly.",
-      ),
-      { cause: error },
-    );
+    throw new HostSessionError("unavailable", presentActionFailure(error, "open this Opensteer"), {
+      cause: error,
+    });
   }
 
   #publishOAuthStateIfCurrent(state: HostOAuthState): void {
@@ -851,7 +846,7 @@ function observationFromRecovery(
     );
   if (outcome === "recovered") return observation(resolved, "ready");
   if (outcome === "blocked") {
-    return observation(resolved, "blocked", "This connection was refused.");
+    return observation(resolved, "blocked", "connect");
   }
   if (outcome === "account-required") {
     return observation(
@@ -862,10 +857,7 @@ function observationFromRecovery(
         : "Sign in to your Opensteer account again to reconnect.",
     );
   }
-  throw new HostSessionError(
-    "unavailable",
-    "This Opensteer is unavailable for the moment. Try again shortly.",
-  );
+  throw new HostSessionError("unavailable", "open this Opensteer");
 }
 
 function supportsHostNativeSignIn(bootstrapMethods: readonly HostBootstrapMethod[]): boolean {

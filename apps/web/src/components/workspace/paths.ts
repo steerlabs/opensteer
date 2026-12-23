@@ -13,5 +13,5 @@ export function agentViewPath(connectionId: string): string {
   return `/agents/${encodeURIComponent(connectionId)}`;
 }
 
-/** Asks the shell to open the first task asking something, at its question, as the Mac menu bar does. */
-export const needsYouSearchParam = "needs-you";
+/** `/?ask=<requestId>` asks the shell to open one ask where it is answered. */
+export const askSearchParam = "ask";

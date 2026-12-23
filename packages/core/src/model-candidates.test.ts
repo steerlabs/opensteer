@@ -514,6 +514,34 @@ describe("automatic model resolver", () => {
       options: { effort: "high" },
     });
   });
+  it("takes nightly work to whatever model an account recommends, naming none here", () => {
+    const claude = account("claude");
+    const newest = { ...claude.catalog!.models[0]!, modelId: selection("claude-opus-6").modelId };
+    const deep = (models: NonNullable<typeof claude.catalog>["models"]) =>
+      resolve([{ ...claude, catalog: { ...claude.catalog!, models } }], {
+        wants: backgroundModelWants({}, "deep"),
+      });
+    expect(deep([newest]).candidates[0]?.storedModelSelection).toMatchObject({
+      modelId: "claude-opus-6",
+      options: { effort: "high" },
+    });
+    expect(deep([{ ...newest, isDefault: false }]).candidates).toEqual([]);
+  });
+  it("finds a model named by an alias, after any id", () => {
+    const a = account("claude");
+    const [haiku] = a.catalog!.models;
+    const models = [
+      { ...haiku!, aliases: ["haiku"] },
+      { ...haiku!, modelId: selection("claude-haiku-9").modelId, aliases: ["next"] },
+    ];
+    const found = (model: string) =>
+      resolve([{ ...a, catalog: { ...a.catalog!, models } }], {
+        wants: [want("claude", model)],
+      }).candidates.map((c) => c.storedModelSelection.modelId);
+    expect(found("Haiku")).toEqual([haiku!.modelId]);
+    expect(found("claude-haiku-9")).toEqual(["claude-haiku-9"]);
+    expect(found("unknown")).toEqual([]);
+  });
   it("runs a person's effort on that model's own ladder, or moves past a model without it", () => {
     const a = account();
     const options = (...wants: ModelWant[]) =>

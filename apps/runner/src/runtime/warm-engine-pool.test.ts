@@ -191,3 +191,29 @@ it("uses the current admission threshold for warm pressure", async () => {
   await pool.relieveMemoryPressure(3 * gib);
   expect(retired).toEqual(["thr_1"]);
 });
+
+it("pins work across idle deadlines and cache churn but still yields to memory pressure", async () => {
+  vi.useFakeTimers();
+  const retire = vi.fn(async () => undefined);
+  const pool = new WarmEnginePool({
+    idleMs: 1000,
+    maxIdle: 1,
+    pinned: (engine) => engine.scope === "server",
+    availableMemory: () => 0,
+    retire,
+  });
+  try {
+    const server = { scope: "server", threadId: "server", session: { usable: true } } as never;
+    await pool.put(server);
+    await pool.put({ threadId: "a" } as never);
+    await pool.put({ threadId: "b" } as never);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(pool.size).toBe(1);
+    expect(retire).not.toHaveBeenCalledWith(server, expect.any(String));
+    await pool.relieveMemoryPressure();
+    expect(retire).toHaveBeenCalledWith(server, "Stopped to free memory on this computer.");
+  } finally {
+    await pool.close();
+    vi.useRealTimers();
+  }
+});

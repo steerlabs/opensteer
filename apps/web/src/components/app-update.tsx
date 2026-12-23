@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import type { DesktopUpdatesBridge, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { clientIssueActions } from "@opensteer/client/feedback";
+import { feedbackActions } from "@opensteer/client/feedback";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import {
   desktopAppUpdateRemedy,
@@ -111,7 +111,7 @@ export function useAppUpdate(
     return {
       reloads: true,
       primary: {
-        label: clientIssueActions.reload,
+        label: feedbackActions.reload,
         onPress: () => window.location.reload(),
       },
       fallback: null,

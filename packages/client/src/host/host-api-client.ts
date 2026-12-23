@@ -84,7 +84,6 @@ const scopedReadLimits = {
   // A page, or one row too large to share a page, which travels alone up to the read ceiling.
   "resources.detail.get": personalResourceReadCeilingBytes,
   "tasks.page": 64 * 1024,
-  "needsYou.get": 64 * 1024,
 } satisfies Partial<Record<keyof typeof hostApi, number>>;
 const personalReadLimit: Partial<Record<keyof typeof hostApi, number>> = scopedReadLimits;
 

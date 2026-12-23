@@ -554,6 +554,7 @@ export class AcpAgentDriver implements HarnessDriver {
       return {
         status: "ready",
         setupMethods,
+        commands: info.commands,
         models: info.models,
         connections: [
           {

@@ -12,21 +12,21 @@ function pageSession(tabId: string): string {
   if (viewer?.kind !== "page") throw new Error("That page was never shown here");
   return viewer.sessionId;
 }
-/** What reached the Host as messages: a task's start is not one. */
+/** The new tasks that reached the Host, each with its first message. */
 function sends(dispatch: MockInstance<MockHostClient["dispatch"]>) {
   return dispatch.mock.calls.flatMap(([command]) =>
-    command.type === "thread.sendMessage" ? [command] : [],
+    command.type === "thread.start" ? [command] : [],
   );
 }
 function sendResult(dispatch: MockInstance<MockHostClient["dispatch"]>) {
-  const index = dispatch.mock.calls.findIndex(([command]) => command.type === "thread.sendMessage");
+  const index = dispatch.mock.calls.findIndex(([command]) => command.type === "thread.start");
   return dispatch.mock.results[index]!.value as Promise<unknown>;
 }
 const sendEnabled = () =>
   document.querySelector<HTMLButtonElement>(".composer__send")?.disabled === false;
 /**
- * Messages are lost to the network until the page reloads, so the outbox's own timed retries
- * cannot deliver a message before the reload this test is about. A task still starts.
+ * New tasks are lost to the network until the page reloads, so the outbox's own timed retries
+ * cannot deliver one before the reload this test is about.
  */
 function networkDownUntilReload() {
   const real = MockHostClient.prototype.dispatch;
@@ -35,7 +35,7 @@ function networkDownUntilReload() {
     this: MockHostClient,
     ...args
   ) {
-    if (down && args[0].type === "thread.sendMessage")
+    if (down && args[0].type === "thread.start")
       return Promise.reject(new TypeError("Network unavailable"));
     return real.apply(this, args);
   });
@@ -46,7 +46,7 @@ function networkDownUntilReload() {
  * held by the attempt, so a reload may send it again at once.
  */
 function lostSendSettled() {
-  const saved = storedMessageRecords().filter((raw) => raw.includes('"thread.sendMessage"'));
+  const saved = storedMessageRecords().filter((raw) => raw.includes('"thread.start"'));
   expect(saved).toHaveLength(1);
   expect(saved[0]).toContain('"uncertain":true');
   expect(saved[0]).not.toContain('"lease"');
@@ -62,111 +62,52 @@ const chipTitles = () =>
 const picksRead = () => document.querySelector(".shelf-piece--reading") === null;
 
 import {
-  root,
-  client,
-  history,
-  mount,
-  element,
   click,
-  isMockPage,
-  pageTab,
-  tabSearch,
+  client,
   deferred,
-  write,
+  element,
   firstTaskId,
-  setRoot,
-  storedMessageRecords,
-  until,
+  history,
+  isMockPage,
   microtasksDrained,
+  mount,
+  pageTab,
+  root,
+  setRoot,
   startTile,
+  storedMessageRecords,
+  tabSearch,
+  until,
+  watchStarts,
+  write,
 } from "./workspace.interaction.test-support.js";
 import { composerDraftKey, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 // These tests check what a Send carries, never the agent's reply to it.
 const sentOnly = { mock: { replies: "brief" } } as const;
 
-it("fences a started task's earlier revision and resumes with the saved revision and files", async () => {
+it("starts the words that were sent, and keeps a revision from another window as the next draft", async () => {
   await mount(() => "/", sentOnly);
   const { deploymentId, user } = client.getSnapshot();
   const key = composerDraftKey(
     { deploymentId: deploymentId!, userId: user!.id },
     { kind: "task", draftId: homeDraftId },
   );
-  const answer = deferred<void>();
-  const actualCreate = client.createThread.bind(client);
-  const create = vi.spyOn(client, "createThread").mockImplementationOnce(async (input) => {
-    await answer.promise;
-    return actualCreate(input);
+  const create = watchStarts();
+  await write(element("[data-composer-input]"), "Earlier first message");
+  await act(async () => {
+    element<HTMLButtonElement>(".composer__send").click();
+    // The outbox has the first words' revision by the time this one is written.
+    await vi.waitFor(() => expect(storedMessageRecords().join()).toContain("Earlier first"), {
+      timeout: 1000,
+    });
+    await composerDrafts.update(key, { text: "Revised in another window" });
   });
-  const dispatch = vi.spyOn(client, "dispatch");
-  try {
-    await write(element("[data-composer-input]"), "Earlier first message");
-    await click(element(".composer__send"));
-    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce(), { timeout: 1000 });
-    const startedGeneration = composerDrafts.read(key)?.startGeneration;
-    expect(startedGeneration).toBeDefined();
-    const reserved = await client.createAttachment({
-      mediaType: "text/plain",
-      name: "revision.txt",
-      sizeBytes: 12,
-      idempotencyKey: "revision-file",
-    });
-    await client.uploadAttachment({
-      attachmentId: reserved.id,
-      source: new Blob(["saved draft!"]),
-    });
-    const file = {
-      mediaType: "text/plain",
-      name: "revision.txt",
-      sizeBytes: 12,
-      part: {
-        type: "artifact" as const,
-        artifactId: reserved.id,
-        mediaType: "text/plain",
-        name: "revision.txt",
-        sizeBytes: 12,
-      },
-    };
-    await act(async () => {
-      await composerDrafts.update(key, { text: "Revised in another window", files: [file] });
-      answer.resolve();
-    });
-    const reload = await vi.waitFor(
-      () => {
-        const button = [...document.querySelectorAll("button")].find(
-          (el) => el.textContent?.trim() === "Reload draft",
-        );
-        expect(button).toBeDefined();
-        return button!;
-      },
-      { timeout: 1000 },
-    );
-    expect(sends(dispatch)).toEqual([]);
-    expect(composerDrafts.read(key)).toMatchObject({
-      text: "Revised in another window",
-      files: [file],
-      startGeneration: startedGeneration,
-    });
-    await click(reload);
-    await vi.waitFor(() => expect(sendEnabled()).toBe(true), { timeout: 1000 });
-    await click(element(".composer__send"));
-    await vi.waitFor(
-      () =>
-        expect(
-          sends(dispatch),
-          document.querySelector(".composer__error")?.textContent ??
-            JSON.stringify(composerDrafts.read(key)),
-        ).toHaveLength(1),
-      { timeout: 1000 },
-    );
-    expect(create).toHaveBeenCalledOnce();
-    expect(sends(dispatch)[0]?.content).toEqual([
-      { type: "text", text: "Revised in another window" },
-      file.part,
-    ]);
-  } finally {
-    answer.resolve();
-  }
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce(), { timeout: 1000 });
+  expect(create.mock.calls[0]![0].content).toEqual([
+    { type: "text", text: "Earlier first message" },
+  ]);
+  expect(composerDrafts.read(key)?.text).toBe("Revised in another window");
 });
 
 describe("the draft's places", () => {
@@ -199,7 +140,7 @@ describe("the draft's places", () => {
     };
     expect(command.content).toContainEqual(expect.objectContaining(page));
     await act(async () => {
-      await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.sendMessage" });
+      await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.start" });
     });
     expect(
       Object.values(client.getSnapshot().transcripts)
@@ -215,7 +156,7 @@ describe("the draft's places", () => {
             ),
         ),
     ).toBe(true);
-    expect(document.querySelector(".composer__error")).toBeNull();
+    expect(document.querySelector(".composer-notice--failed")).toBeNull();
     await vi.waitFor(() => expect(composerText(element("[data-composer-input]"))).toBe(""), {
       timeout: 1_000,
     });
@@ -282,7 +223,7 @@ describe("the draft's places", () => {
         // A durable send closes this draft even while the Host's answer is outstanding.
         const real = client.dispatch.bind(client);
         vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
-          if (args[0].type === "thread.sendMessage") await sent.promise;
+          if (args[0].type === "thread.start") await sent.promise;
           return real(...args);
         });
         await write(field, "What is this?");
@@ -290,10 +231,13 @@ describe("the draft's places", () => {
         await vi.waitFor(
           async () => {
             await act(async () => {});
-            expect(history.at(-1)?.path).toMatch(/^\/tasks\//);
+            expect(storedMessageRecords().join()).toContain("What is this?");
+            expect(composerText(element("[data-composer-input]"))).toBe("");
           },
           { timeout: 1000 },
         );
+        // Home's next draft follows the page afresh.
+        expected = place.title;
       }
       if (expected !== null)
         await until("The selected page never became the chip", () =>
@@ -397,7 +341,7 @@ describe("the draft's places", () => {
       await click(element(".composer__send"));
       await until("Send never reached the Host", () => expect(sends(dispatch)).toHaveLength(1));
       expect(sends(dispatch)[0]).toMatchObject({
-        type: "thread.sendMessage",
+        type: "thread.start",
         content: [
           expect.objectContaining({ type: "text" }),
           expect.objectContaining({
@@ -412,9 +356,9 @@ describe("the draft's places", () => {
         ],
       });
       await expect(sendResult(dispatch)).resolves.toMatchObject({
-        type: "thread.sendMessage",
+        type: "thread.start",
       });
-      expect(document.querySelector(".composer__error")).toBeNull();
+      expect(document.querySelector(".composer-notice--failed")).toBeNull();
     },
   );
 
@@ -449,7 +393,7 @@ describe("the draft's places", () => {
           () => expect(sendEnabled(), "The explicit place read never released Send").toBe(true),
           { timeout: 1000 },
         );
-        // Refusing task creation hands the draft back with both places.
+        // Refused, the task stands on Home, and Edit hands the draft back with both places.
         const refused = vi
           .spyOn(client, "dispatch")
           .mockRejectedValueOnce(
@@ -460,12 +404,20 @@ describe("the draft's places", () => {
           await vi.waitFor(
             () =>
               expect(refused).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({ type: "thread.create" }),
+                expect.objectContaining({ type: "thread.start" }),
+                expect.anything(),
               ),
             { timeout: 1000 },
           );
           await expect(refused.mock.results[0]!.value).rejects.toMatchObject({ code: "forbidden" });
         });
+        const edit = await until("The refused task never offered Edit", () =>
+          element("button", element(".tasks-home__starts [role=status]")),
+        );
+        await click(edit);
+        await until("Edit never brought both places back", () =>
+          expect(titles()).toEqual([place.title, other.title]),
+        );
         expect(titles()).toEqual([place.title, other.title]);
       }
       const close = async (closed: PlaceItem) => {
@@ -504,7 +456,7 @@ describe("the draft's places", () => {
           tabId: other.destination.tabId,
         }),
       ]);
-      await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.sendMessage" });
+      await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.start" });
     },
   );
 
@@ -521,7 +473,7 @@ describe("the draft's places", () => {
     const message = `This message includes the browser page "${place.title}", which you can no longer see. Remove the page and send the message again.`;
     const real = client.dispatch.bind(client);
     const dispatch = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
-      if (args[0].type === "thread.sendMessage") {
+      if (args[0].type === "thread.start") {
         await refusal.promise;
         throw new HostClientRequestError({ code: "forbidden", message, status: 403 });
       }
@@ -610,11 +562,11 @@ describe("the draft's places", () => {
     await click(element(".composer__send"));
     await until("Send never reached the Host", () => expect(sends(dispatch)).toHaveLength(1));
     expect(sends(dispatch)[0]).toMatchObject({
-      type: "thread.sendMessage",
+      type: "thread.start",
       content: [expect.objectContaining({ type: "browser-page", auto: false })],
     });
     await expect(sendResult(dispatch)).resolves.toMatchObject({
-      type: "thread.sendMessage",
+      type: "thread.start",
     });
   });
 
@@ -674,7 +626,7 @@ describe("the draft's places", () => {
     }
     function sent(dispatch: MockInstance<MockHostClient["dispatch"]>) {
       return dispatch.mock.calls.flatMap(([command]) =>
-        command.type === "thread.sendMessage" ? [command] : [],
+        command.type === "thread.start" ? [command] : [],
       );
     }
     const chip = () =>
@@ -708,9 +660,9 @@ describe("the draft's places", () => {
       ]);
       expect(reference(keynote)).toMatchObject({ machineId: studioMac });
       await act(async () => {
-        await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.sendMessage" });
+        await expect(sendResult(dispatch)).resolves.toMatchObject({ type: "thread.start" });
       });
-      expect(document.querySelector(".composer__error")).toBeNull();
+      expect(document.querySelector(".composer-notice--failed")).toBeNull();
       expect(composerText(field())).toBe("");
     });
 
@@ -864,15 +816,17 @@ describe("the draft's places", () => {
         { type: "text", text: "Can you see my screen?" },
         reference(keynote),
       ]);
-      expect(element(".delivery [role=status]").closest(".delivery")!.textContent).toContain(
-        keynote.title,
+      await until("The kept task never showed what it carries", () =>
+        expect(element(".delivery [role=status]").closest(".delivery")!.textContent).toContain(
+          keynote.title,
+        ),
       );
       act(() => root?.unmount());
       setRoot(null);
       document.body.replaceChildren();
       dispatch.mockClear();
       reconnect();
-      // The kept message belongs to the task it started: reloading there sends it again.
+      // The kept task is this device's: reloading sends it again.
       await mount(`${history.at(-1)!.path}${history.at(-1)!.search}`, { sameHost: true });
       const retried = (await until("The reload never sent the kept message again", () => {
         expect(sends(dispatch)).not.toHaveLength(0);
@@ -921,8 +875,10 @@ describe("unconfirmed sends keep every place exactly", () => {
       "computer-app",
     ]);
     expect(first.content[1]?.auto).toBe(true);
-    expect(element(".delivery [role=status]").closest(".delivery")!.textContent).toContain(
-      app.title,
+    await until("The kept task never showed what it carries", () =>
+      expect(element(".delivery [role=status]").closest(".delivery")!.textContent).toContain(
+        app.title,
+      ),
     );
     // The page reloads: the kept message is sent again as exactly what was sent.
     act(() => root?.unmount());
@@ -930,7 +886,7 @@ describe("unconfirmed sends keep every place exactly", () => {
     document.body.replaceChildren();
     dispatch.mockClear();
     reconnect();
-    // The kept message belongs to the task it started: reloading there sends it again.
+    // The kept task is this device's: reloading sends it again.
     await mount(`${history.at(-1)!.path}${history.at(-1)!.search}`, { sameHost: true });
     const retried = (await until("The reload never sent the kept message again", () => {
       expect(sends(dispatch)).not.toHaveLength(0);

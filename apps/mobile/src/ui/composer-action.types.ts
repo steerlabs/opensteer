@@ -8,4 +8,6 @@ export interface ComposerActionProps {
   readonly kind: "send" | "next" | "stop" | "resume";
   readonly label: string;
   readonly onPress: () => void;
+  /** The other way to do it, on a long press and as an action of its own for assistive tech. */
+  readonly longPress?: { readonly label: string; readonly onPress: () => void };
 }

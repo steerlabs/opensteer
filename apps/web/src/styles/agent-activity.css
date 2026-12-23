@@ -27,10 +27,6 @@
   align-items: flex-end;
 }
 
-.msg--user-row > .form-actions__error {
-  max-width: 84%;
-}
-
 .msg--user-line {
   display: flex;
   align-items: flex-end;
@@ -1217,12 +1213,6 @@ button.computer-now__where:focus-visible .computer-now__action {
   font-weight: var(--weight-medium);
 }
 
-.turn-notice__error {
-  margin: 0;
-  color: var(--red-text);
-  font-size: var(--text-md);
-}
-
 .turn-notice__message {
   margin: 0;
   color: var(--muted);
@@ -1270,8 +1260,7 @@ button.computer-now__where:focus-visible .computer-now__action {
 }
 
 @media (max-width: 680px) {
-  .msg--user,
-  .msg--user-row > .form-actions__error {
+  .msg--user {
     max-width: 92%;
   }
 

@@ -6,6 +6,7 @@ import {
 } from "@opensteer/core";
 import { ErrorNotice } from "./onboarding-card.js";
 import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 /** Everything a deployment tells the browser about how to get in. */
 export type CredentialConfig = Pick<
@@ -149,10 +150,9 @@ export function CredentialForm({
         </div>
       ) : null}
       {!withForm && !withProviders ? (
-        <p className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>This Opensteer has no way to sign in set up yet. Ask the person who runs it.</span>
-        </p>
+        </InlineFailure>
       ) : null}
     </>
   );

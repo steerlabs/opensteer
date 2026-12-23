@@ -81,7 +81,7 @@ describeStore("waiting input edits", (it) => {
           { type: "artifact", artifactId: "new", name: "new.txt", mediaType: "text/plain" },
         ],
       }),
-    ).rejects.toMatchObject({ code: "bad_request" });
+    ).rejects.toMatchObject({ code: "conflict" });
     const edit = {
       ...identity,
       leaseId: "edit-1",

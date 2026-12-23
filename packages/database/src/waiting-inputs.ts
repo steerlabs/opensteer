@@ -1,3 +1,4 @@
+import { claimMessageAttachments } from "./attachment-store.js";
 import { syncTranscriptMessage } from "./message-visibility.js";
 import { projectThreadState, publishThreadSummary } from "./thread-status.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -40,6 +41,7 @@ import {
   ensureQueuedRun,
   deliverConversationInputsInTransaction,
   assertThreadInputCapacity,
+  validateAttachmentRoute,
 } from "./thread-inbox.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -103,6 +105,7 @@ export async function lockInputQueueProjection(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
   inputMessageIds?: readonly MessageId[],
+  attachmentIds: readonly string[] = [],
 ): Promise<ThreadRow> {
   const runs = await transaction
     .selectFrom("runs")
@@ -114,6 +117,7 @@ export async function lockInputQueueProjection(
     .execute();
   await lockThreadRow(transaction, threadId);
   await lockRunProjectionRows(transaction, {
+    attachmentIds,
     threadIds: [threadId],
     runIds: runs.map((row) => row.id),
     ...(inputMessageIds ? { inputMessageIds } : {}),
@@ -212,9 +216,18 @@ export interface WaitingInputIdentity {
   readonly deviceLabel: string;
 }
 
-async function editable(transaction: Transaction<DatabaseSchema>, input: WaitingInputIdentity) {
+async function editable(
+  transaction: Transaction<DatabaseSchema>,
+  input: WaitingInputIdentity,
+  attachmentIds: readonly string[] = [],
+) {
   await requirePersonalOwner(transaction, input.requestedBy);
-  const thread = await lockInputQueueProjection(transaction, input.threadId);
+  const thread = await lockInputQueueProjection(
+    transaction,
+    input.threadId,
+    undefined,
+    attachmentIds,
+  );
   await assertPersonMayContinue(transaction, input.requestedBy, thread.originConnectionId);
   const row = await transaction
     .selectFrom("threadInputs")
@@ -336,6 +349,7 @@ export function editThreadInput(
     readonly leaseId?: string | undefined;
     readonly expectedRevision: number;
     readonly content: readonly unknown[];
+    readonly validateNewAttachmentInput?: import("./thread-store.js").EnqueueThreadInputRequest["validateNewAttachmentInput"];
     readonly idempotencyKey: string;
   },
 ) {
@@ -365,23 +379,41 @@ export function editThreadInput(
         revokedGrants: [],
       };
     }
-    const { thread, row, message } = await editable(transaction, input);
+    const content = MessageContentSchema.parse(input.content);
+    const { thread, row, message } = await editable(
+      transaction,
+      input,
+      content.flatMap((part) => (part.type === "artifact" ? [part.artifactId] : [])),
+    );
+    if (content.some((part) => part.type === "artifact"))
+      await validateAttachmentRoute(
+        transaction,
+        { ...thread, ...row.execution },
+        false,
+        input.validateNewAttachmentInput,
+      );
+    await claimMessageAttachments(transaction, {
+      content,
+      messageId: input.messageId,
+      requestedBy: input.requestedBy,
+      threadId: input.threadId,
+      source: { kind: "human" },
+    });
     assertInputLease(transaction, row, input.leaseId, input.sessionId);
     if (message.revision !== input.expectedRevision)
       throw new OpensteerError({
         code: "conflict",
         message: "This message changed on another device.",
       });
-    const content = MessageContentSchema.parse(input.content);
     const remaining = ContentPartSchema.array()
       .parse(message.content)
       .filter((part) => part.type !== "text");
-    for (const part of content.filter((part) => part.type !== "text")) {
+    for (const part of content.filter((part) => part.type !== "text" && part.type !== "artifact")) {
       const index = remaining.findIndex((original) => isDeepStrictEqual(original, part));
       if (index < 0)
         throw new OpensteerError({
           code: "bad_request",
-          message: "An edit may only keep or remove existing attachments and places.",
+          message: "An edit may only keep or remove existing places.",
         });
       remaining.splice(index, 1);
     }

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppUpdateProvider } from "../../app-update.js";
 import { ShellContext } from "../../app-shell.js";
 import { DesktopUpdateButton, DesktopUpdateFeedback } from "../../desktop-update-button.js";
-import { ToastProvider } from "../../toast.js";
+import { PopUpProvider } from "../../pop-up.js";
 import { DesktopUpdatesRow } from "./desktop-updates.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
 
@@ -82,11 +82,11 @@ async function mount(local?: DesktopUpdateState) {
       <ShellContext value={shell}>
         {local ? (
           <AppUpdateProvider bridge={{ updates, openExternalUrl: vi.fn() }}>
-            <ToastProvider>
+            <PopUpProvider>
               <DesktopUpdateFeedback bridge={updates} />
               <DesktopUpdateButton />
               <DesktopUpdatesRow mainComputer={main} />
-            </ToastProvider>
+            </PopUpProvider>
           </AppUpdateProvider>
         ) : (
           <RemoteDesktopUpdateSection

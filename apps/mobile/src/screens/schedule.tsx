@@ -1,5 +1,6 @@
 import type { ActionOutcome } from "@opensteer/client/actions";
 import {
+  agentRequestQuestion,
   describeEvent,
   describeRepeating,
   formatFullMoment,
@@ -12,7 +13,8 @@ import {
   type HostSnapshot,
   type ScheduleDetail,
 } from "@opensteer/client/host";
-import { useHostSelector, useSchedule } from "@opensteer/client/react";
+import { feedbackActions } from "@opensteer/client/feedback";
+import { useAsksWithoutRow, useHostSelector, useSchedule } from "@opensteer/client/react";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   StackActions,
@@ -106,6 +108,9 @@ function ScheduleForHost(props: {
   return <ScheduleView key={`${reader}:${props.triggerId}`} {...props} />;
 }
 
+/** Where in a conversation to open it. */
+type ThreadPlace = { readonly messageId: string } | { readonly requestId: string } | {};
+
 type ScheduleAction = "pause" | "resume" | "run";
 const scheduleDone: Record<ScheduleAction, string> = {
   pause: "paused",
@@ -192,8 +197,7 @@ function ScheduleView(props: {
    * opened a second time; anything else is pushed, so Back comes here.
    */
   const openThread = useCallback(
-    (threadId: string, messageId?: string) => {
-      const at = messageId === undefined ? {} : { messageId };
+    (threadId: string, at: ThreadPlace = {}) => {
       const stack = navigation.getState();
       const under = stack === undefined ? undefined : stack.routes[stack.index - 1];
       const params = { deploymentId, threadId, ...at };
@@ -256,7 +260,7 @@ function ScheduleBody(props: {
   readonly onDismissLine: () => void;
   readonly hostClient: HostClient;
   readonly onAct: (action: ScheduleAction) => void;
-  readonly onOpenThread: (threadId: string, messageId?: string) => void;
+  readonly onOpenThread: (threadId: string, at?: ThreadPlace) => void;
   readonly pending: ScheduleAction | null;
 }): ReactNode {
   const { detail, pending } = props;
@@ -319,6 +323,10 @@ function ScheduleBody(props: {
   const changeable = item.status !== "archived";
   const canRun =
     item.kind !== "watch" && (!managed || (item.status === "active" && !item.waitingReason));
+  // What it asks in a task of its own, which no row of the task list says.
+  const asks = useAsksWithoutRow(props.hostClient).filter(
+    ({ request }) => request.originatingThreadId === item.anchor.threadId,
+  );
   const reachable = useReachableThreads(props.hostClient, detail);
 
   return (
@@ -352,6 +360,26 @@ function ScheduleBody(props: {
           {problem}
         </AppText>
       )}
+
+      {asks.map(({ request }) => (
+        <Pressable
+          accessibilityHint="Opens the question"
+          accessibilityLabel={`${agentRequestQuestion(request)}. ${feedbackActions.answer}`}
+          accessibilityRole="button"
+          key={request.id}
+          onPress={() => props.onOpenThread(item.anchor.threadId, { requestId: request.id })}
+          style={({ pressed }) => [styles.plate, styles.anchor, pressed && styles.pressed]}
+          testID="schedule-ask"
+        >
+          <Symbol name="questionmark.circle" size={22} tint={color.amber} />
+          <AppText role="bodyMedium" style={styles.words}>
+            {agentRequestQuestion(request)}
+          </AppText>
+          <AppText role="secondaryMedium" tone="ember">
+            {feedbackActions.answer}
+          </AppText>
+        </Pressable>
+      ))}
 
       <Pressable
         accessibilityHint={item.anchor.visible ? "Opens the thread" : undefined}
@@ -487,7 +515,9 @@ function ScheduleBody(props: {
                 key={run.occurrence.id}
                 last={index === detail.occurrences.length - 1}
                 now={now}
-                onOpen={props.onOpenThread}
+                onOpen={(threadId, messageId) =>
+                  props.onOpenThread(threadId, messageId === undefined ? {} : { messageId })
+                }
                 reachable={reachable}
                 run={run}
               />

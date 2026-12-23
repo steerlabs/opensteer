@@ -79,7 +79,7 @@ it("keeps confirmation fenced while exposing its failure, retry and leave", asyn
       expect(button, label).toBeDefined();
       await act(async () => button!.click());
     };
-    await click("Retry");
+    await click("Try again");
     expect(retryDeviceConnection).toHaveBeenCalledWith({ deploymentId: selected.id });
     await click("Leave this Opensteer");
     expect(leaveDeployment).toHaveBeenCalledWith({ deploymentId: selected.id });
@@ -2132,7 +2132,9 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain(
       "Opensteer now runs on Cloud Computer. This computer is one of your devices.",
     );
-    await act(async () => mac.button("OK").click());
+    await act(async () =>
+      document.querySelector<HTMLElement>('.pop-up [aria-label="Close"]')!.click(),
+    );
     expect(mac.bridge.dismissMainComputerNotice).toHaveBeenCalledTimes(1);
     await mac.emit(
       snapshot({

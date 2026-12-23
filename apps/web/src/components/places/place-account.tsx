@@ -1,5 +1,5 @@
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
-import { cleanTaskStartJournals, composerDrafts } from "../composer-drafts.js";
+import { composerDrafts } from "../composer-drafts.js";
 import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { Dialog, DialogFacts, type DialogFact, type DialogQuestion } from "../dialog.js";
@@ -102,12 +102,7 @@ function sameMemberships(before: Memberships, after: Memberships) {
 export function clearLocalDraftsAndSetup(): Promise<void> {
   forgetAddThisMac();
   discardAllStagedFiles();
-  return composerDrafts
-    .clearAll()
-    .then(async () => {
-      await cleanTaskStartJournals();
-    })
-    .catch(() => {});
+  return composerDrafts.clearAll().catch(() => {});
 }
 
 /**

@@ -1,3 +1,4 @@
+import { useMessageHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -23,6 +24,7 @@ import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/
 import {
   assistantByline,
   incomingMessageAction,
+  isPlatformNote,
   conversationActivities,
   conversationTurn,
   formatClockTime,
@@ -136,7 +138,7 @@ import { ComputerUseLine, KeptComputerStopLine, useComputerLine } from "./comput
 import { EditedMark } from "./edited-mark.js";
 import type { LinkAction } from "./link-context.js";
 import { MessageHold, MessageMore, WaitingHold } from "./message-hold.js";
-import { risesOnce } from "./owed-message-model.js";
+import { risesOnce } from "./message-rise.js";
 import {
   deliveryMenu,
   MessageDelivery,
@@ -669,6 +671,7 @@ function ReplyBubble(props: {
         )}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
+        <HistoryActions message={message} />
         {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
         {props.showSurfaces !== false &&
         (props.turn === undefined || turnState(props.turn) === "settled") ? (
@@ -1619,6 +1622,7 @@ function AssistantMessage(props: {
     true,
   );
   const body = carriesVisual(client, message) ? "" : message.body;
+  const fork = useMessageHistory(message)?.fork;
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
     // headings, lists and code in it, and a bubble around that is a column
@@ -1644,7 +1648,11 @@ function AssistantMessage(props: {
               <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
             ) : null}
             <View style={body ? styles.markAfter : null}>
-              <MessageMore reportId={props.message.id} text={body} />
+              <MessageMore
+                onFork={fork ? () => fork(message.id) : undefined}
+                reportId={props.message.id}
+                text={body}
+              />
             </View>
             {props.used === undefined ? null : <View style={styles.markUsed}>{props.used}</View>}
           </View>
@@ -1735,7 +1743,7 @@ export function Message(props: {
   }
 
   const author = message.author;
-  if (author.kind === "platform" && author.cause === "run-recovery") {
+  if (isPlatformNote(author)) {
     return (
       <RecoveryNote author={author} message={message} onToggle={props.onToggle} open={props.open} />
     );
@@ -1872,6 +1880,30 @@ function bubbleFit(body: string): string | null {
   return notOnlyParagraphs.test(body) || /^ {0,3}(?:`{3}|~{3})/mu.test(body) ? null : body;
 }
 
+function HistoryActions({ message }: { message: MessageEntry }) {
+  const actions = useMessageHistory(message);
+  if (!actions) return null;
+  const { fork } = actions;
+  return (
+    <View style={styles.history}>
+      {message.author.kind === "human" ? (
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => actions.edit(message)}>
+          <AppText role="caption" tone="muted">
+            Edit from here
+          </AppText>
+        </Pressable>
+      ) : null}
+      {fork ? (
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => fork(message.id)}>
+          <AppText role="caption" tone="muted">
+            Fork from here
+          </AppText>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * The reader's own message, still on this phone or delivered, in one tree, so
  * delivery is a change of state in place. Its status stands under it, and
@@ -1957,6 +1989,7 @@ function OwnMessage(props: {
           {props.bubble}
         </MessageHold>
       )}
+      {!props.waiting ? <HistoryActions message={entry} /> : null}
     </MessageDelivery>
   );
 }
@@ -2044,7 +2077,7 @@ function TurnSource(props: {
   );
 }
 
-/** What Opensteer noted when it recovered a Run: one line naming it, opening in place to what was said. */
+/** What Opensteer noted about the task: one line naming it, opening in place to what was said. */
 function RecoveryNote(props: {
   readonly author: Extract<MessageEntry["author"], { readonly kind: "platform" }>;
   readonly message: MessageEntry;
@@ -2260,7 +2293,7 @@ function RunOutcome(props: {
               }}
             >
               <AppText role="secondaryMedium" tone="default">
-                {rechecking ? "Checking…" : "Check again"}
+                {rechecking ? "Checking…" : "Try again"}
               </AppText>
             </Pressable>
             {recheckNote === null ? null : (
@@ -2396,6 +2429,8 @@ const styles = StyleSheet.create({
     marginLeft: -markEdge,
     marginTop: -space[6],
   },
+  // Words, not glyphs: apart by both their touch slops, so neither takes the other's tap.
+  history: { columnGap: space[16], flexDirection: "row", flexWrap: "wrap" },
   mark: { alignItems: "center", height: touchTarget, justifyContent: "center", width: touchTarget },
   /**
    * Reply actions sit 32 points apart, centre to centre (a 28-point button and

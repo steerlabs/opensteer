@@ -27,7 +27,6 @@ function bridge(
     resume: vi.fn(async () => undefined),
     setOpenAtLogin: vi.fn(async () => undefined),
     openApp: vi.fn(async () => undefined),
-    openNeedsYou: vi.fn(async () => undefined),
     openSettings: vi.fn(async () => undefined),
     quitCompletely: vi.fn(async () => undefined),
     push: (next) => listener?.(next),
@@ -106,29 +105,6 @@ describe("header", () => {
       expect(view.text()).toContain("Not responding");
       expect(view.text()).toContain("Works even while Cloud Computer can’t be reached.");
       expect(view.text()).not.toMatch(/asleep/iu);
-    } finally {
-      await view.close();
-    }
-  });
-});
-
-describe("Questions waiting", () => {
-  it("opens the first question waiting, in the Home that has it", async () => {
-    const value = bridge(menuBarStates.needsYou);
-    const view = await render(value);
-    try {
-      await act(async () => view.button("3 waiting for your answer")!.click());
-      expect(value.openNeedsYou).toHaveBeenCalledWith("dep_home");
-    } finally {
-      await view.close();
-    }
-  });
-
-  it("says it could not check, never a count, when no Home could say", async () => {
-    const view = await render(bridge(menuBarStates.unreachable));
-    try {
-      expect(view.text()).toContain("Couldn’t check Office Mini for questions waiting");
-      expect(view.text()).not.toMatch(/\d+ waiting for your answer/);
     } finally {
       await view.close();
     }

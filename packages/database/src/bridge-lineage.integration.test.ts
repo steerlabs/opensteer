@@ -73,15 +73,7 @@ describeStore(
       expect(await lineageOf(root.id)).toBe(anyone.id);
       expect(await sessions(root.id)).toEqual([{ personalContext: false }]);
 
-      // A fresh start mid-task makes the next Run's new session, without personal context from
-      // its first row, read before any Run binds it.
-      const [previous] = await f.database
-        .selectFrom("providerSessions")
-        .select("id")
-        .where("threadId", "=", root.id)
-        .execute();
       await f.store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: previous!.id },
         continuationIdentity: testContinuationIdentity,
         harnessInstanceId: fixture.harnessInstance.id,
         idempotencyKey: "team-engine-change",
@@ -107,11 +99,11 @@ describeStore(
       });
       if (!turn.run) throw new Error("The task's message reserved no Run");
       expect(await runLineage(turn.run.id)).toBe(anyone.id);
-      await startPersonalQueuedRunFixture(f.store, turn.run.id);
-      expect(await sessions(root.id)).toEqual([
-        { personalContext: false },
-        { personalContext: false },
-      ]);
+      // Selecting the same engine leaves the unused session in place. Check the
+      // actual session claimed by the Run as well as every session on the task.
+      const started = await startPersonalQueuedRunFixture(f.store, turn.run.id);
+      expect(started.run.providerSessionId).toBe(root.providerSessionId);
+      expect(await sessions(root.id)).toEqual([{ personalContext: false }]);
       const worker = await f.store.delegateThread({
         accessMode: "approval-required",
         createdBy: fixture.userId,

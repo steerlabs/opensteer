@@ -638,23 +638,21 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     });
 
     // ---- 4. Agents: Request, standing grant, delegated capability ----
-    const thread = await rpc.command({
+    const started = await rpc.command({
+      type: "thread.start",
       environmentId: personal.environmentId,
-      harnessInstanceId: personal.harnessInstanceId,
-      modelSelection: {
-        modelId: "gpt-5.6-sol",
-        options: { effort: "low" },
-        providerId: "openai",
+      execution: {
+        harnessInstanceId: personal.harnessInstanceId,
+        modelSelection: {
+          modelId: "gpt-5.6-sol",
+          options: { effort: "low" },
+          providerId: "openai",
+        },
       },
       title: "Research with sign-ins",
-      type: "thread.create",
-    });
-    const threadId = (thread as unknown as { thread: { id: string } }).thread.id;
-    await rpc.command({
       content: [{ text: "Read the account pages.", type: "text" }],
-      threadId,
-      type: "thread.sendMessage",
     });
+    const threadId = (started as unknown as { thread: { id: string } }).thread.id;
     const parentMessage = await waitForValue("the Personal Runner to accept its Run", async () => {
       const message = runCommands.find((row) => row.command.context.threadId === threadId);
       if (!message) return;

@@ -1,5 +1,7 @@
+import { InlineFailure } from "./notice.js";
+import { markTaskUnread, remindTask, reminderChoices } from "@opensteer/client/host";
 import { TaskOriginLine } from "./agent-work.js";
-import { runAction, toastOutcome } from "./use-action.js";
+import { popUpError, popUpOutcome, runAction } from "./use-action.js";
 import { workspaceBrowsers } from "@opensteer/client/host";
 import { placeByKey } from "@opensteer/client/host";
 import {
@@ -63,6 +65,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useConnectedAgents,
+  selectMessageExecution,
   useHostSelector,
   usePlace,
   usePlaceActivity,
@@ -82,11 +85,10 @@ import { voiceRowKey } from "./voice-cursor.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 import { WindowLayer } from "./window-layer.js";
 import { setAsideStagedFiles } from "./attachments/use-staged-attachments.js";
 import {
-  cleanTaskStartJournals,
   composerDraftKey,
   composerDrafts,
   homeDraftId,
@@ -103,10 +105,9 @@ import {
 import {
   OccupantMarks,
   occupantThreadIds,
-  pinStateWords,
   useFocusRescue,
   useOccupantDirectory,
-  usePinState,
+  usePinWorking,
 } from "./workspace/occupant-marks.js";
 import { PlaceMark } from "./workspace/place-mark.js";
 import type { DeviceElsewhere } from "@opensteer/client/computers";
@@ -269,7 +270,7 @@ export function Sidebar({
         : fullStrip,
     [fullStrip, matched, shownPlaceKey],
   );
-  const toast = useToast();
+  const popUps = usePopUps();
   const tabsList = useRef<HTMLUListElement | null>(null);
   const newTabRow = useRef<HTMLDivElement | null>(null);
   const motion = useRef<RowMotion | null>(null);
@@ -289,10 +290,10 @@ export function Sidebar({
               const tab = tabs.get(tabId);
               return tab ? pinRefusal(tabs.layout, tab) : null;
             },
-            refused: toast.error,
+            refused: popUps.failed,
           }
         : null,
-    [canPin, hostClient, toast],
+    [canPin, hostClient, popUps],
   );
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -305,13 +306,13 @@ export function Sidebar({
     move: (move) => {
       const input = organizeInput(move, layout);
       if (!input) return null;
-      // The drag is over by the answer, so only a toast is left to say it didn't move.
+      // The drag is over by the answer, so only a pop-up is left to say it didn't move.
       return runAction(hostClient, {
         label: "move this tab",
         done: "moved",
         happened: "this tab moved",
         execute: () => workspaceBrowsers(hostClient).organizeTabs(input),
-      }).then(toastOutcome(toast));
+      }).then(popUpOutcome(popUps));
     },
     announce: (words) => {
       if (announcer.current) announcer.current.textContent = words;
@@ -429,8 +430,8 @@ export function Sidebar({
         done: "moved",
         happened: "this task moved",
         execute: () => hostClient.placeTask(threadId, placement),
-      }).then(toastOutcome(toast)),
-    [hostClient, toast],
+      }).then(popUpOutcome(popUps)),
+    [hostClient, popUps],
   );
   const groupsAvailable = directory.snapshot.taskGroupsAvailable === true;
   const groupsPinnable = directory.snapshot.taskGroupPinsAvailable === true;
@@ -470,12 +471,12 @@ export function Sidebar({
         happened: "this group was made",
         execute: () => hostClient.createTaskGroup(name, threadId),
       }).then((outcome) => {
-        toastOutcome(toast)(outcome);
+        popUpOutcome(popUps)(outcome);
         if (outcome.kind !== "confirmed") return;
         setView("active");
         setMadeGroup(outcome.value);
       }),
-    [hostClient, setView, toast],
+    [hostClient, setView, popUps],
   );
   // A new group stands atop the list, or where the task it was made from stood, which may be
   // out of sight: shown, with the line under its heading, once the list has drawn it.
@@ -509,7 +510,7 @@ export function Sidebar({
             done: "moved",
             happened: "this group moved",
             execute: () => hostClient.moveTaskGroup(move.groupId, move.placement),
-          }).then(toastOutcome(toast)),
+          }).then(popUpOutcome(popUps)),
     announce,
   });
   // A lifted row must draw and take the pointer above a native page.
@@ -534,7 +535,7 @@ export function Sidebar({
   };
 
   // Search keeps the full directory.
-  const allTasks = useMemo(() => [...list.open, ...list.done], [list]);
+  const allTasks = useMemo(() => [...list.open, ...list.snoozed, ...list.done], [list]);
   const wantsOrigins =
     allTasks.some(({ originConnectionId }) => originConnectionId !== undefined) ||
     doneRows.some(({ originConnectionId }) => originConnectionId !== undefined);
@@ -612,9 +613,12 @@ export function Sidebar({
     [onCloseMobile],
   );
   const openTask = useCallback(
-    (threadId: string) => {
+    (threadId: string, messageId?: string) => {
       onCloseMobile();
-      navRef.current.openConversation(navRef.current.threadPath(threadId));
+      const path = navRef.current.threadPath(threadId);
+      navRef.current.openConversation(
+        messageId ? path + "?messageId=" + encodeURIComponent(messageId) : path,
+      );
     },
     [onCloseMobile],
   );
@@ -643,31 +647,26 @@ export function Sidebar({
       const draft = composerDrafts.read(key);
       if (!draft) return;
       const files = setAsideStagedFiles(key);
-      void composerDrafts.discard(key, draft.revision, false).then((outcome) => {
+      void composerDrafts.discard(key, draft.revision).then((outcome) => {
         if (outcome !== "discarded") {
           files.takeBack();
-          if (outcome === "queued") toast.error("This draft has already entered the send queue.");
+          if (outcome === "queued") popUps.failed("This draft has already entered the send queue.");
           return;
         }
-        const retired =
-          target.kind === "task"
-            ? cleanTaskStartJournals(key, draft.startGeneration).catch(() => undefined)
-            : Promise.resolve(undefined);
-        toast.success("Draft discarded", {
+        popUps.done("Draft discarded", {
           label: "Undo",
           lapse: files.forget,
           run: () => {
-            void retired
-              .then(async (start) => {
-                const restored = await composerDrafts.transaction((store) => {
-                  if (store.read(key)) return false;
-                  return store.restore(key, {
-                    ...draft,
-                    editId: undefined,
-                    editReserved: undefined,
-                    ...(start ? { start, startGeneration: undefined } : {}),
-                  });
+            void composerDrafts
+              .transaction((store) => {
+                if (store.read(key)) return false;
+                return store.restore(key, {
+                  ...draft,
+                  editId: undefined,
+                  editReserved: undefined,
                 });
+              })
+              .then((restored) => {
                 if (restored) files.takeBack();
               })
               .catch(() => {});
@@ -675,7 +674,7 @@ export function Sidebar({
         });
       });
     },
-    [deploymentId, toast, userId],
+    [deploymentId, popUps, userId],
   );
   const loadMore = () => void onLoadEarlierTasks().catch(() => undefined);
   const loadEarlier = () => {
@@ -865,7 +864,7 @@ export function Sidebar({
         onArrange={onArrange}
         ask={
           directory.attentionByThread.get(row.threadId)?.title ??
-          (row.tone === "needs-you" && row.line ? row.line : null)
+          (row.tone === "asking" && row.line ? row.line : null)
         }
         askId={directory.attentionByThread.get(row.threadId)?.requestId ?? null}
         canChangeIcon={canChangeTaskIcon}
@@ -1156,6 +1155,14 @@ export function Sidebar({
               ) : (
                 [
                   ...shownTasks.map(listedRow),
+                  ...(list.snoozed.length && !arranging
+                    ? [
+                        <li key="snoozed" className="side-day">
+                          <h3 className="side-day__title">Snoozed</h3>
+                        </li>,
+                        ...list.snoozed.map((row) => taskRow(row)),
+                      ]
+                    : []),
                   ...(list.hasMore ? [showMore] : []),
                   ...(doneLine
                     ? [
@@ -1556,10 +1563,18 @@ const TaskRowItem = memo(function TaskRowItem({
   const [changingIcon, setChangingIcon] = useState(false);
   const [namingGroup, setNamingGroup] = useState(false);
   const [menuAt, setMenuAt] = useState<TaskMenuPoint | null>(null);
+  const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
+  const [past, setPast] = useState(false);
+  const popUps = usePopUps();
+  const change = (action: Promise<unknown>, words: string) => {
+    setMenuAt(null);
+    chooseReminder(null);
+    void action.catch(popUpError(popUps, words));
+  };
 
   const matches = useCallback((value: Highlight) => value.threadIds.includes(threadId), [threadId]);
   const lit = useHighlightMatch(highlight, matches);
-  const needsYou = row.tone === "needs-you" && ask !== null;
+  const asking = row.tone === "asking" && ask !== null;
   const limit = useTaskUsageLimitLabel(row);
   const work = limit ?? (row.failureCode === runTerminationUnprovenCode ? row.line : row.workLine);
   // Open, a task reads like the conversation beside it.
@@ -1571,7 +1586,7 @@ const TaskRowItem = memo(function TaskRowItem({
     branch === "active" ? "is-active-group" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
-    needsYou || origin || work ? "has-ask" : "",
+    origin || work ? "has-line" : "",
   ];
   const words = taskStateWords(row.tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
@@ -1580,9 +1595,9 @@ const TaskRowItem = memo(function TaskRowItem({
     if (open && mainRef.current) revealInList(mainRef.current.closest("li") ?? mainRef.current);
   }, [open]);
   const label = [
-    row.unread && row.tone !== "needs-you" ? `${row.title}, unread` : row.title,
+    row.unread && row.tone !== "asking" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
-    needsYou && ask ? `asking: ${ask}` : (work ?? words),
+    asking && ask ? `asking: ${ask}` : (work ?? words),
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1591,7 +1606,14 @@ const TaskRowItem = memo(function TaskRowItem({
   const placeable = onPlace !== null && !row.done;
   // Resolve step destinations only when a handle's menu opens.
   const moves = arranging && placeable && menuAt ? taskList(hostClient.getSnapshot()) : null;
-  const hasMenu = canRename || canChangeIcon || placeable || row.canBeDone || unsent;
+  const remindable = useHostSelector(hostClient, selectMessageExecution);
+  const hasMenu =
+    (remindable && (!row.unread || !row.done)) ||
+    canRename ||
+    canChangeIcon ||
+    placeable ||
+    row.canBeDone ||
+    unsent;
   const hold = useRowHold(setMenuAt);
   const path = taskPath(threadId);
   return (
@@ -1636,7 +1658,7 @@ const TaskRowItem = memo(function TaskRowItem({
               event,
               onOpenConversation,
               path,
-              needsYou && askId ? { focusRequest: askId } : undefined,
+              asking && askId ? { focusRequest: askId } : undefined,
             );
           }}
           onKeyDown={(event) => {
@@ -1651,15 +1673,14 @@ const TaskRowItem = memo(function TaskRowItem({
           }}
           onFocus={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
           ref={mainRef}
-          title={needsYou ? `${row.title}\n${ask}` : row.title}
+          title={asking ? `${row.title}\n${ask}` : row.title}
           to={conversationHref(path)}
         >
           <TaskMark size={20} mark={taskMark(row)} quiet={quiet} />
           <span className="side-task__text">
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
-            {needsYou ? <span className="side-task__ask">{ask}</span> : null}
-            {work && work !== ask ? <span className="side-task__work">{work}</span> : null}
+            {work ? <span className="side-task__work">{work}</span> : null}
           </span>
           {unsent ? <UnsentMark /> : null}
           {row.badge ? (
@@ -1689,7 +1710,46 @@ const TaskRowItem = memo(function TaskRowItem({
           onName={(name) => onNewGroup(name, threadId)}
         />
       ) : null}
-      {menuAt && mainRef.current && hasMenu ? (
+      {menuAt && reminders && mainRef.current && hasMenu ? (
+        <Popover
+          anchor={mainRef.current}
+          at={menuAt}
+          returnFocusTo={menuAt.trigger ?? null}
+          label="Remind me"
+          onClose={() => {
+            setMenuAt(null);
+            chooseReminder(null);
+          }}
+        >
+          {reminders.map(({ until, label }) => (
+            <button
+              key={until}
+              className="picker__row"
+              type="button"
+              role="menuitem"
+              onClick={() => change(remindTask(hostClient, threadId, until), "set this reminder")}
+            >
+              {label}
+            </button>
+          ))}
+          <form
+            className="picker__row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const at = new Date(String(new FormData(event.currentTarget).get("date")));
+              const ahead = at > new Date();
+              setPast(!ahead);
+              if (ahead)
+                change(remindTask(hostClient, threadId, at.toISOString()), "set this reminder");
+            }}
+          >
+            <input aria-label="Custom date and time" name="date" required type="datetime-local" />
+            <button type="submit">Set</button>
+          </form>
+          <InlineFailure>{past ? "Choose a time that is still to come." : null}</InlineFailure>
+        </Popover>
+      ) : null}
+      {menuAt && mainRef.current && hasMenu && !reminders ? (
         <Popover
           anchor={mainRef.current}
           at={menuAt}
@@ -1697,6 +1757,30 @@ const TaskRowItem = memo(function TaskRowItem({
           label="Task actions"
           onClose={() => setMenuAt(null)}
         >
+          {remindable && !row.unread ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              type="button"
+              onClick={() => change(markTaskUnread(hostClient, threadId), "mark this task unread")}
+            >
+              Mark unread
+            </button>
+          ) : null}
+          {remindable && !row.done ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              type="button"
+              onClick={() =>
+                row.snoozedUntil
+                  ? change(remindTask(hostClient, threadId, null), "wake this task")
+                  : (setPast(false), chooseReminder(reminderChoices(new Date())))
+              }
+            >
+              {row.snoozedUntil ? "Wake now" : "Remind me…"}
+            </button>
+          ) : null}
           {canRename ? (
             <button
               className="picker__row"
@@ -1983,8 +2067,8 @@ const TabRow = memo(function TabRow({
       .filter(Boolean)
       .join(" · ") || null;
   const tip = where ? `${place.title} — ${where}` : place.title;
-  const state = usePinState(hostClient, placeKey, occupants, directory);
-  const label = [tip, place.asleep ? "asleep" : null, pin && state ? pinStateWords[state] : null]
+  const working = usePinWorking(hostClient, placeKey, occupants);
+  const label = [tip, place.asleep ? "asleep" : null, pin && working ? "an agent is working" : null]
     .filter(Boolean)
     .join(", ");
   const classes = [
@@ -2054,9 +2138,9 @@ const TabRow = memo(function TabRow({
           ) : null}
         </span>
         {pin ? (
-          state ? (
+          working ? (
             <span className="side-tab__state">
-              <TaskState state={state} />
+              <TaskState state="working" />
             </span>
           ) : null
         ) : (
@@ -2181,13 +2265,13 @@ const TabCloseOutcome = memo(function TabCloseOutcome({
 /** The same for a pin, whose tile has no line to say it on. */
 function PinCloseOutcome({ tabId }: { readonly tabId: PlaceItem["key"] }) {
   const line = useTabCloseLine(tabId);
-  const toast = useToast();
+  const popUps = usePopUps();
   const said = useRef<string | null>(null);
   useEffect(() => {
     if (!line || said.current === line.key) return;
     said.current = line.key;
-    toast.error(line.text);
-  }, [line, toast]);
+    popUps.failed(line.text);
+  }, [line, popUps]);
   return null;
 }
 

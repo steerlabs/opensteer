@@ -4,11 +4,7 @@ import { ComputerFactsStore, type ComputerFacts } from "./computer-facts.js";
 
 const computer = (id: string, origin = `https://${id}.example.test`) =>
   ({ id, canonicalOrigin: origin }) as DeploymentAccessDeployment;
-const said = (needsYou: number): ComputerFacts => ({
-  homeName: null,
-  needsYou,
-  unread: false,
-});
+const said = (homeName: string): ComputerFacts => ({ homeName });
 
 function deferred() {
   let resolve!: (facts: ComputerFacts) => void;
@@ -19,7 +15,9 @@ function deferred() {
 }
 
 it("shares a read already under way, keeps what an unreachable computer said last and drops removed ones", async () => {
-  const read = vi.fn(async (row: DeploymentAccessDeployment) => said(row.id === "a" ? 1 : 2));
+  const read = vi.fn(async (row: DeploymentAccessDeployment) =>
+    said(row.id === "a" ? "One" : "Two"),
+  );
   const store = new ComputerFactsStore(read);
   const changed = vi.fn();
   store.subscribe(changed);
@@ -30,15 +28,15 @@ it("shares a read already under way, keeps what an unreachable computer said las
   await first;
   expect(read).toHaveBeenCalledTimes(2);
   expect(changed).toHaveBeenCalledOnce();
-  expect(store.getSnapshot().get("b")?.needsYou).toBe(2);
+  expect(store.getSnapshot().get("b")?.homeName).toBe("Two");
 
   read.mockImplementation(async (row) => {
     if (row.id === "b") throw new Error("asleep");
-    return said(5);
+    return said("Five");
   });
   await store.refresh(both);
-  expect(store.getSnapshot().get("a")?.needsYou).toBe(5);
-  expect(store.getSnapshot().get("b")?.needsYou).toBe(2);
+  expect(store.getSnapshot().get("a")?.homeName).toBe("Five");
+  expect(store.getSnapshot().get("b")?.homeName).toBe("Two");
 
   await store.refresh([computer("a")]);
   expect([...store.getSnapshot().keys()]).toEqual(["a"]);
@@ -60,10 +58,10 @@ it("a read of a set that changed while it ran never overwrites the newer one, ev
     store.refresh([computer("a", "https://moved.example.test")]),
     store.refresh(a),
   ];
-  again.resolve(said(3));
-  moved.resolve(said(2));
-  first.resolve(said(1));
+  again.resolve(said("Three"));
+  moved.resolve(said("Two"));
+  first.resolve(said("One"));
   await Promise.all(reads);
   expect(read).toHaveBeenCalledTimes(3);
-  expect(store.getSnapshot().get("a")?.needsYou).toBe(3);
+  expect(store.getSnapshot().get("a")?.homeName).toBe("Three");
 });

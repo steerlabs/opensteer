@@ -664,29 +664,27 @@ describe("the resource revisions 0038 created", () => {
   });
 });
 
-describe("Needs you after the update", () => {
+describe("What waits after the update", () => {
   it("counts Requests alone on a ready Home whose projection drifted below its pending count", async () => {
     await migrateToMain();
     await seedHome();
-    // Main counted a teammate's ask in Needs you; the Request projection holds no row.
+    // Main counted a teammate's ask; the Request projection holds no row.
     await sql`update client_sync_state set pending_request_count = 1, needs_you_count = 3`.execute(
       database,
     );
     await migrateToLatest(database);
     expect(
       (
-        await sql<{ pending: number; needsYou: number }>`
-          select pending_request_count as pending, needs_you_count as needs_you from client_sync_state`.execute(
-          database,
-        )
+        await sql<{ pending: number }>`
+          select pending_request_count as pending from client_sync_state`.execute(database)
       ).rows,
-    ).toEqual([{ pending: 0, needsYou: 0 }]);
+    ).toEqual([{ pending: 0 }]);
   });
 
   it("counts Requests alone when main's conversion had passed its count stage", async () => {
     await migrateToBeforeConversion();
     await seedHome();
-    // The Home stops right after its conversion counted Needs you, as main's could.
+    // The Home stops right after its conversion counted what waits, as main's could.
     const stopped = new Error("The Home stopped during its conversion");
     await expect(
       migrateToLatest(database, migrationProvider(), {
@@ -701,17 +699,18 @@ describe("Needs you after the update", () => {
           select ready, upgrade_cursor->>'stage' as stage from client_sync_state`.execute(database)
       ).rows,
     ).toEqual([{ ready: false, stage: "verify" }]);
-    // Main's count stage counted two of a teammate's asks in Needs you.
-    await sql`update client_sync_state set needs_you_count = needs_you_count + 2`.execute(database);
+    // Main's count stage counted two of a teammate's asks.
+    await sql`alter table client_sync_state add column needs_you_count integer not null default 2`.execute(
+      database,
+    );
 
     // 0107 meets that count before the conversion goes on from where it stopped.
     await replayMigrations(database, "0107_needs_you_counts_requests");
     expect(
       (
-        await sql<{ ready: boolean; pending: number; needsYou: number }>`
-          select ready, pending_request_count as pending, needs_you_count as needs_you
-          from client_sync_state`.execute(database)
+        await sql<{ ready: boolean; pending: number }>`
+          select ready, pending_request_count as pending from client_sync_state`.execute(database)
       ).rows,
-    ).toEqual([{ ready: true, pending: 0, needsYou: 0 }]);
+    ).toEqual([{ ready: true, pending: 0 }]);
   });
 });

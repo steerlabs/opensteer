@@ -21,7 +21,8 @@ import {
   usageRecord,
   type CodexUsageFrame,
 } from "./codex-usage.test-support.js";
-import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
+import type { VerticalStack } from "./vertical-stack.test-support.js";
+import { startPersonalVertical } from "../runtime/personal-vertical.test-support.js";
 
 /*
  * A Thread's engine stays running between its Runs when nothing it was
@@ -83,7 +84,7 @@ integration("Warm engines", () => {
   ) {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-warm-codex-"));
     const captureFile = join(scratch, "capture.jsonl");
-    stack = await startVerticalStack({
+    stack = await startPersonalVertical({
       catalogTimeoutMs: 30_000,
       databaseUrl: databaseUrl!,
       harnessInstance: {
@@ -154,7 +155,7 @@ integration("Warm engines", () => {
   ) {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-warm-opencode-"));
     const captureFile = join(scratch, "capture.jsonl");
-    stack = await startVerticalStack({
+    stack = await startPersonalVertical({
       catalogTimeoutMs: 30_000,
       databaseUrl: databaseUrl!,
       harnessInstance: {
@@ -232,14 +233,13 @@ integration("Warm engines", () => {
       try {
         await active.updateThreadExecution(threadId, high);
         await active.updateThreadExecution(threadId, other);
-        // A 0.1.942 app's outbox still names the model the message was written on; it is ignored.
         const second = await active.api["commands.dispatch"]({
           type: "thread.sendMessage",
           content: [{ type: "text", text: "Second question" }],
           delivery: "queue",
           idempotencyKey: randomUUID(),
           threadId,
-          taskModel: { harnessInstanceId: active.harnessInstanceId, modelSelection: high },
+          execution: { harnessInstanceId: active.harnessInstanceId, modelSelection: high },
         });
         expect(second).toMatchObject({ ok: true, data: { type: "thread.sendMessage", run: null } });
         const third = await active.queueMessage({ threadId, text: "Third question" });
@@ -262,7 +262,7 @@ integration("Warm engines", () => {
       );
       const finished = await runs();
       // What the person sent while the first turn ran waits for it, then runs on the latest choice.
-      expect(finished.map((run) => run.modelSelection)).toEqual([selection, other, other]);
+      expect(finished.map((run) => run.modelSelection)).toEqual([selection, high, high]);
       expect(new Set(finished.map((run) => run.providerSessionId)).size).toBe(1);
       const conversation = await codexThreadOf(active, threadId);
       const turns = (await captured(captureFile)).filter(
@@ -270,8 +270,8 @@ integration("Warm engines", () => {
       );
       expect(turns.map((turn) => turn.params)).toMatchObject([
         { model: selection.modelId, effort: "low" },
-        { model: other.modelId, effort: "low" },
-        { model: other.modelId, effort: "low" },
+        { model: high.modelId, effort: "high" },
+        { model: high.modelId, effort: "high" },
       ]);
     },
   );
@@ -369,8 +369,9 @@ integration("Warm engines", () => {
       const capture = await captured(captureFile);
       const engines = turnServers(capture);
       expect(engines).toBe(1);
-      // Each Run's leftovers end before the engine waits again.
-      expect(capture.filter((line) => line.backgroundTerminalsCleaned).length).toBe(3);
+      expect(capture.some((line) => line.method === "thread/backgroundTerminals/clean")).toBe(
+        false,
+      );
       // Each execution's details say how its engine started.
       const starts = [];
       for (const done of [first, second, third]) starts.push(await engineStart(active, done.runId));
@@ -509,7 +510,7 @@ integration("Warm engines", () => {
     },
   );
   it(
-    "cleans every thread a reused engine's Run used before the next Run",
+    "reuses the root after reporting the result of a background child",
     {
       timeout: 120_000,
     },
@@ -522,15 +523,17 @@ integration("Warm engines", () => {
       for (const done of [first, second]) {
         expect((await runRow(active, done.runId)).status).toBe("completed");
       }
-      const cleanedThreads = async () =>
-        (await captured(captureFile)).flatMap((line) =>
-          line.backgroundTerminalsCleaned ? [line.backgroundTerminalsCleaned] : [],
-        );
-      await waitFor(async () => (await cleanedThreads()).length === 3, "the second release");
-      // The first Run's researcher worked on a thread of its own; the second
-      // Run used only the root's.
-      const cleaned = await cleanedThreads();
-      expect(cleaned).toEqual(["codex-thread-1", "codex-child-thread-1", "codex-thread-1"]);
+      const capture = await captured(captureFile);
+      // The task was also named, in a conversation of its own.
+      const conversation = await codexThreadOf(active, threadId);
+      expect(
+        capture.filter(
+          (line) => line.method === "turn/start" && line.params?.threadId === conversation,
+        ),
+      ).toHaveLength(3);
+      expect(capture.some((line) => line.method === "thread/backgroundTerminals/clean")).toBe(
+        false,
+      );
       const starts = [
         await engineStart(active, first.runId),
         await engineStart(active, second.runId),
@@ -538,46 +541,7 @@ integration("Warm engines", () => {
       expect(starts).toEqual(["cold", "warm"]);
       journeys.push({
         engines: turnServers(await captured(captureFile)),
-        name: "subagent thread cleanup",
-        notes: {
-          cleaned,
-          engineStarts: starts,
-        },
-        runMs: [first.ms, second.ms],
-      });
-    },
-  );
-  it(
-    "does not keep an engine whose subagent thread could not be cleaned",
-    {
-      timeout: 120_000,
-    },
-    async () => {
-      const { active, captureFile, threadId } = await start("background-children", [
-        `--release-file=${await releasedFile()}`,
-        "--fail-clean=codex-child-thread-1",
-      ]);
-      const first = await run(active, threadId, "Research the release in the background");
-      const second = await run(active, threadId, "Research it again");
-      for (const done of [first, second]) {
-        expect((await runRow(active, done.runId)).status).toBe("completed");
-      }
-      const capture = await captured(captureFile);
-      expect(
-        capture.filter((line) => line.backgroundTerminalsCleaned === "codex-child-thread-1"),
-      ).not.toHaveLength(0);
-      // Every Codex task of the account runs on one shared app-server: the
-      // engine not kept is the first Run's session, and the second opens anew.
-      const engines = turnServers(capture);
-      expect(engines).toBe(1);
-      const starts = [
-        await engineStart(active, first.runId),
-        await engineStart(active, second.runId),
-      ];
-      expect(starts).toEqual(["cold", "cold"]);
-      journeys.push({
-        engines,
-        name: "subagent thread cleanup failed",
+        name: "subagent result and reuse",
         notes: {
           engineStarts: starts,
         },
@@ -1007,7 +971,7 @@ integration("Warm engines", () => {
     },
   );
   it(
-    "ends the engine of a stopped Run",
+    "keeps the conversation of a stopped Run open for the next one",
     {
       timeout: 120_000,
     },
@@ -1028,24 +992,21 @@ integration("Warm engines", () => {
       await active.interruptRun(threadId, runId);
       await settled(active, runId);
       expect((await runRow(active, runId)).status).toBe("interrupted");
-      // The stopped Run's session is gone before the Thread runs again: its
-      // conversation was let go of on the account's shared app-server, which
-      // lives on for the account's other sessions.
+      // Codex confirmed the stop, so the conversation stays loaded on the account's
+      // shared app-server, as it does after a completed Run.
       const conversation = await codexThreadOf(active, threadId);
       const unsubscribed = async () =>
         (await captured(captureFile)).filter(
           (line) => line.method === "thread/unsubscribe" && line.params?.threadId === conversation,
         );
-      expect(await unsubscribed()).toHaveLength(1);
       expect(alive(kept)).toBe(true);
       await active.resumeThreadInputQueue(threadId);
       const third = await run(active, threadId, "Third question");
       expect((await runRow(active, third.runId)).status).toBe("completed");
       const engines = turnServers(await captured(captureFile));
       expect(engines).toBe(1);
-      expect(await engineStart(active, third.runId)).toBe("cold");
-      // The third Run's session is kept warm, so nothing more was let go of.
-      expect(await unsubscribed()).toHaveLength(1);
+      expect(await engineStart(active, third.runId)).toBe("warm");
+      expect(await unsubscribed()).toEqual([]);
       journeys.push({
         engines,
         name: "stop",
@@ -1082,14 +1043,13 @@ integration("Warm engines", () => {
   );
 });
 
-/** What the fake engines recorded: each turn's process, its token, each cleanup. */
+/** What the fake engines recorded: each turn's process, its token, and requests. */
 interface Captured {
   readonly fakeTurnStartHeld?: string;
   readonly params?: {
     readonly additionalContext?: Readonly<Record<string, unknown>>;
     readonly threadId?: string;
   };
-  readonly backgroundTerminalsCleaned?: string;
   /** A conversation the stand-in Codex reported closed. */
   readonly fakeThreadClosed?: string;
   /** A request the driver sent the app server. */

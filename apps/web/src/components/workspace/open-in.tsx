@@ -12,11 +12,11 @@ import {
   type StartPageProfileChoice,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { act, toastFailure } from "../use-action.js";
+import { act, popUpFailure } from "../use-action.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { browserHere, useBrowserHere, useHereId } from "../computers/here.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { ProfileAvatar, type BrowserPresentation } from "./identity.js";
 import { useWorkspace } from "./workspace-context.js";
 
@@ -40,7 +40,7 @@ function sameProfiles(left: HostSnapshot, right: HostSnapshot): boolean {
 export function useOpenPageIn(hostClient: HostClient) {
   const { nav } = useWorkspace();
   const hereId = useHereId();
-  const toast = useToast();
+  const popUps = usePopUps();
   return useCallback(
     (place: PlaceItem, profile: StartPageProfileChoice) => {
       // Only a full web address the page has now is copied.
@@ -48,7 +48,7 @@ export function useOpenPageIn(hostClient: HostClient) {
         ? parseNavigationInput(place.tab.url!)
         : null;
       if (parsed?.kind !== "url") {
-        toast.error("This page’s address can’t be opened in another profile.");
+        popUps.failed("This page’s address can’t be opened in another profile.");
         return;
       }
       const show = nav.beginPlaceOperation();
@@ -71,11 +71,11 @@ export function useOpenPageIn(hostClient: HostClient) {
       )
         .then((tab) => {
           show({ kind: "tab", tabId: tab.tabId });
-          toast.success(`Opened in ${profile.presentation.name} · the original stays`);
+          popUps.done(`Opened in ${profile.presentation.name} · the original stays`);
         })
-        .catch((error: unknown) => toastFailure(toast)(error));
+        .catch((error: unknown) => popUpFailure(popUps)(error));
     },
-    [hereId, hostClient, nav, toast],
+    [hereId, hostClient, nav, popUps],
   );
 }
 

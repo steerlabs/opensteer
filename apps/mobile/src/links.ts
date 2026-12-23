@@ -2,7 +2,7 @@ import {
   opensteerMobileClient,
   parseMobileDevicesDeepLink,
   parseMobileOpenDeepLink,
-  parseMobileNeedsYouDeepLink,
+  parseMobileAskDeepLink,
   parseMobileThreadDeepLink,
   type AccountSignInProvider,
 } from "@opensteer/core";
@@ -25,13 +25,13 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * carries no authority: the Host decides whether this phone's session may
  * answer it, and the person still chooses Allow or Deny.
  *
- * `needs-you` names no task, only a Deployment with questions waiting: it opens
- * over that Deployment's Home and, once the Home is read, goes to whatever waits first (a task's
- * ask in its task, a connected agent's in its view, the Home's own in its sheet).
+ * `ask` names a question that belongs to no task: it opens over that Deployment's Home and, once
+ * the Home is read, goes where it is answered (a connected agent's in its view, the Home's own in
+ * its sheet).
  */
 export type ApplicationLinkOutcome =
   | { readonly kind: "devices"; readonly deploymentId: string }
-  | { readonly kind: "needs-you"; readonly deploymentId: string; readonly requestId?: string }
+  | { readonly kind: "ask"; readonly deploymentId: string; readonly requestId: string | null }
   | { readonly kind: "ignore" }
   | {
       readonly deploymentId: string;
@@ -69,14 +69,13 @@ export function resolveApplicationLink(
           detail:
             "Those devices belong to an account this phone isn’t signed in to. Sign in with it, then try again.",
         };
-  const needsYou = parseMobileNeedsYouDeepLink(url);
-  if (needsYou)
-    return knownDeploymentIds.includes(needsYou.deploymentId)
+  const ask = parseMobileAskDeepLink(url);
+  if (ask)
+    return knownDeploymentIds.includes(ask.deploymentId)
       ? {
-          kind: "needs-you",
-          deploymentId: needsYou.deploymentId,
-          // The ask the notification was about, so the person lands on that one.
-          ...(needsYou.requestId === undefined ? {} : { requestId: needsYou.requestId }),
+          kind: "ask",
+          deploymentId: ask.deploymentId,
+          requestId: ask.requestId ?? null,
         }
       : {
           kind: "unknown-deployment",

@@ -5,7 +5,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
-import { hiddenTargetMessage, RequestIdSchema, type AgentGrant } from "@opensteer/core";
+import {
+  ModelSelectionSchema,
+  hiddenTargetMessage,
+  RequestIdSchema,
+  type AgentGrant,
+} from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -766,7 +771,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       return { view, call: (await call.json()).data };
     })()`,
     );
-    await testRpcData(
+    const interfaceReceipt = await testRpcData(
       host.origin,
       "commands.dispatch",
       {
@@ -778,11 +783,14 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       },
       owner,
     );
-    const customIndex = await (await fetch(host.origin)).text();
+    if (interfaceReceipt.type !== "ui.publish") throw new Error("Expected a published interface");
+    // Sign-in always uses Standard. Only the owner's session serves the selected build.
+    expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
+    const customIndex = await (await fetch(host.origin, owner)).text();
     expect(customIndex).toContain("Custom Opensteer");
     expect(customIndex).toContain('<script src="/owner.js">');
     const frame = { src: "" };
-    const customSource = await (await fetch(new URL("/owner.js", host.origin))).text();
+    const customSource = await (await fetch(new URL("/owner.js", host.origin), owner)).text();
     const customView = await (runInNewContext(customSource, {
       document: { querySelector: () => frame },
       fetch: (path: string, options?: RequestInit) =>
@@ -893,10 +901,16 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     await testRpcData(
       host.origin,
       "commands.dispatch",
-      { type: "ui.activate", platform: "web", buildId: null, idempotencyKey: randomUUID() },
+      {
+        type: "ui.activate",
+        platform: "web",
+        buildId: null,
+        expectedActiveBuildId: interfaceReceipt.build.buildId,
+        idempotencyKey: randomUUID(),
+      },
       owner,
     );
-    expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
+    expect(await (await fetch(host.origin, owner)).text()).toContain("Standard Opensteer");
     expect((await tick(callLightPage, item.id)).json().result.structuredContent.error).toEqual(
       known.error,
     );
@@ -1132,26 +1146,19 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
   });
 
   async function supervisedRun(key: string) {
-    const owner = { headers: host.ownerHeaders };
-    const task = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        accessMode: "approval-required",
-        environmentId: machine.environmentId,
-        harnessInstanceId: machine.harnessInstanceId,
-        idempotencyKey: randomUUID(),
-        modelSelection: {
-          modelId: "gpt-5.6-sol",
-          options: { effort: "low" },
-          providerId: "openai",
-        },
-        title: key,
-        type: "thread.create",
-      },
-      owner,
-    );
-    if (task.type !== "thread.create") throw new Error("Missing task");
+    const task = await host.store.createThread({
+      createdBy: host.ownerId,
+      accessMode: "approval-required",
+      environmentId: machine.environmentId,
+      harnessInstanceId: machine.harnessInstanceId,
+      idempotencyKey: randomUUID(),
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "gpt-5.6-sol",
+        options: { effort: "low" },
+        providerId: "openai",
+      }),
+      title: key,
+    });
     const run = await dispatchCallerRun(host, machine, {
       key,
       title: key,

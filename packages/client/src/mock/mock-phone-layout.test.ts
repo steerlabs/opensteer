@@ -14,13 +14,7 @@ describe("the mock phone interface", () => {
   it("publishes a sidebar tree that reads with nothing left out", () => {
     const read = readPhoneTree(mockElsewhereTree());
     expect(read?.dropped).toEqual([]);
-    expect(read?.tree.map(({ type }) => type)).toEqual([
-      "Tabs",
-      "NeedsYou",
-      "Section",
-      "Tasks",
-      "Done",
-    ]);
+    expect(read?.tree.map(({ type }) => type)).toEqual(["Tabs", "Section", "Tasks", "Done"]);
     expect(rowTitles(read!.tree)).toEqual([
       "Launch checklist",
       "Pricing page copy",

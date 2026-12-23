@@ -2645,7 +2645,7 @@ export async function admitCommand(
     const computer =
       execution.actor !== "agent" || !reach.reach
         ? undefined
-        : input.command.type === "thread.create"
+        : input.command.type === "thread.start"
           ? input.command.environmentId
           : effectiveGrantScope(execution) === "selected" && startsWork(input.command, reach)
             ? reach.environmentId
@@ -2684,12 +2684,14 @@ export async function admitCommand(
   // a new task may keep its starter's mode, and a task's mode may be set to what it already is.
   const named =
     row.scope === "task"
-      ? (input.command as { readonly accessMode?: unknown }).accessMode
+      ? input.command.type === "thread.sendMessage" || input.command.type === "thread.start"
+        ? input.command.execution?.accessMode
+        : (input.command as { readonly accessMode?: unknown }).accessMode
       : undefined;
   const taskMode =
     typeof named === "string"
       ? named
-      : input.command.type === "thread.create"
+      : input.command.type === "thread.start"
         ? reach.taskMode
         : undefined;
   const kept = input.command.type === "thread.access.update" ? reach.taskMode : execution.mode;
@@ -3511,12 +3513,15 @@ async function commandReach(
         return connection && !agentGrantAllowsTasks(connection.grant) ? outOfReach : requested;
       const reached = both(await task(resource.id), requested);
       // What a connection queues into a task runs at most at the connection's own mode, whatever
-      // the task's: it is its own work at that mode. A steer acts in the Run already going.
+      // the task's: it is its own work at that mode. A steer acts in the Run already going, and an
+      // AI choice becomes the task's own.
+      const message = command as { readonly delivery?: string; readonly execution?: unknown };
       const queued =
         connection &&
         command.type === "thread.sendMessage" &&
-        (command as { readonly delivery?: string }).delivery !== "steer";
-      return queued && reached.reach ? { ...reached, ownWork: true } : reached;
+        message.delivery !== "steer" &&
+        message.execution === undefined;
+      return queued && reached.reach ? { ...reached, ownWork: requested.ownWork } : reached;
     }
     case "request": {
       const request = await database

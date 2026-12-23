@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import { PluginPageView } from "./plugin-page.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -35,13 +35,13 @@ it("shows a fresh frame of a plugin's page when the person retries a failed one"
   await act(async () =>
     root!.render(
       <MemoryRouter>
-        <ToastProvider>
+        <PopUpProvider>
           <PluginPageView
             pluginId="app_11111111-1111-4111-8111-111111111111"
             title="Page"
             onClose={() => {}}
           />
-        </ToastProvider>
+        </PopUpProvider>
       </MemoryRouter>,
     ),
   );

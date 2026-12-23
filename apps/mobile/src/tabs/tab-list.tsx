@@ -248,8 +248,7 @@ export interface TabListProps {
  * opens onto them. A card is its tab's picture with its mark and title under it, and nothing
  * else: a picture where one is held (a still, never a stream), else its mark. Only what the
  * person needs to act on is added to it: a ring on the tab this phone showed last, and at the
- * picture's foot who is in the tab, with "Working" while an agent acts there and "Needs you"
- * while one waits on the person.
+ * picture's foot who is in the tab, with "Working" while an agent acts there.
  *
  * It opens at the tab shown last, or at its foot, where the newest tabs are under the thumb. A
  * scope over it narrows to the tabs agents use or to one computer, and is there only when there
@@ -1534,25 +1533,14 @@ const TabCard = memo(function TabCard(
 ): ReactNode {
   const { hostClient, place, size } = props;
   const tab = place.tab;
-  // Who uses the tab, each working while the Host reports its Run acting in this very tab, and
-  // waiting while a question of theirs waits on the person.
+  // Who uses the tab, each working while the Host reports its Run acting in this very tab.
   const agents = useRankedPlaceAgents(hostClient, place.key);
   const lead = agents.agents[0];
   const acting = lead?.standing === "acting" || agents.unnamedActing;
   // What the tab waits on the person for, in the plain words a task row would use.
-  const asking = props.signInWaiting
-    ? "Waiting for you to sign in"
-    : lead?.standing === "needs-you"
-      ? "Waiting for your answer"
-      : null;
+  const asking = props.signInWaiting ? "Waiting for you to sign in" : null;
   // The same, in the two words a card has room for.
-  const standing = props.signInWaiting
-    ? "Sign in"
-    : lead?.standing === "needs-you"
-      ? "Needs you"
-      : acting
-        ? "Working"
-        : null;
+  const standing = props.signInWaiting ? "Sign in" : acting ? "Working" : null;
   const picture = useRef<TabPreviewSource | null>(null);
   const detail = tabDetail(tab, props);
   const unavailable = tab.state === "unavailable";

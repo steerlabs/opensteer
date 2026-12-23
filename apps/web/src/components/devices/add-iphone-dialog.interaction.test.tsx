@@ -301,7 +301,7 @@ it("offers Update Xcode and Check again when the iPhone runs a newer iOS than Xc
     setupId: port.current!.setupId,
     action: "get-xcode",
   });
-  await click("Check again");
+  await click("Try again");
   expect(port.retry).toHaveBeenCalledExactlyOnceWith({
     setupId: port.current!.setupId,
   });

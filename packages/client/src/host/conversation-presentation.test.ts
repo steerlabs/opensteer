@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { TranscriptGroup } from "./agent-activity-model.js";
-import { usageLimitContinuationCause } from "@opensteer/core";
-import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
+import {
+  backgroundEndedCause,
+  backgroundWakeCause,
+  usageLimitContinuationCause,
+} from "@opensteer/core";
 import type { MessageEntry } from "./client.js";
 import {
   answeredQuestionContent,
   incomingMessageAction,
-  incomingMessagePreview,
   conversationPlaces,
   conversationTimeLabel,
 } from "./conversation-presentation.js";
@@ -58,25 +60,9 @@ describe("answeredQuestionContent", () => {
   });
 });
 
-it("shows the complete edited interface request and folds the agent’s build notes", () => {
-  const text = "Keep my sidebar.\n\nAdd an inbox.";
-  const body = text + "\n\n" + uiUpdateDetails + "\nBuild a separate copy.";
-  const message = {
-    messageKind: "input",
-    author: { kind: "platform", cause: uiUpdateCause },
-    body,
-  } as MessageEntry;
-  expect(incomingMessagePreview(message)).toEqual({ text, truncated: true });
-  expect(message.body).toBe(body);
-  expect(incomingMessagePreview({ ...message, body: "Previous format" })).toEqual({
-    text: "Previous format",
-    truncated: false,
-  });
-});
-
 const viewer = "person";
 
-it("notes that a task went on after a usage limit, as it does after a restart", () => {
+it("notes why a task went on", () => {
   const note = (cause: string) =>
     incomingMessageAction({
       messageKind: "continuation",
@@ -85,6 +71,8 @@ it("notes that a task went on after a usage limit, as it does after a restart", 
     } as MessageEntry);
   expect(note(usageLimitContinuationCause)).toBe("resumed after usage limit");
   expect(note("run-recovery")).toBe("resumed this task");
+  expect(note(backgroundWakeCause)).toBe("went on after background work");
+  expect(note(backgroundEndedCause)).toBe("ended background work");
   expect(note("context-window")).toBeNull();
 });
 const noon = new Date(2026, 10, 6, 12, 0).getTime();

@@ -19,9 +19,12 @@ export type TurnReplyEntry =
       readonly namespace?: string | null | undefined;
       readonly name?: string | null | undefined;
       readonly stepKind?: string | null | undefined;
-      readonly deferredWork?: boolean | undefined;
     }
-  | { readonly kind: "work" };
+  | {
+      readonly kind: "work";
+      /** How many steps this stands for, when a long stretch was folded into one. */
+      readonly count?: number | undefined;
+    };
 
 type AssistantTurnReplyEntry = Extract<TurnReplyEntry, { readonly kind: "assistant" }>;
 
@@ -48,8 +51,9 @@ const OPENSTEER_HOUSEKEEPING_TOOLS = new Set([
 
 const CLAUDE_HOUSEKEEPING_TOOLS = new Set(["taskstop"]);
 
-const MAX_HOUSEKEEPING_TOOLS = 4;
 const MIN_ANSWER_LENGTH = 180;
+/** Long enough to be the answer even when the agent did one more thing before signing off. */
+const LONG_ANSWER_LENGTH = 400;
 const THIN_REPLY_MAX_LENGTH = 260;
 const SHORT_NARRATION_MAX_LENGTH = 320;
 const REWRITE_PREFIX_MAX_CHARS = 8_000;
@@ -77,24 +81,17 @@ export function isShortInterimNarration(text: string): boolean {
   );
 }
 
-/**
- * A short sign-off with no attachments/rich parts, links, questions, headings, code fences,
- * tables, or multi-item lists.
- */
-export function isThinReply(text: string, hasRichParts = false): boolean {
-  if (hasRichParts) return false;
+/** A short sign-off: no heading, code fence, table or multi-item list. */
+export function isThinReply(text: string): boolean {
   const trimmed = text.trim();
   return (
     trimmed.length <= THIN_REPLY_MAX_LENGTH &&
     !RICH_STRUCTURE_RE.test(trimmed) &&
-    !LINK_RE.test(trimmed) &&
-    !QUESTION_RE.test(trimmed) &&
     (trimmed.match(LIST_ITEM_GLOBAL_RE)?.length ?? 0) < 2
   );
 }
 
 function isHousekeepingTool(entry: Extract<TurnReplyEntry, { readonly kind: "tool" }>): boolean {
-  if (entry.deferredWork === true) return false;
   if (entry.stepKind === "plan") return true;
   if (!entry.name) return false;
   const normalized = normalizeToolIdentity({
@@ -168,9 +165,9 @@ export function isLikelyRewriteOf(
  * Earlier assistant answers in a settled turn stretch that should stay visible alongside
  * `terminalId` once the turn folds:
  * 1. Explicit `phase: "final_answer"` replies (including file-only replies).
- * 2. When `allowThinHeuristic` is true (completed turns with tool evidence), one unphased
- *    substantive answer immediately preceding a thin sign-off across reasoning, short interim
- *    narration, and up to 4 housekeeping tools such as `tab_close` or plan updates.
+ * 2. The unphased answer a short sign-off followed, across reasoning, brief notes and
+ *    housekeeping such as `tab_close` or plan updates; a long one also across one real step.
+ *    Off when `allowThinHeuristic` is false: the caller cannot say what came between.
  * 3. Minus any earlier answer superseded by a near-identical full rewrite later in the stretch.
  */
 export function retainedAnswerIds(
@@ -199,34 +196,26 @@ export function retainedAnswerIds(
     }
   }
 
-  // 2. Thin-sign-off fallback (completed Runs only).
+  // 2. The answer before a short sign-off.
   const terminalText = terminal.text.trim();
-  if (options.allowThinHeuristic !== false && isThinReply(terminalText, terminal.hasRichParts)) {
-    let housekeepingCount = 0;
-    for (let cursor = terminalIndex - 1; cursor >= 0; cursor -= 1) {
+  if (options.allowThinHeuristic !== false && isThinReply(terminalText)) {
+    let steps = 0;
+    for (let cursor = terminalIndex - 1; cursor >= 0 && steps <= 1; cursor -= 1) {
       const entry = entries[cursor]!;
-      if (entry.kind === "reasoning") continue;
-      if (entry.kind === "tool") {
-        if (!isHousekeepingTool(entry)) break;
-        housekeepingCount += 1;
-        if (housekeepingCount > MAX_HOUSEKEEPING_TOOLS) break;
-        continue;
+      if (entry.kind === "assistant") {
+        const text = entry.text.trim();
+        if (!entry.hasRichParts && text.length < MIN_ANSWER_LENGTH) continue;
+        if (
+          !entry.phase &&
+          (entry.hasRichParts === true ||
+            (text.length >= (steps > 0 ? LONG_ANSWER_LENGTH : terminalText.length * 1.5) &&
+              !isShortInterimNarration(text)))
+        )
+          retained.add(entry.id);
+        break;
       }
-      if (entry.kind === "work") break;
-      // entry.kind === "assistant"
-      if (entry.phase === "commentary" || entry.phase === "partial_answer") break;
-      if (entry.phase === "final_answer") break; // already retained in step 1
-      const text = entry.text.trim();
-      if (!text && !entry.hasRichParts) continue;
-      if (!entry.hasRichParts && isShortInterimNarration(text)) continue;
-      // Stop at the first non-narration assistant reply rather than skipping past a real short answer.
-      if (
-        (entry.hasRichParts === true || text.length >= MIN_ANSWER_LENGTH) &&
-        (entry.hasRichParts === true || text.length >= terminalText.length * 1.5)
-      ) {
-        retained.add(entry.id);
-      }
-      break;
+      if (entry.kind === "work") steps += entry.count ?? 1;
+      else if (entry.kind === "tool" && !isHousekeepingTool(entry)) steps += 1;
     }
   }
 
@@ -256,11 +245,9 @@ export function retainedAnswerIds(
 }
 
 /**
- * Picks one message ID for a single-line push notification preview.
- * Conservative: returns `terminalId` unless the terminal reply is a thin sign-off AND only
- * reasoning, short interim narration, or up to 4 housekeeping tools occurred since a retained
- * substantive answer (never replacing a terminal that is a question, has rich parts/links, or
- * followed real work).
+ * Picks one message ID for a single-line push notification preview: the retained answer when
+ * only reasoning, progress notes or housekeeping came between it and a short sign-off. A sign-off
+ * that asks something, or carries a link or a file, is itself the news.
  */
 export function selectNotificationAnswerId(
   entries: readonly TurnReplyEntry[],
@@ -270,30 +257,30 @@ export function selectNotificationAnswerId(
   const terminalIndex = entries.findIndex(
     (entry) => entry.kind === "assistant" && entry.id === terminalId,
   );
-  if (terminalIndex < 0) return terminalId;
   const terminal = entries[terminalIndex];
-  if (terminal?.kind !== "assistant" || !isThinReply(terminal.text, terminal.hasRichParts)) {
+  if (
+    terminal?.kind !== "assistant" ||
+    terminal.hasRichParts === true ||
+    LINK_RE.test(terminal.text) ||
+    QUESTION_RE.test(terminal.text) ||
+    !isThinReply(terminal.text)
+  ) {
     return terminalId;
   }
   const retained = new Set(retainedAnswerIds(entries, terminalId, options));
-  if (retained.size === 0) return terminalId;
-
-  let housekeepingCount = 0;
-  for (let cursor = terminalIndex - 1; cursor >= 0; cursor -= 1) {
+  for (let cursor = terminalIndex - 1; cursor >= 0 && retained.size > 0; cursor -= 1) {
     const entry = entries[cursor]!;
     if (entry.kind === "reasoning") continue;
     if (entry.kind === "tool") {
       if (!isHousekeepingTool(entry)) return terminalId;
-      housekeepingCount += 1;
-      if (housekeepingCount > MAX_HOUSEKEEPING_TOOLS) return terminalId;
       continue;
     }
     if (entry.kind === "work") return terminalId;
     if (retained.has(entry.id)) return entry.id;
     const text = entry.text.trim();
-    if (!text && !entry.hasRichParts) continue;
-    if (!entry.hasRichParts && isShortInterimNarration(text)) continue;
-    return terminalId;
+    if (text || entry.hasRichParts) {
+      if (entry.hasRichParts || !isShortInterimNarration(text)) return terminalId;
+    }
   }
   return terminalId;
 }

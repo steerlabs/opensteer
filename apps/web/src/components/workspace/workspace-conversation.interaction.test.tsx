@@ -102,7 +102,6 @@ describe("the dock's slide always settles", () => {
       root?.render(
         <MemoryRouter initialEntries={["/?panel=browser"]}>
           <WorkspaceProvider
-            attention={0}
             nav={{} as unknown as WorkspaceNavigation}
             openDrawer={() => undefined}
           >
@@ -983,7 +982,7 @@ describe("a conversation's foot", () => {
     );
     expect(log.textContent).toContain("Question 5");
     expect(earlier()).toBe(button);
-    expect(button.getAttribute("aria-label")).toBe("Retry loading earlier messages");
+    expect(button.getAttribute("aria-label")).toBe("Try loading earlier messages again");
     expect(button.disabled).toBe(false);
     expect(document.activeElement).toBe(button);
     await act(async () => button.click());

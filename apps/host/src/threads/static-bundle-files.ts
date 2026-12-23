@@ -10,6 +10,7 @@ export async function staticBundleFiles(
   folder: string,
   options: {
     signal: AbortSignal;
+    root?: "interface-update" | undefined;
     maximumFiles: number;
     maximumDepth: number;
     include: (entry: BundleEntry, path: string, depth: number) => boolean;
@@ -35,6 +36,7 @@ export async function staticBundleFiles(
           limit: 500,
           ...(cursor ? { cursor } : {}),
           ...(rootScope ? { expectedRootScope: rootScope } : {}),
+          ...(options.root ? { root: options.root } : {}),
         },
         options.signal,
       );

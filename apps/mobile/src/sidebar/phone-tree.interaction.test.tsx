@@ -565,13 +565,13 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     const { container } = await panel(host);
     await vi.waitFor(() => control(container, /^Launch checklist,/u));
     expect(control(container, /^Launch checklist,/u).getAttribute("aria-label")).toBe(
-      "Launch checklist, needs you, Slack · #launch, 3, 4m",
+      "Launch checklist, asking, Slack · #launch, 3, 4m",
     );
     const text = container.textContent ?? "";
     expect(text.indexOf("Tabs")).toBeLessThan(text.indexOf("Threads from elsewhere"));
     expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Recent"));
     // Nothing asks from a strip of its own: an asking task leads Recent instead.
-    expect(text).not.toContain("Needs you");
+    expect(text).not.toContain("Asking");
     expect(text).toContain("3 from Slack, Email and Notes");
     await standardDrawn(container, host);
     expect(has(container, "Start a thread")).toBe(true);
@@ -610,7 +610,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
             children: [
               { type: "Row", title: "Quiet row" },
               { type: "Row", title: "Done row", status: "done", badge: "9" },
-              { type: "Row", title: "Asking row", status: "needs-you" },
+              { type: "Row", title: "Asking row", status: "asking" },
             ],
           },
           { type: "Tabs" },
@@ -642,7 +642,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
       "muted",
     );
     expect(
-      control(container, "Asking row, needs you").querySelector<HTMLElement>("[data-dot]")!.dataset[
+      control(container, "Asking row, asking").querySelector<HTMLElement>("[data-dot]")!.dataset[
         "dot"
       ],
     ).toBe("amber");

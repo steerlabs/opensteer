@@ -20,13 +20,13 @@ import {
   type TabTarget,
 } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
-import { act, toastFailure } from "../use-action.js";
+import { act, popUpFailure } from "../use-action.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { useHereId } from "../computers/here.js";
 import { Popover } from "../popover.js";
 import { SurfaceMenuRow, type SurfaceMenuItem } from "../surface-menu.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { copyLink } from "./copy-link.js";
 import { ProfileAvatar, browserWords, type BrowserPresentation } from "./identity.js";
 import { OpenInRow } from "./open-in.js";
@@ -64,7 +64,7 @@ export function TabMenu({
     workspaceBrowsers(hostClient).forTab(place.key).tabViewer(place.key),
   );
   const hereId = useHereId();
-  const toast = useToast();
+  const popUps = usePopUps();
   const requestClose = useTabCloser();
   const tabId = place.key;
   const pinnable = useHostSelector(hostClient, (snapshot) => tabTakesPin(snapshot, place.tab));
@@ -74,8 +74,8 @@ export function TabMenu({
   const groups = layout.items.flatMap((item) => (item.kind === "group" ? [item.group] : []));
   const currentGroup = groups.find((group) => group.tabIds.includes(tabId));
   const otherGroups = groups.filter((group) => group.groupId !== currentGroup?.groupId);
-  // The menu is gone by the answer, so only a toast is left to say it didn't happen.
-  const failed = toastFailure(toast);
+  // The menu is gone by the answer, so only a pop-up is left to say it didn't happen.
+  const failed = popUpFailure(popUps);
   const ready = place.availability === "ready";
   const page = place.kind === "page" ? place.tab : null;
   const pageSession = viewer?.kind === "page" ? viewer.sessionId : null;
@@ -98,7 +98,7 @@ export function TabMenu({
           icon: "reload",
           label: "Reload",
           onSelect: () => {
-            const failed = () => toast.error("The tab didn’t reload. Try again.");
+            const failed = () => popUps.failed("The tab didn’t reload. Try again.");
             if (hosted) {
               // With no person frame, bring the page forward so its own
               // resubmission prompt remains available after the command.
@@ -149,7 +149,7 @@ export function TabMenu({
           {
             icon: "copy",
             label: "Copy link",
-            onSelect: () => void copyLink(url, toast),
+            onSelect: () => void copyLink(url, popUps),
           },
         ]
       : [];

@@ -1,6 +1,6 @@
 import type { ClientConnection, ClientConnectionState } from "@opensteer/client/connections";
 import {
-  clientIssueActions,
+  feedbackActions,
   presentClientIssue,
   presentConnectionDetail,
 } from "@opensteer/client/feedback";
@@ -77,10 +77,10 @@ function SessionDetails(props: {
               busy: action.kind === "retry" && state.trying,
               label:
                 action.kind === "retry"
-                  ? clientIssueActions.tryNow
+                  ? feedbackActions.tryAgain
                   : action.kind === "sign-in"
-                    ? clientIssueActions.signIn
-                    : clientIssueActions.update,
+                    ? feedbackActions.signIn
+                    : feedbackActions.update,
               onPress: action.run,
             }
       }

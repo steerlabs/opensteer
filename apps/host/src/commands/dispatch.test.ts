@@ -742,10 +742,10 @@ describe("dispatchCommand", () => {
       scope: async () => holder,
       secretDigestKey,
     };
-    const create = { type: "thread.create", idempotencyKey: "k" } as unknown as HostApiCommand;
+    const create = { type: "thread.start", idempotencyKey: "k" } as unknown as HostApiCommand;
     // The rule holds it: opensteer_task_create reaches it through the same door.
-    expect(commandHolds("thread.create", holder)).toBe(true);
-    const direct = directSendRefusal("thread.create", holder)!;
+    expect(commandHolds("thread.start", holder)).toBe(true);
+    const direct = directSendRefusal("thread.start", holder)!;
     expect(direct).toMatchObject({ code: "forbidden", reason: "selected-grant" });
     // Sent directly, it is refused before its input is read or anything is admitted.
     await expect(
@@ -755,7 +755,7 @@ describe("dispatchCommand", () => {
       }),
     ).rejects.toMatchObject({ code: "forbidden", message: direct.message, next: direct.next });
     expect(admit).not.toHaveBeenCalled();
-    expect(commandListed("thread.create", holder, "connection")).toBe(false);
+    expect(commandListed("thread.start", holder, "connection")).toBe(false);
   });
 
   it("names what replaced a type 0.1.808 had to an agent that holds it, touching nothing (kept for 0.1.808)", async () => {

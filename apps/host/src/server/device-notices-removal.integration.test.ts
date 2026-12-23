@@ -142,21 +142,9 @@ it("records one connected notice per joining Mac/phone, Android screen helper's 
   );
   expect(afterAgentPhone.data.data.notices).toHaveLength(2);
 
-  // Notice never appears in attention / needsYou requests.
-  const attention = await testRpcData(
-    host.origin,
-    "attention.get",
-    {},
-    { headers: host.ownerHeaders },
-  );
-  expect(attention.needsYou).toBe(0);
-  const needsYou = await testRpcData(
-    host.origin,
-    "needsYou.get",
-    {},
-    { headers: host.ownerHeaders },
-  );
-  expect(needsYou.entries).toEqual([]);
+  // Notice never appears among the asks.
+  const asks = await testRpcData(host.origin, "requests.list", {}, { headers: host.ownerHeaders });
+  expect(asks.requests).toEqual([]);
 
   // NotificationStore produces a device-connected notification for the joining device.
   const notificationStore = new NotificationStore(host.store.database);

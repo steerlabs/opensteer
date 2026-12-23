@@ -64,17 +64,12 @@ describe("the header's Connected agents button", () => {
 });
 
 describe("the Connected agents popover", () => {
-  it("lists every agent on one row, the one asking first, names plain and never a key", async () => {
+  it("lists every agent on one row, where it stands whatever it does, names plain and never a key", async () => {
     await mount("/", seeded);
     await openPanel();
     const states = agentRows().map((entry) => entry.dataset.state);
-    expect(states[0]).toBe("asking");
+    expect(states).toContain("asking");
     expect(states).toContain("working");
-    // Asking, then working, then the rest: never a quiet one above an active one.
-    const firstQuiet = states.indexOf("quiet");
-    expect(states.slice(firstQuiet).every((state) => state === "quiet")).toBe(true);
-    // A hairline only between the active rows and the quiet ones.
-    expect(panel()!.querySelectorAll(".agents-menu__rule")).toHaveLength(1);
     // No section labels: one row shape for every agent.
     expect(panel()!.querySelector("h2, h3, .eyebrow")).toBeNull();
     for (const entry of agentRows()) {

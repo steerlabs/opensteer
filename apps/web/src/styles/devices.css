@@ -41,11 +41,6 @@ a.devices-main__open:focus-visible {
   background: var(--amber-wash);
 }
 
-.main-hold--compact {
-  margin-bottom: var(--space-8);
-  padding: var(--space-8) var(--space-12);
-}
-
 .main-hold__glyph {
   flex: none;
   display: inline-flex;
@@ -81,22 +76,9 @@ a.devices-main__open:focus-visible {
   font-size: var(--text-lg);
 }
 
-.main-hold--compact .main-hold__title {
-  font-size: var(--text-lg);
-}
-
-.main-hold--compact .main-hold__detail {
-  font-size: var(--text-md);
-}
-
 .main-hold__stop {
   flex: none;
   align-self: center;
-}
-
-.main-moved {
-  align-items: center;
-  margin-bottom: var(--space-12);
 }
 
 .main-change {
@@ -481,10 +463,6 @@ a.devices-row:focus-visible {
   color: var(--muted);
 }
 
-.device-uses__notice {
-  font-size: var(--text-md);
-}
-
 .device-remove {
   display: flex;
   flex-wrap: wrap;
@@ -709,39 +687,6 @@ a.devices-row:focus-visible {
   }
 }
 
-.device-finish-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-8) var(--space-12);
-  margin: var(--space-8) var(--space-12) 0;
-  padding: var(--space-8) var(--space-12);
-  border: 1px solid var(--amber-line);
-  border-radius: var(--radius-md);
-  background: var(--amber-wash);
-  color: var(--amber-text);
-  font-size: var(--text-md);
-}
-
-.device-finish-bar > .icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
-}
-
-/* "{name} joined" is short: its actions stay beside it on a phone, and move under a long name. */
-.device-finish-bar__text {
-  flex: 1 1 8rem;
-  min-width: 0;
-}
-
-.device-finish-bar__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  margin-left: auto;
-}
-
 /* ---- Entry: adding an Opensteer by address ---- */
 
 .desktop-entry__form {
@@ -812,10 +757,6 @@ a.devices-row:focus-visible {
   display: grid;
   gap: var(--space-8);
   width: 100%;
-  text-align: left;
-}
-
-.iphone-setup__notice {
   text-align: left;
 }
 

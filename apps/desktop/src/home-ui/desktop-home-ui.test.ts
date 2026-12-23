@@ -23,8 +23,12 @@ const buildId = (n: number) =>
 class FakeHome implements HomeUiSource {
   active: { readonly n: number; readonly compatible: boolean } | null = null;
   failGet = false;
-  supportsReview = true;
-  readonly useStandard = vi.fn(async (expected: UiBuildId | undefined) => {
+  readonly select = vi.fn(async (expected: UiBuildId | null, next: UiBuildId | null) => {
+    if (next) {
+      if (this.active) throw new Error("changed");
+      this.active = { n: Number(next.slice(-12)), compatible: true };
+      return;
+    }
     if (
       this.failGet ||
       !this.active ||
@@ -54,7 +58,6 @@ class FakeHome implements HomeUiSource {
         web: {
           active: build,
           builds: build ? [build] : [],
-          ...(this.supportsReview ? { supportsReview: true as const } : {}),
         },
         mobile: { active: null, builds: [] },
       },
@@ -84,6 +87,10 @@ class FakeHome implements HomeUiSource {
 }
 
 class FakeWindow implements HomeUiWindow {
+  showing = false;
+  visible() {
+    return this.showing;
+  }
   current = "app://opensteer/workspaces/one?tab=2";
   failHomeUi = false;
   failStandard = false;
@@ -216,6 +223,39 @@ describe("the main window's UI for its Home", () => {
     expect(ui.files(deployment)).toBeNull();
   });
 
+  it("waits for a visible window to hide but revokes a disconnected interface immediately", async () => {
+    const { ui, home, window } = await setup();
+    const { deployment } = newHome();
+    home.active = { n: 1, compatible: true };
+    window.showing = true;
+    await ui.attach(deployment);
+    home.active = { n: 2, compatible: true };
+    await ui.homeChanged(deployment);
+    await ui.focus();
+    expect(window.loads).toHaveLength(1);
+    window.showing = false;
+    await ui.hidden();
+    expect(window.loads).toHaveLength(2);
+    window.showing = true;
+    const state = await home.get();
+    state.platforms.web.builds[0]!.revoked = true;
+    state.platforms.web.active = null;
+    home.get.mockResolvedValueOnce(state);
+    await ui.homeChanged(deployment);
+    expect(ui.files(deployment)).toBeNull();
+    expect(window.current).toContain("app://opensteer/");
+  });
+  it("leaves a build needing a newer bridge on the Home", async () => {
+    const { ui, home, window } = await setup();
+    home.active = { n: 1, compatible: true };
+    const state = await home.get();
+    state.platforms.web.active!.desktopBridgeVersion = 9999;
+    home.get.mockResolvedValueOnce(state);
+    await ui.attach(newHome().deployment);
+    expect(home.manifest).not.toHaveBeenCalled();
+    expect(window.loads).toHaveLength(0);
+  });
+
   it("switches to a new build as soon as a check finds it, while focus polls at most once a minute", async () => {
     const { ui, home, window, advance } = await setup();
     const { deployment, origin } = newHome();
@@ -296,7 +336,7 @@ describe("the main window's UI for its Home", () => {
         }
         return home.get();
       },
-      useStandard: home.useStandard,
+      select: home.select,
       manifest: home.manifest,
       file: home.file,
     };
@@ -332,7 +372,7 @@ describe("the main window's UI for its Home", () => {
         }
         return home.get();
       },
-      useStandard: home.useStandard,
+      select: home.select,
       manifest: home.manifest,
       file: home.file,
     };
@@ -360,7 +400,7 @@ describe("the main window's UI for its Home", () => {
     const after = await home.get();
     after.platforms.web.active = null;
     after.platforms.web.restoreBuildId = buildId(1);
-    home.useStandard.mockImplementationOnce(async () => {
+    home.select.mockImplementationOnce(async () => {
       expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
       await waiting.promise;
       home.active = null;
@@ -370,7 +410,7 @@ describe("the main window's UI for its Home", () => {
     await ui.settled();
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(ui.admits(origin)).toBe(false);
-    expect(home.useStandard).toHaveBeenCalledWith(buildId(1));
+    expect(home.select).toHaveBeenCalledWith(buildId(1), null);
     waiting.resolve();
     expect(await switching).toBe("saved");
     expect(ui.state()).toEqual({
@@ -390,32 +430,10 @@ describe("the main window's UI for its Home", () => {
     home.active = { n: 3, compatible: true };
     await ui.homeChanged(deployment);
     expect(window.current).toBe("app://opensteer/settings/passwords");
-    expect(home.useStandard).toHaveBeenCalledOnce();
+    expect(home.select).toHaveBeenCalledOnce();
     expect(ui.standardUiReason({ deploymentId: deployment, buildId: buildId(3) })).toBe(
       "stock-page",
     );
-  });
-
-  it("rechecks an older Home before sending its legacy reset and skips a stale selection", async () => {
-    const { ui, home, window } = await setup();
-    const { deployment, origin } = newHome();
-    home.supportsReview = false;
-    home.active = { n: 1, compatible: true };
-    await ui.attach(deployment);
-    home.active = { n: 2, compatible: true };
-    expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(1) })).toBe("changed");
-    expect(home.useStandard).not.toHaveBeenCalled();
-    expect(ui.admits(origin)).toBe(true);
-
-    const target = { deploymentId: deployment, buildId: buildId(2) };
-    home.failGet = true;
-    expect(await ui.useStandard(target)).toBe("unsaved");
-    expect(home.useStandard).not.toHaveBeenCalled();
-    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
-    home.failGet = false;
-    expect(await ui.useStandard(target)).toBe("saved");
-    expect(home.useStandard).toHaveBeenCalledExactlyOnceWith(undefined);
-    expect(ui.state().activeBuildId).toBeNull();
   });
 
   it("does not overwrite a competing activation or replay a lost response", async () => {
@@ -427,12 +445,12 @@ describe("the main window's UI for its Home", () => {
     expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(1) })).toBe("changed");
     expect(ui.files(deployment)).toMatchObject({ buildId: buildId(2) });
     expect(preferences.value.recovery).toEqual({});
-    home.useStandard.mockImplementationOnce(async () => {
+    home.select.mockImplementationOnce(async () => {
       home.active = null;
       throw new Error("lost reply");
     });
     expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(2) })).toBe("saved");
-    expect(home.useStandard).toHaveBeenCalledTimes(2);
+    expect(home.select).toHaveBeenCalledTimes(2);
     expect(ui.state()).toEqual({
       deploymentId: deployment,
       activeBuildId: null,
@@ -453,7 +471,7 @@ describe("the main window's UI for its Home", () => {
     window.current = "app://opensteer/tasks/one?tab=2#work";
     await ui.navigatedInPage(window.current);
     expect(window.current).toBe(origin + "/tasks/one?tab=2#work");
-    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(home.select).not.toHaveBeenCalled();
   });
 
   it("holds a failed version until an explicit retry or a different Home selection", async () => {
@@ -475,7 +493,7 @@ describe("the main window's UI for its Home", () => {
     expect(ui.admits(origin)).toBe(true);
     expect(ui.files(deployment)).toMatchObject({ buildId: buildId(2) });
     expect(preferences.value.recovery).toEqual({});
-    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(home.select).not.toHaveBeenCalled();
   });
 
   it("never applies a late native reset response to another Home", async () => {
@@ -485,10 +503,10 @@ describe("the main window's UI for its Home", () => {
     home.active = { n: 1, compatible: true };
     await ui.attach(first.deployment);
     const waiting = Promise.withResolvers<void>();
-    home.useStandard.mockReturnValueOnce(waiting.promise);
+    home.select.mockReturnValueOnce(waiting.promise);
     const saving = ui.useStandard({ deploymentId: first.deployment, buildId: buildId(1) });
     await ui.settled();
-    expect(home.useStandard).toHaveBeenCalledOnce();
+    expect(home.select).toHaveBeenCalledOnce();
     home.active = { n: 2, compatible: true };
     await ui.attach(second.deployment);
     waiting.resolve();
@@ -519,7 +537,7 @@ describe("the main window's UI for its Home", () => {
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
     expect(ui.files(deployment)).toMatchObject({ buildId: buildId(1) });
-    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(home.select).not.toHaveBeenCalled();
   });
 
   it("opens the approved version before the settings event arrives and navigates only once", async () => {
@@ -628,7 +646,7 @@ describe("the main window's UI for its Home", () => {
     expect(await next.ui.openHomeUi(target)).toBe("opened");
     expect(next.ui.admits(origin)).toBe(true);
     expect(preferences.value.recovery).toEqual({});
-    expect(next.home.useStandard).not.toHaveBeenCalled();
+    expect(next.home.select).not.toHaveBeenCalled();
   });
 
   it("keeps an offline escape across restart, without overriding an update or re-sending a write", async () => {
@@ -653,37 +671,29 @@ describe("the main window's UI for its Home", () => {
     await next.ui.homeChanged(deployment);
     expect(next.ui.admits(origin)).toBe(true);
     expect(next.preferences.value.recovery).toEqual({});
-    expect(next.home.useStandard).not.toHaveBeenCalled();
+    expect(next.home.select).not.toHaveBeenCalled();
     expect(await next.ui.useStandard(target)).toBe("changed");
-    expect(next.home.useStandard).not.toHaveBeenCalled();
+    expect(next.home.select).not.toHaveBeenCalled();
   });
 
-  it("opens review for the saved target and ignores newer previews", async () => {
+  it("restores the exact previous build directly from the menu", async () => {
     const { ui, home, window } = await setup();
-    const { deployment } = newHome();
+    const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     const state = await home.get();
     const selected = state.platforms.web.active!;
+    home.active = null;
     state.platforms.web = {
       active: null,
       restoreBuildId: selected.buildId,
-      builds: [{ ...selected, buildId: buildId(2), draft: true }, selected],
+      builds: [{ ...selected, buildId: buildId(2) }, selected],
     };
-    home.get.mockResolvedValue(state);
+    home.get.mockResolvedValueOnce(state);
     await ui.attach(deployment);
     expect(ui.state().restoreBuildId).toBe(selected.buildId);
     await ui.interfaceSettings(true);
-    expect(window.current).toBe(
-      "app://opensteer/settings/general?restoreInterface=" +
-        selected.buildId +
-        "#settings-general-interface",
-    );
-    expect(home.useStandard).not.toHaveBeenCalled();
-    selected.compatible = false;
-    await ui.homeChanged(deployment);
-    expect(ui.state().restoreBuildId).toBeNull();
-    await ui.interfaceSettings();
-    expect(window.current).toBe("app://opensteer/settings/general#settings-general-interface");
+    expect(home.select).toHaveBeenCalledWith(null, selected.buildId);
+    expect(window.current).toContain(origin);
   });
 
   it("replaces the Home's UI when Standard Opensteer is chosen, even if Opensteer's own UI cannot load", async () => {
@@ -829,7 +839,7 @@ describe("the main window's UI for its Home", () => {
         await new Promise<void>((resolve) => (answer = resolve));
         return held.get();
       },
-      useStandard: held.useStandard,
+      select: held.select,
       manifest: held.manifest,
       file: held.file,
     };
@@ -1139,7 +1149,7 @@ describe("the main window's UI for its Home", () => {
             mobile: { active: null, builds: [] },
           },
         })),
-        useStandard: vi.fn(async () => undefined),
+        select: vi.fn(async () => undefined),
         manifest: vi.fn(async (id: UiBuildId) => ({
           buildId: id,
           platform: "web" as const,
