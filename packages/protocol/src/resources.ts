@@ -1,3 +1,4 @@
+import { inventoryChangesMaxRows } from "./inventory-history.js";
 import { BrowserExitViewSchema } from "@opensteer/control-plane-protocol/browser-exit";
 import {
   BrowserSessionIdSchema,
@@ -129,11 +130,26 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plugin-engine"), engine: PluginEngineStateViewSchema }),
 ]);
 
+export type PersonalResourceData = z.infer<typeof PersonalResourceDataSchema>;
+
+/** Names one inventory a Host sent. Only that Host, in that boot, knows what it held. */
+export const PersonalResourceStateSchema = z.string().min(1).max(64);
+
 export const PersonalResourceDetailSchema = z
   .object({
     revision: PersonalResourceRevisionSchema,
     data: PersonalResourceDataSchema,
     next: z.string().max(4096).nullable(),
+    /**
+     * The inventory this read leaves its reader with, to send as the next read's `since`. Only from
+     * a Host that can say what changed since, and only for a kind whose inventory grows long.
+     */
+    state: PersonalResourceStateSchema.optional(),
+    /**
+     * Present when `data` holds only the rows that changed since the reader's `since`: these IDs
+     * are gone, and every other row stands. Absent, `data` is the inventory itself.
+     */
+    removed: z.array(z.string().max(512)).max(inventoryChangesMaxRows).optional(),
   })
   // A page is at most `personalResourcePageBytes`, unless it carries one larger row alone.
   .refine((value) => utf8ByteLength(JSON.stringify(value)) <= personalResourceReadCeilingBytes);

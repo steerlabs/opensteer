@@ -1,8 +1,40 @@
-import { cleanPageTitle, pickablePlaces } from "@opensteer/client/composer-shelf";
-import type { PlaceItem } from "@opensteer/client/host";
-import type { NativeMenuIcon, NativeMenuOption } from "../composer-menu.js";
+import { cleanPageTitle, pickablePlaces, recentPlaces } from "@opensteer/client/composer-shelf";
+import {
+  placeList,
+  sameItems,
+  type HostClient,
+  type HostSnapshot,
+  type PlaceItem,
+} from "@opensteer/client/host";
+import { useHostSelectorWhen } from "@opensteer/client/react";
+import type { ComponentProps, ReactNode } from "react";
+import {
+  NativeMenu,
+  type NativeMenuIcon,
+  type NativeMenuOption,
+  type NativeMenuSection,
+} from "../composer-menu.js";
 import type { ReferenceRow, ReferenceSection } from "../../ui/composer-reference-picker.js";
 import type { DraftPlaces } from "./use-composer-shelf.js";
+
+const noPlaces: readonly PlaceItem[] = [];
+const selectRecent = (snapshot: HostSnapshot) => recentPlaces(placeList(snapshot));
+
+/**
+ * The bar's `+` menu. The system draws a menu from choices it already has, so this one follows the
+ * places that changed last, and follows them alone: the bar around it is not drawn again.
+ */
+export function RecentPlacesMenu({
+  hostClient,
+  options,
+  ...menu
+}: Omit<ComponentProps<typeof NativeMenu>, "options"> & {
+  readonly hostClient: HostClient | null;
+  readonly options: (recent: readonly PlaceItem[]) => readonly NativeMenuSection[];
+}): ReactNode {
+  const recent = useHostSelectorWhen(hostClient, true, selectRecent, noPlaces, sameItems);
+  return <NativeMenu {...menu} options={options(recent)} />;
+}
 
 /**
  * `+`'s places: the few most recently used, each checked while the message
@@ -12,12 +44,13 @@ import type { DraftPlaces } from "./use-composer-shelf.js";
  */
 export function placeMenuOptions(
   places: DraftPlaces | null,
+  recent: readonly PlaceItem[],
   openSheet: () => void,
   disabled: boolean,
 ): readonly NativeMenuOption[] {
-  if (places === null || places.listed.length === 0) return [];
+  if (places === null || recent.length === 0) return [];
   return [
-    ...places.recent.map((place): NativeMenuOption => ({
+    ...recent.map((place): NativeMenuOption => ({
       disabled,
       icon: kindIcon[place.kind],
       id: `place:${place.key}`,
@@ -52,11 +85,15 @@ export function placeLabel(place: PlaceItem): string {
  * typed after the `@`. Picking one includes it, as `+` does, rather than
  * writing its name into the words.
  */
-export function placeReferenceSection(places: DraftPlaces | null, query: string): ReferenceSection {
+export function placeReferenceSection(
+  places: DraftPlaces | null,
+  open: readonly PlaceItem[],
+  query: string,
+): ReferenceSection {
   const rows: ReferenceRow[] =
     places === null
       ? []
-      : pickablePlaces(places.listed, query)
+      : pickablePlaces(open, query)
           .filter((place) => !places.includes(place))
           .map((place) => ({
             key: `place:${place.key}`,

@@ -28,6 +28,7 @@
     "./dictation-helper": "./src/dictation-helper.ts",
     "./voice": "./src/voice.ts",
     "./runner-auxiliary": "./src/runner-auxiliary.ts",
+    "./inventory-history": "./src/inventory-history.ts",
     "./keyed-stream": "./src/keyed-stream.ts",
     "./browser-tabs": "./src/browser-tabs.ts",
     "./hosted-browser": "./src/hosted-browser.ts",
