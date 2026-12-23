@@ -617,7 +617,9 @@ test("Google bundles and broker templates match the submitted scope sets by proj
     "chat.messages.readonly",
     "chat.spaces.readonly",
   ]);
-  expect(JSON.stringify(legacyOAuth)).not.toMatch(/youtube/i);
+  // Only the connectors in Google's review leave YouTube out. The shared `google` app keeps the
+  // settings it was published with, because Homes bind saved sign-ins to them.
+  expect(JSON.stringify([driveOAuth, gmailOAuth, groups])).not.toMatch(/youtube/i);
 });
 
 test("a preexisting BigQuery OAuth declaration still selects legacy Google", async () => {
