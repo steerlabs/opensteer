@@ -1167,7 +1167,7 @@ internal class PhoneBrowserPool(
           val bitmap = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
           val canvas = Canvas(bitmap)
           canvas.scale(picture.width.toFloat() / browser.width, picture.height.toFloat() / browser.height)
-          browser.draw(canvas)
+          browser.drawShown(canvas)
           tab.lastPicture = bitmap
           picture.present(bitmap)
 
