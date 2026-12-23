@@ -528,9 +528,25 @@ function runPrompt(id, item) {
   emit("fixture.future.event", { sessionID: id });
   step("reasoning.delta", { ordinal: 0, delta: "Think" }, id);
   step("reasoning.ended", { ordinal: 0, text: "Think" }, id);
+  if (scenario.startsWith("detached")) {
+    for (const key of ["a", "b"]) {
+      step("tool.input.started", { id: key, name: "shell" }, id);
+      step("tool.called", { id: key, input: { command: "echo " + key } }, id);
+      step("tool.success", { id: key, metadata: { shellID: "shell_" + key }, content: [] }, id);
+    }
+    say("Ready", { finish: true, id });
+    end("succeeded", {}, id);
+    return;
+  }
   step("tool.input.started", { id: "tool_1", name: "shell" }, id);
   step("tool.called", { id: "tool_1", input: { command: "echo fixture" } }, id);
-  step("tool.success", { id: "tool_1", content: [{ type: "text", text: "fixture" }] }, id);
+  step("tool.progress", { id: "tool_1", metadata: { output: "fix" } }, id);
+  step("tool.progress", { id: "tool_1", metadata: { output: "fixture" } }, id);
+  step(
+    "tool.success",
+    { id: "tool_1", metadata: { exit: 0 }, content: [{ type: "text", text: "fixture" }] },
+    id,
+  );
   say("Ready", { finish: true, id });
   end(
     scenario === "unreadable" ? "failed" : "succeeded",
@@ -561,6 +577,18 @@ async function handle(request, response) {
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
   capture({ kind: "request", path, method, body, query: Object.fromEntries(url.searchParams) });
   counters.set(path, (counters.get(path) ?? 0) + 1);
+  if (path.startsWith("/api/shell/")) {
+    const shell = path.split("/")[3];
+    if (method === "DELETE") return result(response, null, 204);
+    const cursor = Number(url.searchParams.get("cursor"));
+    if (scenario === "detached" && shell === "shell_b" && cursor === 0)
+      emit("shell.exited", { id: shell, status: "exited", exit: 9 });
+    return wrapped(response, {
+      cursor: shell.length,
+      size: shell.length,
+      output: shell.slice(cursor),
+    });
+  }
   if (path === "/api/info") {
     const reportedVersion =
       scenario === "bad-version"
@@ -704,6 +732,8 @@ async function handle(request, response) {
           ],
     );
   }
+  if (path === "/api/command") return wrapped(response, [{ name: "review" }]);
+  if (path === "/api/skill") return wrapped(response, [{ name: "example" }]);
   if (path === "/api/model/default") return wrapped(response, model);
   if (path === "/api/credential" && method === "GET") {
     if (scenario === "restart-failure" && resumed)
@@ -818,6 +848,15 @@ async function handle(request, response) {
       data: messages.slice(offset, end),
       cursor: { next: end < messages.length ? String(end) : null },
     });
+  }
+  if (action === "command") return wrapped(response, {});
+  if (action === "compact") {
+    inbox.set(body.id, { id: body.id, type: "compaction", payload: {} });
+    begin(id, body.id);
+    emit("session.compaction.started", { sessionID: id, inputID: body.id, reason: "manual" });
+    emit("session.compaction.ended", { sessionID: id, reason: "manual" });
+    end("succeeded", {}, id);
+    return wrapped(response, {});
   }
   if (action === "prompt") {
     if (scenario === "prompt-refused") return error(response, 409);

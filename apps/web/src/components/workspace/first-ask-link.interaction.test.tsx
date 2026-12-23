@@ -15,7 +15,6 @@ import {
   type MockHostClient,
 } from "@opensteer/client/mock";
 import type { DesktopNotificationTarget } from "@opensteer/protocol/desktop";
-import { needsYouSearchParam } from "../app-shell.js";
 import { homeAsk } from "../home/home-ask.test-support.js";
 import {
   client,
@@ -26,6 +25,7 @@ import {
   settle,
   until,
 } from "./workspace.interaction.test-support.js";
+import { askSearchParam } from "./paths.js";
 
 const activations = vi.hoisted(() => new Set<(target: DesktopNotificationTarget) => void>());
 vi.mock("../../desktop/notifications.js", async (original) => ({
@@ -36,7 +36,7 @@ vi.mock("../../desktop/notifications.js", async (original) => ({
   },
 }));
 
-/** The task listed first among those asking something, and what it asks with. */
+/** A task asking something, and what it asks with. */
 function firstAsk() {
   const snapshot = client.getSnapshot();
   const asks = taskAttention(snapshot);
@@ -122,21 +122,14 @@ async function clickNotification(target: Partial<DesktopNotificationTarget>) {
 }
 
 describe("what is waiting for an answer opens at the question", () => {
-  it("from the Mac menu bar: the first task asking, and the address is left clean", async () => {
-    await mount({ pathname: "/", search: `?${needsYouSearchParam}` });
-    const ask = firstAsk();
-    await until("The first ask never opened", () => {
-      expect(history.at(-1)).toMatchObject({ path: `/tasks/${ask.threadId}`, search: "" });
-    });
-    expect(historyState).toMatchObject({ focusRequest: ask.requestId });
-  });
-
-  it("from a notification naming no task: the first task asking", async () => {
+  it("from a link naming a task's question: that task, and the address is left clean", async () => {
     await mount("/");
     const ask = firstAsk();
-    await clickNotification({});
-    await until("The first ask never opened", () => {
-      expect(history.at(-1)?.path).toBe(`/tasks/${ask.threadId}`);
+    await act(async () => {
+      await goTo!(`/?${askSearchParam}=${ask.requestId}`);
+    });
+    await until("The ask never opened", () => {
+      expect(history.at(-1)).toMatchObject({ path: `/tasks/${ask.threadId}`, search: "" });
     });
     expect(historyState).toMatchObject({ focusRequest: ask.requestId });
   });
@@ -152,9 +145,9 @@ describe("what is waiting for an answer opens at the question", () => {
     expect(historyState).toMatchObject({ focusRequest: ask.requestId });
   });
 
-  it("from the Mac menu bar, when only a connected agent asks: its view, at the request", async () => {
+  it("from a link naming a connected agent's question: its view, at the request", async () => {
     await mount(
-      { pathname: "/", search: `?${needsYouSearchParam}` },
+      { pathname: "/", search: `?${askSearchParam}=${mockAgentOperationRequestId}` },
       {
         mock: mockConnectedAgents("seeded"),
         hostClient: (source: MockHostClient) => {
@@ -175,10 +168,10 @@ describe("what is waiting for an answer opens at the question", () => {
     expect(historyState).toMatchObject({ focusRequest: mockAgentOperationRequestId });
   });
 
-  it("from the Mac menu bar, when the tasks are read before the asks: the agent's view, not Home", async () => {
+  it("from a link, when the tasks are read before the asks: the agent's view, not Home", async () => {
     let host: ReturnType<typeof asksUnread> | undefined;
     await mount(
-      { pathname: "/", search: `?${needsYouSearchParam}` },
+      { pathname: "/", search: `?${askSearchParam}=${mockAgentOperationRequestId}` },
       {
         mock: mockConnectedAgents("seeded"),
         hostClient: (source: MockHostClient) => {
@@ -252,7 +245,7 @@ describe("what is waiting for an answer opens at the question", () => {
       } as Parameters<MockHostClient["dispatch"]>[0]);
     });
     await act(async () => {
-      await goTo!(`/?${needsYouSearchParam}=${mockAgentQuestionRequestId}`);
+      await goTo!(`/?${askSearchParam}=${mockAgentQuestionRequestId}`);
     });
     await until("The answered question's agent never opened", () => {
       expect(history.at(-1)?.path).toBe(
@@ -262,9 +255,9 @@ describe("what is waiting for an answer opens at the question", () => {
     expect(historyState).not.toMatchObject({ focusRequest: mockAgentOperationRequestId });
   });
 
-  it("from the Mac menu bar, when only the Home asks: Home, where it is answered in place", async () => {
+  it("from a link naming the Home's own question: Home, where it is answered in place", async () => {
     await mount(
-      { pathname: "/", search: `?${needsYouSearchParam}` },
+      { pathname: "/", search: `?${askSearchParam}=${awake.id}` },
       {
         mock: { pendingRequests: [awake] },
         hostClient: (source: MockHostClient) => {
@@ -278,7 +271,7 @@ describe("what is waiting for an answer opens at the question", () => {
     });
     expect(historyState).toMatchObject({ focusRequest: awake.id });
     await until("The Home's question never stood above the composer", () => {
-      expect(document.querySelector(".home-asks")?.textContent).toContain(
+      expect(document.querySelector(".asks-in-place")?.textContent).toContain(
         "Keep this Mac awake while tasks run?",
       );
     });

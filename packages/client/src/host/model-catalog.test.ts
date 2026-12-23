@@ -140,30 +140,26 @@ const codexOpenRouter = placement({
 });
 
 describe("placementAccountDetail", () => {
-  it("details the source when it is not the lab itself, the plan, and what is left", () => {
-    const now = Date.parse("2026-09-15T10:00:00.000Z");
-    expect(placementAccountDetail(codexPersonal, now)).toMatch(/^Plus · Weekly 98% used · resets /);
-    expect(placementAccountDetail(codexWork, now)).toBe("Team");
+  it("details the source when it is not the lab itself, and the plan", () => {
+    expect(placementAccountDetail(codexPersonal)).toBe("Plus");
+    expect(placementAccountDetail(codexWork)).toBe("Team");
     expect(
-      placementAccountDetail(
-        {
-          accountName: "OpenRouter",
-          observedConnections: [
-            { ...workConnection, accountLabel: undefined, billingLabel: "API key" },
-          ],
-          source: {
-            fields: [],
-            kind: "compatible-endpoint",
-            label: "OpenAI-compatible endpoint",
-            quota: "none",
-            sourceId: "openai-compatible",
-            stateKinds: ["isolated"],
-          },
+      placementAccountDetail({
+        accountName: "OpenRouter",
+        observedConnections: [
+          { ...workConnection, accountLabel: undefined, billingLabel: "API key" },
+        ],
+        source: {
+          fields: [],
+          kind: "compatible-endpoint",
+          label: "OpenAI-compatible endpoint",
+          quota: "none",
+          sourceId: "openai-compatible",
+          stateKinds: ["isolated"],
         },
-        now,
-      ),
+      }),
     ).toBe("OpenAI-compatible endpoint · API key");
-    expect(placementAccountDetail(codexMain, now)).toBeNull();
+    expect(placementAccountDetail(codexMain)).toBeNull();
   });
 });
 
@@ -688,7 +684,7 @@ it("treats an unreadableResources-only change as unequal in sameStableHostSnapsh
     sessionSurface: "active",
     personalSettings: null,
     can: {},
-    needsYou: 0,
+    asking: 0,
     triggerRevision: 0,
     user: null,
     threadRenameAvailable: true,

@@ -1,4 +1,5 @@
 import { presentFailure } from "../use-action.js";
+import { InlineFailure } from "../notice.js";
 
 export type BrowserActionRunner = (action: () => Promise<void>) => Promise<boolean>;
 
@@ -16,9 +17,5 @@ export async function runBrowserAction(
 }
 
 export function BrowserActionAlert({ message }: { message: string | null }) {
-  return message ? (
-    <div className="browser-action-error" role="alert">
-      {message}
-    </div>
-  ) : null;
+  return <InlineFailure>{message}</InlineFailure>;
 }

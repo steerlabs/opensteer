@@ -416,7 +416,7 @@ it("moves every connected agent's session onto its connection and takes the sess
     await sql`insert into personal_attention (id,kind,team_deployment_id,team_request_id,thread_id,sort_at)
       values (${ask},'failed-ask',${team},${ask},${threadId},${minutes(21)})`.execute(database);
   }
-  // Counts that drifted from what Needs you lists.
+  // Counts that drifted from what waits.
   await sql`update client_sync_state set pending_request_count = 9, needs_you_count = 9
     where deployment_id = ${deploymentId}`.execute(database);
   await sql`update threads set pending_request_count = 1 where id = ${own}`.execute(database);
@@ -701,7 +701,7 @@ it("moves every connected agent's session onto its connection and takes the sess
     "call-1",
   ]);
 
-  // Needs you counts what is still pending, at each ask's own place.
+  // The Home counts what is still pending, at each ask's own place.
   expect(
     await database
       .selectFrom("personalAttention")
@@ -736,9 +736,9 @@ it("moves every connected agent's session onto its connection and takes the sess
   expect(
     await database
       .selectFrom("clientSyncState")
-      .select(["pendingRequestCount", "needsYouCount"])
+      .select(["pendingRequestCount"])
       .executeTakeFirstOrThrow(),
-  ).toEqual({ pendingRequestCount: 4, needsYouCount: 4 });
+  ).toEqual({ pendingRequestCount: 4 });
   expect(
     await database
       .selectFrom("threads")

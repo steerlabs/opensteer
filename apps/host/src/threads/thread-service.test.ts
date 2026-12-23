@@ -24,41 +24,67 @@ describe("new Thread access ceilings", () => {
       wasDuplicate: true,
       asOfSequence: "0",
     };
-    const createThread = vi.fn(async () => result);
+    const startThread = vi.fn(async () => result);
     const service = new ThreadService({
       store: {
-        getWorkspaceForOwner: async () => ({}),
-        findThreadCreationByIdempotency: async () => result,
+        getAllowedModels: async () => undefined,
+        hasAcceptedThreadInput: async () => false,
+        getHarnessInstance: async () => ({
+          id: command.execution.harnessInstanceId,
+          environmentId: command.environmentId,
+          enabled: true,
+          driverKind: "native",
+        }),
+        getHarnessCatalog: async () => ({
+          status: "ready",
+          models: [
+            {
+              ...command.execution.modelSelection,
+              displayName: "Test",
+              nativeModelId: "test",
+              options: [],
+            },
+          ],
+        }),
+      },
+      runners: {
+        harnessAccessModes: () => null,
+        takesWork: () => true,
+        canRunHarness: () => true,
       },
       commands: {
-        createThread,
+        withInputAdmission: (_user: unknown, _key: string, run: () => Promise<unknown>) => run(),
+        startThread,
       },
     } as unknown as ThreadService["options"]);
     const command = {
-      type: "thread.create" as const,
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: "Start task" }],
+      execution: {
+        harnessInstanceId: createId("harnessInstance"),
+        modelSelection: ModelSelectionSchema.parse({
+          providerId: "openai",
+          modelId: "test",
+          options: {},
+        }),
+        accessMode: "approval-required" as const,
+      },
       environmentId: createId("environment"),
-      harnessInstanceId: createId("harnessInstance"),
-      modelSelection: ModelSelectionSchema.parse({
-        providerId: "openai",
-        modelId: "test",
-        options: {},
-      }),
       title: "Narrow work",
       idempotencyKey: "narrow",
-      accessMode: "approval-required" as const,
     };
     // An agent's task write is a command the door admitted (rule 2, A3): without the door's
     // authority it is refused before the store is reached.
-    await expect(service.create(actor, command)).rejects.toMatchObject({
+    await expect(service.start(actor, command)).rejects.toMatchObject({
       code: "internal",
       message: "An agent's task write goes through the command door",
     });
-    expect(createThread).not.toHaveBeenCalled();
+    expect(startThread).not.toHaveBeenCalled();
     // The door's authority, as the door hands it to the handler it runs.
     let door: CommandAuthority | null = null;
     await dispatchCommand(actor, command as never, {
       registry: {
-        "thread.create": {
+        "thread.start": {
           accepts: "any",
           run: async (
             _actor: unknown,
@@ -66,7 +92,7 @@ describe("new Thread access ceilings", () => {
             on: { authority: CommandAuthority | null },
           ) => {
             door = on.authority;
-            return { type: "thread.create" };
+            return { type: "thread.start" };
           },
         },
       } as never,
@@ -83,10 +109,10 @@ describe("new Thread access ceilings", () => {
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
     expect(door).not.toBeNull();
-    expect((await service.create(actor, command, {}, door!)).thread).toEqual(thread);
-    expect(createThread).toHaveBeenCalledWith(
+    expect((await service.start(actor, command, undefined, door!)).thread).toEqual(thread);
+    expect(startThread).toHaveBeenCalledWith(
       expect.objectContaining({
-        accessMode: "approval-required",
+        creation: expect.objectContaining({ accessMode: "approval-required" }),
         authority: expect.objectContaining({
           kind: "connection",
           accessMode: "auto",
@@ -95,18 +121,18 @@ describe("new Thread access ceilings", () => {
       }),
     );
     await expect(
-      service.create(
+      service.start(
         actor,
         {
           ...command,
-          accessMode: "full-access",
+          execution: { ...command.execution, accessMode: "full-access" },
         },
-        {},
+        undefined,
         door!,
       ),
     ).rejects.toMatchObject({
       code: "forbidden",
     });
-    expect(createThread).toHaveBeenCalledOnce();
+    expect(startThread).toHaveBeenCalledOnce();
   });
 });

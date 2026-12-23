@@ -373,7 +373,7 @@ describe("A visual in the transcript", () => {
     const url = "https://example.invalid/report?from=visual";
     say(frames[0]!, { type: "visual-link", url });
     expect(container.querySelector('[data-modal="over"]')?.textContent).toContain(`Open ${url}`);
-    press(container, "Dismiss");
+    press(container, "Close");
     expect(container.querySelector("[data-modal]")).toBeNull();
     expect(linking.openURL).not.toHaveBeenCalled();
 

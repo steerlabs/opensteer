@@ -318,6 +318,15 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     bindHomeDeployment(caller, input.deploymentId);
     return input;
   };
+  register(desktopBridgeChannels.interfaceMounted, (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (
+      caller.kind === "home" &&
+      typeof envelope.documentToken === "string" &&
+      envelope.documentToken
+    )
+      options.homeUi?.booted(caller.origin, envelope.documentToken);
+  });
   register(desktopBridgeChannels.standardUiReason, (event, envelope) => {
     const target = workspaceTarget(event, envelope);
     return options.interfaceWindow?.standardUiReason(target) ?? null;

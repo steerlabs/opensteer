@@ -26,7 +26,8 @@ import {
   mockInputQueue,
 } from "./mock-scoped-personal.js";
 import type { ThreadViewSource, ThreadViewState } from "../host/scoped-thread-reader.js";
-import type { PluginChange } from "@opensteer/protocol";
+import { FileSearchInputSchema, type FoundFile, type PluginChange } from "@opensteer/protocol";
+import type { FileSearchPlace } from "../host/client.js";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
 import {
@@ -87,11 +88,7 @@ import {
   type PhoneScreenEnrollment,
   type PhoneScreenTarget,
 } from "@opensteer/protocol";
-import {
-  NeedsYouPageSchema,
-  PersonalRemoteAccessStatusSchema,
-  type NeedsYouEntry,
-} from "@opensteer/protocol";
+import { PersonalRemoteAccessStatusSchema } from "@opensteer/protocol";
 import {
   agentConnectionConsentRefusals,
   agentConnectionVerificationChangedMessage,
@@ -118,7 +115,6 @@ import {
 import { mockPhone, mockUnifiedPhones } from "./mock-phones.js";
 import {
   heldThread,
-  listedRowThreadId,
   taskList as arrangedTasks,
   taskSection,
   type TaskRow,
@@ -266,7 +262,6 @@ import {
   ThreadAccessModeSchema,
   ThreadIdSchema,
   AgentLiveSchema,
-  requestOrigin,
   sameOwner,
   type AgentConnectionId,
   type AgentLive,
@@ -290,7 +285,6 @@ import {
   requestFormAnswersProblem,
   requestOptionDeclines,
   requestTitleText,
-  sameProviderContinuationIdentity,
   type AgentEvent,
   AgentEventSchema,
   type AssignmentSummary,
@@ -301,6 +295,8 @@ import {
   type ContentPart,
   type ExecutionPreferences,
   type ExecutionChoice as HostExecutionChoice,
+  type ExecutionSelection as CoreExecutionSelection,
+  ExecutionSelectionSchema,
   type MarkColor,
   type Message,
   type ModelSelection,
@@ -312,7 +308,6 @@ import {
   type ThreadAccessMode,
   type ThreadInput,
   type ThreadInputEditLeaseView,
-  type ThreadInputQueue,
   type ThreadVisit,
   type WaitingRequest,
   type IconName,
@@ -392,7 +387,7 @@ import type {
   BrowserCommand,
   BrowserFrameStore,
   CreateHarnessInstanceInput,
-  CreateThreadInput,
+  FixtureInputQueue,
   HarnessAuthenticationEnvelope,
   HarnessSummary,
   HostClient,
@@ -424,7 +419,14 @@ import {
   type WaitingRequestView,
 } from "../host/client.js";
 import { computerViewMethods } from "../host/computer-views.js";
-import type { ExecutionChoice, ExecutionSelection } from "../host/execution-preferences.js";
+import type {
+  ExecutionChoice,
+  ExecutionSelection,
+  SentExecution,
+} from "../host/execution-preferences.js";
+import { resolveComposerExecution } from "../host/execution-computers.js";
+import { placementForSelection, type ThreadExecutionRoute } from "../host/model-catalog.js";
+import { engineAccessMode } from "../host/composer-execution.js";
 import { createInMemoryHostApiClient } from "../host/host-api-client.js";
 import {
   rpcErrorStatus,
@@ -818,7 +820,62 @@ const mockCursorContinuationIdentity = ProviderContinuationIdentitySchema.parse(
   continuationKey: "runner:v1:Ky4W8i_7nCPZlOZXF-nnLvYAVeX-iJBBoTzu4A0XsCY",
   driverKind: "cursor",
 });
+/** What a signed-in Codex lists: its own compaction, then the person's skills. */
+const mockCodexCommands = [
+  {
+    kind: "command",
+    name: "compact",
+    description: "Summarize this conversation to free context.",
+  },
+  {
+    kind: "skill",
+    name: "release-notes",
+    description: "Write release notes from the commits since the last tag.",
+  },
+  { kind: "skill", name: "tidy-inbox", description: "Sort mail into what needs an answer." },
+];
+const mockClaudeCommands = [
+  {
+    kind: "command",
+    name: "compact",
+    argumentHint: "[instructions]",
+    description: "Free up context by summarizing the conversation so far",
+  },
+  { kind: "command", name: "context", description: "Show what fills the context window" },
+  {
+    kind: "command",
+    name: "review",
+    argumentHint: "[pr-number]",
+    description: "Review a pull request",
+  },
+  {
+    kind: "command",
+    name: "security-review",
+    description: "Review the pending changes for security problems",
+  },
+  {
+    kind: "skill",
+    name: "frontend-design",
+    description: "Guidance for distinctive, intentional visual design when building new interfaces",
+  },
+  { kind: "skill", name: "pdf", description: "Read, fill in, merge and create PDF files" },
+];
+/** The one folder every task of this mock works in. */
+const mockFolder: readonly FoundFile[] = [
+  { kind: "directory", path: "docs" },
+  { kind: "directory", path: "src" },
+  { kind: "file", path: "Makefile" },
+  { kind: "file", path: "README.md" },
+  { kind: "file", path: "docs/Release checklist (draft).md" },
+  { kind: "directory", path: "src/components" },
+  { kind: "file", path: "src/components/composer.tsx" },
+  { kind: "file", path: "src/components/composer.test.tsx" },
+  { kind: "file", path: "src/components/sidebar.tsx" },
+  { kind: "file", path: "src/server/routes.ts" },
+  { kind: "file", path: "src/styles/tokens.css" },
+];
 const mockCodexCatalog = HarnessInstanceCatalogSchema.parse({
+  commands: mockCodexCommands,
   setupMethods: [
     {
       kind: "device-code",
@@ -907,6 +964,7 @@ const mockCodexCatalog = HarnessInstanceCatalogSchema.parse({
 // The same engine and the same models under a second account, which is the
 // case a single default per (work location, engine) exists to settle.
 const mockCodexSecondCatalog = HarnessInstanceCatalogSchema.parse({
+  commands: mockCodexCommands,
   setupMethods: mockCodexCatalog.setupMethods,
   connections: [
     {
@@ -931,6 +989,7 @@ const mockCodexSecondCatalog = HarnessInstanceCatalogSchema.parse({
   status: "ready",
 });
 const mockClaudeCatalog = HarnessInstanceCatalogSchema.parse({
+  commands: mockClaudeCommands,
   setupMethods: [
     {
       kind: "browser-code",
@@ -1581,6 +1640,10 @@ interface ActiveMockRun {
 /** One queued message no Run has picked up yet, as the mock Host holds it. */
 interface PendingMockInput {
   body: string;
+  /** Sent with `auto`: it joins a reply on the same AI as soon as that reply can take it. */
+  auto?: boolean;
+  /** The AI picked for this message, applied to the task when its Run starts. */
+  execution?: SentExecution | undefined;
   /** Set once a person edited it while it waited; `message` already holds the edit. */
   edit?: MessageEdit;
   input: ThreadInput;
@@ -2173,60 +2236,6 @@ function mockVoiceEnded(message: string, reason: "voice-ended" | "voice-refused"
   };
 }
 
-/**
- * Every member is written out. The map carries no fallback, so adding an rpc
- * member without teaching the preview about it is a compile error rather than a
- * page that fails at runtime in `VITE_OPENSTEER_USE_MOCK`.
- */
-function mockNeedsYou(
-  snapshot: Pick<
-    PublicHostSnapshot,
-    "threads" | "tasks" | "activeTasks" | "doneTasks" | "waitingRequests"
-  >,
-  before?: string,
-  limit = 50,
-) {
-  // As the Host does: a task's ask leads to the task it rolls up to, an agent's to its agent view,
-  // and the Home's is answered in place.
-  const rows = snapshot.waitingRequests.flatMap(({ request }): NeedsYouEntry[] => {
-    const origin = requestOrigin(request);
-    if (origin.kind !== "task") return [{ kind: "request" as const, request, navigation: origin }];
-    const listed = listedRowThreadId(snapshot, origin.threadId);
-    const thread = snapshot.threads.find(({ id }) => id === listed);
-    return thread
-      ? [
-          {
-            kind: "request" as const,
-            request,
-            navigation: {
-              kind: "task" as const,
-              threadId: ThreadIdSchema.parse(thread.id),
-              purpose: thread.purpose,
-              title: thread.title,
-            },
-          },
-        ]
-      : [];
-  });
-  const start = before ? Number(before) : 0;
-  if (!Number.isSafeInteger(start) || start < 0 || start > rows.length)
-    throw new Error("Invalid Needs-you cursor.");
-  const entries = rows
-      .slice(start, start + limit)
-      .map((entry) => NeedsYouPageSchema.shape.entries.element.parse(entry)),
-    end = start + entries.length;
-  return {
-    count: rows.length,
-    entries,
-    window: {
-      ...mockWindow(entries.length),
-      hasMore: end < rows.length,
-      nextBefore: end < rows.length ? String(end) : null,
-      totalItems: rows.length,
-    },
-  };
-}
-
 function rpcNotFound(message: string) {
   return { ok: false as const, error: { code: "not_found" as const, message, retryable: false } };
 }
@@ -2298,6 +2307,11 @@ function mockItemsPage(
   });
 }
 
+/**
+ * Every member is written out. The map carries no fallback, so adding an rpc
+ * member without teaching the preview about it is a compile error rather than a
+ * page that fails at runtime in `VITE_OPENSTEER_USE_MOCK`.
+ */
 function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): HostApiHandlers {
   let referenceFailurePending = failureId !== undefined;
   const pluginReads = client.enginePlugins.reads();
@@ -2360,21 +2374,14 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       },
     }),
     "attention.get": async () => {
-      const snapshot = client.getSnapshot();
+      const { machines } = client.getSnapshot();
+      const { waitingRequests } = client.getSnapshot();
       return rpcSuccess({
-        homeName: snapshot.machines.find(hostsDeployment)?.name ?? null,
-        needsYou: mockNeedsYou(snapshot, undefined, 50).count,
-        unread: snapshot.threads.some(
-          (thread) =>
-            thread.listed &&
-            thread.purpose === "task" &&
-            thread.status !== "archived" &&
-            isThreadUnread(thread),
-        ),
+        homeName: machines.find(hostsDeployment)?.name ?? null,
+        needsYou: waitingRequests.length,
+        unread: false,
       });
     },
-    "needsYou.get": async (input) =>
-      rpcSuccess(mockNeedsYou(client.getSnapshot(), input.before, input.limit)),
     "connections.activity": async (input) =>
       rpcSuccess({
         ...client.agentActivity({ connectionId: input.connectionId, before: input.before }),
@@ -2471,6 +2478,24 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       } catch {
         return rpcSuccess({ status: "unavailable" as const });
       }
+    },
+    "file.search": async ({ place, query }) => {
+      const { environments, threads } = client.getSnapshot();
+      const environmentId =
+        "threadId" in place
+          ? threads.find(({ id }) => id === place.threadId)?.environmentId
+          : place.environmentId;
+      const environment = environments.find(({ id }) => id === environmentId);
+      if (!environment) return rpcSuccess({ status: "unavailable" as const });
+      if (!environment.connected) return rpcSuccess({ status: "offline" as const });
+      const wanted = query.toLowerCase();
+      return rpcSuccess({
+        status: "ok" as const,
+        entries: mockFolder.filter(({ path }) =>
+          wanted ? path.toLowerCase().includes(wanted) : !path.includes("/"),
+        ),
+        incomplete: false,
+      });
     },
     "file.content": async ({ threadId, resource }) => {
       if (
@@ -2816,8 +2841,8 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         sourceRevision: null,
         hostApiVersion,
         platforms: {
-          web: { active: null, builds: [], supportsReview: true },
-          mobile: { ...client.phoneInterface.view(), supportsReview: true },
+          web: { active: null, builds: [] },
+          mobile: { ...client.phoneInterface.view() },
         },
       }),
     "automaticModels.get": async () => rpcSuccess(mockAutomaticModelsView(client)),
@@ -3058,6 +3083,13 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         }),
       );
     },
+    "thread.backgroundWork.get": async ({ threadId }) =>
+      rpcSuccess({
+        output: (
+          client.getSnapshot().threads.find(({ id }) => id === threadId)?.backgroundWork?.items ??
+          []
+        ).map(({ id }) => ({ id, text: "ready on http://localhost:3000\n" })),
+      }),
     "thread.browserUsage.get": async ({ threadId, runIds }) => {
       if (!client.getSnapshot().threads.some((thread) => thread.id === threadId)) {
         return mockRefusal(
@@ -3256,6 +3288,25 @@ function sentBy(item: PendingMockInput, run: Run): boolean {
   );
 }
 
+/** What a message runs on: its own pick, else the task's choice. */
+function onChoice(thread: ThreadSummary, pick: SentExecution | undefined): ThreadExecutionRoute {
+  const { accessMode, environmentId, harnessInstanceId, modelSelection } = thread;
+  return {
+    accessMode: pick?.accessMode ?? accessMode,
+    environmentId,
+    harnessInstanceId: pick?.harnessInstanceId ?? harnessInstanceId,
+    modelSelection: pick?.modelSelection ?? modelSelection,
+  };
+}
+
+function runsOn(left: ThreadExecutionRoute, right: ThreadExecutionRoute): boolean {
+  return (
+    left.harnessInstanceId === right.harnessInstanceId &&
+    left.accessMode === right.accessMode &&
+    sameModelSelection(left.modelSelection, right.modelSelection)
+  );
+}
+
 function placeMockMessage(
   entries: readonly TranscriptEntry[],
   messageId: string,
@@ -3329,47 +3380,6 @@ async function executeMockCommand(
       client.discardAttachment(command.attachmentId);
       return rpcSuccess({ type: command.type });
 
-    case "thread.create": {
-      // A repeat under the same key is answered with the Thread it made, as
-      // the Host does, so a creation whose answer was lost can be retried.
-      const { idempotencyKey, ...request } = command;
-      const repeated = client.repeatedThreadCreation(idempotencyKey, request);
-      if (repeated !== null) {
-        return rpcSuccess(
-          hostApi["commands.dispatch"].success.parse({
-            asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
-            thread: mockThread(repeated),
-            type: command.type,
-            wasDuplicate: true,
-          }),
-        );
-      }
-      // The Host is what fills an unnamed access mode in, from the parent
-      // Thread or the Deployment's default; the client names all four.
-      const parent = command.parentThreadId
-        ? client.getSnapshot().threads.find((thread) => thread.id === command.parentThreadId)
-        : undefined;
-      const thread = await client.createThread({
-        accessMode: command.accessMode ?? parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
-        environmentId: command.environmentId,
-        ...(command.folder ? { folder: command.folder } : {}),
-        ...(command.groupId ? { groupId: command.groupId } : {}),
-        harnessInstanceId: command.harnessInstanceId,
-        modelSelection: command.modelSelection,
-        ...(command.generateTitle ? { generateTitle: true } : {}),
-        ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
-        title: command.title,
-      });
-      client.recordThreadCreation(idempotencyKey, request, thread.id);
-      return rpcSuccess(
-        hostApi["commands.dispatch"].success.parse({
-          asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
-          thread: mockThread(thread),
-          type: command.type,
-          wasDuplicate: false,
-        }),
-      );
-    }
     case "thread.icon.set": {
       const thread = client.setThreadIcon(command.threadId, command.icon);
       return rpcSuccess({
@@ -3386,10 +3396,40 @@ async function executeMockCommand(
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
       });
     }
+    case "thread.start": {
+      const { selection, accessMode } = client.newTaskChoice(command);
+      const text = command.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+      const body = text.join("\n");
+      const file = command.content.find((part) => part.type === "artifact");
+      client.assertAttachmentSend(null, command.content);
+      const { id } = await client.insertTask({
+        ...selection,
+        accessMode,
+        ...(command.folder ? { folder: command.folder } : {}),
+        ...(command.groupId ? { groupId: command.groupId } : {}),
+        ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
+        ...(command.title ? {} : { generateTitle: true }),
+        title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
+      });
+      if (command.execution) client.rememberTaskChoice(selection, accessMode);
+      const { running: _running, ...result } = await client.sendMessage({
+        body,
+        clientSendKey: command.idempotencyKey,
+        content: command.content,
+        threadId: id,
+      });
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          ...result,
+          asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
+          thread: mockThread(client.getSnapshot().threads.find((thread) => thread.id === id)!),
+          type: command.type,
+          wasDuplicate: false,
+        }),
+      );
+    }
     case "thread.sendMessage": {
       client.assertThreadOriginLive(command.threadId);
-      if (command.freshContext && command.delivery !== "queue")
-        throw mockConflict("freshContext requires queue delivery.");
       const body = command.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
@@ -3408,8 +3448,10 @@ async function executeMockCommand(
           }),
         );
       }
-      const result = await client.sendMessage({
+      const { running, ...result } = await client.sendMessage({
         body,
+        delivery: command.delivery,
+        ...(command.execution ? { execution: command.execution } : {}),
         ...(command.compaction ? { compaction: command.compaction } : {}),
         content: command.content,
         ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
@@ -3418,6 +3460,7 @@ async function executeMockCommand(
         ...(command.idempotencyKey ? { clientSendKey: command.idempotencyKey } : {}),
       });
       for (const page of pages) client.includeBrowserPage(page, command.threadId);
+      await running;
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
           ...result,
@@ -3529,7 +3572,7 @@ async function executeMockCommand(
     }
     case "thread.inputQueue.resume":
       return rpcSuccess({
-        thread: mockThread(client.resumeThreadInputQueue(command.threadId)),
+        thread: mockThread(client.resumeThreadInputQueue(command.threadId, command.runId)),
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
         type: command.type,
       });
@@ -3544,6 +3587,9 @@ async function executeMockCommand(
         proven: true,
         type: command.type,
       });
+    case "thread.backgroundWork.stop":
+      client.leaveRunning(command.threadId, []);
+      return rpcSuccess({ type: command.type });
     case "thread.input.steer":
       client.assertThreadOriginLive(command.threadId);
       return rpcSuccess({
@@ -3578,6 +3624,7 @@ async function executeMockCommand(
               ? {}
               : { allowedModels: command.allowedModels }),
             ...(command.accessMode ? { accessMode: command.accessMode } : {}),
+            ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.favorite ? { favorite: command.favorite } : {}),
             ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
             ...(command.selection ? { selection: command.selection } : {}),
@@ -3602,6 +3649,13 @@ async function executeMockCommand(
             client.configureHarnessModel(command),
             client.harnessSourceConfigs,
           ),
+          type: command.type,
+        }),
+      );
+    case "harness.extraModels.set":
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          harness: mockHarnessRecord(client.setExtraModels(command), client.harnessSourceConfigs),
           type: command.type,
         }),
       );
@@ -4451,6 +4505,17 @@ export function mockMainComputerStatus(
   }
 }
 
+interface MockTaskInput {
+  accessMode: ThreadAccessMode;
+  environmentId: string;
+  folder?: string;
+  groupId?: string;
+  harnessInstanceId: string;
+  modelSelection: ModelSelection;
+  parentThreadId?: string;
+  title?: string;
+  generateTitle?: true;
+}
 export class MockHostClient implements HostClient {
   #ownsConnection: boolean;
   #scopeProvider: (() => ClientScope | null) | undefined;
@@ -4548,7 +4613,6 @@ export class MockHostClient implements HostClient {
         active: page(snapshot.activeTasks),
         done: page(mockDoneTasks(recent)),
       },
-      needsYou: mockNeedsYou(snapshot, undefined, undefined),
       resources: (({ tabs, browser }) => ({ tabs, browser }))(this.#state.bootstrap()),
     });
     const serializedBytes = new TextEncoder().encode(JSON.stringify(cut)).byteLength;
@@ -5511,7 +5575,7 @@ export class MockHostClient implements HostClient {
     let data: ThreadViewState | undefined;
     let priorWindow: MockHistoryWindow | undefined;
     let priorOverlay: string | null | undefined;
-    let priorQueue: ThreadInputQueue | undefined;
+    let priorQueue: FixtureInputQueue | undefined;
     let inputQueue: ThreadViewState["inputQueue"] = null;
     const source = {
       subscribe: this.subscribe,
@@ -5966,9 +6030,24 @@ export class MockHostClient implements HostClient {
     });
   }
 
-  async resumeThreadInputQueue(threadId: string): Promise<void> {
+  async moveThreadInput(
+    threadId: string,
+    messageId: string,
+    beforeMessageId: string | null,
+  ): Promise<void> {
+    await this.dispatch({
+      beforeMessageId,
+      idempotencyKey: `mock-input-move:${crypto.randomUUID()}`,
+      messageId,
+      threadId,
+      type: "thread.input.move",
+    });
+  }
+
+  async resumeThreadInputQueue(threadId: string, runId?: string): Promise<void> {
     await this.dispatch({
       idempotencyKey: `mock-input-queue-resume:${crypto.randomUUID()}`,
+      ...(runId ? { runId } : {}),
       threadId,
       type: "thread.inputQueue.resume",
     });
@@ -5996,6 +6075,36 @@ export class MockHostClient implements HostClient {
     return updated;
   }
 
+  /** What a task has running after its replies, as its computer would report it. */
+  leaveRunning(...args: Parameters<MockHostState["leaveRunning"]>): void {
+    this.#state.leaveRunning(...args);
+  }
+
+  noteWork(...args: Parameters<MockHostState["noteWork"]>): void {
+    this.#state.noteWork(...args);
+  }
+
+  async stopBackgroundWork(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-background-work-stop:${crypto.randomUUID()}`,
+      threadId,
+      type: "thread.backgroundWork.stop",
+    });
+  }
+
+  async readBackgroundWork(threadId: string, signal: AbortSignal) {
+    const { output } = unwrapRpcResult(
+      await this.rpc["thread.backgroundWork.get"]({ threadId }, { signal }),
+    );
+    return new Map(output.map(({ id, text }) => [id, text]));
+  }
+
+  async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
+    return unwrapRpcResult(
+      await this.rpc["file.search"](FileSearchInputSchema.parse({ place, query }), { signal }),
+    );
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: `mock-stop-recheck:${crypto.randomUUID()}`,
@@ -6020,17 +6129,9 @@ export class MockHostClient implements HostClient {
     });
   }
 
-  async createThread(input: CreateThreadInput): Promise<ThreadSummary> {
-    const result = await this.dispatch({
-      type: "thread.create",
-      ...input,
-      title: (input.title ? outsideName(input.title, 240) : "") || "New task",
-      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
-    });
-    if (result.type !== "thread.create") throw new Error("Thread result mismatch.");
-    return this.#state.getSnapshot().threads.find(({ id }) => id === result.thread.id)!;
+  seedTask(input: MockTaskInput) {
+    return this.#state.insertTask(input);
   }
-
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
     if (!this.#state.getSnapshot().threadRenameAvailable)
       throw new Error("This Host does not support task renaming.");
@@ -6180,9 +6281,6 @@ export class MockHostClient implements HostClient {
 
   /** The preview's task lists always hold every task, so there is no earlier page. */
   async loadEarlierTasks(): Promise<void> {}
-  async loadEarlierNeedsYou(): Promise<void> {
-    this.#state.loadEarlierNeedsYou();
-  }
   async readRequest(threadId: string, requestId: string): Promise<RequestView | null> {
     const { requests, reviewedRevisions } = unwrapRpcResult(
       await this.rpc["thread.requests.list"]({
@@ -6238,6 +6336,7 @@ export class MockHostClient implements HostClient {
     const result = await this.dispatch({
       ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
       ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
+      ...(choice.defaultModel === undefined ? {} : { defaultModel: choice.defaultModel }),
       ...(choice.favorite ? { favorite: choice.favorite } : {}),
       ...(choice.hiddenModel ? { hiddenModel: choice.hiddenModel } : {}),
       idempotencyKey: `mock-execution-preferences:${crypto.randomUUID()}`,
@@ -6253,34 +6352,19 @@ export class MockHostClient implements HostClient {
   async updateThreadExecution(
     threadId: string,
     selection: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">,
-    continuation?: { expectedProviderSessionId: string | null },
   ): Promise<ThreadSummary> {
-    const thread = this.#state.getSnapshot().threads.find(({ id }) => id === threadId);
-    if (!thread) throw new Error("Thread not found.");
     const result = await this.dispatch({
       harnessInstanceId: selection.harnessInstanceId,
       idempotencyKey: `mock-thread-execution:${crypto.randomUUID()}`,
       modelSelection: selection.modelSelection,
-      ...(continuation ? { continuation } : {}),
       threadId,
       type: "thread.execution.update",
     });
     if (result.type !== "thread.execution.update") throw new Error("Thread command mismatch.");
-    {
-      await this.#rememberQuietly({
-        selection: {
-          environmentId: thread.environmentId,
-          harnessInstanceId: selection.harnessInstanceId,
-          modelSelection: selection.modelSelection,
-        },
-      });
-    }
     return this.#projectedThread(threadId);
   }
 
   async updateThreadAccess(threadId: string, accessMode: ThreadAccessMode): Promise<ThreadSummary> {
-    const thread = this.#state.getSnapshot().threads.find(({ id }) => id === threadId);
-    if (!thread) throw new Error("Thread not found.");
     const result = await this.dispatch({
       accessMode,
       idempotencyKey: `mock-thread-access:${crypto.randomUUID()}`,
@@ -6288,7 +6372,6 @@ export class MockHostClient implements HostClient {
       type: "thread.access.update",
     });
     if (result.type !== "thread.access.update") throw new Error("Thread command mismatch.");
-    await this.#rememberQuietly({ accessMode });
     return this.#projectedThread(threadId);
   }
 
@@ -6296,11 +6379,6 @@ export class MockHostClient implements HostClient {
     const thread = this.#state.getSnapshot().threads.find(({ id }) => id === threadId);
     if (!thread) throw new Error("The mock Thread was not projected.");
     return thread;
-  }
-
-  /** The mutation already succeeded; the next bootstrap is authoritative. */
-  async #rememberQuietly(choice: ExecutionChoice): Promise<void> {
-    await this.rememberExecution(choice).catch(() => undefined);
   }
 
   async setIdleCompactionPolicy(
@@ -7750,7 +7828,6 @@ class MockHostState {
 
   applyThreadCommandResult(result: HostApiCommandOutput): void {
     switch (result.type) {
-      case "thread.create":
       case "thread.rename":
       case "thread.icon.set":
       case "thread.execution.update":
@@ -7899,25 +7976,6 @@ class MockHostState {
     { attachment: Attachment; bytes: Uint8Array<ArrayBuffer> | null }
   >();
   private readonly attachmentReservations = new Map<string, string>();
-  private readonly threadCreations = new Map<
-    string,
-    { readonly request: string; readonly threadId: string }
-  >();
-
-  /** The Thread an earlier `thread.create` under this key made, or null. */
-  repeatedThreadCreation(idempotencyKey: string, request: object): ThreadSummary | null {
-    const prior = this.threadCreations.get(idempotencyKey);
-    if (prior === undefined) return null;
-    if (prior.request !== JSON.stringify(request)) {
-      throw mockConflict("Thread creation changed under one key.");
-    }
-    return this.snapshot.threads.find(({ id }) => id === prior.threadId) ?? null;
-  }
-
-  recordThreadCreation(idempotencyKey: string, request: object, threadId: string): void {
-    this.threadCreations.set(idempotencyKey, { request: JSON.stringify(request), threadId });
-  }
-
   createAttachment(input: {
     readonly name: string;
     readonly mediaType: string;
@@ -8085,9 +8143,9 @@ class MockHostState {
     this.attachments.delete(attachmentId);
   }
 
-  assertAttachmentSend(threadId: string, content: readonly ContentPart[]): void {
-    const thread = this.snapshot.threads.find((item) => item.id === threadId);
-    if (!thread)
+  /** `threadId` is null for the first message of a task still to be made. */
+  assertAttachmentSend(threadId: string | null, content: readonly ContentPart[]): void {
+    if (threadId !== null && !this.snapshot.threads.some((item) => item.id === threadId))
       throw new HostClientRequestError({
         code: "not_found",
         message: "Task not found",
@@ -8179,8 +8237,6 @@ class MockHostState {
   private readonly integrations = createInitialIntegrationState(mockUserId);
   readonly chrome: MockChromeSignIns;
   private readonly nextRunOrdinals = new Map<string, number>();
-  /** Tasks whose next Run starts a new session, as Start fresh asked. */
-  private readonly freshStarts = new Set<string>();
   /** Queued messages per Thread in send order; a Run's seed is never here. */
   private readonly threadInputQueues = new Map<string, PendingMockInput[]>();
   /**
@@ -8794,10 +8850,6 @@ class MockHostState {
     };
     const tasks = this.taskList(null);
     this.snapshot = { ...this.snapshot, tasks, activeTasks: this.activeTaskEntries(tasks) };
-    this.snapshot = {
-      ...this.snapshot,
-      needsYou: mockNeedsYou(this.snapshot, undefined, this.needsYouLimit),
-    };
     if (!firstRun && options.iphoneScreen !== "absent")
       this.setIphoneScreenState(
         options.iphoneScreen ?? "ready",
@@ -8910,6 +8962,7 @@ class MockHostState {
     if (
       command.type !== "settings.plugin.enabled.set" &&
       command.type !== "thread.sendMessage" &&
+      command.type !== "thread.start" &&
       command.type !== "thread.icon.set" &&
       command.type !== "harness.create"
     )
@@ -8932,6 +8985,7 @@ class MockHostState {
         if (!result.ok) return result;
         switch (result.data.type) {
           case "thread.sendMessage":
+          case "thread.start":
             return rpcSuccess({ ...result.data, wasDuplicate: true });
           case "thread.icon.set": {
             const threadId = result.data.thread.id;
@@ -9881,7 +9935,7 @@ class MockHostState {
     });
   }
 
-  loadThreadInputQueue(threadId: string): ThreadInputQueue {
+  loadThreadInputQueue(threadId: string): FixtureInputQueue {
     const queue = this.inputQueueView(this.snapshot, threadId);
     if (!queue) throw new Error("Thread not found.");
     // Every queue mutation already projects the view, so a read normally finds
@@ -10146,8 +10200,8 @@ class MockHostState {
 
   /**
    * Replaces a waiting message in place as the Host does: under this edit's
-   * lease or none, from the version the person started on, keeping or
-   * dropping its files but adding none. Every version stays in its history.
+   * lease or none, from the version the person started on, keeping, dropping
+   * or adding files. Every version stays in its history, and the message keeps its pick.
    */
   editWaitingInput(command: Extract<HostApiCommand, { readonly type: "thread.input.edit" }>): {
     readonly edit: MessageEdit;
@@ -10177,8 +10231,13 @@ class MockHostState {
         .filter((part) => part.type !== "text")
         .map((part) => JSON.stringify(part)),
     );
-    if (command.content.some((part) => part.type !== "text" && !kept.has(JSON.stringify(part))))
-      throw mockBadRequest("An edit can keep or remove files and places, not add them.");
+    const added = command.content.filter(
+      (part) => part.type !== "text" && !kept.has(JSON.stringify(part)),
+    );
+    if (added.some((part) => part.type !== "artifact"))
+      throw mockBadRequest("An edit can keep or remove places, not add them.");
+    this.assertAttachmentSend(command.threadId, added);
+    this.bindAttachments(added, command.threadId, command.messageId);
     const timestamp = this.now().toISOString();
     const history = this.messageRevisions.get(command.messageId) ?? [
       {
@@ -10245,10 +10304,14 @@ class MockHostState {
     };
   }
 
-  /** Lifts the pause an explicit stop left behind and lets the oldest queued message start. */
-  resumeThreadInputQueue(threadId: string): ThreadSummary {
+  /**
+   * Lifts the pause an explicit stop left behind and lets the oldest queued message start or,
+   * with a Run, continues that one.
+   */
+  resumeThreadInputQueue(threadId: string, runId?: string): ThreadSummary {
     const thread = this.snapshot.threads.find((candidate) => candidate.id === threadId);
     if (!thread) throw new Error("Thread not found.");
+    if (runId !== undefined) this.assertResumable(threadId, runId);
     const timestamp = this.now().toISOString();
     this.update(
       this.withInputQueue(
@@ -10263,10 +10326,61 @@ class MockHostState {
         threadId,
       ),
     );
-    this.admitNextInput(threadId);
+    if (runId === undefined) this.admitNextInput(threadId);
+    else this.continueRun(threadId);
     const resumed = this.snapshot.threads.find((candidate) => candidate.id === threadId);
     if (!resumed) throw new Error("The mock Thread was not projected.");
     return resumed;
+  }
+
+  private assertResumable(threadId: string, runId: string): void {
+    const last = (this.snapshot.transcripts[threadId] ?? []).findLast(
+      (entry) => entry.kind === "run",
+    );
+    if (
+      last?.kind !== "run" ||
+      last.runId !== runId ||
+      (last.status !== "interrupted" && last.status !== "failed") ||
+      (this.threadInputQueues.get(threadId)?.length ?? 0) > 0 ||
+      this.snapshot.runQueue.some((run) => run.threadId === threadId)
+    )
+      throw mockConflict("This reply can no longer be resumed.");
+  }
+
+  /** A Run nobody's message asked for: the last one goes on where it was cut short. */
+  private continueRun(threadId: string): void {
+    const thread = this.snapshot.threads.find(({ id }) => id === threadId)!;
+    const createdAt = this.now().toISOString();
+    const message = MessageSchema.parse({
+      author: { cause: "resume", kind: "platform", referenceId: threadId },
+      content: [{ text: "Continue where you stopped.", type: "text" }],
+      createdAt,
+      id: this.nextId("message"),
+      kind: "continuation",
+      runId: null,
+      sequence: String(++this.sequence),
+      threadId,
+    });
+    const input = this.pendingInput(message.id, threadId, createdAt);
+    void this.startRunFromInput(thread, { body: "Continue where you stopped.", input, message })
+      .execution;
+  }
+
+  private pendingInput(messageId: string, threadId: string, createdAt: string): ThreadInput {
+    return ThreadInputSchema.parse({
+      assignmentId: null,
+      cancelReason: null,
+      causalChainId: createId("causalChain"),
+      createdAt,
+      deliveredAt: null,
+      messageId,
+      policy: "queue",
+      replyTarget: null,
+      runId: null,
+      state: "pending",
+      threadId,
+      updatedAt: createdAt,
+    });
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -10296,7 +10410,7 @@ class MockHostState {
    * promotions, and every queued message is the viewer's own, so all of them
    * can be withdrawn. Null for an unknown Thread.
    */
-  private inputQueueView(snapshot: HostSnapshot, threadId: string): ThreadInputQueue | null {
+  private inputQueueView(snapshot: HostSnapshot, threadId: string): FixtureInputQueue | null {
     const thread = snapshot.threads.find((candidate) => candidate.id === threadId);
     if (!thread) return null;
     const head = thread.inputQueuePaused
@@ -10307,11 +10421,12 @@ class MockHostState {
         ? head.id
         : null;
     const person = this.activeRuns.get(threadId)?.person;
-    return ThreadInputQueueViewSchema.parse({
+    const held = (this.threadInputQueues.get(threadId) ?? []).slice(0, 100);
+    const queue = ThreadInputQueueViewSchema.parse({
       threadId,
       paused: thread.inputQueuePaused,
       steerRunId,
-      items: (this.threadInputQueues.get(threadId) ?? []).slice(0, 100).map((item) => ({
+      items: held.map((item) => ({
         message: item.edit ? { ...item.message, edit: item.edit } : item.message,
         input: item.input,
         canCancel: true,
@@ -10321,25 +10436,39 @@ class MockHostState {
         canSteer:
           steerRunId !== null &&
           !item.input.freshContext &&
-          (!person ||
-            (person.harnessInstanceId === thread.harnessInstanceId &&
-              person.accessMode === thread.accessMode &&
-              sameModelSelection(person.modelSelection, thread.modelSelection))),
+          (!person || runsOn(person, onChoice(thread, item.execution))),
         lease: this.liveLease(item.message.id)?.view ?? null,
       })),
     });
+    return {
+      ...queue,
+      items: queue.items.map((item, index) => {
+        const execution = held[index]?.execution;
+        return {
+          ...item,
+          ...(execution ? { execution } : {}),
+          ...(execution &&
+          thread.work.phase === "background" &&
+          execution.harnessInstanceId !== thread.harnessInstanceId
+            ? { waitsFor: "background-work" as const }
+            : {}),
+        };
+      }),
+    };
   }
 
   /** The snapshot with that Thread's queue view recomputed from the snapshot's own Runs and flags. */
   private withInputQueue(snapshot: HostSnapshot, threadId: string): HostSnapshot {
     const queue = this.inputQueueView(snapshot, threadId);
     if (!queue) return snapshot;
+    const last = queue.items.findLast((item) => item.execution)?.execution;
     return {
       ...snapshot,
       threads: snapshot.threads.map((thread) =>
         thread.id === threadId
           ? {
               ...thread,
+              nextExecution: last && !runsOn(thread, onChoice(thread, last)) ? last : null,
               pendingRequests: (snapshot.requests[threadId] ?? []).filter(
                 (request) => request.status === "pending",
               ).length,
@@ -10401,30 +10530,30 @@ class MockHostState {
     readonly message: Message;
     readonly run: Run;
   } {
+    // As the Host does, a message's own pick becomes the task's choice as its Run starts.
+    if (pending.execution) thread = this.withExecution(thread, pending.execution);
     const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
       environmentId: thread.environmentId,
       harnessInstanceId: thread.harnessInstanceId,
     });
-    // As the Host does, the Run applies the task's choice as it starts: its session carries on
-    // unless a fresh start was asked for or the chosen account cannot continue it.
-    const startsFresh = this.freshStarts.delete(thread.id);
+    // Its session carries on unless the person cleared it or the chosen account cannot continue it.
     const changing = !canContinueThreadOnPlacement(thread, placement);
     const handoff =
-      !pending.input.freshContext && !startsFresh && changing
+      !pending.input.freshContext && changing
         ? {
             kind: "handoff" as const,
             from: thread.continuationIdentity?.driverKind ?? null,
             to: placement.continuationIdentity?.driverKind ?? null,
           }
         : undefined;
-    if (pending.input.freshContext || startsFresh || changing) {
+    if (pending.input.freshContext || changing)
       thread = {
         ...thread,
         providerSessionId: createId("providerSession"),
         continuationIdentity: null,
       };
+    if (pending.input.freshContext || changing || pending.execution)
       this.publishThreadExecution(thread);
-    }
     const timestamp = this.now().toISOString();
     const run: ActiveMockRun = {
       executionChange: pending.input.freshContext ? { kind: "clear" } : handoff,
@@ -10849,6 +10978,41 @@ class MockHostState {
               ),
             },
       ),
+    });
+    return harness;
+  }
+
+  setExtraModels(
+    input: Extract<HostApiCommandInput, { type: "harness.extraModels.set" }>,
+  ): HarnessSummary {
+    const current = this.snapshot.harnesses.find(({ id }) => id === input.harnessInstanceId);
+    if (!current) throw new Error("AI engine not found.");
+    const before = new Set(current.extraModelIds);
+    const harness = { ...current, extraModelIds: input.modelIds };
+    this.update({
+      ...this.snapshot,
+      harnesses: this.snapshot.harnesses.map((row) => (row.id === current.id ? harness : row)),
+      environments: this.snapshot.environments.map((environment) => ({
+        ...environment,
+        harnessCatalogs: environment.harnessCatalogs.map((catalog) => {
+          if (catalog.harnessInstanceId !== current.id || catalog.status !== "ready")
+            return catalog;
+          // One the engine lists too has its own name, and stays when the person's goes.
+          const listed = catalog.models.filter(
+            ({ displayName, modelId }) => !before.has(modelId) || displayName !== modelId,
+          );
+          const extra = input.modelIds
+            .filter((id) => !listed.some(({ modelId }) => modelId === id))
+            .map((id): HarnessModelDescriptor => ({
+              displayName: id,
+              isDefault: false,
+              modelId: ModelIdSchema.parse(id),
+              options: [],
+              providerId: catalog.models[0]!.providerId,
+            }));
+          return { ...catalog, models: [...listed, ...extra] };
+        }),
+      })),
     });
     return harness;
   }
@@ -14487,6 +14651,34 @@ class MockHostState {
     );
   }
 
+  /** What a task has running after its replies, as its computer would report it. */
+  leaveRunning(
+    threadId: string,
+    items: NonNullable<ThreadSummary["backgroundWork"]>["items"],
+  ): void {
+    this.noteWork(threadId, { backgroundWork: items.length ? { items } : null });
+  }
+
+  /** What the Home derives from a task's work: its to-do list, how full its conversation is. */
+  noteWork(
+    threadId: string,
+    noted: Pick<Partial<ThreadSummary>, "backgroundWork" | "context" | "taskList">,
+  ): void {
+    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((thread) =>
+        thread.id === threadId
+          ? this.#threadState.reconcile(
+              { ...thread, ...noted },
+              SequenceSchema.parse(String(this.sequence)),
+              thread,
+            )
+          : thread,
+      ),
+    });
+  }
+
   setThreadIcon(threadId: string, icon: IconName | null): ThreadSummary {
     const thread = this.snapshot.threads.find((thread) => thread.id === threadId);
     if (!thread) throw new Error("Task not found.");
@@ -14620,7 +14812,7 @@ class MockHostState {
       this.snapshot.harnesses,
       input,
     );
-    const thread = await this.createThread({
+    const thread = await this.insertTask({
       ...input,
       accessMode: this.snapshot.executionPreferences.accessMode,
       modelSelection: placement.modelSelection,
@@ -14636,7 +14828,7 @@ class MockHostState {
     return thread.id;
   }
 
-  async createThread(input: CreateThreadInput): Promise<ThreadSummary> {
+  async insertTask(input: MockTaskInput): Promise<ThreadSummary> {
     const placement = resolveThreadPlacement(
       this.snapshot.environments,
       this.snapshot.harnesses,
@@ -14698,21 +14890,78 @@ class MockHostState {
     return preferences;
   }
 
-  async updateThreadExecution(
-    input: UpdateThreadExecutionInput & {
-      continuation?: { expectedProviderSessionId: string | null } | undefined;
-    },
-  ): Promise<ThreadSummary> {
+  async updateThreadExecution(input: UpdateThreadExecutionInput): Promise<ThreadSummary> {
     const thread = this.snapshot.threads.find((item) => item.id === input.threadId);
     if (!thread) throw new Error("Thread not found.");
     // As the Host does, a choice never waits for a reply in progress: it applies from the next.
-    if (
-      input.continuation &&
-      input.continuation.expectedProviderSessionId !== thread.providerSessionId
-    )
-      throw new Error("The selected session changed. Review the choice again.");
+    const updated = this.withExecution(thread, input);
+    this.publishThreadExecution(updated);
+    this.rememberTaskChoice(updated);
+    return updated;
+  }
+
+  /**
+   * As the Home does, a choice made for a task is what the person's next task starts from. A mode
+   * taken because the engine cannot keep the person's own is not remembered as theirs.
+   */
+  rememberTaskChoice(
+    task: Pick<ThreadSummary, "environmentId" | "harnessInstanceId" | "modelSelection">,
+    accessMode?: ThreadAccessMode,
+  ): void {
+    const { environments, executionPreferences, harnesses } = this.snapshot;
+    const placement = placementForSelection(threadPlacementOptions(environments, harnesses), task);
+    const preferred = executionPreferences.accessMode;
+    const forced = placement !== null && engineAccessMode(preferred, placement) !== preferred;
+    this.rememberExecution({
+      ...(accessMode && !forced ? { accessMode } : {}),
+      selection: ExecutionSelectionSchema.parse({
+        environmentId: task.environmentId,
+        harnessInstanceId: task.harnessInstanceId,
+        modelSelection: task.modelSelection,
+      }),
+    });
+  }
+
+  /** What a new task runs on: the pick it was sent with, else the person's last choice or default. */
+  newTaskChoice(input: {
+    readonly environmentId?: string | undefined;
+    readonly execution?: SentExecution | undefined;
+  }): { readonly selection: CoreExecutionSelection; readonly accessMode: ThreadAccessMode } {
+    const { environments, executionPreferences, harnesses } = this.snapshot;
+    const { selection } = resolveComposerExecution({
+      chosenEnvironmentId: input.environmentId ?? null,
+      environments,
+      executionPreferences,
+      harnesses,
+    });
+    const environmentId =
+      input.environmentId ??
+      harnesses.find(({ id }) => id === input.execution?.harnessInstanceId)?.environmentId ??
+      selection?.environmentId;
+    const chosen = input.execution
+      ? { ...input.execution, environmentId: environmentId ?? "" }
+      : selection;
+    if (!chosen) throw mockConflict("Choose an AI to start this task.");
+    const accessMode = input.execution?.accessMode ?? executionPreferences.accessMode;
+    const choice = ExecutionSelectionSchema.parse({
+      environmentId: chosen.environmentId,
+      harnessInstanceId: chosen.harnessInstanceId,
+      modelSelection: chosen.modelSelection,
+    });
+    // Refused before anything is stored.
+    this.checkedExecution(choice.environmentId, { ...choice, accessMode });
+    return { accessMode, selection: choice };
+  }
+
+  /** The account and model a choice names, refused when they cannot run or keep the mode. */
+  private checkedExecution(
+    environmentId: string,
+    input: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection"> & {
+      readonly accessMode: ThreadAccessMode;
+    },
+  ) {
     const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
-      environmentId: thread.environmentId,
+      environmentId,
       harnessInstanceId: input.harnessInstanceId,
     });
     const model = placement.models.find(
@@ -14720,31 +14969,30 @@ class MockHostState {
         candidate.modelId === input.modelSelection.modelId &&
         candidate.providerId === input.modelSelection.providerId,
     );
-    if (!model) throw new Error("That model is not available on this work location.");
-    const incompatible = Boolean(
-      thread.continuationIdentity &&
-      (!placement.continuationIdentity ||
-        !sameProviderContinuationIdentity(
-          thread.continuationIdentity,
-          placement.continuationIdentity,
-        )),
-    );
-    if (incompatible && !input.continuation)
-      throw new Error("Review this account change before continuing.");
-    // A confirmed end of a session that could continue is a fresh start; the session itself
-    // changes only when the next Run starts, so picking back loses nothing.
-    if (input.continuation && !incompatible) this.freshStarts.add(thread.id);
+    if (!model) throw mockConflict("That model is not available on this work location.");
+    assertMockAccessModeEnforceable(placement, input.accessMode);
+    return model;
+  }
+
+  /** The task on another choice. The caller publishes it. */
+  private withExecution(
+    thread: ThreadSummary,
+    input: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection"> & {
+      readonly accessMode?: ThreadAccessMode | undefined;
+    },
+  ): ThreadSummary {
+    const accessMode = input.accessMode ?? thread.accessMode;
+    const model = this.checkedExecution(thread.environmentId, { ...input, accessMode });
     const harness = this.snapshot.harnesses.find((item) => item.id === input.harnessInstanceId);
-    const updated: ThreadSummary = {
+    return {
       ...thread,
+      accessMode,
       harnessInstanceId: input.harnessInstanceId,
       harnessLabel: harness?.name ?? thread.harnessLabel,
       modelLabel: model.displayName,
       modelSelection: storedModelSelection(input.modelSelection, model),
       updatedAt: this.now().toISOString(),
     };
-    this.publishThreadExecution(updated);
-    return updated;
   }
 
   private publishThreadExecution(thread: ThreadSummary): void {
@@ -14785,15 +15033,16 @@ class MockHostState {
       ...this.snapshot,
       threads: this.snapshot.threads.map((item) => (item.id === thread.id ? updated : item)),
     });
+    this.rememberExecution({ accessMode: input.accessMode });
     return updated;
   }
 
   /**
-   * A human send always queues. On an idle, unpaused Thread the input seeds a
-   * Run at once and the call waits for that turn, as the preview always has;
-   * while a Run is in flight (or the queue is paused) the input only waits,
-   * and finalization or resume admits it. The transcript carries the message
-   * from the moment it is sent; the queue view is what hides it meanwhile.
+   * On an idle, unpaused Thread the input seeds a Run at once, which `running` follows. While one
+   * is in flight, `auto` joins its reply when that runs on the same AI, or stops it for another
+   * one; `queue`, a paused queue and work left running make it wait, and finalization or resume
+   * admits it. The transcript carries the message from the moment it is sent; the queue view is
+   * what hides it meanwhile.
    */
   async sendMessage(
     input: SendMessageInput & {
@@ -14802,7 +15051,12 @@ class MockHostState {
       /** The sender's key, which the Host shows the sender on their message so its local copy meets it. */
       clientSendKey?: string;
     },
-  ): Promise<{ readonly input: ThreadInput; readonly message: Message; readonly run: Run | null }> {
+  ): Promise<{
+    readonly input: ThreadInput;
+    readonly message: Message;
+    readonly run: Run | null;
+    readonly running?: Promise<void>;
+  }> {
     const body = input.body.trim();
     if (!body && !input.content?.some((part) => part.type !== "text"))
       throw new Error("Message body is required.");
@@ -14826,6 +15080,11 @@ class MockHostState {
           .find((message) => message.id === input.quotedMessageId)
       : null;
     if (input.quotedMessageId && !quoted) throw new Error("The quoted message is unavailable.");
+    const { execution } = input;
+    if (execution) {
+      const chosen = this.withExecution(thread, execution);
+      this.rememberTaskChoice(chosen, execution.accessMode);
+    }
     const quote = quoted
       ? {
           messageId: quoted.id,
@@ -14908,28 +15167,24 @@ class MockHostState {
     // just a message in that Thread.
     const assignmentId = this.openAssignmentOf(thread.id)?.id ?? null;
     if (input.content) this.bindAttachments(input.content, thread.id, message.id);
-    const threadInput: ThreadInput = ThreadInputSchema.parse({
+    const threadInput: ThreadInput = {
+      ...this.pendingInput(message.id, thread.id, timestamp),
       ...(input.freshContext ? { freshContext: true } : {}),
       assignmentId,
-      cancelReason: null,
-      causalChainId: createId("causalChain"),
-      createdAt: timestamp,
-      deliveredAt: null,
-      messageId: message.id,
-      policy: "queue",
-      replyTarget: null,
-      runId: null,
-      state: "pending",
-      threadId: thread.id,
-      updatedAt: timestamp,
-    });
-    const pending: PendingMockInput = { body, input: threadInput, message };
+    };
+    const auto = input.delivery === undefined || input.delivery === "auto";
+    const pending: PendingMockInput = { auto, body, execution, input: threadInput, message };
     this.generateThreadName(thread, body);
-    const joining = input.freshContext ? null : this.replyInProgress(thread, message.author);
+    const approval = (this.snapshot.requests[thread.id] ?? []).find(
+      (request) => request.status === "pending" && request.kind === "harness.approval",
+    );
+    const joining =
+      input.freshContext || input.delivery === "queue"
+        ? null
+        : this.replyInProgress(thread, pending);
     if (joining) {
-      // In a conversation the person's message joins the reply in progress
-      // where it was sent, and the Host answers with the Run it joined: no
-      // placement, no queue.
+      // The person's message joins the reply in progress where it was sent, and the Host answers
+      // with the Run it joined: no placement, no queue.
       const { active: reply, run: joinedRun } = joining;
       const joined = this.joinedInput(pending, reply);
       reply.joined.push(joined);
@@ -14962,11 +15217,21 @@ class MockHostState {
     const busy =
       this.snapshot.runQueue.some((run) => run.threadId === thread.id) ||
       (released && (this.threadInputQueues.get(thread.id)?.length ?? 0) > 0);
+    // Another AI does not wait for the reply in progress: it takes over from it.
+    const replaces =
+      auto &&
+      !released &&
+      !approval &&
+      thread.purpose !== "voice" &&
+      thread.work.phase !== "background" &&
+      execution !== undefined &&
+      this.snapshot.runQueue.some((run) => run.threadId === thread.id && run.status === "running");
     if (busy) {
-      this.threadInputQueues.set(thread.id, [
-        ...(this.threadInputQueues.get(thread.id) ?? []),
-        pending,
-      ]);
+      const waiting = this.threadInputQueues.get(thread.id) ?? [];
+      this.threadInputQueues.set(
+        thread.id,
+        replaces || (auto && approval) ? [pending, ...waiting] : [...waiting, pending],
+      );
     }
     const updated: ThreadSummary = {
       ...placedMockThread(thread),
@@ -14989,30 +15254,50 @@ class MockHostState {
     );
     if (busy) {
       if (released) this.admitNextInput(thread.id);
+      else if (auto && approval) await this.declineApproval(approval);
+      else if (replaces) {
+        await this.stopRun(thread.id);
+        this.resumeThreadInputQueue(thread.id);
+      }
       return { input: threadInput, message, run: null };
     }
 
     const started = this.startRunFromInput(updated, pending);
-    await started.execution;
-    return { input: started.input, message: started.message, run: started.run };
+    return {
+      input: started.input,
+      message: started.message,
+      run: started.run,
+      running: started.execution,
+    };
+  }
+
+  /** A person who writes instead of answering has declined, and redirects the agent. */
+  private async declineApproval(request: Request): Promise<void> {
+    const options = request.presentation.kind === "choice" ? request.presentation.options : [];
+    const declining = options.find(requestOptionDeclines);
+    if (declining)
+      await this.resolveRequest({
+        requestId: request.id,
+        response: { kind: "choice", optionId: declining.id },
+      } as ResolveRequestInput);
   }
 
   /**
-   * The reply a message joins, the way the Host decides it: only in a
-   * conversation, only a person's message, only into a Run that person
-   * started whose reply goes where an in-app message's does (back here, not
+   * The reply a message joins, the way the Host decides it: only a person's
+   * message, only into a Run that person started on the AI the message would
+   * run on, whose reply goes where an in-app message's does (back here, not
    * to a channel), and only while that Run is running rather than waiting on
    * an approval they have not answered. Anything else waits its turn.
    */
   private replyInProgress(
     thread: ThreadSummary,
-    author: Message["author"],
+    pending: PendingMockInput,
   ): { readonly active: ActiveMockRun; readonly run: Run } | null {
-    if (thread.purpose !== "voice" || author.kind !== "human") return null;
     const active = this.activeRuns.get(thread.id);
     const person = active?.person;
-    if (!active || active.cancelled || !person) return null;
-    if (person.requestedBy !== author.userId || person.replyTarget !== null) return null;
+    if (!active || active.cancelled || !person || !sentBy(pending, person)) return null;
+    if (thread.purpose !== "voice" && !runsOn(person, onChoice(thread, pending.execution)))
+      return null;
     const running = this.snapshot.runQueue.some(
       (run) => run.id === active.id && run.status === "running",
     );
@@ -15095,9 +15380,12 @@ class MockHostState {
    */
   private joinWaitingMessages(thread: ThreadSummary, run: ActiveMockRun): void {
     const { person } = run;
-    if (thread.purpose !== "voice" || person === null) return;
-    const waiting = (this.threadInputQueues.get(thread.id) ?? []).filter((item) =>
-      sentBy(item, person),
+    if (person === null) return;
+    const waiting = (this.threadInputQueues.get(thread.id) ?? []).filter(
+      (item) =>
+        sentBy(item, person) &&
+        (thread.purpose === "voice" ||
+          (item.auto === true && runsOn(person, onChoice(thread, item.execution)))),
     );
     if (waiting.length === 0) return;
     let entries = this.snapshot.transcripts[thread.id] ?? [];
@@ -15330,20 +15618,7 @@ class MockHostState {
     if (report) return;
     const pending: PendingMockInput = {
       body: "",
-      input: ThreadInputSchema.parse({
-        assignmentId: null,
-        cancelReason: null,
-        causalChainId: createId("causalChain"),
-        createdAt: now,
-        deliveredAt: null,
-        messageId: message.id,
-        policy: "queue",
-        replyTarget: null,
-        runId: null,
-        state: "pending",
-        threadId: parent.id,
-        updatedAt: now,
-      }),
+      input: this.pendingInput(message.id, parent.id, now),
       message,
     };
     if (
@@ -16305,8 +16580,13 @@ class MockHostState {
     if (!this.isRunCurrent(thread.id, run)) return false;
     const edit: ToolEntry = withToolStep({
       arguments: {
-        patch: "@@ -1,2 +1,3 @@\n # Notes\n+\n+- Recorded this run in the Thread.\n",
-        path: "docs/notes.md",
+        changes: [
+          {
+            path: "docs/notes.md",
+            kind: { type: "update", move_path: null },
+            diff: "@@ -1,3 +1,4 @@\n # Notes\n \n-- Nothing recorded yet.\n+- Recorded this run in the Thread.\n+- Next: check the totals against the statement.\n",
+          },
+        ],
       },
       callId: "call-edit-1",
       createdAt: this.now().toISOString(),
@@ -16493,10 +16773,6 @@ class MockHostState {
         ...this.snapshot,
       };
     }
-    this.snapshot = {
-      ...this.snapshot,
-      needsYou: mockNeedsYou(this.snapshot, undefined, this.needsYouLimit),
-    };
     this.runPlaces.flush();
     this.emit();
   }
@@ -16517,16 +16793,6 @@ class MockHostState {
 
   /** The Done lists a screen asked for, by `doneTasks` key. */
   private readonly doneTaskScopes = new Set<string>();
-
-  private needsYouLimit = 50;
-  loadEarlierNeedsYou(): void {
-    this.needsYouLimit += 50;
-    this.snapshot = {
-      ...this.snapshot,
-      needsYou: mockNeedsYou(this.snapshot, undefined, this.needsYouLimit),
-    };
-    this.emit();
-  }
 
   loadDoneTasks(deploymentId?: string): void {
     this.doneTaskScopes.add(deploymentId ?? mainDoneTasks);
@@ -16813,7 +17079,7 @@ function storedModelSelection(
   selection: ModelSelection,
   model: HarnessModelDescriptor,
 ): ModelSelection {
-  if (matchModelSelection([model], selection, "refuse").kind !== "offered")
+  if (matchModelSelection([model], selection, "new", undefined).kind !== "offered")
     throw new Error(`Model options are not available for ${model.displayName}`);
   return coreStoredModelSelection(selection, model);
 }
@@ -17605,7 +17871,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     sessionId: createId("authSession"),
     personalSettings: { ownerId: mockUserId, agentHome: mockPersonalFolder, voiceThreadId: null },
     can: { createTasks: true, useVoice: true, manageComputers: true, managePrivateResources: true },
-    needsYou: null,
     environments: [
       {
         can: { automaticEngineUpdates: true, executeTasks: true },
@@ -17912,6 +18177,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     executionPreferences: emptyExecutionPreferences,
     threadRenameAvailable: true,
     taskMarksAvailable: true,
+    messageExecutionAvailable: true,
     taskArrangementAvailable: true,
     taskGroupsAvailable: true,
     taskGroupPinsAvailable: true,

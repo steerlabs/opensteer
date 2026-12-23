@@ -81,7 +81,7 @@ afterEach(async () => {
 describe("answer files", () => {
   it("keeps its copies apart from the task's message draft, and clears copies no answer holds", async () => {
     await render(true);
-    expect(platform.removeAnswerDraftFiles).toHaveBeenCalledOnce();
+    expect(platform.removeHeldDraftFiles).toHaveBeenCalledOnce();
     await pickPassport();
     expect(platform.pickChatPhoto).toHaveBeenCalledWith({
       deploymentId: "dep_1",

@@ -169,7 +169,6 @@ function DuoCoverPage(): ReactNode {
         <PlaceBarProvider
           action={null}
           leave={{ exit: "conversation", onPress: noop }}
-          onAnswer={null}
           onShowTabs={null}
           tabs={<ToolbarButton count={4} label="Tabs" onPress={noop} />}
           verticalBar={false}

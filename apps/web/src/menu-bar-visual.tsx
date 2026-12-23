@@ -22,7 +22,6 @@ const bridge: OpensteerMenuBarBridge = {
   resume: idle,
   setOpenAtLogin: idle,
   openApp: idle,
-  openNeedsYou: idle,
   openSettings: idle,
   quitCompletely: idle,
 };

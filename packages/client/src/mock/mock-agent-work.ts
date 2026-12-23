@@ -78,7 +78,7 @@ export const mockAgentWorkLiveScenes = [
   "late-tab",
   "cold-tab",
   "three",
-  "needs-you",
+  "asking",
   "long-panel",
   "long-one",
   "long-place",
@@ -157,7 +157,7 @@ export function mockAgentWork(input: {
   const lisbon = profile("Travel");
   const livePanel = input.livePanel;
   const samePlace = livePanel === "same-place";
-  const liveWaiting = livePanel === "needs-you";
+  const liveWaiting = livePanel === "asking";
   const longPanel = livePanel === "long-panel";
   const longSolo = livePanel === "long-one";
   const longSoloPlace = livePanel === "long-place";
@@ -176,7 +176,7 @@ export function mockAgentWork(input: {
   const shopping = input.long
     ? "Household shopping and weekly groceries (shared with family)"
     : "Shopping";
-  // In the live scenes Grok works and Claude asks (`needs-you`); otherwise the reverse.
+  // In the live scenes Grok works and Claude asks (`asking`); otherwise the reverse.
   const workingAgent = liveWaiting ? agents.waiting : agents.working;
   const askingAgent = liveWaiting ? agents.working : agents.waiting;
   const askedPlace = liveWaiting ? lisbon : profile(shopping);

@@ -27,7 +27,7 @@ import {
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { useThreadPath } from "../start-task.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import { DeviceDataSetup } from "./device-data-setup.js";
@@ -65,7 +65,7 @@ export function DevicesSection() {
       : [],
   );
   const hold = useMainComputerHold();
-  const toast = useToast();
+  const popUps = usePopUps();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
@@ -136,7 +136,7 @@ export function DevicesSection() {
           return;
         }
         sessions.reload();
-        toast.success(`${row.label} is signed out.`);
+        popUps.done(`${row.label} is signed out.`);
       })
       .catch((reason: unknown) => {
         // Only an action that did not happen, or whose answer was lost, is said; a confirmed

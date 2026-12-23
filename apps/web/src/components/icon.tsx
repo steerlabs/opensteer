@@ -70,6 +70,7 @@ const paths = {
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-left": <path d="m15 6-6 6 6 6" />,
   "chevron-right": <path d="m9 6 6 6-6 6" />,
+  "chevron-up": <path d="m6 15 6-6 6 6" />,
   clock: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -180,6 +181,14 @@ const paths = {
       <circle cx="15" cy="18" r="0.9" />
     </>
   ),
+  fork: (
+    <>
+      <circle cx="6.5" cy="5.5" r="2.3" />
+      <circle cx="6.5" cy="18.5" r="2.3" />
+      <circle cx="17.5" cy="8.5" r="2.3" />
+      <path d="M6.5 7.8v8.4M17.5 10.8c0 3.4-3 4.2-6.2 4.2-2.6 0-4.4.6-4.8 1.6" />
+    </>
+  ),
   globe: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -195,6 +204,12 @@ const paths = {
     </>
   ),
   hash: <path d="M9.5 3.5 7.5 20.5M16.5 3.5l-2 17M4 8.5h16.5M3.5 15.5H20" />,
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11.2V16M12 8.2v-.2" />
+    </>
+  ),
   "help-circle": (
     <>
       <circle cx="12" cy="12" r="9" />

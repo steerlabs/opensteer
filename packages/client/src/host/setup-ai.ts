@@ -1,6 +1,7 @@
 import { harnessCatalogEntry } from "@opensteer/core";
 import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
+import { placementAccountTitle } from "./model-catalog.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
 export const cloudAiSignIn =
@@ -85,6 +86,8 @@ export type SetupPlanAction =
 export type SetupAiRow =
   | {
       readonly kind: "ready";
+      /** Whose it is, where two accounts here share a plan and would read the same. */
+      readonly account: string | null;
       readonly detail: string | null;
       readonly key: string;
       readonly name: string;
@@ -132,7 +135,10 @@ export function setupAiRows(
   const ready = local.filter((placement) => placement.available);
   const readyRows: SetupAiRow[] = ready.map((placement) => {
     const matched = setupPlans.find((candidate) => matches(candidate, placement));
+    const shared =
+      matched !== undefined && ready.filter((other) => matches(matched, other)).length > 1;
     return {
+      account: shared ? placementAccountTitle(placement) : null,
       detail: matched
         ? "Signed in"
         : placement.source?.kind === "compatible-endpoint"

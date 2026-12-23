@@ -1,3 +1,4 @@
+import { heldToolCallTimeoutMs } from "@opensteer/core";
 import type { ProviderProtocolLogger } from "@opensteer/harness";
 import { debuglog } from "node:util";
 import { z } from "zod";
@@ -150,6 +151,40 @@ export class OpencodeApi {
           info: dictionary.optional(),
         }),
       ),
+    );
+  }
+  commands() {
+    return this.#call("GET", "/command", data(z.array(dictionary)));
+  }
+  compact(sessionId: string, id: string) {
+    return this.#call("POST", path(sessionId) + "/compact", z.unknown(), { id });
+  }
+  command(sessionId: string, name: string, text: string) {
+    return this.#call(
+      "POST",
+      path(sessionId) + "/command",
+      z.unknown(),
+      { name, text },
+      undefined,
+      heldToolCallTimeoutMs,
+    );
+  }
+  removeShell(id: string) {
+    return this.#call("DELETE", "/shell/" + encodeURIComponent(id), z.unknown());
+  }
+  shellOutput(id: string, cursor: number) {
+    return this.#call(
+      "GET",
+      "/shell/" + encodeURIComponent(id) + "/output",
+      data(
+        z.looseObject({
+          output: z.string(),
+          cursor: z.number().int().nonnegative(),
+          size: z.number().int().nonnegative(),
+        }),
+      ),
+      undefined,
+      { cursor, limit: 65536 },
     );
   }
   skills() {

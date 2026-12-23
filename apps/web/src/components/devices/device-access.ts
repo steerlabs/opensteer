@@ -6,8 +6,6 @@ import {
   deviceWords,
   hostsDeployment,
   deviceStoppedLabel,
-  isComputerMachine,
-  isDeviceAsleep,
   type DeviceCapability,
 } from "@opensteer/client/computers";
 import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
@@ -24,7 +22,7 @@ export function waitingForMacos(machine: MachineSummary, id: string): boolean {
   return false;
 }
 
-/** "Awake", "Asleep · seen 2h", a phone's "Online", or that it runs your agents, in one line. */
+/** "Awake", "Asleep · seen 2h", or that it runs your agents, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
   if (hostsDeployment(machine)) return deviceWords("devices.tag.main");
   // A phone with the Opensteer app is as the phone is; its screen has its own section.
@@ -38,10 +36,7 @@ export function deviceStatusLine(machine: MachineSummary, now = new Date()): str
       ? `Setting up · expires ${expiryWords(new Date(machine.expiresAt), now)}`
       : "Setting up";
   if (machine.status !== "offline") return "Needs an update";
-  if (isComputerMachine(machine) || isDeviceAsleep(machine))
-    return computerStatus(machine, now).label;
-  if (!machine.lastSeenAt) return "Offline";
-  return `Offline · last seen ${lastSeenWords(new Date(machine.lastSeenAt), now)}`;
+  return computerStatus(machine, now).label;
 }
 
 function expiryWords(at: Date, now: Date): string {
@@ -53,15 +48,4 @@ function expiryWords(at: Date, now: Date): string {
 /** A row the Host lists before any device redeemed its token: only its setup can be cancelled. */
 export function pendingEnrollmentId(machine: MachineSummary): string | null {
   return machine.status === "pending" ? machine.enrollmentId : null;
-}
-
-function lastSeenWords(seen: Date, now: Date): string {
-  const day = (date: Date) =>
-    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((day(now) - day(seen)) / 86_400_000);
-  if (days <= 0)
-    return `at ${seen.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
-  if (days === 1) return "yesterday";
-  if (days < 7) return seen.toLocaleDateString(undefined, { weekday: "long" });
-  return seen.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }

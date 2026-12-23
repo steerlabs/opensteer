@@ -12,6 +12,7 @@ import {
 import { SentenceText } from "../../../ui/address-text.js";
 import { presentFailure } from "../../use-action.js";
 import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
+import { Notice } from "../../notice.js";
 
 /**
  * What only a chat has beside any connected agent's page: where it listens, who can give it
@@ -57,15 +58,11 @@ export function ChatFactsSection({
   };
   return (
     <>
-      {facts.ended ? (
-        <p className="notice" role="status">
-          {facts.ended}
-        </p>
-      ) : null}
+      {facts.ended ? <Notice live>{facts.ended}</Notice> : null}
       {facts.unknownReplies ? (
-        <p className="notice notice--warn" role="note">
+        <Notice live tone="caution">
           {facts.unknownReplies}
-        </p>
+        </Notice>
       ) : null}
       <SettingsGroup heading={agentWords("chat.where.title")} headingId="chat-where">
         <SettingsRow title={<SentenceText parts={facts.whereParts} />} />

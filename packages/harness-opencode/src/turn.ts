@@ -8,6 +8,7 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  contextMeasurement,
   generatedImage,
   ProviderRetryTracker,
   SubagentNodes,
@@ -49,6 +50,7 @@ interface ToolCall {
   sessionId: string;
   status: "streaming" | "running" | "completed";
   input?: Record<string, unknown>;
+  output?: string;
 }
 
 interface JobHold {
@@ -532,6 +534,18 @@ export class OpencodeTurn {
     const call = this.calls.get(id);
     if (!call) return undefined;
     this.retry.recover(call.sessionId);
+    if (
+      call.name === "shell" &&
+      call.status === "running" &&
+      typeof metadata?.output === "string"
+    ) {
+      const previous = call.output ?? "";
+      const text = metadata.output.startsWith(previous)
+        ? metadata.output.slice(previous.length)
+        : metadata.output;
+      call.output = metadata.output;
+      if (text) this.#publish({ type: "tool.delta", data: { callId: id, text } });
+    }
     if (call.name === "subagent" && typeof metadata?.sessionID === "string") {
       const child = metadata.sessionID;
       this.nodes.update(child, {
@@ -585,6 +599,12 @@ export class OpencodeTurn {
       this.#finishImage(metadata.jobID);
       return;
     }
+    const exitCode =
+      call.name === "shell" &&
+      typeof metadata?.exit === "number" &&
+      Number.isSafeInteger(metadata.exit)
+        ? metadata.exit
+        : undefined;
     const output = content.flatMap<Record<string, string>>((item) => {
       if (item.type === "text") return [{ type: "text", text: item.text ?? "" }];
       if (item.type === "file" && item.mime?.startsWith("image/") && item.uri) {
@@ -597,8 +617,14 @@ export class OpencodeTurn {
       data: {
         callId: id,
         nodeId,
-        isError: error !== undefined,
-        output: toolOutputWithImages(error?.message ?? output, this.imageStore),
+        isError: error !== undefined || Boolean(exitCode),
+        output: {
+          ...toolOutputWithImages(
+            error?.message ?? (output.length ? output : (call.output ?? output)),
+            this.imageStore,
+          ),
+          ...(exitCode === undefined ? {} : { exitCode }),
+        },
       },
     });
   }
@@ -630,6 +656,9 @@ export class OpencodeTurn {
   noteUsage(sessionId: string, messageId: string, tokens?: Tokens, cost?: number): void {
     if (!tokens || this.#usageMessages.has(messageId)) return;
     this.#usageMessages.add(messageId);
+    const used = tokens.input + tokens.cache.read + tokens.cache.write + tokens.output;
+    if (sessionId === this.root && Number.isSafeInteger(used) && used > 0)
+      this.#publish(contextMeasurement(used));
     const usage = this.#usage.get(sessionId) ?? emptyUsage();
     this.#usage.set(sessionId, usage);
     for (const total of [usage, this.#total]) {

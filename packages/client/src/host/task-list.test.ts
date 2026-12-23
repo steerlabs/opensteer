@@ -6,8 +6,10 @@ import {
   harnessUsageLimitFailureCode,
   idleTaskWork,
   TabIdSchema,
+  PendingRequestViewSchema,
   ThreadIdSchema,
   WaitingRequestSchema,
+  type ThreadId,
   type ThreadStatus,
   type WaitingRequest,
 } from "@opensteer/core";
@@ -23,9 +25,10 @@ import {
 } from "./client.js";
 import {
   askTarget,
-  attentionCount,
-  attentionKnown,
-  attentionTarget,
+  asksKnown,
+  asksWithoutRow,
+  waitingTarget,
+  type RequestTarget,
   doneTaskList,
   heldThread,
   listedRowThreadId,
@@ -61,6 +64,18 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("moves a snoozed row out of its group until the Home wakes it", () => {
+  const task = entry(1, "Review", "idle", 1, 1);
+  const snoozed = taskList(
+    snapshot([{ ...task, thread: { ...task.thread, snoozedUntil: hoursAgo(1) } }]),
+  );
+  expect(snoozed.open).toEqual([]);
+  expect(snoozed.snoozed.map((row) => row.title)).toEqual(["Review"]);
+  const awake = taskList(snapshot([task]));
+  expect(awake.snoozed).toEqual([]);
+  expect(awake.open[0]?.title).toBe("Review");
+});
+
 it("keeps unchanged TaskRow objects across machine presence updates", () => {
   const initial = {
     ...snapshot([entry(1, "Working", "running", 1, 1), entry(2, "Done working", "idle", 2, 2)]),
@@ -84,7 +99,7 @@ it("keeps unchanged TaskRow objects across machine presence updates", () => {
     waitingRequests: [asking(1, "Confirm the change")],
   });
   expect(changed.open[0]).not.toBe(before.open[0]);
-  expect(changed.open[0]?.tone).toBe("needs-you");
+  expect(changed.open[0]?.tone).toBe("asking");
   expect(changed.open[1]).toBe(before.open[1]);
 });
 
@@ -143,7 +158,6 @@ it("uses live work first, then the task status, without adding stalled children 
     ["Live children", "working"],
   ]);
   expect(list.running).toBe(2);
-  expect(attentionCount(source.waitingRequests)).toBe(0);
   expect(taskAttention(source)).toEqual([]);
 });
 
@@ -266,7 +280,7 @@ describe("taskList", () => {
       const row = list.open[0];
       expect(row).toMatchObject({
         threadId: ancestor.thread.id,
-        tone: "needs-you",
+        tone: "asking",
         line: "Choose an option",
       });
       expect(list.open.some(({ threadId }) => threadId === worker.thread.id)).toBe(false);
@@ -313,12 +327,7 @@ describe("taskList", () => {
       "Older running",
       "Asks the reader",
     ]);
-    expect(list.open.map((row) => row.tone)).toEqual([
-      "working",
-      "waiting",
-      "working",
-      "needs-you",
-    ]);
+    expect(list.open.map((row) => row.tone)).toEqual(["working", "waiting", "working", "asking"]);
     expect(list.open[3]!.line).toBe("Pick a night");
     expect(list.pinned).toEqual([]);
   });
@@ -332,7 +341,7 @@ describe("taskList", () => {
     const order = (waiting: readonly WaitingRequest[]) =>
       titles(taskList(snapshot(entries, { waiting })).open);
     const asked = taskList(snapshot(entries, { waiting: [asking(1, "Pick a night")] }));
-    expect(asked.open.map(({ tone }) => tone)).toEqual(["working", "waiting", "needs-you"]);
+    expect(asked.open.map(({ tone }) => tone)).toEqual(["working", "waiting", "asking"]);
     expect(order([])).toEqual(["Newest", "Middle", "Oldest"]);
     expect(order([asking(1, "Pick a night")])).toEqual(["Newest", "Middle", "Oldest"]);
     expect(order([asking(1, "Pick a night"), asking(2, "Approve the reply")])).toEqual([
@@ -757,9 +766,9 @@ describe("doneTaskList", () => {
 it("keeps an asking task visible when its decision is outside the loaded page", () => {
   const task = entry(999, "Waiting for approval", "idle", 1, 1);
   const state = snapshot([{ ...task, thread: { ...task.thread, pendingRequests: 1 } }]);
-  const rows = taskList({ ...state, needsYou: { ...base.needsYou!, entries: [] } });
+  const rows = taskList({ ...state, waitingRequests: [] });
   expect([...rows.open, ...rows.done].find((row) => row.threadId === task.thread.id)?.tone).toBe(
-    "needs-you",
+    "asking",
   );
 });
 
@@ -1033,80 +1042,155 @@ describe("where the person answers what waits on them", () => {
     request.originatingConnectionId === mockAgentWorkAgents.waiting;
   const taskAsk = ({ request }: WaitingRequestView) => request.originatingThreadId !== null;
 
-  it("names the person's own task first, in the order Tasks lists them", async () => {
+  it("goes to the ask a notification names while it waits, and nowhere once it does not", async () => {
     const { snapshot } = await home();
-    expect(snapshot.waitingRequests.some(agentAsk)).toBe(true);
-    const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-    const listed = taskList(snapshot).open.find((row) => asks.has(row.threadId))!;
-    expect(attentionTarget(snapshot)).toEqual({
-      kind: "task",
-      threadId: listed.threadId,
-      requestId: asks.get(listed.threadId)!.requestId,
-    });
-  });
-
-  it("opens a connected agent's view when only an agent asks, as the count does", async () => {
-    const { snapshot: all } = await home();
-    const snapshot: HostSnapshot = {
-      ...all,
-      waitingRequests: all.waitingRequests.filter(agentAsk),
-    };
-    expect(attentionCount(snapshot.waitingRequests)).toBe(1);
-    // An agent's ask is never a task's: Tasks has nothing waiting.
-    expect(taskAttention(snapshot)).toEqual([]);
-    expect(attentionTarget(snapshot)).toEqual({
-      kind: "agent",
-      connectionId: mockAgentWorkAgents.waiting,
-      requestId: mockAgentOperationRequestId,
-    });
-    expect(attentionTarget({ ...snapshot, waitingRequests: [] })).toBeNull();
-  });
-
-  it("opens Needs you for the Home's own ask, after any agent's", async () => {
-    const { snapshot: all } = await home();
-    const asked = all.waitingRequests.find(agentAsk)!;
-    const homes: WaitingRequestView = {
-      ...asked,
-      request: {
-        ...asked.request,
-        id: "req_home" as never,
-        originatingConnectionId: null,
-        agentOperation: undefined,
-      },
-    };
-    expect(attentionTarget({ ...all, waitingRequests: [homes] })).toEqual({
-      kind: "home",
-      requestId: "req_home",
-    });
-    expect(attentionTarget({ ...all, waitingRequests: [homes, asked] })).toMatchObject({
-      kind: "agent",
-    });
-  });
-
-  it("goes where a notification's ask is while it waits, else to the first", async () => {
-    const { snapshot } = await home();
-    expect(attentionTarget(snapshot, mockAgentOperationRequestId)).toEqual({
+    expect(waitingTarget(snapshot, mockAgentOperationRequestId)).toEqual({
       kind: "agent",
       connectionId: mockAgentWorkAgents.waiting,
       requestId: mockAgentOperationRequestId,
     });
     const task = snapshot.waitingRequests.find(taskAsk)!;
-    expect(attentionTarget(snapshot, task.request.id)).toMatchObject({
+    expect(waitingTarget(snapshot, task.request.id)).toMatchObject({
       kind: "task",
       requestId: task.request.id,
     });
-    // Answered elsewhere already: the first that still waits.
-    expect(attentionTarget(snapshot, "req_answered")).toEqual(attentionTarget(snapshot));
-    // The agent's ask a notification named was answered on another device: not its view, which
-    // asks nothing now, but the first ask still waiting, a task's; with none left, nowhere.
-    const answered = {
-      ...snapshot,
-      waitingRequests: snapshot.waitingRequests.filter((entry) => !agentAsk(entry)),
+    expect(waitingTarget(snapshot, "req_answered")).toBeNull();
+  });
+
+  /**
+   * Everything that can ask (`validateRequestInvariants` admits exactly these origins), each with
+   * the one place the person is told of it: the row of a task in the list, or a pop-up that stays
+   * until it is answered. An origin in neither would wait unseen.
+   */
+  it("tells the person of an ask from every origin, in exactly one place", async () => {
+    const { snapshot } = await home();
+    const listed = taskList(snapshot).open.find(({ done }) => !done)!.threadId as ThreadId;
+    const ask = snapshot.waitingRequests.find(taskAsk)!;
+    const worker = createId("thread");
+    const unlisted = createId("thread");
+    const none = {
+      originatingRunId: null,
+      originatingOccurrenceId: null,
+      originatingWatchActivationId: null,
+      originatingConnectionId: null,
+      originatingHomeKey: null,
+      originatingThreadId: null,
+      originatingNodeId: undefined,
+      mode: "durable" as const,
+      kind: "person.question" as const,
+      payload: { kind: "person.question" as const },
+      agentOperation: undefined,
     };
-    expect(attentionTarget(answered, mockAgentOperationRequestId)).toMatchObject({ kind: "task" });
-    expect(
-      attentionTarget({ ...snapshot, waitingRequests: [] }, mockAgentOperationRequestId),
-    ).toBeNull();
+    const occurrence = createId("triggerOccurrence");
+    const watch = createId("triggerWatchActivation");
+    type Origin = Partial<WaitingRequestView["request"]>;
+    const cases: readonly (readonly [
+      string,
+      Origin,
+      Partial<WaitingRequestView>,
+      { readonly row: string } | { readonly target: RequestTarget["kind"] },
+    ])[] = [
+      [
+        "a task's own Run",
+        { originatingRunId: createId("run"), originatingThreadId: listed },
+        {},
+        { row: listed },
+      ],
+      [
+        "a subagent inside a task's Run",
+        {
+          originatingRunId: createId("run"),
+          originatingThreadId: listed,
+          originatingNodeId: createId("executionNode"),
+        },
+        {},
+        { row: listed },
+      ],
+      [
+        "work a task handed out",
+        { originatingRunId: createId("run"), originatingThreadId: worker },
+        {
+          assignments: [
+            {
+              id: createId("delegation"),
+              parentThreadId: listed,
+              workerThread: { id: worker, title: "Helper" },
+            },
+          ],
+        },
+        { row: listed },
+      ],
+      [
+        "a task linked under another",
+        { originatingRunId: createId("run"), originatingThreadId: worker },
+        { presentation: { threadId: listed, workerThread: { id: worker, title: "Monitor" } } },
+        { row: listed },
+      ],
+      [
+        "an automation in a task",
+        { originatingOccurrenceId: occurrence, originatingThreadId: listed },
+        {},
+        { row: listed },
+      ],
+      [
+        "an automation with no task in the list",
+        { originatingOccurrenceId: occurrence, originatingThreadId: unlisted },
+        {},
+        { target: "task" },
+      ],
+      [
+        "a watch in a task",
+        { originatingWatchActivationId: watch, originatingThreadId: listed },
+        {},
+        { row: listed },
+      ],
+      [
+        "a watch with no task in the list",
+        { originatingWatchActivationId: watch, originatingThreadId: unlisted },
+        {},
+        { target: "task" },
+      ],
+      [
+        "a background job or a voice call",
+        { originatingRunId: createId("run"), originatingThreadId: unlisted },
+        {},
+        { target: "task" },
+      ],
+      [
+        "a connected agent",
+        { originatingConnectionId: mockAgentWorkAgents.waiting },
+        {},
+        { target: "agent" },
+      ],
+      [
+        "the Home in a task",
+        { originatingHomeKey: "auth:x", originatingThreadId: listed },
+        {},
+        { row: listed },
+      ],
+      ["the Home itself", { originatingHomeKey: "schedule" }, {}, { target: "home" }],
+    ];
+    for (const [name, origin, around, place] of cases) {
+      const request = PendingRequestViewSchema.parse({ ...ask.request, ...none, ...origin });
+      const waiting = { ...ask, assignments: [], presentation: null, ...around, request };
+      const source = { ...snapshot, waitingRequests: [waiting] };
+      const rows = taskAttention(source).map(({ threadId }) => threadId);
+      const apart = asksWithoutRow(source).map((entry) => entry.request.id);
+      if ("row" in place) {
+        expect(rows, name).toEqual([place.row]);
+        expect(apart, name).toEqual([]);
+        const row = taskList(source).open.find(({ threadId }) => threadId === place.row);
+        expect(row?.tone, name).toBe("asking");
+        expect(waitingTarget(source, request.id), name).toMatchObject({
+          kind: "task",
+          threadId: place.row,
+        });
+      } else {
+        expect(rows, name).toEqual([]);
+        expect(apart, name).toEqual([request.id]);
+        expect(waitingTarget(source, request.id)?.kind, name).toBe(place.target);
+      }
+    }
   });
 
   it("answers each ask where who asked it is: its task, its agent's view, or Home", async () => {
@@ -1129,10 +1213,10 @@ describe("where the person answers what waits on them", () => {
 
   it("knows where to go only once both tasks and the asks the Home states now are read", async () => {
     const { snapshot } = await home();
-    expect(attentionKnown(snapshot)).toBe(true);
+    expect(asksKnown(snapshot)).toBe(true);
     // Tasks arrive with the shell, before the asks are read: not yet.
-    expect(attentionKnown({ ...snapshot, waitingRequestsCurrent: false })).toBe(false);
-    expect(attentionKnown({ ...snapshot, tasks: null })).toBe(false);
+    expect(asksKnown({ ...snapshot, waitingRequestsCurrent: false })).toBe(false);
+    expect(asksKnown({ ...snapshot, tasks: null })).toBe(false);
   });
 
   it("never lists a connected agent's work in Tasks or Done", async () => {

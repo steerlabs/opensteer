@@ -38,7 +38,7 @@ export const transcriptRunColumns = [
   >`report_context -> 'executionChange'`.as("executionChange"),
   sql<
     number | null
-  >`case when initial_context ->> 'finalized' = 'true' then jsonb_array_length(initial_context -> 'messageIds') end`.as(
+  >`case when initial_context ->> 'finalized' = 'true' then jsonb_array_length(initial_context -> 'messageIds') - coalesce(jsonb_array_length(initial_context -> 'activity'), 0) end`.as(
     "carriedMessages",
   ),
   "status",

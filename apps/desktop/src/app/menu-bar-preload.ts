@@ -29,9 +29,6 @@ const bridge: OpensteerMenuBarBridge = Object.freeze<OpensteerMenuBarBridge>({
   stop: async () => {
     await ipcRenderer.invoke(menuBarChannels.stop);
   },
-  openNeedsYou: async (deploymentId) => {
-    await ipcRenderer.invoke(menuBarChannels.openNeedsYou, z.string().min(1).parse(deploymentId));
-  },
   openSettings: async () => {
     await ipcRenderer.invoke(menuBarChannels.openSettings);
   },

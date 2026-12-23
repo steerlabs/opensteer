@@ -2,7 +2,7 @@ import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMe
 import { TranscriptMedia } from "../markdown/transcript-media.js";
 import { TranscriptVisual } from "../markdown/transcript-visual.js";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
-import { clientIssue, clientIssueActions } from "@opensteer/client/feedback";
+import { clientIssue, feedbackActions } from "@opensteer/client/feedback";
 import type { HostClient } from "@opensteer/client/host";
 import { AttachmentIdSchema, type ArtifactContentPart } from "@opensteer/core";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
@@ -114,7 +114,7 @@ function SentChip(props: {
       .catch((error: unknown) => {
         const issue = clientIssue(error, { operation: "read", label: "this attachment" });
         if (issue !== null)
-          setLine(issueLine(issue, key, { label: clientIssueActions.tryAgain, onPress: open }));
+          setLine(issueLine(issue, key, { label: feedbackActions.tryAgain, onPress: open }));
       })
       .finally(() => setOpening(false));
   };

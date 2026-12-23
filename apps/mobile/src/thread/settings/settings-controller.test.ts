@@ -2,6 +2,7 @@ import {
   HarnessAccentColorSchema,
   ThreadAccessModeSchema,
   type ExecutionPreferences,
+  type ThreadAccessMode,
 } from "@opensteer/core";
 import {
   FAVORITES_BROWSER_ID,
@@ -125,13 +126,8 @@ function build(
     preferences: noPreferences,
     query: "",
     step: { kind: "engines" },
-    subject: {
-      kind: "thread",
-      thread: thread(current, {
-        providerSessionId: "session",
-        continuationIdentity: { continuationKey: "current", driverKind: "codex" },
-      }),
-    },
+    accessMode: "full-access",
+    subject: { kind: "thread", selection: thread(current), thread: thread(current) },
     ...overrides,
   });
 }
@@ -181,27 +177,29 @@ describe("Thread model picker", () => {
     expect(picker.models).toEqual([]);
     expect(picker.accounts[0]?.selected).toBe(true);
   });
-  it("marks incompatible models as starting fresh", () => {
-    const picker = build(
-      [
-        primary,
-        placement({
-          account: "Claude",
-          harness: "claude",
-          driver: "claude",
-          continuationKey: "other",
-          models: [gpt],
-        }),
-      ],
-      gpt,
-      {
-        step: {
-          kind: "engines",
-          driverKind: claude.driverKind as import("@opensteer/core").HarnessId,
-        },
-      },
-    );
-    expect(picker.models[0]?.detail).toContain("Transfers context");
+  it("names the mode another engine would run in, and greys out one that would need more", () => {
+    const row = (accessModes: ThreadPlacementOption["accessModes"], accessMode: ThreadAccessMode) =>
+      build([primary, { ...claude, accessModes }], gpt, {
+        accessMode,
+        step: { kind: "engines", driverKind: "claude" },
+      }).models[0];
+    expect(row(["approval-required"], "full-access")).toMatchObject({
+      title: "GPT · Supervised",
+      unavailable: null,
+    });
+    expect(row(["full-access"], "full-access")).toMatchObject({ title: "GPT", unavailable: null });
+    expect(row(["full-access"], "approval-required")?.unavailable).toMatch(/Supervised/u);
+  });
+  it("lists a model its account cannot run now, with the reason, after those it can", () => {
+    const signedOut = {
+      ...model("openai", "sol", "Sol"),
+      unavailableReason: "Sign in to use Sol.",
+    };
+    const picker = build([{ ...primary, unavailableModels: [signedOut] }], gpt);
+    expect(picker.models.map(({ title, unavailable }) => [title, unavailable])).toEqual([
+      ["GPT", null],
+      ["Sol", "Sign in to use Sol."],
+    ]);
   });
   it("uses shared ladder and switch settings", () => {
     const configured = model("openai", "gpt", "GPT", [
@@ -224,52 +222,11 @@ describe("Thread model picker", () => {
       { kind: "switch", on: false },
     ]);
   });
-  it("disables changes for ownership, archived threads and connectivity, never for a reply", () => {
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        mutationOwner: "settings",
-        kind: "thread",
-        thread: thread(gpt),
-      }),
-    ).toBe("Updating thread settings…");
-    // A reply in progress keeps its settings, so a change waits for nothing.
-    for (const purpose of ["task", "voice"] as const)
-      expect(
-        settingsDisabledReason({
-          canRespond: true,
-          mutationOwner: null,
-          kind: "thread",
-          thread: thread(gpt, { purpose }),
-        }),
-      ).toBeNull();
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        mutationOwner: "message",
-        kind: "thread",
-        thread: thread(gpt),
-      }),
-    ).toContain("pending message");
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        mutationOwner: "request",
-        kind: "thread",
-        thread: thread(gpt),
-      }),
-    ).toContain("response");
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        mutationOwner: null,
-        kind: "thread",
-        thread: thread(gpt, { status: "archived" }),
-      }),
-    ).toBe("This thread is archived.");
-    expect(settingsDisabledReason({ canRespond: true, kind: "draft" })).toBeNull();
-    expect(settingsDisabledReason({ canRespond: false, kind: "draft" })).toBe(
-      "Reconnect to choose thread settings.",
+  it("holds the picker only for an archived task, never for a reply", () => {
+    for (const status of ["idle", "running"] as const)
+      expect(settingsDisabledReason(thread(gpt, { status }))).toBeNull();
+    expect(settingsDisabledReason(thread(gpt, { status: "archived" }))).toBe(
+      "This thread is archived.",
     );
   });
 });
@@ -442,7 +399,7 @@ describe("Thread model picker sections", () => {
       direct,
       { now },
     );
-    expect(picker.menu.updateRequiredModels).toHaveLength(1);
+    expect(picker.menu.updatesRequired).toHaveLength(1);
     expect(picker.models.some(({ title }) => title === "GPT-7")).toBe(false);
   });
 });
@@ -495,7 +452,7 @@ describe("what the account looked at needs", () => {
     });
     expect(picker.models.map(({ title }) => title)).toEqual(["GPT"]);
     expect(build([{ ...refused, setupAvailable: false }], gpt).recovery?.action?.label).toBe(
-      "Check again",
+      "Try again",
     );
     expect(
       build([{ ...refused, harnessAuthenticationAllowed: false }], gpt).recovery?.action,

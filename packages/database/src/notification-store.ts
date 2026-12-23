@@ -488,7 +488,7 @@ async function requestCandidates(
   if (!title) return [];
   const body =
     plainTextExcerpt(requestTitleText(request.presentation), notificationBodyMaxCharacters) ??
-    "Opensteer needs your answer";
+    "Input needed";
   return recipients.map(({ id: userId }) => ({
     body,
     connectionId: lineageConnectionId,
@@ -615,11 +615,10 @@ async function replyCandidates(
   if (!content.success) return [];
   let previewContent: readonly ContentPart[] = content.data;
   if (addressed === undefined && change.runId !== null) {
-    const hasRichParts = content.data.some((part) => part.type !== "text");
     const text = content.data
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
-    if (isThinReply(text, hasRichParts)) {
+    if (isThinReply(text)) {
       const answer = await runNotificationAnswer(
         transaction,
         { id: change.runId, threadId: change.threadId },
@@ -767,7 +766,7 @@ async function connectionTitle(
     .where("id", "=", connectionId)
     .executeTakeFirst();
   if (!connection) return null;
-  return plainTextExcerpt(connection.label, notificationTitleMaxCharacters) ?? "Opensteer";
+  return plainTextExcerpt(connection.label, notificationTitleMaxCharacters) ?? "Connected agent";
 }
 
 async function threadTitle(
@@ -782,7 +781,7 @@ async function threadTitle(
     .executeTakeFirst();
   if (!thread) return null;
   if (thread.purpose === "voice") return "Opensteer";
-  return plainTextExcerpt(thread.title, notificationTitleMaxCharacters) ?? "Opensteer";
+  return plainTextExcerpt(thread.title, notificationTitleMaxCharacters) ?? "Task";
 }
 
 function failureBody(message: string): string {

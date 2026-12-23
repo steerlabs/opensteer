@@ -34,7 +34,7 @@ const artifactDirectory = path.resolve(
 const devicesPath = "/settings/devices?mock-cloud=none&mock-iphone-setup";
 /** What can run past its box sideways. */
 const boxes =
-  ".dialog__body,.dialog__footer,.settings-content,.device-uses,.option-row,.setup-stage,.device-finish-bar";
+  ".dialog__body,.dialog__footer,.settings-content,.device-uses,.option-row,.setup-stage,.pop-up";
 
 const { checks, check, abort } = journeyChecks();
 
@@ -120,7 +120,7 @@ try {
           await signIn(page, "Jo’s Pixel", "android");
           await page.getByText("Jo’s Pixel is added").waitFor();
           // The dialog says it joined, so the passing notice must not say it too.
-          const notices = await page.locator(".device-finish-bar").count();
+          const notices = await page.locator(".pop-up").count();
           expectThat({ notices }, notices === 0, "the joined notice shows over Add a phone");
           await shot("joined");
           await button("Set up screen control").click();
@@ -267,11 +267,11 @@ try {
             .click();
           await page.locator(".dialog--large").waitFor({ state: "detached" });
           await signIn(page, "Kim’s iPhone", "ios");
-          const bar = page.locator(".device-finish-bar");
+          const bar = page.locator(".pop-up");
           await bar.getByText("Kim’s iPhone joined").waitFor();
           const actions = await bar.locator("a, button").allInnerTexts();
           await shot("notice");
-          await bar.getByRole("link", { name: "View" }).click();
+          await bar.getByRole("button", { name: "View" }).click();
           await page.locator(".device-page__name", { hasText: "Kim’s iPhone" }).waitFor();
           await bar.waitFor({ state: "detached" });
           expectThat({ errors }, errors.length === 0, "the page threw");

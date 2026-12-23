@@ -238,7 +238,7 @@ export class CodexAppServer {
             optOutNotificationMethods: [...codexOptedOutNotifications],
             requestAttestation: false,
           },
-          clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+          clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
         },
         { log: options.log },
       );

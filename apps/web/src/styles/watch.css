@@ -141,14 +141,6 @@ button.computer-watch__picture {
   filter: grayscale(0.6);
 }
 
-.computer-watch__failure {
-  margin: 0;
-  padding: var(--space-8) var(--space-12);
-  border-bottom: 1px solid var(--line);
-  color: var(--red);
-  font-size: var(--text-sm);
-}
-
 /* A task's agent using a Mac app, in the middle: who and where under the picture, the apps it
    holds to pick from, and the person's own view of the window to take over. */
 .task-app-watch {

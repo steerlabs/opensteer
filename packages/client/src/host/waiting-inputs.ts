@@ -1,6 +1,10 @@
 import type { MessageEdit, MessageRevisionView } from "@opensteer/core";
 import type { PersonalInputQueue } from "@opensteer/protocol";
 import type { MessageEntry } from "./client.js";
+import { accessModeLabel, nextTaskExecution, sameExecution } from "./composer-execution.js";
+import type { SentExecution } from "./execution-preferences.js";
+import { placementForSelection, sameModel } from "./model-catalog.js";
+import type { ThreadPlacementOption } from "./thread-placement.js";
 import { messageAuthorName } from "./conversation-presentation.js";
 import { messageBody } from "./transcript.js";
 
@@ -42,6 +46,10 @@ interface WaitingInputCommon {
 /** A message in line for the agent: the person's own. */
 export interface WaitingMessage extends WaitingInputCommon {
   readonly kind: "message";
+  /** The AI picked for it. Without one it runs on what the message before it leaves chosen. */
+  readonly execution: SentExecution | null;
+  /** Work left running on the engine it would replace, which it waits for. */
+  readonly waitsForBackgroundWork: boolean;
   /**
    * The next Run takes this message, rather than other work waiting ahead of
    * it or a paused queue: "Up next" rather than "Queued".
@@ -106,11 +114,60 @@ export function waitingInputs(queue: PersonalInputQueue): WaitingInput[] {
         canCancel: item.canCancel,
         canMove: item.canMove,
         canSteer: item.canSteer,
+        execution: input.execution ?? null,
+        waitsForBackgroundWork: input.waitsFor === "background-work",
         kind: "message",
         next: !queue.paused && item === first,
       },
     ];
   });
+}
+
+/**
+ * The AI each waiting message switches the task to, for the rows of one task in the order they
+ * go. A message that runs on what the one before it leaves chosen says nothing.
+ */
+export function waitingSwitches(
+  rows: readonly { readonly key: string; readonly execution: SentExecution | null }[],
+  thread: Parameters<typeof nextTaskExecution>[0],
+  placements: readonly ThreadPlacementOption[],
+): ReadonlyMap<string, string> {
+  const switches = new Map<string, string>();
+  let current = nextTaskExecution({ ...thread, nextExecution: null });
+  for (const { execution, key } of rows) {
+    if (!execution) continue;
+    const next = nextTaskExecution({ ...thread, ...current.selection, ...current }, execution);
+    if (!sameExecution(current, next, placements)) {
+      const placement = placementForSelection(placements, next.selection);
+      const model = placement?.models.find((candidate) =>
+        sameModel(candidate, next.selection.modelSelection),
+      );
+      const label = model?.displayName ?? next.selection.modelSelection.modelId;
+      switches.set(
+        key,
+        next.accessMode === current.accessMode
+          ? label
+          : `${label} · ${accessModeLabel(next.accessMode)}`,
+      );
+    }
+    current = next;
+  }
+  return switches;
+}
+
+/**
+ * Where a waiting message goes when it moves one place: the message it then stands in front of,
+ * null for the back of the line, and undefined when it already stands there.
+ */
+export function waitingMove(
+  inputs: readonly WaitingInput[],
+  messageId: string,
+  direction: "earlier" | "later",
+): string | null | undefined {
+  const at = inputs.findIndex((input) => input.messageId === messageId);
+  if (at < 0) return undefined;
+  if (direction === "earlier") return inputs[at - 1]?.messageId;
+  return at === inputs.length - 1 ? undefined : (inputs[at + 2]?.messageId ?? null);
 }
 
 /** One version in a message's edit history, as its history sheet lists it. */

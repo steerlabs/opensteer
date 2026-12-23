@@ -20,6 +20,7 @@ import {
   type TaskGroupPlacement,
   type TaskPlacement,
   type ThreadSummary,
+  type WaitingRequestView,
 } from "./client.js";
 import { startOfDay } from "./automation-presentation.js";
 import { threadStartWait } from "./thread-activity.js";
@@ -35,9 +36,10 @@ import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery
  * What a task is doing, in the order a reader has to care. `idle`: its Run is still active but
  * nothing of it works (an unawaited command); still under way, not working.
  */
-export type TaskTone = "needs-you" | "working" | "waiting" | "idle" | "failed" | "finished";
+export type TaskTone = "asking" | "working" | "waiting" | "idle" | "failed" | "finished";
 
 export interface TaskRow {
+  readonly snoozedUntil?: string;
   readonly threadId: string;
   readonly originConnectionId?: string;
   readonly title: string;
@@ -101,6 +103,7 @@ export interface TaskSection {
 }
 
 export interface TaskList {
+  readonly snoozed: readonly TaskRow[];
   /** The tasks and groups the person pinned, in the order they put them. */
   readonly pinned: readonly TaskListItem[];
   /**
@@ -137,7 +140,6 @@ const taskListSourceKeys = [
   "tasks",
   "threadVisits",
   "waitingRequests",
-  "needsYou",
   "threads",
   "environments",
   "harnesses",
@@ -226,6 +228,16 @@ export function listedRowThreadId(
   return current?.id ?? threadId;
 }
 
+/** Whether a row of the task list carries this Thread: its own, or a task it sits under. */
+export function hasTaskRow(
+  snapshot: Pick<HostSnapshot, "threads" | "tasks" | "activeTasks" | "doneTasks">,
+  threadId: string,
+): boolean {
+  return listedTasks(mergeTaskEntries(snapshot.tasks?.entries ?? [], snapshot.activeTasks)).has(
+    listedRowThreadId(snapshot, threadId),
+  );
+}
+
 /** A conversation a reader can go back to, by the name they know it by. */
 export interface RequesterLink {
   readonly threadId: string;
@@ -297,6 +309,7 @@ function arrange(
   const rest: TaskListItem[] = [];
   const orderKeys = new Map<string, string>();
   const done: TaskRow[] = [];
+  const snoozed: TaskRow[] = [];
   const { openThreadId, previous } = options;
   const previousRows = taskRows.get(snapshot.tabs);
   const nextRows = new Map<string, TaskRow>();
@@ -309,6 +322,10 @@ function arrange(
     const held = previousRows?.get(next.threadId);
     const row = held && sameTaskRow(held, next) ? held : next;
     nextRows.set(row.threadId, row);
+    if (row.snoozedUntil && !row.done) {
+      snoozed.push(row);
+      continue;
+    }
     if (row.tone === "working") running++;
     if (row.done && !row.unread && !(holdOpen && row.threadId === openThreadId)) {
       done.push(row);
@@ -348,6 +365,7 @@ function arrange(
   done.sort(newestDone);
   return {
     ...parts,
+    snoozed,
     open: listItemRows(drawn),
     groups: drawn.flatMap((item) => (item.kind === "group" ? [item.group] : [])),
     done,
@@ -562,7 +580,7 @@ function rowOf(
     thread.work.tasks.stalled > 0;
   const tone =
     thread.pendingRequests > 0 || asks.length > 0
-      ? "needs-you"
+      ? "asking"
       : taskTone(thread, work, { unprovenStop, usageLimit, unseenFailure, onlyStalledChildren });
   const failureCode =
     tone === "failed"
@@ -577,6 +595,7 @@ function rowOf(
   const place = taskPlaceOf(thread);
   return {
     threadId: thread.id,
+    ...(thread.snoozedUntil ? { snoozedUntil: thread.snoozedUntil } : {}),
     ...(originConnectionId ? { originConnectionId } : {}),
     title: held.title,
     icon: held.icon,
@@ -601,7 +620,7 @@ function rowOf(
               : null) ??
             workLine ??
             "Waiting")
-        : tone === "needs-you" && asks.length === 0
+        : tone === "asking" && asks.length === 0
           ? "Waiting for your answer"
           : taskLine(entry, tone, asks, surface, workLine),
     workLine,
@@ -655,7 +674,7 @@ function taskTone(
     readonly unseenFailure: boolean;
     readonly onlyStalledChildren: boolean;
   },
-): Exclude<TaskTone, "needs-you"> {
+): Exclude<TaskTone, "asking"> {
   if (thread.runStartHoldReason === "previous-stop-unconfirmed") return "waiting";
   if (work.tone === "working") return "working";
   if (thread.status === "waiting") return "waiting";
@@ -678,9 +697,9 @@ function taskLine(
   surface: SurfaceItem | null,
   workLine: string | null,
 ): string {
-  if (tone !== "needs-you" && workLine !== null) return workLine;
+  if (tone !== "asking" && workLine !== null) return workLine;
   switch (tone) {
-    case "needs-you": {
+    case "asking": {
       const [first] = asks;
       const more = new Set(asks.map(({ request }) => request.id)).size - 1;
       const title = first ? requestTitleText(first.request.presentation) : "";
@@ -722,7 +741,7 @@ export function taskTime(row: TaskRow, now: number): string | null {
  */
 export function taskRowLabel(row: TaskRow, now: number = Date.now()): string {
   const title = row.title;
-  const head = row.unread && row.tone !== "needs-you" ? `${title}, unread` : title;
+  const head = row.unread && row.tone !== "asking" ? `${title}, unread` : title;
   if (row.usageLimit) {
     const limit = taskUsageLimitLabel(row.usageLimit, now);
     return `${head}, ${limit[0]!.toLocaleLowerCase()}${limit.slice(1)}`;
@@ -736,7 +755,7 @@ export function taskRowLabel(row: TaskRow, now: number = Date.now()): string {
 
 function stateWord(tone: TaskTone): string | null {
   switch (tone) {
-    case "needs-you":
+    case "asking":
       return "asking";
     case "working":
       return "working";
@@ -754,6 +773,7 @@ function stateWord(tone: TaskTone): string | null {
 /** Whether a row still shows the same Task state. */
 export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
   return (
+    left.snoozedUntil === right.snoozedUntil &&
     left.threadId === right.threadId &&
     left.originConnectionId === right.originConnectionId &&
     left.title === right.title &&
@@ -780,15 +800,6 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
   );
 }
 
-/**
- * How many questions wait on this reader: each pending Request once, however
- * many tasks up its chain it holds up. A badge on the app or a collapsed
- * sidebar shows this number.
- */
-export function attentionCount(waitingRequests: readonly WaitingRequest[]): number {
-  return new Set(waitingRequests.map(({ request }) => request.id)).size;
-}
-
 export interface TaskAttention {
   readonly threadId: string;
   readonly requestId: string;
@@ -813,11 +824,10 @@ export function taskAttention(snapshot: TaskListSource): readonly TaskAttention[
   });
 }
 /**
- * Where the person goes to answer what waits on them. A task's ask opens that task at the
- * Request; a connected agent's opens its agent view; the Home's own, which belongs to no task,
- * opens Needs you, where it is answered in place.
+ * Where the person answers one Request: a task's in that task; a connected agent's in its agent
+ * view; the Home's own, which belongs to neither, on Home.
  */
-export type AttentionTarget =
+export type RequestTarget =
   | { readonly kind: "task"; readonly threadId: string; readonly requestId: string }
   | {
       readonly kind: "agent";
@@ -829,7 +839,7 @@ export type AttentionTarget =
 /** Where one ask is answered, by who asked it (`requestOrigin`). */
 export function askTarget(
   request: Pick<Request, "id" | "originatingThreadId" | "originatingConnectionId">,
-): AttentionTarget {
+): RequestTarget {
   const origin = requestOrigin(request);
   switch (origin.kind) {
     case "task":
@@ -842,52 +852,44 @@ export function askTarget(
 }
 
 /**
- * Whether `attentionTarget` can say where to go: tasks are read, and the asks held are the list
- * the Home states now. Until then nothing can say what waits first, or that nothing does.
+ * Whether what waits, and where, is known: tasks are read, and the asks held are the list the
+ * Home states now. Until then nothing can say an ask is gone, or that no row carries it.
  */
-export function attentionKnown(
+export function asksKnown(
   snapshot: Pick<HostSnapshot, "tasks" | "waitingRequestsCurrent">,
 ): boolean {
   return snapshot.tasks !== null && snapshot.waitingRequestsCurrent;
 }
 
 /**
- * Where to answer `requestId` while it still waits (a notification names it), else the first ask
- * in the order Tasks lists them, else a connected agent's, else the Home's. Drawn from the same
- * asks the count is, so whenever the count says something is waiting, this names where.
+ * Where a waiting ask is answered. One asked by a subagent, or by work a task handed out, is
+ * answered in the task the list shows it under. Null when it no longer waits.
  */
-export function attentionTarget(
-  snapshot: TaskListSource,
-  requestId?: string | null,
-): AttentionTarget | null {
-  const named = requestId
-    ? snapshot.waitingRequests.find(({ request }) => request.id === requestId)
-    : undefined;
-  if (named) {
-    const target = askTarget(named.request);
-    if (target.kind !== "task") return target;
-    // A subagent's ask opens the task Tasks lists that holds it.
-    const listed = listedTasks(
-      mergeTaskEntries(snapshot.tasks?.entries ?? [], snapshot.activeTasks),
-    );
-    const threadId =
-      requestTaskCandidates(named).find((candidate) => listed.has(candidate)) ?? target.threadId;
-    return { ...target, threadId };
-  }
-  const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-  const { open, done } = taskList(snapshot);
-  for (const row of [...open, ...done]) {
-    const ask = asks.get(row.threadId);
-    if (ask) return { kind: "task", threadId: ask.threadId, requestId: ask.requestId };
-  }
-  let home: AttentionTarget | null = null;
-  for (const { request } of snapshot.waitingRequests) {
-    const target = askTarget(request);
-    if (target.kind === "agent") return target;
-    if (target.kind === "home") home ??= target;
-  }
-  return home;
+export function waitingTarget(snapshot: TaskListSource, requestId: string): RequestTarget | null {
+  const waiting = snapshot.waitingRequests.find(({ request }) => request.id === requestId);
+  if (!waiting) return null;
+  const target = askTarget(waiting.request);
+  if (target.kind !== "task") return target;
+  const listed = listedTasks(mergeTaskEntries(snapshot.tasks?.entries ?? [], snapshot.activeTasks));
+  const threadId =
+    requestTaskCandidates(waiting).find((candidate) => listed.has(candidate)) ?? target.threadId;
+  return { ...target, threadId };
 }
+
+/**
+ * The asks no row of the task list says wait: a connected agent's, the Home's own, and one asked
+ * in a task the list does not show, such as an automation's own. With `taskAttention` this is
+ * every waiting ask, each once, so none waits without the person being told where they look.
+ */
+export function asksWithoutRow(snapshot: TaskListSource): readonly WaitingRequestView[] {
+  if (snapshot.waitingRequests.length === 0) return noAsks;
+  const listed = listedTasks(mergeTaskEntries(snapshot.tasks?.entries ?? [], snapshot.activeTasks));
+  return snapshot.waitingRequests.filter(
+    (waiting) => !requestTaskCandidates(waiting).some((candidate) => listed.has(candidate)),
+  );
+}
+
+const noAsks: readonly WaitingRequestView[] = [];
 
 export type TaskWaitingReasonKind =
   | "paused-queue"

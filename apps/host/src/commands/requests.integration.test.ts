@@ -36,7 +36,6 @@ import {
   storedProposal,
   TriggerStore,
   commandSubject,
-  needsYouPage,
 } from "@opensteer/database";
 import {
   describeStore,
@@ -1464,7 +1463,7 @@ describeStore("command Requests at the Home", (it) => {
     });
   });
 
-  it("shows the ask in Needs you, counted, and to no other connected agent", async ({
+  it("lists the ask as waiting, counted, and to no other connected agent", async ({
     storeFixture,
   }) => {
     const { f, database, run, door, rename } = await setup(storeFixture);
@@ -1473,9 +1472,12 @@ describeStore("command Requests at the Home", (it) => {
       rename("Listed", "hin_00000000-0000-4000-8000-000000000301"),
       door(run),
     )) as { requestId: string };
-    const page = await needsYouPage(database, { userId: f.userId });
-    expect(page.count).toBe(page.entries.length);
-    expect(page.entries.map((entry) => entry.request.id)).toContain(proposed.requestId);
+    const page = await new RequestStore(database).waitingOnUserPage({
+      userId: f.userId,
+      limit: 100,
+    });
+    expect(page.window.totalItems).toBe(page.requests.length);
+    expect(page.requests.map(({ request }) => request.id)).toContain(proposed.requestId);
     // Another connected agent cannot answer it, or learn of it.
     const connections = new AgentConnectionStore(database);
     const connect = async (grant: AgentGrant) => {
@@ -2615,6 +2617,7 @@ describeStore("command Requests at the Home", (it) => {
     storeFixture,
   }) => {
     const build = (): UiBuild => ({
+      used: true,
       buildId: `uib_${randomUUID()}`,
       compatible: true,
       platform: "web",
@@ -2628,14 +2631,13 @@ describeStore("command Requests at the Home", (it) => {
       two = build(),
       three = build();
     const web: UiState["platforms"]["web"] = {
-      supportsReview: true,
       active: one,
       builds: [one, two, three],
     };
     const interfaces = async (): Promise<UiState> => ({
       hostApiVersion: 1,
       sourceRevision: null,
-      platforms: { web, mobile: { supportsReview: true, active: null, builds: [] } },
+      platforms: { web, mobile: { active: null, builds: [] } },
     });
     const { store, commandStore, database, run, door, service, approve } = await setup(
       storeFixture,

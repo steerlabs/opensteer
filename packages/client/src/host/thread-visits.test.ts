@@ -195,3 +195,16 @@ it("clears unread for a direct message from an automation or mid-run send", asyn
   expect(f.visitThread).toHaveBeenCalledTimes(2);
   expect(f.visitThread).toHaveBeenLastCalledWith(f.id, laterProgramDirect.createdAt);
 });
+
+it("keeps a manual mark while already open and clears it on the next visit", async () => {
+  const f = fixture();
+  const stop = trackThreadVisits(f.client, f.id);
+  const at = "2026-02-01T00:00:00.000Z";
+  f.change({ threads: [{ ...f.snapshot().threads[0]!, markedUnreadAt: at }] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.visitThread).not.toHaveBeenCalled();
+  stop();
+  disposers.push(trackThreadVisits(f.client, f.id));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.visitThread).toHaveBeenCalledWith(f.id, at);
+});

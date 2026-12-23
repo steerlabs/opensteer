@@ -88,10 +88,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
         style={styles.siteText}
       />
     );
-  const miniDot =
-    standing === null ? null : (
-      <StatusDot size={6} tone={standing === "needs-you" ? "amber" : "green"} />
-    );
+  const miniDot = standing === null ? null : <StatusDot size={6} tone="green" />;
   const miniLine = props.loading ? (
     <ActivityLine inset={space[8]} tone="loading" />
   ) : props.acting || standing === "acting" ? (

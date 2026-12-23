@@ -7,7 +7,6 @@ import { createId, type RunnerId } from "@opensteer/core";
 import { RunnerBootIdSchema, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { expect } from "vitest";
 import { NotificationStore } from "./notification-store.js";
-import { needsYouPage } from "./needs-you-store.js";
 import {
   describeStore,
   enrollTestRunner,
@@ -238,12 +237,6 @@ describeStore("device access Requests", (it) => {
       }),
     ).toBeNull();
 
-    const needsYou = await needsYouPage(f.database, { userId: run.userId });
-    expect(needsYou.count).toBe(2);
-    expect(
-      needsYou.entries.flatMap((entry) => (entry.kind === "request" ? [entry.request.id] : [])),
-    ).toEqual(expect.arrayContaining(both));
-    expect(await f.store.notificationState.attention(run.userId)).toMatchObject({ needsYou: 2 });
     const waiting = await f.store.requests.waitingOnUserPage({ userId: run.userId, limit: 100 });
     expect(waiting.requests.map(({ request }) => request.id).toSorted()).toEqual(both);
     expect(waiting.window.totalItems).toBe(2);
@@ -256,9 +249,9 @@ describeStore("device access Requests", (it) => {
     expect(
       await f.database
         .selectFrom("clientSyncState")
-        .select(["pendingRequestCount", "needsYouCount"])
+        .select(["pendingRequestCount"])
         .executeTakeFirstOrThrow(),
-    ).toEqual({ pendingRequestCount: 2, needsYouCount: 2 });
+    ).toEqual({ pendingRequestCount: 2 });
     const detail = await withPersonalSyncRead(f.database, async (tx) =>
       buildPersonalDetailSnapshot(tx, await authorizedSyncState(tx, run.userId), run.userId, {
         kind: "thread",

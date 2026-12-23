@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
+import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { applyAdmittedTaskStopInterrupt, pauseThreadQueueForStop } from "./command-store.js";
 import { TransactionScopeChanged } from "./connection.js";
 import {
@@ -237,6 +238,7 @@ export function stopTask(
         await projectThreadState(tx, thread.id, new Date());
         await publishThreadSummary(tx, thread.id);
       }
+      await stopBackgroundWorkInTransaction(tx, scope.threadIds);
       const id = createId("command");
       const interrupted: StoppedRun[] = [];
       const interruptCommands: CommandRow[] = [];

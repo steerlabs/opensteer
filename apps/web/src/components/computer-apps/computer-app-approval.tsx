@@ -8,6 +8,7 @@ import type { HostClient } from "@opensteer/client/host";
 import { useId, useState } from "react";
 import { AppMark } from "./app-icons.js";
 import { presentFailure } from "../use-action.js";
+import { InlineFailure, Notice } from "../notice.js";
 
 /** Details live only while this owner is reviewing; no native approval bridge. */
 export function useComputerAppApproval(hostClient: HostClient) {
@@ -39,11 +40,7 @@ function ApprovalDialog(props: {
     <Dialog
       footer={
         <>
-          {props.error ? (
-            <p className="form-actions__error" role="alert">
-              {props.error}
-            </p>
-          ) : null}
+          {props.error ? <InlineFailure>{props.error}</InlineFailure> : null}
           <button
             className="btn btn--ghost"
             disabled={props.busy}
@@ -86,12 +83,7 @@ function ApprovalDialog(props: {
           </li>
         ))}
       </ul>
-      {view.warning ? (
-        <p className="notice notice--warn app-approval__warning">
-          <Icon name="alert-circle" />
-          {view.warning}
-        </p>
-      ) : null}
+      {view.warning ? <Notice tone="caution">{view.warning}</Notice> : null}
       {view.details ? (
         <details className="app-approval__details">
           <summary>

@@ -2,7 +2,7 @@
 
 ## Accounts
 
-Never ask for service secrets in chat, put them in tool arguments or source, or search files for tokens. A plugin account is linked through `access_request` with `ask: { kind: "plugin-account", pluginId, requirement, scope }` and the task's reason; a blocked plugin's `next` gives the exact call. The person picks a new or existing saved account in Needs you; reusing the same provider's saved account for another plugin still needs their consent. Installing a plugin needs no approval; linking an account always does. Asking to remove a link is the `plugins.account.unlink` command, subject to your grant and mode. A declined link means continue without it, and ask again only if the person asks.
+Never ask for service secrets in chat, put them in tool arguments or source, or search files for tokens. A plugin account is linked through `access_request` with `ask: { kind: "plugin-account", pluginId, requirement, scope }` and the task's reason; a blocked plugin's `next` gives the exact call. The person picks a new or existing saved account in the task; reusing the same provider's saved account for another plugin still needs their consent. Installing a plugin needs no approval; linking an account always does. Asking to remove a link is the `plugins.account.unlink` command, subject to your grant and mode. A declined link means continue without it, and ask again only if the person asks.
 
 The account card names the plugin and its author, the declared credential destinations, and whether code receives a real value or a sealed handle. Linking trusts the plugin's code: its setup runs with the account before any tool approval. A changed declaration needs fresh consent.
 

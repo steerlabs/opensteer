@@ -41,6 +41,8 @@ import { AgentHomeSkills } from "./agent-home-skills.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
 import { pluginAccountsPath, pluginPath, pluginsPath } from "./plugin-paths.js";
+import { Notice, InlineFailure } from "../notice.js";
+import { failureSentence } from "@opensteer/client/feedback";
 
 export { pluginAccountsPath, pluginPath, pluginsPath };
 const skillsPath = `${pluginsPath}/skills`;
@@ -53,21 +55,11 @@ export function usePluginEngine(initial: PluginEngineStateView | null) {
 export function EngineNotice({ engine }: { readonly engine: PluginEngineStateView | null }) {
   const notice = pluginEngineNotice(engine);
   if (!notice) return null;
-  return (
-    <p
-      className={`notice ${notice.tone === "error" ? "notice--error" : "notice--accent plugin-engine-notice"}`}
-      role="status"
-    >
-      {notice.tone === "progress" ? (
-        <span aria-hidden className="plugin-engine-notice__dot" />
-      ) : null}
-      <span>
-        {notice.text}
-        {notice.detail ? (
-          <span className="plugin-engine-notice__detail">{notice.detail}</span>
-        ) : null}
-      </span>
-    </p>
+  const said = failureSentence({ title: notice.text, detail: notice.detail ?? null });
+  return notice.tone === "error" ? (
+    <InlineFailure>{said}</InlineFailure>
+  ) : (
+    <Notice live>{said}</Notice>
   );
 }
 

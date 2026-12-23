@@ -234,7 +234,7 @@ function openState(
   assignment: AssignmentSummary,
   waitsOnReader: boolean,
 ): [string, AssignmentTone] {
-  if (waitsOnReader) return [needsYou, "waiting"];
+  if (waitsOnReader) return [asking, "waiting"];
   if (assignment.currentRunStatus === "waiting" || assignment.workerThread.pendingRequests > 0)
     return ["Waiting for approval", "queued"];
   switch (assignment.currentRunStatus) {
@@ -305,7 +305,7 @@ export function taskRowNote(presentation: AssignmentPresentation): AssignmentDet
   return presentation.detail?.kind === "step" ? null : presentation.detail;
 }
 
-const needsYou = "Asking";
+const asking = "Asking";
 
 /**
  * The tasks a conversation handed out that are still going, for its menu: in

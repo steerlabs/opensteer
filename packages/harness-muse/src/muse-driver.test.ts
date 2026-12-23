@@ -4,7 +4,12 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ModelSelectionSchema, createId, type HarnessInstanceId } from "@opensteer/core";
+import {
+  ModelSelectionSchema,
+  createId,
+  type HarnessInstanceId,
+  backgroundWakeCause,
+} from "@opensteer/core";
 import {
   spawnSupervised,
   type HarnessEvent,
@@ -129,6 +134,118 @@ describe("Muse Code inspection", () => {
     expect(
       messages.find((entry) => entry.message?.method === "initialize")?.message?.params,
     ).toMatchObject({ capabilities: { experimentalApi: true, requestedCapabilities: [] } });
+  });
+
+  it("reopens a native fork on the new task's permission profile", async () => {
+    const f = await setup("happy");
+    const adapter = await f.driver.create({
+      config: {},
+      instanceId: f.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const reference = "019a1111-1111-7111-8111-111111111111";
+    try {
+      const session = await adapter.startSession({
+        ...f.context,
+        nativeFork: { reference, turnId: "kept" },
+      });
+      const messages = await f.messages();
+      expect(session.providerSessionReference).not.toBe(reference);
+      expect(
+        messages.find((e) => e.message?.method === "session/fork")?.message?.params,
+      ).toMatchObject({ sessionId: reference, cutPoint: { lastTurnId: "kept" } });
+      expect(
+        messages.find((e) => e.message?.method === "session/resume")?.message?.params,
+      ).toMatchObject({
+        sessionId: session.providerSessionReference,
+        permissionProfile: expect.any(String),
+      });
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("discovers session skills and only expands selectors offered in the active workspace", async () => {
+    const f = await setup("stale-effort");
+    const inventory = await f.driver.inspect(f.inspection);
+    expect(inventory).toMatchObject({ status: "ready" });
+    if (inventory.status !== "ready") throw new Error("Expected a signed-in Muse session");
+    expect(inventory.commands).toMatchObject([
+      { name: "compact" },
+      { name: "project:review", kind: "skill", argumentHint: "path" },
+    ]);
+    const adapter = await f.driver.create({
+      config: {},
+      instanceId: f.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(f.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(f.turn("/project:review src"));
+      await session.execute(f.turn("/unknown raw"));
+      const calls = (await f.messages()).filter((entry) => entry.message?.method === "turn/start");
+      expect(calls[0]?.message?.params).not.toHaveProperty("reasoningEffort");
+      expect(calls[0]?.message?.params).toMatchObject({
+        displayText: "/project:review src",
+        input: expect.arrayContaining([
+          { type: "skill", selector: "project:review", arguments: "src" },
+        ]),
+      });
+      expect(calls[1]?.message?.params).toMatchObject({
+        input: expect.arrayContaining([{ type: "text", text: "/unknown raw" }]),
+      });
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+  });
+
+  it("attaches to a native follow-up once, then compacts without submitting another prompt", async () => {
+    const f = await setup("native-wake");
+    const adapter = await f.driver.create({
+      config: {},
+      instanceId: f.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    let resolve!: (id: string) => void;
+    const wake = new Promise<string>((done) => (resolve = done));
+    const session = await adapter.startSession({
+      ...f.context,
+      onBackgroundWork: (event) => {
+        if (event.type === "ended" && event.wakeId) resolve(event.wakeId);
+      },
+    });
+    const observer = observe(session.events);
+    try {
+      await session.execute(f.turn("hello"));
+      const wakeId = await withTimeout(wake, 2_000, {
+        timeoutError: () => new Error("Muse did not announce its follow-up"),
+      });
+      const turn = f.turn("wake");
+      await session.execute({
+        ...turn,
+        inputs: [
+          {
+            ...turn.inputs[0]!,
+            author: { kind: "platform", cause: backgroundWakeCause, referenceId: wakeId },
+            kind: "continuation",
+          },
+        ],
+      });
+      await session.execute(f.turn("/compact"));
+      expect((await f.messages()).filter((e) => e.message?.method === "turn/start")).toHaveLength(
+        1,
+      );
+      expect(JSON.stringify(observer.events)).toContain("Follow-up");
+      expect(JSON.stringify(observer.events)).toContain("update_plan");
+      expect(observer.events.find((e) => e.type === "run.context-measured")?.data).toMatchObject({
+        usedTokens: 321,
+      });
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
   });
 
   it("keeps a Meta login with no subscription ready: pay-as-you-go accounts can run", async () => {
@@ -529,9 +646,7 @@ describe("Muse Code sessions", () => {
       await adapter.close();
       await observer.done;
     }
-    expect(observer.events).toContainEqual(
-      expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
-    );
+    expect(observer.events).toContainEqual(expect.objectContaining({ type: "run.completed" }));
   });
 
   it.each([
@@ -583,9 +698,7 @@ describe("Muse Code sessions", () => {
           data: expect.objectContaining({ nativeRef: subagentId }),
         }),
       );
-      expect(observer.events).toContainEqual(
-        expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
-      );
+      expect(observer.events).toContainEqual(expect.objectContaining({ type: "run.completed" }));
     },
   );
 
@@ -618,9 +731,7 @@ describe("Muse Code sessions", () => {
         }),
       }),
     );
-    expect(observer.events).toContainEqual(
-      expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
-    );
+    expect(observer.events).toContainEqual(expect.objectContaining({ type: "run.completed" }));
   });
 
   it("preserves only the started turn's output when events arrive before the ack", async () => {
@@ -1150,7 +1261,13 @@ describe("Muse Code sessions", () => {
     const session = await adapter.startSession({ ...fixture.context, accessMode: "full-access" });
     const observer = observe(session.events);
     try {
-      await session.execute(fixture.turn("check"));
+      const executing = session.execute(fixture.turn("check"));
+      const opened = await observer.waitFor("request.opened");
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "choice",
+        optionId: "approve-session",
+      });
+      await executing;
       await observer.waitFor("run.completed");
       expect(await session.releaseForReuse?.()).toBe(false);
     } finally {

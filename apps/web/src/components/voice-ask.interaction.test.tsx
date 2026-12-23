@@ -90,7 +90,7 @@ it("shows what a call asks in the real shell, live on a page with a stable shell
     return "/automations";
   });
   await settle();
-  const island = document.querySelector(".voice-island, .voice-notice");
+  const island = document.querySelector('.voice-island, .composer-notice[data-about="voice"]');
   expect(island).not.toBeNull();
   expect(island!.parentElement!.textContent).not.toContain(title);
 

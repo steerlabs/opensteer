@@ -317,7 +317,7 @@ it("offers Retry over a failed picture, as the page's view does, and subscribes 
   await act(async () => controlled.fail("no-picture"));
   expect(node.querySelector(".viewfinder--still")).not.toBeNull();
   const retry = node.querySelector<HTMLButtonElement>(".viewfinder__retry");
-  expect(retry?.getAttribute("aria-label")).toContain("Retry");
+  expect(retry?.getAttribute("aria-label")).toMatch(/^Try the picture of .* again$/u);
   expect(retry?.closest(".viewfinder")).toBeNull();
   const attaches = controlled.attaches();
   await act(async () => {

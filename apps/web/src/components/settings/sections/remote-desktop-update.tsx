@@ -13,23 +13,22 @@ import { usePageVisible } from "../../../ui-utils.js";
 import { useShell } from "../../app-shell.js";
 import { UpdatePlanRows } from "../../desktop-update-button.js";
 import { Dialog } from "../../dialog.js";
-import { Icon } from "../../icon.js";
 import { SettingsGroup, SettingsRow, type SettingsView } from "../primitives.js";
 import { useHomeComputer } from "../../devices/use-home-computer.js";
+import { Notice } from "../../notice.js";
 
 type RequestAction = Extract<DesktopUpdateAction, { readonly kind: "request" }>;
 
 function ResultNotice({ result }: { readonly result: DesktopUpdateResult | null }) {
   if (result === null) return null;
   return (
-    <p
-      className={result.tone === "attention" ? "notice notice--warn" : "notice"}
-      role="status"
-      aria-live="polite"
+    <Notice
+      icon={result.tone === "attention" ? "alert-circle" : "check"}
+      live
+      tone={result.tone === "attention" ? "caution" : "plain"}
     >
-      <Icon name={result.tone === "attention" ? "alert-circle" : "check"} />
-      <span>{result.text}</span>
-    </p>
+      {result.text}
+    </Notice>
   );
 }
 

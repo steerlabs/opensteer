@@ -193,7 +193,7 @@ describe("agent consent with grants", () => {
     expect(container.querySelector(".agent-who--verified")).toBeNull();
     expect(container.textContent).toContain("It calls itself: “Grok”");
     // Nobody chose to connect it from Opensteer: the warning says so, in place of the Home's own.
-    expect(container.querySelector(".agent-consent__warning")?.textContent).toBe(
+    expect(container.querySelector(".notice--caution")?.textContent).toBe(
       "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
     );
     expect(container.textContent).not.toContain("Returns to");

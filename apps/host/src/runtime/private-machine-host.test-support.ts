@@ -3,6 +3,7 @@ import { createDatabase } from "@opensteer/database";
 import { sql } from "kysely";
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
 import {
+  ModelSelectionSchema,
   createId,
   PendingRequestSchema,
   type EnvironmentId,
@@ -432,7 +433,7 @@ export function acknowledgeCommands(
 
 export interface CallerMachine {
   readonly environmentId: EnvironmentId;
-  readonly harnessInstanceId: string;
+  readonly harnessInstanceId: HarnessInstanceId;
   readonly primary: PrimaryConnection;
   readonly runnerId: RunnerId;
   close(): Promise<void>;
@@ -706,20 +707,18 @@ export async function createCallerThread(
   caller: CallerMachine,
   input: { readonly key: string; readonly title: string },
 ): Promise<ThreadId> {
-  const thread = await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      environmentId: caller.environmentId,
-      harnessInstanceId: caller.harnessInstanceId,
-      idempotencyKey: `${input.key}-thread`,
-      modelSelection: { modelId: "gpt-5.6-sol", options: { effort: "low" }, providerId: "openai" },
-      title: input.title,
-      type: "thread.create",
-    },
-    { headers: host.ownerHeaders },
-  );
-  if (thread.type !== "thread.create") throw new Error("Thread command mismatch.");
+  const thread = await host.store.createThread({
+    createdBy: host.ownerId,
+    environmentId: caller.environmentId,
+    harnessInstanceId: caller.harnessInstanceId,
+    idempotencyKey: `${input.key}-thread`,
+    modelSelection: ModelSelectionSchema.parse({
+      modelId: "gpt-5.6-sol",
+      options: { effort: "low" },
+      providerId: "openai",
+    }),
+    title: input.title,
+  });
   return thread.thread.id;
 }
 

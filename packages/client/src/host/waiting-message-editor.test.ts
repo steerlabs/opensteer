@@ -16,6 +16,7 @@ afterEach(() => {
 function send(mock: MockHostClient, threadId: string, text: string) {
   return mock.dispatch({
     content: [{ text, type: "text" }],
+    delivery: "queue",
     idempotencyKey: `mock-message:${crypto.randomUUID()}`,
     threadId,
     type: "thread.sendMessage",
@@ -32,7 +33,7 @@ async function setup(holdBody?: (response: Response) => Promise<Response>) {
   const { environments, harnesses } = mock.getSnapshot();
   const placement = defaultThreadPlacement(environments, harnesses);
   if (!placement) throw new Error("The mock offers no placement.");
-  const thread = await mock.createThread({
+  const thread = await mock.seedTask({
     accessMode: DEFAULT_THREAD_ACCESS_MODE,
     environmentId: placement.environmentId,
     harnessInstanceId: placement.harnessInstanceId,

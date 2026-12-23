@@ -33,7 +33,7 @@ import {
   type BrowserTabSummary,
 } from "@opensteer/client/host";
 import { Icon } from "../icon.js";
-import { useToastToolbar } from "../toast.js";
+import { usePopUpToolbar } from "../pop-up.js";
 
 /**
  * The page's one row, laid out as a browser's toolbar: the drawer's button
@@ -114,7 +114,7 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   const [editing, setEditing] = useState(false);
   const startEditing = useCallback(() => setEditing(true), []);
   const stopEditing = useCallback(() => setEditing(false), []);
-  const toolbarRef = useToastToolbar();
+  const toolbarRef = usePopUpToolbar();
   const url = activeTab?.url ?? "";
   // A page with no address yet has nothing to name: the address is the point.
   const named =

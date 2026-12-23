@@ -1,4 +1,5 @@
 import {
+  findModel,
   harnessUsageLimitFailureCode,
   selectionForModel,
   type ModelSelection,
@@ -156,11 +157,7 @@ export function usageLimitAlternative(
         // An account its provider refused would only fail the task again.
         !placement.reportedSignedOut &&
         placement.sourceId === current.sourceId &&
-        placement.models.some(
-          (model) =>
-            model.providerId === thread.modelSelection.providerId &&
-            model.modelId === thread.modelSelection.modelId,
-        ) &&
+        findModel(placement.models, thread.modelSelection) !== undefined &&
         canContinueThreadOnPlacement(thread, placement) &&
         // The Home keeps a Thread's access mode across a switch and refuses an engine that
         // cannot enforce it.
@@ -175,10 +172,7 @@ export function usageLimitRecoverySelection(
   placement: ThreadPlacementOption,
   current: ModelSelection,
 ): ExecutionSelection {
-  const model = placement.models.find(
-    (candidate) =>
-      candidate.modelId === current.modelId && candidate.providerId === current.providerId,
-  );
+  const model = findModel(placement.models, current);
   return {
     environmentId: placement.environmentId,
     harnessInstanceId: placement.harnessInstanceId,

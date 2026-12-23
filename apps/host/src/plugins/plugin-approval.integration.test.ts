@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { type AgentGrant, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
+import { ModelSelectionSchema, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
 import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -703,24 +703,19 @@ it(
 
     try {
       // Start a Full-access Run of the person's own (`execution.agentConnection` is null).
-      const createdThread = (await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "thread.create",
-          environmentId: machine.environmentId,
-          harnessInstanceId: machine.harnessInstanceId,
-          idempotencyKey: randomUUID(),
-          modelSelection: {
-            modelId: "gpt-5.6-sol",
-            options: { effort: "low" },
-            providerId: "openai",
-          },
-          title: "Person full-access Run",
-          accessMode: "full-access",
-        } as never,
-        { headers: host.ownerHeaders },
-      )) as { thread: { id: ThreadId } };
+      const createdThread = await host.store.createThread({
+        createdBy: host.ownerId,
+        environmentId: machine.environmentId,
+        harnessInstanceId: machine.harnessInstanceId,
+        idempotencyKey: randomUUID(),
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "gpt-5.6-sol",
+          options: { effort: "low" },
+          providerId: "openai",
+        }),
+        title: "Person full-access Run",
+        accessMode: "full-access",
+      });
       const run = await dispatchCallerRun(host, machine, {
         key: `plugin-run-${randomUUID().slice(0, 8)}`,
         title: "Person full-access Run",

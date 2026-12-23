@@ -8,26 +8,27 @@ import { ComposerShelf } from "./shelf/composer-shelf.js";
 import type { MobileComposerShelf, ShelfPlace } from "./shelf/use-composer-shelf.js";
 
 /**
- * The `+` of a question that takes files: Photo Library and Choose File, as
- * the message field offers them. What is picked goes with the answer in view.
+ * The `+` of a question that takes files, or of a waiting message being edited: Photo Library and
+ * Choose File, as the message field offers them. What is picked goes with the one in view.
  */
 export function AnswerAttachMenu(props: {
   readonly children: ReactNode;
   readonly fieldId: string;
   readonly files: AnswerFiles;
   readonly sending: boolean;
+  readonly to?: "answer" | "message";
 }): ReactNode {
-  const { fieldId, files, sending } = props;
+  const { fieldId, files, sending, to = "answer" } = props;
   const full = files.items.length >= attachmentMessageMaxCount;
   const reason = sending
-    ? "Your answer is on its way."
+    ? `Your ${to} is on its way.`
     : full
-      ? `An answer holds at most ${attachmentMessageMaxCount} files.`
+      ? `${to === "answer" ? "An answer" : "A message"} holds at most ${attachmentMessageMaxCount} files.`
       : null;
   return (
     <NativeMenu
-      accessibilityHint="Attach a photo or file to your answer"
-      accessibilityLabel="Attach to answer"
+      accessibilityHint={`Attach a photo or file to your ${to}`}
+      accessibilityLabel={`Attach to ${to}`}
       disabledReason={reason}
       options={[
         {

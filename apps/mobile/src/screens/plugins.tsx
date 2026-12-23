@@ -29,7 +29,7 @@ import {
 } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
-import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
+import { feedbackActions, presentClientIssue } from "@opensteer/client/feedback";
 import { settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { confirm } from "./confirm.js";
@@ -496,7 +496,7 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
     footer: issue
       ? {
           text: issue.text,
-          link: issue.retry ? { label: clientIssueActions.tryAgain, onPress: list.reload } : null,
+          link: issue.retry ? { label: feedbackActions.tryAgain, onPress: list.reload } : null,
         }
       : {
           text: "Browse plugins reviewed for the catalog. Connect an account to give a plugin access to it.",

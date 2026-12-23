@@ -10,7 +10,7 @@ import { useAppView, usePlugin } from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AppCard } from "./app-card.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import type { WorkspaceNavigation } from "../workspace/navigation.js";
 import { WorkspaceProvider } from "../workspace/workspace-context.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -84,13 +84,13 @@ function inWorkspace(client: MockHostClient) {
   const nav = { showPlace, beginPlaceOperation: () => showPlace } as unknown as WorkspaceNavigation;
   return {
     frame: (card: ReactNode) => (
-      <ToastProvider>
+      <PopUpProvider>
         <MemoryRouter>
-          <WorkspaceProvider attention={0} nav={nav} openDrawer={() => undefined}>
+          <WorkspaceProvider nav={nav} openDrawer={() => undefined}>
             {card}
           </WorkspaceProvider>
         </MemoryRouter>
-      </ToastProvider>
+      </PopUpProvider>
     ),
     setOpen: async (open: boolean) => {
       snapshot = { ...snapshot, tabs: tabStoreFixture(open ? [tab] : []) };
@@ -313,7 +313,7 @@ it("says why an open failed and leaves the running card usable", async () => {
   const button = container.querySelector<HTMLButtonElement>(".app-card__header button")!;
   await act(async () => button.click());
   // A lost or unexplained answer is said honestly, never as the exception's text.
-  expect(document.querySelector(".toast")?.textContent).toContain(
+  expect(document.querySelector(".pop-up")?.textContent).toContain(
     "Couldn't confirm this app opened.",
   );
   expect(container.querySelector("iframe")).toBe(running);

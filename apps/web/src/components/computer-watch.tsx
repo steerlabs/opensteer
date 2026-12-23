@@ -26,7 +26,8 @@ import { handleModalKeyDown } from "./dialog.js";
 import { Icon } from "./icon.js";
 import { PhoneControlBar, ComputerDisplayScreen, useComputerDisplay } from "./phone-display.js";
 import { SurfaceMenu, type SurfaceMenuItem } from "./surface-menu.js";
-import { useToastToolbar } from "./toast.js";
+import { usePopUpToolbar } from "./pop-up.js";
+import { InlineFailure } from "./notice.js";
 
 /** Stops the task holding a computer, wherever a person is looking at it. */
 export function ComputerStopButton({
@@ -105,7 +106,7 @@ export function ComputerWatchView({
   visible: boolean;
   hiddenReason?: DisplayClientDiagnostic["reason"] | undefined;
 }) {
-  const toolbarRef = useToastToolbar();
+  const toolbarRef = usePopUpToolbar();
   const live = useMemo(
     () => watchableSession(machines, { appKey, machineId, sessionId }),
     [appKey, machineId, machines, sessionId],
@@ -228,9 +229,7 @@ export function ComputerWatchView({
     : [];
   const failure =
     stop?.phase === "failed" && live ? (
-      <p className="computer-watch__failure" role="alert">
-        Couldn’t stop. {stop.message}
-      </p>
+      <InlineFailure>{`Couldn’t stop. ${stop.message}`}</InlineFailure>
     ) : null;
   const names = (
     <WatchNames

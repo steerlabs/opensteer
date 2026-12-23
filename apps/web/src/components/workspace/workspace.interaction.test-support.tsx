@@ -1,3 +1,4 @@
+import type { HostApiCommandInput } from "@opensteer/protocol";
 import "fake-indexeddb/auto";
 import { act, Fragment, StrictMode, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,13 +19,14 @@ import {
   placeList,
   type PlaceItem,
 } from "@opensteer/client/host";
+import { mutateBrowserMessageRecord } from "../../host/message-outbox-records.js";
 import { initializeBrowserMessageOutbox } from "../../host/message-outbox.js";
 import { registerMediaPictureSource, type MediaPictureSource } from "../browser/browser-picture.js";
 import { mockPictureSource } from "../browser/mock-picture-source.js";
 
 import { AppRoutes } from "../../app-routes.js";
 import type { AppShell } from "../app-shell.js";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import { composerField, rewrite } from "../composer-editor.test-support.js";
 
 /**
@@ -189,6 +191,19 @@ async function mount(
     read: async (key) => messageRecords.get(key) ?? null,
     write: async (key, value) => void messageRecords.set(key, value),
     remove: async (key) => void messageRecords.delete(key),
+    // In one line with the drafts' own writes, as the browser's one database keeps them.
+    mutate: async (key, change, consumedDraft) => {
+      await mutateBrowserMessageRecord(
+        key,
+        () => {
+          const next = change(messageRecords.get(key) ?? null);
+          if (next === null) messageRecords.delete(key);
+          else messageRecords.set(key, next);
+          return next;
+        },
+        consumedDraft,
+      );
+    },
   });
   // As the app does in mock mode: the mock Home's pictures take the media viewer's path.
   registerMediaPictureSource(
@@ -202,12 +217,12 @@ async function mount(
   act(() =>
     root?.render(
       <Wrapper>
-        <ToastProvider>
+        <PopUpProvider>
           <MemoryRouter initialEntries={[entry]}>
             <History />
             <AppRoutes hostClient={sessionClient ?? client} {...options.shell} />
           </MemoryRouter>
-        </ToastProvider>
+        </PopUpProvider>
       </Wrapper>,
     ),
   );
@@ -458,6 +473,21 @@ export async function pushWithoutRouterState(pathname: string): Promise<void> {
   const target = routerHistory;
   await act(async () => target.push(entry, null));
   await settle();
+}
+
+/** The new tasks this page asks the Home to start from here on, each answered by `answer` if given. */
+export function watchStarts(answer?: () => Promise<never>) {
+  const started =
+    vi.fn<(command: Extract<HostApiCommandInput, { type: "thread.start" }>) => void>();
+  const dispatch = client.dispatch.bind(client);
+  vi.spyOn(client, "dispatch").mockImplementation(((
+    ...args: Parameters<typeof client.dispatch>
+  ) => {
+    if (args[0].type !== "thread.start") return dispatch(...args);
+    started(args[0]);
+    return answer ? answer() : dispatch(...args);
+  }) as typeof client.dispatch);
+  return started;
 }
 
 /** The outbox records this page has saved, as stored: a reload reads exactly these. */

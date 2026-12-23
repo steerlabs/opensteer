@@ -24,6 +24,7 @@ import type { HomeUiSource } from "./home-ui-source.js";
 
 /** The main window, as this needs it: where it is, and loading another page. */
 export interface HomeUiWindow {
+  visible?(): boolean;
   url(): string;
   load(url: string): Promise<void>;
 }
@@ -74,9 +75,8 @@ export function isHomeUiUrl(url: string): boolean {
  *
  * A Home's own UI holds authority only while it is the build served for the
  * attached Home: the moment it stops being that, its origin reaches no Host,
- * bridge or file, and the window is replaced. Whenever a check finds a new
- * active compatible build (or finds none), it applies right away while keeping
- * the window's place. Built-in pages and setup are local navigation. Recovery
+ * bridge or file, and the window is replaced. Remote changes wait for the window to hide,
+ * except for Disconnect and system gates. Built-in pages and setup are local navigation. Recovery
  * only stops the exact version that failed or that we could not switch away from.
  */
 export class DesktopHomeUi {
@@ -91,9 +91,9 @@ export class DesktopHomeUi {
   #preferences: HomeUiPreferences = { lastBuild: {}, recovery: {} };
   readonly #loaded: Promise<void>;
   #activeBuildId: UiBuildId | null = null;
-  #supportsReview = false;
   #restoreBuildId: UiBuildId | null = null;
   #retry: DesktopHomeUiTarget | null = null;
+  #checked = false;
   #window: HomeUiWindow | null = null;
   #attached: DeploymentId | null = null;
   /** The attached Home's build to show, once found and fully cached. */
@@ -197,7 +197,7 @@ export class DesktopHomeUi {
   }
 
   /**
-   * A document of a Home's own UI started (made an admitted bridge call or `/host/` request).
+   * A document of a Home's own UI mounted its app.
    * Signals arriving before the incoming document commits, or belonging to an older document
    * id or preload token, are ignored so an outgoing document cannot mask a broken reload.
    */
@@ -307,10 +307,10 @@ export class DesktopHomeUi {
       ++this.#loadGeneration;
       this.#stopCheck();
       this.#activeBuildId = null;
-      this.#supportsReview = false;
       this.#restoreBuildId = null;
       this.#retry = null;
       this.#attached = deploymentId;
+      this.#checked = false;
       this.#stockPage = null;
       this.#ready = null;
       this.#emit();
@@ -328,23 +328,18 @@ export class DesktopHomeUi {
     if (deploymentId !== null) await this.#check();
   }
 
-  /**
-   * The attached Home's settings changed (e.g. `ui.publish`, `ui.activate`, or
-   * Disconnect revert): check immediately without waiting for the focus throttle,
-   * and apply any build change right away.
-   */
+  async hidden() {
+    await this.#trackSwitch(this.#apply("updated"));
+  }
+
   async homeChanged(deploymentId: DeploymentId): Promise<void> {
     if (this.#disposed || this.#attached !== deploymentId) return;
     await this.#check({ apply: true, rerunIfInFlight: true });
   }
 
-  /**
-   * The window gained focus: show what changed since, and look again at most
-   * once a minute (applying any newer build as soon as it is cached).
-   */
   async focus(): Promise<void> {
     if (this.#disposed || this.#attached === null) return;
-    const applied = this.#trackSwitch(this.#apply("focus"));
+    const applied = this.#window?.visible?.() ? undefined : this.#trackSwitch(this.#apply("focus"));
     const checked =
       this.#now() - this.#lastCheckAt >= this.#checkIntervalMs ? this.#check() : undefined;
     await Promise.all([applied, checked]);
@@ -411,14 +406,6 @@ export class DesktopHomeUi {
     this.#remember(deploymentId, buildId, "unsaved");
     // A document commit cancels old forwarded requests. Start the command on the new document.
     await this.#trackSwitch(this.#apply("menu"));
-    // Older Homes reject conditional commands. Re-read before a legacy write, including
-    // when we only know the selection from disk. Current Homes check it atomically.
-    if (!this.#supportsReview && choice === this.#choice) {
-      const checked = await this.#check({ rerunIfInFlight: true });
-      if (choice !== this.#choice) return "changed";
-      if (this.#activeBuildId === null) return "saved";
-      if (checked === undefined && this.#activeBuildId === buildId) return "unsaved";
-    }
     if (
       choice !== this.#choice ||
       this.#attached !== deploymentId ||
@@ -426,7 +413,7 @@ export class DesktopHomeUi {
     )
       return "changed";
     try {
-      await this.#source(deploymentId).useStandard(this.#supportsReview ? buildId : undefined);
+      await this.#source(deploymentId).select(buildId, null);
       if (choice === this.#choice && this.#activeBuildId === buildId) {
         this.#stopCheck();
         this.#activeBuildId = null;
@@ -450,12 +437,20 @@ export class DesktopHomeUi {
   }
 
   async interfaceSettings(restore = false): Promise<void> {
-    const id = restore ? this.#restoreBuildId : null;
-    const query = id ? "?restoreInterface=" + encodeURIComponent(id) : "";
-    await this.openStandard(
-      "/settings/general" + query + "#settings-general-interface",
-      "settings",
-    );
+    const id = this.#restoreBuildId;
+    const deploymentId = this.#attached;
+    if (restore && id && deploymentId) {
+      try {
+        await this.#source(deploymentId).select(null, id);
+        if ((await this.openHomeUi({ deploymentId, buildId: id })) !== "opened")
+          throw new Error("Couldn’t open the custom interface.");
+      } catch (error) {
+        await this.homeChanged(deploymentId);
+        throw error;
+      }
+      return;
+    }
+    await this.openStandard("/settings/general#settings-general-interface", "settings");
   }
 
   /** The native settings shortcut must never turn into a lasting local UI choice. */
@@ -638,7 +633,6 @@ export class DesktopHomeUi {
     }
     if (!current()) return;
     const web = found.platforms.web;
-    this.#supportsReview = !!web.supportsReview;
     const selected = web.active?.buildId ?? null;
     const recovery = this.#preferences.recovery[deploymentId];
     if (recovery && recovery.buildId !== selected) this.#remember(deploymentId, null);
@@ -646,7 +640,7 @@ export class DesktopHomeUi {
     const restore =
       !selected &&
       web.restoreBuildId &&
-      web.builds.some((b) => b.buildId === web.restoreBuildId && !b.draft && b.compatible)
+      web.builds.some((b) => b.buildId === web.restoreBuildId && !b.revoked && b.compatible)
         ? web.restoreBuildId
         : null;
     if (this.#activeBuildId !== selected || this.#restoreBuildId !== restore) {
@@ -695,12 +689,27 @@ export class DesktopHomeUi {
     if (!current()) return;
     const changed = (this.#ready?.buildId ?? null) !== (ready?.buildId ?? null);
     this.#ready = ready;
-    const removed = ready === null && this.#served !== null;
+    const showing = this.#served?.build.buildId;
+    const revoked = showing && web.builds.some((b) => b.buildId === showing && b.revoked);
+    const removed = this.#served !== null && (revoked || (selected !== null && !build));
+    const initial = !this.#checked;
+    this.#checked = true;
+    if (
+      !initial &&
+      !removed &&
+      this.#window?.visible?.() &&
+      this.#retry === null &&
+      !this.#systemRequired
+    ) {
+      if (!this.#preferences.recovery[deploymentId])
+        this.#remember(deploymentId, ready?.buildId ?? null);
+      return build?.buildId ?? null;
+    }
     if (removed) {
       // Revoke the served UI's authority before reloading the window.
       this.#serve(null);
     }
-    if (apply && (removed || changed)) {
+    if (removed || (apply && changed)) {
       await this.#trackSwitch(this.#apply(removed ? "removed" : "updated"));
     }
     if (!current()) return;

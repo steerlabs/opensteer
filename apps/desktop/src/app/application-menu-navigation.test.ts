@@ -218,20 +218,12 @@ describe("View → Standard Opensteer", () => {
     const deploymentId = createId("deployment") as DeploymentId;
     const id = "uib_" + crypto.randomUUID();
     showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: id, restoreBuildId: null });
-    expect(visible()).toEqual([
-      "Use Standard Interface…",
-      "Interface Settings…",
-      "Reload Opensteer",
-    ]);
+    expect(visible()).toEqual(["Use Standard…", "Interface Settings…", "Reload Opensteer"]);
     expect(find("standard-opensteer").type).not.toBe("checkbox");
     click("standard-opensteer");
     expect(homeUi.useStandard).toHaveBeenCalledOnce();
     showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: null, restoreBuildId: id });
-    expect(visible()).toEqual([
-      "Restore Custom Interface…",
-      "Interface Settings…",
-      "Reload Opensteer",
-    ]);
+    expect(visible()).toEqual(["Use Custom", "Interface Settings…", "Reload Opensteer"]);
     click("restore-opensteer");
     click("interface-settings");
     expect(homeUi.settings.mock.calls).toEqual([[true], [false]]);

@@ -289,7 +289,7 @@ describe("the chats preview", () => {
     try {
       const snapshot = client.getSnapshot();
       const placement = defaultThreadPlacement(snapshot.environments, snapshot.harnesses)!;
-      const created = await client.createThread({
+      const created = await client.seedTask({
         accessMode: "approval-required",
         environmentId: placement.environmentId,
         harnessInstanceId: placement.harnessInstanceId,

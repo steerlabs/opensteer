@@ -26,8 +26,14 @@ export function WaitingEditBar(props: {
   const { draft } = edit;
   const saving = edit.phase === "saving";
   const stuck = edit.gone || draft.conflict !== null || edit.phase === "refused";
+  const { items, settled } = editing.files;
   const ready =
-    props.canRespond && edit.phase === "open" && !edit.gone && waitingDraftSave(draft) !== null;
+    props.canRespond &&
+    edit.phase === "open" &&
+    !edit.gone &&
+    settled &&
+    // An added file is enough of a message, even once every word and part of the old one is gone.
+    (waitingDraftSave(draft) !== null || (items.length > 0 && draft.conflict === null));
   const cancel = (
     <Pressable
       accessibilityRole="button"
@@ -43,10 +49,10 @@ export function WaitingEditBar(props: {
     </Pressable>
   );
   const action = stuck ? (
-    !draft.dirty ? null : (
+    !draft.dirty && items.length === 0 ? null : (
       <AnswerPill
         busy={saving}
-        disabled={saving}
+        disabled={saving || !settled}
         label="Send as new message…"
         onPress={() => void editing.moveToDraft(props.onSendAsNew)}
         tone="primary"

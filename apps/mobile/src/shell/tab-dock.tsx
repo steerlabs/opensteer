@@ -10,8 +10,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
-import { useMenuAttention } from "../navigation-header.js";
-import { attentionPhrase } from "../ui/attention-phrase.js";
+import { useAsking } from "../navigation-header.js";
 import { color, radius } from "../theme.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
@@ -189,7 +188,7 @@ function TabDock(props: {
     transform: rail ? [{ translateY: offset.value }] : [{ translateX: offset.value * direction }],
   }));
   const hostClient = useSelectedHostClient();
-  const asking = useMenuAttention();
+  const asking = useAsking();
   const tabs = {
     current: !taskSelected,
     icon: !taskSelected ? "square.fill.on.square.fill" : "square.on.square",
@@ -221,7 +220,7 @@ function TabDock(props: {
             current={taskSelected}
             icon={taskSelected ? "bubble.left.fill" : "bubble.left"}
             label={taskLabel(thread, asking)}
-            mark={asking > 0 && !taskSelected ? color.amber : null}
+            mark={asking && !taskSelected ? color.amber : null}
             onPress={() => props.onSelect(thread ? "Thread" : "NewTask")}
             testID="tab-dock-home"
           />
@@ -241,9 +240,9 @@ function TabDock(props: {
   );
 }
 
-function taskLabel(thread: boolean, asking: number): string {
+function taskLabel(thread: boolean, asking: boolean): string {
   const label = thread ? "Current task" : "New task";
-  return asking === 0 ? label : `${label}, ${attentionPhrase(asking)}`;
+  return asking ? `${label}, a question is waiting` : label;
 }
 
 interface DockItemProps {

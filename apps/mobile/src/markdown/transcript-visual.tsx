@@ -179,7 +179,7 @@ function LinkConfirmation(props: { readonly onDone: () => void; readonly url: st
           <AddressSentence parts={["Open ", { address: url }]} role="secondary" />
         </ScrollView>
         <View style={styles.linkActions}>
-          <SecondaryButton compact label="Dismiss" onPress={onDone} />
+          <SecondaryButton compact label="Close" onPress={onDone} />
           <PrimaryButton
             compact
             label="Open"

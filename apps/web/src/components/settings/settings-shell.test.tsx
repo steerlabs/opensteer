@@ -256,7 +256,6 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     user: base.user ? { ...base.user, email: placeholderEmail } : null,
   };
   const context: ShellContext = {
-    createThreadAndSend: () => Promise.reject(new Error("Not in this test.")),
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: null,
@@ -269,11 +268,9 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
-    openInterfaceReview: noOp,
     openPluginConnect: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot,
     ...overrides,

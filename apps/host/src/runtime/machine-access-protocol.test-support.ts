@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseHostConfig } from "@opensteer/config";
 import {
+  ModelSelectionSchema,
+  type HarnessInstanceId,
   createId,
   PendingRequestSchema,
   type DeviceFacts,
@@ -815,7 +817,7 @@ async function attachShellStream(
 
 export interface CallerMachine {
   readonly environmentId: EnvironmentId;
-  readonly harnessInstanceId: string;
+  readonly harnessInstanceId: HarnessInstanceId;
   readonly primary: PrimaryConnection;
   readonly runnerId: RunnerId;
   /** Reports Agent home as the hosting Runner does once it has created and canonicalized it. */
@@ -1109,21 +1111,19 @@ async function createCallerThread(
   caller: CallerMachine,
   input: { readonly key: string; readonly title: string },
 ): Promise<ThreadId> {
-  const thread = await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      accessMode: "full-access",
-      environmentId: caller.environmentId,
-      harnessInstanceId: caller.harnessInstanceId,
-      idempotencyKey: `${input.key}-thread`,
-      modelSelection: { modelId: "gpt-5.6-sol", options: { effort: "low" }, providerId: "openai" },
-      title: input.title,
-      type: "thread.create",
-    },
-    { headers: host.ownerHeaders },
-  );
-  if (thread.type !== "thread.create") throw new Error("Thread command mismatch.");
+  const thread = await host.store.createThread({
+    createdBy: host.ownerId,
+    accessMode: "full-access",
+    environmentId: caller.environmentId,
+    harnessInstanceId: caller.harnessInstanceId,
+    idempotencyKey: `${input.key}-thread`,
+    modelSelection: ModelSelectionSchema.parse({
+      modelId: "gpt-5.6-sol",
+      options: { effort: "low" },
+      providerId: "openai",
+    }),
+    title: input.title,
+  });
   return thread.thread.id;
 }
 

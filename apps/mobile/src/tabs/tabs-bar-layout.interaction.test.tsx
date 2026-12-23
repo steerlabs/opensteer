@@ -205,7 +205,7 @@ vi.mock("../screens/tab-picture.js", async () => {
   const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return { TabPicture: () => <View style={{ flex: 1 }} /> };
 });
-vi.mock("../navigation-header.js", () => ({ useMenuAttention: () => 0 }));
+vi.mock("../navigation-header.js", () => ({ useAsking: () => false }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => geometry.keyboard }));
 vi.mock("../ui/mobile-client-context.js", () => ({ useSelectedHostClient: () => null }));
 vi.mock("../voice/use-voice-action.js", () => ({ useVoiceAction: () => ({}) }));

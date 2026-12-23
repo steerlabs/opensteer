@@ -114,6 +114,8 @@ const taskFields = [
   "limitRecovery",
   "runStartHoldReason",
   "latestRunCompletedAt",
+  "markedUnreadAt",
+  "snoozedUntil",
   "latestDirectMessageAt",
   "environmentId",
   "harnessInstanceId",

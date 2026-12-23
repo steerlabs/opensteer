@@ -66,7 +66,7 @@ export interface AgentCommandFamilies {
 }
 export type AgentThreads = Pick<
   ThreadService,
-  | "create"
+  | "start"
   | "write"
   | "sendMessage"
   | "resume"
@@ -89,7 +89,7 @@ const agentTabTypes: ReadonlySet<CommandType> = new Set([
   "tab.group.close",
 ]);
 const agentThreadTypes: ReadonlySet<CommandType> = new Set([
-  "thread.create",
+  "thread.start",
   "thread.rename",
   "thread.done.set",
   "thread.sendMessage",
@@ -204,8 +204,8 @@ async function threadCommand(
   switch (command.type) {
     case "thread.stop":
       return { type: command.type, ...(await threads.stopTask(agent, command, door)) };
-    case "thread.create":
-      return threads.create(agent, command, {}, door);
+    case "thread.start":
+      return threads.start(agent, command, undefined, door);
     case "thread.rename": {
       const { thread, asOfSequence } = await threads.write(
         agent,

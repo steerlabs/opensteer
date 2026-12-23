@@ -67,8 +67,8 @@ export function TaskState({
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
         <WorkingRing />
-      ) : state === "needs-you" ? (
-        <span className="task-state__disc">!</span>
+      ) : state === "asking" ? (
+        <span className="task-state__dot" />
       ) : state === "failed" ? (
         <span className="task-state__disc">
           <svg viewBox="0 0 12 12">
@@ -123,8 +123,9 @@ export function WorkingRing({
   );
 }
 
+/** A failure on a mark that has no row of its own to say it. A task that asks says so in its row. */
 export function TaskBadge({ state }: { readonly state: TaskTone }) {
-  return state === "needs-you" || state === "failed" ? (
+  return state === "failed" ? (
     <span className="task-badge">
       <TaskState state={state} />
     </span>
@@ -135,7 +136,7 @@ export function taskStateWords(state: TaskTone): string {
   switch (state) {
     case "working":
       return "working";
-    case "needs-you":
+    case "asking":
       return "asking";
     case "waiting":
       return "waiting";

@@ -11,7 +11,7 @@ import {
 } from "@opensteer/client/test-support";
 import { AppShell } from "./app-shell.js";
 import { ThreadRoute } from "./thread-view.js";
-import { ToastProvider } from "./toast.js";
+import { PopUpProvider } from "./pop-up.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
@@ -83,7 +83,7 @@ async function renderScenario(scenario: ThreadActivityScenario): Promise<HTMLEle
   const hostClient = client;
   await act(async () =>
     root?.render(
-      <ToastProvider>
+      <PopUpProvider>
         <MemoryRouter initialEntries={[`/tasks/${thread.id}`]}>
           <Routes>
             <Route element={<AppShell hostClient={hostClient} />}>
@@ -91,7 +91,7 @@ async function renderScenario(scenario: ThreadActivityScenario): Promise<HTMLEle
             </Route>
           </Routes>
         </MemoryRouter>
-      </ToastProvider>,
+      </PopUpProvider>,
     ),
   );
   return node;
@@ -225,7 +225,7 @@ describe("a cold message link on the web", () => {
     const hostClient = client;
     await act(async () =>
       root?.render(
-        <ToastProvider>
+        <PopUpProvider>
           <MemoryRouter initialEntries={[`/tasks/${thread.id}?messageId=${messageId}`]}>
             <Routes>
               <Route element={<AppShell hostClient={hostClient} />}>
@@ -233,7 +233,7 @@ describe("a cold message link on the web", () => {
               </Route>
             </Routes>
           </MemoryRouter>
-        </ToastProvider>,
+        </PopUpProvider>,
       ),
     );
     expect(loadEarlier).not.toHaveBeenCalled();
@@ -264,7 +264,7 @@ describe("a cold message link on the web", () => {
       });
       await act(async () =>
         root?.render(
-          <ToastProvider>
+          <PopUpProvider>
             <MemoryRouter initialEntries={[`/tasks/${thread.id}`]}>
               <Routes>
                 <Route element={<AppShell hostClient={client!} />}>
@@ -272,7 +272,7 @@ describe("a cold message link on the web", () => {
                 </Route>
               </Routes>
             </MemoryRouter>
-          </ToastProvider>,
+          </PopUpProvider>,
         ),
       );
       expect(node.querySelector("textarea")).toBeNull();
@@ -301,7 +301,7 @@ describe("a cold message link on the web", () => {
     });
     await act(async () =>
       root?.render(
-        <ToastProvider>
+        <PopUpProvider>
           <MemoryRouter initialEntries={[`/tasks/${thread.id}`]}>
             <Routes>
               <Route element={<AppShell hostClient={client!} />}>
@@ -309,7 +309,7 @@ describe("a cold message link on the web", () => {
               </Route>
             </Routes>
           </MemoryRouter>
-        </ToastProvider>,
+        </PopUpProvider>,
       ),
     );
     expect(node.querySelector("textarea")).toBeNull();

@@ -37,7 +37,7 @@ it("says once that a tab put to sleep by closing reloaded, on a Home with no poo
   const note = element(".browser-return-note");
   expect(note.getAttribute("role")).toBe("status");
   expect(note.textContent).toBe("This page reloaded because it was closed to free memory.");
-  await click(element('.browser-return-note [aria-label="Dismiss"]'));
+  await click(element('.browser-return-note [aria-label="Close"]'));
   expect(document.querySelector(".browser-return-note")).toBeNull();
   // The tab still says when it reopened; this device has shown it, so it does not come back.
   await act(async () => client.setBrowserReopened(place.key, Date.parse("2026-11-22T10:00:00Z")));

@@ -12,7 +12,7 @@ import {
 import { MockHostClient } from "@opensteer/client/mock";
 import { ReferenceStore } from "@opensteer/client/references";
 import { AgentTranscript } from "./components/agent-activity.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 import { FileViewer } from "./components/references/file-viewer.js";
 import { PersonalReferences } from "./components/references/reference-scope.js";
 import { Unavailable } from "./components/references/unavailable.js";
@@ -195,8 +195,8 @@ function Page() {
 
 createRoot(document.getElementById("root")!).render(
   <MemoryRouter>
-    <ToastProvider>
+    <PopUpProvider>
       <Page />
-    </ToastProvider>
+    </PopUpProvider>
   </MemoryRouter>,
 );

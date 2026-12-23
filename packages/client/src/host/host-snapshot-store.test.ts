@@ -100,7 +100,7 @@ describe("Host snapshot selectors", () => {
     const releases = [
       createHostSelection(store, (snapshot) => snapshot.threadVisits).subscribe(visits),
       createHostSelection(store, (snapshot) => snapshot.machines).subscribe(machines),
-      createHostSelection(store, (snapshot) => snapshot.needsYouCount ?? 0).subscribe(counts),
+      createHostSelection(store, (snapshot) => snapshot.pendingRequestCount ?? 0).subscribe(counts),
     ];
     harness.publish({
       ...harness.snapshot(),

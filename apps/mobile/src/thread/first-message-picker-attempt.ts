@@ -1,11 +1,6 @@
 import type { ExecutionSelection } from "@opensteer/client/host";
 
-interface PickerAttempt {
-  readonly resolve: (selection: ExecutionSelection | null) => void;
-  finishing: boolean;
-}
-
-const attempts = new Map<string, PickerAttempt>();
+const attempts = new Map<string, (selection: ExecutionSelection | null) => void>();
 let nextAttempt = 0;
 
 /** A Send is tied to one picker visit, not to future execution preferences. */
@@ -18,31 +13,21 @@ export function beginFirstMessagePickerAttempt(): {
   const result = new Promise<ExecutionSelection | null>((resolve) => {
     resolveResult = resolve;
   });
-  attempts.set(id, { finishing: false, resolve: resolveResult });
+  attempts.set(id, resolveResult);
   return { id, result };
 }
 
-/** Closing the sheet records its last choice, including an in-flight Host acknowledgement. */
+/** Closing the sheet sends on its last choice, or on nothing when none was made. */
 export function finishFirstMessagePickerAttempt(
   id: string,
-  choice: ExecutionSelection | Promise<ExecutionSelection | null> | null,
+  choice: ExecutionSelection | null,
 ): void {
-  const attempt = attempts.get(id);
-  if (attempt === undefined || attempt.finishing) return;
-  attempt.finishing = true;
-  void Promise.resolve(choice)
-    .catch(() => null)
-    .then((selection) => {
-      if (attempts.get(id) !== attempt) return;
-      attempts.delete(id);
-      attempt.resolve(selection);
-    });
+  const resolve = attempts.get(id);
+  attempts.delete(id);
+  resolve?.(choice);
 }
 
-/** Editing or leaving the draft withdraws a Send even if the picker is still saving. */
+/** Editing or leaving the draft withdraws a Send whose picker is still open. */
 export function cancelFirstMessagePickerAttempt(id: string): void {
-  const attempt = attempts.get(id);
-  if (attempt === undefined) return;
-  attempts.delete(id);
-  attempt.resolve(null);
+  finishFirstMessagePickerAttempt(id, null);
 }

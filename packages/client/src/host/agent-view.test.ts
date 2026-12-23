@@ -200,7 +200,7 @@ describe("an agent's history", () => {
     expect(agentHistory({ page: earlier, loadingMore: false, failed: true }).more).toMatchObject({
       disabled: false,
       label: "Try again",
-      accessibilityLabel: "Retry loading earlier activity",
+      accessibilityLabel: "Try loading earlier activity again",
       issue: "Couldn’t load earlier activity.",
     });
     // Reading the earlier page: the button waits; that read failing keeps what was read.

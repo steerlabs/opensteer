@@ -1,4 +1,4 @@
-import type { ContentPart } from "@opensteer/core";
+import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
 import { messageDraftParts } from "./pending-send.js";
 
 /** A waiting message as the Host last reported it: its version and what that version holds. */
@@ -26,7 +26,7 @@ export interface WaitingDraft {
   readonly baseRevision: number;
   /** The words in the field. */
   readonly text: string;
-  /** The files, pages and places it keeps; an edit can drop them but never add one. */
+  /** The files, pages and places it carries; an edit can drop any of them and add files. */
   readonly parts: readonly ContentPart[];
   /** The words or parts differ from the base version's. */
   readonly dirty: boolean;
@@ -36,8 +36,8 @@ export interface WaitingDraft {
    * sends them as a new message. Nothing saves or approves meanwhile.
    */
   readonly conflict: WaitingDraftSource | null;
-  /** The base version's words and how many parts it had, which `dirty` measures against. */
-  readonly base: { readonly text: string; readonly parts: number };
+  /** The base version's words and parts, which `dirty` measures against. */
+  readonly base: { readonly text: string; readonly parts: readonly ContentPart[] };
   /**
    * Shown from the queue's clipped preview while the full body at `baseRevision` is read. Nothing
    * edits or saves it: that full body replaces it whole (`hydrateWaitingDraft`). Every move to a
@@ -53,7 +53,7 @@ export function openWaitingDraft(source: WaitingDraftSource): WaitingDraft {
   const text = messageDraftParts(source.content).body;
   const parts = source.content.filter((part) => part.type !== "text");
   return {
-    base: { parts: parts.length, text },
+    base: { parts, text },
     baseRevision: source.revision,
     conflict: null,
     dirty: false,
@@ -72,6 +72,15 @@ export function setWaitingDraftText(draft: WaitingDraft, text: string): WaitingD
 export function removeWaitingDraftPart(draft: WaitingDraft, index: number): WaitingDraft {
   if (draft.loading) return draft;
   return measured({ ...draft, parts: draft.parts.filter((_, at) => at !== index) });
+}
+
+/** Files the person added, once the Home has each one's bytes. */
+export function addWaitingDraftFiles(
+  draft: WaitingDraft,
+  files: readonly ArtifactContentPart[],
+): WaitingDraft {
+  if (draft.loading || files.length === 0) return draft;
+  return measured({ ...draft, parts: [...draft.parts, ...files] });
 }
 
 /**
@@ -166,6 +175,8 @@ export function waitingDraftSave(draft: WaitingDraft):
 function measured(draft: WaitingDraft): WaitingDraft {
   return {
     ...draft,
-    dirty: draft.text.trim() !== draft.base.text.trim() || draft.parts.length !== draft.base.parts,
+    dirty:
+      draft.text.trim() !== draft.base.text.trim() ||
+      JSON.stringify(draft.parts) !== JSON.stringify(draft.base.parts),
   };
 }

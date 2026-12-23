@@ -36,6 +36,7 @@ import { Icon, type IconName } from "../icon.js";
 import { IntegrationIcon } from "../integration-icon.js";
 import { ProfileAvatar } from "../workspace/identity.js";
 import { SentenceText } from "../../ui/address-text.js";
+import { Notice } from "../notice.js";
 
 const devicesPath = devicesRoute;
 /** A device lists its apps whole up to this many; past it, a search and Show all. */
@@ -269,21 +270,21 @@ export function AgentGrantEditor({
             </div>
             {/* The warning belongs to choosing Tasks: a chat holds it always, so it is not said. */}
             {draft.tasks && chat === undefined ? (
-              <p className="settings-footnote agent-grant__warning" role="note">
-                {agentWords("consent.tasks.warning", { home })}
-              </p>
+              <Notice tone="caution">{agentWords("consent.tasks.warning", { home })}</Notice>
             ) : null}
           </GrantGroup>
           {shared.length > 0 ? (
-            <p className="settings-footnote agent-grant__caution" role="note">
-              <SentenceText
-                parts={agentSentence(
-                  "consent.browser.shareWarning",
-                  { agent },
-                  { profile: shared.join(", ") },
-                )}
-              />
-            </p>
+            <Notice tone="caution">
+              <p>
+                <SentenceText
+                  parts={agentSentence(
+                    "consent.browser.shareWarning",
+                    { agent },
+                    { profile: shared.join(", ") },
+                  )}
+                />
+              </p>
+            </Notice>
           ) : null}
           {draft.newProfile !== null && newHome?.online === false ? (
             <p className="settings-footnote">

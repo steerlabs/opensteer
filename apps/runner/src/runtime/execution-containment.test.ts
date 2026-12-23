@@ -99,6 +99,25 @@ const parentOf = (childOptions: string, exitAfter: boolean) => `
 `;
 
 describe.runIf(platformVerifies)("ExecutionContainment", () => {
+  it("finds a listening task server and reaps it after a Runner restart", async () => {
+    const directory = await dataDirectory();
+    const prior = new ExecutionContainment({ bootId: "rbt_prior", dataDirectory: directory });
+    const [pid] = await launch(
+      prior,
+      "warm-1",
+      `
+      const server=require("node:net").createServer();
+      server.listen(0,"127.0.0.1",()=>console.log(process.pid));
+    `,
+      1,
+    );
+    expect(await prior.listeningPort("warm-1")).toBeGreaterThan(0);
+    expect(await prior.listeningPort("another")).toBeUndefined();
+    const next = new ExecutionContainment({ bootId: "rbt_next", dataDirectory: directory });
+    expect(await next.reapEarlierBoots()).toBe("proven");
+    expect(alive(pid!)).toBe(false);
+  });
+
   it("ends a child its leader left behind in the same process group", async () => {
     const containment = new ExecutionContainment({
       bootId: "rbt_a",

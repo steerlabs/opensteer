@@ -439,7 +439,7 @@ it("preserves a reply reported by the live attempt while its steer restart is pe
   ).toEqual([{ content: [{ type: "text", text: "Original answer" }] }]);
 });
 
-it("bounds Deployment-wide Needs you and rolls navigation up without changing Request origin", async () => {
+it("bounds what waits in the Deployment and rolls navigation up without changing Request origin", async () => {
   const f = await fixture();
   const parent = await f.task("Assigning task");
   const child = (
@@ -482,30 +482,24 @@ it("bounds Deployment-wide Needs you and rolls navigation up without changing Re
         subject: { kind: "task", id: child.id },
       },
     });
-  const { needsYouPage } = await import("./needs-you-store.js");
-  const first = await needsYouPage(f.database, { userId: f.userId, limit: 2 });
-  expect(first).toMatchObject({ count: 3, window: { hasMore: true, itemCount: 2 } });
+  const { RequestStore: Requests } = await import("./request-store.js");
+  const store = new Requests(f.database);
+  const first = await store.waitingOnUserPage({ userId: f.userId, limit: 2 });
+  expect(first).toMatchObject({ window: { totalItems: 3, hasMore: true, itemCount: 2 } });
   expect(
-    first.entries.every(
-      (entry) =>
-        entry.kind === "request" &&
-        entry.navigation.kind === "task" &&
-        entry.navigation.threadId === parent.id &&
-        entry.request.originatingThreadId === child.id,
+    first.requests.every(
+      ({ presentation, request }) =>
+        presentation?.threadId === parent.id && request.originatingThreadId === child.id,
     ),
   ).toBe(true);
-  const second = await needsYouPage(f.database, {
+  const second = await store.waitingOnUserPage({
     userId: f.userId,
     limit: 2,
     before: first.window.nextBefore!,
   });
-  expect(second).toMatchObject({ count: 3, window: { hasMore: false, itemCount: 1 } });
+  expect(second).toMatchObject({ window: { totalItems: 3, hasMore: false, itemCount: 1 } });
   expect(
-    new Set(
-      [...first.entries, ...second.entries]
-        .filter((entry) => entry.kind === "request")
-        .map((entry) => entry.request.id),
-    ).size,
+    new Set([...first.requests, ...second.requests].map(({ request }) => request.id)).size,
   ).toBe(3);
   expect(await f.database.selectFrom("requests").select("originatingThreadId").execute()).toEqual(
     Array.from({ length: 3 }, () => ({ originatingThreadId: child.id })),
@@ -574,9 +568,11 @@ it("bounds Deployment-wide Needs you and rolls navigation up without changing Re
     expect(BigInt(view.state.sequence)).toBeLessThan(BigInt(committed.sequence));
     if (view.kind !== "snapshot") throw new Error("Expected a shell snapshot");
     expect(resourceCount).toBe(3);
-    expect(view.snapshot.counts.needsYouCount).toBe(3);
+    expect(view.snapshot.counts.pendingRequestCount).toBe(3);
     expect(Buffer.byteLength(JSON.stringify(view.snapshot))).toBeLessThanOrEqual(96 * 1024);
-    expect((await needsYouPage(f.database, { userId: f.userId })).count).toBe(4);
+    expect((await store.waitingOnUserPage({ userId: f.userId, limit: 1 })).window.totalItems).toBe(
+      4,
+    );
   } finally {
     release.resolve();
     await Promise.allSettled([snapshot, writer]);
@@ -650,7 +646,7 @@ it("navigates a reused worker's Request to the current assigning task without ch
   await f.start(childInput.run!.id);
   const { RequestStore } = await import("./request-store.js");
   const request = await new RequestStore(f.database).create({
-    callId: "reused-needs-you-request",
+    callId: "reused-request",
     kind: "browser.access",
     mode: "durable",
     originatingRunId: childInput.run!.id,
@@ -668,10 +664,13 @@ it("navigates a reused worker's Request to the current assigning task without ch
       subject: { kind: "task", id: child.id },
     },
   });
-  const { needsYouPage } = await import("./needs-you-store.js");
-  expect((await needsYouPage(f.database, { userId: f.userId })).entries).toMatchObject([
+  const waiting = await new RequestStore(f.database).waitingOnUserPage({
+    userId: f.userId,
+    limit: 10,
+  });
+  expect(waiting.requests).toMatchObject([
     {
-      navigation: { kind: "task", threadId: assigning.id, title: assigning.title },
+      assignments: [{ parentThreadId: assigning.id }],
       request: {
         id: request.request.id,
         originatingThreadId: child.id,
@@ -779,17 +778,6 @@ it("shows a Request from an automation's own task, or work it handed out, on the
       page.requests.map(({ presentation, request }) => [request.id, presentation]),
     ),
   ).toEqual({ [fromMonitor]: shown, [fromHelper]: shown });
-  const { needsYouPage } = await import("./needs-you-store.js");
-  expect(
-    Object.fromEntries(
-      (await needsYouPage(f.database, { userId: f.userId })).entries
-        .filter((entry) => entry.kind === "request")
-        .map((entry) => [
-          entry.request.id,
-          entry.navigation.kind === "task" ? entry.navigation.threadId : null,
-        ]),
-    ),
-  ).toEqual({ [fromMonitor]: parent.id, [fromHelper]: parent.id });
 });
 
 it("keeps a reply that says nothing out of the transcript, and a file-only reply in it", async () => {

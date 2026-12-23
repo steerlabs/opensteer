@@ -174,18 +174,7 @@ export function useOptionalWorkspace(): WorkspaceState | null {
   return useContext(WorkspaceContext);
 }
 
-/**
- * How many tasks need the reader, for the drawer button that carries it. Apart from the rest of
- * the workspace, so a task elsewhere coming to need the reader redraws only what says so.
- */
-const WorkspaceAttention = createContext(0);
-
-export function useWorkspaceAttention(): number {
-  return useContext(WorkspaceAttention);
-}
-
 export function WorkspaceProvider({
-  attention,
   children,
   localMachine = null,
   nav,
@@ -193,7 +182,6 @@ export function WorkspaceProvider({
   openWebLink: suppliedOpenWebLink,
   toggleSidebar,
 }: {
-  readonly attention: number;
   readonly children: ReactNode;
   readonly localMachine?: LocalMachine | null;
   readonly nav: WorkspaceNavigation;
@@ -264,11 +252,7 @@ export function WorkspaceProvider({
       startPage,
     ],
   );
-  return (
-    <WorkspaceContext.Provider value={value}>
-      <WorkspaceAttention value={attention}>{children}</WorkspaceAttention>
-    </WorkspaceContext.Provider>
-  );
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 
 /* ---- Hover links between task rows, tab rows and viewfinders ---- */

@@ -31,6 +31,10 @@ import {
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
   providerCatalogV2MigrationName,
+  messageExecutionMigrationName,
+  extraModelsMigrationName,
+  backgroundWorkMigrationName,
+  taskListMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -216,6 +220,11 @@ const fixtureSchemaMigrations = new Set<string>([
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
   providerCatalogV2MigrationName,
+  messageExecutionMigrationName,
+  extraModelsMigrationName,
+  backgroundWorkMigrationName,
+  taskListMigrationName,
+  "0256_task_history",
 ]);
 
 export async function initializePluginHistory(
@@ -266,4 +275,12 @@ export async function replayMigrations(
     await sql`insert into kysely_migration (name, timestamp) values (${row.name}, ${row.timestamp})`.execute(
       database,
     );
+}
+
+/** What `migrateToLatest` applied up to `last`; what came after is not that test's concern. */
+export function resultsThrough(
+  last: string,
+  results: Awaited<ReturnType<typeof migrateToLatest>>["results"],
+) {
+  return results?.filter(({ migrationName }) => migrationName <= last);
 }

@@ -3,8 +3,10 @@ import { type ReactNode } from "react";
 import { DictationController } from "@opensteer/client/dictation";
 import { createUsageNoticeDismissals, type HostClient } from "@opensteer/client/host";
 
+import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { vi } from "vitest";
 import { Window } from "happy-dom";
+import { createThreadDraftStore, type ThreadDraftStore } from "../client/thread-drafts.js";
 
 // Keep the actual screens, picker controller, shared client, HTTP, Runner and
 // database. Only native display/navigation controls get DOM equivalents.
@@ -206,13 +208,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
-vi.mock("../platform/attachment-draft-files.js", () => ({
-  copyFirstMessageDraftFileToThread: vi.fn(),
-}));
+vi.mock("../platform/attachment-draft-files.js", () => ({}));
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: vi.fn(),
   draftAttachmentPart: vi.fn(),
-  forgetDraftFiles: vi.fn(),
 }));
 vi.mock("../thread/composer-bar.js", () => ({
   ComposerBar: ({
@@ -335,7 +334,20 @@ vi.mock(
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
 );
 const usageNotices = createUsageNoticeDismissals({ read: () => [], write: () => undefined });
-const mobile = vi.hoisted(() => ({ hostClient: null as HostClient | null }));
+const mobile = vi.hoisted(() => ({
+  drafts: null as ThreadDraftStore | null,
+  hostClient: null as HostClient | null,
+}));
+/** A phone's own drafts, empty: where the picker writes and Send reads. */
+async function freshDrafts(): Promise<ThreadDraftStore> {
+  const drafts = createThreadDraftStore({
+    filePath: "/private/drafts.json",
+    now: () => new Date(),
+    privateFiles: new MemoryPrivateFilesystem(),
+  });
+  await drafts.load();
+  return (mobile.drafts = drafts);
+}
 vi.mock("./deployment-gate.js", async () =>
   (await import("../../test-support/gate-mocks.js")).deploymentGate(() => mobile.hostClient),
 );
@@ -348,6 +360,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
     selection: { deploymentId: "test-deployment", hostClient: mobile.hostClient },
   }),
   useMobileClient: () => ({
+    drafts: mobile.drafts!,
     usageNotices,
     getSnapshot: () => ({
       selection: { deploymentId: "test-deployment", hostClient: mobile.hostClient },
@@ -359,16 +372,15 @@ vi.stubGlobal("window", dom);
 vi.stubGlobal("document", dom.document);
 vi.stubGlobal("HTMLElement", dom.HTMLElement);
 const { ThreadSettingsScreen, NewThreadScreen } = await import("./thread-settings.js");
-const { FirstMessageComposer, firstMessageExecution, firstMessageBlocker } =
-  await import("../thread/first-message.js");
+const { FirstMessageComposer, firstMessageBlocker } = await import("../thread/first-message.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 export {
+  freshDrafts,
   mobile,
   navigation,
   ThreadSettingsScreen,
   NewThreadScreen,
   FirstMessageComposer,
-  firstMessageExecution,
   firstMessageBlocker,
 };

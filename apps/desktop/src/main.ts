@@ -628,7 +628,6 @@ async function runDesktop(
       media: (request) =>
         forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
-      onHomeUiBooted: (origin) => homeUi?.booted(origin, { documentId: homeUi.documentId() }),
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -2496,7 +2495,6 @@ async function runDesktop(
   const notificationPresenter = new DesktopNotificationPresenter({
     onActivate: (target) => activateNotificationTarget(target),
   });
-  let onMainNotification: (deploymentId: DeploymentId) => void = () => undefined;
   const desktopNotifications = new DesktopNotificationService({
     reverifyHome: deploymentProbe.reverifyHome,
     deployments: () =>
@@ -2519,12 +2517,10 @@ async function runDesktop(
     },
     isEnabled: (deploymentId) => notificationPreferences.isEnabled(deploymentId),
     localDeviceId: (deploymentId) => localRunner.runnerIdFor(deploymentId),
-    onNotification: (deploymentId) => onMainNotification(deploymentId),
     presenter: notificationPresenter,
     transport: hostTransport,
     log: reportEvent,
   });
-  let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Only older Hosts ask the desktop for Home presence proofs. */
   const touchId = platformTouchId(systemPreferences, process.platform);
   const presencePrompt = macPresencePrompt(touchId);
@@ -2776,7 +2772,6 @@ async function runDesktop(
           { activate: true },
         );
       },
-      badgeCount: (count, deploymentId) => noteBadgeCount(count, deploymentId),
       presenter: notificationPresenter,
       activate: (target) => activateNotificationTarget(target),
       setPreference: async (deploymentId, enabled) => {
@@ -2863,6 +2858,7 @@ async function runDesktop(
           contents.reload();
         });
       const homeUiWindow = {
+        visible: windowVisible,
         url: () => contents.getURL(),
         load: (url: string) =>
           url === contents.getURL() && url.includes("#") ? reloadContents() : contents.loadURL(url),
@@ -2872,7 +2868,12 @@ async function runDesktop(
       for (const event of ["show", "hide", "minimize", "restore"] as const)
         window.on(event as "show", () => {
           background?.windowVisibility(windowVisible());
-          if (!windowVisible()) backgroundUpdate?.evaluate();
+          if (!windowVisible()) {
+            backgroundUpdate?.evaluate();
+            void desktopHomeUi
+              .hidden()
+              .catch((error) => reportNonFatal("desktop.home-ui.hidden", error));
+          }
         });
       window.once("closed", () => {
         if (appWindow === window) {
@@ -2887,9 +2888,13 @@ async function runDesktop(
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
           if (contents.isDestroyed()) return;
-          // Whichever UI the window shows asks the person. One that is no longer the window's
-          // UI is passed over: the page that replaces it attaches when it has loaded.
-          if (admittedDesktopUi(contents.getURL(), admitsHomeUi) !== null)
+          const caller = admittedDesktopUi(contents.getURL(), admitsHomeUi);
+          // The pending link is delivered again when Standard finishes loading.
+          if (caller?.kind === "home")
+            void desktopHomeUi
+              .openStandard("/")
+              .catch((error) => reportNonFatal("desktop.home-ui.consent", error));
+          else if (caller?.kind === "stock")
             contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
@@ -3231,13 +3236,6 @@ async function runDesktop(
       detachKeepAwakeRunner();
     },
   });
-  // A count is the Home's that sent it, never whichever Home is selected when it lands.
-  noteBadgeCount = (count, deploymentId) => {
-    if (deploymentId) menuBarService.noteNeedsYou(deploymentId, count);
-  };
-  onMainNotification = () => {
-    void menuBarService.refresh().catch(() => undefined);
-  };
   // Quitting and updating read what is using this Mac fresh, from one place.
   const activity = new DesktopActivity({
     hostedHome,
@@ -3287,8 +3285,7 @@ async function runDesktop(
     const { response } = await dialog.showMessageBox({
       type: "question",
       message: "Use Standard on desktop and web?",
-      detail:
-        "You can review your custom interface again in Settings. Your phone sidebar stays the same.",
+      detail: "You can go back to Custom from the View menu. Your phone sidebar stays the same.",
       buttons: ["Use Standard", "Cancel"],
       defaultId: 0,
       cancelId: 1,
@@ -3340,7 +3337,14 @@ async function runDesktop(
           void mainProcess
             .activate()
             .then(() => desktopHomeUi.interfaceSettings(restore))
-            .catch((error: unknown) => reportNonFatal("desktop.home-ui.settings-failed", error)),
+            .catch((error: unknown) => {
+              reportNonFatal("desktop.home-ui.settings-failed", error);
+              if (restore)
+                dialog.showErrorBox(
+                  "Couldn’t switch interfaces.",
+                  "Check Interface Settings and try again.",
+                );
+            }),
         reload: () =>
           void desktopHomeUi
             .reload()
@@ -3569,7 +3573,6 @@ async function runDesktop(
         await mainProcess.activate();
       },
       openRow: ({ deploymentId, threadId }) => openAppAt(taskPath(threadId), deploymentId),
-      openNeedsYou: (deploymentId) => openAppAt(appRoutes.needsYou, deploymentId),
       openSettings: () => openAppAt(appRoutes.settings),
       quitCompletely: async () => {
         await background?.quitCompletely();

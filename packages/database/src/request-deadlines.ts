@@ -7,6 +7,7 @@ const pendingSignIn = sql<boolean>`kind = 'browser.password-sign-in' and status 
 export async function nextPersonalRequestDeadline(database: Kysely<DatabaseSchema>) {
   const result = await sql<{ deadline: Date | null }>`
     select least(
+      (select min(snoozed_until) from threads where snoozed_until is not null),
       (select (payload->>'expiresAt')::timestamptz from requests
        where ${pendingSignIn} order by payload->>'expiresAt', id limit 1),
       (select edit_lease_expires_at from thread_inputs

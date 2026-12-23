@@ -9,15 +9,13 @@ import { enterHand } from "./scenes/work.js";
 import "./closeups.css";
 
 // ---------------------------------------------------------------------------
-// Know what needs you: Maya is on a team call while agents work. A notification comes in: Claude
+// An agent asks: Maya is on a team call while agents work. A notification comes in: Claude
 // needs her answer on a $48,200 freight bill. She clicks it, Opensteer opens straight to the question
 // with every other task still running beside it, and she makes the call only she should.
 
-/** The menu bar mark, drawn as desktop main draws its template image: a disc, and a dot cut
- * clear of it when something needs the person. */
+/** The menu bar mark, drawn as desktop main draws its template image. */
 const osGlyph = `<svg class="ny__glyph" viewBox="0 0 16 16" aria-hidden="true">
-  <defs><mask id="ny-gap"><rect width="16" height="16" fill="#fff"/><circle class="ny__gap" cx="12.8" cy="12.8" r="3.52" fill="#000"/></mask></defs>
-  <circle cx="8" cy="8" r="5.76" fill="currentColor" mask="url(#ny-gap)"/><circle class="ny__dot" cx="12.8" cy="12.8" r="2.4" fill="currentColor"/>
+  <circle cx="8" cy="8" r="5.76" fill="currentColor"/>
 </svg>`;
 const tile = (name: string, cls = ""): string =>
   `<div class="zm__tile${cls ? ` ${cls}` : ""}"><span>${ic("ui-mic-off")}${name}</span></div>`;
@@ -102,7 +100,7 @@ const appWindow = `<div class="nyw">
   <main class="nyw__main">${billsDock}</main>
 </div>`;
 
-const needsYou = (): string =>
+const agentAsks = (): string =>
   windowStage(`<div class="ny">
   <div class="ny__wall"></div>
   <div class="ny__call">${teamCall}</div>
@@ -128,7 +126,7 @@ const corner = { x: 250, y: 0, w: 430, h: 342 };
 const question = { x: 222, y: 187, w: 438, h: 348 };
 
 const notice: Chapter = {
-  id: "needs-you",
+  id: "an-agent-asks",
   async run(ctx) {
     const ny = ".ny";
     await frame(ctx, whole, corner);
@@ -137,7 +135,6 @@ const notice: Chapter = {
     await ctx.wait(900);
 
     // Mid-call, the question arrives as a notification.
-    ctx.cls(ny, "is-attn");
     ctx.cls(ny, "is-note");
     if (ctx.poster && isCompact(ctx)) return;
     await ctx.wait(1700);
@@ -155,7 +152,6 @@ const notice: Chapter = {
     await ctx.wait(700);
     await clickOn(ctx, '.nyw .req__opt[data-opt="2"]', 0.35, 0.5);
     ctx.cls(".nyw .dk", "is-asking", false);
-    ctx.cls(ny, "is-attn", false);
     say(ctx, '.nyw [data-say="answer"]');
     ctx.one(".nyw .cmp__hint").textContent = "Reply to Pay vendor bills…";
     setRow(ctx, bills.id, "work");
@@ -173,7 +169,7 @@ export function mountStream(el: HTMLElement): void {
       "Maya is on a team call when a notification arrives: Claude asks whether to pay a $48,200 freight invoice, twice August’s. She clicks it, Opensteer opens straight to the question while her other tasks keep running, and she tells Claude not to pay yet.",
     width: W,
     height: H,
-    render: needsYou,
+    render: agentAsks,
     chapters: [notice],
   });
 }
