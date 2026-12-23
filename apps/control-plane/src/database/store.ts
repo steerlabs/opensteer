@@ -1943,12 +1943,12 @@ export async function deletePendingNativeAuthorizations(
     })
     .map((candidate) => candidate.id);
   if (stale.length === 0) return;
-  // FOR UPDATE: these rows are about to be deleted, several of them, so in id order.
   await transaction
     .selectFrom("authVerifications")
     .select("id")
     .where("id", "in", stale)
     .orderBy("id")
+    // FOR UPDATE: these rows are about to be deleted, several of them, so in id order.
     .forUpdate()
     .execute();
   await transaction.deleteFrom("authVerifications").where("id", "in", stale).execute();
