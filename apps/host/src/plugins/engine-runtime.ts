@@ -1495,7 +1495,7 @@ export async function startEngine(
           }
           case "createApiKeyAccount": {
             const input = operations.createApiKeyAccount.input.parse(raw);
-            return yield* accountAdapter.once(
+            const created = yield* accountAdapter.once(
               input.key,
               "account",
               engine.managedAccounts.add({
@@ -1508,6 +1508,8 @@ export async function startEngine(
               (receipt) =>
                 Effect.try(() => operations.createApiKeyAccount.output.parse(receipt.result)),
             );
+            // Named as every list of accounts names it.
+            return (yield* savedAccounts).find(({ id }) => id === created.id) ?? created;
           }
           case "keyRejected": {
             const { consent, fields, method, provider, ...target } =
