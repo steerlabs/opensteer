@@ -44,7 +44,7 @@ describe("browserViewState", () => {
   it("offers Retry when the picture failed, without taking the keyboard away", () => {
     const failed = browserViewState(
       admitted,
-      { state: "failed", stale: true, hasPicture: true, reason: "no-picture" },
+      { state: "failed", stale: true, hasPicture: true, reason: "producer-closed" },
       "control",
     );
     expect(failed).toMatchObject({
@@ -53,9 +53,27 @@ describe("browserViewState", () => {
       keyboard: true,
       pointer: false,
       shows: "last-picture",
-      error: { code: "open-failed", reason: "no-picture" },
+      error: { code: "open-failed", reason: "producer-closed" },
     });
     expect(browserViewState(admitted, live, "control").retry).toBe(false);
+  });
+
+  it("keeps a picture the Host is still asking for late, never failed", () => {
+    for (const hasPicture of [true, false])
+      expect(
+        browserViewState(
+          admitted,
+          readMediaPicture({ phase: "failed", reason: "no-picture", stale: true, hasPicture }),
+          "control",
+        ),
+      ).toMatchObject({
+        connection: "connecting",
+        shows: hasPicture ? "last-picture" : "nothing",
+        retry: false,
+        error: null,
+        keyboard: true,
+        pointer: false,
+      });
   });
 
   it("says one connection state for the socket and the picture together", () => {

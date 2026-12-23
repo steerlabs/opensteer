@@ -1452,7 +1452,9 @@ export function BrowserPage(props: {
         destructive: true,
         disabled: props.hosted
           ? !props.connected
-          : !local && (!props.connected || session?.state !== "ready" || !tab),
+          : !local &&
+            (!props.connected ||
+              !(listed?.state === "unavailable" || (session?.state === "ready" && tab))),
         icon: "xmark.circle",
         id: "close",
         label: "Close tab",

@@ -14,7 +14,7 @@ import {
   useOwnerViewReconnect,
   useOwnerViewRemoval,
 } from "@opensteer/client/react";
-import type { TabId } from "@opensteer/core";
+import type { Tab, TabId } from "@opensteer/core";
 import type { TabViewer } from "@opensteer/protocol";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useAppForeground, useAppNotBackground } from "../ui/foreground.js";
@@ -74,7 +74,8 @@ export type OpenIntent = RefObject<TabId | null>;
 /**
  * The viewer for one tab on this screen: the Host opens or wakes it and says
  * how to show it. It asks once when the tab comes into view, and again only
- * after this phone reconnects, returns to the foreground, or the viewed device restarts.
+ * after this phone reconnects, returns to the foreground, or the viewed device restarts, or
+ * when a tab whose ask failed comes to stand open anew.
  * Only an ask that spends the person's Open may arm a phone's one-shot wake;
  * an answer for a tab no longer here arms nothing.
  */
@@ -85,10 +86,13 @@ export function useTabViewer(
   intent: OpenIntent,
   available = true,
   /** The tab's row: what follows an answer is decided by it and the answer (V8). */
-  row?: { readonly state: "open" | "asleep" | "unavailable" },
+  row?: Pick<Tab, "kind" | "state" | "computer" | "generation">,
 ): {
   readonly state: TabViewerState;
+  /** Try again and Reopen: the person's Open, which may wake a phone. */
   readonly retry: () => void;
+  /** The shown page's session is gone: ask where the tab is now, spending no Open. */
+  readonly rebind: () => void;
   readonly reconnect: ReturnType<typeof useOwnerViewReconnect>;
 } {
   const connected = useHostSelector(hostClient, selectConnected);
@@ -135,6 +139,8 @@ export function useTabViewer(
     readonly state: TabViewerState;
     /** V8: the ask this answers, and what its answer said of the tab. */
     readonly ask?: TabAsk;
+    /** For a failed ask: which standing of the tab it was made on. */
+    readonly standing?: number;
   } | null>(null);
   const reconnect = useOwnerViewReconnect(
     hostClient,
@@ -145,6 +151,26 @@ export function useTabViewer(
     workspaceBrowsers(hostClient).forTab(tabId).tabViewer(tabId),
   );
   const boundPageSession = bound?.kind === "page" ? bound.sessionId : null;
+  // Counts each time the tab comes to stand open with another binding or computer, or a page
+  // opens again. Its title, address and progress say nothing of whether it can open, and a tab
+  // that only fell asleep is not woken for it. A window or phone reads open because it is viewed,
+  // so this phone's own ask changes its state: that is no news to ask again on.
+  const standsAs = JSON.stringify([
+    tabId,
+    bound?.kind === "window" || bound?.kind === "phone"
+      ? [bound.view.viewId, bound.view.generation]
+      : boundPageSession,
+    row?.kind === "page" ? row.state : null,
+    row?.computer.computerId,
+    row?.generation,
+  ]);
+  const stands = useRef({ as: standsAs, count: 0 });
+  if (stands.current.as !== standsAs)
+    stands.current = {
+      as: standsAs,
+      count: stands.current.count + (row?.state === "open" ? 1 : 0),
+    };
+  const standing = stands.current.count;
   const fastPage =
     bound?.kind === "page" && tabViewerStands(bound, row?.state) && forcedTab !== tabId
       ? bound
@@ -192,6 +218,9 @@ export function useTabViewer(
     pendingTabs.current.add(tabId);
     const wake = intent.current === tabId;
     if (wake) intent.current = null;
+    const standing = stands.current.count;
+    // The failure is of the ask before this one.
+    setAnswer((previous) => (previous?.state.status === "failed" ? null : previous));
     let answeredState: TabAsk["answeredState"] = null;
     void workspaceBrowsers(hostClient)
       .forTab(tabId)
@@ -243,7 +272,7 @@ export function useTabViewer(
           const words =
             failureWords(error, tabActionSpecs.open, "This tab could not open.") ||
             "This tab could not open.";
-          setAnswer({ state: { error: words, status: "failed" }, tabId });
+          setAnswer({ standing, state: { error: words, status: "failed" }, tabId });
         },
       );
     return () => {
@@ -260,6 +289,13 @@ export function useTabViewer(
     resumed,
     tabId,
   ]);
+  // A refusal is the answer for the tab as it stood when asked: once it stands open anew, ask again.
+  const failedStanding = answer?.tabId === tabId ? answer.standing : undefined;
+  useEffect(() => {
+    if (failedStanding === undefined || failedStanding === standing) return;
+    if (!live || !available || fastPage || inflight.current) return;
+    setAttempt((value) => value + 1);
+  }, [available, failedStanding, fastPage, live, standing]);
   // A calm wait asks again on its own: at once when the device's placement returns (the
   // connection's return is already a new ask), otherwise after a wait that grows each time.
   const waitingAnswer =
@@ -299,19 +335,23 @@ export function useTabViewer(
   }, [answer, available, step]);
   const shown: TabViewerState =
     step === "asleep" ? { status: "failed", error: tabAsleepAfterAnswer } : state;
-  // Try again and Reopen are the person's Open too.
-  const retry = useCallback(() => {
-    reconnect.reset();
-    intent.current = tabId;
+  const rebind = useCallback(() => {
     hostClient.invalidatePageBinding?.(tabId, boundPageSession ?? undefined);
     setForcedTab(tabId);
     waits.current = 0;
     setAnswer(null);
     setAttempt((value) => value + 1);
-  }, [boundPageSession, hostClient, intent, reconnect.reset, tabId]);
+  }, [boundPageSession, hostClient, tabId]);
+  // Try again and Reopen are the person's Open too.
+  const retry = useCallback(() => {
+    reconnect.reset();
+    intent.current = tabId;
+    rebind();
+  }, [intent, rebind, reconnect.reset, tabId]);
   // Asking again keeps what is shown; a tab is never shown with another's viewer.
   return {
     retry,
+    rebind,
     reconnect,
     state: shown,
   };

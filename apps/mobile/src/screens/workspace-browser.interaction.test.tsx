@@ -3421,7 +3421,8 @@ describe("any kind of tab, by its tabId", () => {
         state.extraTabs = [offline];
         await render();
       }
-      expect(container.textContent).toContain("This phone is offline.");
+      expect(container.textContent).toContain("Studio Mac is offline.");
+      expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
       expect(container.textContent).not.toContain("Try again");
       state.extraTabs = [nativeTab(true)];
       await render();
@@ -6490,6 +6491,147 @@ describe("opening a tab while its device is away", () => {
     await settle();
     expect(container.textContent).not.toContain("Reconnecting…");
     expect(container.textContent).toContain("Try again");
+  });
+
+  const refuse = async (): Promise<TabViewer> => {
+    throw new ClientOperationError("No such tab.", "blocked", {
+      code: "not_found",
+      kind: "rejection",
+      provenance: "host",
+      retryable: false,
+    });
+  };
+
+  it("asks again for a refused page once it stands open anew, and never for its title or sleep", async () => {
+    const chosen = snapshot([session("chosen")]);
+    const row = pageTab({ ...firstPage, id: TabIdSchema.parse("page-1") });
+    state.activate = refuse;
+    const { container, render } = await setup({ sessionId: "chosen" }, { snapshot: chosen });
+    await settle();
+    expect(container.textContent).toContain("Try again");
+    const list = async (change: Partial<Tab>) => {
+      state.extraTabs = [{ ...row, ...change }];
+      await render();
+      await settle();
+    };
+    await list({ title: "Renamed", updatedAt: "2026-10-14T00:00:00.000Z" });
+    await list({ state: "asleep" });
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    // It is open again: asked once more, as no Open of the person's, and refused as before.
+    await list({ state: "open" });
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+    expect(container.textContent).toContain("Try again");
+    // It moved to another computer, which can open it.
+    state.activate = null;
+    await list({ computer: { ...studio, computerId: createId("device"), name: "Mini" } });
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(3);
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+    expect(container.textContent).toContain("Viewing chosen");
+    expect(container.textContent).not.toContain("Try again");
+  });
+
+  it.each([true, false])(
+    "leaves a refused phone or window alone as its own viewing opens and sleeps it (phone: %s)",
+    async (phone) => {
+      state.extraTabs = [nativeTab(phone, { state: "asleep" })];
+      state.activate = refuse;
+      const { container, render } = await setup(
+        { tabId: "tab_native" },
+        { snapshot: withAgents([]) },
+      );
+      await settle();
+      for (const next of ["open", "asleep", "open"] as const) {
+        state.extraTabs = [nativeTab(phone, { state: next })];
+        await render();
+        await settle();
+      }
+      expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+      expect(container.textContent).toContain("Try again");
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a page's place while its computer is offline, and shows it again when it returns (refused first: %s)",
+    async (refused) => {
+      if (refused) state.activate = refuse;
+      const closeTabs = vi.fn(async (tabIds: readonly string[]) => ({
+        closed: tabIds,
+        failed: [],
+      }));
+      state.hostClient = { closeTabs };
+      const { container, render } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: snapshot([session("chosen")]) },
+      );
+      await settle();
+      const bar = container.querySelector('[data-testid="page-toolbar"]');
+      expect(bar).not.toBeNull();
+      const row = pageTab({ ...firstPage, id: TabIdSchema.parse("page-1") });
+      state.extraTabs = [
+        {
+          ...row,
+          state: "unavailable",
+          unavailableCode: "computer-offline",
+          unavailableReason: "This computer is offline.",
+        },
+      ];
+      await render();
+      await settle();
+      expect(container.textContent).toContain("Studio Mac is offline.");
+      expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
+      expect(container.textContent).not.toContain("Try again");
+      expect(container.querySelector('[data-testid="pending-page"] button')).toBeNull();
+      expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
+      // Closing it stays where every page's Close is: its menu.
+      await pressAsync(menu(), "Close tab");
+      expect(closeTabs).toHaveBeenCalledExactlyOnceWith(["page-1"]);
+      expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+      state.activate = null;
+      state.extraTabs = [];
+      await render();
+      await settle();
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+      expect(container.textContent).toContain("Viewing chosen");
+      expect(container.textContent).not.toContain("offline");
+      expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
+    },
+  );
+
+  it("asks again when a page whose Try again was refused is bound to a new session", async () => {
+    let bound: TabViewer | null = null;
+    state.hostClient.tabViewer = () => bound;
+    state.activate = refuse;
+    const { container, render } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    await pressAsync(container, "Try again");
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    state.activate = null;
+    bound = { kind: "page", sessionId: "chosen" as never, surfaceId: "page-1" as TabId };
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(3);
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+    expect(container.textContent).toContain("Viewing chosen");
+  });
+
+  it("follows a page to its new session without spending an Open", async () => {
+    const { container, render } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    expect(state.hostClient.activateTab).toHaveBeenCalledExactlyOnceWith("page-1", asked(true));
+    state.snapshot = snapshot([session("renewed")]);
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+    expect(container.textContent).toContain("Viewing renewed");
   });
 
   it("keeps the page through Control Center or Face ID, and asks again only after the background", async () => {
