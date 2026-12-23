@@ -27,7 +27,7 @@ export function platformTouchId(system: TouchId, platform: NodeJS.Platform): Tou
  *
  * Electron's prompt is biometrics only (`LAPolicyDeviceOwnerAuthenticationWithBiometrics`): it
  * cannot fall back to the Mac's login password, and no native code that ships in every build runs
- * in this process to ask with `deviceOwnerAuthentication` instead (docs/known-limits.md). For the
+ * in this process to ask with `deviceOwnerAuthentication` instead. For the
  * Home's "Confirm it's you", `macHomePresencePrompt` gives such a Mac another way.
  */
 export function macPresencePrompt(system: TouchId): MacPresencePrompt {

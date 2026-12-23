@@ -3,7 +3,7 @@ import { plist } from "@opensteer/shared/plist";
 /**
  * Build `Opensteer Passwords.app`: the broker that holds the vault and every
  * approval, with its sandboxed import worker at
- * `Contents/Helpers/Opensteer Passwords Import` (docs/passwords.md).
+ * `Contents/Helpers/Opensteer Passwords Import`.
  *
  *   pnpm --filter @opensteer/desktop build:passwords-broker
  *   pnpm --filter @opensteer/desktop build:passwords-broker -- --sign "Developer ID Application: …"

@@ -1,119 +1,43 @@
-# Builds and releases
+# Releases
 
-The [release workflow](../.github/workflows/release.yml) builds Insider from a
-passing commit on `main`. Account deploys before Insider publication. Stable
-rebuilds a selected Insider from the same source and uses the `publish` environment
-for approval. The [desktop](../apps/desktop/README.md) and [mobile](../apps/mobile/README.md)
-guides cover local builds and App Store preparation.
+The [release workflow](../.github/workflows/release.yml) and each script's `--help` describe the
+steps. This page covers what they can't check.
 
 ## Keeping devices in sync
 
-Desktop and phone updates can arrive in either order. Every release, including
-a rollback or Expo update, must support [API 80](../packages/deployment-authority/src/released-api.ts).
-That includes a phone that has never downloaded an Expo update. Older API 67
-builds need an app update to connect to an API 80 Home.
+Desktop and phones update in any order, so every release must work with
+[API 80](../packages/deployment-authority/src/released-api.ts). Tests and CI check the wire
+format. They can't check that:
 
-Keep both API numbers unchanged for routine changes.
+- An existing field keeps its meaning.
+- A feature is hidden on Homes that don't advertise it, and new event types go only to clients
+  that opted in.
+- `personalCacheFormat` rises with each new kind of `host.changes` row.
+- An old protocol is retired in a later release than the one that replaces it, after testing
+  both update orders and rollback.
 
-- Preserve each existing field's type and meaning. Add an optional field where
-  older readers ignore unknown fields. For example, keep the old boolean when
-  adding a mode with three settings.
-- Gate new commands and RPCs with [Host capabilities](../packages/protocol/src/host-api.ts).
-  Hide the feature on older Homes. Send new event types only to clients that
-  opted in. A new kind of `host.changes` row needs no opt-in: apps leave out
-  rows they cannot read. Raise `personalCacheFormat` with it, so an app that left
-  some out reads its state again once it updates. Group related features that ship together. API 80 descriptors
-  accept at most 64 names. Older apps store at most 32 names they recognize.
-- Record compatible wire changes in the same pull request. The test checks the
-  previous contract before writing. CI also checks the base branch so refreshing
-  the snapshot cannot hide a break.
+## Account
 
-```sh
-OPENSTEER_UPDATE_PERSONAL_WIRE=1 pnpm exec vitest run packages/protocol/src/personal-wire.test.ts
-```
-
-For a necessary protocol change, first serve both versions and verify both
-update orders and rollback. Retire the old version separately, after checking
-active versions and the upgrade path for devices that missed the rollout.
-Changing a store listing alone never retires an API.
-
-Run the compatibility check from current main against the exact commit to ship.
-It works offline. The scheduled audit uses release tags, GitHub and Apple's US
-listing. It checks embedded builds separately from matching Expo updates.
-For TestFlight, it checks each build within
-[Apple's 90-day window](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)
-and the last update published for each of those builds' native fingerprints.
-It uses the tag date, falling back to the commit date for older lightweight tags.
-Play tags record submissions. Verify rollout status in Play Console.
-
-```sh
-node .github/scripts/ci-released-api.mjs --candidate "$SURFACE" "$SHA"
-node .github/scripts/ci-released-api.mjs --live
-```
-
-The supported surfaces are `desktop-stable`, `desktop-beta`, `ios-app-store`,
-`ios-testflight`, `android-stable` and `android-beta`.
-
-## Account service
-
-The `account` job deploys the public Account build for the selected Insider
-commit before publication. A manual Insider run also deploys Account when
-`publish` is false. Use an isolated environment for a rehearsal. A customer
-running a local Home never needs this release configuration.
-
-A managed service can opt into the [workspace provider interface](../apps/control-plane/src/cloud-computers/workspace-provider.ts).
-Only the protected Account environment supplies `ACCOUNT_EXTENSION_CONFIG`.
-With this setting absent there is no module, provider mount or private package
-dependency. When configured, a digest-pinned init container stages one module
-on a read-only mount for Account. Account loads it after public migrations.
-The provider owns its settings, fleet integration and additional tables.
-If it distributes an artifact, the release can pin its project, SHA-256,
-source revision and version as a group. Keep download links and credentials
-out of the manifest. These optional pins have no effect on local builds.
-
-For first activation, deploy the selected public Account without a provider.
-Verify that all replicas have the intended image and are ready. Then run the
-same release with the provider enabled. A failed activation can return to a
-working Account that understands the new database schema.
-
-The release checks the provider's version, baseline commit, digest, image role
-and secret references. A public descendant can reuse the same reviewed
-provider while its interface remains compatible. The job refuses to drop a
-live extension. Retain its key and each versioned mount during an upgrade.
-See [runtime version changes](../deploy/account/oauth.md). Fix incompatible
-changes in a new release. Re-running an older job cannot roll Account back.
-
-If rollout fails, inspect the reported recovery status. The deployer can
-restore a previously healthy revision when the migration files are unchanged
-and the failed revision still matches the release. It also waits for that
-recovery to become ready. A migration can commit before startup fails.
-Earlier binaries may refuse the newer migration history. Keep healthy
-replicas serving, deploy a compatible fix and verify sign-in. Do not delete
-migration records to make an old image start.
+- An Insider run deploys Account even when `publish` is false.
+- Re-running an older job can't roll Account back. After a migration, ship a fix forward. Never
+  delete migration records to make an old image start.
+- Turn on a private provider only after the same release is healthy without it.
+- `OPENSTEER_ACCOUNT_COOKIE_STAGE` goes `prepare`, `move`, `only-new`, never skipping one. Wait for
+  every replica before each step, and stay in `move` for 30 days after the last old cookie was
+  written. Once a sibling site relies on `only-new`, never go back or unset it: unset means `prepare`.
 
 ## Signing
 
-The release owner manages signing in the `release` environment. Mac distribution
-uses a Developer ID Application certificate, notarization and stapling. The
-Passwords helper also needs a Developer ID provisioning profile for
-`<teamId>.com.opensteer.passwords` in `OPENSTEER_PASSWORDS_PROVISIONING_PROFILE`.
-Agent Phone updates require the original Android signing identity.
-
-Physical devices are needed to verify Mac permission prompts, iPhone trust and
-reconnection, and Android recovery after reboot.
+Mac builds need a Developer ID Application certificate and notarization. Passwords also needs a
+provisioning profile for `<teamId>.com.opensteer.passwords` in
+`OPENSTEER_PASSWORDS_PROVISIONING_PROFILE`. Agent Phone updates need the original Android signing
+key.
 
 ## Personal database snapshots
 
-Before a desktop migration, Opensteer [copies the stopped PostgreSQL cluster](../apps/desktop/src/supervisor/personal-database-snapshot.ts).
-Browser storage is separate. To roll back, follow the [offline restore procedure](security/casa-key-custody-and-verification.md#restore-a-personal-database)
-with a compatible app version. A newer version can run the migration again.
+Before a desktop migration, Opensteer copies the stopped PostgreSQL data and keeps the newest
+three copies. After the first conversion, an update continues even if the copy fails. To go back,
+follow the [restore steps](security/casa-key-custody-and-verification.md#restore-a-personal-database).
 
-For a full plugin backup, stop the deployment and capture PostgreSQL, the entire
-Host `plugins` directory including SQLite journals, and the matching credential
-key. Restore the same set before restarting.
-
-## Account migrations
-
-Old and new versions can run together during a rollout. Account and Host refuse
-databases with unknown migrations. Recovery after a migration requires a forward
-fix or the previous image with its matching database snapshot.
+A snapshot leaves out browser storage and the credential key. For a full plugin backup, stop the
+deployment and copy PostgreSQL, the Host `plugins` directory and the credential key together.

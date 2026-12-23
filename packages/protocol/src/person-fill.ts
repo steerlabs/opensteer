@@ -2,8 +2,8 @@ import { z } from "zod";
 
 /**
  * A person filling a saved login into an Opensteer browser page from any
- * viewer, and, from version 2, saving one they typed there. See
- * docs/passwords.md#filling-for-people and #saving-for-people.
+ * viewer, and, from version 2, saving one they typed there. Neither gives an
+ * agent any new access.
  */
 export const PersonFillVersionSchema = z.union([z.literal(1), z.literal(2)]);
 export type PersonFillVersion = z.infer<typeof PersonFillVersionSchema>;

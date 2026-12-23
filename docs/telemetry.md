@@ -9,8 +9,8 @@ not send desktop telemetry.
 
 Turn off **Help improve Opensteer** during setup or **Share anonymous usage and
 crash counts** in **Settings → General → Privacy**. On a new installation the app
-waits until you leave the first setup step before sending events. Turning it off
-discards queued events and stops sending.
+sends nothing until you leave the AI step of setup. Turning it off discards queued
+events and stops sending.
 
 You can also set `DO_NOT_TRACK=1`, `OPENSTEER_TELEMETRY=0` or
 `OPENSTEER_TELEMETRY_ENABLED=0` before launching the app.

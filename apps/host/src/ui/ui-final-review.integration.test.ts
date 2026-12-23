@@ -12,7 +12,7 @@ import { expect, it } from "vitest";
 import { withHome } from "./ui-builds.test-support.js";
 
 /**
- * Final review of the build stamp. docs/plugins-and-custom-ui.md, Compatibility: publishing a
+ * Final review of the build stamp. The rule under test: publishing a
  * build the Home does not serve is refused, "so an earlier build published again does not pass
  * for an updated one". That holds for an interface epoch, which an unstamped build never claims.
  * It does not hold for the Host API minimum: a build with no `opensteer-interface.json` is
@@ -78,7 +78,7 @@ it("does not serve an unstamped build published again after the Host API minimum
  * Home (the agent cloned the newest source rather than the Home's `sourceRevision`) says a Host
  * API version the Home does not have yet, and is served as compatible. Before the stamp every
  * build was recorded at the Home's own version; "a wire change can never leave a broken UI"
- * (docs/plugins-and-custom-ui.md, Compatibility) now depends on the agent's clone.
+ * now depends on the agent's clone.
  */
 it("does not serve a build stamped for a later Host API than the Home has", async () => {
   await withHome(async (host, home) => {
