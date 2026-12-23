@@ -46,6 +46,7 @@ import { pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
 import { folderSkills } from "apps/skills";
 import { oauthReviewDigest } from "./oauth-review.js";
+import { pluginSignIn } from "./sign-in-services.js";
 import { readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
@@ -80,6 +81,7 @@ import {
   OAuthClientId,
   OAuthAttemptId,
   OAuthClientChoice,
+  OAuthCompletionFailed,
   OAuthSetupFailed,
   OAuthClientInputs,
   OAuthBrokerFailed,
@@ -168,6 +170,8 @@ import {
 import { z } from "zod";
 import { WorkflowFailure, type ElicitationHandler, type HostContext } from "apps/contracts";
 
+/** An account the engine named itself: "Default", then "Default 2". */
+const unnamedAccount = /^Default(?: (\d+))?$/u;
 const packagedSkills = (files: Schema.Schema.Type<typeof SourceFiles>) =>
   Effect.tryPromise({
     try: () =>
@@ -972,9 +976,25 @@ export async function startEngine(
           info?.email || info?.username || info?.displayName,
         ]),
       );
+      // The engine calls an account nobody named "Default", then "Default 2". People tell accounts
+      // apart by who they are, or by the service until its check has said.
+      const providers = accounts.some(({ label }) => unnamedAccount.test(label))
+        ? new Map(
+            (yield* engine.apps.list({ owner })).flatMap(({ requirements }) =>
+              Object.values(requirements.accounts).map(
+                ({ definition, provider }) => [String(provider), definition.name] as const,
+              ),
+            ),
+          )
+        : undefined;
       return accounts.map((account) => {
         const identity = identities.get(account.id);
-        return identity ? { ...account, identity } : account;
+        const unnamed = unnamedAccount.exec(account.label);
+        const service = unnamed && providers?.get(account.provider);
+        const label =
+          (unnamed && identity) ||
+          (service ? [service, unnamed[1]].filter(Boolean).join(" ") : account.label);
+        return { ...account, label, ...(identity ? { identity } : {}) };
       });
     });
     const perform = (
@@ -1489,6 +1509,24 @@ export async function startEngine(
                 Effect.try(() => operations.createApiKeyAccount.output.parse(receipt.result)),
             );
           }
+          case "keyRejected": {
+            const { consent, fields, method, provider, ...target } =
+              operations.keyRejected.input.parse(raw);
+            const current = yield* accountAdapter.review(target);
+            if (current.digest !== consent.digest)
+              return yield* Effect.fail(
+                new PluginServiceError("consent-changed", "Plugin account requirement changed"),
+              );
+            const checked = yield* engine.apps.checkCredentials({
+              app: AppId.make(target.plugin),
+              owner,
+              provider: ProviderId.make(provider),
+              method,
+              fields: Redacted.make(fields),
+            });
+            // Only the service's own refusal counts: a check that can't run says nothing of the key.
+            return checked?.status === "credentials_rejected";
+          }
           case "removeAccount":
             return yield* accountAdapter.removeAccount(
               Schema.decodeUnknownSync(AccountId)(
@@ -1530,6 +1568,8 @@ export async function startEngine(
                 methods.push({
                   method,
                   oneClick: false,
+                  service: null,
+                  ownApp: false,
                   setup: { ...definition, kind: "secrets", scopes: [] },
                 });
                 continue;
@@ -1553,13 +1593,23 @@ export async function startEngine(
                   }),
                 );
               if (setup === undefined) continue;
-              const clients =
-                setup.grant === "authorization_code" && managedProvider === undefined
-                  ? yield* engine.oauthClients.list({ owner, issuer: setup.issuer })
-                  : [];
+              const { service, takesOwnApp } = pluginSignIn(
+                definition,
+                connection.provider.definition.name,
+                setup.firstParty !== undefined,
+              );
+              const ownApp =
+                takesOwnApp &&
+                setup.grant === "authorization_code" &&
+                managedProvider === undefined;
+              const clients = ownApp
+                ? yield* engine.oauthClients.list({ owner, issuer: setup.issuer })
+                : [];
               methods.push({
                 method,
                 oneClick: setup.firstParty !== undefined,
+                service,
+                ownApp,
                 setup: { ...setup, kind: "oauth2", clients },
               });
             }
@@ -1652,11 +1702,30 @@ export async function startEngine(
                   owner,
                   attemptId: input.attemptId,
                 })
-              : yield* engine.accountConnections.completeOAuth({
-                  connection,
-                  owner,
-                  callbackUrl: Redacted.make(input.callbackUrl ?? ""),
-                });
+              : yield* engine.accountConnections
+                  .completeOAuth({
+                    connection,
+                    owner,
+                    callbackUrl: Redacted.make(input.callbackUrl ?? ""),
+                  })
+                  .pipe(
+                    // Two endings the person can act on: they said no, or their app's codes are wrong.
+                    Effect.catchIf(
+                      (error) =>
+                        Schema.is(OAuthCompletionFailed)(error) &&
+                        (error.reason === "denied" || error.reason === "invalid_client"),
+                      (error) =>
+                        Effect.fail(
+                          new PluginServiceError(
+                            "invalid",
+                            "The service did not complete this sign-in.",
+                            Schema.is(OAuthCompletionFailed)(error) && error.reason === "denied"
+                              ? "OAuthDenied"
+                              : "OAuthClientRejected",
+                          ),
+                        ),
+                    ),
+                  );
           }
           case "cancelOAuth":
             return yield* engine.accountConnections.cancel({
@@ -1673,15 +1742,38 @@ export async function startEngine(
               owner,
             });
           case "saveOAuthApp": {
-            const input = operations.saveOAuthApp.input.parse(raw);
+            const { key, ...input } = operations.saveOAuthApp.input.parse(raw);
+            const app = Schema.decodeUnknownSync(OAuthClientInputs.register)({ ...input, owner });
             return yield* accountAdapter.once(
-              input.key,
+              key,
               "oauth-client",
-              engine.oauthClients.register(
-                Schema.decodeUnknownSync(OAuthClientInputs.register)({ ...input, owner }),
-              ),
+              Effect.gen(function* () {
+                // It takes the place of the one in use, the newest, and of its own earlier secret.
+                const saved = (yield* engine.oauthClients.list({
+                  owner,
+                  issuer: app.issuer,
+                })).filter(({ source }) => source === "manual");
+                for (const { clientId, id } of saved)
+                  if (clientId === app.clientId || id === saved.at(-1)!.id)
+                    yield* engine.oauthClients.remove({ client: id, owner });
+                return yield* engine.oauthClients.register(app);
+              }),
               (receipt) => Effect.try(() => operations.saveOAuthApp.output.parse(receipt.result)),
             );
+          }
+          case "oauthApps":
+            return (yield* engine.oauthClients.list({ owner })).flatMap(
+              ({ id, issuer, clientId, source }) =>
+                source === "manual" && issuer !== null ? [{ id, issuer, clientId }] : [],
+            );
+          case "identifyAccount": {
+            const input = operations.identifyAccount.input.parse(raw);
+            yield* engine.accounts.check({
+              account: Schema.decodeUnknownSync(AccountId)(input.account),
+              owner,
+              apps: [AppId.make(input.plugin)],
+            });
+            return null;
           }
           case "removeOAuthApp":
             return yield* engine.oauthClients.remove({

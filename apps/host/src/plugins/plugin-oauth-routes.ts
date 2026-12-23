@@ -84,12 +84,9 @@ export async function handlePluginOAuthCommand(
     case "plugin.oauthApp.save":
       return {
         type: command.type,
-        client: await oauth.options.plugins.saveOAuthApp(
+        client: await oauth.saveOwnApp(
           { ...command.input, key: JSON.stringify([owner, command.type, command.idempotencyKey]) },
-          {
-            caller: "personal",
-            mode: "automatic",
-          },
+          owner,
         ),
       };
   }

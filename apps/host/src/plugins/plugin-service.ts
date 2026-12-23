@@ -1257,6 +1257,9 @@ export class PluginService {
   readonly detailSection = this.#method("detailSection");
   readonly saveOAuthApp = this.#method("saveOAuthApp");
   readonly removeOAuthApp = this.#method("removeOAuthApp");
+  readonly oauthApps = this.#method("oauthApps");
+  readonly keyRejected = this.#method("keyRejected");
+  readonly identifyAccount = this.#method("identifyAccount");
   readonly createApiKeyAccount = this.#method("createApiKeyAccount");
   readonly updateAccount = this.#method("updateAccount");
   readonly removeAccount = this.#method("removeAccount");

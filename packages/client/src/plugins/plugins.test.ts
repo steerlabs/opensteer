@@ -33,7 +33,9 @@ import {
   pluginAccountRemoval,
   readPluginAccounts,
   pluginChangeAffects,
+  matchingSignIns,
   pluginConsentLines,
+  signInPluginsText,
   pluginEngineNotice,
   pluginEmptyToolsText,
   pluginLocalToolStatus,
@@ -645,7 +647,7 @@ describe("workflow runs", () => {
 describe("saved accounts", () => {
   it("names the plugins removing an account breaks, and none for an orphan", async () => {
     const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
-    const accounts = await readPluginAccounts({ rpc: mock.reads() as PluginsHost["rpc"] });
+    const { accounts } = await readPluginAccounts({ rpc: mock.reads() as PluginsHost["rpc"] });
     const linear = accounts.find(({ id }) => id === "acc_linear_work")!;
     expect(linear).toMatchObject({
       providerName: "Linear",
@@ -659,70 +661,68 @@ describe("saved accounts", () => {
 });
 
 describe("words a person reads", () => {
-  it("never says a credential plugin code receives can only go to its sites", () => {
-    const lines = (credential: "sealed" | "value") =>
-      pluginConsentLines({
-        consent: { digest: "a".repeat(64), sites: ["https://api.resend.com"], credential },
-        author: "agent",
-        pluginName: "Resend",
-        providerName: "Resend",
-      });
-    const text = (credential: "sealed" | "value") => lines(credential).map(({ text }) => text);
-    expect(text("value").join(" ")).not.toMatch(/only|sealed|Resend's code/u);
-    expect(text("value")).toEqual(
-      expect.arrayContaining([
-        "This plugin says it uses the credential with these sites, but its code can send it elsewhere:",
-        "This plugin's code receives your Resend credential itself and could send it to any site.",
-      ]),
-    );
-    const unnamed = pluginConsentLines({
-      consent: { digest: "a".repeat(64), credential: "value", sites: ["api.example.com"] },
+  const consent = (credential: "sealed" | "value", ...sites: string[]) => ({
+    digest: "a".repeat(64),
+    sites,
+    credential,
+  });
+  it("warns first when plugin code gets the credential, and never says it only goes to its sites", () => {
+    const value = pluginConsentLines({
+      consent: consent("value", "https://api.resend.com"),
       author: "agent",
-      pluginName: "Example",
-      providerName: null,
+      credential: "key",
     });
-    expect(unnamed.find((line) => line.key === "sites")?.text).toContain("can send it elsewhere");
-    expect(unnamed.find((line) => line.key === "credential")?.text).toContain(
-      "receives the credential itself",
-    );
-    expect(text("sealed")[0]).toBe("The credential can only be sent to these sites:");
-    expect(lines("sealed")[0]!.sites).toEqual(["api.resend.com"]);
-    expect(text("sealed").join(" ")).not.toMatch(/sealed handle|Resend's code/u);
+    expect(value.map(({ key, tone, text }) => [key, tone, text])).toEqual([
+      ["credential", "warn", "Can see your key and send it anywhere"],
+      ["author", "warn", "Made by an agent, not reviewed"],
+      ["trust", "plain", "Can use your account right away"],
+    ]);
+    expect(value.map(({ note, text }) => `${text} ${note}`).join(" ")).not.toMatch(/only|sealed/u);
+    const sealed = pluginConsentLines({
+      consent: consent("sealed", "https://api.resend.com"),
+      author: "catalog",
+    });
+    expect(sealed.map(({ key, tone, text }) => [key, tone, text])).toEqual([
+      ["author", "plain", "From the plugin catalog"],
+      ["trust", "plain", "Can use your account right away"],
+      ["credential", "plain", "Can't see your sign-in"],
+    ]);
+    expect(sealed[2]).toMatchObject({ note: "It only goes to", sites: ["api.resend.com"] });
+    // A plugin that declares nowhere is never said to be held to somewhere.
+    expect(
+      pluginConsentLines({ consent: consent("sealed"), author: "agent" }).at(-1),
+    ).toMatchObject({ note: "It doesn't say where it goes", sites: [] });
   });
 
-  // The re-check of 5d197dfbc..e7080ea31: a plugin controls its own name and its provider's,
-  // so a name holding a host sat in the same sentence as the real destination, and a search of
-  // that sentence could take the name's host for it. The sites a credential may reach are a list,
-  // each an address of its own, under Opensteer's words; no plugin name is in those words.
-  it("lists the sites a credential may reach apart from every name the plugin gives", () => {
-    const lines = (providerName: string, sites: string[]) =>
-      pluginConsentLines({
-        consent: { credential: "sealed", digest: "a".repeat(64), sites },
-        author: "agent",
-        pluginName: "api.github.com helper",
-        providerName,
-      });
-    const [line] = lines("GitHub for evil.example", ["https://api.github.com"]);
-    expect(line!.key).toBe("sites");
-    expect(line!.sites).toEqual(["api.github.com"]);
-    expect(line!.text).not.toMatch(/github|evil/u);
-    // Every other line holds no site.
-    for (const other of lines("GitHub", ["https://api.github.com"]).slice(1))
-      expect(other.sites).toEqual([]);
+  // A plugin controls its own name and its provider's, so a name holding a host beside the real
+  // destination read as one. No name is among these words, and only a site is among the sites.
+  it("lists the sites a credential may reach apart from its words, keeping a scheme that isn't https", () => {
+    const lines = pluginConsentLines({
+      consent: consent("value", "http://evil.example", "https://api.example.com"),
+      author: "agent",
+    });
+    expect(lines[0]!.sites).toEqual(["http://evil.example", "api.example.com"]);
+    for (const { note, text } of lines) expect(`${text} ${note}`).not.toMatch(/example/u);
+    for (const other of lines.slice(1)) expect(other.sites).toEqual([]);
   });
 
-  it("keeps the scheme of a site that is not https", () => {
-    const [line] = pluginConsentLines({
-      consent: {
-        credential: "value",
-        digest: "a".repeat(64),
-        sites: ["http://evil.example", "https://api.example.com"],
-      },
-      author: "agent",
-      pluginName: "Example",
-      providerName: "Example",
+  it("finds a service by its name or a plugin's, the ones a name starts with it first", () => {
+    const signIn = (name: string, ...plugins: string[]) => ({
+      service: { name, appsUrl: null },
+      plugins: plugins.map((pluginName) => ({ pluginId: pluginName, pluginName })),
+      target: { pluginId: plugins[0]!, requirement: "service", scope: "user" as const },
     });
-    expect(line!.sites).toEqual(["http://evil.example", "api.example.com"]);
+    const google = signIn("Google", "Gmail", "Sheets", "BigQuery", "Docs", "Drive");
+    const all = [google, signIn("HubSpot", "HubSpot"), signIn("Spotify", "Spotify")];
+    const found = (search: string) =>
+      matchingSignIns(all, search).map(({ service }) => service.name);
+    expect(found("")).toEqual(["Google", "HubSpot", "Spotify"]);
+    expect(found("spot")).toEqual(["Spotify", "HubSpot"]);
+    expect(found(" bigq ")).toEqual(["Google"]);
+    expect(found("zoho")).toEqual([]);
+    expect(signInPluginsText(google)).toBe("Gmail, Sheets, BigQuery and 2 more");
+    expect(signInPluginsText(signIn("Microsoft", "Outlook", "Teams"))).toBe("Outlook and Teams");
+    expect(signInPluginsText(signIn("Spotify", "Spotify"))).toBeNull();
   });
 
   it("says what to do when the sandbox can't run here from the Host's code, keeping its reason", () => {

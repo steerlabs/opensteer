@@ -79,7 +79,7 @@ describe("PluginSignInCompletion", () => {
     const container = await render(attemptId);
 
     expect(container.textContent).toContain("Authorization wasn’t completed");
-    expect(container.textContent).toContain("You didn't approve access at the service.");
+    expect(container.textContent).toContain("You didn't approve access.");
     expect(container.textContent).not.toContain("Try again");
   });
 

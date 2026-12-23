@@ -49,7 +49,7 @@ export const mockSubagentScenes = [
 export type MockSubagentScene = (typeof mockSubagentScenes)[number];
 
 export type MockPluginScenario =
-  "default" | "empty" | "unavailable" | "unsupported" | "error" | "local-only" | "many";
+  "default" | "empty" | "unavailable" | "unsupported" | "error" | "local-only" | "many" | "connect";
 export const mockPluginScenarios = [
   "empty",
   "unavailable",
@@ -57,4 +57,5 @@ export const mockPluginScenarios = [
   "error",
   "local-only",
   "many",
+  "connect",
 ] as const satisfies readonly MockPluginScenario[];

@@ -136,6 +136,24 @@ const refreshSchema = z.strictObject({
   request: CreatePluginOAuthRefreshRequestSchema,
 });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** What an offered method says about the apps a person may sign in with there. */
+const ownAppSetup = z.object({
+  issuer: z.url(),
+  clients: z
+    .array(z.object({ id: z.string(), clientId: z.string(), source: z.string() }))
+    .default([]),
+});
+/** Why the engine could not finish a sign-in, as the attempt records it. */
+const completionFailure = (error: unknown) =>
+  !(error instanceof PluginServiceError)
+    ? "exchange-failed"
+    : error.tag === "OAuthDenied"
+      ? "denied"
+      : error.tag === "OAuthClientRejected"
+        ? "client-rejected"
+        : error.code === "consent-changed" || error.tag === "AccountConnectionTargetChanged"
+          ? "plugin-declaration-changed"
+          : "exchange-failed";
 const invalid = () =>
   new OpensteerError({ code: "not_found", message: "Plugin sign-in is unavailable or expired" });
 
@@ -192,6 +210,15 @@ export class PluginOAuthService {
   }
   #callback() {
     return new URL("/v1/plugin-oauth/callback", this.options.origin).href;
+  }
+  /** Where the service sends the browser back: this Host, or its Account when it is linked. */
+  #redirect(account: Session["account"], provider: Session["callbackProvider"]) {
+    return account
+      ? new URL(
+          `/v1/oauth-broker/callback/${provider}`,
+          this.options.broker?.client.issuer ?? account.issuer,
+        ).href
+      : this.#callback();
   }
   async #metadata() {
     const broker = this.options.broker;
@@ -252,12 +279,7 @@ export class PluginOAuthService {
       ...prepared,
       target,
       account,
-      redirectUri: account
-        ? new URL(
-            `/v1/oauth-broker/callback/${prepared.callbackProvider}`,
-            this.options.broker?.client.issuer ?? account.issuer,
-          ).href
-        : this.#callback(),
+      redirectUri: this.#redirect(account, prepared.callbackProvider),
     };
     await this.options.store.save(prepared.connection, owner, session, null, true);
     return this.methods(prepared.connection, owner);
@@ -284,13 +306,13 @@ export class PluginOAuthService {
       ownerCaller,
     );
     session.reviews = {};
-    const reviewed = methods.map((method) => {
+    const reviewed = methods.map(({ service, ...method }) => {
       const scopes = z.array(z.string()).parse(method.setup.scopes);
       const digest = oauthReviewDigest({
         connection,
         consent,
         redirectUri: session.redirectUri,
-        method,
+        method: { ...method, service },
         configuration,
       });
       session.reviews![method.method] = {
@@ -305,7 +327,12 @@ export class PluginOAuthService {
               oneClickUnavailable: session.account ? "no-provider-app" : "account-not-linked",
             }
           : method.setup;
-      return { ...method, setup, review: digest };
+      return {
+        ...method,
+        ...(service ? { service } : {}),
+        setup,
+        review: digest,
+      };
     });
     if (!(await this.options.store.savePending(session.connection, owner, session)))
       throw new OpensteerError({
@@ -313,7 +340,55 @@ export class PluginOAuthService {
         message:
           "This connection already has a sign-in. Read its status or prepare a new connection.",
       });
-    return { connection, consent, redirectUri: session.redirectUri, methods: reviewed };
+    return {
+      connection,
+      consent,
+      redirectUri: this.#redirect(session.account, "plugin"),
+      methods: reviewed,
+    };
+  }
+
+  /**
+   * Where an app of the person's own comes back to: one address, whichever plugin it signs in for.
+   * One saved before that was so keeps the address of the plugin it was registered for.
+   */
+  #ownAppKey(issuer: string, clientId: string) {
+    const digest = createHash("sha256")
+      .update(JSON.stringify([issuer, clientId]))
+      .digest("hex");
+    return `own-app:${digest}`;
+  }
+  async saveOwnApp(
+    input: Parameters<PluginService["saveOAuthApp"]>[0] & {
+      readonly issuer: string;
+      readonly clientId: string;
+    },
+    owner: UserId,
+  ) {
+    await this.assertOwner(owner);
+    await this.options.store.save(this.#ownAppKey(input.issuer, input.clientId), owner, "plugin");
+    return this.options.plugins.saveOAuthApp(input, ownerCaller);
+  }
+  async #ownAppCallback(
+    client: z.infer<typeof PluginOAuthBeginSchema>["client"],
+    setup: Readonly<Record<string, unknown>>,
+    owner: UserId,
+  ): Promise<Session["callbackProvider"] | null> {
+    if (!client || "automatic" in client) return null;
+    const { clients, issuer } = ownAppSetup.parse(setup);
+    if (!("id" in client)) {
+      const { clientId, save } = client;
+      if (save) await this.options.store.save(this.#ownAppKey(issuer, clientId), owner, "plugin");
+      return "plugin";
+    }
+    const app = clients.find(({ id, source }) => id === client.id && source === "manual");
+    return app
+      ? this.options.store.read(
+          this.#ownAppKey(issuer, app.clientId),
+          owner,
+          sessionSchema.shape.callbackProvider,
+        )
+      : null;
   }
 
   /**
@@ -391,6 +466,11 @@ export class PluginOAuthService {
         reason: "plugin-consent-changed",
         message: "Sign-in scopes or client configuration changed. Review them again.",
       });
+    if (method.ownApp === false && input.client && "clientId" in input.client)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This sign-in doesn't take an app of your own.",
+      });
     const session = await this.#session(input.connection, owner);
     if (session.localId)
       throw new OpensteerError({
@@ -423,6 +503,7 @@ export class PluginOAuthService {
           message: "Update Opensteer Account to enable app sign-in return",
         });
     }
+    const callback = await this.#ownAppCallback(input.client, method.setup, owner);
     if (!(await this.options.store.claimBegin(session.connection, owner)))
       throw new OpensteerError({
         code: "conflict",
@@ -430,6 +511,10 @@ export class PluginOAuthService {
           "This connection already has a sign-in. Read its status or prepare a new connection.",
       });
     session.returnToHost = surface === "canonical";
+    if (callback) {
+      session.callbackProvider = callback;
+      session.redirectUri = this.#redirect(session.account, callback);
+    }
     const { client: _client, ...authorizationInput } = input;
     session.input = {
       ...authorizationInput,
@@ -708,14 +793,7 @@ export class PluginOAuthService {
             await this.options.attempts.fail(localId, "account-link-mismatch");
           else if (error instanceof OpensteerError && error.retryable) {
             /* A transport outage leaves the attempt available. */
-          } else
-            await this.options.attempts.fail(
-              localId,
-              error instanceof PluginServiceError &&
-                (error.code === "consent-changed" || error.tag === "AccountConnectionTargetChanged")
-                ? "plugin-declaration-changed"
-                : "exchange-failed",
-            );
+          } else await this.options.attempts.fail(localId, completionFailure(error));
         }
         local = (await this.options.attempts.status({ id: localId, ownerUserId: owner }))!;
       }
@@ -879,8 +957,8 @@ export class PluginOAuthService {
       for (const [key, value] of input.parameters) callback.searchParams.append(key, value);
       await this.#complete(session, owner, undefined, callback.href);
       status = "completed";
-    } catch {
-      await this.options.attempts.fail(id, "exchange-failed");
+    } catch (error) {
+      await this.options.attempts.fail(id, completionFailure(error));
     }
     return { status, returnPath: session.input!.returnPath, surface: session.input!.surface };
   }

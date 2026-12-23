@@ -83,9 +83,15 @@ export function NativeSettingsPage(props: NativeSettingsPageProps): ReactNode {
   );
   if (!props.sheet) return <SettingsHost>{list}</SettingsHost>;
   const sheet = props.sheet;
+  // Part-way up, a sheet stands where the keyboard does: one to type in opens at its whole height.
+  const typed = props.sections.some(({ rows }) => rows.some(({ kind }) => kind === "input"));
   return (
     <SettingsHost>
-      <ModalBottomSheet onDismissRequest={sheet.onClose} containerColor={color.surfaceElevated}>
+      <ModalBottomSheet
+        containerColor={color.surfaceElevated}
+        onDismissRequest={sheet.onClose}
+        skipPartiallyExpanded={typed}
+      >
         <Row
           verticalAlignment="center"
           horizontalArrangement="spaceBetween"
