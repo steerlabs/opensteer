@@ -366,22 +366,36 @@ describe("Tabs at the largest text size", () => {
   );
 
   it.each(
-    [320, 375, 402].flatMap((width) => [
-      { width, group: false },
-      { width, group: true },
-    ]),
+    [320, 375, 402].flatMap((width) =>
+      [false, true].flatMap((group) => [
+        { width, group, away: false },
+        { width, group, away: true },
+      ]),
+    ),
   )(
-    "keeps the count clear of both glass button groups at $width pt (group $group)",
-    async ({ width, group }) => {
+    "keeps the count clear of both glass button groups at $width pt (group $group, Home away $away)",
+    async ({ width, group, away }) => {
       geometry.glass = true;
       const action = <View />;
       const onBack = group ? vi.fn() : undefined;
       const label = group ? "Launch prep" : "Agents · Alex's iPhone";
+      const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
+      hosts.push(host);
+      const { connection } = host;
+      if (away)
+        vi.spyOn(connection, "getSnapshot").mockReturnValue({
+          ...connection.getSnapshot(),
+          issue: { code: "connection", reason: "unreachable" },
+          name: "Alex's MacBook Pro",
+          phase: "recovering",
+          showInterruption: true,
+        });
       function Stack() {
         const [header, setHeader] = useState<NativeStackNavigationOptions | null>(null);
         return (
           <View style={{ alignItems: "flex-start" }}>
             <TabHeading
+              connection={connection}
               label={label}
               groupColor={group ? "#ffcc66" : undefined}
               onBack={onBack}
@@ -402,9 +416,18 @@ describe("Tabs at the largest text size", () => {
       expect(frames.cut(count)).toBe(false);
       const name = frames.texts().find(({ words }) => words === label)!.element;
       expect(frames.shown(name).length).toBeGreaterThan(0);
+      const line = container.querySelector('[aria-label*="MacBook Pro"]');
+      expect(line !== null).toBe(away);
+      if (line) {
+        // Under the name, inside the same room, and the two no taller than a task's two lines.
+        const said = frames.frame(line);
+        expect(said.y).toBeGreaterThanOrEqual(bottom(frames.frame(name)) - 1);
+        expect(145 + right(said)).toBeLessThan(width - 69);
+        expect(bottom(said) - frames.frame(name).y).toBeLessThanOrEqual(50);
+      }
       if (onBack) {
         const back = container.querySelector<HTMLElement>("[data-pressable]")!;
-        expect(frames.frame(back).height).toBeGreaterThanOrEqual(44);
+        if (!away) expect(frames.frame(back).height).toBeGreaterThanOrEqual(44);
         expect(frames.frame(back).width).toBeGreaterThanOrEqual(44);
         await act(async () => back.click());
         expect(onBack).toHaveBeenCalledOnce();
