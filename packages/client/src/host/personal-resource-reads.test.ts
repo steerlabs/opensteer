@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import {
   PersonalResourceReads,
   type PersonalResourceReadOptions,
+  ambientLeaseMs,
   inventoryReadCeilingBytes,
   readerGraceMs,
   runnerSettleMs,
@@ -143,7 +144,7 @@ test("a read whose later page meets a newer push installs none of its pages", as
   const pages: Array<(next: string | null, revision: string) => void> = [];
   const applied: unknown[] = [];
   const reads = new PersonalResourceReads({
-    read: (kind, cursor) =>
+    read: (kind, { cursor }) =>
       new Promise((resolve) =>
         pages.push((next, revision) =>
           resolve({ ok: true, data: { revision, next, data: { kind, cursor } as never } }),
@@ -193,7 +194,7 @@ test("an inventory larger than a mebibyte installs whole, as one change, and cou
   const loaded: PersonalResourceKind[] = [];
   // Twenty pages of about 60 KiB, as the Host serves a large model catalog.
   const reads = new PersonalResourceReads({
-    read: async (kind, cursor) => {
+    read: async (kind, { cursor }) => {
       const index = cursor ? Number(cursor) : 0;
       return {
         ok: true,
@@ -348,7 +349,7 @@ test("a runaway inventory stops at the read ceiling as it arrives, keeps the las
   const applied: unknown[][] = [];
   const unreadable: [PersonalResourceKind, boolean][] = [];
   const reads = new PersonalResourceReads({
-    read: async (kind, cursor) => {
+    read: async (kind, { cursor }) => {
       pagesRead++;
       const revision = reads.revision(kind) ?? "1";
       // Past the first revision the Host pages without end, 1 MiB at a time.
@@ -666,6 +667,108 @@ test("refresh reads a resource fresh at once, cancelling runner settle and super
     reads.abort();
     await expect(aborted).rejects.toMatchObject({ code: "unavailable" });
     reads.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/** A Host that can tell what changed: each read is answered by hand. */
+function changesHarness() {
+  const asked: { since?: string; cursor?: string; answer: (page: Read) => void }[] = [];
+  const applied: { rows: unknown; removed?: readonly string[]; behind: boolean }[] = [];
+  const reads = new PersonalResourceReads({
+    read: (_kind, from) => {
+      const { promise, resolve } = Promise.withResolvers<Read>();
+      asked.push({ ...from, answer: resolve });
+      return promise;
+    },
+    apply: ([rows], { behind, removed }) =>
+      void applied.push({ rows, behind, ...(removed ? { removed } : {}) }),
+    canRead: () => true,
+    watchChanged: vi.fn(),
+  });
+  const page = (revision: string, state: string | undefined, removed?: string[]): Read => ({
+    ok: true,
+    data: {
+      revision,
+      next: null,
+      data: { kind: "tab", from: revision } as never,
+      ...(state ? { state } : {}),
+      ...(removed ? { removed } : {}),
+    },
+  });
+  return { applied, asked, page, reads };
+}
+
+test("reads an inventory once, then only what changed since the one it holds", async () => {
+  const { applied, asked, page, reads } = changesHarness();
+  const release = reads.watch("tab", () => {});
+  expect(asked[0]).not.toHaveProperty("since");
+  asked[0]!.answer(page("1", "boot.1"));
+  await vi.waitFor(() => expect(applied).toHaveLength(1));
+  reads.changed({ tab: "2" });
+  expect(asked[1]).toMatchObject({ since: "boot.1" });
+  asked[1]!.answer(page("2", "boot.2", ["gone"]));
+  await vi.waitFor(() => expect(applied).toHaveLength(2));
+  expect(applied[1]).toEqual({
+    rows: { kind: "tab", from: "2" },
+    removed: ["gone"],
+    behind: false,
+  });
+  // Another viewer or history builds on nothing read before it.
+  reads.reset();
+  reads.resume();
+  expect(asked[2]).not.toHaveProperty("since");
+  release();
+});
+
+test("asks for everything again when a Home that moved to an older version refuses `since`", async () => {
+  const { applied, asked, page, reads } = changesHarness();
+  const release = reads.watch("tab", () => {});
+  asked[0]!.answer(page("1", "boot.1"));
+  await vi.waitFor(() => expect(applied).toHaveLength(1));
+  reads.changed({ tab: "2" });
+  asked[1]!.answer({ ok: false, error: { code: "bad_request", message: "Invalid input." } });
+  await vi.waitFor(() => expect(asked).toHaveLength(3));
+  expect(asked[2]).not.toHaveProperty("since");
+  asked[2]!.answer(page("2", undefined));
+  await vi.waitFor(() => expect(applied).toHaveLength(2));
+  // That Home names no inventory, so the next read is of everything too.
+  reads.changed({ tab: "3" });
+  expect(asked[3]).not.toHaveProperty("since");
+  release();
+});
+
+test("constant change cannot keep the list away: each read lands and the next builds on it", async () => {
+  const { applied, asked, page, reads } = changesHarness();
+  const release = reads.watch("tab", () => {});
+  // The Host moves on while every read is out.
+  reads.changed({ tab: "2" });
+  asked[0]!.answer(page("1", "boot.1"));
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
+  expect(applied).toEqual([{ rows: { kind: "tab", from: "1" }, behind: true }]);
+  expect(asked[1]).toMatchObject({ since: "boot.1" });
+  asked[1]!.answer(page("2", "boot.2", []));
+  await vi.waitFor(() => expect(applied).toHaveLength(2));
+  expect(applied[1]).toMatchObject({ behind: false });
+  release();
+});
+
+test("reading a field ten thousand times sets one timer, and its kind is still let go in time", () => {
+  vi.useFakeTimers();
+  try {
+    const { reads } = harness();
+    const before = vi.getTimerCount();
+    for (let at = 0; at < 10_000; at++) reads.lease("tab");
+    expect(vi.getTimerCount() - before).toBe(1);
+    // Read again half way: it is held for the whole time after the latest read, and no longer.
+    vi.advanceTimersByTime(ambientLeaseMs / 2);
+    reads.lease("tab");
+    vi.advanceTimersByTime(ambientLeaseMs - 1);
+    expect(reads.interests().interests).toEqual(["tab"]);
+    vi.advanceTimersByTime(1);
+    expect(reads.interests().interests).toEqual([]);
+    expect(vi.getTimerCount() - before).toBe(0);
   } finally {
     vi.useRealTimers();
   }

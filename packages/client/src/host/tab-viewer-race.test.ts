@@ -258,6 +258,100 @@ it("refuses to reinstall a rejected resource binding from an in-flight read and 
   expect(viewerSession()).toBe(sessionB);
 });
 
+it("hears again of a session it set aside for an activation that answered during the read", async () => {
+  const session = (at: number) =>
+    BrowserSessionIdSchema.parse(`bsn_00000000-0000-4000-8000-0000000000${at}`);
+  const [first, activated, latest] = [session(20), session(21), session(22)];
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const reads: { readonly since: string | undefined; answer(sessionId: string): void }[] = [];
+  let socket: ReturnType<MockPersonalHost["connect"]> | undefined;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith("/commands.dispatch")) {
+        const viewer = {
+          kind: "page",
+          sessionId: activated,
+          surfaceId: BrowserSurfaceIdSchema.parse(listed.tabId),
+        };
+        return Response.json({ ok: true, data: { type: "tab.activate", tab: listed, viewer } });
+      }
+      const asked = JSON.parse(url.searchParams.get("input") ?? "{}") as {
+        kind?: string;
+        since?: string;
+      };
+      if (!url.pathname.endsWith("/resources.detail.get") || asked.kind !== "tab")
+        return host.fetch(input, init);
+      const answered = Promise.withResolvers<string>();
+      const read = reads.push({ since: asked.since, answer: answered.resolve });
+      const sessionId = await answered.promise;
+      return Response.json({
+        ok: true,
+        data: {
+          revision: String(read * 100),
+          data: {
+            kind: "tab",
+            tabs: { tabs: [listed], layout: { revision: 0, items: [] }, complete: true },
+            pageSessions: { [listed.tabId]: sessionId },
+          },
+          next: null,
+          state: `state-${read}`,
+          ...(asked.since ? { removed: [] } : {}),
+        },
+      });
+    },
+    webSocketFactory: () => (socket = host.connect()) as unknown as WebSocketClient,
+    capabilities: ["browser-target-control-v1"],
+  });
+  disposals.push(() => {
+    client.dispose();
+    host.dispose();
+  });
+  disposals.push(client.watchPersonalResource("tab", () => {}));
+  const shown = () => {
+    const viewer = client.tabViewer(listed.tabId);
+    return viewer?.kind === "page" ? viewer.sessionId : undefined;
+  };
+  const push = async (revision: number) => {
+    const attach = await vi.waitFor(() => {
+      const frame = socket?.sent
+        .map((raw) => JSON.parse(raw) as { type?: string; generation?: number })
+        .findLast(({ type }) => type === "client.attach");
+      expect(frame).toBeDefined();
+      return frame!;
+    });
+    socket!.deliver({
+      type: "host.resource",
+      subscriptionId: "shell",
+      generation: attach.generation!,
+      revisions: { tab: String(revision) },
+    });
+  };
+  const reading = (count: number) => vi.waitFor(() => expect(reads).toHaveLength(count));
+  const loading = client.load();
+  await reading(1);
+  reads[0]!.answer(first);
+  await loading;
+  await vi.waitFor(() => expect(shown()).toBe(first));
+
+  // The page is activated while a read flies, and moves on before the Host answers that read.
+  await push(200);
+  await reading(2);
+  expect(reads[1]!.since).toBe("state-1");
+  await client.activateTab(listed.tabId);
+  expect(shown()).toBe(activated);
+  reads[1]!.answer(latest);
+  await vi.waitFor(() => expect(client.getSnapshot().tabs.complete).toBe(true));
+  expect(shown()).toBe(activated);
+
+  await push(300);
+  await reading(3);
+  expect(reads[2]!.since).toBeUndefined();
+  reads[2]!.answer(latest);
+  await vi.waitFor(() => expect(shown()).toBe(latest));
+});
+
 it("binds the returned page viewer immediately on openTab without an extra activateTab round trip", async () => {
   const store = new TabStore();
   const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000010");

@@ -1,16 +1,11 @@
 import {
-  OpensteerError,
   BrowserProfileIdSchema,
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
   RunnerIdSchema,
-  TabIdSchema,
-  tabGroupsMaxPerOwner,
-  tabsMaxPerOwner,
   driverSupportsVoice,
   excludedBackgroundAccounts,
   runnerAgentToolsFailure,
-  type BrowserSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -27,12 +22,9 @@ import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/p
 import {
   automaticEngineUpdatesCapability,
   maxHarnessModelsPerCatalog,
-  rpcSuccess,
   type MachineListSummary,
 } from "@opensteer/protocol";
 import {
-  personalResourcePageBytes,
-  personalResourceReadCeilingBytes,
   pluginChangeResources,
   PersonalResourceDetailSchema,
   type PersonalResourceKind,
@@ -41,46 +33,31 @@ import { z } from "zod";
 import { harnessView } from "../administration/authority.js";
 import { automaticallyEligible } from "../agents/new-task-selection.js";
 import type { HostServerDependencies } from "../server.js";
+import { TabInventory } from "../tabs/tab-inventory.js";
+import {
+  readResourceCursor,
+  resourceConflict,
+  resourcePage,
+  resourcePageMaxRows,
+  type ResourceData,
+  type ResourceInput,
+} from "./resource-page.js";
 
-type Detail = z.infer<typeof PersonalResourceDetailSchema>["data"];
-type DetailEnvironment = Extract<Detail, { kind: "environment" }>["environments"][number];
+type DetailEnvironment = Extract<ResourceData, { kind: "environment" }>["environments"][number];
 type MachinePage = {
   readonly tx: PersonalMutationTransaction;
   readonly deviceIds: readonly string[];
   readonly pendingIds: readonly string[];
   readonly asOf: Date;
 };
-type ResourceInput = {
-  readonly kind: PersonalResourceKind;
-  readonly id?: string | undefined;
-  readonly cursor?: string | undefined;
-};
 const catalogKey = z.tuple([
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
   z.int().positive().max(maxHarnessModelsPerCatalog),
 ]);
-const maxRows = 100;
-
-function conflict(): never {
-  throw new OpensteerError({
-    code: "conflict",
-    message: "This resource changed. Reload its current list.",
-    retryable: true,
-  });
-}
-
-const resourceCursor = z.strictObject({
-  ownerId: z.string(),
-  revision: z.string(),
-  kind: z.string(),
-  id: z.string().nullable(),
-  after: z.string(),
-});
-
 export class PersonalResources {
   readonly #dependencies: HostServerDependencies;
-  readonly #inventory = new Map<string, Promise<z.infer<typeof PersonalResourceDetailSchema>>>();
+  readonly #tabs: TabInventory;
 
   readonly #machines: (
     ownerId: UserId,
@@ -93,6 +70,7 @@ export class PersonalResources {
   ) {
     this.#dependencies = dependencies;
     this.#machines = machines;
+    this.#tabs = new TabInventory(dependencies);
   }
 
   authorize(tx: PersonalMutationTransaction, viewerId: UserId) {
@@ -115,97 +93,39 @@ export class PersonalResources {
   }
 
   async detail(ownerId: UserId, input: ResourceInput) {
+    const { kind } = input;
+    if (kind === "tab" || kind === "tab-layout")
+      return this.#tabs.detail(ownerId, { ...input, kind });
     // Taken before the read opens, so the data is never older than the revision it reports.
-    const revision = this.#dependencies.resourceRevisions.get(input.kind);
+    const revision = this.#dependencies.resourceRevisions.get(kind);
     return withPersonalSyncRead(this.#dependencies.store.database, async (tx) => {
-      const state = await authorizedSyncState(tx, ownerId);
-      let after: string | undefined;
-      if (input.cursor) {
-        try {
-          const cursor = resourceCursor.parse(
-            JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")),
-          );
-          if (
-            cursor.ownerId !== ownerId ||
-            cursor.kind !== input.kind ||
-            cursor.revision !== revision ||
-            cursor.id !== (input.id ?? null)
-          )
-            return conflict();
-          after = cursor.after;
-        } catch (error) {
-          if (error instanceof OpensteerError) throw error;
-          throw new OpensteerError({ code: "bad_request", message: "Invalid resource cursor." });
-        }
-      }
+      await authorizedSyncState(tx, ownerId);
+      const cursor = readResourceCursor(ownerId, input);
+      if (cursor && cursor.revision !== revision) return resourceConflict();
+      const after = cursor?.after;
       const afterId = after ? { after } : {};
       const targetId = input.id ? { id: input.id } : {};
-      if (input.kind === "plugin-engine")
+      if (kind === "plugin-engine")
         return PersonalResourceDetailSchema.parse({
           revision,
           data: {
-            kind: input.kind,
+            kind,
             engine: this.#dependencies.plugins?.engineState() ?? { status: "idle" },
           },
           next: null,
         });
       // Revision-only kinds: a reader learns that something changed and rereads its own view.
-      if (pluginChangeResources.some((kind) => kind === input.kind))
+      if (pluginChangeResources.some((plugin) => plugin === kind))
         return PersonalResourceDetailSchema.parse({
           revision,
-          data: { kind: input.kind },
+          data: { kind },
           next: null,
         });
       const store = new OpensteerStore(tx);
       const page = <Row extends { id: string }>(
         rows: readonly Row[],
-        dataFor: (selected: Row[], complete: boolean) => Detail,
-      ) => {
-        const limit = Math.min(rows.length, maxRows);
-        const nextCursor = (id: string) =>
-          Buffer.from(
-            JSON.stringify({
-              ownerId,
-              revision,
-              kind: input.kind,
-              id: input.id ?? null,
-              after: id,
-            }),
-          ).toString("base64url");
-        const candidate = (count: number) => ({
-          revision,
-          data: dataFor(rows.slice(0, count), count === rows.length),
-          next: count && count < rows.length ? nextCursor(rows[count - 1]!.id) : null,
-        });
-        const bytes = (value: ReturnType<typeof candidate>) =>
-          Buffer.byteLength(JSON.stringify(rpcSuccess(value)));
-        const fits = (value: ReturnType<typeof candidate>) =>
-          bytes(value) <= personalResourcePageBytes;
-        let accepted = candidate(limit);
-        if (fits(accepted)) return PersonalResourceDetailSchema.parse(accepted);
-        let lower = 1;
-        let upper = limit - 1;
-        let fitting = 0;
-        while (lower <= upper) {
-          const middle = Math.floor((lower + upper) / 2);
-          const next = candidate(middle);
-          if (fits(next)) {
-            fitting = middle;
-            accepted = next;
-            lower = middle + 1;
-          } else upper = middle - 1;
-        }
-        // A row too large to share a page travels alone, as large as one read carries.
-        if (!fitting && bytes(candidate(1)) <= personalResourceReadCeilingBytes)
-          return PersonalResourceDetailSchema.parse(candidate(1));
-        if (!fitting)
-          throw new OpensteerError({
-            code: "resource_exhausted",
-            message: "This resource exceeds the detail limit.",
-          });
-        return PersonalResourceDetailSchema.parse(accepted);
-      };
-      const kind = input.kind;
+        dataFor: (selected: Row[], complete: boolean) => ResourceData,
+      ) => resourcePage(ownerId, input, revision, rows, dataFor);
       if (kind === "machine") {
         const asOf = new Date();
         const includeFirstPageMeta = !after && !input.id;
@@ -214,7 +134,7 @@ export class PersonalResources {
             ...afterId,
             ...targetId,
             asOf,
-            limit: maxRows + 1,
+            limit: resourcePageMaxRows + 1,
           }),
           includeFirstPageMeta
             ? store.listDeviceConnectedNotices(ownerId, asOf)
@@ -223,7 +143,7 @@ export class PersonalResources {
             ? store.listRemovedDevices({ ownerId, includeDeployment: true })
             : Promise.resolve(undefined),
         ]);
-        const candidates = rows.slice(0, maxRows);
+        const candidates = rows.slice(0, resourcePageMaxRows);
         const values = await this.#machines(ownerId, {
           tx,
           asOf,
@@ -262,89 +182,18 @@ export class PersonalResources {
             : {}),
         }));
       }
-      if (kind === "tab" || kind === "tab-layout") {
-        // Every caller authorizes its own repeatable read. Only identical cuts
-        // can share the projection, and a settled read is never cached.
-        const key = JSON.stringify([
-          ownerId,
-          state.deploymentId,
-          state.epoch,
-          String(state.sequence),
-          kind,
-          revision,
-          input.cursor,
-          input.id,
-        ]);
-        const pending = this.#inventory.get(key);
-        if (pending) return pending;
-        const read = (async () => {
-          if (kind === "tab") {
-            const rows = await this.#dependencies.tabs.resourceTabs(ownerId, tx, {
-              ...(after ? { after: TabIdSchema.parse(after) } : {}),
-              ...(input.id ? { id: TabIdSchema.parse(input.id) } : {}),
-              limit: maxRows + 1,
-            });
-            return page(rows, (selected, complete) => {
-              const pageSessions: Record<string, BrowserSessionId> = {};
-              for (const entry of selected) {
-                if ("sessionId" in entry && entry.sessionId)
-                  pageSessions[entry.id] = entry.sessionId;
-              }
-              return {
-                kind,
-                tabs: {
-                  tabs: selected.flatMap(({ tab }) => (tab ? [tab] : [])),
-                  layout: { revision: 0, items: [] },
-                  complete,
-                },
-                ...(Object.keys(pageSessions).length ? { pageSessions } : {}),
-              };
-            });
-          }
-
-          const layout = await this.#dependencies.tabs.resourceLayout(ownerId, tx, {
-            ...targetId,
-            after: z
-              .int()
-              .nonnegative()
-              .max(tabsMaxPerOwner + tabGroupsMaxPerOwner)
-              .parse(Number(after ?? 0)),
-            limit: maxRows + 1,
-          });
-          return page(
-            layout.entries.map((entry) => ({ ...entry, id: String(entry.ordinal) })),
-            (selected, complete) => ({
-              kind,
-              tabs: {
-                tabs: [],
-                layout: {
-                  revision: layout.revision,
-                  items: selected.map(({ item }) => item),
-                },
-                complete,
-              },
-            }),
-          );
-        })();
-        this.#inventory.set(key, read);
-        try {
-          return await read;
-        } finally {
-          this.#inventory.delete(key);
-        }
-      }
       if (kind === "browser-home" || kind === "browser-placement") {
         const rows = await readBrowserHomeResourcePage(tx, ownerId, {
           ...(after ? { after: RunnerIdSchema.parse(after) } : {}),
           ...(input.id ? { id: RunnerIdSchema.parse(input.id) } : {}),
-          limit: maxRows + 1,
+          limit: resourcePageMaxRows + 1,
         });
         if (kind === "browser-home")
           return page(rows, (selected) => ({
             kind,
             homes: selected.map(({ id }) => id),
           }));
-        const ids = rows.slice(0, maxRows).map(({ id }) => id);
+        const ids = rows.slice(0, resourcePageMaxRows).map(({ id }) => id);
         const placements = this.#dependencies.browser.resourcePlacements(ids);
         // Only a Home with a pooled browser reports one; every other Home sends nothing new.
         const pools = await this.#dependencies.browser.resourcePools(ids);
@@ -371,14 +220,16 @@ export class PersonalResources {
         const models = await readHarnessCatalogModelPage(tx, ownerId, {
           ...(input.id ? { environmentId: EnvironmentIdSchema.parse(input.id) } : {}),
           ...(after ? { after: catalogKey.parse(JSON.parse(after)) } : {}),
-          limit: maxRows + 1,
+          limit: resourcePageMaxRows + 1,
         });
         const ids = [
-          ...new Set(models.slice(0, maxRows).map(({ environmentId }) => environmentId)),
+          ...new Set(
+            models.slice(0, resourcePageMaxRows).map(({ environmentId }) => environmentId),
+          ),
         ];
         const environments = await this.#environments(store, ownerId, {
           ids,
-          limit: maxRows,
+          limit: resourcePageMaxRows,
         });
         return page(
           models.map((row) => ({
@@ -502,7 +353,7 @@ export class PersonalResources {
       const environments = await this.#environments(store, ownerId, {
         ...(after ? { afterId: EnvironmentIdSchema.parse(after) } : {}),
         ...(input.id ? { id: EnvironmentIdSchema.parse(input.id) } : {}),
-        limit: maxRows + 1,
+        limit: resourcePageMaxRows + 1,
       });
       return page(environments, (rows) => ({ kind, environments: rows }));
     });
@@ -579,7 +430,7 @@ export class PersonalResources {
     tx: PersonalMutationTransaction,
     ownerId: UserId,
     kind: "identity" | "owner-profile" | "settings" | "browser-availability",
-  ): Promise<Detail> {
+  ): Promise<ResourceData> {
     const { authenticator, ownerProfile } = this.#dependencies;
     switch (kind) {
       case "settings": {

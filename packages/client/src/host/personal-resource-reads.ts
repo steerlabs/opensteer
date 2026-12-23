@@ -14,7 +14,7 @@ import { FencedReads, type FencedRead } from "./fenced-reads.js";
 type Detail = z.infer<typeof PersonalResourceDetailSchema>;
 type Page =
   | { readonly ok: true; readonly data: Detail }
-  | { readonly ok: false; readonly error: { readonly message: string } };
+  | { readonly ok: false; readonly error: { readonly code?: string; readonly message: string } };
 
 /** Kinds whose revision is the whole news: a consumer rereads its own view when it moves. */
 const signalKinds: ReadonlySet<PersonalResourceKind> = new Set(pluginChangeResources);
@@ -53,9 +53,25 @@ export interface ResourceInterest {
 }
 
 export interface PersonalResourceReadOptions {
-  read(kind: PersonalResourceKind, cursor: string | undefined, signal: AbortSignal): Promise<Page>;
-  /** Install a kind's complete inventory, every page of one read, as one change. */
-  apply(pages: readonly Detail["data"][], revision: string): void;
+  /** The page at `cursor`, or the first: only what changed since the inventory `since` names. */
+  read(
+    kind: PersonalResourceKind,
+    from: { readonly cursor?: string; readonly since?: string },
+    signal: AbortSignal,
+  ): Promise<Page>;
+  /**
+   * Install one read as one change: a kind's complete inventory, every page of it, or with
+   * `removed` only the rows that changed since the one installed.
+   */
+  apply(
+    pages: readonly Detail["data"][],
+    read: {
+      readonly revision: string;
+      readonly removed: readonly string[] | undefined;
+      /** The Host has moved on since; another read is coming. */
+      readonly behind: boolean;
+    },
+  ): void;
   /** The app is in front; a background app reads nothing. */
   canRead(): boolean;
   /** The watched kinds changed. */
@@ -81,11 +97,11 @@ export class PersonalResourceReads implements PersonalResourcePort {
   readonly #listeners = new Map<PersonalResourceKind, Set<() => void>>();
   readonly #known = new Map<PersonalResourceKind, string>();
   readonly #installed = new Map<PersonalResourceKind, string>();
+  /** What the Host calls the inventory installed, for a kind it can tell the changes of. */
+  readonly #states = new Map<PersonalResourceKind, string>();
   readonly #installCount = new Map<PersonalResourceKind, number>();
-  readonly #leases = new Map<
-    PersonalResourceKind,
-    { release: () => void; timer: ReturnType<typeof setTimeout> }
-  >();
+  /** When each ambient lease ends, unless it is read again first. */
+  readonly #leases = new Map<PersonalResourceKind, number>();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unreadableKinds = new Set<PersonalResourceKind>();
   /** Each kind's last read that ended in a failure no retry can mend, until another read starts. */
@@ -172,6 +188,11 @@ export class PersonalResourceReads implements PersonalResourcePort {
     this.#installed.delete(kind);
   }
 
+  /** Not all of a read could be taken in: the next is of the whole inventory, which tells it again. */
+  readWhole(kind: PersonalResourceKind) {
+    this.#states.delete(kind);
+  }
+
   /** A reader (a mounted selection, a subscription): what it reads stays watched while it is open. */
   interest(): ResourceInterest {
     const held = new Map<PersonalResourceKind, () => void>();
@@ -215,21 +236,27 @@ export class PersonalResourceReads implements PersonalResourcePort {
     };
   }
 
-  /** A read outside any reader: the kind stays watched for a while after the latest such read. */
+  /**
+   * A read outside any reader: the kind stays watched for a while after the latest such read. Every
+   * read of a snapshot field may come here, thousands in one render, so reading again only moves
+   * the lease's end: its one timer finds the new end when it fires.
+   */
   lease(kind: PersonalResourceKind) {
-    const held = this.#leases.get(kind);
-    if (held) {
-      clearTimeout(held.timer);
-      this.#timers.delete(held.timer);
-    }
-    const release = held?.release ?? this.watch(kind, () => undefined);
-    const timer = setTimeout(() => {
-      this.#timers.delete(timer);
-      this.#leases.delete(kind);
-      release();
-    }, ambientLeaseMs);
-    this.#timers.add(timer);
-    this.#leases.set(kind, { release, timer });
+    const held = this.#leases.has(kind);
+    this.#leases.set(kind, Date.now() + ambientLeaseMs);
+    if (held) return;
+    const release = this.watch(kind, () => undefined);
+    const endIn = (ms: number) => {
+      const timer = setTimeout(() => {
+        this.#timers.delete(timer);
+        const left = this.#leases.get(kind)! - Date.now();
+        if (left > 0) return endIn(left);
+        this.#leases.delete(kind);
+        release();
+      }, ms);
+      this.#timers.add(timer);
+    };
+    endIn(ambientLeaseMs);
   }
 
   /** Ends every grace, lease and settle timer; the client is closing. */
@@ -265,6 +292,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
     this.abort();
     this.#known.clear();
     this.#installed.clear();
+    this.#states.clear();
     this.#behind.clear();
     // The next viewer or history reports its own failures.
     this.#unreadableKinds.clear();
@@ -420,16 +448,32 @@ export class PersonalResourceReads implements PersonalResourcePort {
     });
   }
 
-  /** Every page of one kind, installed together and only while nothing newer has arrived. */
+  /**
+   * One read of a kind, installed as one change: what changed since the inventory installed, where
+   * the Host can tell, or else every page of the inventory. An inventory that later reads build on
+   * is installed even once the Host has moved past it, so constant change cannot keep it away; any
+   * other only while nothing newer has arrived.
+   */
   async #job(kind: PersonalResourceKind, read: FencedRead) {
     const pages: Detail[] = [];
     let cursor: string | undefined;
+    let since = this.#installed.has(kind) ? this.#states.get(kind) : undefined;
     let bytes = 0;
     const cursors = new Set<string>();
     for (;;) {
-      const page = await this.#options.read(kind, cursor, read.signal);
+      const from = { ...(cursor ? { cursor } : {}), ...(since ? { since } : {}) };
+      const page = await this.#options.read(kind, from, read.signal);
       if (!read.current()) return;
-      if (!page.ok) throw Object.assign(new Error(page.error.message), page.error);
+      if (!page.ok) {
+        // A Home that moved to an older version knows no `since`: it is asked for everything.
+        if (since && page.error.code === "bad_request") {
+          since = undefined;
+          this.#states.delete(kind);
+          continue;
+        }
+        throw Object.assign(new Error(page.error.message), page.error);
+      }
+      since = undefined;
       if (page.data.data.kind !== kind)
         throw this.#unreadable(kind, `answered a ${page.data.data.kind}`);
       bytes += utf8ByteLength(JSON.stringify(page.data));
@@ -443,28 +487,29 @@ export class PersonalResourceReads implements PersonalResourcePort {
       cursor = page.data.next;
     }
     if (!read.current()) return;
-    const { revision } = pages.at(-1)!;
+    const { removed, revision, state } = pages.at(-1)!;
     const known = this.#known.get(kind);
-    // The Host pushed something newer while this read flew: it paints nothing and reads again,
-    // once; a second identical answer waits for the next push rather than spin.
-    if (known !== undefined && newerRevision(known, revision)) {
-      if (this.#behind.get(kind) !== revision) {
-        this.#behind.set(kind, revision);
-        this.#reads.changed(kind);
-      }
-      return;
+    // The Host pushed something newer while this read flew: it reads again, once; a second
+    // identical answer waits for the next push rather than spin.
+    const behind = known !== undefined && newerRevision(known, revision);
+    if (!behind) this.#behind.delete(kind);
+    else if (this.#behind.get(kind) !== revision) {
+      this.#behind.set(kind, revision);
+      this.#reads.changed(kind);
     }
-    this.#behind.delete(kind);
+    if (behind && state === undefined) return;
+    if (state === undefined) this.#states.delete(kind);
+    else this.#states.set(kind, state);
     this.#options.apply(
       pages.map((page) => page.data),
-      revision,
+      { revision, removed, behind },
     );
     if (this.#unreadableKinds.delete(kind)) this.#options.unreadable?.(kind, false);
     const first = !this.#installed.has(kind);
     this.#installed.set(kind, revision);
     this.#installCount.set(kind, (this.#installCount.get(kind) ?? 0) + 1);
     // Installed with no push since it began, so it is at least as new as anything pushed before.
-    this.#known.set(kind, revision);
+    if (!behind) this.#known.set(kind, revision);
     if (first) this.#options.loaded?.(kind);
   }
 }

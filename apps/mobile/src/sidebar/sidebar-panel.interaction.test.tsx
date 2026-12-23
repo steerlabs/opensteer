@@ -36,8 +36,8 @@ const harness = vi.hoisted(() => ({
   viewport: { top: -100, bottom: 5000 },
   /** The tabs open, in the Host's order. */
   order: [] as string[],
-  /** The tabs an agent is acting in right now. */
-  acting: new Set<string>(),
+  /** How many of them an agent is acting in right now. */
+  acting: 0,
   account: {
     available: true,
     detail: null,
@@ -358,14 +358,7 @@ vi.mock("@opensteer/client/react", async (load) => ({
   useAgentSignIns: () => harness.signIns,
   useTabStrip: () => ({ ordered: harness.order }),
   useTabsSyncing: () => false,
-}));
-// Each tab's occupants, as its acting dot reads them.
-vi.mock("@opensteer/client/host", async (load) => ({
-  ...(await load<typeof import("@opensteer/client/host")>()),
-  placeByKey: (_snapshot: unknown, key: string) =>
-    harness.order.includes(key)
-      ? { occupants: [{ acting: harness.acting.has(key), threadId: `thr_${key}` }] }
-      : undefined,
+  useActingTabCount: () => harness.acting,
 }));
 
 const { SidebarPanel } = await import("./sidebar-panel.js");
@@ -377,7 +370,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   harness.order = [];
-  harness.acting = new Set();
+  harness.acting = 0;
   harness.agents = [];
   harness.signIns = [];
   harness.viewport = { top: -100, bottom: 5000 };
@@ -809,7 +802,7 @@ describe("the Tabs row", () => {
 
   it("says how many open tabs an agent is acting in right now", async () => {
     harness.order = ["tab_a", "tab_b", "tab_c"];
-    harness.acting = new Set(["tab_a", "tab_c", "tab_gone"]);
+    harness.acting = 2;
     const { container } = await panel();
     const row = control(container, /^Tabs\b/u);
     expect(row.getAttribute("aria-label")).toBe("Tabs, 3 open, 2 with agents working");
@@ -825,7 +818,7 @@ describe("the Tabs row", () => {
 
   it("works the same docked beside the screens", async () => {
     harness.order = ["tab_a"];
-    harness.acting = new Set(["tab_a"]);
+    harness.acting = 1;
     const { actions: chosen, container } = await panel({
       destination: "Tabs",
       docked: true,

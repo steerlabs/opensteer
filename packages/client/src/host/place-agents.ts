@@ -4,11 +4,12 @@ import {
   type ThreadId,
   type WorkOwnerKey,
 } from "@opensteer/core";
-import { agentActsIn } from "./agent-live.js";
+import { agentActing, agentActsIn } from "./agent-live.js";
 import { namedAgent, type NamedAgent, type NamedConnection } from "./agent-work.js";
-import type { HostSnapshot } from "./client.js";
+import type { HostClient, HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import type { PlaceItem } from "./places.js";
+import { actingOccupants } from "./place-activity.js";
+import { placeByKey, type PlaceItem } from "./places.js";
 import { taskMark, type TaskMark } from "./task-marks.js";
 
 interface PlaceAgentBase {
@@ -112,6 +113,34 @@ export function placeAgents(
       a.key.localeCompare(b.key),
   );
   return { agents, unnamedActing };
+}
+
+/**
+ * How many tabs an agent works in now, each as its own card says so (`placeAgents`). It starts from
+ * the few agents at work, never from the tabs: a person can have a thousand open.
+ */
+export function actingTabCount(
+  client: Pick<HostClient, "activePlaces" | "getSnapshot" | "placeActivity">,
+): number {
+  // One read of each field: a snapshot counts every read as interest in it.
+  const { agentLive, browserProfiles, tabs } = client.getSnapshot();
+  const occupants = (tabId: string) =>
+    placeByKey({ browserProfiles, tabs }, tabId)?.occupants ?? [];
+  const acting = new Set<string>();
+  for (const key of client.activePlaces())
+    if (actingOccupants(occupants(key), client.placeActivity(key)).some((each) => each.acting))
+      acting.add(key);
+  for (const [connectionId, live] of Object.entries(agentLive ?? {})) {
+    if (!agentActing(live) || live.place?.kind !== "tab") continue;
+    const { tabId } = live.place;
+    if (
+      occupants(tabId).some(
+        ({ owner }) => owner.kind === "agent" && owner.connectionId === connectionId,
+      )
+    )
+      acting.add(tabId);
+  }
+  return acting.size;
 }
 
 /** Whether two answers say the same thing, so a bar redraws only when who is here changes. */

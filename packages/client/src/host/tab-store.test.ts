@@ -6,7 +6,7 @@ import {
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
-import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
+import { TabLocalSyncResultSchema } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   SavedTabsSchema,
@@ -51,8 +51,6 @@ const opened = (tabs: DeviceTabs, tab: Tab, afterTabId?: TabId) =>
     generation: 1,
     afterTabId,
   });
-const begin = (generation = "g1", prefix?: number): TabStream =>
-  prefix === undefined ? { op: "begin", generation } : { op: "begin", generation, prefix };
 
 describe("TabStore", () => {
   it.each([false, true])(
@@ -124,17 +122,13 @@ describe("TabStore", () => {
     expect(store.layout.revision).toBe(1);
   });
 
-  it("completes the bootstrap prefix from the stream and then patches one row in place", () => {
+  it("reads the inventory whole and then changes one row in place", () => {
     const store = new TabStore();
     const a = tab("a");
     store.seed({ tabs: [a], layout: layout(1, "a", "b"), complete: false });
     expect(store.syncing).toBe(true);
     expect(store.strip.ordered).toEqual(["a"]);
-    expect(store.apply(begin("g1", 1))).toBe("staged");
-    expect(store.apply({ op: "rows", rows: [tab("b")] })).toBe("staged");
-    expect(
-      store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(1, "a", "b") } }),
-    ).toBe("applied");
+    store.replaceRows([a, tab("b")], true);
     expect(store.complete).toBe(true);
     expect(store.syncing).toBe(false);
     expect(store.strip.ordered).toEqual(["a", "b"]);
@@ -144,39 +138,57 @@ describe("TabStore", () => {
     const onA = vi.fn();
     const onB = vi.fn();
     const onStructure = vi.fn();
+    const onAny = vi.fn();
     store.subscribeTab(a.tabId, onA);
     store.subscribeTab(b.tabId, onB);
     store.subscribeStructure(onStructure);
-    store.apply({
-      op: "change",
-      generation: "g1",
-      base: 0,
-      revision: 1,
-      update: [{ tabId: a.tabId, title: "Renamed" }],
-    });
+    store.subscribe(onAny);
+    // What the Host pushes first: whether a tab is gone is not known until the change is read.
+    store.markInventoryStale();
+    expect(store.complete).toBe(false);
+    store.changeRows([{ ...a, title: "Renamed" }], [], true);
+    expect(store.complete).toBe(true);
     expect(store.get(a.tabId)?.title).toBe("Renamed");
     expect(store.get(b.tabId)).toBe(b);
     expect(onA).toHaveBeenCalledTimes(1);
     expect(onB).not.toHaveBeenCalled();
     expect(onStructure).not.toHaveBeenCalled();
+    expect(onAny).toHaveBeenCalledTimes(1);
     expect(store.strip).toBe(strip);
   });
 
-  it("never lets a late command answer put back a tab the stream closed", () => {
+  it("shows what the Host holds once a row it answered with is back as it was", () => {
+    const store = new TabStore();
+    const a = tab("a");
+    store.seed({ tabs: [a], layout: layout(1, "a"), complete: true });
+    store.applyCommand({
+      layout: layout(2, "a", "b"),
+      tabs: [tab("b", "Answered")],
+    });
+    // The layout is read before the rows: the answer stands meanwhile.
+    store.replaceLayout(layout(2, "a", "b"));
+    expect(store.get(b_id())?.title).toBe("Answered");
+    // The rows changed and changed back, so the Host has nothing to tell of them.
+    store.changeRows([tab("b", "Read")], [], true);
+    store.applyLocalSync({
+      layout: layout(2, "a", "b"),
+      tabs: [{ ...a, title: "Briefly" }],
+      closeTabIds: [],
+    });
+    expect(store.get(a.tabId)?.title).toBe("Briefly");
+    store.replaceLayout(layout(3, "b", "a"));
+    expect(store.get(a.tabId)?.title).toBe("Briefly");
+    store.changeRows([], [], true);
+    expect(store.get(a.tabId)?.title).toBe(a.title);
+    expect(store.get(b_id())?.title).toBe("Read");
+  });
+
+  it("never lets a late command answer put back a closed tab", () => {
     const store = new TabStore();
     store.seed({ tabs: [tab("a"), tab("b")], layout: layout(4, "a", "b"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [tab("a"), tab("b")] });
-    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(4, "a", "b") } });
-    store.apply({
-      op: "change",
-      generation: "g1",
-      base: 0,
-      revision: 1,
-      remove: ["b"],
-      meta: { layout: layout(5, "a") },
-    });
-    // tab.open for b committed at revision 4 and answered after the close streamed.
+    store.replaceLayout(layout(5, "a"));
+    store.changeRows([], ["b"], true);
+    // tab.open for b committed at revision 4 and answered after the close was read.
     store.applyCommand({ layout: layout(4, "a", "b"), tabs: [tab("b")] });
     expect(store.get(b_id())).toBeUndefined();
     expect(store.strip.ordered).toEqual(["a"]);
@@ -189,75 +201,23 @@ describe("TabStore", () => {
     expect(store.layout.revision).toBe(8);
   });
 
-  it("shows a command answer ahead of the stream until the stream reaches it", () => {
+  it("shows a command answer ahead of the inventory until the inventory reaches it", () => {
     const store = new TabStore();
     store.seed({ tabs: [tab("a")], layout: layout(1, "a"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [tab("a")] });
-    store.apply({ op: "end", revision: 0, count: 1, meta: { layout: layout(1, "a") } });
     store.applyCommand({ layout: layout(2, "a", "c"), tabs: [tab("c", "Opened")] });
     expect(store.strip.ordered).toEqual(["a", "c"]);
     store.applyCommand({ layout: layout(3, "c") });
     expect(store.strip.ordered).toEqual(["c"]);
     expect(store.get(tab("a").tabId)).toBeUndefined();
-    store.apply({
-      op: "change",
-      generation: "g1",
-      base: 0,
-      revision: 1,
-      add: [tab("c", "Streamed")],
-      meta: { layout: layout(2, "a", "c") },
-    });
-    // The stream is still behind the close answer at 3.
+    store.replaceLayout(layout(2, "a", "c"));
+    store.changeRows([tab("c", "Read")], [], true);
+    // The inventory is still behind the close answer at 3.
     expect(store.strip.ordered).toEqual(["c"]);
-    expect(store.get(tab("c").tabId)?.title).toBe("Streamed");
-    store.apply({
-      op: "change",
-      generation: "g1",
-      base: 1,
-      revision: 2,
-      remove: ["a"],
-      meta: { layout: layout(3, "c") },
-    });
+    expect(store.get(tab("c").tabId)?.title).toBe("Read");
+    store.changeRows([], ["a"], true);
+    store.replaceLayout(layout(3, "c"));
     expect(store.strip.ordered).toEqual(["c"]);
     expect(store.layout.revision).toBe(3);
-  });
-
-  it("asks for a fresh stream on a gap and keeps rows until the reset lands", () => {
-    const store = new TabStore();
-    store.seed({ tabs: [tab("a")], layout: layout(1, "a"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [tab("a")] });
-    store.apply({ op: "end", revision: 0, count: 1, meta: { layout: layout(1, "a") } });
-    expect(
-      store.apply({ op: "change", generation: "g1", base: 3, revision: 4, remove: ["a"] }),
-    ).toBe("resync");
-    expect(store.syncing).toBe(true);
-    expect(store.strip.ordered).toEqual(["a"]);
-    store.apply(begin("g2"));
-    store.apply({ op: "rows", rows: [tab("b")] });
-    store.apply({ op: "end", revision: 0, count: 1, meta: { layout: layout(2, "b") } });
-    expect(store.syncing).toBe(false);
-    expect(store.strip.ordered).toEqual(["b"]);
-  });
-
-  it("restarts cleanly after a disconnect", () => {
-    const store = new TabStore();
-    store.seed({ tabs: [tab("a")], layout: layout(1, "a"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [tab("a")] });
-    store.apply({ op: "end", revision: 0, count: 1, meta: { layout: layout(1, "a") } });
-    store.disconnected();
-    expect(store.syncing).toBe(true);
-    // A frame of the dead stream never applies.
-    expect(
-      store.apply({ op: "change", generation: "g1", base: 0, revision: 1, remove: ["a"] }),
-    ).toBe("staged");
-    expect(store.get(tab("a").tabId)).toBeDefined();
-    store.apply(begin("g2"));
-    store.apply({ op: "rows", rows: [tab("a"), tab("b")] });
-    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(2, "a", "b") } });
-    expect(store.strip.ordered).toEqual(["a", "b"]);
   });
 
   it("keeps live pages through a partial inventory until a complete read confirms removal", () => {
@@ -268,7 +228,7 @@ describe("TabStore", () => {
     store.patchLocalTab(b.tabId, { progress: 0.75 });
     const changed = vi.fn();
     store.subscribeTab(b.tabId, changed);
-    store.disconnected();
+    store.markInventoryStale();
     store.replaceRows([a], false);
     expect(store.get(b.tabId)?.progress).toBe(0.75);
     expect(store.strip.ordered).toEqual(["a", "b"]);
@@ -305,9 +265,6 @@ describe("TabStore", () => {
     const a = tab("a");
     const b = tab("b");
     store.seed({ tabs: [a, b], layout: layout(5, "a", "b"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [a, b] });
-    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(5, "a", "b") } });
 
     const local = tab("bsf_local1", "New Tab", {
       url: "https://docs.example/",
@@ -329,7 +286,7 @@ describe("TabStore", () => {
     expect(onStructure).toHaveBeenCalledTimes(1);
 
     // Survives disconnect, reconnect before Host sees it, and replaceLayout.
-    store.disconnected();
+    store.markInventoryStale();
     expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
     expect(store.replaceLayout(layout(5, "a", "b"))).toBe(true);
     expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
@@ -353,13 +310,10 @@ describe("TabStore", () => {
 
     // Host stream confirms the tab at revision 6 with the initial URL/title: provisional insert clears,
     // while the newer local patch remains in effect without flickering back to stale Host values.
-    store.apply(begin("g2"));
-    store.apply({ op: "rows", rows: [a, local, b] });
-    store.apply({
-      op: "end",
-      revision: 0,
-      count: 3,
-      meta: { layout: layout(6, "a", "bsf_local1", "b") },
+    store.seed({
+      tabs: [a, local, b],
+      layout: layout(6, "a", "bsf_local1", "b"),
+      complete: true,
     });
     expect(store.layout.revision).toBe(6);
     expect(store.isLocalProvisional(local.tabId)).toBe(false);
@@ -375,13 +329,7 @@ describe("TabStore", () => {
       residency: "live",
       security: "https",
     });
-    store.apply({
-      op: "change",
-      generation: "g2",
-      base: 0,
-      revision: 1,
-      update: [confirmedLocal],
-    });
+    store.changeRows([confirmedLocal], [], true);
     expect(store.get(local.tabId)).toMatchObject({
       title: "Guide",
       url: "https://docs.example/guide",
@@ -394,9 +342,6 @@ describe("TabStore", () => {
     const a = tab("a");
     const b = tab("b");
     store.seed({ tabs: [a, b], layout: layout(3, "a", "b"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [a, b] });
-    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(3, "a", "b") } });
 
     const onA = vi.fn();
     store.subscribeTab(a.tabId, onA);
@@ -420,14 +365,8 @@ describe("TabStore", () => {
     expect(store.get(b.tabId)).toBeUndefined();
 
     // Host confirms removal at revision 4.
-    store.apply({
-      op: "change",
-      generation: "g1",
-      base: 0,
-      revision: 1,
-      remove: [b.tabId],
-      meta: { layout: layout(4, "a") },
-    });
+    store.replaceLayout(layout(4, "a"));
+    store.changeRows([], [b.tabId], true);
     expect(store.layout.revision).toBe(4);
     expect(store.strip.ordered).toEqual(["a"]);
 
@@ -576,9 +515,6 @@ describe("TabStore", () => {
     const a = tab("a");
     const b = tab("b");
     store.seed({ tabs: [a, b], layout: layout(3, "a", "b"), complete: true });
-    store.apply(begin());
-    store.apply({ op: "rows", rows: [a, b] });
-    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(3, "a", "b") } });
 
     const initialStrip = store.strip;
     const onStructure = vi.fn();
@@ -819,6 +755,24 @@ describe("a device's own copy of the tabs", () => {
     expect(shown.deviceTabs!.saved()).toEqual(store.deviceTabs!.saved());
   });
 
+  it("works out what is kept of a tab once, not again at every save", () => {
+    const store = makeStore();
+    const names = Array.from({ length: 300 }, (_, at) => `tab-${at}`);
+    store.seed(list(1, ...names.map((name) => page(name))));
+    const checked = vi.spyOn(TabSchema, "safeParse");
+    try {
+      const first = store.deviceTabs!.saved()!;
+      expect(checked).toHaveBeenCalledTimes(300);
+      expect(store.deviceTabs!.saved()).toEqual(first);
+      expect(checked).toHaveBeenCalledTimes(300);
+      store.changeRows([page("tab-7", { title: "Renamed" })], [], true);
+      expect(store.deviceTabs!.saved()!.tabs[7]).toMatchObject({ title: "Renamed" });
+      expect(checked).toHaveBeenCalledTimes(301);
+    } finally {
+      checked.mockRestore();
+    }
+  });
+
   it("counts an empty restored list as held, and clears it on clear()", () => {
     const store = makeStore();
     const heard = vi.fn();
@@ -999,7 +953,7 @@ describe("a device's own copy of the tabs", () => {
   it("holds what was done here through restarts, and until the Host answered", () => {
     let store = makeStore();
     store.seed(list(4, page("a"), page("b"), page("c")));
-    store.disconnected();
+    store.markInventoryStale();
     store.updateDeviceTabs((d) => {
       d.close(page("b"));
       opened(d, page("new"), page("a").tabId);

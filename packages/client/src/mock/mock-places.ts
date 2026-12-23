@@ -943,6 +943,10 @@ export class MockPlaceWorld {
     this.start();
     return this.activity.subscribe(key, listener);
   };
+  subscribeAnyActivity = (listener: () => void): (() => void) => {
+    this.start();
+    return this.activity.subscribeAny(listener);
+  };
   #key(sessionId: string, surfaceId: string): string {
     return JSON.stringify([sessionId, surfaceId]);
   }
