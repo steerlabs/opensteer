@@ -41,9 +41,10 @@ export function accountDoorPresentation(
         ? (unavailableDetail ?? "Your Opensteer account could not be reached.")
         : "Sign in with your Opensteer account."
       : (unavailableDetail ?? "This build was made without the Opensteer account service."),
-    disabled: !account.available,
-    // Retrying is only something to offer when signing in is possible at all.
-    title: account.available && account.status === "error" ? "Try signing in again" : "Sign in",
+    // Without the account service there is nothing to try. A sign-in this phone couldn't read
+    // (locked when the app opened) is read again by trying.
+    disabled: !account.available && account.status !== "error",
+    title: account.status === "error" ? "Try signing in again" : "Sign in",
   };
 }
 

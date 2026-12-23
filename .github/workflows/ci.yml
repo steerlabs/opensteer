@@ -710,14 +710,12 @@ jobs:
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.outputs.electron-contract != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
-        with:
-          go: "false"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/electron
@@ -743,6 +741,15 @@ jobs:
             pnpm --filter @opensteer/desktop run test:electron-update-network:build
             xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec electron .electron-update-network/electron-update-network-smoke.mjs
           } 2>&1 | tee "$RUNNER_TEMP/evidence/electron-update-network.log"
+      - name: Start the built app with a late, a refused and an unanswered keychain
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            pnpm --filter @opensteer/runner run build:native-fs
+            pnpm --filter @opensteer/desktop run build
+            xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop run test:electron-keychain-startup
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/electron-keychain-startup.log"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
