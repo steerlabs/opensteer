@@ -14,22 +14,36 @@ const noticeAfterMs = 3_000;
 export async function waitForProtectedStorage(options: {
   readonly available: () => Promise<boolean>;
   readonly ask: (question: QuitQuestion, signal: AbortSignal) => Promise<boolean>;
-  /** Whether this launch is one the person watches; read when there is something to say. */
+  /** Whether the person is watching. One that began out of sight can come into it at any time. */
   readonly inSight: () => boolean;
   readonly quit: () => void;
   readonly log: ShutdownLog;
   readonly process: Pick<NodeJS.Process, "kill" | "off" | "once" | "pid" | "platform">;
+  /** The app's own helper processes, such as the one behind the question's window. */
+  readonly helpers: () => readonly number[];
   readonly signal: AbortSignal;
 }): Promise<boolean> {
   const started = performance.now();
   const answered = new AbortController();
   // Chromium's own exit waits for the read it started, and nothing can cancel that: quitting now
-  // would leave a process with no window until macOS answers. Nothing else has started yet.
-  const leave = () => options.process.kill(options.process.pid, "SIGKILL");
+  // would leave a process with no window until macOS answers. Nothing else has started yet but
+  // Chromium's helpers, and one whose app is killed can stay behind.
+  const leave = () => {
+    for (const pid of [...options.helpers(), options.process.pid]) {
+      try {
+        options.process.kill(pid, "SIGKILL");
+      } catch {
+        // That helper is gone already.
+      }
+    }
+  };
   options.process.once("exit", leave);
-  const notice = setTimeout(() => {
-    options.log("desktop.protected-storage.waiting", {});
+  let said = false;
+  const notice = setInterval(() => {
+    if (!said) options.log("desktop.protected-storage.waiting", {});
+    said = true;
     if (!options.inSight()) return;
+    clearInterval(notice);
     options
       .ask(
         waitingQuestion(options.process.platform),
@@ -50,7 +64,7 @@ export async function waitForProtectedStorage(options: {
     return available;
   } finally {
     options.process.off("exit", leave);
-    clearTimeout(notice);
+    clearInterval(notice);
     answered.abort();
   }
 }

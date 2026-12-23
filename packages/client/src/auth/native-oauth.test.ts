@@ -1318,6 +1318,31 @@ describe("NativeOAuthManager", () => {
     relaunched.dispose();
   });
 
+  it("ends a session within the call when told to sign out by the news that it is back", async () => {
+    const storage = { available: true };
+    const fixture = await managerFixture({ storage });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    const identity = fixture.manager.accountIdentity()!;
+    fixture.manager.dispose();
+    storage.available = false;
+    const relaunched = fixture.relaunch();
+    await relaunched.initialize();
+
+    const ended = Promise.withResolvers<void>();
+    relaunched.subscribe(({ account }) => {
+      if (account.status !== "signed-in") return;
+      void relaunched.signOutAccount().then(() => ended.resolve(), ended.reject);
+      // Failure mode: the read still counts as under way, so sign-out waits with the session live.
+      expect.soft(() => relaunched.assertAccountSource({ kind: "account", ...identity })).toThrow();
+    });
+    storage.available = true;
+    await relaunched.state();
+    await ended.promise;
+    expect(relaunched.accountIdentity()).toBeNull();
+    relaunched.dispose();
+  });
+
   it("waits for a slow read instead of answering signed out", async () => {
     const fixture = await managerFixture();
     await fixture.manager.initialize();

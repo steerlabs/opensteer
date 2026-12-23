@@ -170,6 +170,7 @@ const electronContractInputs = [
   // The keychain startup test runs the app itself, so it names what it is about, not all it imports.
   "apps/desktop/scripts/test-electron-keychain-startup.ts",
   "apps/desktop/scripts/test-support/stand-in-keychain.cjs",
+  "apps/desktop/scripts/electron-smoke-banner.ts",
   "apps/desktop/src/main.ts",
   "apps/desktop/src/secrets",
   "apps/desktop/src/app/quit-question.ts",

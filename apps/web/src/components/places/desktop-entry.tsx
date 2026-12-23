@@ -81,7 +81,7 @@ export function DesktopWelcome({
     return (
       <SetupFrame
         art={<Icon className="setup-art-icon" name="key" />}
-        description="Opensteer keeps your sign-in in this Mac’s keychain, and the keychain isn’t letting it in. Unlock the login keychain in Keychain Access, or log in at the Mac itself instead of from another computer, then try again."
+        description={desktopFirstScreenWords.keychainDetail}
         footer={
           <button
             className="btn btn--primary"

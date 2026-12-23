@@ -11,11 +11,40 @@ const { app, dialog, safeStorage } = require("electron");
 // Chromium asks for the same key by itself, for cookies.
 app.commandLine.appendSwitch("use-mock-keychain");
 
+/** What the app did that its own log doesn't say, beside it in the same form. */
+const report = (event, fields) =>
+  process.stdout.write(`${JSON.stringify({ event: `test.${event}`, ...fields })}\n`);
+
 // Nobody answers what the app asks meanwhile, not even whoever is at this computer.
-dialog.showMessageBox = (_parent, { signal }) =>
-  new Promise((resolve) =>
+dialog.showMessageBox = (_parent, { message, signal }) => {
+  report("asked", { message });
+  return new Promise((resolve) =>
     signal.addEventListener("abort", () => resolve({ response: 1 }), { once: true }),
   );
+};
+app.relaunch = () => report("relaunched");
+// What the window says once it stops opening, and, where the test names one, a button to press.
+app.on("web-contents-created", (_event, contents) =>
+  contents.on("did-finish-load", async () => {
+    if (!contents.getURL().startsWith("app://")) return;
+    const text = (selector) =>
+      contents.executeJavaScript(
+        `[...document.querySelectorAll(${JSON.stringify(selector)})].map((node) => node.textContent.trim())`,
+      );
+    for (;;) {
+      const [title] = await text("h1");
+      if (title && !title.startsWith("Opening")) {
+        report("screen", { title });
+        const press = JSON.stringify(process.env.OPENSTEER_TEST_PRESS ?? "");
+        await contents.executeJavaScript(
+          `[...document.querySelectorAll("button")].find((node) => node.textContent.trim() === ${press})?.click()`,
+        );
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }),
+);
 
 const answer = process.env.OPENSTEER_TEST_KEYCHAIN;
 let read;

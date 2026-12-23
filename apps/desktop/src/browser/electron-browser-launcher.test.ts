@@ -7069,8 +7069,8 @@ describe("native Electron profiles", () => {
       .spyOn(safeStorage, "decryptStringAsync")
       .mockRejectedValue(new Error("private-cookie https://private.test locked"));
     try {
-      await expect(f.launch()).rejects.toThrow(/Unlock the login keychain.*Retry opening/u);
-      await expect(f.launch()).rejects.toThrow(/Unlock the login keychain.*Retry opening/u);
+      await expect(f.launch()).rejects.toThrow(/Unlock the login keychain.*reopen Opensteer/u);
+      await expect(f.launch()).rejects.toThrow(/Unlock the login keychain.*reopen Opensteer/u);
       expect(f.onLocalProfileDiagnostic).toHaveBeenCalledWith(
         expect.objectContaining({
           event: "browser.profile.retired",

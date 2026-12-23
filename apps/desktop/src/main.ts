@@ -730,6 +730,11 @@ async function runDesktop(
     quit: () => shutdown.request("quit-before-keychain"),
     log: reportEvent,
     process,
+    helpers: () =>
+      app
+        .getAppMetrics()
+        .map(({ pid }) => pid)
+        .filter((pid) => pid !== process.pid),
     signal: shutdown.signal,
   });
   shutdown.signal.throwIfAborted();
@@ -2202,20 +2207,21 @@ async function runDesktop(
       online: () => net.isOnline(),
       probe: (deploymentId, signal) => deploymentProbe.probe(deploymentId, signal),
     },
-    askKeychainAgain: async () => {
-      if (await protectedStorage.isAsyncEncryptionAvailable()) return false;
-      // Another Home's agents may work here without the keychain: what stops them asks first.
-      const work = localActivity().runs
-        ? quitCompletelyConfirmation(await activity.snapshot())
-        : null;
-      if (work && !(await confirmQuit(work, shutdown.signal))) return true;
-      // A person asked, so it comes back in sight even where the login item opened this one hidden.
-      app.relaunch({
-        args: process.argv.slice(1).filter((argument) => argument !== hiddenDesktopLaunchArgument),
-      });
-      shutdown.request("ask-keychain-again");
-      return true;
-    },
+    askKeychainAgain: keychainAnswered
+      ? null
+      : async () => {
+          // Another Home's agents may work here without the keychain: what stops them asks first.
+          const working = Object.values(localActivity()).some((count) => count > 0);
+          const work = working ? quitCompletelyConfirmation(await activity.snapshot()) : null;
+          if (work && !(await confirmQuit(work, shutdown.signal))) return;
+          // A person asked, so it comes back in sight even where this one was opened hidden.
+          app.relaunch({
+            args: process.argv
+              .slice(1)
+              .filter((argument) => argument !== hiddenDesktopLaunchArgument),
+          });
+          shutdown.request("ask-keychain-again");
+        },
     signOutIntent,
   });
   await access.initialize({ awaitStartupRefresh: false });

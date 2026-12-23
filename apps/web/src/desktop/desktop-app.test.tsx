@@ -1328,6 +1328,31 @@ it.each([
   }
 });
 
+it("gives a Mac whose keychain refuses a way to try again above the computers it lists", async () => {
+  const joined: DeploymentAccessDeployment = {
+    ...accessDeployment("idle"),
+    name: "Studio",
+    source: "account",
+  };
+  const access = snapshot({ deployments: [joined] });
+  const refused = {
+    ...access,
+    account: { ...access.account, available: false, status: "error" as const },
+  };
+  const signIn = vi.fn(async () => undefined);
+  const nothing = async () => undefined;
+  const bridge = { cancel: nothing, checkDeployments: nothing, select: nothing, signIn };
+
+  // Failure mode: "Sign in again to keep using Studio", with nothing to press.
+  for (const place of [joined, undefined]) {
+    const notice = chooserNotice(place, refused, bridge);
+    expect(notice?.title).toBe("Opensteer can’t use this Mac’s keychain");
+    expect(notice?.action?.label).toBe("Try again");
+    await notice?.action?.run();
+  }
+  expect(signIn).toHaveBeenCalledTimes(2);
+});
+
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
   const joined: DeploymentAccessDeployment = {
     ...accessDeployment("idle"),

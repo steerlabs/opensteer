@@ -25,7 +25,7 @@ function electronStorage() {
   return { key, storage: new VerifiedDesktopSecretCryptography(cryptography) };
 }
 
-function start(input: { readonly inSight?: boolean } = {}) {
+function start(input: { readonly inSight?: () => boolean } = {}) {
   const { key, storage } = electronStorage();
   const answer = Promise.withResolvers<boolean>();
   const shutdown = new AbortController();
@@ -38,14 +38,18 @@ function start(input: { readonly inSight?: boolean } = {}) {
   const log = vi.fn();
   const settled = vi.fn();
   const host = new EventEmitter() as unknown as NodeJS.Process;
-  const kill = vi.fn(() => true);
+  const kill = vi.fn((pid: number) => {
+    if (pid === 11) throw new Error("ESRCH");
+    return true;
+  });
   const waiting = waitForProtectedStorage({
     available: () => storage.isAsyncEncryptionAvailable(),
     ask,
-    inSight: () => input.inSight ?? true,
+    inSight: input.inSight ?? (() => true),
     quit,
     log,
     process: Object.assign(host, { kill, pid: 4242, platform: "darwin" as const }),
+    helpers: () => [11, 12],
     signal: shutdown.signal,
   }).then(settled);
   return {
@@ -117,7 +121,12 @@ it("ends the process at once when it quits while the key is still being read", a
   const run = start();
   run.host.emit("exit", 0);
   // Failure mode: Chromium waits for the read, and a process with no window stays until macOS answers.
-  expect(run.kill).toHaveBeenCalledWith(4242, "SIGKILL");
+  // Its helpers go first, one already gone among them: once this process is, none is anyone's.
+  expect(run.kill.mock.calls).toEqual([
+    [11, "SIGKILL"],
+    [12, "SIGKILL"],
+    [4242, "SIGKILL"],
+  ]);
   run.key.resolve();
   await run.waiting;
 });
@@ -131,11 +140,29 @@ it("leaves an ordinary quit alone once the key is in", async () => {
 });
 
 it("shows nothing from an app opened out of sight", async () => {
-  const run = start({ inSight: false });
+  const run = start({ inSight: () => false });
   await vi.advanceTimersByTimeAsync(60_000);
   run.key.resolve();
   await run.waiting;
   expect(run.ask).not.toHaveBeenCalled();
+});
+
+it("says so to a person who opens the app after it began out of sight", async () => {
+  let inSight = false;
+  const run = start({ inSight: () => inSight });
+  await vi.advanceTimersByTimeAsync(60_000);
+  inSight = true;
+  // Failure mode: the only look was at 3 s, so opening the app shows nothing, for good.
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(run.ask).toHaveBeenCalledOnce();
+  // Answered once with "Keep Waiting", it isn't asked again.
+  run.answer.resolve(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(run.ask).toHaveBeenCalledOnce();
+  expect(run.quit).not.toHaveBeenCalled();
+  expect(run.log).toHaveBeenCalledExactlyOnceWith("desktop.protected-storage.waiting", {});
+  run.key.resolve();
+  await run.waiting;
 });
 
 it("goes on without the key once macOS refuses it", async () => {

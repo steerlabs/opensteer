@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as setTimeoutAsync } from "node:timers/promises";
 
 /**
  * Starts the built app in a real Electron whose keychain is late, refuses, or never answers.
@@ -59,8 +60,14 @@ interface Diagnostic {
   readonly [field: string]: unknown;
 }
 
-/** Runs the app until `until`, then has the system end it, and answers with what it reported. */
-async function launch(keychain: string, until: (diagnostic: Diagnostic) => boolean) {
+/**
+ * Runs the app and answers with what it reported and how it ended. The system ends it once `until`
+ * is reported; without that, it ends by itself.
+ */
+async function launch(
+  keychain: string,
+  options: { readonly press?: string; readonly until?: string } = {},
+) {
   const child = spawn(
     electron,
     [
@@ -80,55 +87,81 @@ async function launch(keychain: string, until: (diagnostic: Diagnostic) => boole
         OPENSTEER_DESKTOP_PERSONAL_RELEASE_DIR: path.join(resources, "personal-runtime"),
         OPENSTEER_DESKTOP_TRIAL_ROOT: path.join(root, keychain),
         OPENSTEER_TEST_KEYCHAIN: keychain,
+        ...(options.press ? { OPENSTEER_TEST_PRESS: options.press } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
   const reported: Diagnostic[] = [];
   const output: string[] = [];
-  let endedAt = 0;
+  let toldToEnd = 0;
   const read = (line: string) => {
     output.push(line);
-    if (!line.startsWith("{")) return;
-    const diagnostic = JSON.parse(line) as Diagnostic;
+    let diagnostic: Diagnostic;
+    try {
+      diagnostic = JSON.parse(line) as Diagnostic;
+    } catch {
+      return; // Chromium's own words.
+    }
     reported.push(diagnostic);
-    if (endedAt || !until(diagnostic)) return;
-    endedAt = performance.now();
+    if (toldToEnd || diagnostic.event !== options.until) return;
+    toldToEnd = performance.now();
     child.kill("SIGTERM");
   };
   createInterface({ input: child.stdout }).on("line", read);
   createInterface({ input: child.stderr }).on("line", read);
-  const deadline = setTimeout(() => child.kill("SIGKILL"), 60_000);
-  await once(child, "exit");
+  let late = false;
+  const deadline = setTimeout(() => {
+    late = true;
+    child.kill("SIGKILL");
+  }, 60_000);
+  const [code, signal] = (await once(child, "exit")) as [number | null, NodeJS.Signals | null];
   clearTimeout(deadline);
-  assert(endedAt, `keychain ${keychain}: the app never got there.\n${output.join("\n")}`);
-  return { quitMs: performance.now() - endedAt, reported };
+  const said = `keychain ${keychain}:\n${output.join("\n")}`;
+  assert(!late, `the app never ended. ${said}`);
+  const find = (event: string) => reported.find((diagnostic) => diagnostic.event === event);
+  assert.equal(find("desktop.failed"), undefined, said);
+  return { code, find, quitMs: performance.now() - toldToEnd, said, signal };
 }
 
-const windowLoaded = ({ event, phase }: Diagnostic) =>
-  event === "desktop.window.load" && phase === "finished";
-const answerIn = (reported: readonly Diagnostic[]) =>
-  reported.find(({ event }) => event === "desktop.protected-storage.answered");
+/** What is still running of the apps this test started: each names its folder under `root`. */
+function leftBehind(): string {
+  return spawnSync("pgrep", ["-fl", root], { encoding: "utf8" }).stdout;
+}
 
 try {
   const [late, refused, never] = await Promise.all([
-    launch(String(lateMs), windowLoaded),
-    launch("refused", windowLoaded),
-    launch("never", ({ event }) => event === "desktop.protected-storage.waiting"),
+    launch(String(lateMs), { until: "test.screen" }),
+    launch("refused", { press: "Start Opensteer on this computer" }),
+    launch("never", { until: "test.asked" }),
   ]);
-  assert.equal(answerIn(late.reported)?.available, true);
-  assert(Number(answerIn(late.reported)?.elapsedMs) > 5_000, "the key was not late");
-  assert.equal(answerIn(refused.reported)?.available, false);
-  assert.equal(answerIn(never.reported), undefined);
+
+  // Late: it says so, takes that back, and opens as if nothing happened.
+  const answered = late.find("desktop.protected-storage.answered");
+  assert.equal(answered?.available, true, late.said);
+  assert(Number(answered.elapsedMs) > 5_000, "the key was not late");
+  assert.match(String(late.find("test.asked")?.message), /^Waiting for /u, late.said);
+  assert.equal(late.find("test.screen")?.title, "Welcome to Opensteer", late.said);
+  assert.equal(late.code, 0, late.said);
+
+  // Refused: it still opens, and trying opens the app again, which is what asks macOS again.
+  assert.equal(refused.find("desktop.protected-storage.answered")?.available, false, refused.said);
+  assert.equal(refused.find("test.screen")?.title, "Welcome to Opensteer", refused.said);
+  assert(refused.find("test.relaunched"), refused.said);
+  assert.equal(refused.code, 0, refused.said);
+
+  // Never: told to quit, it ends itself, without waiting for the key and with nothing left behind.
+  assert.equal(never.find("desktop.protected-storage.answered"), undefined, never.said);
+  assert.equal(never.signal, "SIGKILL", never.said);
   assert(never.quitMs < 10_000, `quitting while waiting took ${Math.round(never.quitMs)} ms`);
-  for (const { reported } of [late, refused, never])
-    assert.equal(
-      reported.find(({ event }) => event === "desktop.failed"),
-      undefined,
-    );
+  for (let tries = 0; leftBehind() && tries < 50; tries += 1) await setTimeoutAsync(100);
+  assert.equal(leftBehind(), "", "processes stayed after their app ended");
+
   process.stdout.write(
     `keychain startup: a key ${lateMs} ms late, a refused one and one never given all behaved.\n`,
   );
 } finally {
+  // One that failed leaves the others running, and a helper holds this process's pipes open.
+  spawnSync("pkill", ["-9", "-f", root]);
   rmSync(root, { force: true, recursive: true });
 }

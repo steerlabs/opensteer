@@ -192,11 +192,11 @@ export interface DeploymentAccessPorts {
   readonly personalAccount: PersonalAccountPort;
   readonly places: PlacesPort;
   /**
-   * Opens the app again where the keychain refused this process, and says whether it did. The key
-   * is asked for once per process, so after a refusal only a new one can ask again. Any other
-   * reason a secret can't be read is false: a new process would only read the same thing.
+   * Opens the app again, where the keychain refused this process; null where it gave its key. The
+   * key is asked for once per process, so after a refusal every "Try again" is this: nothing here
+   * can be read, signed in to or started until a new process has asked.
    */
-  readonly askKeychainAgain: () => Promise<boolean>;
+  readonly askKeychainAgain: (() => Promise<void>) | null;
   /** Who a Sign out on this computer is for, until it finishes; any computer, main or not. */
   readonly signOutIntent?: SignOutIntentStore;
 }
@@ -698,7 +698,7 @@ export class DeploymentAccessService {
 
   async createPersonalDeployment(input: DesktopCreatePersonalDeploymentInput = {}): Promise<void> {
     this.#assertActive();
-    if (this.#keychainRefusedHome() && (await this.#ports.askKeychainAgain())) return;
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     // An Opensteer is set up for the account signed in here; only a development build with no
     // account service sets one up without.
     if (this.#ports.account.available && this.#account.status !== "signed-in")
@@ -822,6 +822,7 @@ export class DeploymentAccessService {
    */
   async retry(): Promise<void> {
     this.#assertActive();
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     const attachment = this.#selectedAttachment();
     const selected = this.#selectedDeployment();
     const localRestart = Boolean(
@@ -833,7 +834,6 @@ export class DeploymentAccessService {
       throw operationUnavailable("retry");
     }
     if (localRestart) {
-      if (this.#keychainRefusedHome() && (await this.#ports.askKeychainAgain())) return;
       // The supervisor's ready attaches it, once, through the pending
       // attachment; a Cancel meanwhile clears that intent.
       this.#pendingAttachmentDeploymentId = selected!.id;
@@ -850,11 +850,6 @@ export class DeploymentAccessService {
     this.#requestSelectedAttachment();
   }
 
-  /** This computer's Home stopped because its secrets couldn't be read. */
-  #keychainRefusedHome(): boolean {
-    return this.#personal?.issue?.code === "protected-storage-unavailable";
-  }
-
   async select(deploymentId: string): Promise<void> {
     this.#assertActive();
     await this.#select(deploymentId);
@@ -863,21 +858,18 @@ export class DeploymentAccessService {
   async signIn(provider?: AccountSignInProvider): Promise<void> {
     this.#assertActive();
     if (this.#operation?.kind === "sign-out-of-app") throw operationUnavailable("signIn");
-    // The keychain refused the account's storage: the account reads as unavailable with an
-    // error, and signing in is how the person tries again.
-    const keychainRefused = keychainRefusedAccount(this.#account);
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
+    // The saved sign-in couldn't be read: the account is unavailable with an error, and signing in
+    // is how the person tries again.
+    const unread = !this.#account.available && this.#account.status === "error";
     if (
-      !(this.#account.available || keychainRefused) ||
+      !(this.#account.available || unread) ||
       (this.#account.status !== "signed-out" && this.#account.status !== "error")
     ) {
       throw operationUnavailable("signIn");
     }
-    if (keychainRefused) {
-      // Reads the storage afresh. What was saved may simply be back, with no browser to open.
-      const { account } = await this.#ports.account.currentState();
-      if (account.status === "signed-in") return;
-      if (keychainRefusedAccount(account) && (await this.#ports.askKeychainAgain())) return;
-    }
+    // Reads it afresh. What was saved may simply be back, with no browser to open.
+    if (unread && (await this.#ports.account.currentState()).account.status === "signed-in") return;
     this.#signInStarted = true;
     try {
       await this.#accountOperation({ kind: "account-sign-in", target: "sign-in" }, () =>
@@ -2281,12 +2273,6 @@ export class DeploymentAccessRefusal extends Error {
     this.name = "DeploymentAccessRefusal";
     this.words = words;
   }
-}
-
-function keychainRefusedAccount(
-  account: Pick<DeploymentAccessSnapshot["account"], "available" | "status">,
-): boolean {
-  return !account.available && account.status === "error";
 }
 
 /** Said of a Home the ask named that was gone by the time its turn came. */

@@ -1918,21 +1918,21 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#storageRead !== null || this.#storageError !== null;
   }
 
+  /** Shared until the credentials are held, and no longer: from then on sign-out must not wait. */
   #readStorage(): Promise<void> {
-    this.#storageRead ??= this.#readStorageOnce().finally(() => {
-      this.#storageRead = null;
-    });
-    return this.#storageRead;
+    return (this.#storageRead ??= this.#readStorageOnce());
   }
 
   async #readStorageOnce(): Promise<void> {
     const again = this.#storageError !== null;
     try {
       const state = await this.#store.load();
+      this.#storageRead = null;
       if (this.#disposed) return;
       this.#adoptProtectedState(this.#withholdAccount ? { ...state, account: null } : state);
       this.#storageError = null;
     } catch (error) {
+      this.#storageRead = null;
       this.#storageError = nativeCredentialStorageError(error);
       this.#adoptProtectedState(emptyProtectedAuthState());
       // Said once: observers answer news by asking again, so repeating it would feed itself.

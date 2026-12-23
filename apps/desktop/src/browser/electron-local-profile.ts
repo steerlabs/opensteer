@@ -417,7 +417,7 @@ function persistenceFailure(cause?: unknown): BrowserRuntimeError {
   return new BrowserRuntimeError(
     "conflict",
     cause instanceof ProtectedStorageUnavailableError
-      ? "Browser profile encryption is unavailable. Unlock the login keychain in Keychain Access, then Retry opening this profile. The profile was preserved."
+      ? "Browser profile encryption is unavailable. Unlock the login keychain in Keychain Access, then quit and reopen Opensteer. The profile was preserved."
       : "Browser profile storage is unavailable. The profile was preserved.",
     { cause, reason: "browser-profile-persistence-failed" },
   );

@@ -60,6 +60,18 @@ export class ProtectedStorageUnavailableError extends Error {
 }
 
 /**
+ * This one file can't be decrypted though the storage itself just worked: most likely it was
+ * written with a key that is gone. Only an owner that can do without its content may read that as
+ * absent. To anyone else it is the storage refusing, never "there is nothing".
+ */
+export class ProtectedCiphertextUnreadableError extends ProtectedStorageUnavailableError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ProtectedCiphertextUnreadableError";
+  }
+}
+
+/**
  * The protected file's content cannot be read: it is corrupt, or holds
  * critical state in a shape this release does not know. Reading it again
  * reads the same bytes, so it waits for the person; the file is kept.
@@ -154,11 +166,7 @@ export class ProtectedJsonFile<T> {
     try {
       decrypted = await this.#cryptography.decryptStringAsync(encrypted);
     } catch (error) {
-      // The storage just proved it works, so what can't be opened is this ciphertext, written with
-      // a key that is gone. A cache that refused would refuse its replacement too, and with it every
-      // new sign-in; the file stays until its owner writes the next one.
-      if (this.#content === "rebuildable") return null;
-      throw new ProtectedStorageUnavailableError(
+      throw new ProtectedCiphertextUnreadableError(
         `${this.#messages.protectedStore} cannot be decrypted.`,
         { cause: error },
       );

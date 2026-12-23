@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopPrivateFilesystem } from "./desktop-private-files.js";
 import {
+  ProtectedCiphertextUnreadableError,
   ProtectedJsonFile,
   ProtectedStateUnreadableError,
   ProtectedStorageUnavailableError,
@@ -31,33 +32,24 @@ describe("ProtectedJsonFile", () => {
     await expect(file.read()).resolves.toEqual({ schemaVersion: 2, value: "rebuilt" });
   });
 
-  it("reads a cache written with a key that is gone as absent, so it can be written again", async () => {
-    const cryptography = fakeCryptography();
-    const file = await protectedFile("rebuildable", undefined, cryptography);
-    await file.write({ schemaVersion: 2, value: "of the old key" });
-    const kept = await readFile(file.filePath, "utf8");
-    const decrypt = cryptography.decryptStringAsync;
-    cryptography.decryptStringAsync = async () => {
-      throw new Error("Error while decrypting the ciphertext.");
-    };
+  it.each(["critical", "rebuildable"] as const)(
+    "never reads a %s file it can't decrypt as absent",
+    async (content) => {
+      const cryptography = fakeCryptography();
+      const file = await protectedFile(content, undefined, cryptography);
+      await file.write({ schemaVersion: 2, value: "saved" });
+      const cause = new Error("Error while decrypting the ciphertext.");
+      cryptography.decryptStringAsync = async () => {
+        throw cause;
+      };
 
-    // Failure mode: the cache refuses forever, and every new sign-in with it.
-    await expect(file.read()).resolves.toBeNull();
-    expect(await readFile(file.filePath, "utf8")).toBe(kept);
-    await file.write({ schemaVersion: 2, value: "of the new key" });
-    cryptography.decryptStringAsync = decrypt;
-    await expect(file.read()).resolves.toEqual({ schemaVersion: 2, value: "of the new key" });
-  });
-
-  it("never reads a cache as absent while the storage itself refuses", async () => {
-    const cryptography = fakeCryptography();
-    const file = await protectedFile("rebuildable", undefined, cryptography);
-    await file.write({ schemaVersion: 2, value: "saved" });
-    cryptography.isAsyncEncryptionAvailable = async () => false;
-
-    // Failure mode: a locked keychain signs the person out.
-    await expect(file.read()).rejects.toBeInstanceOf(ProtectedStorageUnavailableError);
-  });
+      // Failure mode: Opensteer Connect reads "off", and takes down a route that works.
+      const error = await file.read().catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(ProtectedCiphertextUnreadableError);
+      expect(error).toBeInstanceOf(ProtectedStorageUnavailableError);
+      expect(error).toMatchObject({ cause });
+    },
+  );
 
   it("refuses to silently reset critical content", async () => {
     const file = await protectedFile("critical");
