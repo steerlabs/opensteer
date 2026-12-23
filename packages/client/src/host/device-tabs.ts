@@ -119,6 +119,14 @@ function sameDevice(record: DeviceTabRecord, homeRow: Tab, own?: OwnDevice): boo
   return !!own?.runnerId && record.tab.computer.computerId === own.runnerId;
 }
 
+function isOwnSaved(tab: Tab, own: OwnDevice): boolean {
+  if (tab.kind !== "page" || !tab.profile) return false;
+  const id = tab.computer.computerId;
+  return (
+    (own.deviceId != null && id === own.deviceId) || (own.runnerId != null && id === own.runnerId)
+  );
+}
+
 /** Pure existence judgment for one phone tab record against Home's row and layout. */
 export function settle(
   record: DeviceTabRecord,
@@ -132,13 +140,19 @@ export function settle(
     if (homeLayout && !inLayout) return undefined;
     return { tab: asRecordTab(homeRow), closed: false, at: homeLayout ? homeLayout.revision : 0 };
   }
-  if (!homeLayout) return record;
-  if (record.at === undefined)
-    return !record.closed && inLayout ? { ...record, at: homeLayout.revision } : record;
-  if (homeLayout.revision < record.at) return record;
+  const updated =
+    homeRow &&
+    (homeRow.computer.computerId !== record.tab.computer.computerId ||
+      homeRow.computer.name !== record.tab.computer.name)
+      ? { ...record, tab: { ...record.tab, computer: homeRow.computer } }
+      : record;
+  if (!homeLayout) return updated;
+  if (updated.at === undefined)
+    return !updated.closed && inLayout ? { ...updated, at: homeLayout.revision } : updated;
+  if (homeLayout.revision < updated.at) return updated;
   if (!inLayout) return undefined;
-  if (record.closed) return { ...record, closed: false, at: homeLayout.revision };
-  return homeLayout.revision > record.at ? { ...record, at: homeLayout.revision } : record;
+  if (updated.closed) return { ...updated, closed: false, at: homeLayout.revision };
+  return homeLayout.revision > updated.at ? { ...updated, at: homeLayout.revision } : updated;
 }
 
 /** This phone's own tab records and last consistent Home list, overlaid once at `#publish`. */
@@ -297,11 +311,10 @@ export class DeviceTabs {
     for (const id of tabIds) {
       const rec = this.records.get(id);
       if (rec) changed = this.#bumpAt(id, rec, layout.revision) || changed;
-      else
-        this.#closedBeforeRestore?.set(
-          id,
-          Math.max(this.#closedBeforeRestore.get(id) ?? 0, layout.revision),
-        );
+      this.#closedBeforeRestore?.set(
+        id,
+        Math.max(this.#closedBeforeRestore.get(id) ?? 0, layout.revision),
+      );
     }
     if (changed) this.#notify();
   }
@@ -324,15 +337,16 @@ export class DeviceTabs {
   saved(): SavedTabs | null {
     if (!this.#homeList && !this.records.size) return null;
     const { rows, layout } = this.#homeList ?? { rows: new Map<TabId, Tab>(), layout: emptyLayout };
-    const tabs = [...rows.values()].flatMap((tab) => savedTab(tab) ?? []);
-    const kept = new Set(tabs.map((tab) => tab.tabId));
-    const left = new Set(tabLayoutIds(layout).filter((id) => !kept.has(id)));
     const entries = [...this.records.values()].flatMap((r) => {
       const clean = savedTab(r.tab);
-      if (!clean) return [];
-      kept.add(r.tab.tabId);
-      return [{ ...r, tab: clean }];
+      return clean ? [{ ...r, tab: clean }] : [];
     });
+    const recordIds = new Set(entries.map((r) => r.tab.tabId));
+    const tabs = [...rows.values()].flatMap((tab) =>
+      recordIds.has(tab.tabId) ? [] : (savedTab(tab) ?? []),
+    );
+    const kept = new Set([...tabs.map((t) => t.tabId), ...recordIds]);
+    const left = new Set(tabLayoutIds(layout).filter((id) => !kept.has(id)));
     return {
       tabs,
       layout: {
@@ -377,7 +391,6 @@ export class DeviceTabs {
     const own: OwnDevice = { deviceId: this.deviceId, runnerId: this.runnerId };
     const homeIds = homeLayout ? new Set(tabLayoutIds(homeLayout)) : undefined;
     const settledClosed: TabId[] = [];
-    const gone: TabId[] = [];
     let homeRowArrived = false;
     for (const [tabId, rec] of this.records) {
       const homeRow = homeRows.get(tabId);
@@ -387,7 +400,6 @@ export class DeviceTabs {
         this.records.delete(tabId);
         this.#livePatches?.delete(tabId);
         if (rec.closed) settledClosed.push(tabId);
-        if (homeLayout && !inLayout) gone.push(tabId);
       } else {
         if (next !== rec) {
           this.records.set(tabId, next);
@@ -396,28 +408,23 @@ export class DeviceTabs {
         if (!next.closed && homeRow && homeRow !== prevHomeRows?.get(tabId)) homeRowArrived = true;
       }
     }
+    for (const [tabId, homeRow] of homeRows) {
+      if (
+        !this.records.has(tabId) &&
+        isOwnSaved(homeRow, own) &&
+        (!homeIds || homeIds.has(tabId))
+      ) {
+        this.records.set(tabId, {
+          tab: asRecordTab(homeRow),
+          closed: false,
+          at: homeLayout ? homeLayout.revision : 0,
+        });
+      }
+    }
     if (this.#complete?.() && homeLayout && matchesLayout(homeRows, homeLayout)) {
-      this.#homeList = { rows: homeRows, layout: homeLayout };
-    } else if (
-      gone.length &&
-      this.#homeList &&
-      homeLayout &&
-      homeLayout.revision >= this.#homeList.layout.revision &&
-      gone.some((id) => this.#homeList!.rows.has(id))
-    ) {
-      // Drop tabs already confirmed closed on Home so an older cached list cannot resurrect them.
-      const drop = new Set(gone);
-      const keptRows = new Map(this.#homeList.rows);
-      for (const id of drop) keptRows.delete(id);
-      this.#homeList = {
-        rows: keptRows,
-        layout: {
-          revision: this.#homeList.layout.revision,
-          items: withoutTabs(this.#homeList.layout.items, drop).filter(
-            (i) => i.kind === "tab" || i.group.tabIds.length,
-          ),
-        },
-      };
+      const others = new Map<TabId, Tab>();
+      for (const [id, tab] of homeRows) if (!this.records.has(id)) others.set(id, tab);
+      this.#homeList = { rows: others, layout: homeLayout };
     }
     for (const tabId of settledClosed) for (const fn of this.#closeSettled) fn(tabId);
     if (firstHomeLayout && this.records.size) this.#notify();
@@ -465,7 +472,7 @@ export class DeviceTabs {
       const base = projected.get(tabId);
       const live = this.#livePatches?.get(tabId);
       const row = base ?? rec.tab;
-      const groupId = groups.get(tabId) ?? row.groupId;
+      const groupId = groups.get(tabId) ?? (base ? base.groupId : tabGroupOf({ items }, tabId));
       const next: Tab = {
         ...row,
         ...(groupId === row.groupId ? {} : { groupId }),

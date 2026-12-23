@@ -253,7 +253,8 @@ test.each(["rows", "layout"] as const)(
     await f.used();
     const old = f.launch(false);
     await old.client.initialSavedState;
-    const rows = Array.from({ length: 12 }, (_, i) => page("tab" + i));
+    const mac = { computerId: DeviceIdSchema.parse(createId("device")), name: "Mac" };
+    const rows = Array.from({ length: 12 }, (_, i) => page("tab" + i, { computer: mac }));
     const ordered = rows.map(({ tabId }) => tabId);
     const revision = old.tabs.layout.revision + 1;
     old.tabs.replaceCurrent({
@@ -523,10 +524,11 @@ test("keeps this phone’s own profiles and device ID without rewriting the tab"
   });
   tabs.deviceTabs!.open(tab);
   client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.records).toHaveLength(1));
-  expect(f.record()!.records[0]).toMatchObject({
-    tab: { computer: { computerId: machine.id, name: "x" } },
-  });
+  await vi.waitFor(() =>
+    expect(f.record()?.records.find((r) => r.tab.tabId === tab.tabId)).toMatchObject({
+      tab: { computer: { computerId: machine.id, name: "x" } },
+    }),
+  );
   expect(f.record()!.deviceId).toBe(machine.id);
   expect(f.record()!.profiles.every(({ homeRunnerId }) => homeRunnerId === own)).toBe(true);
   expect(f.record()!.profiles).toContainEqual(mine);
@@ -543,7 +545,9 @@ test("keeps this phone’s own profiles and device ID without rewriting the tab"
   await early.client.initialSavedState;
   early.tabs.deviceTabs!.open(page("early"));
   early.client.flushSavedState();
-  await vi.waitFor(() => expect(f.record()?.records).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(f.record()?.records.some((r) => r.tab.tabId === "early")).toBe(true),
+  );
   expect(f.record()!.profiles).toEqual(profiles);
 });
 
@@ -659,8 +663,8 @@ test("keeps of another computer's address only what names the page", async () =>
   });
   client.flushSavedState();
   await settle();
+  expect(f.record()?.records.map(({ tab }) => [tab.tabId, tab.url])).toEqual([["own", url]]);
   expect(f.record()?.tabs.map((tab) => [tab.tabId, tab.url])).toEqual([
-    ["own", url],
     ["mac", "https://bank.example/statement"],
   ]);
 });
