@@ -2274,7 +2274,7 @@ async function runDesktop(
       ? null
       : async () => {
           // Another Home's agents may work here without the keychain: what stops them asks first.
-          const working = Object.values(localActivity()).some((count) => count > 0);
+          const working = Object.values(localActivity()).some(Boolean);
           const work = working ? quitCompletelyConfirmation(await activity.snapshot()) : null;
           if (work && !(await confirmQuit(work, shutdown.signal))) return;
           // A person asked, so it comes back in sight even where this one was opened hidden.

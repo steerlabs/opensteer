@@ -23,6 +23,7 @@ dialog.showMessageBox = (_parent, { message, signal }) => {
   );
 };
 app.relaunch = () => report("relaunched");
+const soon = () => new Promise((resolve) => setTimeout(resolve, 100));
 // What the window says once it stops opening, and, where the test names one, a button to press.
 app.on("web-contents-created", (_event, contents) =>
   contents.on("did-finish-load", async () => {
@@ -35,14 +36,17 @@ app.on("web-contents-created", (_event, contents) =>
       const [title] = await text("h1");
       if (title && !title.startsWith("Opening")) {
         report("screen", { title });
-        const press = JSON.stringify(process.env.OPENSTEER_TEST_PRESS ?? "");
-        await contents.executeJavaScript(
-          `[...document.querySelectorAll("button")].find((node) => node.textContent.trim() === ${press})?.click()`,
-        );
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await soon();
     }
+    // A button is there before it can be pressed: the app may still be reading what it hosts.
+    const press = JSON.stringify(process.env.OPENSTEER_TEST_PRESS ?? null);
+    const pressed = () =>
+      contents.executeJavaScript(
+        `(() => { const node = [...document.querySelectorAll("button")].find((one) => !one.disabled && one.textContent.trim() === ${press}); node?.click(); return Boolean(node); })()`,
+      );
+    while (process.env.OPENSTEER_TEST_PRESS && !(await pressed())) await soon();
   }),
 );
 

@@ -55,6 +55,9 @@ writeFileSync(
   }),
 );
 
+/** The process group of each app started here. */
+const groups: number[] = [];
+
 interface Diagnostic {
   readonly event: string;
   readonly [field: string]: unknown;
@@ -89,9 +92,12 @@ async function launch(
         OPENSTEER_TEST_KEYCHAIN: keychain,
         ...(options.press ? { OPENSTEER_TEST_PRESS: options.press } : {}),
       },
+      // A process group of its own: its helpers are in it too, by whatever name they go.
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  groups.push(child.pid!);
   const reported: Diagnostic[] = [];
   const output: string[] = [];
   let toldToEnd = 0;
@@ -124,9 +130,11 @@ async function launch(
   return { code, find, quitMs: performance.now() - toldToEnd, said, signal };
 }
 
-/** What is still running of the apps this test started: each names its folder under `root`. */
+/** What is still running of the apps this test started, helpers included. */
 function leftBehind(): string {
-  return spawnSync("pgrep", ["-fl", root], { encoding: "utf8" }).stdout;
+  const { status, stdout } = spawnSync("pgrep", ["-g", groups.join(",")], { encoding: "utf8" });
+  assert(status === 0 || status === 1, "pgrep could not look");
+  return stdout.trim();
 }
 
 try {
@@ -162,6 +170,12 @@ try {
   );
 } finally {
   // One that failed leaves the others running, and a helper holds this process's pipes open.
-  spawnSync("pkill", ["-9", "-f", root]);
+  for (const group of groups) {
+    try {
+      process.kill(-group, "SIGKILL");
+    } catch {
+      // Nothing of it is left.
+    }
+  }
   rmSync(root, { force: true, recursive: true });
 }
