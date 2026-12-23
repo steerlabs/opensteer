@@ -22,6 +22,7 @@ import {
 import { NewTabPlaces } from "../screens/new-tab-places.js";
 import { ActionLine } from "../ui/action-line.js";
 import { readLine } from "../ui/client-feedback.js";
+import { useShowsLive } from "../ui/connection-live.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText } from "../ui/primitives.js";
 import type { Omnibox } from "./use-omnibox.js";
@@ -55,6 +56,7 @@ export function SearchStartPage(props: {
   const metrics = useMemo(() => tileMetrics(props.width, fontScale), [fontScale, props.width]);
   const pins = useStartPagePins(hostClient);
   const { approved, index } = omnibox.sources;
+  const homeAway = !useShowsLive(hostClient.connection);
   const { choice, choose, dismiss, keptTo, open, openingKey, refuse, sources } = omnibox;
 
   const library = useMemo(() => {
@@ -222,7 +224,9 @@ export function SearchStartPage(props: {
   const { trailing } = props;
   const afterTiles = pinned.length === 0 && recent.length === 0 ? trailing : null;
   // Only this part waits for the apps the person's computers lend, or says why they didn't come.
-  const apps = !props.launches ? null : approved.data === null ? (
+  // With the Home away nothing is on its way, so it is left out until the Home is back.
+  const none = !props.launches || (approved.data === null && homeAway);
+  const apps = none ? null : approved.data === null ? (
     <View>
       <ShelfHeading trailing={afterTiles}>Apps and devices</ShelfHeading>
       {approved.status === "failed" ? (
