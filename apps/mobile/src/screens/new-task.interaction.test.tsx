@@ -228,6 +228,9 @@ vi.mock("../thread/transcript.js", async () => {
     },
   };
 });
+vi.mock("../thread/surface-chips.js", async () => ({
+  TranscriptSurfacesContext: (await import("react")).createContext(null),
+}));
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: (item: { readonly id: string }) => item.id,
   draftAttachmentPart: () => null,

@@ -6959,6 +6959,37 @@ it("says when this phone couldn't queue a new task, and the words are there to s
   expect(drafts.readDraft(deploymentId, userId, draftKey)).toBeNull();
 });
 
+it("names the page of a new task the Home refused, with what can be done", async () => {
+  const { NewTaskPane } = await import("../screens/new-task.js");
+  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+  host.dispatch.mockRejectedValueOnce(
+    new HostClientRequestError({ code: "forbidden", message: "No", status: 403 }),
+  );
+  const { container, drafts, root } = await mount(host, workId);
+  harness.activeHost = host.client;
+  const draftKey = newTaskDraftKey(newDraftId);
+  await drafts.writeDraft(deploymentId, userId, draftKey, "Compare quotes");
+  await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [includedPage()]);
+  await act(async () =>
+    root.render(
+      <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
+        autoFocus={false}
+        deploymentId={deploymentId}
+        hostClient={host.client}
+        onStarted={() => true}
+        avoidKeyboard={false}
+      />,
+    ),
+  );
+  await press(container, "Send message");
+  await settle();
+  expect(text(container)).toContain("Not sent.");
+  expect(text(container)).toContain("Your reading list");
+  expect(text(container)).toContain("Edit");
+});
+
 // A cold offline Home swallowed a refused save: the words stayed on screen
 // while a relaunch brought back only the older draft.
 it("says a refused Home draft isn't saved, before and after the computer answers", async () => {

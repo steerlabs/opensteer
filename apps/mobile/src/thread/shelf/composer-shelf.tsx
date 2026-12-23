@@ -8,6 +8,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -19,6 +20,7 @@ import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "..
 import { appear, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
+import { fitRow, type RowPiece } from "./row-fit.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
 import type { MobileComposerShelf } from "./use-composer-shelf.js";
 
@@ -50,6 +52,7 @@ export function ComposerShelf(props: {
     model.pieces.map((piece) => piece.key),
     !reduceMotion,
   );
+  const fit = useRowFit(model.pieces);
   if (model.empty) return null;
   const shown = model.pieces.find(
     (piece): piece is ShelfImagePiece<unknown> =>
@@ -104,11 +107,14 @@ export function ComposerShelf(props: {
           <View style={styles.rowFrame}>
             <ScrollView
               accessibilityLabel="Included with your message"
-              contentContainerStyle={styles.row}
+              contentContainerStyle={[styles.row, { gap: fit.gap }]}
               horizontal
               keyboardShouldPersistTaps="handled"
               onContentSizeChange={row.onContentSizeChange}
-              onLayout={row.onLayout}
+              onLayout={(event) => {
+                row.onLayout(event);
+                fit.onRow(event);
+              }}
               // Where a scroll came to rest is not always the last place it reported on the way.
               onMomentumScrollEnd={row.onScroll}
               onScroll={row.onScroll}
@@ -121,7 +127,11 @@ export function ComposerShelf(props: {
                 <Animated.View
                   {...moves}
                   key={piece.key}
-                  onLayout={(event) => row.onPieceLayout(piece.key, event)}
+                  onLayout={(event) => {
+                    row.onPieceLayout(piece.key, event);
+                    fit.onPiece(piece, event);
+                  }}
+                  style={fit.style(piece)}
                 >
                   <View style={mirrored?.piece}>
                     {piece.kind === "place" ? (
@@ -168,6 +178,44 @@ export function ComposerShelf(props: {
 }
 
 /**
+ * How wide each piece stands, so that the row never seems to end where it goes on (`fitRow`). A
+ * piece's own width is what it measured while nothing held it, kept for its words as they are.
+ */
+function useRowFit(pieces: MobileComposerShelf["pieces"]) {
+  const { fontScale } = useWindowDimensions();
+  const [room, setRoom] = useState(0);
+  const [own, setOwn] = useState<ReadonlyMap<string, number>>(new Map());
+  const name = (piece: (typeof pieces)[number]) => `${fontScale} ${piece.key} ${piece.label}`;
+  const measured = pieces.map((piece) => ({
+    gives: piece.kind !== "image",
+    width: own.get(name(piece)),
+  }));
+  const fit =
+    room > 0 && measured.every((piece): piece is RowPiece => piece.width !== undefined)
+      ? fitRow(measured, room)
+      : null;
+  const held = new Map<string, number>();
+  fit?.widths.forEach((width, index) => {
+    if (width < measured[index]!.width!) held.set(pieces[index]!.key, width);
+  });
+  return {
+    gap: fit?.gap ?? shelf.gap,
+    onPiece: (piece: (typeof pieces)[number], event: LayoutChangeEvent) => {
+      if (held.has(piece.key)) return;
+      const { width } = event.nativeEvent.layout;
+      setOwn((known) =>
+        known.get(name(piece)) === width ? known : new Map(known).set(name(piece), width),
+      );
+    },
+    onRow: (event: LayoutChangeEvent) => setRoom(event.nativeEvent.layout.width),
+    style: (piece: (typeof pieces)[number]) => {
+      const maxWidth = held.get(piece.key);
+      return maxWidth === undefined ? undefined : { maxWidth };
+    },
+  };
+}
+
+/**
  * The row's scroll: whether it runs past its edge, and a piece added since the
  * last draw brought into view.
  */
@@ -210,6 +258,8 @@ function useRowScroll(keys: readonly string[], animated: boolean) {
     ref,
     onContentSizeChange: (next: number) => {
       content.current = next;
+      const last = Math.max(0, next - width.current);
+      if (offset.current > last) ref.current?.scrollTo({ animated: false, x: last });
       measure();
       reveal();
     },

@@ -1982,7 +1982,7 @@ function OwnMessage(props: {
     >
       <MessagePages pages={entry.pages ?? []} />
       <MessagePlaces places={entry.places ?? []} />
-      <MessageAttachments attachments={entry.attachments ?? []} />
+      <MessageAttachments attachments={entry.attachments ?? []} local={delivery !== undefined} />
       {props.bubble === null ? null : props.waiting ? (
         <WaitingHold
           actions={delivery ? (hold?.actions ?? []) : props.waiting.actions}

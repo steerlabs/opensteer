@@ -267,6 +267,11 @@ export function FirstMessageComposer(props: {
   readonly resourcesUnreadable?: boolean | undefined;
   /** The scrolling content's own pull to refresh. */
   readonly refreshControl?: ReactElement<RefreshControlProps> | undefined;
+  /**
+   * Changes when a message that waits or was refused joins the stage, or its state does: the
+   * stage then shows its end, where that message says what happened and what can be done.
+   */
+  readonly endKey?: string | undefined;
   /** The scrolling content, for going back to its start. */
   readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
   /** A root's own composer, keeping room in its row for the tab dock (`ComposerDockLayout`). */
@@ -549,6 +554,8 @@ export function FirstMessageComposer(props: {
     const next = event.nativeEvent.layout.height;
     setPaneHeight((current) => (current === next ? current : next));
   }, []);
+
+  const toEnd = useScrollToEnd(props.endKey ?? "", props.scrollRef);
 
   // Use the pane above the keyboard, independent of the dock's own height. Moving the
   // context into the dock must never change the decision. A paired page already resizes its pane.
@@ -846,7 +853,7 @@ export function FirstMessageComposer(props: {
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
           onTouchStart={menu.held ? menu.settle : undefined}
-          {...(props.scrollRef === undefined ? {} : { ref: props.scrollRef })}
+          {...toEnd}
           refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}
         >
@@ -877,6 +884,34 @@ export function FirstMessageComposer(props: {
       )}
     </ComposerDockLayout>
   );
+}
+
+/**
+ * Keeps the stage at its end from when `key` changes until a finger moves it: a message's files,
+ * then its reason, each make it taller after it is drawn.
+ */
+function useScrollToEnd(key: string, outer: Ref<ScrollViewInstance> | undefined) {
+  const view = useRef<ScrollViewInstance | null>(null);
+  const holding = useRef(false);
+  const show = useCallback(() => {
+    if (holding.current) view.current?.scrollToEnd({ animated: false });
+  }, []);
+  useEffect(() => {
+    holding.current = key !== "";
+    show();
+  }, [key, show]);
+  const ref = useCallback(
+    (next: ScrollViewInstance | null) => {
+      view.current = next;
+      if (typeof outer === "function") outer(next);
+      else if (outer) outer.current = next;
+    },
+    [outer],
+  );
+  const release = useCallback(() => {
+    holding.current = false;
+  }, []);
+  return { onContentSizeChange: show, onScrollBeginDrag: release, ref };
 }
 
 // Android Back keeps the editor focused until the keyboard is gone. Bring the

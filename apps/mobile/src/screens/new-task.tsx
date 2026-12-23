@@ -489,6 +489,7 @@ function NewTask(
       ) : null}
       {starts.rows.length === 0 ? null : (
         <FirstMessages
+          deploymentId={deploymentId}
           hostClient={hostClient}
           onNotice={setLine}
           onRestored={onRestored}
@@ -503,6 +504,9 @@ function NewTask(
 
   const composer = (
     <FirstMessageComposer
+      endKey={
+        sent === null ? starts.rows.map(({ localId, phase }) => `${localId}:${phase}`).join() : ""
+      }
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
@@ -565,6 +569,7 @@ function NewTask(
       {sent !== null ? (
         <View style={styles.invitation}>
           <FirstMessages
+            deploymentId={deploymentId}
             hostClient={hostClient}
             onNotice={setLine}
             onRestored={onRestored}
