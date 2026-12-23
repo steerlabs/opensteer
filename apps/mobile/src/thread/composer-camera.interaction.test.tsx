@@ -112,7 +112,7 @@ vi.mock("../shell/bottom-bar.js", () => ({
   useBottomBar: () => ({ bottom: 12, height: 48, left: 8, right: 8, width: 352 }),
 }));
 vi.mock("../shell/tab-dock-room.js", () => ({ useTabDockYield: () => undefined }));
-vi.mock("../ui/pane.js", () => ({ usePaneInView: () => true }));
+vi.mock("../ui/pane.js", () => ({ usePaneGeometry: () => "", usePaneInView: () => true }));
 vi.mock("../sidebar/sidebar-context.js", () => ({ useSidebarVisible: () => world.covered }));
 vi.mock("../ui/glass.js", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
@@ -242,12 +242,17 @@ it.each([
   ["a phone turned", { height: 380, width: 860 }],
   ["a narrow pane", { height: 1100, width: 320 }],
   ["a square one", { height: 560, width: 600 }],
+  ["an unfolded one beside the task list", { height: 670, width: 590 }],
 ])(
   "is as large as the bar and the room allow on %s, and never wider than a photo",
   async (_, window) => {
     await press("Camera");
     const { layout } = await import("../../test-support/yoga-frames.js");
-    const frames = await layout(container, window);
+    // In the frame a phone turns or unfolds, the same views have just been another size.
+    const frames = await layout(container, window, [
+      { height: window.width, width: window.height },
+      { height: window.height, width: window.width + 360 },
+    ]);
     const panel = frames.frame(container.querySelector('[data-testid="camera-panel"]')!);
     const bar = window.width - 16;
     const height = Math.min(window.height * 0.68, (bar * 4) / 3);

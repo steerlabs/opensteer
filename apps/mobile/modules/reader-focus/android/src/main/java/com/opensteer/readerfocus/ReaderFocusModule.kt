@@ -36,6 +36,12 @@ class ReaderFocusView(context: Context, appContext: AppContext) : ExpoView(conte
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    hold()
+    // And what the same change of the screen is still putting beside it.
+    post { if (isAttachedToWindow) hold() }
+  }
+
+  private fun hold() {
     var inside = parent as? ViewGroup
     while (inside != null) {
       val around = inside.parent as? ViewGroup ?: break

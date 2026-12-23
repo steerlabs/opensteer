@@ -22,7 +22,12 @@ final class ReaderFocusView: ExpoView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     letGo()
-    if window != nil { hold() }
+    guard window != nil else { return }
+    hold()
+    // And what the same change of the screen is still putting beside it.
+    DispatchQueue.main.async { [weak self] in
+      if self?.window != nil { self?.hold() }
+    }
   }
 
   private func hold() {

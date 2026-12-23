@@ -29,6 +29,7 @@ import { useBottomBar } from "../shell/bottom-bar.js";
 import { barRadius, color, radius, space } from "../theme.js";
 import { GlassSurface } from "../ui/glass.js";
 import { duration } from "../ui/motion.js";
+import { usePaneGeometry } from "../ui/pane.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 
 /**
@@ -61,6 +62,7 @@ export function CameraPanel(props: {
 }): ReactNode {
   const { onClosed, onFailed, onPhoto } = props;
   const bar = useBottomBar();
+  const geometry = usePaneGeometry();
   // The picture as it stands, for a photo cut to what the person saw.
   const size = useRef({ height: photoShape, width: 1 });
   const camera = useRef<CameraView>(null);
@@ -156,62 +158,68 @@ export function CameraPanel(props: {
       >
         <View pointerEvents="box-none" style={styles.tall}>
           <View pointerEvents="none" style={styles.upright} />
-          <Animated.View
-            onAccessibilityEscape={close}
-            style={[styles.panel, rise]}
-            testID="camera-panel"
-          >
-            {NativeReaderFocus === null ? null : <NativeReaderFocus style={styles.readerFocus} />}
+          <View pointerEvents="box-none" style={styles.across}>
             <Animated.View
-              onLayout={(event: LayoutChangeEvent) => {
-                size.current = event.nativeEvent.layout;
-              }}
-              style={[styles.content, stay]}
+              onAccessibilityEscape={close}
+              style={[styles.panel, rise]}
+              testID="camera-panel"
             >
-              <CameraView
-                animateShutter
-                facing={facing}
-                // iOS says it is ready only as it mounts; Android says so for each camera.
-                key={Platform.OS === "ios" ? facing : "camera"}
-                onCameraReady={() => setReady(true)}
-                onMountError={onFailed}
-                ref={camera}
-                responsiveOrientationWhenOrientationLocked
-                style={StyleSheet.absoluteFill}
-              />
+              <View pointerEvents="none" style={styles.wide} />
+              {NativeReaderFocus === null ? null : (
+                // Again for each arrangement, which can bring a column in beside this pane.
+                <NativeReaderFocus key={geometry} style={styles.readerFocus} />
+              )}
               <Animated.View
-                pointerEvents="none"
-                style={[StyleSheet.absoluteFill, styles.cover, cover]}
-              />
-              <View style={styles.controls}>
-                <SideButton icon="xmark" label="Close camera" onPress={close} />
-                <Pressable
-                  accessibilityLabel="Take photo"
-                  accessibilityRole="button"
-                  accessibilityState={{ busy, disabled: !ready || busy }}
-                  disabled={!ready || busy}
-                  onPress={() => void shoot()}
-                  ref={shutter}
-                  style={({ pressed }) => [
-                    styles.shutter,
-                    (!ready || busy) && styles.waiting,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.shutterFace} />
-                </Pressable>
-                <SideButton
-                  disabled={!ready || busy}
-                  icon="arrow.triangle.2.circlepath.camera"
-                  label={facing === "back" ? "Use front camera" : "Use back camera"}
-                  onPress={() => {
-                    setReady(false);
-                    setFacing(facing === "back" ? "front" : "back");
-                  }}
+                onLayout={(event: LayoutChangeEvent) => {
+                  size.current = event.nativeEvent.layout;
+                }}
+                style={[styles.content, stay]}
+              >
+                <CameraView
+                  animateShutter
+                  facing={facing}
+                  // iOS says it is ready only as it mounts; Android says so for each camera.
+                  key={Platform.OS === "ios" ? facing : "camera"}
+                  onCameraReady={() => setReady(true)}
+                  onMountError={onFailed}
+                  ref={camera}
+                  responsiveOrientationWhenOrientationLocked
+                  style={StyleSheet.absoluteFill}
                 />
-              </View>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[StyleSheet.absoluteFill, styles.cover, cover]}
+                />
+                <View style={styles.controls}>
+                  <SideButton icon="xmark" label="Close camera" onPress={close} />
+                  <Pressable
+                    accessibilityLabel="Take photo"
+                    accessibilityRole="button"
+                    accessibilityState={{ busy, disabled: !ready || busy }}
+                    disabled={!ready || busy}
+                    onPress={() => void shoot()}
+                    ref={shutter}
+                    style={({ pressed }) => [
+                      styles.shutter,
+                      (!ready || busy) && styles.waiting,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.shutterFace} />
+                  </Pressable>
+                  <SideButton
+                    disabled={!ready || busy}
+                    icon="arrow.triangle.2.circlepath.camera"
+                    label={facing === "back" ? "Use front camera" : "Use back camera"}
+                    onPress={() => {
+                      setReady(false);
+                      setFacing(facing === "back" ? "front" : "back");
+                    }}
+                  />
+                </View>
+              </Animated.View>
             </Animated.View>
-          </Animated.View>
+          </View>
         </View>
       </View>
     </>
@@ -247,6 +255,7 @@ function photoName(at: Date): string {
 }
 
 const styles = StyleSheet.create({
+  across: { ...StyleSheet.absoluteFill, flexDirection: "row", justifyContent: "center" },
   content: { ...StyleSheet.absoluteFill, borderRadius: barRadius, overflow: "hidden" },
   controls: {
     alignItems: "center",
@@ -262,13 +271,9 @@ const styles = StyleSheet.create({
   // phone turned, it stands in the middle. The bar's own corner, so it grows without that changing.
   panel: {
     backgroundColor: color.surfaceCode,
-    aspectRatio: photoShape,
     borderRadius: barRadius,
-    bottom: 0,
-    maxWidth: "100%",
+    flexShrink: 1,
     overflow: "hidden",
-    position: "absolute",
-    top: 0,
   },
   pressed: { opacity: 0.7 },
   readerFocus: { height: 0, position: "absolute", width: 0 },
@@ -291,7 +296,9 @@ const styles = StyleSheet.create({
   },
   side: { alignItems: "center", height: sideSize, justifyContent: "center", width: sideSize },
   // As tall as an upright photo as wide as the bar, or as the room there is.
-  tall: { alignItems: "center", maxHeight: "100%" },
+  tall: { maxHeight: "100%" },
   upright: { aspectRatio: 1 / photoShape, width: "100%" },
   waiting: { opacity: 0.4 },
+  // What the panel would be as a photo on its side, before the bar's width holds it.
+  wide: { aspectRatio: photoShape, height: "100%" },
 });
