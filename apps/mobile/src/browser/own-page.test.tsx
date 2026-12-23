@@ -37,13 +37,13 @@ async function relaunched(patch: Partial<Tab> = {}) {
   });
   const root = createRoot(document.createElement("div"));
   const seen: boolean[] = [];
-  function Shown() {
+  function Shown({ shown }: { readonly shown: boolean }) {
     const tab = useTabChrome(f.host, row.tabId) ?? row;
-    const own = useOwnPage(f.host, tab, true);
+    const own = useOwnPage(f.host, tab, shown);
     seen.push(own || localTabStarting(f.host, row.tabId));
     return null;
   }
-  const show = () => act(async () => root.render(<Shown />));
+  const show = (shown = true) => act(async () => root.render(<Shown shown={shown} />));
   const end = () => {
     act(() => root.unmount());
     f.detach();
@@ -96,21 +96,42 @@ it.each([
     await f.show();
     expect(f.seen).not.toContain(true);
     expect(create).not.toHaveBeenCalled();
-    expect(f.tabs.get(f.row.tabId)?.state).toBe("unavailable");
   } finally {
     f.end();
   }
 });
 
-it("hands a page this phone cannot open to the Home, once, as its row was", async () => {
+it("leaves a page this phone cannot open to the Home until the connection changes", async () => {
+  const f = await relaunched();
+  try {
+    const create = vi.spyOn(f.native, "createLocalTab").mockRejectedValue(new Error("No storage"));
+    f.connect(true);
+    await f.show();
+    await f.show(false);
+    await f.show();
+    expect(create).toHaveBeenCalledOnce();
+    expect(f.seen.at(-1)).toBe(false);
+    expect(f.tabs.get(f.row.tabId)).toMatchObject({ title: "Saved page" });
+    create.mockRestore();
+    await act(async () => f.connect(false));
+    expect(f.native.tabs.has(f.row.tabId)).toBe(true);
+  } finally {
+    f.end();
+  }
+});
+
+it("tries a page that could not open again when its tab is shown again, with no Home", async () => {
   const f = await relaunched();
   try {
     const create = vi.spyOn(f.native, "createLocalTab").mockRejectedValue(new Error("No storage"));
     await f.show();
     await f.show();
+    // Once, however often the screen draws meanwhile.
     expect(create).toHaveBeenCalledOnce();
-    expect(f.seen.at(-1)).toBe(false);
-    expect(f.tabs.get(f.row.tabId)).toMatchObject({ state: "unavailable", title: "Saved page" });
+    create.mockRestore();
+    await f.show(false);
+    await f.show();
+    expect(f.native.tabs.has(f.row.tabId)).toBe(true);
   } finally {
     f.end();
   }
@@ -147,6 +168,15 @@ it("never opens again a tab the person closed", async () => {
     await closeOnPhone(f.host, f.row.tabId);
     await f.show();
     expect(f.native.tabs.has(f.row.tabId)).toBe(false);
+    // Nor for an agent whose Home has not heard of the close yet.
+    await f.manager.openLocalTab({
+      tabId: f.row.tabId,
+      identity: { kind: "profile", profileId: f.binding.profileId },
+      url: f.row.url!,
+    });
+    await vi.waitFor(() => expect(f.native.tabs.has(f.row.tabId)).toBe(false));
+    expect(f.tabs.get(f.row.tabId)).toBeUndefined();
+    expect(f.tabs.deviceTabs?.records.get(f.row.tabId)?.closed).toBe(true);
   } finally {
     f.end();
   }

@@ -1806,6 +1806,7 @@ export const commandTable: CommandTable = {
       ...resource("tabs"),
       ids: sorted([
         ...(Array.isArray(c.tabs) ? c.tabs.map((tab) => tab.tabId) : []),
+        ...(Array.isArray(c.closedTabs) ? c.closedTabs.map((tab) => tab.tabId) : []),
         ...(Array.isArray(c.closedTabIds) ? c.closedTabIds : []),
       ]),
     }),

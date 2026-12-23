@@ -119,7 +119,6 @@ const state = vi.hoisted(() => ({
   /** Control Center, Face ID or a call banner over the app: inactive, not in the background. */
   interrupted: false,
   /** This phone's own device in the Deployment, when it is one. */
-  hereId: null as string | null,
   conversationMounts: 0,
   /** How the conversation beside the page shows one of its tabs there, as its live card does. */
   besideShowTab: null as ((tabId: string) => void) | null,
@@ -703,7 +702,7 @@ vi.mock("../ui/screen.js", () => ({
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
-vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => state.hereId }));
+vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).actionLine,
@@ -1023,7 +1022,6 @@ afterEach(() => {
   state.keyboard = false;
   state.foreground = true;
   state.interrupted = false;
-  state.hereId = null;
   state.focusedInput = null;
   state.fontScale = 1;
   state.conversationMounts = 0;
@@ -1609,6 +1607,75 @@ describe("resuming a browser page", () => {
     expect(state.goBack).toHaveBeenCalled();
     expect(state.setParams).not.toHaveBeenCalled();
     expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+
+  /** Launched with no Home: a list this phone kept, not confirmed. */
+  const noHome = () =>
+    ({
+      ...snapshot([]),
+      connection: "connecting",
+      network: "offline",
+      deploymentId: state.deploymentId,
+    }) as unknown as HostSnapshot;
+
+  it("opens a page this phone keeps from its own list, with no Home", async () => {
+    const native = new FakePhoneBrowserNative();
+    const bindingId = crypto.randomUUID();
+    const runnerId = studio.computerId;
+    native.profiles.set(bindingId, {
+      phase: "ready",
+      binding: {
+        version: 1,
+        deploymentId: state.deploymentId,
+        runnerId,
+        storageInstanceId: native.qualification.storageInstanceId,
+        profileId,
+        bindingId,
+        engine: "wkwebview",
+      },
+    } as never);
+    const manager = new PhoneBrowserManager({
+      deploymentId: state.deploymentId,
+      runnerId,
+      uuid: () => crypto.randomUUID(),
+      native,
+    });
+    await manager.initialize();
+    state.tabsComplete = false;
+    state.extraTabs = [{ ...page, computer: studio }];
+    const opened = await setup(params, { snapshot: noHome() });
+    // Its browser is still starting.
+    expect(state.setParams).not.toHaveBeenCalled();
+    state.phoneManager = manager;
+    let detach!: () => void;
+    act(() => {
+      detach = bindLocalTabs(
+        state.hostClient as unknown as HostClient,
+        state.deploymentId,
+        manager,
+      );
+    });
+    onTestFinished(async () => {
+      detach();
+      await manager.dispose();
+    });
+    expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
+    opened.route.params = { ...opened.route.params, resume: undefined };
+    await opened.render();
+    await vi.waitFor(() => expect(manager.getTabPresentation(page.tabId)).not.toBeNull());
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+
+  it("says when a tab on another computer opens, with no Home to ask for it", async () => {
+    state.tabsComplete = false;
+    state.extraTabs = [page];
+    const { container } = await setup({ tabId: page.tabId }, { snapshot: noHome() });
+    expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    const retry = vi.spyOn(state.hostClient.connection as HostClient["connection"], "retry");
+    press(container, "Try again");
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -5227,7 +5294,7 @@ describe("a page this phone draws itself", () => {
   };
   /** This phone's own browser, holding page-1 in the session `held.sessionId` names. */
   function phone(patch: Record<string, unknown> = {}) {
-    let presentation: Record<string, unknown> = {
+    let presentation: Record<string, unknown> | null = {
       surfaceId: "page-1",
       nativeGeneration: 1,
       state: "live-visible",
@@ -5250,18 +5317,14 @@ describe("a page this phone draws itself", () => {
       profileId: "bpr_00000000-0000-4000-8000-000000000001",
       geometryRevision: 1,
       dialog: null,
-      offlineStanding: "online",
-      offlineStandingUntil: null,
       ...patch,
     };
     const listeners = new Set<() => void>();
     const held = { sessionId: "chosen" };
     const manager = {
       runnerId: studio.computerId,
-      // Past its time offline the page is no longer this phone's to draw, though it still says
-      // where it stands.
       localPresentation: (_deploymentId: string, surfaceId: string) =>
-        surfaceId === "page-1" && presentation["offlineStanding"] !== "offline-expired"
+        surfaceId === "page-1" && presentation
           ? {
               sessionId: held.sessionId,
               surfaceId,
@@ -5276,6 +5339,7 @@ describe("a page this phone draws itself", () => {
           : surfaceId === "popup"
             ? { ...presentation, surfaceId, url: "https://popup.example/" }
             : null,
+      tabGeneration: () => 1,
       subscribeTab: (_surfaceId: string, listener: () => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -5297,8 +5361,9 @@ describe("a page this phone draws itself", () => {
     return {
       held,
       manager,
-      update(next: Record<string, unknown>) {
-        presentation = { ...presentation, ...next };
+      /** Null once this phone holds the page no longer. */
+      update(next: Record<string, unknown> | null) {
+        presentation = next && { ...presentation, ...next };
         act(() => {
           for (const listener of listeners) listener();
         });
@@ -5372,7 +5437,7 @@ describe("a page this phone draws itself", () => {
     press(menu(), "Close tab");
     expect(tabs.get(tabId)).toBeUndefined();
     expect(manager.getTabPresentation(tabId)).toBeNull();
-    expect(manager.getLocalSyncSnapshot().closedTabIds).toEqual([tabId]);
+    expect(tabs.deviceTabs?.records.get(tabId)?.closed).toBe(true);
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(host.closeTabs).not.toHaveBeenCalled();
     expect(host.activateTab).not.toHaveBeenCalled();
@@ -5441,6 +5506,7 @@ describe("a page this phone draws itself", () => {
   );
 
   it("follows a native popup after inserting it beside its active opener", async () => {
+    tabs.useDeviceTabs();
     const { manager } = await openLocal();
     const follow = manager.onLocalPopupOpened.mock.calls.at(-1)![0];
     const popup = { openerTabId: "page-1", tabId: "popup", url: "https://popup.example/" };
@@ -5521,8 +5587,7 @@ describe("a page this phone draws itself", () => {
     });
     expect(element(container, "Loading page")?.getAttribute("aria-valuenow")).toBe("0");
 
-    const patchSpy = vi.spyOn(host, "patchLocalTab");
-    patchSpy.mockClear();
+    const listed = host.getSnapshot().tabs.get(tabId);
     const before = {
       ...state.renders,
       localRenders: state.localRenders,
@@ -5543,7 +5608,7 @@ describe("a page this phone draws itself", () => {
       localRenders: state.localRenders,
       focusedRenders: state.renders.placeAgentsHook - state.renders.rankedPlaceAgentsHook,
     };
-    expect(patchSpy).not.toHaveBeenCalled();
+    expect(host.getSnapshot().tabs.get(tabId)).toBe(listed);
     // Focused, BrowserTab, BrowserPage, PlaceAgentPill, AddressCapsule, BrowserErrorPage: 0 re-renders.
     expect(after.focusedRenders - before.focusedRenders).toBe(0);
     expect(after.localRenders - before.localRenders).toBe(0);
@@ -5737,10 +5802,7 @@ describe("a page this phone draws itself", () => {
   });
 
   it("goes where its search sends it through its own browser, even while the Host is away", async () => {
-    const { manager, render, route } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
+    const { manager, render, route } = await openLocal();
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
     route.params = { ...route.params, goTo: { typed: true, url: "https://example.org/" } };
@@ -5751,10 +5813,7 @@ describe("a page this phone draws itself", () => {
   });
 
   it("presents the page's own dialog and answers it on this phone while offline", async () => {
-    const { container, manager, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
+    const { container, manager, render, update } = await openLocal();
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
     update({
@@ -5769,81 +5828,73 @@ describe("a page this phone draws itself", () => {
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
   });
 
-  it("says it is browsing locally while offline, pauses calmly once that runs out, and clears on return", async () => {
-    const { container, render, update } = await openLocal();
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    update({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
+  it("says nothing of a Home that is away, and works on", async () => {
+    const { container, manager, render } = await openLocal();
+    const before = text(container);
     state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
     await render();
-    expect(text(container)).toContain("Offline · Browsing locally");
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
-    // The page stays live and touchable under the pill.
-    expect(text(container)).toContain("Local page chosen");
-    expect(menu().querySelector<HTMLButtonElement>("button:not([disabled])")).not.toBeNull();
-    update({
-      offlineStanding: "offline-expired",
-      offlineStandingUntil: null,
-      live: false,
-      mount: false,
-    });
-    expect(text(container)).toContain("Browsing paused while offline");
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    expect(element(container, "Back")).toHaveProperty("disabled", true);
-    update({ offlineStanding: "online", live: true, mount: true });
-    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
-    await render();
-    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+    expect(text(container)).toBe(before);
+    press(container, "Back");
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
-  it("keeps its bar, cover and Try again once local browsing expires with neither its view nor the Host's session", async () => {
-    const { container, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
+  it("opens a listed tab again from its record once its page is gone, with no Home", async () => {
+    const { container, host, manager, native, render, tabId } = await openDeviceGuest();
+    const url = "https://deep.example/";
+    const page = native.tabs.get(tabId)!;
+    page.metadata = {
+      ...page.metadata,
+      revision: page.metadata.revision + 1,
+      loading: false,
+      pendingUrl: null,
+      url,
+    };
+    await act(async () =>
+      native.emit({
+        type: "tabChanged",
+        epoch: native.epoch,
+        sessionId: page.sessionId,
+        tabId,
+        generation: page.metadata.generation,
+        metadata: page.metadata,
+      }),
+    );
+    expect(tabs.get(tabId)?.url).toBe(url);
+    const creating = vi.spyOn(native, "createLocalTab");
+    // This phone's browser starts afresh: the tab stays, and nothing runs its page.
+    await act(async () => manager.dispose());
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    expect(tabs.strip.ordered).toContain(tabId);
+    const next = new PhoneBrowserManager({
+      deploymentId: state.deploymentId,
+      runnerId: studio.computerId,
+      uuid: () => crypto.randomUUID(),
+      native,
     });
-    const retry = vi.fn();
-    (state.hostClient.connection as { retry: () => void }).retry = retry;
-    // The Host's browser is gone and this phone's own view has expired: only the tab row is left.
-    state.extraTabs = [pageTab({ ...listedPage, id: TabIdSchema.parse(listedPage.id) })];
-    state.snapshot = offlineHost([]);
+    await next.initialize();
+    state.phoneManager = next;
+    let detach = () => {};
+    act(() => {
+      detach = bindLocalTabs(host, state.deploymentId, next);
+    });
+    onTestFinished(async () => {
+      detach();
+      await next.dispose();
+    });
     await render();
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
-    await render();
-    expect(container.querySelectorAll('[data-testid="browser-page"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).not.toBeNull();
+    await vi.waitFor(() => expect(text(container)).toContain("Local page"));
+    expect(creating).toHaveBeenCalledOnce();
+    expect(creating.mock.calls[0]![0]).toMatchObject({ tabId, url });
     expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
-    expect(text(container)).toContain("Browsing paused while offline");
-    expect(text(container)).not.toContain("Opening…");
-    press(container, "Try again");
-    expect(retry).toHaveBeenCalledOnce();
+    expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("shows the Host's live session rather than the expired cover once the Host streams it again", async () => {
-    const { container, render, update } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
-    // This phone's own view has expired, but the Host is back and streams the tab's session
-    // (an agent's tab): the live page is shown, not the paused cover.
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
-    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
-    await render();
+  it("shows the Host's live session once this phone holds the page no longer", async () => {
+    const { container, update } = await openLocal();
+    update(null);
+    await settle();
     expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
-    expect(text(container)).not.toContain("Browsing paused while offline");
     expect(text(container)).toContain("Viewing chosen");
-  });
-
-  it("says it is browsing locally when only this phone's browser link is down", async () => {
-    // The app's own link to the Home is healthy; the phone's browser stream is not.
-    const { container } = await openLocal({
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
-    });
-    expect(text(container)).toContain("Offline · Browsing locally");
-    expect(container.querySelector('[data-testid="offline-pill"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
   });
 
   it("never brings back a dialog this phone answered from the Host's older word of it", async () => {
@@ -5855,8 +5906,6 @@ describe("a page this phone draws itself", () => {
     } as const;
     const { container, render, update } = await openLocal({
       dialog,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: 60_000,
     });
     // The Host still says the dialog is open: it has not heard this phone's answer yet.
     state.snapshot = snapshot([
@@ -6302,10 +6351,10 @@ describe("opening a tab while its device is away", () => {
 
   it("waits for this phone's browser before asking the Home for a page this phone keeps", async () => {
     state.phoneStarting = true;
-    state.hereId = studio.computerId;
     state.activate = async () => {
       throw runnerOffline();
     };
+    tabs.useDeviceTabs({ deviceId: studio.computerId });
     const { container, render } = await setup(
       { sessionId: "chosen" },
       { snapshot: snapshot([session("chosen")]) },
@@ -6322,12 +6371,7 @@ describe("opening a tab while its device is away", () => {
   });
 
   it("says it waits for this phone when the tab is this phone's own", async () => {
-    state.phoneManager = {
-      runnerId: studio.computerId,
-      localPresentation: () => null,
-      subscribeTab: () => () => {},
-      getTabPresentation: () => null,
-    };
+    tabs.useDeviceTabs({ runnerId: studio.computerId });
     state.activate = async () => {
       throw runnerOffline();
     };

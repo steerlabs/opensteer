@@ -1885,6 +1885,7 @@ export class TabService implements TabServicePort {
     runnerId: RunnerId,
     profileIds: readonly BrowserProfileId[],
     database: TabDatabase,
+    sync: boolean,
   ): Promise<{ computerId: DeviceId; profileNames: Map<BrowserProfileId, string> }> {
     const ownerId = actor.ownerId;
     await this.options.authorizeMembership(actor, database);
@@ -1943,6 +1944,7 @@ export class TabService implements TabServicePort {
         for (const profileId of profileIds) {
           const profile = byId.get(profileId);
           if (!profile || profile.archivedAt !== null || deletedIds.has(profileId)) {
+            if (sync) continue;
             throw new OpensteerError({
               code: "not_found",
               message: "This browser profile is unavailable.",
@@ -1953,6 +1955,7 @@ export class TabService implements TabServicePort {
             owningRunnerId !== runnerId ||
             (profile.storageRunnerId !== null && profile.storageRunnerId !== runnerId)
           ) {
+            if (sync) continue;
             throw new OpensteerError({
               code: "forbidden",
               message: "This browser profile does not belong to this device.",
@@ -1989,6 +1992,7 @@ export class TabService implements TabServicePort {
       input.runnerId,
       profileIds,
       database,
+      command.type === "tab.syncLocal",
     );
     const tombstonedTabIds = new Set<TabId>();
     for (const { tabId } of input.tabs) {
@@ -1997,7 +2001,13 @@ export class TabService implements TabServicePort {
 
     // Pure transient `tab.syncLocal` updates (e.g. progress, pendingUrl, navigationError,
     // residency when persisted tab state didn't change) skip Postgres writes altogether.
-    if (command.type === "tab.syncLocal" && !input.closedTabIds?.length && !tombstonedTabIds.size) {
+    if (
+      command.type === "tab.syncLocal" &&
+      !input.closedTabIds?.length &&
+      !input.closedTabs?.length &&
+      profileNames.size === profileIds.length &&
+      !tombstonedTabIds.size
+    ) {
       const catalog = this.#catalogs.get(ownerId);
       if (
         catalog &&
@@ -2012,6 +2022,7 @@ export class TabService implements TabServicePort {
           if (
             !existing ||
             catalog.dirty.has(entry.tabId) ||
+            (entry.generation !== undefined && existing.generation !== entry.generation) ||
             existing.kind !== "page" ||
             existing.computer.computerId !== computerId ||
             (existing.profile?.profileId ?? null) !== entry.profileId
@@ -2118,7 +2129,10 @@ export class TabService implements TabServicePort {
     }
 
     const closedRowsToCleanup: TabRecord[] = [];
-    const closedInputSet = new Set(input.closedTabIds ?? []);
+    const closedInputSet = new Set([
+      ...(input.closedTabIds ?? []),
+      ...(input.closedTabs ?? []).map((tab) => tab.tabId),
+    ]);
     const result = await this.options.store.syncLocal(
       {
         ownerId,
@@ -2134,12 +2148,19 @@ export class TabService implements TabServicePort {
           ...(tab.generation !== undefined ? { generation: tab.generation } : {}),
         })),
         ...(input.closedTabIds?.length ? { closedTabIds: input.closedTabIds } : {}),
+        closedTabs: input.closedTabs,
         tombstonedTabIds,
       },
       { key: operationKey(actor, key), ...command },
       async (tx, rows) => {
         closedRowsToCleanup.length = 0;
-        await this.#validateLocalSyncTarget(actor, input.runnerId, profileIds, tx);
+        const allowed = await this.#validateLocalSyncTarget(
+          actor,
+          input.runnerId,
+          profileIds,
+          tx,
+          command.type === "tab.syncLocal",
+        );
         // A close may have committed while this sync was waiting for the layout lock.
         for (const { tabId } of input.tabs)
           if (this.isGuestTabTombstoned(tabId)) tombstonedTabIds.add(tabId);
@@ -2155,6 +2176,7 @@ export class TabService implements TabServicePort {
             }
           }
         }
+        return allowed.profileNames;
       },
     );
     const meta = tabMutationMeta(result);
@@ -2163,9 +2185,10 @@ export class TabService implements TabServicePort {
       for (const tabId of result.closedTabIds) this.#localTabMeta.delete(tabId);
       for (const tabId of result.closeTabIds) this.#localTabMeta.delete(tabId);
       const syncedSet = new Set(result.tabIds);
+      const staleSet = result.staleTabIds?.length ? new Set(result.staleTabIds) : null;
       const localMetaChangedIds: TabId[] = [];
       for (const entry of input.tabs) {
-        if (!syncedSet.has(entry.tabId)) continue;
+        if (!syncedSet.has(entry.tabId) || staleSet?.has(entry.tabId)) continue;
         const nextMeta = buildLocalTabMeta(entry) ?? undefined;
         const prevMeta = this.#localTabMeta.get(entry.tabId);
         if (sameLocalTabMeta(prevMeta, nextMeta)) continue;

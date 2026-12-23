@@ -9,6 +9,7 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { memo, useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useBrowsing } from "../browser/local-tabs.js";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
 import type { BrowserSearchRoute } from "./browser-search.js";
@@ -68,8 +69,6 @@ export const TabsPlace = memo(function TabsPlace(props: TabsProps): ReactNode {
   );
 });
 
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
-
 const selectReader = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 
@@ -122,10 +121,11 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   const noRow = useVerticalBar() && originThreadId === undefined;
   const top = useContentInsets().top;
   const syncing = useTabsSyncing(hostClient);
+  const held = useTabsHeld(hostClient);
   const hereId = useHereDeviceId(deploymentId);
   const lastShown = useLastShownTab(hostClient);
-  const canOpen = useHostSelector(hostClient, selectCanOpen);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const browsing = useBrowsing(hostClient);
+  const canOpen = useHostSelector(hostClient, selectCanOpen) || browsing;
   const search = useCallback(
     (from: Pick<BrowserSearchRoute, "guest" | "tabs">) =>
       navigation.dispatch(StackActions.push("BrowserSearch", { deploymentId, ...from })),
@@ -209,7 +209,7 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
     <Screen edgeToEdge>
       <TabList
         empty={
-          syncing ? (
+          syncing && !held ? (
             <PlaceholderRows />
           ) : (
             <EmptyTabs title="No tabs yet" detail="Tabs you and your agents open appear here.">
