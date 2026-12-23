@@ -41,6 +41,11 @@ export interface PhoneTab {
   readonly order: number;
   readonly openerId: string | null;
   readonly deviceOwned: boolean;
+  /**
+   * The Home's count of how often this tab was closed and opened, as its page opened. A page of an
+   * earlier count is of a tab that is gone. `metadata.generation` counts native pages.
+   */
+  readonly tabGeneration: number;
   metadata: NativeTabMetadata;
   lastDocumentId: string;
   state: PhoneTabState;
@@ -101,7 +106,8 @@ export interface OpenLocalTabInput {
   url?: string;
   viewport?: { width: number; height: number };
   openerTabId?: TabId;
-  reopen?: boolean;
+  /** Opens the page of a tab again that is of this generation: `PhoneTab.tabGeneration`. */
+  generation?: number;
 }
 export interface LocalPopupOpened {
   openerTabId: string;
@@ -277,7 +283,7 @@ export function localDescriptor(
       session.identity.kind === "profile-local" ? session.identity.binding.profileId : null,
     guestContextId: session.guestContextId,
     openerTabId: tab.openerId ? BrowserSurfaceIdSchema.parse(tab.openerId) : null,
-    generation: snapshot.nativeGeneration,
+    generation: tab.tabGeneration,
     url: PageOpenUrlSchema.safeParse(snapshot.url).success ? snapshot.url : "about:blank",
     title: snapshot.title.slice(0, 1024),
     pendingUrl: snapshot.pendingUrl,

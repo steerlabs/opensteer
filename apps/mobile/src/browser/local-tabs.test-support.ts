@@ -1,14 +1,24 @@
 import {
   createTabsClient,
   TabStore,
+  type DeviceTabs,
   type HostClient,
   type HostSnapshot,
   type SavedTabs,
 } from "@opensteer/client/host";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, type Tab, type TabId } from "@opensteer/core";
 import { vi } from "vitest";
 import { setup } from "../phone-browser/manager.test-support.js";
 import { bindLocalTabs } from "./local-tabs.js";
+
+/** A page opened here, as `openOnPhone` notes it. */
+export const opened = (tabs: DeviceTabs, tab: Tab, afterTabId?: TabId) =>
+  tabs.note(tab, {
+    url: tab.url,
+    title: tab.title,
+    generation: 1,
+    afterTabId,
+  });
 
 type Phone = Awaited<ReturnType<typeof setup>>;
 

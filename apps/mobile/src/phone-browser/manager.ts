@@ -109,7 +109,7 @@ interface PhonePreviewIdentity {
   readonly documentId: string;
 }
 
-type TabOpening = { session: PhoneSession; latest?: NativeTabMetadata };
+type TabOpening = { session: PhoneSession; latest?: NativeTabMetadata; tabGeneration?: number };
 type AgentAction = Extract<BrowserClientMessage, { type: "agent.action" }>;
 type AgentAttachment = {
   channel: PhoneChannel;
@@ -423,6 +423,14 @@ export class PhoneBrowserManager {
     });
   }
 
+  /** Of the tab whose page of this phone's own runs here, or is on its way. Undefined with none. */
+  tabGeneration(surfaceId: string): number | undefined {
+    const tab = this.#tabs.get(surfaceId);
+    if (tab) return tab.deviceOwned ? tab.tabGeneration : undefined;
+    const opening = this.#opening.get(surfaceId);
+    return opening?.session.closed.has(surfaceId) ? undefined : opening?.tabGeneration;
+  }
+
   /** What each page running here shows now. */
   describeLocalTabs(): LocalTabDescriptor[] {
     return this.listLocalTabs().map((snapshot): LocalTabDescriptor => {
@@ -465,9 +473,10 @@ export class PhoneBrowserManager {
       this.#assertProfileAvailable(session);
     }
     // A reopened tab reuses the profile's existing session; clear its earlier close mark first.
-    if (input.reopen) session.closed.delete(id);
+    if (input.generation !== undefined) session.closed.delete(id);
     this.#sessions.set(session.id, session);
-    const opening: TabOpening = { session };
+    const { generation: tabGeneration = 1 } = input;
+    const opening: TabOpening = { session, tabGeneration };
     this.#opening.set(id, opening);
     try {
       let metadata: NativeTabMetadata;
@@ -526,6 +535,8 @@ export class PhoneBrowserManager {
         input.openerTabId ?? null,
         undefined,
         true,
+        "retained",
+        tabGeneration,
       );
       const presentation = this.getTabPresentation(tab.id);
       if (!presentation)
@@ -533,6 +544,8 @@ export class PhoneBrowserManager {
       return presentation;
     } finally {
       this.#opening.delete(id);
+      // With a page or without one, what there is to tell the Home of the tab can change.
+      this.#local.scheduleSync();
       if (
         !session.tabs.size &&
         ![...this.#opening.values()].some((entry) => entry.session === session)
@@ -2487,6 +2500,7 @@ export class PhoneBrowserManager {
       restore ? retained.lastDocumentId : undefined,
       !!restore && retained.deviceOwned,
       keepMounted ? "live-visible" : "retained",
+      restore ? retained.tabGeneration : undefined,
     );
     if (restore) tab.presentationGeneration = retained.presentationGeneration;
     if (restore && retained.state === "discarded") {
@@ -2512,6 +2526,7 @@ export class PhoneBrowserManager {
     lastDocumentId = metadata.documentId || "pending-" + metadata.generation,
     deviceOwned = false,
     state: PhoneTab["state"] = "retained",
+    tabGeneration = 1,
   ): PhoneTab {
     const tab: PhoneTab = {
       id,
@@ -2519,6 +2534,7 @@ export class PhoneBrowserManager {
       order: session.revision,
       openerId,
       deviceOwned,
+      tabGeneration,
       metadata: normalizeMetadata(metadata),
       lastDocumentId,
       state,

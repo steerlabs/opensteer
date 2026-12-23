@@ -119,7 +119,6 @@ const state = vi.hoisted(() => ({
   /** Control Center, Face ID or a call banner over the app: inactive, not in the background. */
   interrupted: false,
   /** This phone's own device in the Deployment, when it is one. */
-  hereId: null as string | null,
   conversationMounts: 0,
   /** How the conversation beside the page shows one of its tabs there, as its live card does. */
   besideShowTab: null as ((tabId: string) => void) | null,
@@ -703,7 +702,7 @@ vi.mock("../ui/screen.js", () => ({
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
-vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => state.hereId }));
+vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).actionLine,
@@ -1023,7 +1022,6 @@ afterEach(() => {
   state.keyboard = false;
   state.foreground = true;
   state.interrupted = false;
-  state.hereId = null;
   state.focusedInput = null;
   state.fontScale = 1;
   state.conversationMounts = 0;
@@ -5334,6 +5332,7 @@ describe("a page this phone draws itself", () => {
           : surfaceId === "popup"
             ? { ...presentation, surfaceId, url: "https://popup.example/" }
             : null,
+      tabGeneration: () => 1,
       subscribeTab: (_surfaceId: string, listener: () => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -5499,6 +5498,7 @@ describe("a page this phone draws itself", () => {
   );
 
   it("follows a native popup after inserting it beside its active opener", async () => {
+    tabs.useDeviceTabs();
     const { manager } = await openLocal();
     const follow = manager.onLocalPopupOpened.mock.calls.at(-1)![0];
     const popup = { openerTabId: "page-1", tabId: "popup", url: "https://popup.example/" };
@@ -5579,8 +5579,7 @@ describe("a page this phone draws itself", () => {
     });
     expect(element(container, "Loading page")?.getAttribute("aria-valuenow")).toBe("0");
 
-    const patchSpy = vi.spyOn(host, "patchLocalTab");
-    patchSpy.mockClear();
+    const listed = host.getSnapshot().tabs.get(tabId);
     const before = {
       ...state.renders,
       localRenders: state.localRenders,
@@ -5601,7 +5600,7 @@ describe("a page this phone draws itself", () => {
       localRenders: state.localRenders,
       focusedRenders: state.renders.placeAgentsHook - state.renders.rankedPlaceAgentsHook,
     };
-    expect(patchSpy).not.toHaveBeenCalled();
+    expect(host.getSnapshot().tabs.get(tabId)).toBe(listed);
     // Focused, BrowserTab, BrowserPage, PlaceAgentPill, AddressCapsule, BrowserErrorPage: 0 re-renders.
     expect(after.focusedRenders - before.focusedRenders).toBe(0);
     expect(after.localRenders - before.localRenders).toBe(0);
@@ -6351,10 +6350,10 @@ describe("opening a tab while its device is away", () => {
 
   it("waits for this phone's browser before asking the Home for a page this phone keeps", async () => {
     state.phoneStarting = true;
-    state.hereId = studio.computerId;
     state.activate = async () => {
       throw runnerOffline();
     };
+    tabs.useDeviceTabs({ deviceId: studio.computerId });
     const { container, render } = await setup(
       { sessionId: "chosen" },
       { snapshot: snapshot([session("chosen")]) },
@@ -6370,29 +6369,8 @@ describe("opening a tab while its device is away", () => {
     expect(state.hostClient.activateTab).toHaveBeenCalled();
   });
 
-  it("recognizes this phone's own tab from saved deviceTabs.deviceId while its browser is starting", async () => {
-    state.phoneStarting = true;
-    state.hereId = null;
-    state.activate = async () => {
-      throw runnerOffline();
-    };
-    tabs.useDeviceTabs({ deviceId: studio.computerId });
-    const { container } = await setup(
-      { sessionId: "chosen" },
-      { snapshot: snapshot([session("chosen")]) },
-    );
-    await settle();
-    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
-    expect(container.textContent).not.toMatch(/could not open|Waiting for|Reconnecting|Try again/u);
-  });
-
   it("says it waits for this phone when the tab is this phone's own", async () => {
-    state.phoneManager = {
-      runnerId: studio.computerId,
-      localPresentation: () => null,
-      subscribeTab: () => () => {},
-      getTabPresentation: () => null,
-    };
+    tabs.useDeviceTabs({ runnerId: studio.computerId });
     state.activate = async () => {
       throw runnerOffline();
     };

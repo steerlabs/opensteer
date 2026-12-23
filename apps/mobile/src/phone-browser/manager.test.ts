@@ -4156,12 +4156,38 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       tabId: first,
       identity,
       url: "https://a.example/reopened",
-      reopen: true,
+      generation: 3,
     });
     expect(f.manager.getTabPresentation(first)?.url).toBe("https://a.example/reopened");
     await f.manager.closeLocalTab(first);
     expect(f.manager.getTabPresentation(first)).toBeNull();
     expect(f.native.tabs.has(first)).toBe(false);
     expect(f.native.tabs.has(sibling)).toBe(true);
+  });
+
+  test("knows the generation of a tab from the first moment of its page to the last", async () => {
+    const f = await setup();
+    await f.disconnect();
+    const tabId = BrowserSurfaceIdSchema.parse(`bsf_${uuid()}`);
+    const told = vi.fn();
+    f.manager.onLocalSyncNeeded(told);
+    const open = () =>
+      f.manager.openLocalTab({
+        tabId,
+        identity: { kind: "profile", profileId: f.binding.profileId },
+        url: "https://a.example/",
+        generation: 3,
+      });
+    vi.spyOn(f.native, "createLocalTab").mockRejectedValueOnce(new Error("busy"));
+    const failing = open();
+    expect(f.manager.tabGeneration(tabId)).toBe(3);
+    await expect(failing).rejects.toThrow("busy");
+    expect(f.manager.tabGeneration(tabId)).toBeUndefined();
+    // Whoever reports this phone's tabs hears of a page that did not come, too.
+    await vi.waitFor(() => expect(told).toHaveBeenCalled());
+    await open();
+    expect(f.manager.describeLocalTabs()).toMatchObject([{ tabId, generation: 3 }]);
+    await f.manager.closeLocalTab(tabId);
+    expect(f.manager.tabGeneration(tabId)).toBeUndefined();
   });
 });

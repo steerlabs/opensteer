@@ -14,8 +14,14 @@ import { TabSyncLocalInputSchema, type TabSyncLocalInput } from "@opensteer/prot
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { localTabsFixture } from "./local-tabs.test-support.js";
-import { closeOnPhone, openOnPhone, useOwnPage, useTabChrome } from "./local-tabs.js";
+import { localTabsFixture, opened } from "./local-tabs.test-support.js";
+import {
+  bindLocalTabs,
+  closeOnPhone,
+  openOnPhone,
+  useOwnPage,
+  useTabChrome,
+} from "./local-tabs.js";
 
 /*
  * A phone with and without its Home, and killed in between. What can go wrong:
@@ -377,9 +383,9 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       if (action === "close") {
         for (const id of ids) home.put({ ...row, tabId: id });
         await act(() => phone.host.refresh());
-        for (const id of ids) phone.tabs.updateDeviceTabs((d) => d.close(id, phone.tabs.get(id)!));
+        for (const id of ids) phone.tabs.updateDeviceTabs((d) => d.close(phone.tabs.get(id)!));
       } else {
-        for (const id of ids) phone.tabs.updateDeviceTabs((d) => d.open({ ...row, tabId: id }));
+        for (const id of ids) phone.tabs.updateDeviceTabs((d) => opened(d, { ...row, tabId: id }));
       }
       phone.sync.mockClear();
       const gate = Promise.withResolvers<void>();
@@ -486,12 +492,11 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     next.connect(true);
     await next.settle();
     expect(home.open().map((tab) => tab.tabId)).toEqual([moved, elsewhere, added]);
-    // First batch sends unsent open/close; its answer provides homeLayout, so batch 2 declares `moved`.
-    expect(next.told()).toHaveLength(2);
-    expect(home.rows.get(moved)?.url).toBe(b);
     const save = next.saved();
+    // Where a tab at rest is counts as news once the Home's list says otherwise.
     await act(() => next.host.refresh());
     await next.settle();
+    expect(next.told()).toHaveLength(2);
     expect(next.tabs.deviceTabs!.records.has(tabId)).toBe(false);
     expect(home.rows.get(moved)?.url).toBe(b);
     const last = await killed(next, home, save);
@@ -671,7 +676,8 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     const next = await killed(phone, home);
     const gone = createId("browserProfile");
     next.tabs.updateDeviceTabs((d) =>
-      d.open(
+      opened(
+        d,
         TabSchema.parse({
           ...next.tabs.get(tabId)!,
           tabId: createLocalTabId(),
@@ -763,6 +769,59 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await answered(last);
     expect(home.open().map((tab) => [tab.tabId, tab.url])).toEqual([[added, b]]);
     last.end();
+  });
+
+  it("tells a Home put back from a backup of the tabs it no longer has", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    const restored = new Home();
+    expect(restored.layout().revision).toBeLessThan(home.layout().revision);
+    const next = await killed(phone, restored);
+    await answered(next);
+    expect(restored.rows.get(tabId)).toMatchObject({ closed: false, url: a });
+    // It is one of that Home's tabs from then on, and closes there as any other.
+    restored.close(tabId);
+    await act(() => next.host.refresh());
+    expect(next.tabs.strip.ordered).toEqual([]);
+    next.end();
+  });
+
+  it("keeps the running page of a tab opened again elsewhere under a new binding", async () => {
+    const home = new Home();
+    const { phone, tabId } = await used(home);
+    home.reopen(tabId, c);
+    await answered(phone);
+    await phone.show(tabId);
+    await phone.go(tabId, b);
+    const create = vi.spyOn(phone.native, "createLocalTab");
+    phone.detach();
+    const detach = bindLocalTabs(phone.host, phone.deploymentId, phone.manager);
+    await phone.settle();
+    expect(phone.runs(tabId)).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+    expect(home.rows.get(tabId)).toMatchObject({ generation: 3, url: b });
+    detach();
+    phone.end();
+  });
+
+  it("says after a reconnect only what runs here, and what the Home has otherwise", async () => {
+    const home = new Home();
+    const { phone, tabId: atRest } = await used(home);
+    const phone2 = await killed(phone, home);
+    const running = await phone2.open(b);
+    await answered(phone2);
+    phone2.sync.mockClear();
+    phone2.connect(false);
+    await answered(phone2);
+    const told = () => phone2.told().map(({ tabs }) => tabs.map((tab) => tab.tabId));
+    expect(told()).toEqual([[running]]);
+    // A report of an earlier connection reached the Home late.
+    home.put({ tabId: atRest, url: c });
+    await act(() => phone2.host.refresh());
+    await phone2.settle();
+    expect(told()).toEqual([[running], [atRest]]);
+    expect(home.rows.get(atRest)?.url).toBe(a);
+    phone2.end();
   });
 
   it("opens a tab named by the device saved after the first list arrived", async () => {

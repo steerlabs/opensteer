@@ -105,6 +105,7 @@ import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
 import {
+  askAgain,
   localTabStarting,
   publishLocalTab,
   useOpensHere,
@@ -120,7 +121,6 @@ import { homeDraftId } from "../home/home-draft.js";
 import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
-import { useHereDeviceId } from "../computers/here-device.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { useRailDock } from "../shell/rail-dock.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
@@ -584,15 +584,9 @@ function ViewedTab(
 ): ReactNode {
   const { intent, localSessionId, ...rest } = props;
   const { tab, hostClient } = props;
-  const phoneManager = usePhoneBrowserManager();
   const own = useOwnPage(hostClient, tab, props.presence.shown);
-  const here = useHereDeviceId(props.route.deploymentId);
-  const savedDeviceId = hostClient.getSnapshot().tabs.deviceTabs?.deviceId ?? null;
   const onThisPhone =
-    tab.kind === "page" &&
-    ((here !== null && tab.computer.computerId === here) ||
-      (savedDeviceId !== null && tab.computer.computerId === savedDeviceId) ||
-      (phoneManager !== null && tab.computer.computerId === phoneManager.runnerId));
+    tab.kind === "page" && hostClient.getSnapshot().tabs.deviceTabs?.owns(tab) === true;
   // The Home can only ask this phone for a page it keeps, so it waits for its browser instead.
   const waking = usePhoneBrowserStarting() && onThisPhone;
   const starting = own || waking || localTabStarting(hostClient, tab.tabId);
@@ -628,7 +622,7 @@ function ViewedTab(
         />
       </Screen>
     );
-  // With no Home there is nobody to ask for a tab elsewhere, and it says so instead of loading on.
+  // With no Home there is nobody to ask for the page, and it says so instead of loading on.
   const unasked = !local && !props.connected && state.status === "activating";
   const status =
     state.status === "failed" ? (
@@ -637,7 +631,12 @@ function ViewedTab(
       <TabStatus
         action={{
           label: "Try again",
-          onPress: unasked ? () => retryConnection(hostClient.connection) : reactivate,
+          onPress: unasked
+            ? () => {
+                askAgain(hostClient, tab.tabId);
+                retryConnection(hostClient.connection);
+              }
+            : reactivate,
         }}
         delayed={unasked}
         detail={

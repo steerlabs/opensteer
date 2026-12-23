@@ -72,7 +72,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     },
     async closeTabs(tabIds) {
       const { type: _type, layout, ...result } = await send({ type: "tab.close", tabIds });
-      port.store.updateDeviceTabs((d) => d.recordClosed(result.closed, layout));
+      port.store.updateDeviceTabs((tabs) => tabs.closedByHome(result.closed));
       port.store.applyCommand({ layout });
       return result;
     },
@@ -120,7 +120,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
         groupId,
         ...(tabIds ? { tabIds } : {}),
       });
-      port.store.updateDeviceTabs((d) => d.recordClosed(result.closed, layout));
+      port.store.updateDeviceTabs((tabs) => tabs.closedByHome(result.closed));
       port.store.applyCommand({ layout });
       return result;
     },
@@ -130,21 +130,11 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       return result;
     },
     async syncLocalTabs(input, options) {
-      const closed = input.closedTabs?.map((t) => t.tabId) ?? input.closedTabIds ?? [];
-      const recs = port.store.deviceTabs?.records;
-      const sent = [
-        ...(
-          input.closedTabs ??
-          closed.map((tabId) => ({ tabId, generation: recs?.get(tabId)?.tab.generation ?? 1 }))
-        ).map((t) => ({ ...t, closed: true })),
-        ...input.tabs.map(({ tabId, generation = 1 }) => ({ tabId, generation, closed: false })),
-      ];
       const { type: _type, ...result } = await send(
         { type: "tab.syncLocal", ...input },
         options?.signal,
       );
-      port.store.deviceTabs?.recordAnswer(sent, result.layout, result.closeTabIds);
-      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, closed);
+      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, input.closedTabIds);
       return result;
     },
     upsertLocalTab(tab, options) {

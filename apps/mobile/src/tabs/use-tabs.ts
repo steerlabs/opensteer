@@ -80,7 +80,7 @@ export function useTabsHeld(hostClient: HostClient): boolean {
     [tabs],
   );
   const read = useCallback(
-    () => tabs.rows.size > 0 || tabs.complete || !!tabs.deviceTabs?.hasHomeList,
+    () => tabs.rows.size > 0 || tabs.complete || tabs.deviceTabs?.hasList === true,
     [tabs],
   );
   return useSyncExternalStore(subscribe, read, read);
