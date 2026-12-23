@@ -1030,7 +1030,12 @@ export class HttpHostClient {
         (options.savedStart !== "immediate" || this.#stream.ready),
       watchChanged: () => this.#stream.watchResources(),
       // Rows stay on screen; the inventory is only no longer known to be complete.
-      behind: (kind) => kind === "tab" && this.#tabs.markInventoryStale(),
+      behind: (kind) => {
+        if (kind !== "tab") return;
+        this.#tabs.markInventoryStale();
+        // What was bound to tabs now gone is let go of as the coming read lands.
+        this.#tabInventoryComplete = false;
+      },
       unreadable: (kind, unreadable) => {
         const held = this.#snapshot.unreadableResources ?? [];
         if (held.includes(kind) === unreadable) return;

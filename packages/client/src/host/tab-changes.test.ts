@@ -258,7 +258,13 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
           return [id, [tab.title, viewer?.kind === "page" ? viewer.sessionId : null]];
         }),
       );
-      return { complete: tabs.complete, order: tabs.strip.ordered, rows };
+      const sessions = client.getSnapshot().browserSessions.map(({ id }) => id as string);
+      return {
+        complete: tabs.complete,
+        order: tabs.strip.ordered,
+        rows,
+        sessions: sessions.sort(),
+      };
     };
     const held = () => ({
       complete: true,
@@ -266,12 +272,15 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
       rows: Object.fromEntries(
         [...home.tabs].map(([id, tab]) => [id, [tab.title, home.sessions.get(id)]]),
       ),
+      // None of a tab that closed, or that its page has left.
+      sessions: [...home.tabs.keys()].map((id) => home.sessions.get(id) as string).sort(),
     });
 
     const loading = client.load();
     await quiet();
     await loading;
     expect(shown()).toEqual(held());
+    const closing = new Set<TabId>();
     for (let round = 0; round < 6; round++) {
       home.old = round === 3;
       for (let step = 0; step < 40; step++) {
@@ -280,8 +289,11 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
         const what = random(26);
         if (what === 25) home.move(any);
         else if (what > 22) void client.activateTab(any).catch(() => undefined);
-        else if (what > 19) home.open([...home.closed.keys()][random(home.closed.size || 1)]);
-        else if (what < 6) home.retitle(any, `Changed ${round}.${step}`);
+        else if (what > 19) {
+          // One this app is still closing is left alone: its close hides it until it is seen gone.
+          const elsewhere = [...home.closed.keys()].filter((tabId) => !closing.has(tabId));
+          home.open(elsewhere[random(elsewhere.length || 1)]);
+        } else if (what < 6) home.retitle(any, `Changed ${round}.${step}`);
         else if (what < 8) home.open();
         else if (what < 10 && open.length > 5) home.close(any);
         else if (what === 10)
@@ -289,6 +301,7 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])(
             .openTab({ kind: "page", guest: true, url: "https://a.example/" })
             .catch(() => undefined);
         else if (what === 11 && client.getSnapshot().tabs.get(any)) {
+          closing.add(any);
           client.markLocalClosed(any);
           // As `reconcileClose` does: a close shown as done here is asked for until it is answered.
           const close = () => void client.closeTabs([any]).catch(() => setTimeout(close, 1_000));

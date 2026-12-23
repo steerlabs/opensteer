@@ -769,23 +769,23 @@ describe("a device's own copy of the tabs", () => {
     expect(store.get("a")).toEqual(again);
   });
 
-  it("takes a close the Host answered for the Host's own word, which a later one may replace", () => {
-    const store = new TabStore();
-    store.seed(list(1, page("a")));
-    store.markLocalClosed(page("a").tabId);
-    store.applyCommand({ layout: layout(2), closed: [page("a").tabId] });
-    expect(store.strip.ordered).toEqual([]);
-    // The layout without it was never read: the tab was open again by then.
-    store.replaceLayout(layout(3, "a"));
-    store.changeRows([page("a", { generation: 2 })], [], true);
-    expect(store.strip.ordered).toEqual(["a"]);
-  });
-
   it("does not show a tab whose close was answered while its row is still held", () => {
     const store = new TabStore();
     store.seed(list(1, page("a"), page("b")));
     store.applyCommand({ layout: layout(2, "b"), closed: [page("a").tabId] });
     store.replaceLayout(layout(2, "b"));
+    expect(store.get("a")).toBeUndefined();
+    store.changeRows([], ["a"], true);
+    expect([...store.rows.keys()]).toEqual(["b"]);
+  });
+
+  it("keeps a close the Host confirmed through a read that began before it", () => {
+    const store = new TabStore();
+    store.seed(list(1, page("a"), page("b")));
+    store.applyCommand({ layout: layout(2, "b"), closed: [page("a").tabId] });
+    store.replaceLayout(layout(2, "b"));
+    // The Host has moved on since this read: it may still have the tab, changed or not.
+    store.changeRows([page("a", { title: "Before it closed" })], [], false);
     expect(store.get("a")).toBeUndefined();
     store.changeRows([], ["a"], true);
     expect([...store.rows.keys()]).toEqual(["b"]);

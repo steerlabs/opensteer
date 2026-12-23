@@ -145,10 +145,11 @@ export class TabStore implements TabsReadModel {
   readonly #localClosed = new Map<TabId, number>();
   readonly #replacements = new Map<TabId, TabId>();
   /**
-   * What answers to commands said of rows: a row, or that it closed. Each is shown in place of the
-   * Host's until the rows are read again.
+   * What answers to commands said of rows: a row, or null for one that closed. Each is shown in
+   * place of the Host's until the rows are read as they are now: a read the Host has already moved
+   * past may be older than the answer.
    */
-  readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab | undefined }>();
+  readonly #syncedRows = new Map<TabId, Tab | null>();
   /** A phone's own tabs. Any other device has none, and the Home's list is all there is. */
   deviceTabs: DeviceTabs | undefined;
 
@@ -434,7 +435,7 @@ export class TabStore implements TabsReadModel {
           this.#ahead.rows.set(tab.tabId, tab);
           this.#syncedRows.delete(tab.tabId);
         } else if (base && sameTabFields(base, tab)) this.#syncedRows.delete(tab.tabId);
-        else this.#syncedRows.set(tab.tabId, { base, tab });
+        else this.#syncedRows.set(tab.tabId, tab);
       }
     }
     for (const id of effect.closeTabIds) {
@@ -448,19 +449,12 @@ export class TabStore implements TabsReadModel {
         this.#localClosed.set(id, effect.layout.revision);
       else this.#localClosed.delete(id);
     }
-    this.#acknowledgeClosed(acknowledged, effect.layout);
-    this.#publish();
-  }
-
-  /** The Host closed these: its own list says so from here on, and says it if one opens again. */
-  #acknowledgeClosed(tabIds: readonly TabId[], layout: TabLayout): void {
-    if (!this.#localClosed.size) return;
-    const members = new Set(tabLayoutIds(layout));
-    for (const id of tabIds) {
+    for (const id of acknowledged) {
       const barrier = this.#localClosed.get(id);
-      if (barrier !== undefined && barrier <= layout.revision && !members.has(id))
+      if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
+    this.#publish();
   }
 
   /** Clears a pending local-close mask (for example when a non-Guest tab is reopened). */
@@ -490,7 +484,7 @@ export class TabStore implements TabsReadModel {
    */
   replaceRows(tabs: readonly Tab[], complete: boolean): void {
     this.#setHostRows(tabs);
-    this.#syncedRows.clear();
+    if (complete) this.#syncedRows.clear();
     this.#complete = complete;
     this.#syncing = !complete;
     this.#publish();
@@ -512,10 +506,8 @@ export class TabStore implements TabsReadModel {
     if (layout.revision < this.#hostLayout.revision) return false;
     const rows = this.#baseRows;
     const shown = this.#authoritativeRows;
-    for (const [id, tab] of shown)
-      if (rows.get(id) !== tab) this.#syncedRows.set(id, { base: rows.get(id), tab });
-    for (const [id, base] of rows)
-      if (!shown.has(id)) this.#syncedRows.set(id, { base, tab: undefined });
+    for (const [id, tab] of shown) if (rows.get(id) !== tab) this.#syncedRows.set(id, tab);
+    for (const id of rows.keys()) if (!shown.has(id)) this.#syncedRows.set(id, null);
     this.#hostLayout = layout;
     this.#publish();
     return true;
@@ -546,9 +538,7 @@ export class TabStore implements TabsReadModel {
       for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
       this.#ahead = { layout: effect.layout, rows };
     }
-    const masked = this.#localClosed.size;
-    this.#acknowledgeClosed(effect.closed ?? [], effect.layout);
-    if (newer || masked !== this.#localClosed.size || this.deviceTabs?.changed) this.#publish();
+    if (newer || this.deviceTabs?.changed) this.#publish();
     return newer && this.#layout.revision === effect.layout.revision;
   }
 
@@ -588,10 +578,8 @@ export class TabStore implements TabsReadModel {
     }
     if (this.#syncedRows.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
-      for (const [id, synced] of this.#syncedRows) {
-        const { tab } = synced;
-        if (base.get(id) !== synced.base || members.has(id) !== (tab !== undefined))
-          this.#syncedRows.delete(id);
+      for (const [id, tab] of this.#syncedRows) {
+        if (members.has(id) !== (tab !== null)) this.#syncedRows.delete(id);
         else if (tab) authoritativeRows.set(id, tab);
         else authoritativeRows.delete(id);
       }

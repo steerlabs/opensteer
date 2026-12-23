@@ -372,6 +372,92 @@ it.each(["during", "after"] as const)(
   },
 );
 
+it("lets go of a closed page's session, and opens it again only in one the Host names", async () => {
+  const session = () => BrowserSessionIdSchema.parse(`bsn_${crypto.randomUUID()}`);
+  const first = session();
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  /** What the next read of the tabs says: rows changed, tabs gone, and the sessions of pages. */
+  let next = {
+    tabs: [listed],
+    removed: [] as string[],
+    pageSessions: { [listed.tabId]: first } as Record<string, string>,
+  };
+  let reads = 0;
+  let socket: ReturnType<MockPersonalHost["connect"]> | undefined;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const asked = JSON.parse(url.searchParams.get("input") ?? "{}") as {
+        kind?: string;
+        since?: string;
+      };
+      if (!url.pathname.endsWith("/resources.detail.get") || asked.kind !== "tab")
+        return host.fetch(input, init);
+      const { pageSessions, removed, tabs } = next;
+      const layout = { revision: 0, items: [] };
+      return Response.json({
+        ok: true,
+        data: {
+          revision: String(++reads * 100),
+          data: { kind: "tab", tabs: { tabs, layout, complete: true }, pageSessions },
+          next: null,
+          state: `state-${reads}`,
+          ...(asked.since ? { removed } : {}),
+        },
+      });
+    },
+    webSocketFactory: () => (socket = host.connect()) as unknown as WebSocketClient,
+    capabilities: ["browser-target-control-v1"],
+  });
+  disposals.push(() => {
+    client.dispose();
+    host.dispose();
+  });
+  disposals.push(client.watchPersonalResource("tab", () => {}));
+  const bound = () => {
+    const viewer = client.tabViewer(listed.tabId);
+    return {
+      sessions: client.getSnapshot().browserSessions.map(({ id }) => id),
+      viewer: viewer?.kind === "page" ? viewer.sessionId : undefined,
+    };
+  };
+  const read = async (said: Partial<typeof next>) => {
+    next = { tabs: [], removed: [], pageSessions: {}, ...said };
+    const attach = await vi.waitFor(() => {
+      const frame = socket?.sent
+        .map((raw) => JSON.parse(raw) as { type?: string; generation?: number })
+        .findLast(({ type }) => type === "client.attach");
+      expect(frame).toBeDefined();
+      return frame!;
+    });
+    const landed = reads + 1;
+    socket!.deliver({
+      type: "host.resource",
+      subscriptionId: "shell",
+      generation: attach.generation!,
+      revisions: { tab: String(landed * 100) },
+    });
+    await vi.waitFor(() => {
+      expect(reads).toBe(landed);
+      expect(client.getSnapshot().tabs.complete).toBe(true);
+    });
+  };
+  await client.load();
+  await vi.waitFor(() => expect(bound()).toEqual({ sessions: [first], viewer: first }));
+
+  // The same page in another session: the one it left is nobody's.
+  const second = session();
+  await read({ tabs: [listed], pageSessions: { [listed.tabId]: second } });
+  expect(bound()).toEqual({ sessions: [second], viewer: second });
+
+  // Closed here, and read once more before the Host has closed it.
+  client.markLocalClosed(listed.tabId);
+  await read({});
+  await read({ removed: [listed.tabId] });
+  expect(bound()).toEqual({ sessions: [], viewer: undefined });
+});
+
 it("binds the returned page viewer immediately on openTab without an extra activateTab round trip", async () => {
   const store = new TabStore();
   const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000010");
