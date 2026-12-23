@@ -401,10 +401,14 @@ const said = ({ progress: _progress, ...tab }: LocalTabDescriptor) => JSON.strin
 
 const selectConnection = (snapshot: HostSnapshot) => snapshot.connection === "connected";
 /** Only a Home from before `tab-close-generation-v1` needs its profiles watched: `endWithProfile`. */
-const selectProfiles = (snapshot: HostSnapshot) =>
-  snapshot.tabCloseGenerationAvailable || !snapshot.loadedResources?.includes("browser-profile")
-    ? null
-    : snapshot.browserProfiles;
+const selectProfiles = (snapshot: HostSnapshot) => {
+  if (snapshot.tabCloseGenerationAvailable) return null;
+  // Reading them is what asks the Home for them, so they are read before there is an answer.
+  const { browserProfiles, loadedResources } = snapshot;
+  return loadedResources?.includes("browser-profile") ? browserProfiles : null;
+};
+/** Reading the tabs, and which device this is, keeps both coming whatever screen is up. */
+const selectTabs = ({ machines, tabs }: HostSnapshot) => machines && tabs;
 
 /** Ties the pages here to their tabs, and tells the Home of both. One sender per phone. */
 export function bindLocalTabs(
@@ -637,6 +641,7 @@ export function bindLocalTabs(
     }),
     createHostSelection(snapshots, selectConnection).subscribe(connection),
     createHostSelection(snapshots, selectProfiles).subscribe(send),
+    createHostSelection(snapshots, selectTabs).subscribe(update),
   ];
   connection();
   return () => {

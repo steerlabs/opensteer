@@ -1,8 +1,10 @@
-import type { HostClient } from "@opensteer/client/host";
+import { HttpHostClient, type HostClient } from "@opensteer/client/host";
+import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
 import {
   createId,
   createLocalTabId,
   DeviceIdSchema,
+  RunnerIdSchema,
   TabSchema,
   type TabId,
   type TabLayout,
@@ -11,6 +13,7 @@ import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
 import { localTabsFixture as fixture, opened } from "./local-tabs.test-support.js";
 import {
+  bindLocalTabs,
   closeOnPhone,
   deviceOwnsTab,
   localBrowserProfileIds,
@@ -19,7 +22,9 @@ import {
   openOnPhone,
   reopenOnPhone,
 } from "./local-tabs.js";
+import type { PhoneBrowserManager } from "../phone-browser/manager.js";
 import { PhoneBrowserError } from "../phone-browser/native-port.js";
+import { ModelBrowser } from "./saved-tabs.model.test-support.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -725,6 +730,39 @@ it("ends a tab whose profile an older Home deleted, and tells of the others", as
     expect(f.tabs.strip.ordered).toEqual([good.tabId]);
   } finally {
     f.detach();
+  }
+});
+
+it("has the Home's tabs and an older one's profiles read while no screen asks for them", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const home = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  let watched: readonly string[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://home",
+    capabilities: [],
+    fetch: home.fetch,
+    webSocketFactory: () => {
+      const socket = home.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        const { interests } = JSON.parse(String(data)) as { interests?: readonly string[] };
+        watched = interests ?? watched;
+        send(data);
+      };
+      return socket;
+    },
+  });
+  const browser = new ModelBrowser(RunnerIdSchema.parse(createId("runner")), []);
+  const detach = bindLocalTabs(client, "home", browser as unknown as PhoneBrowserManager);
+  try {
+    await client.load();
+    // What was read in passing is let go by then.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(watched.toSorted()).toEqual(["browser-profile", "machine", "tab", "tab-layout"]);
+  } finally {
+    detach();
+    client.dispose();
+    home.dispose();
   }
 });
 
