@@ -242,11 +242,7 @@ function ToolbarRound(props: {
       interactive
       scheme={tone.scheme}
       shape="capsule"
-      {...(props.selected === true
-        ? { tint: color.ember }
-        : shrink === null
-          ? {}
-          : { tint: tone.glass })}
+      tint={props.selected === true ? color.ember : tone.glass}
     >
       <View style={face}>{props.children}</View>
     </GlassSurface>
@@ -307,6 +303,7 @@ export function ToolbarCapsule(props: {
         scheme={tone.scheme}
         shape="capsule"
         style={[styles.capsule, props.style]}
+        tint={tone.glass}
       >
         <View style={styles.marks}>{children}</View>
       </GlassSurface>
