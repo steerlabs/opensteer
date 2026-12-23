@@ -5,10 +5,10 @@ import {
   type BrowserPageContentPart,
   type TabId,
 } from "@opensteer/core";
-import { computerAppIdentityKey, type ComputerAppIdentity } from "@opensteer/protocol";
-import type { Turn } from "./agent-activity-model.js";
-import type { BrowserSessionUseSummary, HostSnapshot, PlaceEntry } from "./client.js";
-import { placeList, placeOf, type PlaceItem } from "./places.js";
+import { lastTabIcon } from "@opensteer/protocol";
+import type { Turn, WorkEntry } from "./agent-activity-model.js";
+import type { BrowserSessionUseSummary, HostSnapshot } from "./client.js";
+import { placeList, placeOf, type PlaceIcon, type PlaceItem } from "./places.js";
 import { mergeTaskEntries } from "./task-entries.js";
 import { threadsWaitingOnReader } from "./waiting-requests.js";
 
@@ -131,296 +131,213 @@ function surfaceItem(place: PlaceItem): SurfaceItem {
   return item;
 }
 
-/** A page a reply's Runs used, kept even after its tab closed. */
-export interface RunPage {
+/**
+ * A page, Mac app or phone that a reply or a message names. It is drawn as its tab is now while one
+ * is listed, and as it was recorded once that tab has closed.
+ */
+export interface NamedPlace {
+  /** Its tab's ID, or the app or phone itself while it has no tab. */
   readonly key: string;
-  readonly destination: TabDestination;
+  readonly icon: PlaceIcon;
   readonly title: string;
+  /** A page's site, without the "www." that says nothing; null for an app or a phone. */
   readonly site: string | null;
-  /** The tab is gone from the person's list; the link still names it but cannot open it. */
-  readonly ended: boolean;
-  readonly acting: boolean;
-  readonly favicon: string | null;
+  /** The tab it opens; null once that tab is gone from the person's list. */
+  readonly destination: TabDestination | null;
 }
+
 type TabSource = Pick<HostSnapshot, "tabs" | "browserProfiles">;
-function liveTab(source: TabSource, tabId: string): PlaceItem | null {
-  const tab = source.tabs.get(tabId as TabId);
-  return tab ? placeOf(tab, source.browserProfiles) : null;
+
+/** What was recorded of a tab when it was used or included. */
+interface RecordedTab {
+  readonly tabId: TabId;
+  readonly title: string;
+  /** Any URL of the page's site; absent for an app or a phone. */
+  readonly site?: string | null | undefined;
 }
 
-/** Each page the given Runs used, one per tab, in the order they were first used. */
-export function runPages(
-  uses: readonly BrowserSessionUseSummary[],
-  source: TabSource,
-  runIds: readonly string[],
-): RunPage[] {
-  return usedPages(uses, source, runIds).map(({ firstUsedAt: _firstUsedAt, ...page }) => page);
-}
-
-/** Where a Run entered a tab: that exact tab while it is listed, named as it was then. */
-export function placePage(entry: PlaceEntry, source: TabSource): RunPage {
-  const place = liveTab(source, entry.tabId);
-  const site = entry.site ? pageSiteLabel(entry.site) : null;
+function listedPlace(place: PlaceItem): NamedPlace {
   return {
-    acting: false,
-    destination: { kind: "tab", tabId: entry.tabId },
-    ended: place === null,
-    favicon: null,
-    key: entry.tabId,
-    site: place?.site ?? site,
-    title: place?.title ?? (entry.title.trim() || site || "Tab"),
+    destination: place.destination,
+    icon: place.icon,
+    key: place.key,
+    site: place.site?.replace(/^www\./u, "") ?? null,
+    // A window's own title is what it shows at this moment; what was used is its app.
+    title: place.icon.kind === "app" ? place.icon.name || place.title : place.title,
   };
 }
 
-function usedPages(
-  uses: readonly BrowserSessionUseSummary[],
-  source: TabSource,
-  runIds: readonly string[],
-): (RunPage & { readonly firstUsedAt: string })[] {
-  const runs = new Set(runIds);
-  const pages = new Map<string, RunPage & { readonly firstUsedAt: string }>();
-  for (const use of uses) {
-    if (use.runId === null || !runs.has(use.runId) || !use.tabId) continue;
-    const tabId = TabIdSchema.parse(use.tabId);
-    const held = pages.get(tabId);
-    if (held && held.firstUsedAt <= use.firstUsedAt) continue;
-    const place = liveTab(source, tabId);
-    const recordedSite = use.pageSite ? hostName(use.pageSite) : null;
-    const site = place?.site ?? recordedSite;
-    pages.set(tabId, {
-      acting: false,
-      destination: { kind: "tab", tabId },
-      ended: place === null,
-      favicon: null,
-      firstUsedAt: use.firstUsedAt,
-      key: tabId,
-      site,
-      title: place?.title ?? (use.pageTitle?.trim() || null) ?? site ?? "Page",
-    });
-  }
-  return [...pages.values()].sort(
-    (left, right) =>
-      left.firstUsedAt.localeCompare(right.firstUsedAt) || left.key.localeCompare(right.key),
-  );
+/** The tab a record names: as it is listed now, else as recorded, opening nothing. */
+export function recordedPlace(record: RecordedTab, source: TabSource): NamedPlace {
+  const tab = source.tabs.get(record.tabId);
+  if (tab) return listedPlace(placeOf(tab, source.browserProfiles));
+  const site = record.site ? pageSiteLabel(record.site) : null;
+  return {
+    destination: null,
+    icon: { kind: "site", ref: lastTabIcon, tabId: record.tabId, url: record.site ?? null },
+    key: record.tabId,
+    site,
+    title: record.title.trim() || site || "Page",
+  };
 }
 
-/**
- * The pages a person included with a message, as chips: the tab's current
- * title while it is listed, else what the person saw when they sent it.
- */
+/** The pages a person included with a message, in the order they included them. */
 export function messagePages(
   pages: readonly BrowserPageContentPart[],
   source: TabSource,
-): RunPage[] {
-  return pages.map((page) => {
-    const place = liveTab(source, page.tabId);
-    return {
-      acting: false,
-      destination: { kind: "tab", tabId: page.tabId },
-      ended: place === null,
-      favicon: null,
-      key: page.tabId,
-      site: place?.site ?? hostName(page.url),
-      title: place?.title ?? (page.title.trim() || hostName(page.url) || "Page"),
-    };
-  });
+): NamedPlace[] {
+  return pages.map(({ tabId, title, url }) => recordedPlace({ site: url, tabId, title }, source));
 }
 
-/** The first listed window tab of this app on this computer, or the computer's phone tab. */
-function nativeTab(
+/** An app or a phone a step worked in: the first listed tab of it on that computer opens it. */
+function devicePlace(
+  used: Pick<NamedPlace, "key" | "title"> & {
+    readonly computerId: string;
+    readonly icon: Extract<PlaceIcon, { readonly kind: "app" | "phone" }>;
+  },
   source: TabSource,
-  match: { readonly computerId: string } & (
-    { readonly kind: "window"; readonly bundleId: string } | { readonly kind: "phone" }
-  ),
-): PlaceItem | null {
-  return (
-    placeList(source).find(
-      (place) =>
-        place.kind === match.kind &&
-        place.device.machineId === match.computerId &&
-        (match.kind === "phone" || place.tab.bundleId === match.bundleId),
-    ) ?? null
+): NamedPlace {
+  const { computerId, icon, key, title } = used;
+  const listed = placeList(source).find(
+    (place) =>
+      place.device.machineId === computerId &&
+      (icon.kind === "phone"
+        ? place.kind === "phone"
+        : place.kind === "window" && place.tab.bundleId === icon.bundleId),
   );
+  return listed
+    ? { ...listedPlace(listed), title }
+    : { destination: null, icon, key, site: null, title };
 }
 
-/** A Mac app a reply's steps worked in, kept after the agent is done with it. */
-export interface TurnApp {
+/** A place as something recorded names it, before its tab is looked up. */
+interface UsedPlace {
   readonly key: string;
-  readonly app: ComputerAppIdentity;
-  readonly title: string;
-  /** Its window tab while one is listed; else the chip only names it. */
-  readonly destination: TabDestination | null;
-  readonly ended: boolean;
-  readonly acting: boolean;
-  /** The reply's first step in the app. */
-  readonly firstUsedAt: string;
+  readonly named: (source: TabSource) => NamedPlace;
 }
 
-/** The Mac apps a reply's steps worked in, one per app per Mac, from the steps themselves. */
-export function turnApps(turn: Pick<Turn, "runId" | "work">, source: TabSource): TurnApp[] {
-  const apps = new Map<string, TurnApp>();
-  for (const entry of turn.work) {
-    if (entry.kind !== "tool" || entry.tool?.name === "computer_use") continue;
-    const place = entry.integration?.computerApp;
-    if (!place) continue;
-    const app: ComputerAppIdentity = {
-      bundleId: place.bundleId,
-      displayName: place.app,
-      teamId: null,
-    };
-    const key = `app:${place.runnerId}:${computerAppIdentityKey(app)}`;
-    const held = apps.get(key);
-    if (held) {
-      // Subagents' steps follow the reply's own, so the earliest one is looked for.
-      if (entry.createdAt < held.firstUsedAt)
-        apps.set(key, { ...held, firstUsedAt: entry.createdAt });
-      continue;
-    }
-    const tab = nativeTab(source, {
-      kind: "window",
-      computerId: place.runnerId,
-      bundleId: place.bundleId,
-    });
-    apps.set(key, {
-      acting: false,
-      app,
-      destination: tab?.destination ?? null,
-      ended: tab === null,
-      firstUsedAt: entry.createdAt,
-      key,
-      title: place.app,
-    });
-  }
-  return [...apps.values()];
+function usedTab(record: RecordedTab): UsedPlace {
+  return { key: record.tabId, named: (source) => recordedPlace(record, source) };
 }
 
-/** A phone recorded in a reply's work, kept after its session ends. */
-export interface TurnPhone {
-  readonly key: string;
-  readonly title: string;
-  readonly destination: TabDestination | null;
-  readonly ended: boolean;
-  readonly acting: boolean;
-  /** The reply's first step on the phone. */
-  readonly firstUsedAt: string;
-}
-
-/** Phones named by the reply's own and delegated steps, one per computer. */
-export function turnPhones(turn: Pick<Turn, "runId" | "work">, source: TabSource): TurnPhone[] {
-  const phones = new Map<string, TurnPhone>();
-  for (const entry of turn.work) {
-    if (entry.kind !== "tool" || entry.tool?.name === "computer_use" || !entry.integration?.phone)
-      continue;
-    const place = entry.integration.phone;
-    const key = `phone:${place.runnerId}`;
-    const held = phones.get(key);
-    if (held) {
-      if (entry.createdAt < held.firstUsedAt)
-        phones.set(key, { ...held, firstUsedAt: entry.createdAt });
-      continue;
-    }
-    const tab = nativeTab(source, { kind: "phone", computerId: place.runnerId });
-    phones.set(key, {
-      acting: false,
-      destination: tab?.destination ?? null,
-      ended: tab === null,
-      firstUsedAt: entry.createdAt,
-      key,
-      title: place.computer,
-    });
-  }
-  return [...phones.values()];
-}
-
-/** One place a reply's Run used: a page, a phone or a Mac app window. */
-export type ReplyPlace =
-  | { readonly kind: "page"; readonly page: RunPage }
-  | { readonly kind: "phone"; readonly phone: TurnPhone }
-  | { readonly kind: "app"; readonly app: TurnApp };
-
-/** A recorded stop stays readable even after its tab closes. */
-export function placeReply(entry: PlaceEntry, source: TabSource): ReplyPlace {
-  const place = liveTab(source, entry.tabId);
-  const destination: TabDestination = { kind: "tab", tabId: entry.tabId };
-  if (place?.kind === "window")
+/** The place one step of a reply's work names, or null for a step that names none. */
+function usedInStep(entry: WorkEntry): UsedPlace | null {
+  if (entry.kind === "place") return usedTab(entry);
+  if (entry.kind !== "tool" || entry.tool?.name === "computer_use") return null;
+  const { computerApp, phone } = entry.integration ?? {};
+  if (computerApp) {
+    const { app: name, bundleId, runnerId: machineId } = computerApp;
+    const key = `app:${machineId}:${bundleId || name}`;
+    const icon = { bundleId, kind: "app", machineId, name } as const;
     return {
-      kind: "app",
-      app: {
-        key: entry.tabId,
-        title: entry.title,
-        app: { bundleId: place.tab.bundleId ?? "", displayName: place.title, teamId: null },
-        firstUsedAt: entry.createdAt,
-        destination,
-        ended: false,
-        acting: false,
-      },
+      key,
+      named: (source) => devicePlace({ computerId: machineId, icon, key, title: name }, source),
     };
-  if (place?.kind === "phone")
-    return {
-      kind: "phone",
-      phone: {
-        key: entry.tabId,
-        title: entry.title,
-        firstUsedAt: entry.createdAt,
-        destination,
-        ended: false,
-        acting: false,
-      },
-    };
-  return { kind: "page", page: placePage(entry, source) };
+  }
+  if (!phone) return null;
+  const { computer: title, runnerId: computerId } = phone;
+  const key = `phone:${computerId}`;
+  return {
+    key,
+    named: (source) => devicePlace({ computerId, icon: { kind: "phone" }, key, title }, source),
+  };
 }
 
 /**
- * Every place a reply's Run used, whatever its kind, in the order it first
- * used them: a place used later always comes after, so none ever moves.
+ * Every place a reply's Runs used, whatever its kind and once each, in the order they first used
+ * them: a place used later always comes after, so none ever moves.
  */
 export function replyPlaces(
   turn: Pick<Turn, "runId" | "work" | "responseRuns">,
   uses: readonly BrowserSessionUseSummary[],
   source: TabSource,
-): ReplyPlace[] {
-  const used: { readonly at: string; readonly place: ReplyPlace }[] = [
-    ...(turn.runId
-      ? usedPages(
-          uses,
-          source,
-          turn.responseRuns?.flatMap((run) => (run.runId ? [run.runId] : [])) ?? [turn.runId],
-        )
-      : []
-    ).map(({ firstUsedAt, ...page }) => ({
-      at: firstUsedAt,
-      place: { kind: "page" as const, page },
-    })),
-    ...turnPhones(turn, source).map((phone) => ({
-      at: phone.firstUsedAt,
-      place: { kind: "phone" as const, phone },
-    })),
-    ...turnApps(turn, source).map((app) => ({
-      at: app.firstUsedAt,
-      place: { kind: "app" as const, app },
-    })),
-  ];
-  for (const entry of turn.work)
-    if (entry.kind === "place")
-      used.push({ at: entry.createdAt, place: placeReply(entry, source) });
-  const unique = new Map<string, ReplyPlace>();
-  for (const { place } of used.sort((left, right) => Date.parse(left.at) - Date.parse(right.at))) {
-    const destination =
-      place.kind === "page"
-        ? place.page.destination
-        : place.kind === "app"
-          ? place.app.destination
-          : place.phone.destination;
-    const key =
-      destination?.tabId ??
-      (place.kind === "page"
-        ? place.page.key
-        : place.kind === "app"
-          ? place.app.key
-          : place.phone.key);
-    if (!unique.has(key)) unique.set(key, place);
+): NamedPlace[] {
+  // The first use of each, before any is looked up: a long reply takes hundreds of steps in a few
+  // places. Subagents' steps follow the reply's own, so what came first is read from the times.
+  const first = new Map<string, { readonly at: number; readonly used: UsedPlace }>();
+  const note = (used: UsedPlace, time: string) => {
+    const at = Date.parse(time);
+    const held = first.get(used.key);
+    if (!held || at < held.at) first.set(used.key, { at, used });
+  };
+  const runs = new Set(
+    turn.runId === null ? [] : (turn.responseRuns?.map(({ runId }) => runId) ?? [turn.runId]),
+  );
+  for (const { firstUsedAt, pageSite, pageTitle, runId, tabId } of uses)
+    if (runId !== null && runs.has(runId) && tabId)
+      note(
+        usedTab({ site: pageSite, tabId: TabIdSchema.parse(tabId), title: pageTitle ?? "" }),
+        firstUsedAt,
+      );
+  for (const entry of turn.work) {
+    const used = usedInStep(entry);
+    if (used) note(used, entry.createdAt);
   }
-  return [...unique.values()];
+  // An app's step and the window it opened are one place once they are found to share a tab.
+  const places = new Map<string, NamedPlace>();
+  for (const { used } of [...first.values()].sort((left, right) => left.at - right.at)) {
+    const place = used.named(source);
+    if (!places.has(place.key)) places.set(place.key, place);
+  }
+  return [...places.values()];
+}
+
+/** Places named earlier, as their tabs are now: one closed since then opens nothing. */
+export function currentPlaces(
+  places: readonly NamedPlace[],
+  source: TabSource,
+): readonly NamedPlace[] {
+  return places.map((place) =>
+    place.destination === null || source.tabs.get(place.destination.tabId)
+      ? place
+      : { ...place, destination: null },
+  );
+}
+
+/** The line under a place's title in a list: its site, or what kind of thing it is. */
+export function placeDetail({ icon, site, title }: NamedPlace): string | null {
+  if (icon.kind === "site") return site === title ? null : site;
+  return icon.kind === "phone" ? "Phone" : "App";
+}
+
+/** Why a place opens nothing: its page closed, or the agent finished with the app or phone. */
+export function placeEnding(place: NamedPlace): "Closed" | "Finished" | null {
+  if (place.destination !== null) return null;
+  return place.icon.kind === "site" ? "Closed" : "Finished";
+}
+
+const placeKinds = [
+  { heading: "pages", kinds: ["site"], one: "page" },
+  { heading: "apps", kinds: ["app", "opensteer-app"], one: "app" },
+  { heading: "phones", kinds: ["phone"], one: "phone" },
+] as const satisfies readonly {
+  readonly heading: string;
+  readonly kinds: readonly PlaceIcon["kind"][];
+  readonly one: string;
+}[];
+
+function countPlaces(places: readonly NamedPlace[]) {
+  return placeKinds.flatMap(({ heading, kinds, one }) => {
+    const count = places.filter(({ icon }) =>
+      (kinds as readonly PlaceIcon["kind"][]).includes(icon.kind),
+    ).length;
+    return count === 0 ? [] : [{ count, heading, one }];
+  });
+}
+
+/** How many places of each kind there are: "2 pages", "5 pages, 1 app". */
+export function placesCount(places: readonly NamedPlace[]): string {
+  return countPlaces(places)
+    .map(({ count, heading, one }) => `${count} ${count === 1 ? one : heading}`)
+    .join(", ");
+}
+
+/** What a list of places holds: "Pages", "Pages and apps". */
+export function placesHeading(places: readonly NamedPlace[]): string {
+  const words = countPlaces(places).map(({ heading }) => heading);
+  const last = words.pop() ?? "pages";
+  const all = words.length === 0 ? last : `${words.join(", ")} and ${last}`;
+  return all.charAt(0).toUpperCase() + all.slice(1);
 }
 
 export type LiveWorkState = "asking" | "working" | "waiting" | "idle";

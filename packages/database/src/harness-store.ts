@@ -4,7 +4,7 @@ import {
 } from "./administration-command.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { executionDate } from "./personal-transaction.js";
-import { requirePersonalOwner } from "./personal-settings-store.js";
+import { finishAiSetup, requirePersonalOwner } from "./personal-settings-store.js";
 import {
   applyModelAccess,
   modelAccessCovers,
@@ -744,6 +744,28 @@ export async function removeHarnessInstance(
   });
 }
 
+// A database handle belongs to one Home. Cache only the irreversible, committed
+// answer, never a pending write or the absence of an owner.
+const setupComplete = new WeakSet<Kysely<DatabaseSchema>>();
+
+async function lockDueSetup(database: Kysely<DatabaseSchema>, tx: Transaction<DatabaseSchema>) {
+  const settings = await tx
+    .selectFrom("personalSettings")
+    .select("aiSetupDoneAt")
+    .executeTakeFirst();
+  if (!settings) return false;
+  if (settings.aiSetupDoneAt !== null) {
+    if (!database.isTransaction) setupComplete.add(database);
+    return false;
+  }
+  await tx
+    .selectFrom("personalSettings")
+    .select("singletonKey")
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  return true;
+}
+
 /**
  * Keeps what a Runner just reported about its AI engines. Every caller is a
  * path that already had a fresh answer in hand — a Runner connecting, a
@@ -775,6 +797,12 @@ export async function recordHarnessCatalogs(
       left.harnessInstanceId.localeCompare(right.harnessInstanceId),
     );
     if (catalogs.length === 0) return [];
+    // Settings precede Runner and profile locks. Only a still-due row can be
+    // locked, and only an accepted observation below may finish setup.
+    const due =
+      !setupComplete.has(database) &&
+      catalogs.some((c) => c.status === "ready") &&
+      (await lockDueSetup(database, transaction));
     if (
       !(await connectionStillCurrent(transaction, input.environmentId, input.connectionGeneration))
     )
@@ -790,6 +818,7 @@ export async function recordHarnessCatalogs(
         "runtimeRevision",
         "authRefusedAt",
       ])
+      .$if(Boolean(due), (q) => q.select("extraModels"))
       .where(
         "id",
         "in",
@@ -809,6 +838,18 @@ export async function recordHarnessCatalogs(
         harness.runtimeRevision === input.expectedRevisions.get(catalog.harnessInstanceId)
       );
     });
+    if (
+      due &&
+      accepted.some(
+        (c) =>
+          c.status === "ready" &&
+          (c.models.some((model) => !model.unavailableReason) ||
+            harnessesById
+              .get(c.harnessInstanceId)
+              ?.extraModels?.some((model) => !model.unavailableReason)),
+      )
+    )
+      await finishAiSetup(transaction, mutation);
     const replacements = accepted.filter(
       (catalog): catalog is Extract<HarnessInstanceCatalog, { status: "ready" }> =>
         catalog.status === "ready" && catalog.supersededContinuationIdentities.length > 0,

@@ -252,6 +252,7 @@ integration("engine inspection sign-in lifecycle", () => {
       );
       expect(placement?.available).toBe(true);
       expect(placement?.models.length).toBeGreaterThan(0);
+      expect((await readTestResource(active.api, "settings")).settings?.aiSetup).toBe("done");
       const artifactDirectory =
         process.env.OPENSTEER_ENGINE_INSPECTION_ARTIFACT_DIR ??
         (await mkdtemp(join(tmpdir(), "opensteer-engine-recapture-evidence-")));

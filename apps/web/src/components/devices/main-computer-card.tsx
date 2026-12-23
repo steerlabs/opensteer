@@ -8,6 +8,7 @@ import {
   mainComputerHold,
   mainComputerMovedLine,
   mainComputerWords,
+  waitingCloudComputer,
   type DeviceScreenRow,
   type HomeKindFact,
   type MainComputerChoice,
@@ -15,7 +16,7 @@ import {
   type MainComputerView,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
-import { useCloudComputer } from "@opensteer/client/react";
+import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -85,6 +86,7 @@ export function MainComputerCard({
           </button>
         ) : null}
       </div>
+      <CloudComputerReadyStatus />
       {changing ? (
         <ChangeMainComputerDialog
           from={main.name}
@@ -217,12 +219,18 @@ export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHo
   );
 }
 
-/** Above a message box while Opensteer moves or is paused: what is sent waits, and says so. */
+/**
+ * Above a message box while Opensteer moves or is paused: what is sent waits, and says so. Else,
+ * until the person answered, that their Cloud Computer is ready.
+ */
 export function MainComputerHeldNotice() {
   const hold = useMainComputerHold();
+  return hold ? <HeldNotice hold={hold} /> : <CloudComputerReadyNotice />;
+}
+
+function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {
   const stopMove = useStopMove();
   const resume = useResumeRestore(hold);
-  if (!hold) return null;
   const moving = hold.kind === "moving";
   return (
     <>
@@ -249,16 +257,116 @@ export function MainComputerHeldNotice() {
   );
 }
 
+/** Until the person answers it. Closing it is "Not now", kept by the Home for every app. */
+function CloudComputerReadyNotice() {
+  const { snapshot } = useShell();
+  const notNow = useNotNow();
+  const [open, setOpen] = useState(false);
+  const waiting = waitingCloudComputer(snapshot.mainComputer);
+  if (!waiting) return null;
+  return (
+    <>
+      {waiting.notNow ? null : (
+        <ComposerNotice
+          about="computer"
+          action={{ label: mainComputerWords("ready.move"), run: () => setOpen(true) }}
+          detail={mainComputerWords("ready.detail")}
+          icon="cloud"
+          onClose={() => void notNow(waiting.computerId).catch(() => undefined)}
+          title={mainComputerWords("ready.title")}
+        />
+      )}
+      {open ? (
+        <MoveToCloudComputerDialog computerId={waiting.computerId} onClose={() => setOpen(false)} />
+      ) : null}
+    </>
+  );
+}
+
+/** On Devices for as long as the Cloud Computer waits, whatever they answered. */
+function CloudComputerReadyStatus() {
+  const { snapshot } = useShell();
+  const waiting = waitingCloudComputer(snapshot.mainComputer);
+  return waiting ? (
+    <div className="main-hold" role="status">
+      <span aria-hidden className="main-hold__glyph">
+        <Icon name="cloud" />
+      </span>
+      <span className="main-hold__text">
+        <span className="main-hold__title">{mainComputerWords("ready.title")}</span>
+        <span className="main-hold__detail">{mainComputerWords("ready.detail")}</span>
+      </span>
+      <MoveToCloudComputer className="btn main-hold__stop" computerId={waiting.computerId} />
+    </div>
+  ) : null;
+}
+
+/** "Not now" to the Cloud Computer that is ready, kept by the Home for every app. */
+function useNotNow() {
+  const { hostClient } = useShell();
+  return (computerId: string) =>
+    act(hostClient, { label: "put this off", done: "put off" }, () =>
+      hostClient.dispatch({
+        idempotencyKey: mutationIdempotencyKey("main-computer-not-now"),
+        computerId,
+        type: "mainComputer.change.notNow",
+      }),
+    );
+}
+
+/** Opens the change of the main computer with the waiting Cloud Computer chosen. */
+export function MoveToCloudComputer({
+  className,
+  computerId,
+}: {
+  readonly className: string;
+  readonly computerId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className={className} onClick={() => setOpen(true)} type="button">
+        {mainComputerWords("ready.move")}
+      </button>
+      {open ? (
+        <MoveToCloudComputerDialog computerId={computerId} onClose={() => setOpen(false)} />
+      ) : null}
+    </>
+  );
+}
+
+function MoveToCloudComputerDialog({
+  computerId,
+  onClose,
+}: {
+  readonly computerId: string;
+  readonly onClose: () => void;
+}) {
+  const { snapshot } = useShell();
+  return (
+    <ChangeMainComputerDialog
+      cloudComputerId={computerId}
+      from={useMainComputerName()}
+      mainMachineId={snapshot.machines.find(hostsDeployment)?.id ?? null}
+      onCloudComputer={false}
+      onClose={onClose}
+    />
+  );
+}
+
 /**
  * Change main computer: where Opensteer can live, what moving it does, and Move Opensteer, which
  * starts the move on the Home.
  */
 export function ChangeMainComputerDialog({
+  cloudComputerId,
   from,
   mainMachineId,
   onClose,
   onCloudComputer,
 }: {
+  /** The waiting Cloud Computer it is opened for: chosen at once, and it asks for an answer. */
+  readonly cloudComputerId?: string;
   readonly from: string;
   readonly mainMachineId: string | null;
   readonly onClose: () => void;
@@ -266,9 +374,11 @@ export function ChangeMainComputerDialog({
 }) {
   const { hostClient, snapshot } = useShell();
   const cloud = useCloudComputer(useCloudComputerAccount());
+  const work = useFollowingWork(hostClient);
   const navigate = useNavigate();
   const titleId = useId();
-  const [chosen, setChosen] = useState<string | null>(null);
+  const notNow = useNotNow();
+  const [chosen, setChosen] = useState<string | null>(cloudComputerId ?? null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = mainComputerChoices({
@@ -277,6 +387,7 @@ export function ChangeMainComputerDialog({
     onCloudComputer,
     cloudComputers: cloud.views?.computers ?? null,
     deploymentId: snapshot.deploymentId,
+    waitingCloudComputerId: waitingCloudComputer(snapshot.mainComputer)?.computerId ?? null,
   });
   const choice = choices.find((candidate) => candidate.key === chosen && candidate.available);
   // A Mac that falls asleep while chosen can't be moved to any more.
@@ -310,8 +421,16 @@ export function ChangeMainComputerDialog({
     <Dialog
       footer={
         <>
-          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
-            Cancel
+          <button
+            className="btn btn--ghost"
+            disabled={pending}
+            onClick={() => {
+              if (cloudComputerId) void notNow(cloudComputerId).catch(() => undefined);
+              onClose();
+            }}
+            type="button"
+          >
+            {cloudComputerId ? mainComputerWords("ready.later") : "Cancel"}
           </button>
           <button
             className="btn btn--primary"
@@ -401,6 +520,7 @@ export function ChangeMainComputerDialog({
                 from,
                 fromCloudComputer: onCloudComputer,
                 to: mainComputerChoiceName(choice),
+                work,
               }).map((line) => (
                 <li key={line}>{line}</li>
               ))}

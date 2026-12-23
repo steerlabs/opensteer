@@ -18,6 +18,7 @@ export type PlaceIcon =
   | { readonly kind: "opensteer-app" }
   | {
       readonly kind: "site";
+      /** The icon its tab's row names, or `lastTabIcon` once that tab has closed; null for none. */
       readonly ref: string | null;
       readonly url: string | null;
       /** The page tab, whose bound session serves its icon; absent for a page named by a message. */

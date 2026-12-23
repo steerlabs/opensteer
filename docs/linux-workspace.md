@@ -3,7 +3,8 @@
 Open **Settings → Account → Cloud Computer**. If your plan includes a personal
 Ubuntu computer, review and approve setup at checkout. Opensteer starts and
 connects it automatically. You can close the app while that happens. Wait for
-**Running** before setting up AI. You don’t need an SSH key.
+**Running** before setting up AI. The computer has no public address and takes no
+SSH key. You reach it through Opensteer.
 
 Open **AI settings** on that computer or choose AI in a new task. Sign in
 once for the AI account you want to use. You can use that account for tasks
@@ -28,7 +29,8 @@ Sign in to the Opensteer website with the account that owns your Cloud
 Computer. Open **Opensteer Cloud Computer** and find **Power and access**
 or **Linux workspace**. Use **Check status** to see the latest state. If
 the connection request expired, review **Retry setup** in the desktop or
-mobile app. SSH setup is available in the desktop app.
+mobile app. For an optional Linux workspace, SSH setup is available in the
+desktop app.
 
 - Choose **Wake computer** after idle sleep or **Start computer** after a
   manual shutdown. Running time can incur charges.
@@ -42,16 +44,17 @@ Optional workspaces use **Start Linux**, **Stop Linux** and **Keep Linux stopped
 
 ## Move Opensteer from a Mac
 
-Keep the Mac that runs Opensteer awake after checkout. The automatic move
-waits for active work to finish. Finish any task that is waiting for your
-input, or open **Devices → Main computer → Change…** to start the move
-yourself. Moving immediately can stop work in progress.
+Opensteer stays on your Mac until you move it. When your Cloud Computer is
+ready, Opensteer says so. Choose **Move Opensteer…** there, or open
+**Devices → Main computer → Change…** at any time later. Keep the Mac awake
+until the move is done. Moving stops work in progress.
 
-Your Mac stays connected as a device. Tasks, schedules and watches assigned
-to it still need it awake. Check the computer each one uses. Pick the
-Cloud Computer for work that needs to run while your Mac sleeps. For
-memory, choose and sign in to an AI account for a task on the Cloud
-Computer itself.
+Your Mac stays connected as a device. Your tasks, schedules and watches move to
+the Cloud Computer and go on there once it has connected. Those that work in a
+folder outside Agent home stay on the Mac with that folder and need it awake.
+**Change…** says how many before you confirm. Choose **Continue on** in such a
+task to go on without that folder. Sign in to your AI accounts on the Cloud
+Computer. For memory, choose an AI account for a task there.
 
 Opensteer moves your Agent home, including `AGENTS.md` and memory files,
 to the computer the first time it connects. A download or another move
@@ -92,6 +95,8 @@ To turn it off now, save your work and choose **Shut down** (or **Stop Linux**
 for an optional workspace) in **Settings → Account → Cloud Computer**.
 
 ## Connect from a terminal or T3 Code
+
+This is for an optional Linux workspace. A personal computer takes no SSH key.
 
 1. On the desktop, add an Ed25519 SSH **public** key. The contents of
    `~/.ssh/id_ed25519.pub` are suitable. Keep the private key on your device.

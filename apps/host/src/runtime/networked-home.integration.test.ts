@@ -200,7 +200,7 @@ it("boots unclaimed, is claimed once through its setup link, and enrolls its com
       },
     });
 
-    // A bring-your-own Home has no Account-bound claim.
+    // No Home can be handed a claim.
     expect(
       (
         await host.app.inject({

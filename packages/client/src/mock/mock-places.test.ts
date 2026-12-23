@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "./mock-host-client.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
 import { placeList } from "../host/places.js";
-import { runPages } from "../host/surfaces.js";
+import { replyPlaces } from "../host/surfaces.js";
 
 /** The browser session this device is shown a page tab through. */
 async function pageSession(client: MockHostClient, tabId: TabId) {
@@ -94,7 +94,9 @@ describe("moving mock workspace", () => {
         data: { tabId: browser.key, title: browser.title },
       });
       expect(client.placeActivity(browser.key)[0]?.runId).toBe(homeRun.id);
-      expect(runPages(snapshot.browserUses, snapshot, [homeRun.id])).toContainEqual(
+      expect(
+        replyPlaces({ runId: homeRun.id, work: [] }, snapshot.browserUses, snapshot),
+      ).toContainEqual(
         expect.objectContaining({ destination: browser.destination, title: browser.title }),
       );
       const { sessionId, tabId } = await pageSession(client, browser.key);

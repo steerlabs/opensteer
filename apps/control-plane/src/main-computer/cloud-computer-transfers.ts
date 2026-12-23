@@ -195,14 +195,12 @@ export function cloudComputerTransfers(
             unstableSince: null,
             readinessStartedAt: now,
             lastError: null,
-            dnsQuarantined: false,
             bootCompletedAt: target.bootCompletedAt ?? now,
             bootstrapDigest: null,
             sealedBootstrapToken: null,
             bootstrapExpiresAt: null,
             // Adopted, not claimed: there is no claim receipt, and none is owed.
             bootstrapReceiptAt: now,
-            claimNextAt: null,
             updatedAt: now,
           })
           .where("id", "=", target.id)

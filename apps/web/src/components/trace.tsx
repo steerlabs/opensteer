@@ -15,17 +15,18 @@ import {
 } from "react";
 import {
   formatDuration,
-  placeReply,
   pluginReceiptOutcome,
+  recordedPlace,
+  sameValue,
   thoughtTitle,
   toolBody,
   traceHolds,
   type ActivityStepHead,
   type ActivityTone,
   type HostClient,
+  type NamedPlace,
   type PlaceEntry,
   type ReasoningEntry,
-  type ReplyPlace,
   type StretchRow,
   type ToolEntry,
   type TraceItem,
@@ -40,21 +41,12 @@ import {
 import { AsleepStepLine, isAsleepStep } from "./asleep-moment.js";
 import { AssetImage, RetainedToolImage } from "./asset-image.js";
 import { TranscriptHostClientContext } from "./attachments/message-attachments.js";
-import { AppMark } from "./computer-apps/app-icons.js";
 import { CopyMark } from "./copy-mark.js";
 import { FileDiffView } from "./file-diff.js";
 import { Icon } from "./icon.js";
 import { LoadingRows } from "./loading-rows.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
-import { SiteMark } from "./site-mark.js";
-import {
-  appChip,
-  pageChip,
-  phoneChip,
-  sameChip,
-  SurfaceLink,
-  type ChipSurface,
-} from "./surface-chips.js";
+import { placeTooltip, placeWords, SurfaceLink } from "./surface-chips.js";
 import {
   Markdown,
   Speakers,
@@ -63,6 +55,7 @@ import {
   usePersistentDisclosure,
   type TranscriptTabSource,
 } from "./transcript-context.js";
+import { PlaceMark } from "./workspace/place-mark.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
 import { InlineFailure } from "./notice.js";
 
@@ -370,7 +363,7 @@ const TraceGroup = memo(function TraceGroup({
                 group.places.length > 0 ? (
                   <span className="trace-line__marks">
                     {group.places.map((place) => (
-                      <PlaceMark entry={place} key={place.id} />
+                      <StopMark entry={place} key={place.id} />
                     ))}
                   </span>
                 ) : (
@@ -670,39 +663,20 @@ function ThoughtBody({
 
 /* ---- Places ---- */
 
-/** A place a Run used, as its chip. */
-export function replyPlaceChip(place: ReplyPlace): ChipSurface {
-  return place.kind === "page"
-    ? pageChip(place.page)
-    : place.kind === "phone"
-      ? phoneChip(place.phone)
-      : appChip(place.app);
-}
-
-function usePlace(entry: PlaceEntry): ChipSurface {
+/** The place a stop names, as its tab is now or as the Run saw it once that has closed. */
+function useStop(entry: PlaceEntry): NamedPlace {
   return useTabRead(
     useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => replyPlaceChip(placeReply(entry, sessions)),
-      [entry],
-    ),
-    sameChip,
-  );
-}
-
-function SurfaceGlyph({ page }: { readonly page: ChipSurface }) {
-  return page.phone ? (
-    <Icon name="phone" />
-  ) : page.app ? (
-    <AppMark identity={page.app} />
-  ) : (
-    <SiteMark favicon={page.favicon ?? null} />
+    useCallback((tabs: TranscriptTabSource) => recordedPlace(entry, tabs), [entry]),
+    sameValue,
   );
 }
 
 /** A tab, app or phone as a mark beside a group's sentence. */
-function PlaceMark({ entry }: { readonly entry: PlaceEntry }) {
-  return <SurfaceGlyph page={usePlace(entry)} />;
+function StopMark({ entry }: { readonly entry: PlaceEntry }) {
+  return (
+    <PlaceMark hostClient={useContext(TranscriptHostClientContext)} icon={useStop(entry).icon} />
+  );
 }
 
 /**
@@ -711,20 +685,17 @@ function PlaceMark({ entry }: { readonly entry: PlaceEntry }) {
  * tab while it is open; a closed one stays, quieter, and opens nothing.
  */
 function PlaceRow({ entry }: { readonly entry: PlaceEntry }) {
-  const page = usePlace(entry);
-  const site = page.site !== null && page.site !== page.title ? page.site : "";
+  const place = useStop(entry);
   return (
     <TraceLine
-      detail={site}
-      ended={page.ended}
-      icon={<SurfaceGlyph page={page} />}
-      label={page.title}
+      detail={place.site !== null && place.site !== place.title ? place.site : ""}
+      ended={place.destination === null}
+      icon={<StopMark entry={entry} />}
+      label={place.title}
       link={{
-        destination: page.ended ? null : page.destination,
-        label: [page.title, page.site, page.ended ? "closed" : null].filter(Boolean).join(", "),
-        title: page.ended
-          ? "This page was closed"
-          : [page.title, page.site].filter(Boolean).join(" · "),
+        destination: place.destination,
+        label: placeWords(place),
+        title: placeTooltip(place),
       }}
     />
   );

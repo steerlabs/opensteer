@@ -956,6 +956,18 @@ describe("executionComputers", () => {
       }),
     };
 
+    // A first sign-in needs no saved choice, also when another account there is the default.
+    for (const isDefault of [true, false])
+      expect(
+        resolveComposerExecution({
+          environments: [homeEnv],
+          executionPreferences: { history: [] },
+          harnesses: harnesses
+            .filter((harness) => harness.id === homeClaudeId)
+            .map((harness) => ({ ...harness, isDefault })),
+        }).selection,
+      ).toMatchObject(earlierHomeEntry);
+
     // Last task ran on a laptop that was then removed, with no Home history:
     // falls back to Home's default placement instead of blocking on the removed laptop.
     const fellBackToDefault = resolveComposerExecution({

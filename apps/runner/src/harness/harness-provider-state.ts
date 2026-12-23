@@ -27,6 +27,11 @@ export interface HarnessProviderStateOptions {
   /** Where profiles and stores are laid out; a subdirectory of `privateStateRoot`. */
   readonly stateDirectory: string;
   readonly storeScope: HarnessProviderStoreScope;
+  /**
+   * The name the Host is about to hear a continuation key under. Given only where that name is
+   * published and the store can outlive the Runner's key: the store then remembers it.
+   */
+  readonly publishAs?: (continuationKey: string) => string;
 }
 
 export interface PreparedHarnessProviderState {
@@ -37,6 +42,11 @@ export interface PreparedHarnessProviderState {
    * store identity that replaced it; nothing resumes through them.
    */
   readonly supersededContinuationKeys: readonly string[];
+  /**
+   * Names the Host has heard this store under before the present one. They follow the Runner's
+   * key, which a new enrollment replaces while the store and its conversations stay.
+   */
+  readonly formerNames: readonly string[];
 }
 
 /**
@@ -68,13 +78,20 @@ export async function prepareHarnessProviderState(
   const legacyKey = await readLegacyContinuationKey(definition, directory);
   const metadata = await withStoreMetadataLock(layout.metadataDirectory, async () => {
     const current = await readOrCreateStoreMetadata(layout.metadataDirectory);
-    if (!legacyKey || current.supersededKeys.includes(legacyKey)) return current;
-    if (current.supersededKeys.length >= maxSupersededKeys) {
+    const adopts = legacyKey && !current.supersededKeys.includes(legacyKey);
+    if (adopts && current.supersededKeys.length >= maxSupersededKeys) {
       throw new Error("Harness store metadata cannot adopt any more legacy profiles");
     }
+    const name = options.publishAs?.(storeContinuationKey(definition.driverKind, current.id));
+    const names = current.names ?? [];
+    const renamed = name !== undefined && names.at(-1) !== name;
+    if (!adopts && !renamed) return current;
     const next: HarnessStoreMetadata = {
       id: current.id,
-      supersededKeys: [...current.supersededKeys, legacyKey],
+      supersededKeys: adopts ? [...current.supersededKeys, legacyKey] : current.supersededKeys,
+      ...(renamed
+        ? { names: [...names.filter((known) => known !== name), name].slice(-maxNames) }
+        : current.names && { names }),
     };
     await writeStoreMetadata(layout.metadataDirectory, next);
     return next;
@@ -103,6 +120,7 @@ export async function prepareHarnessProviderState(
       store: Object.freeze({ directory: layout.directory, id: metadata.id }),
     }),
     supersededContinuationKeys: metadata.supersededKeys,
+    formerNames: metadata.names?.slice(0, -1) ?? [],
   });
 }
 
@@ -260,6 +278,8 @@ function storeContinuationKey(driverKind: string, storeId: string): string {
 interface HarnessStoreMetadata {
   readonly id: string;
   readonly supersededKeys: readonly string[];
+  /** Every name the Host has heard this store under, the present one last (`publishAs`). */
+  readonly names?: readonly string[];
 }
 
 /**
@@ -268,6 +288,8 @@ interface HarnessStoreMetadata {
  * hold profiles. It is bounded only so a corrupt file cannot grow unbounded.
  */
 const maxSupersededKeys = 256;
+/** One more for every new enrollment. The oldest go first: the Host has long followed them. */
+const maxNames = 32;
 const storeMetadataFileName = "metadata.json";
 const legacyMetadataFileName = "profile.json";
 const metadataUpdates = new Map<string, Promise<void>>();
@@ -359,17 +381,22 @@ function parseStoreMetadata(serialized: string): HarnessStoreMetadata {
     throw new Error("Invalid harness store metadata");
   const record = value as Record<string, unknown>;
   const superseded = record.supersededKeys ?? [];
+  const { names } = record;
   if (
     typeof record.id !== "string" ||
     !record.id ||
-    !Array.isArray(superseded) ||
-    superseded.length > maxSupersededKeys ||
-    superseded.some((key) => typeof key !== "string" || !key)
+    !isKeyList(superseded, maxSupersededKeys) ||
+    !(names === undefined || isKeyList(names, maxNames))
   ) {
     throw new Error("Invalid harness store metadata");
   }
-  return {
-    id: record.id,
-    supersededKeys: superseded as string[],
-  };
+  return { id: record.id, supersededKeys: superseded, ...(names ? { names } : {}) };
+}
+
+function isKeyList(value: unknown, most: number): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= most &&
+    value.every((key) => typeof key === "string" && key !== "")
+  );
 }

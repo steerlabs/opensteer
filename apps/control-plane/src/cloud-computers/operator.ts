@@ -14,10 +14,22 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   egress-list | egress-import <restricted-json-file> | egress-remove <exit-id>
   egress-assign <computer-id> <exit-id>
     Changing the browser's proxy restarts it on the next open. Unsaved page changes can be lost.
+  browser-take-over <computer-id> <browser-id> [key]
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
   lease-show | lease-release <holder>
   checkout-list | billing-reconcile | claim-retry <computer-id>
+
+browser-take-over gives a computer a browser that comes from another browser service, in place of its
+own that nobody has opened yet. In this order:
+  1. suspend <computer-id> <reason>
+  2. browser-take-over <computer-id> <browser-id>   writes nothing, answers a "key"
+  3. close the browser on the service it comes from, then restore its disk on this one, with that
+     "key" in browser.json in place of the one in it. A wrong key is taken there without a word, and
+     then nothing opens the browser.
+  4. browser-take-over <computer-id> <browser-id> <key>   with the key now in browser.json, makes the
+     browser the computer's
+  5. unsuspend <computer-id>
 
 Input files (keep mode 0600, delete temp files afterwards):
   egress-import JSON, a browser exit the browser service already knows by this id:
@@ -70,7 +82,10 @@ export async function runCloudComputerOperator(
     if (action === "show" && args.length === 0) result = await store.operatorShow(id);
     else if (action === "egress-assign" && args.length === 1)
       result = await store.fleetEgress.assign(id, z.uuid().parse(args[0]));
-    else if (action === "claim-retry" && args.length === 0) {
+    else if (action === "browser-take-over" && (args.length === 1 || args.length === 2)) {
+      const [browser, key] = args;
+      result = await store.browsers.takeOver(id, z.uuid().parse(browser).toLowerCase(), key);
+    } else if (action === "claim-retry" && args.length === 0) {
       await store.retryClaim(id);
       result = { queued: true };
     } else if (action === "delete" && args.length === 0) result = await store.mutate(id, "delete");

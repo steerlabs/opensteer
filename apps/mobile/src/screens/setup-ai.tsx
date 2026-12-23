@@ -1,174 +1,105 @@
 import {
-  executionSelectionForPlacement,
   cloudAiOffline,
   cloudAiSignIn,
-  lastExecutionSelection,
   mutationIdempotencyKey,
   nextAccountName,
-  placementForSelection,
   planSignInMethod,
-  resolveExecutionSelection,
   setupAiRows,
   threadPlacementOptions,
-  type ExecutionSelection,
   type HostClient,
   type HostSnapshot,
   type SetupAiRow,
-  type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useShowTab } from "../tabs/viewer-open.js";
-import { color, radius, space, touchTarget } from "../theme.js";
+import { color, space, touchTarget } from "../theme.js";
 import { ProviderMark } from "../thread/settings/engine-mark.js";
 import { failureWords } from "../ui/client-feedback.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useHostValue } from "../ui/mobile-client-context.js";
-import {
-  AppText,
-  DisplayTitle,
-  Notice,
-  PrimaryButton,
-  RowGroup,
-  SecondaryButton,
-} from "../ui/primitives.js";
+import { AppText, DisplayTitle, Notice, RowGroup, SecondaryButton } from "../ui/primitives.js";
 import { Screen, useReadingColumn } from "../ui/screen.js";
+import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { placementSignIn, useAccountSignIn } from "./use-account-sign-in.js";
 
-/** Deployments whose AI setup prompt was completed or dismissed in this launch. */
-const dismissedAiSetup = new Set<string>();
-const dismissedListeners = new Set<() => void>();
-
-function notifyDismissed(): void {
-  for (const listener of dismissedListeners) listener();
-}
-
-function subscribeDismissed(listener: () => void): () => void {
-  dismissedListeners.add(listener);
-  return () => {
-    dismissedListeners.delete(listener);
-  };
-}
-
-export function dismissAiSetup(deploymentId: string): void {
-  if (dismissedAiSetup.has(deploymentId)) return;
-  dismissedAiSetup.add(deploymentId);
-  notifyDismissed();
-}
-
-export function resetDismissedAiSetup(): void {
-  if (dismissedAiSetup.size === 0) return;
-  dismissedAiSetup.clear();
-  notifyDismissed();
-}
+type PlanRow = Extract<SetupAiRow, { kind: "plan" }>;
 
 export type SetupAiParams = {
+  readonly add?: boolean;
   readonly deploymentId: string;
 };
 
-type SetupAiSnapshot = Pick<
-  HostSnapshot,
-  "connection" | "environments" | "executionPreferences" | "harnesses" | "machines"
->;
-
-const selectSetupSnapshot = (snapshot: HostSnapshot): SetupAiSnapshot => ({
-  connection: snapshot.connection,
-  environments: snapshot.environments,
-  executionPreferences: snapshot.executionPreferences,
-  harnesses: snapshot.harnesses,
-  machines: snapshot.machines,
-});
-
-const sameSetupSnapshot = (left: SetupAiSnapshot, right: SetupAiSnapshot): boolean =>
-  left.connection === right.connection &&
-  left.environments === right.environments &&
-  left.executionPreferences === right.executionPreferences &&
-  left.harnesses === right.harnesses &&
-  left.machines === right.machines;
-
-function selectHostNeedsAiSetup(snapshot: HostSnapshot): boolean {
-  if (snapshot.connection !== "connected") return false;
-  const main = snapshot.environments.find((environment) => environment.kind === "main");
-  if (!main || !main.connected || !main.harnessAuthenticationAllowed) return false;
-  if (main.harnessDrivers.length === 0) return false;
-  const placements = threadPlacementOptions(snapshot.environments, snapshot.harnesses);
-  const { rows } = setupAiRows(placements, snapshot.environments, { preferBrowser: false });
-  const hasReady = rows.some((row) => row.kind === "ready");
-  if (hasReady) return false;
-  return rows.some(
-    (row) =>
-      row.kind === "plan" &&
-      (row.action.kind === "sign-in" || row.action.kind === "add" || row.action.kind === "install"),
-  );
+function aiSetupPrompt(snapshot: HostSnapshot) {
+  if (snapshot.connection !== "connected") return "idle";
+  const { personalSettings } = snapshot;
+  if (personalSettings === null) return "waiting";
+  if (personalSettings.aiSetup !== "due") return "idle";
+  const main = snapshot.environments.find((env) => env.kind === "main");
+  return !main ? "waiting" : main.connected ? "open" : "idle";
 }
 
-/**
- * Offers guided AI plan setup over Home when a newly reached Home has no
- * signed-in AI yet, so phone-first users can sign in or install a CLI without
- * hunting through Settings.
- */
+/** Hold the notifications intro while the Home's answer is on its way. */
 export function useAiSetup(hostClient: HostClient | null, deploymentId: string): boolean {
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const dismissed = useSyncExternalStore(
-    subscribeDismissed,
-    () => dismissedAiSetup.has(deploymentId),
-    () => dismissedAiSetup.has(deploymentId),
-  );
-  const needsSetup = useHostValue(hostClient, selectHostNeedsAiSetup, false);
-  const due = !dismissed && needsSetup;
+  const prompt = useHostValue(hostClient, aiSetupPrompt, "idle");
   useEffect(() => {
-    if (due && focused) navigation.navigate("SetupAi", { deploymentId });
-  }, [deploymentId, due, focused, navigation]);
-  return due;
+    if (prompt === "open" && focused) navigation.navigate("SetupAi", { deploymentId });
+  }, [deploymentId, prompt, focused, navigation]);
+  return prompt !== "idle";
 }
 
-/** Guided AI plan setup: ready plans first, then sign-in or in-place install on the Home. */
 export function SetupAiScreen({ route }: StaticScreenProps<SetupAiParams>): ReactNode {
   const { deploymentId } = route.params;
   const hostClient = useAttachedHost(deploymentId);
   return hostClient === null ? (
     <DeploymentGate deploymentId={deploymentId} />
   ) : (
-    <SetupAiBody deploymentId={deploymentId} hostClient={hostClient} />
+    <SetupAiBody
+      add={route.params.add === true}
+      deploymentId={deploymentId}
+      hostClient={hostClient}
+    />
   );
 }
 
 function SetupAiBody(props: {
+  readonly add: boolean;
   readonly deploymentId: string;
   readonly hostClient: HostClient;
 }): ReactNode {
-  const { deploymentId, hostClient } = props;
+  const { add, deploymentId, hostClient } = props;
   const navigation = useNavigation();
   const insets = useContentInsets();
   const column = useReadingColumn();
   const showTab = useShowTab(deploymentId);
-  const snapshot = useHostSelector(hostClient, selectSetupSnapshot, sameSetupSnapshot);
+  const environments = useHostSelector(hostClient, (s) => s.environments);
+  const harnesses = useHostSelector(hostClient, (s) => s.harnesses);
+  const done = useHostSelector(hostClient, (s) => s.personalSettings?.aiSetup === "done");
   const placements = useMemo(
-    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
-    [snapshot.environments, snapshot.harnesses],
+    () => threadPlacementOptions(environments, harnesses),
+    [environments, harnesses],
   );
-  const { more, rows } = useMemo(
-    () => setupAiRows(placements, snapshot.environments, { preferBrowser: false }),
-    [placements, snapshot.environments],
+  const { more: otherRows, rows: allRows } = useMemo(
+    () => setupAiRows(placements, environments, { preferBrowser: false }),
+    [placements, environments],
   );
-  const main = snapshot.environments.find((environment) => environment.kind === "main") ?? null;
-  const discovering = main !== null && main.connected && main.harnessDrivers.length === 0;
+  const main = environments.find((environment) => environment.kind === "main") ?? null;
+  const accountsKnown = useHostSelector(
+    hostClient,
+    (s) => s.loadedResources.includes("harness") && s.loadedResources.includes("harness-catalog"),
+  );
+  const discovering =
+    main === null || (main.connected && (main.harnessDrivers.length === 0 || !accountsKnown));
   const offline = main !== null && !main.connected;
-  const ready = rows.flatMap((row) => (row.kind === "ready" ? [row.placement] : []));
-  const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const decided = chosen ?? lastExecutionSelection(snapshot.executionPreferences);
-  const selection = decided
-    ? resolveExecutionSelection(decided, ready)
-    : ready[0]
-      ? executionSelectionForPlacement(ready[0])
-      : null;
-  const selected = selection ? (placementForSelection(ready, selection) ?? null) : null;
+  const more = otherRows.filter((row) => row.kind === "plan");
+  const rows = allRows.filter((row) => row.kind === "plan");
   const [moreOpen, setMoreOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const shown = moreOpen || rows.length === 0 ? [...rows, ...more] : rows;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [startingInstall, setStartingInstall] = useState<readonly string[]>([]);
@@ -223,8 +154,7 @@ function SetupAiBody(props: {
     }
   };
 
-  const act = (row: SetupAiRow): void => {
-    if (row.kind !== "plan") return;
+  const act = (row: PlanRow): void => {
     const { action, plan } = row;
     setError(null);
     if (action.kind === "sign-in") {
@@ -235,7 +165,7 @@ function SetupAiBody(props: {
         ...(methodId ? { selectMethod: () => methodId } : {}),
       });
     } else if (action.kind === "add") {
-      const taken = snapshot.harnesses
+      const taken = harnesses
         .filter(
           (harness) =>
             harness.environmentId === action.environmentId &&
@@ -265,58 +195,35 @@ function SetupAiBody(props: {
     }
   };
 
-  // Any exit from this modal (header X, swipe-down, Android back, Skip, Continue)
-  // marks the deployment dismissed before Home regains focus so it never loops back open.
+  const focused = useIsFocused();
+  const signingIn = signIn.sheet !== null;
+  // Skip marks setup done while this is still in front: going back again would close what is under.
+  const leaving = useRef(false);
   useEffect(() => {
-    const unsubscribe = navigation.addListener?.("beforeRemove", () => {
-      dismissAiSetup(deploymentId);
-    });
-    return () => {
-      unsubscribe?.();
-    };
-  }, [deploymentId, navigation]);
-
-  const finish = (): void => {
-    dismissAiSetup(deploymentId);
-    if (navigation.canGoBack()) navigation.goBack();
-  };
-
-  const saveAndContinue = async (): Promise<void> => {
-    if (saving) return;
-    if (!selection) {
-      finish();
+    if (add) return;
+    if (done) {
+      if (leaving.current || !focused || signingIn || !navigation.canGoBack()) return;
+      leaving.current = true;
+      navigation.goBack();
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
-      await hostClient.rememberExecution({ selection });
-      finish();
-    } catch (reason) {
-      setError(
-        failureWords(
-          reason,
-          { label: "save this", done: "saved", happened: "this was saved" },
-          "Couldn’t save your AI choice.",
-        ),
-      );
-      setSaving(false);
-    }
-  };
+    // Skip, a swipe and Android Back go back from here. A notification or link that replaces the
+    // screens is no answer, so setup is still offered the next time Home is in front.
+    return navigation.addListener("beforeRemove", ({ data }) => {
+      leaving.current = true;
+      if (data.action.type !== "GO_BACK" && data.action.type !== "POP") return;
+      void hostClient.finishAiSetup().catch(() => undefined);
+    });
+  }, [add, done, focused, hostClient, navigation, signingIn]);
 
-  const renderRow = (row: SetupAiRow): ReactNode => (
+  const renderRow = (row: PlanRow): ReactNode => (
     <SetupAiRowView
-      installError={row.kind === "plan" ? (installErrors[row.plan.id] ?? null) : null}
-      installing={row.kind === "plan" && startingInstall.includes(row.plan.id)}
+      installError={installErrors[row.plan.id] ?? null}
+      installing={startingInstall.includes(row.plan.id)}
       key={row.key}
       onAct={() => act(row)}
-      onChoose={(placement) => setChosen(executionSelectionForPlacement(placement))}
       onOpenDocs={(url) => void Linking.openURL(url).catch(() => undefined)}
-      prominent={selected === null}
       row={row}
-      selected={
-        row.kind === "ready" && selected?.harnessInstanceId === row.placement.harnessInstanceId
-      }
     />
   );
 
@@ -329,14 +236,16 @@ function SetupAiBody(props: {
           { paddingBottom: insets.bottom + space[24] },
         ]}
       >
-        <View style={styles.header}>
-          <DisplayTitle size="small">Your AI</DisplayTitle>
-          <AppText role="secondary" tone="soft">
-            {main?.managedWorkspace
-              ? cloudAiSignIn
-              : "Sign in to the AI you already pay for, and pick one to start with."}
-          </AppText>
-        </View>
+        {!add ? (
+          <View style={styles.header}>
+            <DisplayTitle size="small">Which AI do you already pay for?</DisplayTitle>
+            <AppText role="secondary" tone="soft">
+              {main?.managedWorkspace
+                ? cloudAiSignIn
+                : "Sign in to one and your agents start with it. You can add more later."}
+            </AppText>
+          </View>
+        ) : null}
         {notice !== null ? <Notice detail={notice} title="Signed in" /> : null}
         {error !== null ? <Notice detail={error} title="Couldn’t finish" /> : null}
         {discovering ? (
@@ -348,8 +257,30 @@ function SetupAiBody(props: {
           </View>
         ) : (
           <>
-            {rows.length > 0 ? (
-              <RowGroup>{rows.map(renderRow)}</RowGroup>
+            {shown.length > 0 ? (
+              <RowGroup>
+                {[
+                  ...shown.map(renderRow),
+                  shown.length === rows.length && more.length > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: false }}
+                      key="more"
+                      onPress={() => setMoreOpen(true)}
+                      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                    >
+                      <View style={styles.plus}>
+                        <Symbol name="plus" size={17} tint={color.textSoft} />
+                      </View>
+                      <RowWords
+                        detail={more.map(({ plan }) => plan.name).join(", ")}
+                        name="Another AI"
+                      />
+                      <Symbol name="chevron.down" size={13} tint={color.muted} weight="semibold" />
+                    </Pressable>
+                  ) : null,
+                ]}
+              </RowGroup>
             ) : offline ? (
               <View style={styles.status}>
                 {!main?.managedWorkspace ? <ActivityIndicator color={color.muted} /> : null}
@@ -361,30 +292,13 @@ function SetupAiBody(props: {
               </View>
             ) : (
               <AppText role="secondary" tone="muted">
-                No AI is available on {main?.name ?? "this computer"} yet.
+                {add
+                  ? "No other AI to add here. For a second account, go to Settings → AI."
+                  : `No AI is available on ${main?.name ?? "this computer"} yet.`}
               </AppText>
             )}
-            {more.length > 0 ? (
-              <View style={styles.more}>
-                <SecondaryButton
-                  label={moreOpen ? "Hide more AI" : "More AI"}
-                  onPress={() => setMoreOpen((open) => !open)}
-                />
-                {moreOpen ? <RowGroup>{more.map(renderRow)}</RowGroup> : null}
-              </View>
-            ) : null}
           </>
         )}
-        <View style={styles.actions}>
-          <PrimaryButton
-            busy={saving}
-            disabled={!selected?.available}
-            label="Continue"
-            onPress={() => void saveAndContinue()}
-            prominent
-          />
-          <SecondaryButton label="Skip for now" onPress={finish} />
-        </View>
       </ScrollView>
       {signIn.sheet}
     </Screen>
@@ -395,29 +309,10 @@ function SetupAiRowView(props: {
   readonly installError: string | null;
   readonly installing: boolean;
   readonly onAct: () => void;
-  readonly onChoose: (placement: ThreadPlacementOption) => void;
   readonly onOpenDocs: (url: string) => void;
-  /** Signing in is the step while nothing here works yet; after that, Continue is. */
-  readonly prominent: boolean;
-  readonly row: SetupAiRow;
-  readonly selected: boolean;
+  readonly row: PlanRow;
 }): ReactNode {
-  const { installError, installing, onAct, onChoose, onOpenDocs, row, selected } = props;
-  if (row.kind === "ready") {
-    return (
-      <Pressable
-        accessibilityRole="radio"
-        accessibilityState={{ checked: selected }}
-        onPress={() => onChoose(row.placement)}
-        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-      >
-        <RowCopy detail={row.account ?? row.detail} name={row.name} providerId={row.providerId} />
-        <AppText role="secondaryMedium" tone={selected ? "ember" : "muted"}>
-          {selected ? "Selected" : "Choose"}
-        </AppText>
-      </Pressable>
-    );
-  }
+  const { installError, installing, onAct, onOpenDocs, row } = props;
   const { action, plan } = row;
   const busy =
     action.kind === "working" ||
@@ -429,7 +324,6 @@ function SetupAiRowView(props: {
   const failed = failure !== null || (action.kind === "install" && action.status === "failed");
   const docs = failed && action.kind === "install" ? action.installUrl : null;
   const step = busy ? null : stepLabel(action.kind, failed);
-  const Step = props.prominent && step === "Sign in" ? PrimaryButton : SecondaryButton;
   return (
     <View style={styles.row}>
       <RowCopy
@@ -441,7 +335,7 @@ function SetupAiRowView(props: {
               ? "Installing…"
               : action.kind === "attention"
                 ? action.detail
-                : (failure ?? (step === "Sign in" ? "Not signed in" : "Not on this computer"))
+                : (failure ?? (step === "Sign in" ? null : "Not on this computer"))
         }
         name={plan.name}
         providerId={plan.providerId}
@@ -450,19 +344,26 @@ function SetupAiRowView(props: {
       {step === null ? null : (
         <View style={styles.rowActions}>
           {docs === null ? null : (
-            <SecondaryButton compact label="Docs" onPress={() => onOpenDocs(docs)} />
+            <SecondaryButton
+              accessibilityLabel={`Docs · ${plan.name}`}
+              compact
+              label="Docs"
+              onPress={() => onOpenDocs(docs)}
+            />
           )}
-          <Step compact label={step} onPress={onAct} />
+          <SecondaryButton
+            accessibilityLabel={`${step} · ${plan.name}`}
+            compact
+            label={step}
+            onPress={onAct}
+          />
         </View>
       )}
     </View>
   );
 }
 
-function stepLabel(
-  kind: Extract<SetupAiRow, { readonly kind: "plan" }>["action"]["kind"],
-  failed: boolean,
-): string | null {
+function stepLabel(kind: PlanRow["action"]["kind"], failed: boolean): string | null {
   switch (kind) {
     case "add":
     case "sign-in":
@@ -486,23 +387,33 @@ function RowCopy(props: {
   return (
     <>
       <ProviderMark providerId={props.providerId} size={20} />
-      <View style={styles.rowCopy}>
-        <AppText role="bodyMedium">{props.name}</AppText>
-        {props.detail ? (
-          <AppText role="secondary" tone={props.danger ? "danger" : "muted"}>
-            {props.detail}
-          </AppText>
-        ) : null}
-      </View>
+      <RowWords danger={props.danger === true} detail={props.detail} name={props.name} />
     </>
   );
 }
 
+function RowWords(props: {
+  readonly danger?: boolean;
+  readonly detail: string | null;
+  readonly name: string;
+}): ReactNode {
+  return (
+    <View style={styles.rowCopy}>
+      <AppText role="bodyMedium">{props.name}</AppText>
+      {props.detail ? (
+        <AppText role="secondary" tone={props.danger ? "danger" : "muted"}>
+          {props.detail}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  actions: { gap: space[10], marginTop: space[8] },
   content: { flexGrow: 1, gap: space[16], paddingTop: space[16] },
   header: { gap: space[6] },
-  more: { gap: space[12] },
+  /** As wide as a provider's mark, so every name starts on one line. */
+  plus: { alignItems: "center", width: space[20] },
   row: {
     alignItems: "center",
     flexDirection: "row",
@@ -514,6 +425,6 @@ const styles = StyleSheet.create({
   },
   rowActions: { alignItems: "center", flexDirection: "row", gap: space[8] },
   rowCopy: { flex: 1, gap: space[2], minWidth: 0 },
-  rowPressed: { backgroundColor: color.surfacePressed, borderRadius: radius.sm },
+  rowPressed: { backgroundColor: color.surfacePressed },
   status: { alignItems: "center", flexDirection: "row", gap: space[10], paddingVertical: space[8] },
 });

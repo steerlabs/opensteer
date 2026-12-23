@@ -102,6 +102,7 @@ const shell = vi.hoisted(() => ({
   desktopDeployment: null as unknown,
   executionPreferences: { accessMode: "approval-required", history: [] as unknown[] },
   hostClient: {
+    finishAiSetup: vi.fn(async () => undefined),
     // Connected: the screen's actions go out rather than being held as not sent.
     connection: {
       getSnapshot: () => ({
@@ -311,6 +312,7 @@ it("finishes on the ready AI, named for the app, with one press", async () => {
   // Off the computer the app runs on, the AI is the only step.
   expect(container.textContent).not.toContain("Connect your phone");
   await act(async () => button("Finish setup").click());
+  expect(shell.hostClient.finishAiSetup).toHaveBeenCalledOnce();
   expect(shell.hostClient.rememberExecution).toHaveBeenCalledWith({
     selection: {
       environmentId: "env_main",
@@ -491,6 +493,8 @@ it("waits for this computer to report its AI instead of calling it empty", async
   expect(button("Finish setup").disabled).toBe(true);
   // Nothing to pick yet is no reason to be stuck here.
   expect(button("Skip for now").disabled).toBe(false);
+  await act(async () => button("Skip for now").click());
+  expect(shell.hostClient.finishAiSetup).toHaveBeenCalledOnce();
 });
 
 it("keeps the step open with the reason when the choice cannot be saved", async () => {

@@ -298,6 +298,36 @@ export class RunnerAuthenticator {
   }
 
   /**
+   * The enrollment of a main computer that is a machine of its own, once its owner's Account
+   * confirmed that machine: the first, or another in the place of the present one, whose id it
+   * then takes (`runnerId`).
+   */
+  async createConfirmedMainEnrollment(input: {
+    readonly allowedModules: readonly RunnerModuleName[];
+    readonly createdBy: UserId;
+    readonly idempotencyKey: string;
+    readonly lifetimeSeconds: number;
+  }): Promise<{
+    readonly enrollmentId: string;
+    readonly expiresAt: string;
+    readonly token: string;
+    readonly runnerId?: RunnerId;
+  }> {
+    const {
+      screenSetup: _none,
+      replacesRunnerId,
+      ...grant
+    } = await this.#createEnrollment({
+      ...input,
+      mainEnrollmentPurpose: "replacement",
+      name: "Main computer",
+      purpose: "initial-main",
+      runnerKind: "main",
+    });
+    return { ...grant, ...(replacesRunnerId ? { runnerId: replacesRunnerId } : {}) };
+  }
+
+  /**
    * Records a one-use enrollment the operator supplied for a computer it will
    * start itself, such as a browser or messaging service. The token is the
    * caller's, so this only writes the grant it belongs to; a replay with the
@@ -379,7 +409,7 @@ export class RunnerAuthenticator {
     readonly createdBy: UserId | null;
     readonly idempotencyKey: string;
     readonly lifetimeSeconds: number;
-    readonly mainEnrollmentPurpose?: "initial";
+    readonly mainEnrollmentPurpose?: "initial" | "replacement";
     readonly name: string;
     /**
      * Deliberately absent from the issuance transcript below: the transcript is
@@ -398,6 +428,7 @@ export class RunnerAuthenticator {
   }): Promise<{
     readonly enrollmentId: string;
     readonly expiresAt: string;
+    readonly replacesRunnerId?: RunnerId;
     readonly screenSetup: RunnerEnrollmentScreenSetup | null;
     readonly token: string;
   }> {
@@ -456,6 +487,7 @@ export class RunnerAuthenticator {
     return {
       enrollmentId: enrollment.id,
       expiresAt: enrollment.expiresAt.toISOString(),
+      ...(enrollment.replacesRunnerId ? { replacesRunnerId: enrollment.replacesRunnerId } : {}),
       screenSetup: enrollment.screenSetup,
       token,
     };

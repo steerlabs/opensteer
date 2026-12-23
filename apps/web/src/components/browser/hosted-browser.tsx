@@ -270,20 +270,6 @@ export function HostedBrowserView({
             trailing={
               <>
                 {tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
-                {caps.find ? (
-                  <button type="button" className="btn btn--small" onClick={() => setFinding(true)}>
-                    Find
-                  </button>
-                ) : null}
-                {caps.print ? (
-                  <button
-                    type="button"
-                    className="btn btn--small"
-                    onClick={() => browser.send({ t: "print" })}
-                  >
-                    Print
-                  </button>
-                ) : null}
                 {trailing}
               </>
             }

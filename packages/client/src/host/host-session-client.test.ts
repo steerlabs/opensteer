@@ -2,7 +2,11 @@ import { hostApiVersion } from "@opensteer/deployment-authority";
 import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
-import { expectedMutationSessionHeader, unsupportedVersionCloseCode } from "@opensteer/protocol";
+import {
+  expectedMutationSessionHeader,
+  lastTabIcon,
+  unsupportedVersionCloseCode,
+} from "@opensteer/protocol";
 import type { ClientLifecycle, ClientNetworkPath, ClientNetworkState } from "./lifecycle.js";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
@@ -27,6 +31,23 @@ it("does not reopen conversation readers for a late screen event after switching
   expect(client.getThreadTranscript(first)).toBeUndefined();
   expect(client.getThreadTranscript(second)).toBeUndefined();
   stop();
+});
+
+it("takes a closed tab's last icon only where the Home says it is of the site asked for", async () => {
+  const client = new HttpHostClient({ baseUrl: "http://scoped-host" });
+  const rpc = vi.fn<(typeof client.rpc)["browser.tabIcon.get"]>();
+  Object.defineProperty(client.rpc, "browser.tabIcon.get", { value: rpc });
+  const favicon = "data:image/png;base64,Ymx1ZQ==";
+  const answers = [
+    { favicon, site: "https://map.example" },
+    { favicon, site: "https://shop.example" },
+    { favicon: null },
+  ];
+  for (const data of answers) rpc.mockResolvedValueOnce({ data, ok: true });
+  const read = () => client.readClosedTabIcon("tab", "https://map.example");
+  expect([await read(), await read(), await read()]).toEqual([favicon, null, null]);
+  expect(rpc.mock.calls[0]![0]).toEqual({ iconRef: lastTabIcon, tabId: "tab" });
+  client.dispose();
 });
 
 describe("attachment reads", () => {
@@ -879,6 +900,42 @@ it("refreshes unchanged detail cursors after synchronization with at most two si
     expect(peak).toBe(2);
   } finally {
     releaseReads.resolve();
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("holds that a task has no automation once that was read, and nothing while it wasn't", async () => {
+  const host = new MockPersonalHost();
+  const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
+  let readable = false;
+  let asked = 0;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-family-v1"],
+    fetch: async (input, init) => {
+      if (!String(input).includes("/triggers.list")) return host.fetch(input, init);
+      asked++;
+      if (!readable)
+        return Response.json(
+          { error: { code: "internal", message: "Not now", retryable: true } },
+          { status: 500 },
+        );
+      const answer = (await (await host.fetch(input, init)).json()) as { data: object };
+      return Response.json({ ...answer, data: { ...answer.data, triggers: [] } });
+    },
+    webSocketFactory: () => host.connect(),
+  });
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    expect(client.getSnapshot().threadAutomations[threadId]).toBeUndefined();
+    readable = true;
+    client.connection.retry();
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().threadAutomations[threadId]).toEqual([]));
+  } finally {
     client.dispose();
     host.dispose();
   }

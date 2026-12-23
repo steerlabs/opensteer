@@ -16,6 +16,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { jsonValue, lockThreadRow } from "./store-primitives.js";
 import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
+import type { EnqueueThreadInputRequest } from "./thread-store.js";
 import { publishThreadSummary } from "./thread-status.js";
 
 /** What a task left running after a reply, as its computer last said. */
@@ -143,19 +144,7 @@ export async function recordBackgroundReport(
   // News from what is being stopped is no longer wanted.
   if (!run || (report.wakes && run.stopping)) return;
   await commitPersonalMutation(database, (transaction) =>
-    enqueueThreadInputInTransaction(transaction, {
-      content: [{ type: "text", text: report.text }],
-      idempotencyKey: `background-work:${report.reportId}`,
-      policy: report.wakes ? "auto" : "report",
-      requestedBy: run.requestedBy,
-      source: {
-        kind: "platform",
-        cause: report.wakes ? backgroundWakeCause : backgroundEndedCause,
-        referenceId: report.reportId,
-        sourceRunId: report.runId,
-      },
-      threadId: report.threadId,
-    }),
+    enqueueThreadInputInTransaction(transaction, reportInput(run.requestedBy, report)),
   ).catch((error: unknown) => {
     if (
       !(error instanceof OpensteerError) ||
@@ -163,6 +152,59 @@ export async function recordBackgroundReport(
     )
       throw error;
   });
+}
+
+function reportInput(requestedBy: UserId, report: TaskReport) {
+  return {
+    content: [{ type: "text", text: report.text }],
+    idempotencyKey: `background-work:${report.reportId}`,
+    policy: report.wakes ? "auto" : "report",
+    requestedBy,
+    source: {
+      kind: "platform",
+      cause: report.wakes ? backgroundWakeCause : backgroundEndedCause,
+      referenceId: report.reportId,
+      sourceRunId: report.runId,
+    },
+    threadId: report.threadId,
+  } as const satisfies EnqueueThreadInputRequest;
+}
+
+/**
+ * For each of these tasks that has something left running on its computer: what it is told as it
+ * goes on at another one. Its last Run there left it. The caller sends it as it moves the task.
+ */
+export async function leftBehindNotices(
+  transaction: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+): Promise<readonly ReturnType<typeof reportInput>[]> {
+  const tasks = await transaction
+    .selectFrom("threads")
+    .innerJoin("runs", (join) =>
+      join
+        .onRef("runs.threadId", "=", "threads.id")
+        .onRef("runs.environmentId", "=", "threads.environmentId")
+        .on("runs.startedAt", "is not", null),
+    )
+    .distinctOn("threads.id")
+    .select(["threads.id", "threads.backgroundWork", "runs.id as runId", "runs.requestedBy"])
+    .where("threads.id", "in", threadIds)
+    .where(hasBackgroundWork("threads"))
+    .orderBy("threads.id")
+    .orderBy("runs.runOrdinal", "desc")
+    .execute();
+  return tasks.map(({ id, backgroundWork, runId, requestedBy }) =>
+    reportInput(requestedBy, {
+      reportId: `left:${id}:${backgroundWork!.runnerBootId}:${backgroundWork!.sequence}`,
+      threadId: id,
+      runId,
+      text: backgroundEndedText(
+        "Left on the computer this task was on before. It may still be running there.",
+        backgroundWork!.items,
+      ),
+      wakes: false,
+    }),
+  );
 }
 
 /**

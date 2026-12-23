@@ -1,18 +1,20 @@
 import { createHash, sign } from "node:crypto";
 import {
+  CloudComputerClaimReceiptResponseSchema,
+  CloudComputerClaimResponseSchema,
+  cloudComputerClaimPath,
+  cloudComputerClaimReceiptPath,
+  CloudComputerIdSchema,
   ManagedHomeClaimReceiptDocumentSchema,
   ManagedHomeClaimReceiptSchema,
   ManagedHomeClaimRequestSchema,
-  managedHomeClaimPath,
   managedHomeClaimReceiptSigningBytes,
   type ManagedHomeClaimReceipt,
 } from "@opensteer/control-plane-protocol";
 import { OpensteerError, type HostInstanceId, type HostKeyFingerprint } from "@opensteer/core";
+import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import type { IdentityService } from "@opensteer/identity";
-import type { FastifyInstance } from "fastify";
 import type { PersonalAccountGrantVerifier } from "../access/personal-account-grant-verifier.js";
-import { unversionedRoute } from "../server/unversioned-route.js";
-import { anonymousClientAddress } from "./anonymous-client-address.js";
 import type { HostKeyPair } from "./host-keys.js";
 
 /**
@@ -169,26 +171,102 @@ export class ManagedHomeClaimService {
   }
 }
 
-export function registerManagedHomeClaimRoute(
-  app: FastifyInstance,
-  service: Pick<ManagedHomeClaimService, "claim">,
-  admit: (address: string) => Promise<boolean>,
-): void {
-  // The Account calls this server to server; it states no Opensteer API version.
-  app.post(
-    managedHomeClaimPath,
-    { bodyLimit: 32 * 1_024, config: { ...unversionedRoute, browser: "action" } },
-    async (request, reply) => {
-      if (!(await admit(anonymousClientAddress(request))))
-        throw new OpensteerError({
-          code: "resource_exhausted",
-          message: "Too many claim attempts; try again shortly",
-          retryable: true,
-        });
-      return reply.header("cache-control", "no-store").send(await service.claim(request.body));
-    },
-  );
+/**
+ * Asks the Account whose Home this is, takes that owner and returns the signed receipt. The Home
+ * always dials out, so nothing has to reach it. Every step can be repeated: the Account hands out
+ * the same claim until it has the receipt, and the Home answers it with its first one.
+ */
+export class ManagedHomeClaimer {
+  readonly #service: Pick<ManagedHomeClaimService, "claim">;
+  readonly #authorityEnvelope: HostDiscoveryEnvelope;
+  readonly #managed: ManagedClaimTarget & {
+    readonly accountOrigin: URL;
+    readonly oidc: { readonly clientId: string; readonly clientSecret: string };
+  };
+  readonly #fetch: typeof globalThis.fetch;
+  readonly #retryMs: number;
+  readonly #onError: (error: unknown) => void;
+  readonly #ending = new AbortController();
+  #timer: NodeJS.Timeout | undefined;
+  #attempts = 0;
+
+  constructor(options: {
+    readonly service: Pick<ManagedHomeClaimService, "claim">;
+    readonly authorityEnvelope: HostDiscoveryEnvelope;
+    readonly managed: ManagedClaimTarget & {
+      readonly accountOrigin: URL;
+      readonly oidc: { readonly clientId: string; readonly clientSecret: string };
+    };
+    readonly fetch?: typeof globalThis.fetch;
+    /** The first wait; each later one doubles, up to a minute. */
+    readonly retryMs?: number;
+    readonly onError: (error: unknown) => void;
+  }) {
+    this.#service = options.service;
+    this.#authorityEnvelope = options.authorityEnvelope;
+    this.#managed = options.managed;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#retryMs = options.retryMs ?? 1_000;
+    this.#onError = options.onError;
+  }
+
+  start(): void {
+    if (this.#ending.signal.aborted || this.#timer) return;
+    this.#schedule(0);
+  }
+
+  close(): void {
+    this.#ending.abort();
+    clearTimeout(this.#timer);
+  }
+
+  #schedule(delayMs: number): void {
+    this.#timer = setTimeout(() => {
+      void this.#exchange().catch((error: unknown) => {
+        if (this.#ending.signal.aborted) return;
+        // Before boot-complete is recorded the Account knows no Home to give an owner: expected.
+        if (!(error instanceof ClaimNotOpen)) this.#onError(error);
+        this.#schedule(Math.min(60_000, this.#retryMs * 2 ** Math.min(this.#attempts++, 6)));
+      });
+    }, delayMs);
+    this.#timer.unref();
+  }
+
+  async #exchange(): Promise<void> {
+    const id = CloudComputerIdSchema.parse(this.#managed.cloudComputerId);
+    const authorityEnvelope = this.#authorityEnvelope;
+    const { claim } = CloudComputerClaimResponseSchema.parse(
+      await this.#post(cloudComputerClaimPath(id), { authorityEnvelope }),
+    );
+    if (!claim) return;
+    const receipt = await this.#service.claim(claim);
+    CloudComputerClaimReceiptResponseSchema.parse(
+      await this.#post(cloudComputerClaimReceiptPath(id), { authorityEnvelope, receipt }),
+    );
+  }
+
+  async #post(path: string, body: object): Promise<unknown> {
+    const { accountOrigin, oidc } = this.#managed;
+    const response = await this.#fetch(new URL(path, accountOrigin), {
+      method: "POST",
+      // Never followed: the answer comes from the Account's own origin or not at all.
+      redirect: "manual",
+      signal: AbortSignal.any([this.#ending.signal, AbortSignal.timeout(15_000)]),
+      headers: {
+        authorization:
+          "Basic " + Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 401) throw new ClaimNotOpen();
+    if (!response.ok)
+      throw new Error(`The Account refused this Home's claim (HTTP ${response.status})`);
+    return response.json();
+  }
 }
+
+class ClaimNotOpen extends Error {}
 
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("base64url");

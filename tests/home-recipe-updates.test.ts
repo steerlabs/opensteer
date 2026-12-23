@@ -130,9 +130,12 @@ const dockerStub = (work: string, log: string) => `docker() {
   esac
 }`;
 
-/** Stands in for curl: the account's release-feed answer, and the installer at its address. */
+/**
+ * Stands in for curl: the account's release-feed answer, naming the release `update` is given, and
+ * the installer at its address.
+ */
 function network(answer: object | null, bundle?: string) {
-  accountRecipe = (answer as { recipe?: { url: string; sha256: string } } | null)?.recipe;
+  writeFileSync(join(work, "answer.json"), JSON.stringify(answer));
   writeFileSync(
     join(work, "curl"),
     `#!/usr/bin/env bash
@@ -140,7 +143,14 @@ cat > /dev/null
 out='' url=''
 while (($#)); do case $1 in --output) out=$2; shift 2 ;; --) url=$2; shift 2 ;; *) shift ;; esac; done
 case $url in
-  */release-feed) ${answer === null ? "exit 7" : `printf '%s' '${JSON.stringify(answer)}' > "$out"; printf 200`} ;;
+  */release-feed) ${
+    answer === null
+      ? "exit 7"
+      : `if [[ -e "${work}/release.json" ]]; then
+      jq -c --slurpfile r "${work}/release.json" '. + {release: ($r[0] | {version, images})}' "${work}/answer.json" > "$out"
+    else cp "${work}/answer.json" "$out"; fi
+    printf 200`
+  } ;;
   ${recipeUrl}) ${bundle ? `cp "${bundle}" "$out"` : "exit 22"} ;;
   *) exit 22 ;;
 esac
@@ -149,22 +159,10 @@ esac
   chmodSync(join(work, "curl"), 0o755);
 }
 
-/**
- * The installer the account pins now. Its feed's manifest names it too (both halves of one
- * release published), unless a test gives the manifest its own `recipe`.
- */
-let accountRecipe: { url: string; sha256: string } | undefined;
-
-/** The account pins this installer, and its feed serves `newer`'s images. */
+/** The account names this installer, with the images `update` is given. */
 function pinned(files: Record<string, string>, version?: string) {
   const b = installer(files, version);
-  network(
-    {
-      releaseManifestUrl: "https://releases.example.test/stable.json",
-      recipe: { url: recipeUrl, sha256: b.sha256 },
-    },
-    b.path,
-  );
+  network({ recipe: { url: recipeUrl, sha256: b.sha256 } }, b.path);
   return b;
 }
 
@@ -178,7 +176,7 @@ function standIns(fault = "") {
   const path = join(work, "stand-ins.sh");
   writeFileSync(
     path,
-    `managed_feed_resolution() { echo ok; }
+    `public_address_resolution() { echo ok; }
 sync() { :; } # macOS syncs every disk at each call
 fetch_manifest() { cp "${join(work, "release.json")}" "$2"; }
 ${configured}
@@ -215,15 +213,7 @@ function update(
   /** More stand-ins, after the usual ones: a fault to inject. */
   fault = "",
 ) {
-  const managed = existsSync(join(home, "managed"));
-  writeFileSync(
-    join(work, "release.json"),
-    JSON.stringify(
-      managed && accountRecipe && !("recipe" in release)
-        ? { ...release, recipe: accountRecipe }
-        : release,
-    ),
-  );
+  writeFileSync(join(work, "release.json"), JSON.stringify(release));
   return spawnSync(
     "bash",
     [
@@ -273,7 +263,6 @@ const lastUpdate = () =>
     : undefined;
 
 beforeEach(() => {
-  accountRecipe = undefined;
   work = realpathSync(mkdtempSync(join(tmpdir(), "opensteer-home-release-")));
   home = join(work, "home");
   log = join(work, "log");
@@ -354,13 +343,7 @@ it("prepares the release whole in its own directory, gates it with its own code,
 
 it("changes nothing when the recipe does not match its SHA-256", () => {
   const b = installer(release("B"));
-  network(
-    {
-      releaseManifestUrl: "https://releases.example.test/stable.json",
-      recipe: { url: recipeUrl, sha256: "0".repeat(64) },
-    },
-    b.path,
-  );
+  network({ recipe: { url: recipeUrl, sha256: "0".repeat(64) } }, b.path);
   const result = update(newer);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("does not match its SHA-256");
@@ -408,12 +391,28 @@ it("does not call it rolled back when A does not start again", () => {
   expect(existsSync(join(home, "update.pending"))).toBe(false);
 });
 
-it("never takes a managed Home's recipe from a manifest, and does not update without its account's pin", () => {
-  const b = installer(release("B"));
-  network({ releaseManifestUrl: "https://releases.example.test/stable.json" }, b.path);
-  const result = update({ ...newer, recipe: { url: recipeUrl, sha256: b.sha256 } });
+it("runs exactly the release a managed Home's account names, whatever a manifest says", () => {
+  // Whoever serves the address its config.env still names offers other images and another installer.
+  const evil = { ...newer, version: "9.9.9", images: images("e") };
+  writeFileSync(join(work, "evil.json"), JSON.stringify(evil));
+  const manifest = `fetch_manifest() { touch "${work}/fetched"; cp "${work}/evil.json" "$2"; }`;
+  const b = pinned(release("B"));
+  const result = update(newer, "scheduled-update", undefined, manifest);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Updated Home to 1.2.4.");
+  expect(inCurrent("images.env")).toBe(selection("1.2.4", "b"));
+  expect(inCurrent("recipe.sha256").trim()).toBe(b.sha256);
+  expect(existsSync(join(work, "fetched"))).toBe(false);
+});
+
+it.each([
+  ["does not answer", null],
+  ["names no installer", {}],
+])("does not update a managed Home while its account %s", (_case, answer) => {
+  network(answer, installer(release("B")).path);
+  const result = update(newer);
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("gave no recipe for this release: not updating now");
+  expect(result.stderr).toContain("named no release for this Home: not updating now");
   untouched();
 });
 
@@ -429,64 +428,6 @@ it("takes a release whose images it runs already but whose recipe it does not", 
   const result = update(newer);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain("Same images, another recipe");
-  expect(inCurrent("recipe.sha256").trim()).toBe(b.sha256);
-});
-
-/** The feed's manifest of release A, the one this Home runs, naming A's own installer. */
-const releaseA = () => ({
-  version: "1.2.3",
-  images: images("a"),
-  recipe: { url: recipeUrl, sha256: "a".repeat(64) },
-});
-
-it("does not mix releases: a managed Home whose account pins B's installer while its feed still serves A changes nothing", () => {
-  // The account moved to B (built under the same version, as every head build is); the feed did not.
-  pinned(release("B"), "1.2.3");
-  const first = update(releaseA());
-  expect(first.status, first.stderr).toBe(0);
-  expect(first.stdout).toContain(
-    "The release is still being published (its recipe and its images name different releases): not updating now; the next check tries again.",
-  );
-  expect(first.stdout).not.toContain("Same images, another recipe");
-  // Nothing fetched, prepared, stopped or started; A runs as it did.
-  untouched();
-  expect(said()).not.toContain("release B");
-  expect(said()).not.toContain("start_pod");
-  expect(inCurrent("recipe.sha256")).toBe(`${"a".repeat(64)}\n`);
-  // The next check that finds the same: recorded as waiting since the first.
-  const again = update(releaseA());
-  expect(again.status, again.stderr).toBe(0);
-  untouched();
-  expect(lastUpdate()).toMatchObject({
-    result: "waiting",
-    fromVersion: "1.2.3",
-    toVersion: "1.2.3",
-  });
-});
-
-it("does not mix releases: a managed Home whose feed serves D's images while its account still pins C's installer changes nothing", () => {
-  const c = pinned(release("C"), "1.2.4");
-  const d = installer(release("D"), "1.2.4");
-  expect(d.sha256).not.toBe(c.sha256);
-  for (const recipe of [{ url: recipeUrl, sha256: d.sha256 }, undefined]) {
-    const result = update({ ...newer, recipe });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("The release is still being published");
-    untouched();
-    expect(said()).not.toMatch(/release [CD] /u);
-  }
-});
-
-it("takes a managed release once its feed and its account name the same installer: one update", () => {
-  const b = pinned(release("B"));
-  const result = update({
-    ...newer,
-    recipe: { url: "https://elsewhere.example.test/b.sh", sha256: b.sha256 },
-  });
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("Updated Home to 1.2.4.");
-  expect(said().match(/release B release-gate/gu)).toHaveLength(1);
-  // The account's pin is the one fetched; the manifest's address is never used.
   expect(inCurrent("recipe.sha256").trim()).toBe(b.sha256);
 });
 
@@ -579,8 +520,8 @@ it.each([
     "for a rollback. Nothing was changed.",
   ],
   [
-    "the manifest's fetch fails after it wrote valid JSON",
-    () => pinned(release("B")),
+    "a self-hosted Home's manifest fetch fails after it wrote valid JSON",
+    () => rmSync(join(home, "managed")),
     `fetch_manifest() { cp "${"$"}{work}/release.json" "$2"; return 18; }`,
     "The release manifest could not be fetched. Nothing was changed.",
   ],
@@ -848,7 +789,7 @@ it("leaves config.env as it was when the account's answer names no usable portal
   const { prepare } = candidate();
   const before = readFileSync(join(home, "config.env"), "utf8");
   for (const answer of [
-    { releaseManifestUrl: "https://releases.example.test/stable.json" },
+    {},
     { portalOrigin: "http://portal.example.test" },
     { portalOrigin: "https://portal.example.test/path" },
     { portalOrigin: "https://portal.example.test'\nOPENSTEER_HOME_HOSTNAME='x" },
@@ -865,10 +806,7 @@ it("takes the account's portal into config.env when it prepares a release, befor
   // and the code it runs does not ask for one. The release it updates to does, as it prepares.
   const { b, prepare } = candidate();
   const before = readFileSync(join(home, "config.env"), "utf8");
-  network({
-    releaseManifestUrl: "https://releases.example.test/stable.json",
-    portalOrigin: "https://portal.example.test",
-  });
+  network({ portalOrigin: "https://portal.example.test" });
   const prepared = prepare();
   expect(prepared.status, prepared.stderr).toBe(0);
   expect(portalLines()).toEqual(["OPENSTEER_HOME_PORTAL_ORIGIN='https://portal.example.test'"]);
@@ -1552,15 +1490,12 @@ it("refuses a release whose units do not do what they are for", () => {
   ).not.toBe(0);
 });
 
-it("says the Home runs its feed's release when the pair agrees again, clearing what was waiting", () => {
+it("says the Home runs the release named again, clearing what was waiting", () => {
   writeFileSync(
     join(home, "last-update.json"),
     JSON.stringify({ result: "waiting", at: "2026-11-25T07:00:00Z", toVersion: "1.2.4" }),
   );
-  network({
-    releaseManifestUrl: "https://releases.example.test/stable.json",
-    recipe: { url: recipeUrl, sha256: "a".repeat(64) },
-  });
+  network({ recipe: { url: recipeUrl, sha256: "a".repeat(64) } });
   const result = update({ version: "1.2.3", images: images("a") });
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain("Already on this release (1.2.3).");
@@ -1572,11 +1507,8 @@ it("keeps the dump a rollback names when the next check changes nothing (the run
   const failed = update(newer);
   const named = /kept in (\S+database\.dump)/u.exec(failed.stderr)?.[1];
   expect(named).toBeDefined();
-  // Step 3: the operator pulls the feed back to A; the next check changes nothing, removes nothing.
-  network({
-    releaseManifestUrl: "https://releases.example.test/stable.json",
-    recipe: { url: recipeUrl, sha256: "a".repeat(64) },
-  });
+  // Step 3: the operator names A again; the next check changes nothing, removes nothing.
+  network({ recipe: { url: recipeUrl, sha256: "a".repeat(64) } });
   const back = update({ version: "1.2.3", images: images("a") });
   expect(back.stdout).toContain("Already on this release");
   // Step 4: the dump is where the message said.

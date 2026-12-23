@@ -1,10 +1,16 @@
 import { TabSchema, createId } from "@opensteer/core";
+import type { HostCapability } from "@opensteer/deployment-authority";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
 import { resourceBackedFields, type HostSnapshot } from "./client.js";
-import { HttpHostClient, unwrapRpcResult, type WebSocketClient } from "./host-session-client.js";
+import {
+  HttpHostClient,
+  unwrapRpcResult,
+  type HttpHostClientOptions,
+  type WebSocketClient,
+} from "./host-session-client.js";
 
 /*
  * What a client holds goes with the viewer it was read for, together with what says it was read.
@@ -44,12 +50,19 @@ function shown(snapshot: HostSnapshot) {
   );
 }
 
-function harness(seed = new MockHostClient({ latencyMs: 0 })) {
+function harness(
+  seed = new MockHostClient({ latencyMs: 0 }),
+  capabilities: HttpHostClientOptions["capabilities"] = ["ai-setup-v1"],
+) {
   const host = new MockPersonalHost(seed);
   const reads = new Map<PersonalResourceKind, number>();
   const held: (() => void)[] = [];
   const control = {
     attachHeld: true,
+    setupOwner: undefined as string | undefined,
+    failFinish: false,
+    finishes: 0,
+    finishAcknowledged: false,
     /** Holds every resource read's answer until released. */
     readsHeld: false,
     heldReads: [] as (() => void)[],
@@ -63,11 +76,27 @@ function harness(seed = new MockHostClient({ latencyMs: 0 })) {
     baseUrl: "http://scoped-host",
     fetch: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
+      if (
+        url.pathname.endsWith("/commands.dispatch") &&
+        JSON.parse(String(init?.body)).type === "settings.aiSetup.finish"
+      ) {
+        control.finishes++;
+        if (control.failFinish) throw new Error("Offline");
+        const response = await host.fetch(input, init);
+        control.finishAcknowledged = response.ok;
+        return response;
+      }
       if (!url.pathname.endsWith("/resources.detail.get")) return host.fetch(input, init);
       const kind = JSON.parse(url.searchParams.get("input")!).kind as PersonalResourceKind;
       reads.set(kind, (reads.get(kind) ?? 0) + 1);
       if (control.readsHeld) await new Promise<void>((resolve) => control.heldReads.push(resolve));
       const response = await host.fetch(input, init);
+      if (kind === "settings" && control.setupOwner) {
+        const body = await response.json();
+        body.data.data.settings.aiSetup = "due";
+        body.data.data.settings.ownerId = control.setupOwner;
+        return Response.json(body);
+      }
       if (kind === "tab-layout" && control.layoutRevision !== undefined) {
         const body = (await response.json()) as {
           data: { data: { tabs: { layout: { revision: number } } } };
@@ -103,7 +132,7 @@ function harness(seed = new MockHostClient({ latencyMs: 0 })) {
       };
       return socket as unknown as WebSocketClient;
     },
-    capabilities: [],
+    capabilities,
   });
   disposals.push(() => {
     client.dispose();
@@ -280,4 +309,112 @@ it("a reset to an older history shows nothing of the old one, installs its layou
   )!;
   const opened = await client.openTab({ kind: "plugin", pluginId: plugin.id });
   expect(client.getSnapshot().tabs.get(opened.tabId)).toBeDefined();
+});
+
+it("keeps Skip over a failed send and stale settings only for this person and Home", async () => {
+  const { client, host, control, releaseAttach } = harness();
+  const user = createId("user");
+  const home = createId("deployment");
+  let owner = user;
+  let deploymentId = home;
+  let epoch = crypto.randomUUID();
+  let sessionId = createId("authSession");
+  control.rewriteShell = (snapshot) => ({
+    ...snapshot,
+    deploymentId,
+    epoch,
+    viewerId: owner,
+    session: {
+      ...(snapshot.session as object),
+      sessionId,
+      user: { ...(snapshot.session as { user: object }).user, id: owner },
+    },
+  });
+  control.setupOwner = owner;
+  control.failFinish = true;
+  releaseAttach();
+  const read = () => client.getSnapshot().personalSettings?.aiSetup;
+  void read();
+  await client.load();
+  await vi.waitFor(() => expect(read()).toBe("due"));
+  const sent = client.finishAiSetup();
+  expect(read()).toBe("done");
+  await expect(sent).rejects.toThrow();
+  const repair = async (expected: string) => {
+    control.setupOwner = owner;
+    host.repairShell();
+    await vi.waitFor(() => {
+      expect(client.getSnapshot().user?.id).toBe(owner);
+      expect(client.getSnapshot().deploymentId).toBe(deploymentId);
+      expect(client.getSnapshot().sessionId).toBe(sessionId);
+      expect(read()).toBe(expected);
+    });
+  };
+  epoch = crypto.randomUUID();
+  await repair("done");
+  sessionId = createId("authSession");
+  await repair("done");
+  owner = createId("user");
+  await repair("due");
+  owner = user;
+  deploymentId = createId("deployment");
+  await repair("due");
+  deploymentId = home;
+  await repair("done");
+});
+
+it("tells the Home again when a Skip did not reach it, until the Home has it", async () => {
+  const { client, host, control, releaseAttach } = harness();
+  const deploymentId = createId("deployment");
+  control.rewriteShell = (snapshot) => ({ ...snapshot, deploymentId });
+  control.setupOwner = host.client.getSnapshot().user!.id;
+  control.failFinish = true;
+  releaseAttach();
+  void client.getSnapshot().personalSettings;
+  await client.load();
+  await vi.waitFor(() => expect(client.getSnapshot().personalSettings?.aiSetup).toBe("due"));
+  await expect(client.finishAiSetup()).rejects.toThrow();
+  expect(control.finishes).toBe(1);
+  const reconnect = async () => {
+    for (const socket of host.sockets) socket.close();
+    await client.refresh({ retryConnection: true });
+  };
+  control.failFinish = false;
+  await reconnect();
+  // A new attach before the response arrives can legitimately send another retry.
+  await vi.waitFor(() => expect(control.finishAcknowledged).toBe(true));
+  await reconnect();
+  await client.refresh({ resources: ["settings"] });
+  expect(control.finishes).toBe(2);
+  expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+});
+
+it("tells a Home that was updated under it, though what the Home can do is read after the attach", async () => {
+  let supported: readonly HostCapability[] = [];
+  let read = Promise.resolve();
+  const { client, host, control, releaseAttach } = harness(undefined, async () => {
+    await read;
+    return supported;
+  });
+  const deploymentId = createId("deployment");
+  control.rewriteShell = (snapshot) => ({ ...snapshot, deploymentId });
+  control.setupOwner = host.client.getSnapshot().user!.id;
+  releaseAttach();
+  void client.getSnapshot().personalSettings;
+  await client.load();
+  await vi.waitFor(() => expect(client.getSnapshot().personalSettings?.aiSetup).toBe("due"));
+  await client.finishAiSetup();
+  expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+  expect(control.finishes).toBe(0);
+
+  const answered = Promise.withResolvers<void>();
+  read = answered.promise;
+  supported = ["ai-setup-v1"];
+  for (const socket of host.sockets) socket.close();
+  await vi.waitFor(() => expect(host.sockets.size).toBe(1), { timeout: 5_000 });
+  await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("connected"));
+  expect(control.finishes).toBe(0);
+  answered.resolve();
+  await vi.waitFor(() => expect(control.finishAcknowledged).toBe(true));
+  expect(control.finishes).toBe(1);
 });

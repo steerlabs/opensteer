@@ -118,6 +118,12 @@ export interface EdgeInsets {
 
 export const noInsets: EdgeInsets = { bottom: 0, left: 0, right: 0, top: 0 };
 
+/**
+ * How far down the vertical bar's column its status items reach. UIKit stands them at its head,
+ * over whatever is on the screen, and the screen's own bar items, Menu first, under them.
+ */
+export const verticalBarHead = 172;
+
 /*
  * Pane sizes. A conversation needs room for a readable line and its composer's
  * controls; it grows with the reader's text size, because squeezing large text

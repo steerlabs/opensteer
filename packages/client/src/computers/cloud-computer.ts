@@ -141,9 +141,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const reason = explained ? (cloudComputerReasonSentence(view.reasonCode) ?? view.reason) : null;
   const status: CloudComputerStatusView =
     view.status === "ready"
-      ? view.personalLinux
-        ? personalLinuxStatus(view.workspace)
-        : { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
+      ? view.silent
+        ? {
+            label: cloudWords("cloud.status.not-responding"),
+            tone: "attention",
+            reason: cloudWords("cloud.reason.not-responding"),
+          }
+        : view.personalLinux
+          ? personalLinuxStatus(view.workspace)
+          : { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
       : view.status === "waiting-for-opensteer"
         ? {
             label: "Waiting for Opensteer",
@@ -534,6 +540,8 @@ export class CloudComputerClient {
     }
     this.#transferWatch = null;
     if (current?.status === "preparing") return cloudComputerPollMs;
+    // It may only be restarting: it is back as soon as it is heard again.
+    if (current?.status === "ready" && current.silent) return 30_000;
     // Only a visible settings page follows Linux. A desktop window may
     // observe this store for days just to tell a Cloud Home from a Mac.
     return current === null && this.#following() ? cloudComputerPollMs : null;

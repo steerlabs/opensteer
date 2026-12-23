@@ -8,6 +8,7 @@ import {
   HostTransferBeginRequestSchema,
   HostTransferBeginResponseSchema,
   hostLeasePath,
+  hostOffersCloudComputerHeader,
   hostTransferArchivePath,
   hostTransferPath,
   hostTransfersPath,
@@ -84,7 +85,15 @@ export class MainComputerAccountClient implements MainComputerAccount {
 
   async lease(request: HostLeaseRequest): Promise<HostLeaseResponse> {
     return HostLeaseResponseSchema.parse(
-      await this.#json("POST", hostLeasePath, HostLeaseRequestSchema.parse(request), "Lease"),
+      await this.#json(
+        "POST",
+        hostLeasePath,
+        HostLeaseRequestSchema.parse(request),
+        "Lease",
+        false,
+        requestTimeoutMs,
+        { [hostOffersCloudComputerHeader]: "1" },
+      ),
     );
   }
 
@@ -161,6 +170,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
     label: string,
     allowEmpty = false,
     timeoutMs = requestTimeoutMs,
+    headers: Readonly<Record<string, string>> = {},
   ): Promise<unknown> {
     const link = await this.#accountLink();
     if (!link)
@@ -177,6 +187,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
       label,
       allowEmpty,
       timeoutMs,
+      headers,
     );
   }
 
@@ -189,12 +200,14 @@ export class MainComputerAccountClient implements MainComputerAccount {
     label: string,
     allowEmpty = false,
     timeoutMs = requestTimeoutMs,
+    headers: Readonly<Record<string, string>> = {},
   ): Promise<unknown> {
     let response: Response;
     try {
       response = await this.#fetch(new URL(path, issuer), {
         ...(body === null ? {} : { body: JSON.stringify(body) }),
         headers: {
+          ...headers,
           accept: "application/json",
           ...(credential !== null ? { authorization: `Bearer ${credential}` } : {}),
           ...(body === null ? {} : { "content-type": "application/json" }),

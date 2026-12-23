@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -34,7 +34,10 @@ compose() {
   # A Cloud Computer runs no browser of its own, and its services' limits come from the machine it
   # is on.
   local limits=() sized line
-  if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml"); fi
+  if [[ -f "$home_dir/managed" ]]; then args+=(-f "$release_dir/compose.managed.yaml");
+  else args+=(-f "$release_dir/compose.local-browser.yaml"); fi
+  if [[ -f "$home_dir/personal-linux" ]]; then args+=(-f "$release_dir/compose.personal-linux.yaml");
+  else args+=(-f "$release_dir/compose.local-runner.yaml"); fi
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
@@ -71,13 +74,15 @@ compose() {
 
 # The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
 # browser service, so neither the Browser Runtime nor its egress proxy runs here
-# (compose.managed.yaml scales both to zero); every Home still selects all six images.
+# (compose.managed.yaml scales both to zero). Nor does a Runner where the owner's own Linux computer
+# runs the agents (compose.personal-linux.yaml). Every Home still selects all six images.
 running_services() {
   local service
   for service in "${services[@]}"; do
     if [[ -f "$home_dir/managed" && ( $service == browser-runtime || $service == browser-egress ) ]]; then
       continue
     fi
+    if [[ -f "$home_dir/personal-linux" && $service == runner ]]; then continue; fi
     printf '%s\n' "$service"
   done
 }
@@ -414,7 +419,7 @@ write_caddyfile() {
   fi
 }
 
-managed_feed_resolution() {
+public_address_resolution() {
   timeout 10s python3 -I - "$1" <<'PY'
 import ipaddress
 import re
@@ -470,13 +475,6 @@ configured_feed() {
   fail "config.env has an OPENSTEER_HOME_RELEASE_MANIFEST_URL line this Home cannot read. Write it as OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…'."
 }
 
-# Whether a feed address passes the checks boot applies: plain HTTPS of the allowed characters,
-# resolving only to public addresses.
-valid_managed_feed() {
-  [[ ${#1} -le 2048 && $1 =~ ^https://[a-zA-Z0-9.:/_=%+-]+$ ]] &&
-    managed_feed_resolution "$1" >/dev/null
-}
-
 # ask_account <route> <answer file>: GET a managed Home's own route on its Opensteer account
 # (/v1/cloud-computers/<id>/<route>) with its OIDC client credentials, as the egress check does.
 # Succeeds only on HTTP 200, with the answer in the file.
@@ -494,44 +492,27 @@ ask_account() {
       -- "$origin/v1/cloud-computers/$id/$route") && [[ $status == 200 ]]
 }
 
-# The feed a managed Home updates from, on stdout: the one its Opensteer account gives now, when it
-# answers and the address passes the boot checks (config.env is rewritten when it changed), and
-# otherwise the one config.env has. An address that fails the checks is never used.
-managed_feed() {
-  local configured asked='' answer recipe=${1:-}
-  configured=$(configured_feed) || return
+# managed_release RELEASE RECIPE: the release a managed Home's Opensteer account names now, and
+# nothing else says what such a Home runs: its version and image digests into RELEASE, its
+# installer's address and SHA-256 into RECIPE. Fails, naming no release, unless the account answers
+# with all of it.
+managed_release() {
+  local answer status=0
   answer=$(mktemp "$home_dir/feed.XXXXXX") || return
   if ask_account release-feed "$answer"; then
-    asked=$(jq -r '.releaseManifestUrl | select(type == "string")' "$answer" 2>/dev/null) || asked=''
-    if [[ -n $asked ]] && valid_managed_feed "$asked"; then
-      # The recipe of the account's release, pinned in its own config, taken with the feed it
-      # names only once that feed passed the checks: kept for the update to fetch.
-      if [[ -n $recipe ]]; then
-        jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
-          (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" \
-          > "$recipe" 2>/dev/null || rm -f -- "$recipe"
-      fi
-      follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
-      follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
-      rm -f -- "$answer"
-      if [[ $asked != "$configured" ]]; then
-        set_configured_feed "$asked" || return
-        echo "This Home now follows the update feed its Opensteer account gives: $asked" >&2
-      fi
-      printf '%s\n' "$asked"
-      return
-    fi
-    echo "The Opensteer account's update feed failed the checks; keeping this Home's own." >&2
+    follow_account_portal "$answer" || echo "The account's portal could not be written to config.env." >&2
+    follow_account_app_host_suffix "$answer" || echo "The account's app host suffix could not be written to config.env." >&2
+    jq -ce '.release | select(type == "object") | {version, images}' "$answer" > "$1" 2>/dev/null &&
+      jq -ce '.recipe | select(type == "object" and (.url | type) == "string" and
+        (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))' "$answer" > "$2" 2>/dev/null ||
+      status=1
   else
-    echo "The Opensteer account did not answer for its update feed; using this Home's own." >&2
+    echo 'The Opensteer account did not answer.' >&2
+    status=1
   fi
   rm -f -- "$answer"
-  [[ -z $configured ]] && return 0
-  valid_managed_feed "$configured" || fail "This Home's update feed failed the checks: $configured"
-  printf '%s\n' "$configured"
+  return "$status"
 }
-
-set_configured_feed() { set_config_line OPENSTEER_HOME_RELEASE_MANIFEST_URL "$1"; }
 
 # set_config_line KEY VALUE: config.env's line for KEY becomes KEY='VALUE', by one rename.
 set_config_line() {
@@ -617,13 +598,8 @@ release_change() {
 }
 
 fetch_manifest() {
-  local resolution args=()
-  if [[ ${3:-false} == true ]]; then
-    resolution=$(managed_feed_resolution "$1") || fail 'The Account update feed must resolve only to public HTTPS addresses.'
-    args=(--noproxy '*' --resolve "$resolution")
-  fi
   curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 \
-    "${args[@]}" --connect-timeout 10 --max-time 30 --max-filesize 131072 --output "$2" -- "$1"
+    --connect-timeout 10 --max-time 30 --max-filesize 131072 --output "$2" -- "$1"
 }
 
 release_to_env() {
@@ -787,9 +763,10 @@ check_firewall() { firewall "$1" check; }
 usable_boot_answer() {
   jq -e 'def text: type == "string" and length > 0;
     select(type == "object" and (.release | type) == "object" and (.setupCodeDigest | text) and
+      (has("restoreSnapshot") | not) and
       (if .storage == "disk-snapshots" then
         (.managedHome != null and
-          (has("backup") or has("restoreSnapshot") or has("egress") | not))
+          (has("backup") or has("egress") | not))
        else
         (has("storage") | not) and
         all(.backup.repository, .backup.password, .backup.accessKeyId, .backup.secretAccessKey; text)
@@ -968,7 +945,7 @@ compose_down_home() {
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.
@@ -991,13 +968,13 @@ owns_operator_command() {
 # fetch_recipe URL SHA256 DIRECTORY PINNED: a release from its standalone installer, checked against
 # its SHA-256 and unpacked into the new, empty DIRECTORY without running anything of it: exactly
 # the files its own list names and its version, each a regular file. PINNED (a managed Home)
-# fetches only from public addresses, as the feed does.
+# fetches only from public addresses.
 fetch_recipe() {
   local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=()
   [[ ${#url} -le 2048 && $url =~ ^https://[^@/?#[:space:]]+(/[^?#[:space:]]*)?$ && $sha =~ ^[0-9a-f]{64}$ ]] ||
     { echo 'The release names an invalid recipe.' >&2; return 1; }
   if $pinned; then
-    name=$(managed_feed_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
+    name=$(public_address_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
     args=(--noproxy '*' --resolve "$name")
   fi
   curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \

@@ -37,6 +37,7 @@ import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../pri
 import { useHomeKind } from "../../devices/home-facts.js";
 import { devicesRoute } from "../../devices/device-routes.js";
 import { Notice, InlineFailure } from "../../notice.js";
+import { MoveToCloudComputer } from "../../devices/main-computer-card.js";
 
 export const cloudComputerPath = "/settings/account/cloud-computer";
 
@@ -410,15 +411,16 @@ function ComputerStatus({
             {computer.status.reason ? (
               <span className="card__row-detail">{computer.status.reason}</span>
             ) : null}
+            {computer.transferFrom ? (
+              <span className="card__row-detail">{cloudWords("cloud.move.paying")}</span>
+            ) : null}
             {computer.lapse ? <span className="card__row-detail">{computer.lapse}</span> : null}
           </span>
           {computer.transferFrom ||
           (computer.personalLinux && computer.address && computer.status.tone !== "good") ? (
             <span className="card__row-actions">
               {computer.transferFrom === snapshot.deploymentId ? (
-                <Link className="btn btn--small" to={devicesRoute}>
-                  Open Devices
-                </Link>
+                <MoveToCloudComputer className="btn btn--small" computerId={computer.id} />
               ) : null}
               <button className="btn btn--small" disabled={busy} onClick={onRefresh} type="button">
                 Check status

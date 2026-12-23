@@ -82,7 +82,7 @@ import {
 import { AgentOrb } from "../ui/agent-orb.js";
 import { EdgeFade } from "../ui/edge-fade.js";
 import { GlassSurface } from "../ui/glass.js";
-import { sidebarBottom, sidebarTop } from "../layout.js";
+import { sidebarBottom, sidebarTop, verticalBarHead } from "../layout.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import {
   color,
@@ -360,13 +360,6 @@ const controlGutter = space[16];
 
 /** How far the list stands from the side, before a row's own inset. */
 const listGutter = space[8];
-
-/**
- * Beside iPhone Duo's vertical bar UIKit stands the status items at the head of that column and
- * the screen's own bar items, Menu first, under them. The drawer's Close takes the Menu's place
- * there.
- */
-const railHead = 172;
 
 /** The list fades out under the drawer's head and foot into the glass rather than into a panel. */
 const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
@@ -1142,7 +1135,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             progress={progress}
             style={[
               styles.railHead,
-              { top: Math.max(railHead, top), width: barColumn },
+              { top: Math.max(verticalBarHead, top), width: barColumn },
               physicalSide(barOnRight ? "right" : "left", 0, rtl),
             ]}
           >

@@ -128,7 +128,7 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain("$29.00 a month");
     expect(body).toContain(words(cloudWords("cloud.point.awake.title")));
     expect(body).toContain(
-      words("Tasks and automations assigned to your computer still need it awake."),
+      words("Only those that work with files on your computer need it awake."),
     );
     expect(body).toContain('href="/sign-in?return=%2Fcloud-computer"');
     expect(body).not.toContain("<form");
@@ -158,8 +158,8 @@ describe("Cloud Computer website pages", () => {
     });
     for (const fact of [
       "that computer stays one of your devices",
-      "keep it awake after checkout",
-      "moves automatically when work finishes",
+      "it stays there until you move it",
+      "you choose when",
       "Sign in to your sites and AI accounts again on the Cloud Computer.",
     ])
       expect(body).toContain(words(fact));

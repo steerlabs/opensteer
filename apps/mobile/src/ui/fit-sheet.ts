@@ -1,13 +1,14 @@
 import { createContext, useContext } from "react";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { EdgeInsets } from "../layout.js";
 import { space } from "../theme.js";
 
 /**
- * The window's top safe inset, handed in from outside a presented sheet: inside it the safe area
- * is the sheet's own, whose top is zero.
+ * The window's own safe insets above and below, handed in from outside a presented sheet: inside
+ * it the safe area is the sheet's own, whose top is zero.
  */
-export const SheetWindowTop = createContext<number | null>(null);
+export const SheetWindow = createContext<Pick<EdgeInsets, "bottom" | "top"> | null>(null);
 
 /**
  * The tallest a sheet that fits its contents (`sheetAllowedDetents: "fitToContents"`) lets itself
@@ -21,6 +22,6 @@ export const SheetWindowTop = createContext<number | null>(null);
 export function useFitSheetHeight(): number {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const top = useContext(SheetWindowTop) ?? insets.top;
+  const top = useContext(SheetWindow)?.top ?? insets.top;
   return Math.max(0, window.height - top - space[10]);
 }

@@ -1,0 +1,7 @@
+# A self-hosted Home runs its own browser (the Browser Runtime), and its Runner is pointed at it.
+services:
+  runner:
+    environment:
+      OPENSTEER_BROWSER_RUNTIME_ID: browser-main
+      OPENSTEER_BROWSER_BRIDGE_URL: http://127.0.0.1:4312
+      OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE: /var/lib/opensteer/.secrets/browser_token
