@@ -5918,11 +5918,12 @@ it("wakes the selected connection before waiting on an app-focus directory refre
   }
 });
 
-it.each(["background", "freeze"] as const)(
+it.each(["background", "freeze", "inactive"] as const)(
   "flushes pending drafts and checkpoints on %s without a debounce timer",
   async (event) => {
     const background = new Set<() => void>();
     const freeze = new Set<() => void>();
+    const inactive = new Set<() => void>();
     const flushSavedState = vi.fn();
     const { client, privateFiles } = open(
       testPort({
@@ -5945,6 +5946,10 @@ it.each(["background", "freeze"] as const)(
             freeze.add(listener);
             return () => freeze.delete(listener);
           },
+          onInactive: (listener) => {
+            inactive.add(listener);
+            return () => inactive.delete(listener);
+          },
         },
       },
     );
@@ -5963,7 +5968,7 @@ it.each(["background", "freeze"] as const)(
         },
       );
       expect(await privateFiles.readFile("/private/drafts.json", 16_384)).toBeNull();
-      for (const listener of event === "background" ? background : freeze) listener();
+      for (const listener of { background, freeze, inactive }[event]) listener();
       await edit;
       const stored = (await privateFiles.readFile("/private/drafts.json", 16_384))!;
       expect(new TextDecoder().decode(stored)).toContain("held before suspension");
