@@ -20,7 +20,7 @@ const heldInventories = 256;
  * and one from another boot is not known here.
  */
 export class InventoryHistory<Row extends { readonly id: string }> {
-  readonly #boot = crypto.randomUUID().slice(0, 8);
+  readonly #boot = crypto.randomUUID();
   readonly #held = new Map<string, Inventory<Row>>();
   #latest: Inventory<Row> | undefined;
   #reads = 0;

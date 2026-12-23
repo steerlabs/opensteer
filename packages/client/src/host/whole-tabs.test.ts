@@ -30,7 +30,7 @@ const row = (id: string, title: string, sessionId: string | null = session()): R
 });
 const plain = ({ pageSessions, tabs }: WholeTabs) => ({
   sessions: pageSessions,
-  tabs: Object.fromEntries(tabs.tabs.map((tab) => [tab.tabId, tab])),
+  tabs: tabs.tabs,
   complete: tabs.complete,
 });
 
