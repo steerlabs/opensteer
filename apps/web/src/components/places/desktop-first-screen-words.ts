@@ -19,9 +19,6 @@ export const desktopFirstScreenWords = Object.freeze({
   sameAccount: "Already use Opensteer? Sign in with the same account.",
   /** The title when this Mac's keychain refuses Opensteer. */
   keychainTitle: "Opensteer can’t use this Mac’s keychain",
-  /** What that means and what to do, there and above the list of computers. */
-  keychainDetail:
-    "Opensteer keeps your sign-in in this Mac’s keychain, and the keychain isn’t letting it in. Unlock the login keychain in Keychain Access, or log in at the Mac itself instead of from another computer, then try again.",
   /**
    * The quiet link only the welcome of a build without an account shows, to a self-hosted
    * Opensteer: with an account, a computer is opened by signing in.

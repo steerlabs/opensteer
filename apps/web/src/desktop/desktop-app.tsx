@@ -32,7 +32,6 @@ import {
   type ConnectKind,
   type StartedFrom,
 } from "../components/places/desktop-entry.js";
-import { desktopFirstScreenWords } from "../components/places/desktop-first-screen-words.js";
 import { DeviceRemovedScreen, DeviceSignInScreen } from "../components/devices/device-removed.js";
 import { membershipRecord } from "../components/devices/this-device.js";
 import { observeLocalExecutionStatus } from "./local-execution-status.js";
@@ -956,15 +955,6 @@ export function chooserNotice(
   bridge: Pick<OpensteerDesktopBridge, "cancel" | "checkDeployments" | "select" | "signIn">,
 ): ChooserNotice | null {
   const { account } = snapshot;
-  // Whichever place it was, none opens until the saved sign-in can be read again.
-  if (!account.available && account.status === "error") {
-    return {
-      action: { label: "Try again", run: () => bridge.signIn() },
-      body: desktopFirstScreenWords.keychainDetail,
-      signIn: true,
-      title: desktopFirstScreenWords.keychainTitle,
-    };
-  }
   if (account.status === "authorizing") {
     return {
       // A browser tab can be closed without a word reaching this window, so
@@ -976,6 +966,14 @@ export function chooserNotice(
     };
   }
   if (!place) return null;
+  if (place.source === "account" && !account.available && account.status === "error") {
+    return {
+      action: { label: "Try again", run: () => bridge.signIn() },
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      signIn: true,
+      title: "Couldn’t read your sign-in",
+    };
+  }
   if (place.source === "account" && account.status !== "signed-in") {
     // Selecting first is what lets the sign-in reopen this place by itself.
     const signIn = async () => {

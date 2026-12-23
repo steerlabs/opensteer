@@ -440,11 +440,14 @@ const confirmQuit = parentedQuitQuestion({
   ...quitQuestionWindow,
   focus: () => app.focus({ steal: true }),
 });
+/** What Quit hid before the app had started, for a person who opens it again meanwhile. */
+let putAway: readonly BaseWindow[] = [];
 const quitRouting = new DesktopQuitRouting({
   shutdown,
   confirm: confirmQuit,
   hideWindows: () => {
-    for (const window of BaseWindow.getAllWindows()) window.hide();
+    putAway = BaseWindow.getAllWindows().filter((window) => window.isVisible());
+    for (const window of putAway) window.hide();
   },
   log: reportEvent,
 });
@@ -713,10 +716,13 @@ async function runDesktop(
   // Opened again by hand while it was still starting out of sight.
   let openedAgain = false;
   const openAgain = () => {
+    if (activeMainProcess) return;
     openedAgain = true;
+    quitRouting.openedBeforeStart();
+    for (const window of putAway) if (!window.isDestroyed()) window.showInactive();
   };
-  app.once("activate", openAgain);
-  app.once("second-instance", openAgain);
+  app.on("activate", openAgain);
+  app.on("second-instance", openAgain);
   const opensInSight = () =>
     !quitRouting.quitBeforeStart &&
     (openedAgain ||
@@ -734,7 +740,7 @@ async function runDesktop(
       app
         .getAppMetrics()
         .map(({ pid }) => pid)
-        .filter((pid) => pid !== process.pid),
+        .filter((pid) => pid > 0 && pid !== process.pid),
     signal: shutdown.signal,
   });
   shutdown.signal.throwIfAborted();

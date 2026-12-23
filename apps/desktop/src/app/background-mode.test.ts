@@ -153,6 +153,11 @@ describe("quit routing through the production app menu", () => {
     click(menuItem(routing.actions, "quit"));
     expect(shutdown.requested).toBe(false);
     expect(routing.quitBeforeStart).toBe(true);
+    // Failure mode: opened again while it still starts, it never shows.
+    routing.openedBeforeStart();
+    expect(routing.quitBeforeStart).toBe(false);
+    click(menuItem(routing.actions, "quit"));
+    expect(routing.quitBeforeStart).toBe(true);
   });
 
   it("asks about unknown activity when quitting completely during startup", async () => {

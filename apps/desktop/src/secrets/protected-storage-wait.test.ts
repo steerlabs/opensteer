@@ -25,7 +25,9 @@ function electronStorage() {
   return { key, storage: new VerifiedDesktopSecretCryptography(cryptography) };
 }
 
-function start(input: { readonly inSight?: () => boolean } = {}) {
+function start(
+  input: { readonly inSight?: () => boolean; readonly helpers?: () => readonly number[] } = {},
+) {
   const { key, storage } = electronStorage();
   const answer = Promise.withResolvers<boolean>();
   const shutdown = new AbortController();
@@ -49,7 +51,7 @@ function start(input: { readonly inSight?: () => boolean } = {}) {
     quit,
     log,
     process: Object.assign(host, { kill, pid: 4242, platform: "darwin" as const }),
-    helpers: () => [11, 12],
+    helpers: input.helpers ?? (() => [11, 12]),
     signal: shutdown.signal,
   }).then(settled);
   return {
@@ -127,6 +129,18 @@ it("ends the process at once when it quits while the key is still being read", a
     [12, "SIGKILL"],
     [4242, "SIGKILL"],
   ]);
+  run.key.resolve();
+  await run.waiting;
+});
+
+it("ends itself even where it can't tell its helpers", async () => {
+  const run = start({
+    helpers: () => {
+      throw new Error("no metrics");
+    },
+  });
+  expect(() => run.host.emit("exit", 0)).toThrow("no metrics");
+  expect(run.kill).toHaveBeenCalledExactlyOnceWith(4242, "SIGKILL");
   run.key.resolve();
   await run.waiting;
 });

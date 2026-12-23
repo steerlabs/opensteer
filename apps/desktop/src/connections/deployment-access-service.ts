@@ -822,7 +822,6 @@ export class DeploymentAccessService {
    */
   async retry(): Promise<void> {
     this.#assertActive();
-    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     const attachment = this.#selectedAttachment();
     const selected = this.#selectedDeployment();
     const localRestart = Boolean(
@@ -833,6 +832,7 @@ export class DeploymentAccessService {
     if (!attachment || (!attachment.canRetry() && !localRestart)) {
       throw operationUnavailable("retry");
     }
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     if (localRestart) {
       // The supervisor's ready attaches it, once, through the pending
       // attachment; a Cancel meanwhile clears that intent.

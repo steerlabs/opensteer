@@ -81,7 +81,7 @@ export function DesktopWelcome({
     return (
       <SetupFrame
         art={<Icon className="setup-art-icon" name="key" />}
-        description={desktopFirstScreenWords.keychainDetail}
+        description="Opensteer keeps your sign-in in this Mac’s keychain, and the keychain isn’t letting it in. Unlock the login keychain in Keychain Access, or log in at the Mac itself instead of from another computer, then try again."
         footer={
           <button
             className="btn btn--primary"
@@ -611,6 +611,8 @@ export function DesktopChooser({
   };
   const check = () => run(() => bridge.checkDeployments());
   const account = snapshot.account;
+  // One that couldn't be read says it is unavailable, and signing in is how it is read again.
+  const canSignIn = account.available || account.status === "error";
   // The place this computer is in opens by what it waits on: the sign-in, or another try.
   const open = (row: PlaceRow) => {
     if (!row.current) {
@@ -619,13 +621,13 @@ export function DesktopChooser({
     }
     const selected = snapshot.deployments.find(({ id }) => id === row.id);
     if (selected?.source === "account" && account.status !== "signed-in") {
-      if (account.available && account.status !== "authorizing") run(() => bridge.signIn());
+      if (canSignIn && account.status !== "authorizing") run(() => bridge.signIn());
     } else if (selected?.availableActions.includes("retry")) {
       run(() => bridge.retry());
     }
   };
   const signIn =
-    !notice?.signIn && account.available && account.status !== "signed-in"
+    !notice?.signIn && canSignIn && account.status !== "signed-in"
       ? {
           label: account.status === "authorizing" ? "Finish signing in in your browser" : "Sign in",
           waiting: account.status === "authorizing",

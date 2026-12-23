@@ -1343,6 +1343,48 @@ describe("NativeOAuthManager", () => {
     relaunched.dispose();
   });
 
+  it("refuses to sign out while the credentials are read again, and never half signs out", async () => {
+    const storage = { available: true };
+    const fixture = await managerFixture({ storage });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+    const saved = await fixture.store.load();
+    storage.available = false;
+    const relaunched = fixture.relaunch();
+    await relaunched.initialize();
+    const read = Promise.withResolvers<typeof saved>();
+    vi.spyOn(fixture.store, "load").mockReturnValueOnce(read.promise);
+
+    const recovered = relaunched.state();
+    // Failure mode: it waits, the read brings the session back, and the account is used meanwhile.
+    await expect(relaunched.signOutAccount()).rejects.toMatchObject({
+      failure: { reason: "login-storage-unavailable" },
+    });
+    storage.available = true;
+    read.resolve(saved);
+    await expect(recovered).resolves.toMatchObject({ account: { status: "signed-in" } });
+
+    const leaving = relaunched.signOutAccount();
+    expect(relaunched.accountIdentity()).toBeNull();
+    await leaving;
+    expect((await fixture.store.load()).account).toBeNull();
+    relaunched.dispose();
+  });
+
+  it("reads again after a store that failed before it could even wait", async () => {
+    const fixture = await managerFixture();
+    vi.spyOn(fixture.store, "load").mockImplementationOnce(() => {
+      throw new Error("failed at once");
+    });
+    await fixture.manager.initialize();
+    expect(fixture.manager.credentialStorageFailure()).not.toBeNull();
+    // Failure mode: the failed read is kept as the one under way, and every later one is it.
+    await expect(fixture.manager.state()).resolves.toMatchObject({
+      account: { status: "signed-out" },
+    });
+  });
+
   it("waits for a slow read instead of answering signed out", async () => {
     const fixture = await managerFixture();
     await fixture.manager.initialize();

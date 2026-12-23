@@ -29,12 +29,16 @@ export async function waitForProtectedStorage(options: {
   // would leave a process with no window until macOS answers. Nothing else has started yet but
   // Chromium's helpers, and one whose app is killed can stay behind.
   const leave = () => {
-    for (const pid of [...options.helpers(), options.process.pid]) {
-      try {
-        options.process.kill(pid, "SIGKILL");
-      } catch {
-        // That helper is gone already.
+    try {
+      for (const pid of options.helpers()) {
+        try {
+          options.process.kill(pid, "SIGKILL");
+        } catch {
+          // That helper is gone already.
+        }
       }
+    } finally {
+      options.process.kill(options.process.pid, "SIGKILL");
     }
   };
   options.process.once("exit", leave);

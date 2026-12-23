@@ -1277,8 +1277,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   async signOutAccount(): Promise<DesktopAccountAuthState> {
-    // Not awaited once they are read: the capability below must die within this call.
-    if (this.#storageUnread()) await this.#ensureStorageReady();
+    this.#assertStorageRead();
     this.#removePending((flow) => flow.kind === "account");
     const flowGeneration = this.#advanceAccountFlowGeneration();
     const credential = this.#accountSession?.credential ?? null;
@@ -1332,7 +1331,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   async signOutHost(connection: DeploymentConnection): Promise<HostOAuthState> {
-    if (this.#storageUnread()) await this.#ensureStorageReady();
+    this.#assertStorageRead();
     const deploymentId = connection.authority.document.deploymentId;
     const key = hostAttachmentKey(connection);
     const credential = this.#hostCredential(deploymentId);
@@ -1918,9 +1917,20 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#storageRead !== null || this.#storageError !== null;
   }
 
+  /**
+   * For signing out, which must end the session within the call and so can't wait for a read. While
+   * the credentials can't be read there is no session here to end, and one that a read brought back
+   * meanwhile would outlive the sign-out: it refuses, and is asked for again once they are read.
+   */
+  #assertStorageRead(): void {
+    this.#assertInitialized();
+    if (this.#storageError) throw this.#storageError;
+  }
+
   /** Shared until the credentials are held, and no longer: from then on sign-out must not wait. */
   #readStorage(): Promise<void> {
-    return (this.#storageRead ??= this.#readStorageOnce());
+    // Begun a tick later, so that it is held here before it can end.
+    return (this.#storageRead ??= Promise.resolve().then(() => this.#readStorageOnce()));
   }
 
   async #readStorageOnce(): Promise<void> {

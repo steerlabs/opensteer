@@ -1328,14 +1328,14 @@ it.each([
   }
 });
 
-it("gives a Mac whose keychain refuses a way to try again above the computers it lists", async () => {
+it("gives a computer whose saved sign-in can't be read a way to try again", async () => {
   const joined: DeploymentAccessDeployment = {
     ...accessDeployment("idle"),
     name: "Studio",
     source: "account",
   };
   const access = snapshot({ deployments: [joined] });
-  const refused = {
+  const unread = {
     ...access,
     account: { ...access.account, available: false, status: "error" as const },
   };
@@ -1344,13 +1344,15 @@ it("gives a Mac whose keychain refuses a way to try again above the computers it
   const bridge = { cancel: nothing, checkDeployments: nothing, select: nothing, signIn };
 
   // Failure mode: "Sign in again to keep using Studio", with nothing to press.
-  for (const place of [joined, undefined]) {
-    const notice = chooserNotice(place, refused, bridge);
-    expect(notice?.title).toBe("Opensteer can’t use this Mac’s keychain");
-    expect(notice?.action?.label).toBe("Try again");
-    await notice?.action?.run();
-  }
-  expect(signIn).toHaveBeenCalledTimes(2);
+  const notice = chooserNotice(placeAwaitingSignIn(unread), unread, bridge);
+  expect(notice?.title).toBe("Couldn’t read your sign-in");
+  expect(notice?.action?.label).toBe("Try again");
+  await notice?.action?.run();
+  expect(signIn).toHaveBeenCalledOnce();
+
+  // This computer's own Opensteer needs no sign-in, so nothing stands in front of opening it.
+  const own = { ...accessDeployment("idle"), source: "this-device" as const };
+  expect(chooserNotice(own, unread, bridge)).toBeNull();
 });
 
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
