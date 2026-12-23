@@ -255,8 +255,6 @@ export function BrowserPage(props: {
   readonly onOpenTab: (url: string) => void;
   /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
-  /** Which way the page came from another tab, by tab order; 0 when it opened here. */
-  readonly arrival?: -1 | 0 | 1;
   /** The device the page runs on, where that is not this one. */
   readonly device?: PageDevice | null;
   /** Transient page-level action notices rendered under the top chrome rather than pushing it down. */
@@ -1094,7 +1092,6 @@ export function BrowserPage(props: {
   // The bar is over the page where it is wide, and always while a Thread is beside it.
   const top = regular || pair !== null;
   const { fontScale } = useWindowDimensions();
-  const arrival = props.arrival ?? 0;
   const edge = top ? "top" : "bottom";
   const screenReaderEnabled = useScreenReaderEnabled();
   const keyboardUp = useKeyboardVisible();
@@ -1476,7 +1473,6 @@ export function BrowserPage(props: {
     <AddressCapsule
       place={place}
       acting={acting}
-      arriving={arrival !== 0}
       loading={loading}
       localManager={localManager}
       menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}

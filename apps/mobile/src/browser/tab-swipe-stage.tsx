@@ -22,7 +22,7 @@ import { AppText } from "../ui/primitives.js";
 import { useTabChrome } from "./local-tabs.js";
 import type { PageTone } from "./page-tone.js";
 import { tabSiteLabel } from "./site-label.js";
-import type { Direction, TabSwipe } from "./tab-swipe.js";
+import { SwipeNextContext, type Direction, type TabSwipe } from "./tab-swipe.js";
 
 interface Edges {
   readonly bottom: number;
@@ -159,6 +159,11 @@ export function TabSwipeLayer({
   const beside = shown && slide && (slide.from === tabId || slide.id === tabId) ? slide : null;
   const sliding = beside !== null;
   const waiting = beside !== null && beside.id === tabId && landed !== beside;
+  const next = useMemo(
+    () =>
+      beside === null || beside.id === tabId ? null : { id: beside.id, side: beside.direction },
+    [beside, tabId],
+  );
   const handoff = useMemo<Handoff>(
     () => ({ ...actions, sliding, tone, waiting }),
     [actions, sliding, waiting],
@@ -175,7 +180,7 @@ export function TabSwipeLayer({
           />
         ) : null}
         <View style={styles.current} key="page" pointerEvents="box-none">
-          {children}
+          <SwipeNextContext value={next}>{children}</SwipeNextContext>
         </View>
       </View>
     </SwipeContext>

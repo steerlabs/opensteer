@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { createContext, useCallback, useEffect, useMemo, useRef } from "react";
 import { I18nManager } from "react-native";
 import { usePanGesture } from "react-native-gesture-handler";
 import {
@@ -11,6 +11,15 @@ import {
 import { scheduleOnRN } from "react-native-worklets";
 
 export type Direction = -1 | 0 | 1;
+
+/**
+ * The tab a page is being swiped to, and the side it comes in from (1 the right), for the bar to
+ * bring its address in with it.
+ */
+export const SwipeNextContext = createContext<{
+  readonly id: string;
+  readonly side: number;
+} | null>(null);
 
 /** Physical drag to logical tab order. A flick needs deliberate motion in the same direction. */
 export function tabSwipeDirection(
@@ -124,8 +133,10 @@ export function useAddressSwipe(swipe: TabSwipe) {
       });
     },
   });
+  // As far across its own room as the page is across the screen, so that the address beside it
+  // stands where this one did as the page beside it does.
   const moved = useAnimatedStyle(() => ({
-    transform: [{ translateX: Math.max(-56, Math.min(56, offset.value * 0.48)) }],
+    transform: [{ translateX: `${width > 0 ? (offset.value / width) * 100 : 0}%` }],
   }));
   return { gesture, moved, enabled };
 }

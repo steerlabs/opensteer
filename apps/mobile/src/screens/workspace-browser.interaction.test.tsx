@@ -2352,6 +2352,23 @@ describe("mobile pages", () => {
     }
   });
 
+  it("brings the next tab's address in beside this one's, never a bar without one", async () => {
+    motion.reduced = false;
+    try {
+      const { container } = await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+      const words = () => container.querySelector('[aria-label^="Address, "]')!.textContent;
+      const next = "next.example.com";
+      expect(words()).not.toContain(next);
+      act(() => state.swipe!.onUpdate({ translationX: -34 }));
+      expect(words()).toContain(next);
+      // Let go halfway, only this page's is left.
+      act(() => state.swipe!.onUpdate({ translationX: 45 }));
+      expect(words()).not.toContain(next);
+    } finally {
+      motion.reduced = true;
+    }
+  });
+
   it("keeps the bar over both pages of a swipe, which come in under it", async () => {
     motion.reduced = false;
     try {

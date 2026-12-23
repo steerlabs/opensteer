@@ -1,15 +1,16 @@
 import type { HostClient } from "@opensteer/client/host";
-import { memo, type ReactNode } from "react";
+import { memo, use, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
-import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
-import { useAddressSwipe, type TabSwipe } from "./tab-swipe.js";
+import Animated from "react-native-reanimated";
+import { SwipeNextContext, useAddressSwipe, type TabSwipe } from "./tab-swipe.js";
 import { headerFontScaleLimit, space } from "../theme.js";
 import { HostLine } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
 import { ActivityLine } from "./activity-line.js";
-import { useTabProgress } from "./local-tabs.js";
+import { useTabChrome, useTabProgress } from "./local-tabs.js";
 import { StandingMark, usePageTone } from "./page-tone.js";
+import { pageSite } from "./surface-route.js";
 import { MiniLayer, ShrinkFade, ShrinkLabel, ToolbarCapsule } from "./toolbar.js";
 import type { PhoneBrowserManager } from "../phone-browser/manager.js";
 import { selectTabProgress, usePhoneTabSelector } from "../phone-browser/presentation.js";
@@ -40,8 +41,6 @@ const LoadingProgressLine = memo(function LoadingProgressLine(props: {
  */
 export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly acting: boolean;
-  /** Arrived here from another tab, so the address fades in as the page does. */
-  readonly arriving?: boolean;
   readonly loading: boolean;
   readonly localManager?: PhoneBrowserManager | null;
   readonly menu: ReactNode;
@@ -56,34 +55,10 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly swipe: TabSwipe;
 }): ReactNode {
   const { gesture: swipe, moved, enabled: canSwitch } = useAddressSwipe(props.swipe);
-  const reduceMotion = useReducedMotion();
-  const tone = usePageTone();
+  const beside = use(SwipeNextContext);
   const { site, standing } = props;
   const address = site === null ? "Address" : `Address, ${site}`;
-  const words = (role: "captionMedium" | "secondaryMedium") =>
-    site === null ? (
-      <AppText
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        numberOfLines={1}
-        role={role}
-        style={[styles.siteText, { color: tone.muted }]}
-      >
-        Search or enter address
-      </AppText>
-    ) : (
-      // One line, as a browser's bar: the host plain, giving up its start and keeping the end that
-      // says whose it is. The whole address is in the field it opens.
-      <HostLine
-        centred
-        color={tone.mark}
-        host={site}
-        maxFontSizeMultiplier={headerFontScaleLimit}
-        oneLine
-        role={role}
-        style={styles.siteText}
-      />
-    );
-  const mini = words("captionMedium");
+  const mini = <SiteWords role="captionMedium" site={site} />;
   const miniLine = props.loading ? (
     <ActivityLine inset={space[8]} tone="loading" />
   ) : props.acting || standing === "acting" ? (
@@ -125,11 +100,25 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             style={({ pressed }) => [styles.address, pressed && styles.pressed]}
           >
             <View style={styles.window}>
-              <Animated.View
-                {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
-                style={[styles.site, moved]}
-              >
-                <ShrinkLabel style={styles.label}>{words("secondaryMedium")}</ShrinkLabel>
+              <Animated.View style={[styles.site, moved]}>
+                <ShrinkLabel style={styles.label}>
+                  <SiteWords role="secondaryMedium" site={site} />
+                </ShrinkLabel>
+                {beside === null ? null : (
+                  <View
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                    pointerEvents="none"
+                    style={[
+                      StyleSheet.absoluteFill,
+                      { transform: [{ translateX: `${beside.side * 100}%` }] },
+                    ]}
+                  >
+                    <ShrinkLabel style={styles.label}>
+                      <TabSite hostClient={props.place.hostClient} tabId={beside.id} />
+                    </ShrinkLabel>
+                  </View>
+                )}
               </Animated.View>
             </View>
           </Pressable>
@@ -160,7 +149,40 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   );
 });
 
-const arrive = FadeIn.duration(180);
+/** The site of the tab swiped to, which is the bar's own once its page is in front. */
+function TabSite(props: { readonly hostClient: HostClient; readonly tabId: string }): ReactNode {
+  const tab = useTabChrome(props.hostClient, props.tabId);
+  return <SiteWords role="secondaryMedium" site={pageSite(tab?.url ?? "")} />;
+}
+
+function SiteWords(props: {
+  readonly role: "captionMedium" | "secondaryMedium";
+  readonly site: string | null;
+}): ReactNode {
+  const tone = usePageTone();
+  return props.site === null ? (
+    <AppText
+      maxFontSizeMultiplier={headerFontScaleLimit}
+      numberOfLines={1}
+      role={props.role}
+      style={[styles.siteText, { color: tone.muted }]}
+    >
+      Search or enter address
+    </AppText>
+  ) : (
+    // One line, as a browser's bar: the host plain, giving up its start and keeping the end that
+    // says whose it is. The whole address is in the field it opens.
+    <HostLine
+      centred
+      color={tone.mark}
+      host={props.site}
+      maxFontSizeMultiplier={headerFontScaleLimit}
+      oneLine
+      role={props.role}
+      style={styles.siteText}
+    />
+  );
+}
 
 const styles = StyleSheet.create({
   address: { alignSelf: "stretch", flex: 1, justifyContent: "center", minWidth: 0 },
@@ -170,7 +192,7 @@ const styles = StyleSheet.create({
   siteText: { maxWidth: "100%" },
   // As tall as the bar, which does not centre what a gesture wraps: the capsule is centred here.
   slot: { alignSelf: "stretch", flex: 1, justifyContent: "center", minWidth: 0 },
-  // A swiped address goes out of sight between the menu and Reload, never over them. Up and down it
-  // is free, as the bar shrinks.
+  // A swiped address goes out of sight between the menu and Reload, never over them, as the next
+  // one comes in. Up and down it is free, as the bar shrinks.
   window: { marginVertical: -space[24], overflow: "hidden", paddingVertical: space[24] },
 });

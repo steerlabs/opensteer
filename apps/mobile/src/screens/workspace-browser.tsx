@@ -1490,17 +1490,6 @@ function BrowserTab(props: {
           },
     [deploymentId, elsewhere, navigation],
   );
-  // Which way the page came from the tab before it, by the browser's own order.
-  const shown = useRef<{ readonly arrival: -1 | 0 | 1; readonly tabId: string }>({
-    arrival: 0,
-    tabId,
-  });
-  if (shown.current.tabId !== tabId) {
-    const order = hostClient.getSnapshot().tabs.strip.ordered as readonly string[];
-    const from = order.indexOf(shown.current.tabId);
-    const to = order.indexOf(tabId);
-    shown.current = { arrival: from >= 0 && to >= 0 && to < from ? -1 : 1, tabId };
-  }
   useBrowserPopupFollow(
     hostClient,
     !local && sessionId !== undefined && live && props.presence.interactive
@@ -1574,7 +1563,6 @@ function BrowserTab(props: {
       }
       notices={props.notices}
       presence={props.presence}
-      arrival={shown.current.arrival}
       connected={props.connected}
       device={device}
       hostClient={hostClient}
