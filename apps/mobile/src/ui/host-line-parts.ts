@@ -65,7 +65,10 @@ export type HostLinePlan =
 export function planHostLine(input: {
   readonly parts: HostLineParts;
   readonly room: number;
-  /** Each piece's width as drawn: "before", "after", "scheme", "ellipsis", "kept", "label:<i>". */
+  /**
+   * Each piece's width as drawn: "whole" (the line with nothing given up), "before", "after",
+   * "scheme", "ellipsis", "kept", "label:<i>".
+   */
   readonly width: (piece: string) => number;
   readonly oneLine?: boolean;
 }): HostLinePlan {
@@ -78,8 +81,9 @@ export function planHostLine(input: {
       .slice(dropped)
       .reduce((sum, _label, index) => sum + width(`label:${index + dropped}`), 0) +
     width("kept");
-  if (fits(width("before") + host(0) + width("after")))
-    return { after: "whole", before: true, dropped: 0, kind: "line" };
+  // The whole line is asked for its own width: each piece's is rounded up to a pixel, so together
+  // they come out wider than a line given exactly the room its words take.
+  if (fits(width("whole"))) return { after: "whole", before: true, dropped: 0, kind: "line" };
   if (fits(host(0)))
     return {
       after: width("after") > 0 && room - host(0) >= 3 * width("ellipsis") ? "stump" : "none",

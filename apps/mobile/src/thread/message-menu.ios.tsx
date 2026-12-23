@@ -1,5 +1,5 @@
 import { Button, Host, Menu } from "@expo/ui/swift-ui";
-import { accessibilityLabel, frame, labelStyle, tint } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityLabel, font, frame, labelStyle, tint } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import { color, touchTarget } from "../theme.js";
 import type { MessageMenuProps } from "./message-menu.js";
@@ -18,6 +18,8 @@ export function MessageMenu(props: MessageMenuProps): ReactNode {
         systemImage="ellipsis"
         modifiers={[
           labelStyle("iconOnly"),
+          // One size at every text size, as the Copy glyph beside it is.
+          font({ size: 17 }),
           frame({ minHeight: touchTarget, minWidth: touchTarget }),
           tint(color.mutedDim),
           accessibilityLabel("Message actions"),

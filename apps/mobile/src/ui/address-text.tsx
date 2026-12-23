@@ -146,6 +146,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
   const pieces = useMemo(
     () =>
       [
+        ["whole", `${before}${host}${after}`],
         ["before", before],
         ["after", after],
         ["scheme", parts.scheme],
@@ -153,7 +154,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
         ["kept", parts.kept],
         ...parts.labels.map((label, index) => [`label:${index}`, label] as const),
       ].filter(([, words]) => words !== "") as [string, string][],
-    [after, before, parts],
+    [after, before, host, parts],
   );
   const [room, setRoom] = useState<number | null>(null);
   const [widths, setWidths] = useState<Readonly<Record<string, number>>>({});

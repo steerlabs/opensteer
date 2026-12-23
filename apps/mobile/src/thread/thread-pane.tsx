@@ -70,6 +70,7 @@ import {
   type EarlierPageState,
   type MessageEntry,
   type RequesterLink,
+  type NamedPlace,
   type TabDestination,
   type ThreadActivityIndicator,
   type TranscriptGroup,
@@ -1118,9 +1119,14 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [hostClient, openPlace, showTab],
   );
   const appTabs = useMemo<TranscriptAppTabs>(() => ({ show: showTabHere }), [showTabHere]);
+  const listPlaces = useCallback(
+    (places: readonly NamedPlace[]) =>
+      navigation.navigate("ReplyPlaces", { deploymentId, places, threadId }),
+    [deploymentId, navigation, threadId],
+  );
   const surfaces = useMemo<TranscriptSurfaces>(
-    () => ({ hostClient, threadId, turns: surfaceTurns, open: openSurface }),
-    [hostClient, openSurface, surfaceTurns, threadId],
+    () => ({ hostClient, list: listPlaces, open: openSurface, threadId, turns: surfaceTurns }),
+    [hostClient, listPlaces, openSurface, surfaceTurns, threadId],
   );
   /** Quotes a reply into this conversation's own composer, unsent. */
   const replyWith = useCallback(
