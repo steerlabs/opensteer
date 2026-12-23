@@ -8,6 +8,10 @@ import { DictationBar } from "./controls.js";
 
 // Voice's controls reach native modules that cannot load here; these tests are not about voice.
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null, VoiceMic: () => null }));
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutGestures,
+);
 vi.mock("react-native-reanimated", async () => {
   const { View } = await import("react-native");
   return {

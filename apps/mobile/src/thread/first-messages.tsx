@@ -28,7 +28,8 @@ export function FirstMessages(props: {
   // The tabs and apps on a message are named, and open, as they do in the task it becomes.
   const open = useOpenPlace(props.deploymentId);
   const surfaces = useMemo<TranscriptSurfaces>(
-    () => ({ hostClient, open, threadId: null }),
+    // What a reply used is listed; nobody has replied here yet.
+    () => ({ hostClient, list: noop, open, threadId: null }),
     [hostClient, open],
   );
   const entries = useMemo(() => rows.map((row) => localRow(row, userId)), [rows, userId]);
