@@ -95,7 +95,12 @@ import type { SavedDeviceTabs } from "./device-tabs.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
-import { BrowserSurfaceIdSchema, type Tab, type TabId } from "@opensteer/core";
+import {
+  type BrowserSessionId,
+  BrowserSurfaceIdSchema,
+  type Tab,
+  type TabId,
+} from "@opensteer/core";
 import { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPreferencesStorage } from "./browser-preferences.js";
 import { computerViewMethods } from "./computer-views.js";
@@ -483,6 +488,14 @@ export class HttpHostClient {
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
+  /**
+   * Each open page as the Host's inventory last had it, with the session it runs in. Every read
+   * offers them all again: one set aside for a command's answer is not told of twice.
+   */
+  readonly #inventoryPages = new Map<
+    string,
+    { readonly tab: Tab; readonly sessionId: BrowserSessionId }
+  >();
   /** Page sessions hinted by the catalog or an open command, invalidatable on a stale target. */
   readonly #resourceBoundPages = new Map<string, string>();
   /** Resource bindings rejected as stale (tabId -> rejected sessionIds) so in-flight reads cannot reinstall them. */
@@ -2233,6 +2246,7 @@ export class HttpHostClient {
     this.#computerViews.clear();
     this.#ownerViews.clear();
     this.#pageSessions.clear();
+    this.#inventoryPages.clear();
     this.#resourceBoundPages.clear();
     this.#rejectedResourceBindings.clear();
     this.#viewers.clear();
@@ -2959,54 +2973,55 @@ export class HttpHostClient {
     const addedSessions: BrowserSessionSummary[] = [];
     const knownSessions = new Set(this.#snapshot.browserSessions.map((session) => session.id));
     let bindingChanged = false;
+    if (!removed) this.#inventoryPages.clear();
+    for (const tabId of [...(removed ?? []), ...rows.keys()]) this.#inventoryPages.delete(tabId);
     for (const page of pages) {
-      if (page.kind !== "tab" || !page.pageSessions) continue;
-      for (const [tabId, sessionId] of Object.entries(page.pageSessions)) {
+      if (page.kind !== "tab") continue;
+      for (const [tabId, sessionId] of Object.entries(page.pageSessions ?? {})) {
         const tab = rows.get(tabId as TabId);
-        if (!tab || tab.kind !== "page" || tab.state !== "open") continue;
-        if (this.#rejectedResourceBindings.get(tabId)?.has(sessionId)) continue;
-        const activatedEpoch = this.#activatedPageEpoch.get(tabId);
-        if (activatedEpoch !== undefined && activatedEpoch > this.#currentTabReadEpoch) {
-          // Set aside for the activation, which may be the older of the two.
-          if (this.#pageSessions.get(tabId) !== sessionId) this.#resources.readWhole("tab");
-          continue;
-        }
-        if (activatedEpoch !== undefined) this.#activatedPageEpoch.delete(tabId);
-        const existing = this.#viewers.get(tabId, this.#snapshot.machines);
-        const same =
-          existing?.kind === "page" &&
-          existing.sessionId === sessionId &&
-          existing.surfaceId === tabId;
-        if (this.#pageSessions.get(tabId) !== sessionId) {
-          this.#pageSessions.set(tabId, sessionId);
-          bindingChanged = true;
-        }
-        if (!same) {
-          this.#viewers.set(tabId, {
-            kind: "page",
-            sessionId,
-            surfaceId: BrowserSurfaceIdSchema.parse(tabId),
-          });
-          this.#resourceBoundPages.set(tabId, sessionId);
-          bindingChanged = true;
-        }
-        if (!knownSessions.has(sessionId)) {
-          knownSessions.add(sessionId);
-          addedSessions.push({
-            id: sessionId,
-            access: "read-write",
-            attachedRunIds: [],
-            dialog: null,
-            error: null,
-            origin: "person",
-            placement: { kind: "runner", runnerId: tab.computer.computerId },
-            profileId: tab.profile?.profileId ?? null,
-            runtimeId: sessionId,
-            state: "ready",
-            viewerError: null,
-            viewerState: "disconnected",
-          });
-        }
+        if (tab?.kind === "page" && tab.state === "open")
+          this.#inventoryPages.set(tabId, { tab, sessionId });
+      }
+    }
+    for (const [tabId, { sessionId, tab }] of this.#inventoryPages) {
+      if (this.#rejectedResourceBindings.get(tabId)?.has(sessionId)) continue;
+      const activatedEpoch = this.#activatedPageEpoch.get(tabId);
+      if (activatedEpoch !== undefined && activatedEpoch > this.#currentTabReadEpoch) continue;
+      if (activatedEpoch !== undefined) this.#activatedPageEpoch.delete(tabId);
+      const existing = this.#viewers.get(tabId, this.#snapshot.machines);
+      const same =
+        existing?.kind === "page" &&
+        existing.sessionId === sessionId &&
+        existing.surfaceId === tabId;
+      if (this.#pageSessions.get(tabId) !== sessionId) {
+        this.#pageSessions.set(tabId, sessionId);
+        bindingChanged = true;
+      }
+      if (!same) {
+        this.#viewers.set(tabId, {
+          kind: "page",
+          sessionId,
+          surfaceId: BrowserSurfaceIdSchema.parse(tabId),
+        });
+        this.#resourceBoundPages.set(tabId, sessionId);
+        bindingChanged = true;
+      }
+      if (!knownSessions.has(sessionId)) {
+        knownSessions.add(sessionId);
+        addedSessions.push({
+          id: sessionId,
+          access: "read-write",
+          attachedRunIds: [],
+          dialog: null,
+          error: null,
+          origin: "person",
+          placement: { kind: "runner", runnerId: tab.computer.computerId },
+          profileId: tab.profile?.profileId ?? null,
+          runtimeId: sessionId,
+          state: "ready",
+          viewerError: null,
+          viewerState: "disconnected",
+        });
       }
     }
     if (complete) {

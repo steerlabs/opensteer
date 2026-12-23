@@ -864,7 +864,7 @@ export const Composer = memo(function Composer(props: {
         files={{ computer: choice.runnerLabel, place: { threadId } }}
         hostClient={hostClient}
         onPlace={(place) => places.add([place])}
-        placeSection={(query) => placeReferenceSection(places, query)}
+        placeSection={(open, query) => placeReferenceSection(places, open, query)}
         text={
           focused && !dictating && !disabled && !textHidden && !answering ? displayedText : null
         }

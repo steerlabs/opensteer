@@ -359,14 +359,20 @@ describe("+ and @ on a phone", () => {
     const drafts = await draftStore();
     const linear = pages.find((place) => place.title === "Q4 roadmap – Linear")!;
     const draft = await places({ client, drafts });
-    const section = placeReferenceSection(draft.current, "roadmap");
+    const section = placeReferenceSection(
+      draft.current,
+      placeList(client.getSnapshot()),
+      "roadmap",
+    );
     expect(section.title).toBe("Places");
     // Named as a person reads it: the site's own name is the row's mark already.
     expect(section.rows).toMatchObject([{ kind: "place", label: "Q4 roadmap", place: linear }]);
     await act(async () => {
       await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [pagePart(linear)]);
     });
-    expect(placeReferenceSection(draft.current, "roadmap").rows).toEqual([]);
+    expect(
+      placeReferenceSection(draft.current, placeList(client.getSnapshot()), "roadmap").rows,
+    ).toEqual([]);
   });
 });
 

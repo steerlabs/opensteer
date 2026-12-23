@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { InventoryHistory } from "./inventory-history.js";
+import { inventoryChangesMaxRows, InventoryHistory } from "./inventory-history.js";
 
 /*
  * What can go wrong: a reader that is told only what changed ends up holding something the Host
@@ -47,6 +47,17 @@ it("knows no inventory of another boot, nor one long past", () => {
   for (let at = 0; at < 300; at++) latest = history.record([{ ...row("a"), at }]);
   expect(history.at(old.state)).toBeUndefined();
   expect(history.changes(old.state, latest)).toBeUndefined();
+});
+
+it("answers with nothing to go on when too much changed, whichever way", () => {
+  const history = new InventoryHistory<Row>();
+  const rows = (count: number) => Array.from({ length: count }, (_, at) => row(`t${at}`));
+  const empty = history.record([]);
+  const most = history.record(rows(inventoryChangesMaxRows));
+  expect(history.changes(empty.state, most)?.changed).toHaveLength(inventoryChangesMaxRows);
+  const more = history.record(rows(inventoryChangesMaxRows + 1));
+  expect(history.changes(empty.state, more)).toBeUndefined();
+  expect(history.changes(more.state, history.record([]))).toBeUndefined();
 });
 
 it("leaves every reader with exactly what the Host holds, however far behind each one fell", () => {

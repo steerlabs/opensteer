@@ -273,6 +273,19 @@ describe("how many tabs an agent works in", () => {
     expect(shared.count()).toBe(1);
   });
 
+  it("never counts a tab before the list of open tabs has it", () => {
+    const { act, count, store } = client([]);
+    act("tab-new", hotels);
+    store.changeRows([tabOf("tab-new", [{ taskId: hotels }])], [], true);
+    expect(store.strip.ordered).toEqual([]);
+    expect(count()).toBe(0);
+    store.replaceLayout({
+      revision: 2,
+      items: [{ kind: "tab", tabId: TabIdSchema.parse("tab-new") }],
+    });
+    expect(count()).toBe(1);
+  });
+
   it("looks only at the tabs agents act in, however many are open", () => {
     const { act, count, store } = client(
       Array.from({ length: 1_000 }, (_, at) =>
@@ -281,11 +294,9 @@ describe("how many tabs an agent works in", () => {
     );
     act("tab-500", hotels);
     const rows = vi.spyOn(store, "rows", "get");
-    const strip = vi.spyOn(store.strip, "ordered", "get");
     const looked = vi.spyOn(store, "get");
     expect(count()).toBe(1);
     expect(looked).toHaveBeenCalledTimes(1);
     expect(rows).not.toHaveBeenCalled();
-    expect(strip).not.toHaveBeenCalled();
   });
 });

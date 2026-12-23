@@ -755,6 +755,62 @@ describe("a device's own copy of the tabs", () => {
     expect(shown.deviceTabs!.saved()).toEqual(store.deviceTabs!.saved());
   });
 
+  it("keeps a tab opened again elsewhere, whose row came before the layout that has it", () => {
+    const store = new TabStore();
+    store.seed(list(1, page("a"), page("b")));
+    store.applyCommand({ layout: layout(2, "b"), closed: [page("a").tabId] });
+    expect(store.strip.ordered).toEqual(["b"]);
+    const again = page("a", { generation: 2 });
+    store.changeRows([again], [], true);
+    store.replaceLayout(layout(3, "a", "b"));
+    // Nothing of it changes any more, so no later read tells of it again.
+    store.changeRows([page("b", { title: "Changed" })], [], true);
+    expect(store.strip.ordered).toEqual(["a", "b"]);
+    expect(store.get("a")).toEqual(again);
+  });
+
+  it("takes a close the Host answered for the Host's own word, which a later one may replace", () => {
+    const store = new TabStore();
+    store.seed(list(1, page("a")));
+    store.markLocalClosed(page("a").tabId);
+    store.applyCommand({ layout: layout(2), closed: [page("a").tabId] });
+    expect(store.strip.ordered).toEqual([]);
+    // The layout without it was never read: the tab was open again by then.
+    store.replaceLayout(layout(3, "a"));
+    store.changeRows([page("a", { generation: 2 })], [], true);
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("does not show a tab whose close was answered while its row is still held", () => {
+    const store = new TabStore();
+    store.seed(list(1, page("a"), page("b")));
+    store.applyCommand({ layout: layout(2, "b"), closed: [page("a").tabId] });
+    store.replaceLayout(layout(2, "b"));
+    expect(store.get("a")).toBeUndefined();
+    store.changeRows([], ["a"], true);
+    expect([...store.rows.keys()]).toEqual(["b"]);
+  });
+
+  it("never takes what this phone kept for what the Host sent, however late it is read", () => {
+    const store = makeStore();
+    store.seed(list(1));
+    store.markInventoryStale();
+    store.restoreDeviceTabs({ tabs: [page("a")], layout: layout(5, "a"), records: [] });
+    store.replaceLayout(layout(7, "b"));
+    store.changeRows([page("b")], [], true);
+    expect([...store.rows.keys()]).toEqual(["b"]);
+  });
+
+  it("tells whoever began to look while a read was on its way that it landed", () => {
+    const store = new TabStore();
+    store.seed(list(1, page("a")));
+    store.markInventoryStale();
+    const heard = vi.fn(() => store.syncing);
+    store.subscribe(heard);
+    store.changeRows([], [], true);
+    expect(heard).toHaveReturnedWith(false);
+  });
+
   it("works out what is kept of a tab once, not again at every save", () => {
     const store = makeStore();
     const names = Array.from({ length: 300 }, (_, at) => `tab-${at}`);

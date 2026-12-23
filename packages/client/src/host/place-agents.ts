@@ -124,8 +124,11 @@ export function actingTabCount(
 ): number {
   // One read of each field: a snapshot counts every read as interest in it.
   const { agentLive, browserProfiles, tabs } = client.getSnapshot();
+  // A tab still on its way into the list is not one of the open tabs yet.
   const occupants = (tabId: string) =>
-    placeByKey({ browserProfiles, tabs }, tabId)?.occupants ?? [];
+    (tabs.strip.ordered as readonly string[]).includes(tabId)
+      ? (placeByKey({ browserProfiles, tabs }, tabId)?.occupants ?? [])
+      : [];
   const acting = new Set<string>();
   for (const key of client.activePlaces())
     if (actingOccupants(occupants(key), client.placeActivity(key)).some((each) => each.acting))

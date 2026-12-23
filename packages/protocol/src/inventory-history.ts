@@ -7,6 +7,9 @@ export interface Inventory<Row> {
   readonly rows: readonly Row[];
 }
 
+/** Past this many changed or removed rows, a reader is sent the inventory itself. */
+export const inventoryChangesMaxRows = 100;
+
 /** How many inventories back a reader can be and still be told only what changed. */
 const heldInventories = 256;
 
@@ -43,13 +46,19 @@ export class InventoryHistory<Row extends { readonly id: string }> {
     return this.#held.get(state);
   }
 
-  /** What takes a reader from `since` to `inventory`, or undefined when `since` is not known. */
+  /**
+   * What takes a reader from `since` to `inventory`, or undefined when `since` is not known or too
+   * much changed: the reader is then sent the inventory itself.
+   */
   changes(since: string, inventory: Inventory<Row>) {
     const held = this.#held.get(since);
     if (!held) return undefined;
     const before = new Map(held.rows.map((row) => [row.id, row]));
     const changed = inventory.rows.filter((row) => before.get(row.id) !== row);
     for (const { id } of inventory.rows) before.delete(id);
-    return { changed, removed: [...before.keys()] };
+    const removed = [...before.keys()];
+    return Math.max(changed.length, removed.length) > inventoryChangesMaxRows
+      ? undefined
+      : { changed, removed };
   }
 }

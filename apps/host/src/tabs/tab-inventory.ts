@@ -8,10 +8,7 @@ import {
 } from "@opensteer/core";
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import { InventoryHistory } from "@opensteer/protocol/inventory-history";
-import {
-  personalResourceChangesMaxRows,
-  PersonalResourceDetailSchema,
-} from "@opensteer/protocol/resources";
+import { PersonalResourceDetailSchema } from "@opensteer/protocol/resources";
 import {
   fitsResourcePage,
   readResourceCursor,
@@ -130,11 +127,7 @@ export class TabInventory {
     }
     const changes =
       input.since === undefined ? undefined : reads.history.changes(input.since, inventory);
-    if (
-      changes &&
-      changes.changed.length <= personalResourceChangesMaxRows &&
-      changes.removed.length <= personalResourceChangesMaxRows
-    ) {
+    if (changes) {
       const answer = {
         revision,
         data: rowData(changes.changed, true),

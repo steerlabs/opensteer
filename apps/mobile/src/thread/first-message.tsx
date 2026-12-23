@@ -713,7 +713,7 @@ export function FirstMessageComposer(props: {
               }
               hostClient={props.hostClient}
               onPlace={(place) => places?.add([place])}
-              placeSection={(query) => placeReferenceSection(places, query)}
+              placeSection={(open, query) => placeReferenceSection(places, open, query)}
               text={fieldFocused && !dictating && !started ? displayedText : null}
               threadId={null}
             />

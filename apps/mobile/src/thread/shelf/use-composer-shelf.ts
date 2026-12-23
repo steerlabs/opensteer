@@ -63,7 +63,7 @@ export interface ShelfPlace {
  *
  * Agents change tabs all day, and the whole bar is drawn again with what this
  * gives, so it follows only the places the draft holds. Whatever offers the
- * others (`+`, `@`, the sheet) reads them itself.
+ * others (`+`, `@`, the sheet) follows them itself.
  */
 export interface DraftPlaces {
   readonly hostClient: HostClient | null;

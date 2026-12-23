@@ -188,11 +188,6 @@ export class PersonalResourceReads implements PersonalResourcePort {
     this.#installed.delete(kind);
   }
 
-  /** Not all of a read could be taken in: the next is of the whole inventory, which tells it again. */
-  readWhole(kind: PersonalResourceKind) {
-    this.#states.delete(kind);
-  }
-
   /** A reader (a mounted selection, a subscription): what it reads stays watched while it is open. */
   interest(): ResourceInterest {
     const held = new Map<PersonalResourceKind, () => void>();

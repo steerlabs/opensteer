@@ -83,14 +83,17 @@ export function placeLabel(place: PlaceItem): string {
 /**
  * `@`'s places: those the message does not include yet, narrowed by what was
  * typed after the `@`. Picking one includes it, as `+` does, rather than
- * writing its name into the words. Read as the person types, like the rest of
- * what `@` offers.
+ * writing its name into the words.
  */
-export function placeReferenceSection(places: DraftPlaces | null, query: string): ReferenceSection {
+export function placeReferenceSection(
+  places: DraftPlaces | null,
+  open: readonly PlaceItem[],
+  query: string,
+): ReferenceSection {
   const rows: ReferenceRow[] =
-    places === null || places.hostClient === null
+    places === null
       ? []
-      : pickablePlaces(placeList(places.hostClient.getSnapshot()), query)
+      : pickablePlaces(open, query)
           .filter((place) => !places.includes(place))
           .map((place) => ({
             key: `place:${place.key}`,

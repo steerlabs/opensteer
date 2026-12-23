@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, PlaceItem, TabStore } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import type { FileSearchAnswer, HarnessCommand } from "@opensteer/protocol";
@@ -122,6 +122,42 @@ it("lists the engine's commands only where a slash opens the message", () => {
   expect(replace).not.toHaveBeenCalled();
   expect(written).toHaveBeenCalledWith({ start: 0, end: 4 }, "/review ");
   draw("see /");
+  expect(labels()).toEqual([]);
+});
+
+it("offers places only while they are open, and follows no tab before an at sign", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  const tabs = client.getSnapshot().tabs as unknown as TabStore;
+  const offered = vi.fn((open: readonly PlaceItem[], query: string) => ({
+    rows: open
+      .filter(({ title }) => title.toLowerCase().includes(query))
+      .map((place) => ({ key: place.key, kind: "place" as const, label: place.title, place })),
+    title: "Places",
+  }));
+  const draw = (text: string) =>
+    act(() =>
+      root.render(
+        <ComposerPicker
+          caret={text.length}
+          commands={commands}
+          editor={{ current: null }}
+          files={null}
+          hostClient={client}
+          onPlace={() => {}}
+          placeSection={offered}
+          text={text}
+          threadId={null}
+        />,
+      ),
+    );
+  const page = [...tabs.rows.values()].find(({ title }) => title.includes("roadmap"))!;
+  draw("Read the ");
+  act(() => tabs.changeRows([{ ...page, title: "The roadmap" }], [], true));
+  expect(offered).not.toHaveBeenCalled();
+  draw("Read the @roadmap");
+  expect(labels()).toEqual(["The roadmap"]);
+  // Closed on another device while the person looks at it.
+  act(() => tabs.changeRows([], [page.tabId], true));
   expect(labels()).toEqual([]);
 });
 

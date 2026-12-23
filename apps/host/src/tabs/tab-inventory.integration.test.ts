@@ -30,15 +30,15 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
   let opened = 0;
 
   const binding = (tabId: TabId) => ({ lineageId: sessionId, sessionId, surfaceId: tabId });
-  async function open() {
-    const id = TabIdSchema.parse(`bsf_${String(opened++).padStart(4, "0")}`);
+  async function open(name = `bsf_${String(opened++).padStart(4, "0")}`) {
+    const id = TabIdSchema.parse(name);
     await store.recordPage({
       id,
       computerId: await host.store.requireSelfDeviceId(host.hostingComputerId),
       ownerId: host.ownerId,
       kind: "page",
       title: `Page ${id}`,
-      url: `https://${id.replace("_", "-")}.test/`,
+      url: `https://${id.replace("_", "-").slice(0, 40)}.test/`,
       openedBy: "person",
       pageBinding: binding(id),
     });
@@ -120,6 +120,13 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
     const both = await read({ since: state! });
     expect(new Set(tabs(both).map(({ tabId }) => tabId))).toEqual(new Set([renamed, added]));
     expect(both.removed).toEqual([gone]);
+  });
+
+  it("tells of a closed tab however long its ID is", async () => {
+    const id = await open(`bsf_${"a".repeat(508)}`);
+    const { state } = (await readWhole())[0]!;
+    await close(id);
+    expect((await read({ since: state! })).removed).toEqual([id]);
   });
 
   it("serves the rest of the list a read began with, whatever changes meanwhile", async () => {

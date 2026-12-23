@@ -128,8 +128,14 @@ function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
  * authoritative Host `layout.revision`, and cleanly merge/clear as Host confirms.
  */
 export class TabStore implements TabsReadModel {
-  /** The Host's inventory as last read. Never an answer to a command, nor anything local. */
-  #hostRows: ReadonlyMap<TabId, Tab> = new Map();
+  /**
+   * The Host's inventory as last read, or null until one was. A read may tell only what changed
+   * since the one before, so nothing but a read ever changes these: an answer to a command, what
+   * this phone kept, and what is under way here are all laid over them.
+   */
+  #hostRows: ReadonlyMap<TabId, Tab> | null = null;
+  /** What this phone kept of them, shown until the Host's own are read. */
+  #savedRows: ReadonlyMap<TabId, Tab> = new Map();
   #hostLayout: TabLayout = emptyLayout;
   #ahead: { layout: TabLayout; rows: Map<TabId, Tab> } | null = null;
   #authoritativeRows: ReadonlyMap<TabId, Tab> = new Map();
@@ -138,8 +144,11 @@ export class TabStore implements TabsReadModel {
   /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
   readonly #localClosed = new Map<TabId, number>();
   readonly #replacements = new Map<TabId, TabId>();
-  /** Rows a command answered with, each shown in place of the Host's until the rows are read again. */
-  readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
+  /**
+   * What answers to commands said of rows: a row, or that it closed. Each is shown in place of the
+   * Host's until the rows are read again.
+   */
+  readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab | undefined }>();
   /** A phone's own tabs. Any other device has none, and the Home's list is all there is. */
   deviceTabs: DeviceTabs | undefined;
 
@@ -159,17 +168,21 @@ export class TabStore implements TabsReadModel {
   /** Shows what this phone saved until the Home answers, and never in place of what it sent. */
   restoreDeviceTabs(saved: SavedTabs, deviceId?: DeviceId | null): void {
     this.deviceTabs?.restore(saved, deviceId);
-    if (!this.#hostRows.size && !this.#complete) this.#setHostRows(saved.tabs);
+    if (!this.#hostRows) this.#savedRows = new Map(saved.tabs.map((tab) => [tab.tabId, tab]));
     // Any layout the Home sends is newer than revision 0.
     if (!this.#hostLayout.revision) this.#hostLayout = { revision: 0, items: saved.layout.items };
     this.#publish();
   }
 
+  get #baseRows(): ReadonlyMap<TabId, Tab> {
+    return this.#hostRows ?? this.#savedRows;
+  }
   /** A row read again unchanged stays the very row it was: nothing drawn from it is drawn again. */
   #setHostRows(rows: Iterable<Tab>): void {
+    const base = this.#baseRows;
     const next = new Map<TabId, Tab>();
     for (const tab of rows) {
-      const held = this.#hostRows.get(tab.tabId);
+      const held = base.get(tab.tabId);
       next.set(tab.tabId, held && sameTabFields(held, tab) ? held : tab);
     }
     this.#hostRows = next;
@@ -412,7 +425,7 @@ export class TabStore implements TabsReadModel {
         this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
       for (const tab of effect.tabs ?? []) {
         if (!members.has(tab.tabId)) continue;
-        const base = this.#hostRows.get(tab.tabId);
+        const base = this.#baseRows.get(tab.tabId);
         const known = this.#authoritativeRows.get(tab.tabId);
         const older = (known?.generation ?? 1) < (tab.generation ?? 1);
         if (known && !older && known.updatedAt > tab.updatedAt) continue;
@@ -435,12 +448,19 @@ export class TabStore implements TabsReadModel {
         this.#localClosed.set(id, effect.layout.revision);
       else this.#localClosed.delete(id);
     }
-    for (const id of acknowledged) {
+    this.#acknowledgeClosed(acknowledged, effect.layout);
+    this.#publish();
+  }
+
+  /** The Host closed these: its own list says so from here on, and says it if one opens again. */
+  #acknowledgeClosed(tabIds: readonly TabId[], layout: TabLayout): void {
+    if (!this.#localClosed.size) return;
+    const members = new Set(tabLayoutIds(layout));
+    for (const id of tabIds) {
       const barrier = this.#localClosed.get(id);
-      if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
+      if (barrier !== undefined && barrier <= layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
-    this.#publish();
   }
 
   /** Clears a pending local-close mask (for example when a non-Guest tab is reopened). */
@@ -478,26 +498,24 @@ export class TabStore implements TabsReadModel {
 
   /** The rows that changed since the ones held, and the tabs now gone. Every other row stands. */
   changeRows(changed: readonly Tab[], removed: readonly string[], complete: boolean): void {
-    const rows = new Map(this.#hostRows);
+    const rows = new Map(this.#hostRows ?? []);
     for (const tabId of removed) rows.delete(tabId as TabId);
     for (const tab of changed) rows.set(tab.tabId, tab);
     this.replaceRows([...rows.values()], complete);
   }
 
   /**
-   * A read of the layout alone, judged against the last one read. What a command's answer said of a
-   * row stands until the rows are read, but never becomes what the Host sent: a later read tells
-   * only what changed since that.
+   * A read of the layout alone, judged against the last one read. It confirms the layout a command
+   * answered with; what that answer said of the rows stands until they are read too.
    */
   replaceLayout(layout: TabLayout): boolean {
     if (layout.revision < this.#hostLayout.revision) return false;
-    const rows = new Map<TabId, Tab>();
-    for (const [tabId, tab] of this.#authoritativeRows) {
-      const base = this.#hostRows.get(tabId);
-      if (base) rows.set(tabId, base);
-      if (base !== tab) this.#syncedRows.set(tabId, { base, tab });
-    }
-    this.#hostRows = rows;
+    const rows = this.#baseRows;
+    const shown = this.#authoritativeRows;
+    for (const [id, tab] of shown)
+      if (rows.get(id) !== tab) this.#syncedRows.set(id, { base: rows.get(id), tab });
+    for (const [id, base] of rows)
+      if (!shown.has(id)) this.#syncedRows.set(id, { base, tab: undefined });
     this.#hostLayout = layout;
     this.#publish();
     return true;
@@ -505,11 +523,13 @@ export class TabStore implements TabsReadModel {
 
   /**
    * The Host has moved past the rows held, and a read of the change is on its way. Whoever asks now
-   * whether a tab is gone hears that it is not known; nothing on screen changes until the rows do.
+   * whether a tab is gone hears that it is not known. Nobody is told: nothing on screen changes
+   * until that read lands, which everyone hears of.
    */
   markInventoryStale(): void {
     this.#complete = false;
     this.#syncing = true;
+    this.#status = { complete: false, syncing: true };
   }
 
   /**
@@ -526,7 +546,9 @@ export class TabStore implements TabsReadModel {
       for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
       this.#ahead = { layout: effect.layout, rows };
     }
-    if (newer || this.deviceTabs?.changed) this.#publish();
+    const masked = this.#localClosed.size;
+    this.#acknowledgeClosed(effect.closed ?? [], effect.layout);
+    if (newer || masked !== this.#localClosed.size || this.deviceTabs?.changed) this.#publish();
     return newer && this.#layout.revision === effect.layout.revision;
   }
 
@@ -540,7 +562,8 @@ export class TabStore implements TabsReadModel {
     if (samePerson) this.deviceTabs?.forgetHome();
     else this.deviceTabs?.clear();
     this.#authoritativeRows = new Map();
-    this.#hostRows = new Map();
+    this.#hostRows = null;
+    this.#savedRows = new Map();
     this.#hostLayout = emptyLayout;
     this.#complete = false;
     this.#syncing = true;
@@ -549,7 +572,7 @@ export class TabStore implements TabsReadModel {
 
   /** The Home's list: what it sent, and what its answers to commands are ahead of that with. */
   #homeList() {
-    const base = this.#hostRows;
+    const base = this.#baseRows;
     const hostLayout = this.#hostLayout;
     if (this.#ahead && this.#ahead.layout.revision <= hostLayout.revision) this.#ahead = null;
     const authoritativeLayout = this.#ahead?.layout ?? hostLayout;
@@ -566,8 +589,11 @@ export class TabStore implements TabsReadModel {
     if (this.#syncedRows.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const [id, synced] of this.#syncedRows) {
-        if (base.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
-        else authoritativeRows.set(id, synced.tab);
+        const { tab } = synced;
+        if (base.get(id) !== synced.base || members.has(id) !== (tab !== undefined))
+          this.#syncedRows.delete(id);
+        else if (tab) authoritativeRows.set(id, tab);
+        else authoritativeRows.delete(id);
       }
     }
     // A reconnect can send only a prefix. Losing a known row here tells the native

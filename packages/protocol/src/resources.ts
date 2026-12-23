@@ -1,3 +1,4 @@
+import { inventoryChangesMaxRows } from "./inventory-history.js";
 import { BrowserExitViewSchema } from "@opensteer/control-plane-protocol/browser-exit";
 import {
   BrowserSessionIdSchema,
@@ -78,8 +79,6 @@ export const personalResourcePageBytes = 64 * 1024;
  * 8 MiB), far below it.
  */
 export const personalResourceReadCeilingBytes = 32 * 1024 * 1024;
-/** Past this many changed or removed rows a Host sends the inventory itself. */
-export const personalResourceChangesMaxRows = 100;
 
 export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -150,7 +149,7 @@ export const PersonalResourceDetailSchema = z
      * Present when `data` holds only the rows that changed since the reader's `since`: these IDs
      * are gone, and every other row stands. Absent, `data` is the inventory itself.
      */
-    removed: z.array(z.string().max(255)).max(personalResourceChangesMaxRows).optional(),
+    removed: z.array(z.string().max(512)).max(inventoryChangesMaxRows).optional(),
   })
   // A page is at most `personalResourcePageBytes`, unless it carries one larger row alone.
   .refine((value) => utf8ByteLength(JSON.stringify(value)) <= personalResourceReadCeilingBytes);
