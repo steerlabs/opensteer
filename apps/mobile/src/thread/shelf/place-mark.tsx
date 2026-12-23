@@ -30,7 +30,15 @@ export const PlaceMark = memo(function PlaceMark(props: {
     );
   }
   if (icon.kind === "site" && hostClient !== null && icon.tabId !== undefined && icon.ref !== null)
-    return <SiteIcon hostClient={hostClient} iconRef={icon.ref} size={size} tabId={icon.tabId} />;
+    return (
+      <SiteIcon
+        hostClient={hostClient}
+        iconRef={icon.ref}
+        size={size}
+        tabId={icon.tabId}
+        url={icon.url}
+      />
+    );
   return <Glyph icon={icon} size={size} />;
 });
 
@@ -39,8 +47,9 @@ function SiteIcon(props: {
   readonly iconRef: string;
   readonly size: number;
   readonly tabId: string;
+  readonly url: string | null;
 }): ReactNode {
-  const favicon = useTabIcon(props.hostClient, props.tabId, props.iconRef);
+  const favicon = useTabIcon(props.hostClient, props.tabId, props.iconRef, props.url);
   const [loaded, setLoaded] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   if (favicon === null || failed === favicon)

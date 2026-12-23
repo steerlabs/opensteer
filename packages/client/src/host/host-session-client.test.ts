@@ -2,7 +2,11 @@ import { hostApiVersion } from "@opensteer/deployment-authority";
 import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
-import { expectedMutationSessionHeader, unsupportedVersionCloseCode } from "@opensteer/protocol";
+import {
+  expectedMutationSessionHeader,
+  lastTabIcon,
+  unsupportedVersionCloseCode,
+} from "@opensteer/protocol";
 import type { ClientLifecycle, ClientNetworkPath, ClientNetworkState } from "./lifecycle.js";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
@@ -27,6 +31,23 @@ it("does not reopen conversation readers for a late screen event after switching
   expect(client.getThreadTranscript(first)).toBeUndefined();
   expect(client.getThreadTranscript(second)).toBeUndefined();
   stop();
+});
+
+it("takes a closed tab's last icon only where the Home says it is of the site asked for", async () => {
+  const client = new HttpHostClient({ baseUrl: "http://scoped-host" });
+  const rpc = vi.fn<(typeof client.rpc)["browser.tabIcon.get"]>();
+  Object.defineProperty(client.rpc, "browser.tabIcon.get", { value: rpc });
+  const favicon = "data:image/png;base64,Ymx1ZQ==";
+  const answers = [
+    { favicon, site: "https://map.example" },
+    { favicon, site: "https://shop.example" },
+    { favicon: null },
+  ];
+  for (const data of answers) rpc.mockResolvedValueOnce({ data, ok: true });
+  const read = () => client.readClosedTabIcon("tab", "https://map.example");
+  expect([await read(), await read(), await read()]).toEqual([favicon, null, null]);
+  expect(rpc.mock.calls[0]![0]).toEqual({ iconRef: lastTabIcon, tabId: "tab" });
+  client.dispose();
 });
 
 describe("attachment reads", () => {

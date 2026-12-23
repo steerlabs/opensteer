@@ -93,7 +93,7 @@ try {
       const status = await page.locator(".computer-now").innerText();
       // A reply's app chips appear once it is done (fcf78e901); while the run works, the live
       // status names the app and the device.
-      const liveChips = await page.locator(".surface-chip").count();
+      const liveChips = await page.locator(".reply-places").count();
       const body = await page.locator("body").innerText();
       await page.screenshot({
         animations: "disabled",
@@ -111,7 +111,7 @@ try {
         path: path.join(directory, "host-computer-folded.png"),
       });
       const chip = await page
-        .locator(".surface-chip__title", { hasText: "Slack" })
+        .locator(".reply-places__words", { hasText: "Slack" })
         .first()
         .textContent();
       const toggle = page.locator(".work__toggle").first();

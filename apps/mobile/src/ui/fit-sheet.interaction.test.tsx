@@ -31,7 +31,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => geometry.sheetInsets,
 }));
 
-const { SheetWindowTop, useFitSheetHeight } = await import("./fit-sheet.js");
+const { SheetWindow, useFitSheetHeight } = await import("./fit-sheet.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -50,20 +50,24 @@ function heightIn(tree: (probe: ReactNode) => ReactNode): number {
 describe("the tallest a fitted sheet grows", () => {
   it("is the window's, less the status bar and the sheet's gap, whatever its pane holds now", () => {
     const tallest = heightIn((probe) => (
-      <SheetWindowTop.Provider value={59}>{probe}</SheetWindowTop.Provider>
+      <SheetWindow.Provider value={{ bottom: 0, top: 59 }}>{probe}</SheetWindow.Provider>
     ));
     expect(tallest).toBe(844 - 59 - 10);
     // A pane that holds more now changes nothing: the sheet is not held at what it held.
     geometry.paneFrame = { height: 600, width: 390 };
     expect(
-      heightIn((probe) => <SheetWindowTop.Provider value={59}>{probe}</SheetWindowTop.Provider>),
+      heightIn((probe) => (
+        <SheetWindow.Provider value={{ bottom: 0, top: 59 }}>{probe}</SheetWindow.Provider>
+      )),
     ).toBe(tallest);
   });
 
   it("keeps the bottom inset for its callers, who pad it inside", () => {
     geometry.sheetInsets = { bottom: 48, left: 0, right: 0, top: 0 };
     expect(
-      heightIn((probe) => <SheetWindowTop.Provider value={24}>{probe}</SheetWindowTop.Provider>),
+      heightIn((probe) => (
+        <SheetWindow.Provider value={{ bottom: 0, top: 24 }}>{probe}</SheetWindow.Provider>
+      )),
     ).toBe(844 - 24 - 10);
   });
 });

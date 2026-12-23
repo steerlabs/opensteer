@@ -143,6 +143,7 @@ import {
   type WorkspaceResult,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
+  lastTabIcon,
   type BrowserSessionUsageProjection,
   type HostApiClient,
   type BrowserTabStillResult,
@@ -780,12 +781,19 @@ export class HttpHostClient {
     });
   }
   async readBrowserTabIcon(tabId: string, iconRef: string): Promise<string | null> {
+    return (await this.#tabIcon(tabId, iconRef)).favicon;
+  }
+  async readClosedTabIcon(tabId: string, site: string): Promise<string | null> {
+    const last = await this.#tabIcon(tabId, lastTabIcon);
+    return last.site === site ? last.favicon : null;
+  }
+  async #tabIcon(tabId: string, iconRef: string) {
     return unwrapRpcResult(
       await this.rpc["browser.tabIcon.get"]({
         tabId: BrowserSurfaceIdSchema.parse(tabId),
         iconRef,
       }),
-    ).favicon;
+    );
   }
   async readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult> {
     return unwrapRpcResult(

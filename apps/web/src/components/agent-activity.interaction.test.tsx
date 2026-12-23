@@ -964,7 +964,7 @@ it("opens the exact phone from its conversation chip and keeps Stop and the step
   click(steps);
   expect(steps?.getAttribute("aria-expanded")).toBe("false");
   expect(container.querySelector(".trace-live, .trace-line")).toBeNull();
-  expect(container.querySelector(".surface-chip")).toBeNull();
+  expect(container.querySelector(".reply-places")).toBeNull();
   act(() =>
     root.render(
       <MemoryRouter>
@@ -1256,9 +1256,7 @@ describe("page rail", () => {
       expect(stops[0]!.textContent).toContain("Notes");
       expect(stops[1]!.textContent).toContain("Pixel 7");
       f.draw([run, app, phone], native, false, []);
-      expect(
-        [...f.container.querySelectorAll(".surface-chip__title")].map((node) => node.textContent),
-      ).toEqual(["Notes", "Pixel 7"]);
+      expect(f.container.querySelector(".reply-places__words")?.textContent).toBe("1 app, 1 phone");
     } finally {
       f.client.dispose();
     }
@@ -1316,9 +1314,9 @@ describe("page rail", () => {
     const f = fixture();
     try {
       f.draw([{ ...run, status: "running" }, note], f.source, conversation);
-      expect(f.container.querySelector(".surface-chip")).toBeNull();
+      expect(f.container.querySelector(".reply-places")).toBeNull();
       f.draw([{ ...run, replyMessageId: note.id }, note], f.source, conversation);
-      expect(f.container.querySelector(".surface-chip")).not.toBeNull();
+      expect(f.container.querySelector(".reply-places")).not.toBeNull();
     } finally {
       f.client.dispose();
     }
