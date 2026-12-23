@@ -33,6 +33,11 @@ export async function updateInterface(
 ) {
   const checkout = join(home, "ui", "opensteer", ".git");
   const bundle = (commit: string) => join(home, "ui", "updates", `${commit}.bundle`);
+  const saved = (commit: string) =>
+    stat(bundle(commit)).then(
+      () => true,
+      () => false,
+    );
   await rm(updates, { recursive: true, force: true });
   await mkdir(updates, { recursive: true, mode: 0o700 });
   const room = await mkdtemp(join(updates, "update"));
@@ -62,10 +67,7 @@ export async function updateInterface(
     await git("init", "-q");
     await git("init", "-q", "--bare", source);
     await writeFile(join(source, "objects", "info", "alternates"), `${checkout}/objects\n`);
-    const kept = await stat(bundle(custom)).then(
-      () => true,
-      () => false,
-    );
+    const kept = await saved(custom);
     // A bundle holds only what its release did not, so the release comes first. The checkout
     // spares most of the download.
     if (kept)
@@ -93,9 +95,12 @@ export async function updateInterface(
     );
     const revision = await git("rev-parse", "HEAD");
     reason = "Couldn’t save the merged interface source.";
-    const packed = join(source, "interface.bundle");
-    await git("bundle", "create", "-q", packed, "refs/heads/interface", `^${release}`);
-    await keep("ui/updates", `${revision}.bundle`, await readFile(packed));
+    // The same merge made again in the same second is the same commit, which is kept already.
+    if (!(await saved(revision))) {
+      const packed = join(source, "interface.bundle");
+      await git("bundle", "create", "-q", packed, "refs/heads/interface", `^${release}`);
+      await keep("ui/updates", `${revision}.bundle`, await readFile(packed));
+    }
     merged = revision;
     reason = "Couldn’t install the interface dependencies.";
     await run("pnpm", "install", "--frozen-lockfile", "--ignore-scripts");

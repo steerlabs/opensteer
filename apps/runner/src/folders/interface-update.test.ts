@@ -221,6 +221,13 @@ if (at > 0) {
 `,
       { mode: 0o755 },
     );
+    // Every commit is of one moment, so the same merge made again is the same commit.
+    const real = (await promisify(execFile)("which", ["git"])).stdout.trim();
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh\nGIT_AUTHOR_DATE="@1700000000 +0000" GIT_COMMITTER_DATE="@1700000000 +0000" exec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
     process.execPath = join(bin, "node");
     const updated = await update(custom, release);
     expect(updated).not.toHaveProperty("reason");
@@ -233,6 +240,7 @@ if (at > 0) {
     expect(await readdir(join(built, ".."))).toEqual(["build"]);
     expect((await readdir(join(home, "ui"))).sort()).toEqual(["opensteer", "updates"]);
     const again = await update(custom, release);
+    expect(again).toEqual({ ...updated, path: expect.any(String) });
     expect(again.path).not.toBe(updated.path);
     expect(await readdir(updates)).toEqual([again.path!.split("/")[0]]);
   } finally {
