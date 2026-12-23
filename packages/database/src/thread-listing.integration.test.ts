@@ -1,6 +1,6 @@
 import {
-  agentDelegationMaxDepth,
   createId,
+  taskLineageMaxDepth,
   type MessageAuthor,
   type RunId,
   type ThreadId,
@@ -91,6 +91,24 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
       .select(["parentThreadId", "lineageRootThreadId", "purpose"])
       .where("id", "=", threadId)
       .executeTakeFirstOrThrow();
+  }
+  /** A task placed inside `parentThreadId`, or at the top, with no work yet. */
+  async function taskInside(
+    { store }: Pick<StoreFixture, "store">,
+    f: RunFixture,
+    parentThreadId: ThreadId | null,
+    key: string,
+  ) {
+    const { thread } = await store.createThread({
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: key,
+      modelSelection: testModelSelection,
+      ...(parentThreadId ? { parentThreadId } : {}),
+      title: key,
+    });
+    return thread.id;
   }
   async function startDelegatedRun(
     fixture: StoreFixture,
@@ -411,7 +429,7 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
     });
   });
 
-  it("counts delegators above a task at the top while its delegation is open, to the same limit", async ({
+  it("counts delegators above a task at the top while its delegation is open", async ({
     storeFixture,
   }) => {
     const { startRunFixture, database, store } = storeFixture;
@@ -421,21 +439,13 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
     // A chain of delegations at the top, each Thread with no parent.
     let from = { runId: f.run.id, threadId: f.thread.id };
     const chain: ThreadId[] = [];
-    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
+    for (let level = 1; level <= 6; level++) {
       const next = await delegate(from, `top-${level}`, { topLevel: true });
       expect(next.thread.parentThreadId).toBeNull();
       expect(await delegationDepth(database, next.thread.id)).toBe(level);
       chain.push(next.thread.id);
       from = await startDelegatedRun(storeFixture, next.run);
     }
-    await expect(delegate(from, "too-deep", { topLevel: true })).rejects.toMatchObject({
-      code: "conflict",
-      details: { maxDelegationDepth: agentDelegationMaxDepth },
-    });
-    await expect(delegate(from, "too-deep-nested")).rejects.toMatchObject({
-      code: "conflict",
-      details: { maxDelegationDepth: agentDelegationMaxDepth },
-    });
 
     // A closed delegation no longer puts its delegator above.
     const first = await database
@@ -457,7 +467,7 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
     const delegate = delegator(storeFixture, f);
     let from = { runId: f.run.id, threadId: f.thread.id };
     const above: ThreadId[] = [f.thread.id];
-    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
+    for (let level = 1; level <= 6; level++) {
       const next = await delegate(from, `mixed-${level}`, { topLevel: level % 2 === 0 });
       expect(next.thread.parentThreadId).toBe(level % 2 === 0 ? null : from.threadId);
       expect(await delegationDepth(database, next.thread.id)).toBe(level);
@@ -466,10 +476,6 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
       above.unshift(next.thread.id);
       from = await startDelegatedRun(storeFixture, next.run);
     }
-    await expect(delegate(from, "mixed-too-deep")).rejects.toMatchObject({
-      code: "conflict",
-      details: { maxDelegationDepth: agentDelegationMaxDepth },
-    });
   });
 
   it("counts a reused task by the delegator it works for, not only the task it sits in", async ({
@@ -489,24 +495,72 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
     expect(await delegationDepth(database, helper.thread.id)).toBe(1);
     // A deeper task gives it new work: it is now as deep as that delegator makes it.
     let from = top;
-    for (let level = 1; level < agentDelegationMaxDepth; level++) {
+    for (let level = 1; level < 6; level++) {
       const next = await delegate(from, `deep-${level}`);
       from = await startDelegatedRun(storeFixture, next.run);
     }
     const reused = await delegate(from, "reuse-helper", { threadId: helper.thread.id });
     expect(reused.thread.parentThreadId).toBe(f.thread.id);
     const above = await delegationAbove(database, helper.thread.id);
-    expect(above.depth).toBe(agentDelegationMaxDepth);
+    expect(above.depth).toBe(6);
     expect(new Set(above.threadIds).size).toBe(above.threadIds.length);
     expect(above.threadIds).toEqual(expect.arrayContaining([f.thread.id, from.threadId]));
-    expect(above.threadIds).toHaveLength(agentDelegationMaxDepth);
+    expect(above.threadIds).toHaveLength(6);
     expect(above.runIds).toContain(from.runId);
-    const working = await startDelegatedRun(storeFixture, reused.run);
-    await expect(delegate(working, "reused-too-deep")).rejects.toMatchObject({
-      code: "conflict",
-      details: { maxDelegationDepth: agentDelegationMaxDepth },
-    });
   });
+
+  it("reads a deep lineage with two tasks above every task, and still finds a loop in it", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database } = storeFixture;
+    const f = await startRunFixture("depth-two-parents");
+    const from = { runId: f.run.id, threadId: f.thread.id };
+    const { assignment } = await delegator(storeFixture, f)(from, "template");
+    // Real delegations would need a Run each; only who works for whom matters here.
+    const worksFor = (childThreadId: ThreadId, parentThreadId: ThreadId) =>
+      database.transaction().execute(async (tx) => {
+        await sql`set local session_replication_role = replica`.execute(tx);
+        await sql`insert into delegations
+          select (jsonb_populate_record(template, jsonb_build_object(
+            'id', ${createId("delegation")}::text,
+            'child_thread_id', ${childThreadId}::text,
+            'child_run_id', ${createId("run")}::text,
+            'initial_input_message_id', ${createId("message")}::text,
+            'parent_thread_id', ${parentThreadId}::text,
+            'parent_run_id', ${createId("run")}::text
+          ))).*
+          from delegations template where template.id = ${assignment.id}`.execute(tx);
+      });
+    const pair = async (level: number, above: readonly [ThreadId, ThreadId] | null) =>
+      [
+        await taskInside(storeFixture, f, above?.[0] ?? null, `left-${level}`),
+        await taskInside(storeFixture, f, above?.[1] ?? null, `right-${level}`),
+      ] as const;
+    // Each task sits inside one task of the level above and works for the other: 2^64 ways up.
+    const top = await pair(0, null);
+    let above = top;
+    let deepest = top;
+    for (let level = 1; level <= taskLineageMaxDepth; level++) {
+      above = deepest;
+      deepest = await pair(level, above);
+      await worksFor(deepest[0], above[1]);
+      await worksFor(deepest[1], above[0]);
+    }
+    const read = await delegationAbove(database, deepest[0]);
+    expect(read.depth).toBe(taskLineageMaxDepth);
+    expect(new Set(read.threadIds.slice(0, 2))).toEqual(new Set(above));
+    expect(new Set(read.threadIds.slice(-2))).toEqual(new Set(top));
+    expect(read.threadIds).toHaveLength(2 * taskLineageMaxDepth);
+    expect(new Set(read.threadIds).size).toBe(read.threadIds.length);
+    // One Run above the task itself, and one above each of the two tasks at every level but the top.
+    expect(read.runIds).toHaveLength(2 * taskLineageMaxDepth - 1);
+
+    await worksFor(top[0], deepest[0]);
+    await expect(delegationAbove(database, deepest[0])).rejects.toMatchObject({
+      code: "internal",
+      message: "Thread lineage contains a cycle",
+    });
+  }, 60_000);
 
   for (const topLevel of [false, true]) {
     it(`refuses a task delegating back to an idle task above it (${topLevel ? "at the top" : "inside"}), so no loop forms`, async ({
@@ -578,25 +632,18 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
     });
   }
 
-  it("refuses an automation's own task below a task at the deepest level, by delegation", async ({
+  it("refuses an automation's own task below a task at the deepest level", async ({
     storeFixture,
   }) => {
     const { startRunFixture, database, triggers } = storeFixture;
     const f = await startRunFixture("depth-trigger");
-    const delegate = delegator(storeFixture, f);
-    const levels = [{ runId: f.run.id, threadId: f.thread.id }];
-    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
-      const next = await delegate(levels.at(-1)!, `anchor-${level}`, { topLevel: true });
-      levels.push(await startDelegatedRun(storeFixture, next.run));
-    }
+    const levels = [f.thread.id];
+    for (let level = 1; level <= taskLineageMaxDepth; level++)
+      levels.push(await taskInside(storeFixture, f, levels.at(-1)!, `anchor-${level}`));
     await database
       .updateTable("threads")
       .set({ accessMode: "full-access" })
-      .where(
-        "id",
-        "in",
-        levels.map(({ threadId }) => threadId),
-      )
+      .where("id", "in", levels)
       .execute();
     const ownTask = (anchorThreadId: ThreadId) =>
       triggers.create({
@@ -612,14 +659,14 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
           schedule: { expression: "*/30 * * * *", kind: "cron", timezone: "UTC" },
         },
       });
-    await expect(ownTask(levels.at(-1)!.threadId)).rejects.toMatchObject({
+    await expect(ownTask(levels.at(-1)!)).rejects.toMatchObject({
       code: "conflict",
-      details: { maxDelegationDepth: agentDelegationMaxDepth },
+      details: { maxDelegationDepth: taskLineageMaxDepth },
     });
     // One level up, the same automation gets its own task, inside its anchor.
-    const created = await ownTask(levels.at(-2)!.threadId);
+    const created = await ownTask(levels.at(-2)!);
     expect(await placement(storeFixture, created.trigger.anchorThreadId)).toMatchObject({
-      parentThreadId: levels.at(-2)!.threadId,
+      parentThreadId: levels.at(-2)!,
       purpose: "task",
     });
   });

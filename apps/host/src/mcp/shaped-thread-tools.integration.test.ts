@@ -26,7 +26,6 @@ import {
   BrowserSurfaceIdSchema,
   type RunId,
   type ThreadId,
-  agentDelegationMaxDepth,
   type PlaceIdentity,
   RequestKindSchema,
   PendingRequestSchema,
@@ -1820,20 +1819,8 @@ describeStore("shaped agent task tools", (it) => {
     ).rejects.toThrow("Request is unavailable");
   });
 
-  it("discovers enforced budgets and names each AI account's computer", async ({
-    storeFixture,
-  }) => {
+  it("names each AI account's computer, and no limit but time", async ({ storeFixture }) => {
     const s = await waitingTask(storeFixture, "orchestration-limits");
-    const run = await storeFixture.database
-      .selectFrom("runs")
-      .select("causalChainId")
-      .where("id", "=", s.f.run.id)
-      .executeTakeFirstOrThrow();
-    await storeFixture.database
-      .updateTable("causalChains")
-      .set({ maxDelegations: 7, usedDelegations: 2, maxAutonomousRuns: 12, usedAutonomousRuns: 4 })
-      .where("id", "=", run.causalChainId)
-      .execute();
     const result = await s.product.opensteer_ai_account_list({
       caller: s.caller,
       input: opensteer_ai_account_list.input.parse({}),
@@ -1842,16 +1829,8 @@ describeStore("shaped agent task tools", (it) => {
     expect(result.accounts).toContainEqual(
       expect.objectContaining({ aiAccountId: s.f.harnessInstance.id, computerId: s.f.runnerId }),
     );
-    expect(result).toMatchObject({
-      accessCeiling: s.caller.accessMode,
-      limits: {
-        maxTasks: 7,
-        remainingTasks: 5,
-        maxAutonomousRuns: 12,
-        remainingAutonomousRuns: 8,
-        maxWaitMs: 100_000,
-      },
-    });
+    expect(result.accessCeiling).toBe(s.caller.accessMode);
+    expect(result.limits).toEqual({ maxWaitMs: 100_000, taskDeadlineAt: null });
   });
   it("lists personal recent places and refuses another person", async ({ storeFixture }) => {
     const f = await storeFixture.startRunFixture("shaped-places");
@@ -3439,22 +3418,13 @@ describeStore("person tools from delegated work", (it) => {
         },
       };
     };
-    const remainingDepth = async (caller: RunCaller) =>
-      (
-        await s.product.opensteer_ai_account_list({
-          caller,
-          input: opensteer_ai_account_list.input.parse({}),
-          operationKey: randomUUID(),
-        })
-      ).limits.remainingDepth;
-    return { f, s, delegate, worker, remainingDepth };
+    return { f, s, delegate, worker };
   }
 
-  it("delegates to the person's task list with topLevel, returning to the delegator and counting depth as enforced", async ({
+  it("delegates to the person's task list with topLevel, returning to the delegator", async ({
     storeFixture,
   }) => {
-    const { f, s, delegate, worker, remainingDepth } = await delegation(storeFixture, "top-level");
-    expect(await remainingDepth(s.caller)).toBe(agentDelegationMaxDepth);
+    const { f, s, delegate, worker } = await delegation(storeFixture, "top-level");
     const top = await delegate(s.caller, "Book the hotel", true);
     // The delegation names its delegator; the task itself has no parent.
     expect(top.parentThreadId).toBe(f.thread.id);
@@ -3470,18 +3440,11 @@ describeStore("person tools from delegated work", (it) => {
         .where("id", "=", top.assignmentId!)
         .executeTakeFirstOrThrow(),
     ).toEqual({ parentThreadId: f.thread.id, parentRunId: f.run.id, status: "open" });
-    let caller = await worker(top);
+    const caller = await worker(top);
     expect(await storeFixture.store.runAssignment(caller.claims.runId)).toEqual({
       assignerThreadId: f.thread.id,
       open: true,
     });
-    // A chain at the top reports the depth the delegation itself enforces.
-    for (let level = 1; level < agentDelegationMaxDepth; level++) {
-      expect(await remainingDepth(caller)).toBe(agentDelegationMaxDepth - level);
-      caller = await worker(await delegate(caller, `Level ${level + 1}`, true));
-    }
-    expect(await remainingDepth(caller)).toBe(0);
-    await expect(delegate(caller, "Too deep", true)).rejects.toMatchObject({ code: "conflict" });
   });
 
   it("shows to devices on any task above the Run: its parents and the delegator of a task at the top", async ({

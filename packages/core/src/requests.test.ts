@@ -4,6 +4,7 @@ import {
   PendingRequestSchema,
   RequestSchema,
   RequestViewSchema,
+  WaitingRequestViewSchema,
   readableRequestList,
   ResolvedRequestEventSchema,
   createId,
@@ -17,6 +18,7 @@ import {
   RequestKindSchema,
   requestFormAnswersProblem,
   requestFormAttachmentParts,
+  taskLineageMaxDepth,
   type RequestFormField,
 } from "./index.js";
 
@@ -531,5 +533,15 @@ describe("Personal Passwords Requests", () => {
         null,
       ]),
     ).toEqual([a, b]);
+  });
+  it("reads a Request that holds up work handed on more often than tasks may nest", () => {
+    const assignments = Array.from({ length: taskLineageMaxDepth * 2 }, () => ({
+      id: createId("delegation"),
+      parentThreadId: createId("thread"),
+      workerThread: { id: createId("thread"), title: "Worker" },
+    }));
+    expect(
+      WaitingRequestViewSchema.parse({ assignments, request: pendingApproval() }).assignments,
+    ).toEqual(assignments);
   });
 });

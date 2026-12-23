@@ -84,12 +84,10 @@ import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
-  agentDelegationMaxDepth,
-  causalChainMaxDelegations,
-  causalChainMaxAutonomousRuns,
   catalogDefaultModelSelection,
   isPlaceContentPart,
   zeroSequence,
+  taskLineageMaxDepth,
   OpensteerError,
   hiddenTarget,
   refused,
@@ -480,14 +478,19 @@ export class ProductToolHandlers {
       "referenceId" in target
     )
       return { status: "unavailable", connectedDevices: 0 };
-    // A device showing a task above this one shows this Run's work too.
+    // A device showing a task above this one shows this Run's work too. The frame holds the
+    // nearest `taskLineageMaxDepth`: work done for two tasks at once can have more above it.
     const above = await this.#store.delegationAbove(claims.threadId);
     const connectedDevices = await this.#personShow(claims.requestedBy, {
       type: "host.show",
       threadId: claims.threadId,
       runId: claims.runId,
-      ...(above?.threadIds.length ? { aboveThreadIds: above.threadIds } : {}),
-      ...(above?.runIds.length ? { aboveRunIds: above.runIds } : {}),
+      ...(above?.threadIds.length
+        ? { aboveThreadIds: above.threadIds.slice(0, taskLineageMaxDepth) }
+        : {}),
+      ...(above?.runIds.length
+        ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) }
+        : {}),
       target,
     });
     return {
@@ -607,44 +610,10 @@ export class ProductToolHandlers {
       canRun: this.#canRunHarness,
       ...(environmentId ? { environmentId } : {}),
     });
-    const source =
-      caller.kind === "run"
-        ? await this.#store.database
-            .selectFrom("runs")
-            .select("causalChainId")
-            .where("id", "=", caller.claims.runId)
-            .executeTakeFirst()
-        : caller.kind === "program" && caller.program.kind === "trigger"
-          ? await this.#store.database
-              .selectFrom("triggerOccurrences")
-              .select("causalChainId")
-              .where("id", "=", caller.program.occurrenceId)
-              .executeTakeFirst()
-          : undefined;
-    const chain = source?.causalChainId
-      ? await this.#store.database
-          .selectFrom("causalChains")
-          .selectAll()
-          .where("id", "=", source.causalChainId)
-          .executeTakeFirst()
-      : undefined;
-    // The same count `assertDelegationDepth` enforces.
-    const depth = currentThread ? await this.#store.delegationDepth(currentThread.id) : 0;
     return {
       ...result,
       accessCeiling: caller.accessMode,
       limits: {
-        maxDepth: caller.kind === "connection" ? null : agentDelegationMaxDepth,
-        remainingDepth: currentThread ? Math.max(0, agentDelegationMaxDepth - depth) : null,
-        maxTasks:
-          caller.kind === "connection"
-            ? null
-            : (chain?.maxDelegations ?? causalChainMaxDelegations),
-        remainingTasks: chain ? Math.max(0, chain.maxDelegations - chain.usedDelegations) : null,
-        maxAutonomousRuns: chain?.maxAutonomousRuns ?? causalChainMaxAutonomousRuns,
-        remainingAutonomousRuns: chain
-          ? Math.max(0, chain.maxAutonomousRuns - chain.usedAutonomousRuns)
-          : null,
         maxWaitMs: threadWaitMaxMs,
         taskDeadlineAt: null,
       },

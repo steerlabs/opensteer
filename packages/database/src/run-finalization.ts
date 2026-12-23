@@ -250,30 +250,10 @@ export async function settleFinishChildren(
     children.steers.length > 0 || children.commands.length > 0
       ? await tx
           .selectFrom("runs")
-          .select(["bindingGeneration", "threadId"])
+          .select("bindingGeneration")
           .where("id", "=", runId)
           .executeTakeFirstOrThrow()
       : undefined;
-  if (children.steers.length && runForSettlement) {
-    const work = tx
-      .selectFrom("threadWorkInputs")
-      .select("causalChainId")
-      .where("threadId", "=", runForSettlement.threadId)
-      .where("state", "=", "pending")
-      .orderBy("queueRank")
-      .limit(100);
-    const steers = tx
-      .selectFrom("threadInputs")
-      .select("causalChainId")
-      .where("messageId", "in", children.steers);
-    await tx
-      .selectFrom("causalChains")
-      .select("id")
-      .where((eb) => eb.or([eb("id", "in", work), eb("id", "in", steers)]))
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute();
-  }
   for (const id of children.requests) {
     const request = await tx
       .updateTable("requests")

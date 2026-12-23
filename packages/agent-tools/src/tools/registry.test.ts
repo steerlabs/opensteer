@@ -233,12 +233,6 @@ it("fits largest catalog and single-message tool pages but rejects an oversized 
   const catalog = opensteer_ai_account_list.output.parse({
     accessCeiling: "full-access",
     limits: {
-      maxDepth: 4,
-      remainingDepth: 4,
-      maxTasks: 32,
-      remainingTasks: 32,
-      maxAutonomousRuns: 64,
-      remainingAutonomousRuns: 64,
       maxWaitMs: 100_000,
       taskDeadlineAt: null,
     },

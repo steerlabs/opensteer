@@ -2,6 +2,7 @@ import {
   type ExecutionNodeId,
   type RequestId,
   runTerminationUnprovenCode,
+  taskLineageMaxDepth,
   type ThreadId,
 } from "@opensteer/core";
 import { sql, type Insertable } from "kysely";
@@ -99,7 +100,7 @@ export async function republishPendingRequestsShowing(
       union all
       select chain.request_id, held.parent_assignment_id, chain.depth + 1
       from chain join delegations held on held.id=chain.id
-      where held.parent_assignment_id is not null and chain.depth < 64
+      where held.parent_assignment_id is not null
     ), links as materialized (
       select chain.request_id, chain.depth, held.child_thread_id, held.parent_thread_id
       from chain join delegations held on held.id=chain.id
@@ -115,7 +116,7 @@ export async function republishPendingRequestsShowing(
       union all
       select lineage.request_id, t.id, t.parent_thread_id, lineage.depth + 1
       from lineage join threads t on t.id=lineage.parent_id
-      where lineage.depth < 64
+      where lineage.depth < ${taskLineageMaxDepth}
     ), stops as (
       select request_id, min(depth) as depth from lineage
       where parent_id is null group by request_id

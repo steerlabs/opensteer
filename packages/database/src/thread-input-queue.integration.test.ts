@@ -9,7 +9,6 @@ import {
   ownTestDatabaseProducer,
   recordTestDatabaseSetup,
 } from "./test-database.test-support.js";
-import { pauseAfterLock } from "./lock-race.test-support.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   HarnessIdSchema,
@@ -3127,67 +3126,6 @@ integration.sequential("thread input queue promotion", () => {
     await complete(f, 1);
     await expect(queuedRunSeed(f)).resolves.toBe(c.message.id);
     await expect(order(f)).resolves.toEqual([b.message.id, a.message.id, d.message.id]);
-  });
-  it("reserves continuation budgets before settling returned steer messages", async ({
-    storeFixture,
-  }) => {
-    const { fixture, queued, store, database, complete, queuedRunSeed } = storeFixture;
-    const f = await fixture("budget-message-order");
-    const a = await queued(f, "budget-a");
-    const b = await queued(f, "budget-b");
-    await store.steerThreadInput({
-      expectedRunId: f.initial.run!.id,
-      idempotencyKey: "budget-steer",
-      messageId: b.message.id,
-      requestedBy: f.userId,
-      threadId: f.thread.id,
-    });
-    const pending = await database
-      .selectFrom("threadInputs")
-      .select("causalChainId")
-      .where("messageId", "=", a.message.id)
-      .executeTakeFirstOrThrow();
-    const barrier = pauseAfterLock(database, (node) => /"name":"causal_?chains"/iu.test(node));
-    const peer = barrier.database.transaction().execute(async (transaction) => {
-      await transaction
-        .selectFrom("causalChains")
-        .select("id")
-        .where("id", "=", pending.causalChainId!)
-        .forNoKeyUpdate()
-        .execute();
-      await transaction
-        .selectFrom("messages")
-        .select("id")
-        .where("id", "=", b.message.id)
-        .forNoKeyUpdate()
-        .execute();
-    });
-    void peer.catch(() => undefined);
-    let completion: Promise<void> | undefined;
-    try {
-      await barrier.reached;
-      completion = complete(f, 1);
-      void completion.catch(() => undefined);
-      await expect
-        .poll(async () =>
-          (
-            await sql<{
-              query: string;
-            }>`select query from pg_stat_activity
-        where datname=current_database() and application_name='opensteer-thread-input-queue-test' and wait_event_type='Lock'
-      `.execute(database)
-          ).rows.some(({ query }) => query.includes('"causal_chains"')),
-        )
-        .toBe(true);
-      barrier.release();
-      const results = await Promise.allSettled([peer, completion]);
-      expect(barrier.conflicts).toEqual([]);
-      expect(results.filter(({ status }) => status === "rejected")).toEqual([]);
-      await expect(queuedRunSeed(f)).resolves.toBe(a.message.id);
-    } finally {
-      barrier.release();
-      await Promise.allSettled([peer, completion]);
-    }
   });
   it("refuses to move a message a Run already owns or to place one beside it", async ({
     storeFixture,

@@ -1,7 +1,6 @@
 import { withPersonalTransaction } from "./personal-transaction.js";
 import "./connection.js";
 import {
-  agentDelegationMaxDepth,
   threadAccessModeAtMost,
   minThreadAccessMode,
   OpensteerError,
@@ -21,7 +20,6 @@ import { admitExecution, bindingAgentConnectionId } from "./resource-access.js";
 import { lockLineageConnection } from "./thread-caller.js";
 import { assertActiveTriggerExecutionBinding, assertActiveWatchBinding } from "./trigger-store.js";
 import type { DatabaseSchema } from "./schema.js";
-export const runToolMaxDelegationDepth = agentDelegationMaxDepth;
 export type RunToolAction =
   | "assignment.cancel"
   | "device.access.request"
