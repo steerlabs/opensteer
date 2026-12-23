@@ -1,4 +1,4 @@
-import { requirePersonalOwner } from "./personal-settings-store.js";
+import { finishAiSetup, requirePersonalOwner } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
 import { recordThreadVisit } from "./thread-visits.js";
@@ -66,6 +66,18 @@ export class NotificationStateStore {
     return recordThreadVisit(this.#database, input);
   }
 
+  async finishAiSetup(input: {
+    readonly administration?: AdministrationCommandIdentity | undefined;
+    readonly userId: UserId;
+  }) {
+    return commitPersonalMutation(this.#database, (transaction, mutation) =>
+      administrationCommand(transaction, input.administration, async () => {
+        await requirePersonalOwner(transaction, input.userId);
+        await finishAiSetup(transaction, mutation);
+        return {};
+      }),
+    );
+  }
   async setIdleCompactionPolicy(input: {
     /** An agent's command: admitted again here, in the effect's own transaction (AD3). */
     readonly administration?: AdministrationCommandIdentity | undefined;

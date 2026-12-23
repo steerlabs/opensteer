@@ -49,7 +49,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
-## Settings and defaults (7)
+## Settings and defaults (8)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -57,6 +57,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `viewer.timeZone.update` | the person's time zone | person-view | nf | nf | nf | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
+| `settings.aiSetup.finish` | AI setup completion | preference | now | ask | now | nf | the shared settings read returns setup completion |
 | `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | the shared settings read returns the policy after the write |
 | `settings.usageLimitRecovery.set` | usage-limit auto-resume policy | preference | now | ask | now | nf | persists the global usage-limit auto-resume preference and reconciles waiting tasks |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |

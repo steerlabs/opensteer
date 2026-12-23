@@ -712,6 +712,14 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("name"),
   },
+  "settings.aiSetup.finish": {
+    effect: "database",
+    family: "settings",
+    scope: "home",
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: home("ai-setup"),
+  },
   "settings.idleCompaction.set": {
     family: "settings",
     scope: "home",

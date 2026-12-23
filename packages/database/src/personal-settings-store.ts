@@ -13,7 +13,7 @@ import {
   type ComputerFolder,
   type UserId,
 } from "@opensteer/core";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { personalDeploymentOwner } from "./machine-store.js";
 import { systemPrincipalId } from "./store-primitives.js";
@@ -67,6 +67,13 @@ export async function initializePersonalSettings(
 ) {
   return withPersonalTransaction(transaction, async (tx) => {
     if (!(await insertPersonalSettings(tx, ownerId, agentHome))) return false;
+    // A computer can report a working AI before its person's settings exist to say so.
+    await sql`update personal_settings set ai_setup_done_at = now()
+      where exists (
+        select from harness_catalogs c join harness_instances h on h.id = c.harness_instance_id
+        where h.enabled and h.removed_at is null and c.catalog->>'status' = 'ready' and exists (
+          select from jsonb_array_elements((c.catalog->'models') || h.extra_models) m
+          where coalesce(m->>'unavailableReason', '') = ''))`.execute(tx);
     const home = await tx
       .selectFrom("devices")
       .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
@@ -98,6 +105,20 @@ export async function initializePersonalSettings(
   });
 }
 
+export async function finishAiSetup(
+  transaction: Kysely<DatabaseSchema>,
+  mutation: import("./personal-mutation.js").PersonalMutation,
+) {
+  const updated = await transaction
+    .updateTable("personalSettings")
+    .set({ aiSetupDoneAt: sql<Date>`now()` })
+    .where("singletonKey", "=", "personal")
+    .where("aiSetupDoneAt", "is", null)
+    .executeTakeFirstOrThrow();
+  if (updated.numUpdatedRows) mutation.bumpResource("settings");
+  else if (!(await settingsRow(transaction).executeTakeFirst())) throw hostingComputerNotReady();
+}
+
 function settingsRow(database: Kysely<DatabaseSchema>) {
   return database.selectFrom("personalSettings").selectAll().where("singletonKey", "=", "personal");
 }
@@ -124,6 +145,7 @@ function settingsOf(
 ) {
   return row
     ? PersonalSettingsSchema.parse({
+        aiSetup: row.aiSetupDoneAt === null ? "due" : "done",
         idleCompactionPolicy: row.idleCompactionPolicy,
         usageLimitRecovery: row.usageLimitRecovery,
         ownerId: row.ownerId,

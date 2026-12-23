@@ -508,6 +508,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     });
     for (const command of [
       { type: "viewer.quietTasks.update", quietTaskDays: 7 },
+      { type: "settings.aiSetup.finish" },
       { type: "settings.idleCompaction.set", policy: { mode: "off" } },
     ]) {
       const changed = await call(full, "opensteer_command", { command });
@@ -525,6 +526,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       view: {
         accessMode: expect.any(String),
         quietTaskDays: 7,
+        aiSetup: "done",
         idleCompactionPolicy: { mode: "off" },
       },
     });

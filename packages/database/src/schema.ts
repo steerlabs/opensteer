@@ -2789,6 +2789,7 @@ export interface DefaultPluginRecord {
 
 export interface PersonalSettingsTable {
   defaultPlugins: Generated<Record<string, DefaultPluginRecord>>;
+  aiSetupDoneAt: Generated<Date | null>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
   usageLimitRecovery: Generated<import("@opensteer/core").UsageLimitRecoveryPolicy>;
   singletonKey: "personal";

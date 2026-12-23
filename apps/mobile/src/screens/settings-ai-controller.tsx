@@ -47,7 +47,7 @@ export function AiSettingsController(): ReactNode {
       }}
       onSetUpAi={() => {
         if (selection.deploymentId)
-          navigation.navigate("SetupAi", { deploymentId: selection.deploymentId });
+          navigation.navigate("SetupAi", { add: true, deploymentId: selection.deploymentId });
       }}
       backgroundModels={backgroundModels}
       page={page}

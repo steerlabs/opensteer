@@ -78,9 +78,7 @@ export function AiSettingsForm(
     <>
       <Section>
         <LinkRow onPress={() => props.onChooseModel?.()} title="Choose account and model" />
-        {props.onSetUpAi ? (
-          <LinkRow onPress={() => props.onSetUpAi?.()} title="Set up AI plans" />
-        ) : null}
+        {props.onSetUpAi ? <LinkRow onPress={() => props.onSetUpAi?.()} title="Add an AI" /> : null}
       </Section>
       {props.aiAccounts ? (
         <Accounts

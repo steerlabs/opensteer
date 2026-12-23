@@ -27,6 +27,7 @@ export const ComputerFolderSchema = z.strictObject({
 });
 export type ComputerFolder = z.infer<typeof ComputerFolderSchema>;
 export const PersonalSettingsSchema = z.strictObject({
+  aiSetup: z.enum(["due", "done"]),
   idleCompactionPolicy: IdleCompactionPolicySchema.optional(),
   usageLimitRecovery: UsageLimitRecoveryPolicySchema.optional(),
   ownerId: UserIdSchema,

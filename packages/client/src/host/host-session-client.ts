@@ -328,6 +328,17 @@ type AttachmentRead = {
   callers: number;
 };
 
+/**
+ * Who finished AI setup on which Home in this process, and whether that Home has said it knows. It
+ * outlives a client, which a phone can replace while the command is still on its way.
+ */
+const finishedAiSetup = new Map<string, boolean>();
+function setupOwner(snapshot: HostSnapshot) {
+  return snapshot.deploymentId && snapshot.user
+    ? `${snapshot.deploymentId}:${snapshot.user.id}`
+    : null;
+}
+
 export class HttpHostClient {
   readonly #presence: PresenceProver | undefined;
   readonly browserPasskeys: BrowserPasskeys;
@@ -2616,6 +2627,8 @@ export class HttpHostClient {
         else void this.#refreshCapabilities().catch(() => undefined);
       }
       this.#resources.resume();
+      // Once for each time the Home is back, so a Home that refuses it is not asked in a loop.
+      this.#resendAiSetupFinished();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
     if (state.synchronized) this.#syncWaitingRequests(attached ? "resume" : false);
@@ -4674,6 +4687,46 @@ export class HttpHostClient {
     return this.#requestDone();
   }
 
+  async finishAiSetup(): Promise<void> {
+    const { personalSettings } = this.#snapshot;
+    const key = setupOwner(this.#snapshot);
+    if (key) {
+      if (!finishedAiSetup.has(key)) finishedAiSetup.set(key, false);
+      if (
+        personalSettings &&
+        personalSettings.ownerId === this.#snapshot.user?.id &&
+        personalSettings.aiSetup !== "done"
+      )
+        this.#update({
+          ...this.#snapshot,
+          personalSettings: { ...personalSettings, aiSetup: "done" },
+        });
+    }
+    await this.#sendAiSetupFinished(key);
+  }
+
+  /** Sends an answer this person's Home does not have yet, if there is one. */
+  #resendAiSetupFinished(): void {
+    const owner = setupOwner(this.#snapshot);
+    if (owner && finishedAiSetup.get(owner) === false)
+      void this.#sendAiSetupFinished(owner).catch(() => undefined);
+  }
+
+  async #sendAiSetupFinished(key: string | null): Promise<void> {
+    // Kept until the Home is known to store it. What it can do is read again as it attaches, and
+    // may arrive after that: `#refreshCapabilities` sends what waited.
+    const known = this.#capabilities;
+    if (known ? !known.includes("ai-setup-v1") : this.#readCapabilities) return;
+    await this.#dispatch(
+      {
+        type: "settings.aiSetup.finish",
+        idempotencyKey: mutationIdempotencyKey("ai-setup"),
+      },
+      this.#snapshot.sessionId ?? undefined,
+    );
+    if (key) finishedAiSetup.set(key, true);
+  }
+
   async setIdleCompactionPolicy(
     policy: import("@opensteer/core").IdleCompactionPolicy,
   ): Promise<void> {
@@ -5483,6 +5536,7 @@ export class HttpHostClient {
     this.#update(this.#snapshot);
     this.#targetedControl.capabilitiesChanged();
     this.#targetedWatch.capabilitiesChanged();
+    this.#resendAiSetupFinished();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
@@ -6316,6 +6370,21 @@ export class HttpHostClient {
   #update(snapshot: HostSnapshot, projectThreadState = false): void {
     if (this.#disposed) return;
 
+    const { personalSettings } = snapshot;
+    if (
+      personalSettings &&
+      personalSettings.ownerId === snapshot.user?.id &&
+      (personalSettings !== this.#snapshot.personalSettings ||
+        snapshot.deploymentId !== this.#snapshot.deploymentId ||
+        snapshot.user.id !== this.#snapshot.user?.id)
+    ) {
+      const key = setupOwner(snapshot);
+      if (key && personalSettings.aiSetup === "done") {
+        // Shown as done here first, it is still this client's to tell the Home.
+        if (!finishedAiSetup.has(key)) finishedAiSetup.set(key, true);
+      } else if (key && finishedAiSetup.has(key))
+        snapshot = { ...snapshot, personalSettings: { ...personalSettings, aiSetup: "done" } };
+    }
     if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
       snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;

@@ -46,6 +46,7 @@ const administrationTypes = [
   "settings.usageLimitRecovery.set",
   "viewer.quietTasks.update",
   "viewer.name.update",
+  "settings.aiSetup.finish",
   "settings.idleCompaction.set",
   "execution.preferences.remember",
   "harness.model.configure",

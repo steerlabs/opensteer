@@ -1,14 +1,18 @@
 // @vitest-environment happy-dom
 
-import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import { MockPersonalHost } from "@opensteer/client/mock";
+import { createId } from "@opensteer/core";
+import { HttpHostClient, type HostClient, type HostSnapshot } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  beforeRemoveListeners: new Set<() => void>(),
+  beforeRemoveListeners: new Set<(event: { data: { action: { type: string } } }) => void>(),
   canGoBack: true,
   focused: true,
+  signingIn: false,
+  signedIn: () => {},
   goBack: vi.fn(),
   hostClient: null as HostClient | null,
   navigate: vi.fn(),
@@ -19,7 +23,10 @@ const state = vi.hoisted(() => ({
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => state.focused,
   useNavigation: () => ({
-    addListener: (event: string, listener: () => void) => {
+    addListener: (
+      event: string,
+      listener: (event: { data: { action: { type: string } } }) => void,
+    ) => {
       if (event === "beforeRemove") state.beforeRemoveListeners.add(listener);
       return () => state.beforeRemoveListeners.delete(listener);
     },
@@ -111,15 +118,21 @@ vi.mock("./use-account-sign-in.js", () => ({
     title: `Sign in to ${placement.engineName}`,
     whereLabel: placement.whereLabel,
   }),
-  useAccountSignIn: () => ({
-    addAccount: vi.fn(),
-    createAccount: (input: unknown) => state.createCalls.push(input),
-    sheet: null,
-    signIn: (input: unknown) => state.signInCalls.push(input),
-  }),
+  useAccountSignIn: (
+    _client: HostClient,
+    report: (outcome: { kind: "done"; message: string }) => void,
+  ) => {
+    state.signedIn = () => report({ kind: "done", message: "Account added" });
+    return {
+      addAccount: vi.fn(),
+      createAccount: (input: unknown) => state.createCalls.push(input),
+      sheet: state.signingIn ? <div>Signing in</div> : null,
+      signIn: (input: unknown) => state.signInCalls.push(input),
+    };
+  },
 }));
 
-const { SetupAiScreen, resetDismissedAiSetup, useAiSetup } = await import("./setup-ai.js");
+const { SetupAiScreen, useAiSetup } = await import("./setup-ai.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
@@ -127,20 +140,25 @@ let container: HTMLDivElement;
 
 function makeHostClient(snapshot: Partial<HostSnapshot>) {
   const listeners = new Set<() => void>();
-  const current = {
+  let current = {
+    personalSettings: { aiSetup: "due" },
     connection: "connected",
     deploymentId: "dep_mobile_1",
     environments: [],
     executionPreferences: { accessMode: "approval-required", history: [] },
     harnesses: [],
+    loadedResources: ["settings", "environment", "harness", "harness-catalog"],
     machines: [],
     ...snapshot,
   } as unknown as HostSnapshot;
   const client = {
     dispatch: vi.fn(async () => ({ install: { status: "installing" }, type: "harness.install" })),
     getSnapshot: () => current,
+    finishAiSetup: vi.fn(async () => {
+      current = { ...current, personalSettings: { ...current.personalSettings!, aiSetup: "done" } };
+      for (const listener of listeners) listener();
+    }),
     refresh: vi.fn(async () => undefined),
-    rememberExecution: vi.fn(async () => undefined),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -149,7 +167,6 @@ function makeHostClient(snapshot: Partial<HostSnapshot>) {
   return client as unknown as HostClient & {
     dispatch: ReturnType<typeof vi.fn>;
     refresh: ReturnType<typeof vi.fn>;
-    rememberExecution: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -188,7 +205,7 @@ function runnableDriver(driverKind: string, sourceId: string) {
 }
 
 beforeEach(() => {
-  resetDismissedAiSetup();
+  state.signingIn = false;
   state.beforeRemoveListeners.clear();
   state.canGoBack = true;
   state.focused = true;
@@ -215,7 +232,7 @@ function button(label: string): HTMLButtonElement {
 }
 
 describe("SetupAiScreen (mobile)", () => {
-  it("lists ready plans, signs in to ChatGPT with device code on mobile, and installs missing CLIs in place", async () => {
+  it("lists plans, signs in to ChatGPT with device code on mobile, and installs missing CLIs in place", async () => {
     const client = makeHostClient({
       environments: [
         mainEnvironment(
@@ -278,10 +295,10 @@ describe("SetupAiScreen (mobile)", () => {
     } as never;
     await act(async () => root?.render(<SetupAiScreen route={route} />));
 
-    expect(container.textContent).toContain("Your AI");
+    expect(container.textContent).toContain("Which AI do you already pay for?");
     expect(container.textContent).toContain("ChatGPT");
     expect(container.textContent).toContain("Claude");
-    expect(button("Continue").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Continue");
 
     // Tapping Sign in on ChatGPT chooses device-code (phone-first) rather than browser loopback.
     await act(async () => button("Sign in").click());
@@ -305,45 +322,12 @@ describe("SetupAiScreen (mobile)", () => {
     expect(client.refresh).toHaveBeenCalledOnce();
   });
 
-  it("remembers the selected ready AI on Continue and closes the modal", async () => {
-    const client = makeHostClient({
-      environments: [
-        mainEnvironment(
-          [runnableDriver("claude", "anthropic")],
-          [
-            {
-              connections: [],
-              harnessInstanceId: "hin_claude",
-              models: [
-                {
-                  displayName: "Claude Sonnet",
-                  isDefault: true,
-                  modelId: "claude-sonnet",
-                  options: [],
-                  providerId: "anthropic",
-                },
-              ],
-              setupMethods: [],
-              status: "ready",
-            },
-          ],
-        ),
-      ],
-      harnesses: [
-        {
-          driverKind: "claude",
-          enabled: true,
-          environmentId: "env_main",
-          id: "hin_claude",
-          isDefault: true,
-          name: "Claude Code",
-          sourceId: "anthropic",
-          stateKind: "ambient",
-        },
-      ] as never,
+  it("offers no sign-in while accounts are still being read", async () => {
+    // An account not read yet would look like a missing one, and signing in would add a second.
+    state.hostClient = makeHostClient({
+      environments: [mainEnvironment([runnableDriver("codex", "openai")])],
+      loadedResources: ["settings", "environment"],
     });
-    state.hostClient = client;
-
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -353,16 +337,138 @@ describe("SetupAiScreen (mobile)", () => {
       params: { deploymentId: "dep_mobile_1" },
     } as never;
     await act(async () => root?.render(<SetupAiScreen route={route} />));
+    expect(container.textContent).toContain("Checking AI on");
+    expect(container.textContent).not.toContain("Sign in to ChatGPT");
+    expect(container.querySelectorAll("button")).toHaveLength(0);
+  });
 
-    expect(button("Continue").disabled).toBe(false);
-    await act(async () => button("Continue").click());
-    expect(client.rememberExecution).toHaveBeenCalledWith({
-      selection: expect.objectContaining({
-        environmentId: "env_main",
-        harnessInstanceId: "hin_claude",
-      }),
+  it("keeps the other plans behind one row that names them", async () => {
+    state.hostClient = makeHostClient({
+      environments: [
+        mainEnvironment([runnableDriver("codex", "openai"), runnableDriver("cursor", "cursor")]),
+      ],
     });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const route = {
+      key: "setup-ai",
+      name: "SetupAi",
+      params: { deploymentId: "dep_mobile_1" },
+    } as never;
+    await act(async () => root?.render(<SetupAiScreen route={route} />));
+    const signIns = () =>
+      [...container.querySelectorAll("button")].filter(
+        ({ textContent }) => textContent === "Sign in",
+      );
+    expect(signIns()).toHaveLength(1);
+    await act(async () => button("Another AICursor").click());
+    expect(signIns()).toHaveLength(2);
+    expect(container.textContent).not.toContain("Another AI");
+  });
+
+  it("keeps Add an AI open with the notice after the last plan signs in", async () => {
+    const driver = runnableDriver("codex", "openai");
+    const client = (ready: boolean) =>
+      makeHostClient({
+        personalSettings: { aiSetup: "done" } as HostSnapshot["personalSettings"],
+        environments: [
+          mainEnvironment(
+            [driver],
+            [
+              {
+                harnessInstanceId: "hin_codex",
+                connections: [],
+                status: ready ? "ready" : "authentication-required",
+                models: ready
+                  ? [
+                      {
+                        modelId: "gpt",
+                        displayName: "GPT",
+                        isDefault: true,
+                        providerId: "openai",
+                        options: [],
+                      },
+                    ]
+                  : [],
+                setupMethods: [{ kind: "device-code", methodId: "device-code", label: "Sign in" }],
+              },
+            ],
+          ),
+        ],
+        harnesses: [
+          {
+            driverKind: "codex",
+            enabled: true,
+            environmentId: "env_main",
+            id: "hin_codex",
+            name: "Codex",
+            sourceId: "openai",
+            stateKind: "isolated",
+          },
+        ] as never,
+      });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const draw = () =>
+      root?.render(
+        <SetupAiScreen
+          route={
+            {
+              key: "add",
+              name: "SetupAi",
+              params: { deploymentId: "dep_mobile_1", add: true },
+            } as never
+          }
+        />,
+      );
+    state.hostClient = client(false);
+    await act(async () => draw());
+    expect(container.textContent).toContain("ChatGPT");
+    await act(async () => button("Sign in").click());
+    await act(async () => {
+      state.hostClient = client(true);
+      state.signedIn();
+      draw();
+    });
+    expect(container.textContent).toContain("Account added");
+    expect(container.textContent).not.toContain("ChatGPT");
+    expect(container.textContent).toContain("Settings → AI");
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.beforeRemoveListeners.size).toBe(0);
+  });
+
+  it("waits for the open sign-in step before closing, and stays open in Settings", async () => {
+    const client = makeHostClient({});
+    state.hostClient = client;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const draw = (add = false) =>
+      act(async () =>
+        root?.render(
+          <SetupAiScreen
+            route={
+              {
+                key: "setup",
+                name: "SetupAi",
+                params: { deploymentId: "dep_mobile_1", add },
+              } as never
+            }
+          />,
+        ),
+      );
+    state.signingIn = true;
+    await draw();
+    await act(async () => client.finishAiSetup());
+    expect(state.goBack).not.toHaveBeenCalled();
+    state.signingIn = false;
+    await draw();
     expect(state.goBack).toHaveBeenCalledOnce();
+    await draw(true);
+    expect(state.goBack).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Which AI");
   });
 });
 
@@ -371,6 +477,191 @@ describe("useAiSetup", () => {
     const due = useAiSetup(client, "dep_mobile_1");
     return <span>{due ? "due" : "not-due"}</span>;
   }
+
+  const lists = ["environment", "harness", "harness-catalog"] as const;
+  const orders = lists.flatMap((first) =>
+    lists
+      .filter((second) => second !== first)
+      .flatMap((second) => {
+        const last = lists.find((kind) => kind !== first && kind !== second)!;
+        return [
+          { order: ["settings", first, second, last] },
+          { order: [first, second, last, "settings"] },
+        ];
+      }),
+  );
+
+  function phoneHost(order: string[], setup: "due" | "done" | "older" = "done") {
+    const dispatch = vi.fn();
+    const host = new MockPersonalHost();
+    const deploymentId = createId("deployment");
+    const gates = new Map(order.map((kind) => [kind, Promise.withResolvers<void>()]));
+    const change: { epoch?: string; sessionId?: string } = {};
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      capabilities: setup === "older" ? [] : ["ai-setup-v1"],
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname.endsWith("/commands.dispatch")) {
+          dispatch();
+          throw new Error("Offline");
+        }
+        if (!url.pathname.endsWith("/resources.detail.get")) return host.fetch(input, init);
+        const { kind } = JSON.parse(url.searchParams.get("input")!);
+        await gates.get(kind)?.promise;
+        const response = await host.fetch(input, init);
+        if (setup === "done" || kind !== "settings") return response;
+        const body = await response.json();
+        if (setup === "older") delete body.data.data.settings.aiSetup;
+        else body.data.data.settings.aiSetup = "due";
+        return Response.json(body);
+      },
+      webSocketFactory: () => {
+        const socket = host.connect();
+        const deliver = socket.deliver.bind(socket);
+        socket.deliver = (frame) => {
+          if (
+            frame.type === "host.snapshot" &&
+            "subscriptionId" in frame &&
+            frame.subscriptionId === "shell"
+          ) {
+            const snapshot = frame.snapshot as { session: object };
+            return deliver({
+              ...frame,
+              snapshot: {
+                ...snapshot,
+                deploymentId,
+                ...(change.epoch ? { epoch: change.epoch } : {}),
+                ...(change.sessionId
+                  ? { session: { ...snapshot.session, sessionId: change.sessionId } }
+                  : {}),
+              },
+            } as typeof frame);
+          }
+          deliver(frame);
+        };
+        return socket;
+      },
+    });
+    return { client, host, change, gates, dispatch };
+  }
+
+  it.each(orders)("never opens on a completed Home with $order", async ({ order }) => {
+    const { client, host, change: identity, gates } = phoneHost(order);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    try {
+      await act(async () => {
+        root?.render(<Probe client={client} />);
+        await client.load();
+      });
+      const watch = () => {
+        const s = client.getSnapshot();
+        void s.environments;
+        void s.harnesses;
+        void s.personalSettings;
+      };
+      watch();
+      for (const kind of order) {
+        gates.get(kind)!.resolve();
+        await act(async () =>
+          vi.waitFor(() => expect(client.getSnapshot().loadedResources).toContain(kind), {
+            interval: 5,
+            timeout: 3000,
+          }),
+        );
+        expect(state.navigate).not.toHaveBeenCalled();
+      }
+      expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+      expect(
+        client.getSnapshot().environments.some((env) => env.kind === "main" && env.connected),
+      ).toBe(true);
+      await act(async () => {
+        for (const socket of host.sockets) socket.close();
+        await client.refresh({ retryConnection: true });
+      });
+      for (const change of ["epoch", "session"]) {
+        if (change === "epoch") identity.epoch = crypto.randomUUID();
+        else identity.sessionId = createId("authSession");
+        await act(async () => {
+          host.repairShell();
+          watch();
+          await vi.waitFor(
+            () => {
+              if (identity.sessionId)
+                expect(client.getSnapshot().sessionId).toBe(identity.sessionId);
+              expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+            },
+            { interval: 5, timeout: 3000 },
+          );
+        });
+        expect(state.navigate).not.toHaveBeenCalled();
+      }
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
+
+  it("lets notifications through on an older Home and finishes locally without sending a command", async () => {
+    const { client, host, dispatch } = phoneHost([], "older");
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    try {
+      await client.load();
+      await act(async () => root?.render(<Probe client={client} />));
+      await act(async () => {
+        await vi.waitFor(() => expect(client.getSnapshot().personalSettings).not.toBeNull());
+      });
+      expect(client.getSnapshot().personalSettings?.aiSetup).toBeUndefined();
+      expect(container.textContent).toBe("not-due");
+      await act(async () => {
+        await client.finishAiSetup();
+        for (const socket of host.sockets) socket.close();
+        await client.refresh({ retryConnection: true });
+        await client.refresh({ resources: ["settings"] });
+      });
+      expect(container.textContent).toBe("not-due");
+      expect(state.navigate).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
+
+  it("opens once on due, then stays closed after Skip even when its send fails", async () => {
+    const { client, host } = phoneHost([], "due");
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    try {
+      await client.load();
+      await act(async () => {
+        root?.render(<Probe client={client} />);
+      });
+      await act(async () => {
+        await vi.waitFor(() => expect(client.getSnapshot().environments.length).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(client.getSnapshot().personalSettings?.aiSetup).toBe("due"));
+      });
+      expect(state.navigate).toHaveBeenCalledOnce();
+      await act(async () => {
+        await expect(client.finishAiSetup()).rejects.toThrow();
+      });
+      await act(async () => {
+        for (const socket of host.sockets) socket.close();
+        await client.refresh({ retryConnection: true });
+        await client.refresh({ resources: ["settings"] });
+      });
+      expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+      expect(state.navigate).toHaveBeenCalledOnce();
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
 
   it("explains where to check startup on a sleeping Cloud Computer, without requesting a sign-in", async () => {
     const main = mainEnvironment([runnableDriver("codex", "openai")]);
@@ -400,7 +691,7 @@ describe("useAiSetup", () => {
     expect(container.textContent).toContain("Settings → Account → Cloud Computer");
   });
 
-  it("navigates to SetupAi when a Home has zero ready AI and actionable plans", async () => {
+  it("opens once when the Home says setup is due and its main computer is connected", async () => {
     const client = makeHostClient({
       environments: [mainEnvironment([runnableDriver("codex", "openai")])],
       harnesses: [],
@@ -411,10 +702,16 @@ describe("useAiSetup", () => {
     await act(async () => root?.render(<Probe client={client} />));
 
     expect(container.textContent).toBe("due");
+    expect(state.navigate).toHaveBeenCalledOnce();
     expect(state.navigate).toHaveBeenCalledWith("SetupAi", { deploymentId: "dep_mobile_1" });
   });
 
-  it("stops being due once SetupAiScreen is dismissed via header close / swipe / back (beforeRemove)", async () => {
+  it.each([
+    ["GO_BACK", true],
+    ["POP", true],
+    // A notification or link replaced the screens: the person has not answered.
+    ["RESET", false],
+  ])("on %s, finishing setup is %s", async (type, finishes) => {
     const client = makeHostClient({
       environments: [mainEnvironment([runnableDriver("codex", "openai")])],
       harnesses: [],
@@ -440,54 +737,33 @@ describe("useAiSetup", () => {
     expect(state.beforeRemoveListeners.size).toBe(1);
 
     await act(async () => {
-      for (const listener of state.beforeRemoveListeners) listener();
+      for (const listener of state.beforeRemoveListeners) listener({ data: { action: { type } } });
     });
-    expect(container.textContent).toContain("not-due");
+    expect(container.textContent?.startsWith("not-due")).toBe(finishes);
+    expect(client.finishAiSetup).toHaveBeenCalledTimes(finishes ? 1 : 0);
+    // It is already on its way out: going back again would close the screen under it.
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.navigate).toHaveBeenCalledOnce();
   });
 
-  it("does not interrupt when the Home already has a ready AI", async () => {
-    const client = makeHostClient({
-      environments: [
-        mainEnvironment(
-          [runnableDriver("claude", "anthropic")],
-          [
-            {
-              connections: [],
-              harnessInstanceId: "hin_claude",
-              models: [
-                {
-                  displayName: "Claude Sonnet",
-                  isDefault: true,
-                  modelId: "claude-sonnet",
-                  options: [],
-                  providerId: "anthropic",
-                },
-              ],
-              setupMethods: [],
-              status: "ready",
-            },
-          ],
-        ),
-      ],
-      harnesses: [
-        {
-          driverKind: "claude",
-          enabled: true,
-          environmentId: "env_main",
-          id: "hin_claude",
-          isDefault: true,
-          name: "Claude Code",
-          sourceId: "anthropic",
-          stateKind: "ambient",
-        },
-      ] as never,
-    });
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => root?.render(<Probe client={client} />));
-
-    expect(container.textContent).toBe("not-due");
-    expect(state.navigate).not.toHaveBeenCalled();
-  });
+  // Not read yet holds what comes after setup. A Home that never says is not waited for.
+  it.each([
+    [null, "due"],
+    [{ aiSetup: "done" }, "not-due"],
+    [{}, "not-due"],
+  ])(
+    "stays closed for %j even when only environments have arrived, and holds the rest: %s",
+    async (personalSettings, holds) => {
+      const client = makeHostClient({
+        personalSettings: personalSettings as HostSnapshot["personalSettings"],
+        environments: [mainEnvironment([runnableDriver("codex", "openai")])],
+      });
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => root?.render(<Probe client={client} />));
+      expect(state.navigate).not.toHaveBeenCalled();
+      expect(container.textContent).toBe(holds);
+    },
+  );
 });

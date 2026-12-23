@@ -59,6 +59,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "ui.update": "Update the web interface to this Home",
   "viewer.quietTasks.update": "Change quiet days for tasks",
   "viewer.name.update": "Change your name",
+  "settings.aiSetup.finish": "Finish AI setup",
   "settings.idleCompaction.set": "Change idle compaction for Claude",
   "settings.usageLimitRecovery.set": "Change auto-resume after usage limits",
   "notification.preview.register": "Register this device's notification key",
