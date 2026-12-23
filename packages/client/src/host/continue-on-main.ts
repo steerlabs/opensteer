@@ -1,5 +1,5 @@
 import { mainComputerWords } from "../computers/main-computer.js";
-import type { EnvironmentSummary, RunQueueEntry } from "./client.js";
+import type { EnvironmentSummary, RunQueueEntry, ThreadAutomation } from "./client.js";
 import { isAbsoluteThreadFolder } from "@opensteer/core";
 import { threadStartWait } from "./thread-activity.js";
 
@@ -21,6 +21,8 @@ export interface ContinueOnMainOffer {
 export function continueOnMainOffer(input: {
   readonly capable: boolean;
   readonly environments: readonly EnvironmentSummary[];
+  /** The task's automations, as far as they are read. */
+  readonly automations?: readonly ThreadAutomation[] | undefined;
   readonly runQueue: readonly RunQueueEntry[];
   readonly thread: Parameters<typeof threadStartWait>[0]["thread"] & {
     readonly folder?: string | null | undefined;
@@ -40,11 +42,21 @@ export function continueOnMainOffer(input: {
         : `${here.name} is offline`;
   if (!waiting) return null;
   const folder = thread.folder && isAbsoluteThreadFolder(thread.folder) ? thread.folder : null;
+  const detail = folder
+    ? mainComputerWords("continue.detailFolder", { folder, old: here.name })
+    : mainComputerWords("continue.detail");
+  // One that runs all the time may still do so on a computer that can't be heard.
+  const watches =
+    !here.connected &&
+    (input.automations ?? []).some(
+      ({ kind, paused, ended, taskId }) =>
+        kind === "watch" && !paused && !ended && (taskId === null || taskId === thread.id),
+    );
   return {
     waiting,
-    detail: folder
-      ? mainComputerWords("continue.detailFolder", { folder, old: here.name })
-      : mainComputerWords("continue.detail"),
+    detail: watches
+      ? `${detail} ${mainComputerWords("continue.watch", { old: here.name })}`
+      : detail,
     action: mainComputerWords("continue.action", { main: main.name }),
   };
 }

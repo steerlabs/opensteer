@@ -31,6 +31,7 @@ import {
   followingWork,
   TriggerStore,
 } from "@opensteer/database";
+import { commitPersonalMutation, wakeWatches } from "@opensteer/database/personal-mutation";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -473,7 +474,17 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       await say(initial.host.store, threadId, text);
       await answered(initial.host.store, threadId, 1);
     }
-    const automation = async (anchorThreadId: ThreadId, name: string) =>
+    const automation = async (
+      anchorThreadId: ThreadId,
+      name: string,
+      program: Pick<Parameters<TriggerStore["create"]>[0], "script" | "source"> = {
+        script: { interpreter: null, text: "console.log('ran')" },
+        source: {
+          kind: "schedule",
+          schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+        },
+      },
+    ) =>
       (
         await new TriggerStore(initial.host.store.database).create({
           actorThreadId: null,
@@ -481,15 +492,38 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
           createdBy: ownerId,
           idempotencyKey: name,
           name,
-          script: { interpreter: null, text: "console.log('ran')" },
-          source: {
-            kind: "schedule",
-            schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
-          },
+          ...program,
         })
       ).trigger.id;
     const daily = await automation(older, "Daily report");
     const weekly = await automation(project, "On the project");
+    const inbox = await automation(older, "Inbox", {
+      script: { interpreter: null, text: "setInterval(() => {}, 1000)" },
+      source: { kind: "watch" },
+    });
+    /** Where the watch runs or may still run, and where it is to run. */
+    const watching = async (on: Store) =>
+      (
+        await on.database
+          .selectFrom("triggerWatchActivations")
+          .select(["environmentId", "desired", "observed"])
+          .where("triggerId", "=", inbox)
+          .orderBy("createdAt")
+          .execute()
+      )
+        .filter(({ desired, observed }) => desired === "active" || observed !== "stopped")
+        .map(({ environmentId, observed }) => ({ environmentId, observed }));
+    const watchedAt = (on: Store, environment: EnvironmentId) =>
+      vi.waitFor(
+        async () =>
+          expect(await watching(on)).toEqual([{ environmentId: environment, observed: "running" }]),
+        { timeout: 20_000, interval: 50 },
+      );
+    // As the Home does for one it was asked to make.
+    await commitPersonalMutation(initial.host.store.database, (tx) =>
+      wakeWatches(tx, macEnvironment),
+    );
+    await watchedAt(initial.host.store, macEnvironment);
     const firings = (on: Store, triggerId: TriggerId) =>
       on.database
         .selectFrom("triggerOccurrences")
@@ -499,7 +533,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         .execute();
     expect(await followingWork(initial.host.store.database, ownerId)).toEqual({
       tasks: 2,
-      automations: 1,
+      automations: 2,
       staying: { tasks: 1, automations: 1, folders: [outside] },
     });
 
@@ -538,6 +572,14 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     await new TriggerStore(cloud.database).claimDueSchedules();
     await say(cloud, project, "five, on the Mac");
     expect(await place(cloud, older)).toMatchObject({ followsMainComputer: true });
+    // The Mac says nothing of its earlier boot runs any more, and does not start the watch again.
+    await vi.waitFor(
+      async () =>
+        expect(await watching(cloud)).toEqual([
+          { environmentId: macEnvironment, observed: "stopped" },
+        ]),
+      { timeout: 20_000, interval: 50 },
+    );
     expect((await runsOf(cloud, older)).map(({ status }) => status)).toEqual([
       "completed",
       "queued",
@@ -593,6 +635,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         expect(await firings(cloud, daily)).toEqual([{ status: "succeeded", environmentId }]),
       { timeout: 20_000 },
     );
+    await watchedAt(cloud, environmentId);
     expect(await place(cloud, project)).toEqual({
       environmentId: macEnvironment,
       folder: outside,
@@ -612,7 +655,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     // And back to the same Mac, by the same way: that device becomes the main computer again.
     expect(await followingWork(cloud.database, ownerId)).toEqual({
       tasks: 2,
-      automations: 1,
+      automations: 2,
       staying: { tasks: 0, automations: 0, folders: [] },
     });
     await mac.stop();
@@ -633,6 +676,8 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       timeout: 10_000,
     });
     const returned = back.host.store;
+    // The Cloud Computer is off for good now: the copy already knew that its watch had ended.
+    expect(await watching(returned)).toEqual([{ environmentId, observed: "stopped" }]);
     for (const id of [daily, weekly])
       await returned.database
         .updateTable("triggers")
@@ -664,6 +709,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       folder: "taxes-2026",
       followsMainComputer: false,
     });
+    await watchedAt(returned, macEnvironment);
     // Each automation ran once more, and only there.
     await vi.waitFor(
       async () => {

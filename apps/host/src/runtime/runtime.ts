@@ -4806,6 +4806,8 @@ export async function createHostRuntime(
     };
     const movedWork = new FollowingWork({
       store,
+      connectedBoot: (environmentId) =>
+        runners.identityForEnvironment(environmentId)?.bootId ?? null,
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
@@ -5872,8 +5874,9 @@ export async function createHostRuntime(
       inFlight: () => readHomeWorkInFlight(database),
       commandsRunning: () => sealedHome.running(),
       fence: (sealed) => sealedHome.fence(sealed),
+      // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
-        await watchService?.deploymentChanged().catch((error: unknown) => {
+        await watchService?.settle().catch((error: unknown) => {
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },

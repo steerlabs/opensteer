@@ -20,6 +20,8 @@ import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;
+  /** The boot of the computer connected for an environment now. */
+  readonly connectedBoot: (environmentId: EnvironmentId) => string | null;
   readonly onError: (error: unknown) => void;
 }
 
@@ -99,6 +101,7 @@ export class FollowingWork {
       threadId,
       environmentId,
       account: chosen,
+      connectedBootId: this.#options.connectedBoot(task.environmentId),
     });
   }
 

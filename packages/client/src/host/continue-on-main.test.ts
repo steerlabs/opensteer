@@ -17,9 +17,11 @@ const offer = (
   here: EnvironmentSummary,
   thread: { folder?: string; environmentId?: string } = {},
   capable = true,
+  automations?: Parameters<typeof continueOnMainOffer>[0]["automations"],
 ) =>
   continueOnMainOffer({
     capable,
+    automations,
     environments: [main, here],
     runQueue: [],
     thread: {
@@ -44,6 +46,28 @@ it("offers to go on at the main computer while a task's own computer is away", (
     "It goes on there with its messages so far. The files in /Users/sam/code stay on Studio Mac.",
   );
   expect(offer(mac, {}, false)).toBeNull();
+  const watch = (kind: "watch" | "schedule", patch: { paused?: true; taskId?: string } = {}) =>
+    offer(mac, {}, true, [
+      {
+        id: "trg_1",
+        name: "Inbox",
+        kind,
+        paused: false,
+        ended: false,
+        taskId: null,
+        nextFireAt: null,
+        ...patch,
+      },
+    ]);
+  expect(watch("watch")?.detail).toBe(
+    "It goes on there with its messages so far. Its automation starts there too. If it is still running on Studio Mac, it stops there once Studio Mac is back, so until then it can run on both.",
+  );
+  for (const quiet of [
+    watch("schedule"),
+    watch("watch", { paused: true }),
+    watch("watch", { taskId: "thr_2" }),
+  ])
+    expect(quiet?.detail).toBe("It goes on there with its messages so far.");
   expect(offer(environment("Studio Mac"))).toBeNull();
   expect(offer(mac, { environmentId: main.id })).toBeNull();
 });

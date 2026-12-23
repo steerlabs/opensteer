@@ -377,6 +377,7 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
         : undefined,
     environments: snapshot.environments,
     workFollowsMainComputerAvailable: snapshot.workFollowsMainComputerAvailable === true,
+    automations: snapshot.threadAutomations[threadId],
     executionResourcesLoaded:
       snapshot.loadedResources.includes("environment") &&
       snapshot.loadedResources.includes("harness") &&
@@ -720,6 +721,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       ? continueOnMainOffer({
           capable: snapshot.workFollowsMainComputerAvailable,
           environments: snapshot.environments,
+          automations: snapshot.automations,
           runQueue: threadDetail.runQueue,
           thread,
         })

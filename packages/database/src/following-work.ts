@@ -18,7 +18,7 @@ import { sidebarTaskSql } from "./sidebar-task.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { jsonValue } from "./store-primitives.js";
 import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
-import { moveWatchActivation } from "./trigger-store.js";
+import { moveWatchActivation, watchEndUnconfirmed } from "./trigger-store.js";
 
 /*
  * The person's work is on their main computer. When that changes, the tasks and automations of the
@@ -26,13 +26,13 @@ import { moveWatchActivation } from "./trigger-store.js";
  *
  * 1. The change marks them, before any Host starts on the moved database (`markFollowingTasks`).
  *    From then on nothing of them is handed to a computer (`taskFollowsMainComputer`): a schedule
- *    that comes due is queued once, and waits.
+ *    that comes due is queued once, and waits, and no computer starts a watch.
  * 2. The new main computer connects, and the Host places them there (`placeFollowingTasks`), what
  *    was queued included. A task's engine starts a new conversation with the task's messages.
  *
  * A task stays on its computer when it works in a folder outside Agent home, for its files are
- * there, and while its last Run there was never confirmed as stopped. The person can still have
- * either go on at the main computer (`continueAtMainComputer`).
+ * there, and while its last Run there was never confirmed as stopped, nor a watch it was running.
+ * The person can still have either go on at the main computer (`continueAtMainComputer`).
  */
 
 /** Not a memory job: those are placed by themselves, with the choice made for them. */
@@ -156,21 +156,30 @@ export async function placeFollowingTasks(
         .execute();
       await publishRunQueue(tx, id);
     }
+    if (home.length > 0) {
+      await wakeTriggerSchedules(tx);
+      await wakeWatches(tx, input.environmentId);
+    }
     return { last, placed: placed + home.length };
   });
 }
 
 /**
- * Moves tasks onto the main computer, with what is queued in them. One that runs somewhere now is
- * left as it is. Personal mutations are serialized, so nothing starts or is queued meanwhile; rows
- * are taken table by table in the lock order.
+ * Moves tasks onto the main computer, with what is queued in them. One that runs somewhere now, or
+ * whose watch was never confirmed as ended there, is left as it is. Personal mutations are
+ * serialized, so nothing starts or is queued meanwhile; rows are taken table by table in the lock
+ * order.
  */
 async function placeTasks(
   tx: Transaction<DatabaseSchema>,
   environmentId: EnvironmentId,
   placements: readonly { readonly threadId: ThreadId; readonly account: FollowingAccount }[],
   /** The person's own word for one task: out of a folder that stays, or past an unconfirmed stop. */
-  leaving: { readonly folder?: true; readonly unconfirmedStop?: true } = {},
+  leaving: {
+    readonly folder?: true;
+    readonly unconfirmedStop?: true;
+    readonly unconfirmedWatch?: true;
+  } = {},
 ): Promise<number> {
   if (placements.length === 0) return 0;
   const candidateIds = placements.map(({ threadId }) => threadId);
@@ -223,7 +232,18 @@ async function placeTasks(
         .execute()
     ).map(({ id }) => id),
   );
+  const watching = leaving.unconfirmedWatch
+    ? []
+    : await tx
+        .selectFrom("triggerWatchActivations")
+        .select("anchorThreadId")
+        .distinct()
+        .where("anchorThreadId", "in", candidateIds)
+        .where("environmentId", "!=", environmentId)
+        .where(watchEndUnconfirmed())
+        .execute();
   const busy = new Set<ThreadId>([
+    ...watching.map(({ anchorThreadId }) => anchorThreadId),
     ...runs.filter(({ status }) => status !== "queued").map(({ threadId }) => threadId),
     ...occurrences
       .filter(({ status }) => status !== "pending")
@@ -317,8 +337,9 @@ function choiceOf(environmentId: EnvironmentId, account: FollowingAccount) {
 
 /**
  * The person has a task that stayed on another computer go on at the main one: in Agent home, for
- * a folder elsewhere is that computer's, and though its last Run there was never confirmed as
- * stopped. That Run keeps its unknown end.
+ * a folder elsewhere is that computer's, and though its last Run or a watch there was never
+ * confirmed as stopped. That Run keeps its unknown end, and the watch is stopped there as soon as
+ * that computer is heard again. One it is seen to run now is the person's to stop first.
  */
 export async function continueAtMainComputer(
   database: Kysely<DatabaseSchema>,
@@ -327,6 +348,8 @@ export async function continueAtMainComputer(
     readonly threadId: ThreadId;
     readonly environmentId: EnvironmentId;
     readonly account: FollowingAccount;
+    /** The boot of the computer the task is on, while that is connected. */
+    readonly connectedBootId: string | null;
   },
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx) => {
@@ -339,6 +362,22 @@ export async function continueAtMainComputer(
       .executeTakeFirst();
     if (!task) throw new OpensteerError({ code: "not_found", message: "Task not found" });
     if (task.environmentId === input.environmentId) return;
+    if (input.connectedBootId !== null) {
+      const running = await tx
+        .selectFrom("triggerWatchActivations")
+        .select("id")
+        .where("anchorThreadId", "=", input.threadId)
+        .where("environmentId", "=", task.environmentId)
+        .where("runnerBootId", "=", input.connectedBootId)
+        .where("observed", "in", ["starting", "running", "backoff"])
+        .limit(1)
+        .executeTakeFirst();
+      if (running)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "An automation of this task is running on that computer now. Pause it first.",
+        });
+    }
     const placed = await placeTasks(
       tx,
       input.environmentId,
@@ -346,6 +385,7 @@ export async function continueAtMainComputer(
       {
         ...(task.folder !== null && isAbsoluteThreadFolder(task.folder) ? { folder: true } : {}),
         ...(task.unconfirmedStopRunId ? { unconfirmedStop: true } : {}),
+        unconfirmedWatch: true,
       },
     );
     if (placed === 0)
