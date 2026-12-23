@@ -6,8 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir, tmpdir, totalmem } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseRunnerConfig, runnerSecretNames, type RunnerConfig } from "@opensteer/config";
+import { startedDirectly } from "@opensteer/shared/processControl";
 import {
   processSecretsDescriptorVariable,
   readProcessSecrets,
@@ -900,8 +900,7 @@ async function main(): Promise<void> {
   }
 }
 
-const entryPath = process.argv[1];
-if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
     process.exitCode = 1;
     const secrets = networkCredentialSecrets(process.env);
