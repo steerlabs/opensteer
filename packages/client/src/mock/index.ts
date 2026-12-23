@@ -26,6 +26,6 @@ export * from "./mock-connected-agents.js";
 export * from "./chat-parity.js";
 export * from "./mock-cloud-computers.js";
 export * from "./mock-agent-work.js";
-export * from "./browser-sleep-fixtures.js";
+
 export * from "./mock-tool-step.js";
 export { mockElsewherePluginId, mockElsewhereTree, mockPhoneLayout } from "./mock-phone-layout.js";

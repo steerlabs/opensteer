@@ -76,6 +76,7 @@ describe("the signed-in Cloud Computer list", () => {
     registerCloudComputerRoutes(app, {
       store: {
         offer,
+        offerFor: async () => offer,
         plan,
         listForAccount: async () => [],
       } as unknown as CloudComputerStore,

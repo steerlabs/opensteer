@@ -45,7 +45,7 @@ import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.j
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
 import { commandHome } from "./command-home.test-support.js";
 
-it("keeps unsupported exits out of discovery and refuses them before parsing", async () => {
+it("keeps unsupported commands out of discovery and refuses them before parsing", async () => {
   const close: (() => Promise<unknown>)[] = [];
   try {
     const { host, runFor, connect, call } = await commandHome(close);
@@ -60,7 +60,6 @@ it("keeps unsupported exits out of discovery and refuses them before parsing", a
         const commands = result.structuredContent?.commands as { type: string }[] | undefined;
         return commands?.map((row) => row.type);
       };
-      // Same families and order as a Home before hosted browsers.
       expect(await list("devices")).toEqual([
         "access.set",
         "machine.access.update",
@@ -86,7 +85,6 @@ it("keeps unsupported exits out of discovery and refuses them before parsing", a
         "browser.source.rename",
         "browser.source.revoke",
         "browser.session.sign-in",
-        "browser.pool.restart",
       ]);
       const unknown = { type: "no.such.command" };
       const missing = await call(client, "opensteer_commands", unknown);
@@ -102,7 +100,12 @@ it("keeps unsupported exits out of discovery and refuses them before parsing", a
           },
         });
       }
-      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
+      for (const type of [
+        "device.exit.enable",
+        "device.exit.disable",
+        "browser.exit.set",
+        "browser.pool.restart",
+      ]) {
         const lookup = await call(client, "opensteer_commands", { type });
         expect(lookup.structuredContent).toMatchObject({
           error: { code: "access_denied", message: "This Home doesn't offer that command." },

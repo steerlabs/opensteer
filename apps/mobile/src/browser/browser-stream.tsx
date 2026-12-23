@@ -1,16 +1,10 @@
 import { TabPicture, type TabPictureSource } from "../screens/tab-picture.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import {
-  browserSleepWords,
-  browserViewState,
-  browserWakeLine,
-  tabWakingWords,
-} from "@opensteer/client/host";
+import { browserViewState, slowPictureWords, tabWakingWords } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
 import { createBrowserTouchGesture } from "@opensteer/shared/browserTouch";
 import {
   forgetTabStill,
-  useBrowserSleep,
   useBrowserTabAwake,
   useSlowPicture,
   useViewerGrace,
@@ -32,7 +26,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  AccessibilityInfo,
   PanResponder,
   Platform,
   Pressable,
@@ -655,14 +648,7 @@ function BrowserStreamView({
       }),
     [touchGesture, trackContacts, frames.cursor, pointerUsable, resetCursor],
   );
-  // A Cloud Computer's browser waking, for the person's own view of the page; a Watch shows its
-  // last picture as it always does. Every other browser is `not-pooled` and shows nothing new.
-  const sleep = useBrowserSleep(hostClient, interactive ? (tabId ?? null) : null);
-  const pooled = sleep.browser.kind !== "not-pooled";
-  const browserWaits =
-    sleep.browser.kind === "waking" ||
-    sleep.browser.kind === "starting" ||
-    sleep.browser.kind === "restarting";
+
   // The page as it last was, dimmed and labelled while it is not the page as it is now. A live
   // picture is never dimmed (`browserViewState`), also while its control socket reconnects.
   const waits = view.shows === "last-picture";
@@ -673,18 +659,6 @@ function BrowserStreamView({
   useLayoutEffect(() => {
     if (view.shows === "picture") lastLive.current = { surface: surfaceKey, pulse };
   }, [pulse, surfaceKey, view.shows]);
-  const wakeOnPicture =
-    pooled && waits
-      ? browserWakeLine(sleep.browser, sleep.elapsedMs, { picture: true, refused })
-      : null;
-  const wakeAlone =
-    browserWaits && view.shows === "nothing"
-      ? browserWakeLine(sleep.browser, sleep.elapsedMs, { picture: false })
-      : null;
-  const wakeWords = wakeOnPicture?.text ?? wakeAlone?.text ?? null;
-  useEffect(() => {
-    if (wakeWords !== null) AccessibilityInfo.announceForAccessibility(wakeWords);
-  }, [wakeWords]);
   if (!active && !kept) return null;
   // The same rules as the web's: Retry only where it can help, a sleeping tab waking, never failed.
   const pictureError =
@@ -699,24 +673,21 @@ function BrowserStreamView({
     leaseError ??
     pictureError ??
     (view.shows === "nothing"
-      ? browserWaits && feedError === null
-        ? (wakeAlone?.text ?? null)
-        : view.waking && feedError === null
-          ? tabWakingWords
-          : slow
-            ? browserSleepWords.longer
-            : streamLabel(session.state, feedState, feedError)
+      ? view.waking && feedError === null
+        ? tabWakingWords
+        : slow
+          ? slowPictureWords
+          : streamLabel(session.state, feedState, feedError)
       : null);
   const retry = feedError !== null || leaseError !== null || view.retry;
 
   // Delay only the first, uneventful join. A refused touch must always get feedback.
   const veil =
-    wakeOnPicture?.dimNow || refused || retry
+    refused || retry
       ? "now"
       : interactive &&
           view.connection === "connecting" &&
           !view.waking &&
-          !wakeOnPicture &&
           lastLive.current.surface !== surfaceKey
         ? "opening"
         : "reconnecting";
@@ -879,13 +850,11 @@ function BrowserStreamView({
         >
           <LastPictureChip
             pulse={pulse}
-            {...(wakeOnPicture
-              ? { label: wakeOnPicture.text }
-              : view.waking
-                ? { label: tabWakingWords }
-                : slow
-                  ? { label: `${browserSleepWords.lastPicture} · ${browserSleepWords.longer}` }
-                  : {})}
+            {...(view.waking
+              ? { label: tabWakingWords }
+              : slow
+                ? { label: `Last picture · ${slowPictureWords}` }
+                : {})}
           />
         </Animated.View>
       ) : null}

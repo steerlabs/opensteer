@@ -122,6 +122,12 @@ integration("ControlPlaneTelemetryStore", () => {
         ...batch,
         events: [
           {
+            eventId: "55555555-5555-4555-8555-555555555555",
+            occurredAt: "2026-01-01T00:00:00.000Z",
+            name: "app_active",
+            properties: {},
+          },
+          {
             eventId: "33333333-3333-4333-8333-333333333333",
             occurredAt: "2026-01-01T00:00:00.000Z",
             name: "feature_used",
@@ -133,7 +139,7 @@ integration("ControlPlaneTelemetryStore", () => {
     );
 
     const deleted = await store.purgeExpired(now, 180);
-    expect(deleted).toBe(1);
+    expect(deleted).toBe(2);
 
     const remaining = await database
       .selectFrom("telemetryEvents")

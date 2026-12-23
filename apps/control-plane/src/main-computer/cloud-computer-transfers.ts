@@ -3,6 +3,8 @@ import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
+import { issueCloudBrowser } from "../cloud-computers/cloud-browser.js";
+import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { cloudComputerClaimantKey } from "../cloud-computers/store.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -50,7 +52,8 @@ function matchesAdoptingTarget(
 /**
  * What a move changes for Cloud Computers. Onto one: the computer waiting to adopt becomes the
  * Deployment's computer in every listing, as if it had been claimed. Away from one: that computer
- * is let go and deleted the way any deleted Cloud Computer is.
+ * is turned off and its subscription ends, and it is kept as one whose payment lapsed is, so the
+ * owner can come back to its browser and files.
  */
 export function cloudComputerTransfers(
   afterFlip: () => void,
@@ -105,6 +108,16 @@ export function cloudComputerTransfers(
 
     async flip(tx: Tx, deployment) {
       const { id: deploymentId, onto, claimantHash, fingerprint, now } = deployment;
+      // The former Home's OIDC client goes with it. Its row comes before any Cloud Computer's.
+      const leaving = await tx
+        .selectFrom("cloudComputers")
+        .select("oidcClientId")
+        .where(provenToRun(deploymentId))
+        .where("tombstonedAt", "is", null)
+        .$if(onto !== null, (query) => query.where("id", "!=", onto as never))
+        .executeTakeFirst();
+      if (leaving?.oidcClientId)
+        await tx.deleteFrom("oauthClients").where("clientId", "=", leaving.oidcClientId).execute();
       // Both computers in id order, the way every writer of `cloud_computers` locks them.
       const rows = await tx
         .selectFrom("cloudComputers")
@@ -120,10 +133,11 @@ export function cloudComputerTransfers(
           "generation",
           "bootCompletedAt",
           "deletionRequestedAt",
+          "inactiveSince",
         ])
         .where((eb) =>
           eb.or([
-            eb.and([eb("deploymentId", "=", deploymentId), eb("tombstonedAt", "is", null)]),
+            eb.and([provenToRun(deploymentId)(eb), eb("tombstonedAt", "is", null)]),
             ...(onto ? [eb("id", "=", onto as never)] : []),
           ]),
         )
@@ -138,18 +152,35 @@ export function cloudComputerTransfers(
           { reason: "main-computer-target-unavailable" },
         );
       const former = rows.find((row) => row.deploymentId === deploymentId && row.id !== onto);
+      if ((former?.oidcClientId ?? null) !== (leaving?.oidcClientId ?? null))
+        throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (former)
         await tx
           .updateTable("cloudComputers")
           .set({
             deploymentId: null,
             hostKeyFingerprint: null,
-            deletionRequestedAt: former.deletionRequestedAt ?? now,
+            oidcClientId: null,
+            sealedOidcClientSecret: null,
+            sealedHostCredential: null,
+            // Being deleted already, it goes on being deleted.
+            ...(former.deletionRequestedAt
+              ? {}
+              : {
+                  leftAt: now,
+                  // The billing pass ends the subscription at Stripe.
+                  billingStatus: "canceled" as const,
+                  billingLapsedAt: now,
+                  renewsAt: null,
+                  state: "suspended" as const,
+                  phase: "provisioning" as const,
+                  inactiveSince: former.inactiveSince ?? now,
+                }),
             updatedAt: now,
           })
           .where("id", "=", former.id)
           .execute();
-      if (target)
+      if (target) {
         await tx
           .updateTable("cloudComputers")
           .set({
@@ -176,6 +207,8 @@ export function cloudComputerTransfers(
           })
           .where("id", "=", target.id)
           .executeTakeFirstOrThrow();
+        await issueCloudBrowser(tx, target.id, deploymentId);
+      }
       return former !== undefined || target !== undefined;
     },
 

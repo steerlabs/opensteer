@@ -1,5 +1,5 @@
 import { BrowserExitChoice } from "../browser-exit.js";
-import { useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -10,7 +10,6 @@ import {
   engineSignInSettingsRows,
   mutationIdempotencyKey,
   type BrowserProfileSettingsRow,
-  type HostSnapshot,
   type ProfileHomeChoice,
 } from "@opensteer/client/host";
 import { act, failureWords } from "../../use-action.js";
@@ -29,7 +28,6 @@ import { InlineFailure } from "../../notice.js";
  * sign-ins; your agent may browse as any of them.
  */
 const profileKinds = ["browser-profile"] as const;
-const selectBrowserPools = (snapshot: HostSnapshot) => snapshot.browserPools;
 
 export function BrowserProfilesSection() {
   const { hostClient, snapshot } = useShell();
@@ -38,11 +36,9 @@ export function BrowserProfilesSection() {
   const hereId = useHereId();
   const rows = browserProfileSettingsRows(snapshot, hereId);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
-  const browserPools = useHostSelector(hostClient, selectBrowserPools);
   const deletions = browserProfileDeletionRows({
     browserProfileDeletions: snapshot.browserProfileDeletions,
     machines: snapshot.machines,
-    browserPools,
   });
   // "Add profile…" elsewhere lands here with the name field open.
   const [params] = useSearchParams();

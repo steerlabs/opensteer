@@ -2,6 +2,7 @@ import { linuxIdleBlockerDetail, type LinuxWorkspace } from "@opensteer/control-
 
 export {
   cloudComputerCopy,
+  cloudComputerLapseSentence,
   cloudComputerPriceLine,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,

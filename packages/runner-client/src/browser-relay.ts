@@ -24,8 +24,6 @@ import {
 } from "./browser-bridge.js";
 import type { RunnerModuleStream } from "./module-connection.js";
 
-/** How long a pool guest's runtime may take to answer the Home's close of a channel. */
-const pooledCloseReceiptMs = 5_000;
 const maxRelayTextEnvelopeBytes = 1_024 * 1_024;
 
 interface ActiveChannel {
@@ -194,8 +192,7 @@ export class BrowserModuleRelay {
       message.type === "browser.health.request" ||
       message.type === "browser.profile.delete" ||
       message.type === "browser.standard-cdp.reconcile" ||
-      (message.type === "browser.close" &&
-        (this.#channels.get(message.channelId)?.raw || this.#bridge.pooled))
+      (message.type === "browser.close" && this.#channels.get(message.channelId)?.raw)
     ) {
       void handle().catch(() => undefined);
       return;
@@ -400,12 +397,9 @@ export class BrowserModuleRelay {
         const settled = channel.raw
           ? await this.#bridge.settleStandardCdp(message.channelId)
           : false;
-        // A pool guest's runtime is behind a tunnel that can break: its own close is the answer
-        // passed on, never this relay's queueing of it. A local runtime is closed as before.
-        let code = 1000;
-        if (!channel.raw && this.#bridge.pooled)
-          code = await this.#bridge.closeWithReceipt(message.channelId, pooledCloseReceiptMs);
-        else if (!channel.raw) this.#bridge.close(message.channelId);
+        const code = 1000;
+        if (!channel.raw) this.#bridge.close(message.channelId);
+
         if (this.#stream !== stream) return;
         await this.#send({
           ...stream.fence,

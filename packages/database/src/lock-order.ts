@@ -6,19 +6,14 @@
  * Use NO KEY UPDATE for exclusive state fences, SHARE for live-parent checks.
  * FOR UPDATE needs an adjacent deletion/referenced-key reason (source guard enforced).
  * The integration pg-client checker observes actual row identities and this rank list.
- * It checks explicit transactions only; a lone statement outside one still must lock
- * multiple rows in key order. Only a top-level ORDER BY on a locking read counts as
- * ordered, and it refuses MERGE and data-modifying WITH, whose locks it cannot see.
+ * It checks every transaction, and a lone statement of product code as one of its own.
+ * Only a top-level ORDER BY on a locking read counts as ordered. Inside a transaction it
+ * refuses MERGE and data-modifying WITH, whose locks it cannot see; a lone one goes unseen.
  */
 export const databaseLockOrder = [
   "client_sync_state",
   // A work claim reads this Home's main-computer row shared before the work it claims.
   "main_computer",
-  "browser_pool_slots",
-  "browser_pool_controller_calls",
-  "browser_pool_document_losses",
-  "browser_pool_relays",
-  "browser_pool_targets",
   "browser_tab_opens",
   // The 0029 fence occupies the same rank before the offline rename.
   "deployment_event_state",
@@ -79,7 +74,6 @@ export const databaseLockOrder = [
   "advisory:account-capacity",
   "advisory:hosted-apps-account",
   "advisory:cloud-computer-backup-pool",
-  "advisory:browser-pool-capacity",
   "advisory:cloud-computer-billing-reconcile",
   "advisory:deployment",
   "advisory:origin",
@@ -126,7 +120,6 @@ export const databaseLockOrder = [
   "trigger_occurrences",
   "advisory:personal-tab-reopen",
   "browser_sessions",
-  "browser_pool_sessions",
   "tab_layouts",
   "personal_tabs",
   "hosted_browser_tabs",
@@ -298,6 +291,11 @@ export const databaseLockOrder = [
   "plugin_owner_settings",
   "plugin_agent_settings",
   "plugin_oauth_records",
+  // The Host settles saved engine work at restore and skips missed schedules at Resume.
+  "plugin_engine.plugin_engine_workflow_runs",
+  "plugin_engine.plugin_engine_scheduled_runs",
+  "plugin_engine.plugin_engine_event_deliveries",
+  "plugin_engine.plugin_engine_schedules",
   // Deferred invalidations and sorted generation updates follow all source mutations.
   "integration_authority_pending",
   "tool_calls",
@@ -315,6 +313,7 @@ export const databaseLockOrder = [
   "plugin_registry_version_ids",
   "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
+  "control-plane:telemetry_events",
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",
   "control-plane:auth_rate_limits",
@@ -326,6 +325,7 @@ export const databaseLockOrder = [
   "control-plane:cloud_computer_stripe_events",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
+  "advisory:cloud-browser",
   "control-plane:auth_sessions",
   // Ending a session cascades to the website sign-ins it proved and the Opensteer tabs it opened.
   "control-plane:portal_sessions",
@@ -339,6 +339,7 @@ export const databaseLockOrder = [
   // Deployment authority precedes Connect resources and credentials.
   "control-plane:deployments",
   "control-plane:deployment_connect_resources",
+  "control-plane:deployment_connect_orphans",
   "control-plane:deployment_connect_operations",
   "control-plane:deployment_credentials",
   "control-plane:deployment_connect",
@@ -349,11 +350,19 @@ export const databaseLockOrder = [
   "control-plane:deployment_former_instances",
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
+  "control-plane:cloud_computer_invitations",
   "control-plane:cloud_computer_checkouts",
   "control-plane:cloud_computers",
-  "control-plane:browser_pool_hosts",
-  "control-plane:browser_pool_slots",
   "control-plane:cloud_computer_egress_endpoints",
+  // 0074 numbers a stop on the browser AFTER writing the sign-in.
+  // Issuance and end acknowledgement must follow that same order.
+  "control-plane:cloud_browser_sign_ins",
+  "control-plane:cloud_computer_browsers",
+  "control-plane:cloud_browser_exit_devices",
+  // Signing out everywhere writes the moment once its browser sign-ins are held.
+  "control-plane:account_sign_outs",
+  "advisory:browser-exit-device",
+  "control-plane:cloud_browser_grants",
   "control-plane:cloud_computer_backup_targets",
   "control-plane:cloud_computer_backup_namespaces",
   // A health report is written under a share lock on its Cloud Computer.
@@ -385,7 +394,6 @@ export function advisoryLockResource(key: string, seed: number): string {
     return "advisory:cloud-computer-billing-reconcile";
   if (seed === 0 && key === "cloud-computer-backup-pool")
     return "advisory:cloud-computer-backup-pool";
-  if (seed === 0 && key === "browser-pool-capacity") return "advisory:browser-pool-capacity";
   if (seed === 2) return "advisory:adoption-proof";
   if (seed === 1) return "advisory:origin";
   if (seed !== 0) throw new Error(`Undeclared advisory hash seed: ${seed}`);
@@ -394,6 +402,8 @@ export function advisoryLockResource(key: string, seed: number): string {
   if (key.startsWith("sha256:") || /^[a-f0-9]{64}$/u.test(key)) return "advisory:runner-token";
   if (key.startsWith("dep_")) return "advisory:deployment";
   const namespaced = {
+    "cloud-browser:": "cloud-browser",
+    "browser-exit-device:": "browser-exit-device",
     "opensteer:account-deployment-quota:": "account-capacity",
     "hosted-apps:": "hosted-apps-account",
     "opensteer-connect:": "connect",

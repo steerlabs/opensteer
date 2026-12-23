@@ -67,3 +67,5 @@ packages/protocol/src/command-table.md
 # Copied byte for byte from the hosted browser contracts.
 packages/protocol/fixtures/frame-v1/*.json
 packages/protocol/fixtures/control-v1/front-tab.json
+packages/control-plane-protocol/fixtures/cloud-browser/controller.json
+packages/control-plane-protocol/fixtures/cloud-browser/door.json

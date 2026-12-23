@@ -684,21 +684,31 @@ export class PluginExecutions {
     // Recovery also runs when only the sandbox restarts. Device calls and their
     // pending questions still belong to this Home.
     const devices = this.options.service.deviceExecutions().map(({ id }) => id);
-    await database
-      .updateTable("pluginExecutions")
-      .$if(devices.length > 0, (q) => q.where("id", "not in", devices))
-      .set({ contactLostAt: new Date() })
-      .where((eb) =>
-        eb.or([
-          eb("connectionId", "is not", null),
-          eb("ownerCallDigest", "is not", null),
-          eb("scheduledRunId", "is not", null),
-        ]),
-      )
-      .where("engineUnsent", "is distinct from", true)
-      .where("terminalEvidenceAt", "is", null)
-      .where("contactLostAt", "is", null)
-      .execute();
+    await database.transaction().execute(async (tx) => {
+      const lost = await tx
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .$if(devices.length > 0, (q) => q.where("id", "not in", devices))
+        .where((eb) =>
+          eb.or([
+            eb("connectionId", "is not", null),
+            eb("ownerCallDigest", "is not", null),
+            eb("scheduledRunId", "is not", null),
+          ]),
+        )
+        .where("engineUnsent", "is distinct from", true)
+        .where("terminalEvidenceAt", "is", null)
+        .where("contactLostAt", "is", null)
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
+      if (lost.length > 0)
+        await tx
+          .updateTable("pluginExecutions")
+          .set({ contactLostAt: new Date() })
+          .where(sql<boolean>`id = any(${lost.map(({ id }) => id)}::text[])`)
+          .execute();
+    });
     for (const row of await this.options.records.unfinished()) {
       if (this.#submissions.has(row.id) || row.scheduledRunId || devices.includes(row.id)) continue;
       if (pendingWrite(row)) {

@@ -36,8 +36,6 @@ import { z } from "zod";
 import type { BrowserControllerSink } from "./browser/controller.js";
 import { BrowserRuntimeError, toBrowserRuntimeError } from "./errors.js";
 import type { BrowserAttachment, BrowserRuntime } from "./runtime.js";
-import type { BrowserPoolControl } from "./browser-pool.js";
-import { readBrowserSandbox } from "./browser-pool-sandbox.js";
 
 const standardCdpRequest = z.strictObject({
   id: z.number().int().nonnegative(),
@@ -95,15 +93,7 @@ export class BrowserRuntimeServer {
         response.end(JSON.stringify(this.runtime.health()));
         return;
       }
-      // A pooled runtime's signed controls arrive over the bridge (pool-runtime-in-guest.md):
-      // the bridge token gates them, the controller's signature authorizes them.
-      if (safePathname(request)?.startsWith("/v1/pool/")) {
-        void this.poolControl(request, response).catch(() => {
-          if (!response.headersSent) response.writeHead(400);
-          response.end();
-        });
-        return;
-      }
+
       if (safePathname(request)?.startsWith("/v1/local-profiles")) {
         void this.profileMaintenance(request, response).catch(() => {
           if (!response.headersSent)
@@ -218,78 +208,7 @@ export class BrowserRuntimeServer {
     if (new Set(keys.map((key) => key.keyId)).size !== keys.length) {
       throw new Error("The browser attach key IDs are not unique.");
     }
-    if (!this.runtime.pooled) bridge.updateAttachKeys(keys);
-  }
-
-  private async poolControl(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const token = request.headers["x-opensteer-browser-bridge-token"];
-    if (
-      !this.relayBridge ||
-      !this.runtime.pooled ||
-      typeof token !== "string" ||
-      token.length > 4096 ||
-      !safeTokenEqual(token, this.relayBridge.token)
-    ) {
-      response.writeHead(403);
-      response.end();
-      return;
-    }
-    const reply = (status: number, body: unknown) => {
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(body));
-    };
-    if (request.method === "GET" && request.url === "/v1/pool/state")
-      return reply(200, { state: this.runtime.poolState() });
-    // Decision 8: the sandbox as the running browser has it, read from its renderers. Evidence,
-    // never a gate (round D, D4): a compromised guest can make it say anything.
-    if (request.method === "GET" && request.url === "/v1/pool/sandbox")
-      return reply(200, await readBrowserSandbox());
-    if (
-      request.method !== "POST" ||
-      (request.url !== "/v1/pool/control" && request.url !== "/v1/pool/end")
-    )
-      return reply(404, {});
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of request) {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
-      size += bytes.byteLength;
-      if (size > 16 * 1024) throw new Error("The pool control exceeds its limit.");
-      chunks.push(bytes);
-    }
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (request.url === "/v1/pool/end") {
-      // The Home's request to end one session (P15): its answer, given after the teardown.
-      const { ticket } = PoolEndRequestSchema.parse(body);
-      try {
-        reply(200, await this.runtime.endPoolSession(ticket));
-      } catch (error) {
-        const failure = toBrowserRuntimeError(error);
-        reply(409, {
-          code: failure.code,
-          message: failure.message,
-          state: this.runtime.poolState(),
-        });
-      }
-      return;
-    }
-    const { control, signature } = PoolControlRequestSchema.parse(body);
-    try {
-      const state = await this.runtime.controlPool(
-        control as BrowserPoolControl,
-        Buffer.from(signature, "base64"),
-      );
-      reply(200, { state });
-    } catch (error) {
-      const failure = toBrowserRuntimeError(error);
-      reply(409, {
-        code: failure.code,
-        message: failure.message,
-        // Optional: why a control was refused, as the Home acts on it (an end not confirmed).
-        ...(failure.reason ? { reason: failure.reason } : {}),
-        state: this.runtime.poolState(),
-      });
-    }
+    bridge.updateAttachKeys(keys);
   }
 
   private async profileMaintenance(
@@ -424,7 +343,7 @@ export class BrowserRuntimeServer {
     let attachment: BrowserAttachment | null = null;
     let disconnected = false;
     let restarting = false;
-    let channelLost = false;
+
     const cancellation = new AbortController();
     let queuedBytes = 0;
     const queued: Buffer[] = [];
@@ -462,11 +381,10 @@ export class BrowserRuntimeServer {
     });
 
     const closed = Promise.withResolvers<void>();
-    websocket.once("close", (code: number) => {
+    websocket.once("close", () => {
       disconnected = true;
       restarting = bridge && this.relayRestartPlanned;
-      // A pooled guest outlives its Runner: a channel the Home did not close keeps its pages.
-      channelLost = this.runtime.pooled && code !== 1000;
+
       cancellation.abort();
       closed.resolve();
     });
@@ -502,7 +420,7 @@ export class BrowserRuntimeServer {
       try {
         await ready;
       } finally {
-        await attachment?.close(bridge, restarting, channelLost);
+        await attachment?.close(bridge, restarting);
       }
     });
     if (bridge) this.trackRelayAttachment(websocket, ended);
@@ -749,10 +667,6 @@ class WebSocketBrowserSink implements BrowserControllerSink {
     return this.send(JSON.stringify(validated));
   }
 
-  closeForPool(): void {
-    this.websocket.close(1012, "browser-pool-retire");
-  }
-
   private send(data: string): Promise<void> {
     if (this.websocket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error("Browser controller socket is not open."));
@@ -805,27 +719,3 @@ function sendProtocolError(sink: BrowserControllerSink, error: BrowserRuntimeErr
     type: "browser.error",
   });
 }
-
-const PoolFenceSchema = z.strictObject({
-  slot: z.string().min(1).max(256),
-  term: z.number().int().positive(),
-  instance: z.string().min(1).max(256),
-  epoch: z.number().int().positive(),
-});
-
-/** A signed pool control as the Home relays it; the signature decides, the shape only bounds. */
-const PoolEndRequestSchema = z.strictObject({ ticket: z.string().min(1).max(16_384) });
-
-const PoolControlRequestSchema = z.strictObject({
-  control: z.strictObject({
-    kind: z.enum(["install", "retire", "release", "seal", "adopt", "complete"]),
-    fence: PoolFenceSchema,
-    intent: z
-      .strictObject({ id: z.string().min(1).max(256), sequence: z.number().int().positive() })
-      .optional(),
-    attempt: z.number().int().positive().optional(),
-    sequence: z.number().int().positive(),
-    expect: PoolFenceSchema.nullable(),
-  }),
-  signature: z.string().max(512),
-});

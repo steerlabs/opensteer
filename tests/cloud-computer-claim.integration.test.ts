@@ -48,7 +48,6 @@ import {
   HttpManagedHomeClient,
 } from "../apps/control-plane/src/cloud-computers/claim.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
-import { browserPoolRelease } from "../apps/control-plane/src/cloud-computers/pool-release.test-support.js";
 import {
   CloudComputerClaimSupersededError,
   CloudComputerStore,
@@ -312,11 +311,10 @@ const config = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
+  OPENSTEER_CLOUD_COMPUTER_SALES: "open",
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
-  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "10",
-  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
 })!;
 const auth = createControlPlaneAuth(database, {
   publicOrigin,
@@ -775,7 +773,7 @@ beforeAll(async () => {
       secretAccessKey: `secret-${prefix}`,
     });
   const leased = await operator.request(account(cloudComputerLeasePath), {
-    ...json({ holder: lease, poolNetwork: "10.40.0.0/20" }),
+    ...json({ holder: lease }),
     headers: { ...provisioner(), "content-type": "application/json" },
   });
   expect(leased.status, await leased.text()).toBe(200);

@@ -240,7 +240,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     const account = signedIn(session);
     switch (destination.kind) {
       case "where":
-        return renderWhere(request, reply, session);
+        return renderWhere(request, reply, session, accountId);
       case "cloud-setup":
         // A plain timed reload follows setup without a script, and opens Opensteer once it's on.
         void reply.header("refresh", `${cloudSetupRefreshSeconds}; url=/`);
@@ -316,8 +316,14 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   }
 
   /** Signed in with no Opensteer yet: where should the agents run? */
-  function renderWhere(request: FastifyRequest, reply: FastifyReply, session: PortalSession) {
-    const offer = dependencies.cloudComputers?.offer ?? null;
+  async function renderWhere(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    session: PortalSession,
+    accountId: ControlPlaneAccountId,
+  ) {
+    const offer =
+      (await dependencies.cloudComputers?.offerFor(accountId).catch(() => null)) ?? null;
     const nonce = randomBytes(18).toString("base64url");
     return sendBrowserPage(reply, {
       body: whereBody({

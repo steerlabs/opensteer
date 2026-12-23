@@ -770,7 +770,7 @@ describeStore("PostgreSQL store", (it) => {
         runtimeId: `browser-terminal-${terminal}`,
       });
       // A close is the unpooled writer's (W5); any other state the general transition's.
-      if (terminal === "closed") await store.closeUnpooledBrowserSession({ sessionId });
+      if (terminal === "closed") await store.closeBrowserSession({ sessionId });
       else await store.transitionBrowserSession({ sessionId, state: terminal });
       const before = await database
         .selectFrom("browserSessions")
@@ -782,7 +782,7 @@ describeStore("PostgreSQL store", (it) => {
         for (const state of ["starting", "ready", "closing", "closed", "failed"] as const) {
           const result =
             state === "closed"
-              ? await store.closeUnpooledBrowserSession({ ...(from ? { from } : {}), sessionId })
+              ? await store.closeBrowserSession({ ...(from ? { from } : {}), sessionId })
               : await store.transitionBrowserSession({
                   ...(from ? { from } : {}),
                   sessionId,
