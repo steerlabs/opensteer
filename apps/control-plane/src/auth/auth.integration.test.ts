@@ -1907,6 +1907,171 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     },
   );
 
+  it.each([
+    { legacy: false, kind: "a named grant" },
+    { legacy: true, kind: "a legacy grant without a code" },
+  ])(
+    "retires a racing renewal's successor when an older token is replayed ($kind)",
+    async ({ legacy }) => {
+      // The renewal pauses after inserting T2 and taking the row lock on T1, before commit.
+      // A replay of T0 then blocks on T1 with a snapshot that cannot see uncommitted T2.
+      let armed = false;
+      const paused = new Set<string>();
+      let reached!: () => void;
+      const renewing = new Promise<void>((resolve) => (reached = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const pause: KyselyPlugin = {
+        transformQuery({ node, queryId }) {
+          if (
+            armed &&
+            node.kind === "UpdateQueryNode" &&
+            /oauth_?refresh_?token/iu.test(JSON.stringify(node.table))
+          ) {
+            armed = false;
+            paused.add(queryId.queryId);
+          }
+          return node;
+        },
+        async transformResult({ queryId, result }) {
+          if (paused.delete(queryId.queryId)) {
+            reached();
+            await released;
+          }
+          return result;
+        },
+      };
+      const auth = createControlPlaneAuth(database.withPlugin(pause), config);
+      const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+      const server = await createControlPlaneServer({
+        auth,
+        authenticator,
+        connectLifecycle,
+        portalOrigin: config.portalOrigin,
+        publicOrigin,
+        store,
+      });
+      try {
+        const session = await sessionCookie(auth, accountId);
+        const initial = await authorizeAndExchange(server, session.cookie, "consent");
+        const mobile = await consentAndExchange(
+          server,
+          session.cookie,
+          await beginAuthorization(
+            server,
+            session.cookie,
+            "consent",
+            undefined,
+            opensteerMobileClient,
+          ),
+          opensteerMobileClient,
+        );
+        if (legacy)
+          await database
+            .updateTable("oauthRefreshToken")
+            .set({ authorizationCodeId: null })
+            .where("clientId", "=", opensteerDesktopOAuthClientId)
+            .execute();
+        const first = await refreshTokens(server, initial.refreshToken);
+
+        armed = true;
+        const renewal = requestRefresh(server, first.refreshToken);
+        await withTimeout(renewing, 5_000, {
+          timeoutError: () => new Error("The renewal never took T1"),
+        });
+        const replay = requestRefresh(server, initial.refreshToken);
+        // The renewal commits only once the replay's locking read is blocked on T1.
+        await vi.waitFor(
+          async () => {
+            const { rows } = await sql<{ waiting: number }>`
+              select count(*)::int as waiting from pg_stat_activity
+              where datname = current_database()
+                and wait_event_type = 'Lock'
+                and query ilike '%oauth_refresh_token%'
+            `.execute(database);
+            expect(rows[0]?.waiting).toBeGreaterThan(0);
+          },
+          { interval: 10, timeout: 5_000 },
+        );
+        release();
+        const [renewed, replayed] = await Promise.all([renewal, replay]);
+        expect(renewed.statusCode, renewed.body).toBe(200);
+        expect(replayed.statusCode, replayed.body).toBe(400);
+
+        const remaining = await database
+          .selectFrom("oauthRefreshToken")
+          .select("id")
+          .where("clientId", "=", opensteerDesktopOAuthClientId)
+          .execute();
+        expect(remaining).toEqual([]);
+        const successor = renewed.json<{ access_token: string; refresh_token: string }>();
+        expect((await requestRefresh(server, successor.refresh_token)).statusCode).toBe(400);
+        await expect(
+          authenticator.authenticate(
+            new Headers({ authorization: `Bearer ${successor.access_token}` }),
+          ),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+
+        // Another app's grant on the same account stays signed in.
+        await expect(
+          authenticator.authenticate(
+            new Headers({ authorization: `Bearer ${mobile.accessToken}` }),
+          ),
+        ).resolves.toMatchObject({ accountId, application: "mobile" });
+        expect(
+          (await requestRefresh(server, mobile.refreshToken, opensteerMobileClient)).statusCode,
+        ).toBe(200);
+      } finally {
+        release();
+        await server.close();
+      }
+    },
+  );
+
+  it("keeps another app signed in across a normal renewal", async () => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const session = await sessionCookie(auth, accountId);
+      const desktop = await authorizeAndExchange(server, session.cookie, "consent");
+      const mobile = await consentAndExchange(
+        server,
+        session.cookie,
+        await beginAuthorization(
+          server,
+          session.cookie,
+          "consent",
+          undefined,
+          opensteerMobileClient,
+        ),
+        opensteerMobileClient,
+      );
+
+      const renewed = await refreshTokens(server, desktop.refreshToken);
+
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${renewed.accessToken}` })),
+      ).resolves.toMatchObject({ accountId, application: "desktop" });
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${mobile.accessToken}` })),
+      ).resolves.toMatchObject({ accountId, application: "mobile" });
+      expect((await requestRefresh(server, renewed.refreshToken)).statusCode).toBe(200);
+      expect(
+        (await requestRefresh(server, mobile.refreshToken, opensteerMobileClient)).statusCode,
+      ).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("rejects a retired native client's bearer and refresh tokens without ending the Account session", async () => {
     const auth = createControlPlaneAuth(database, config);
     const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);

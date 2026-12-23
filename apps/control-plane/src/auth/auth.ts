@@ -253,24 +253,37 @@ export function createControlPlaneAuth(
           };
         },
         // A refused renewal can retire several generations. Lock them in the same order
-        // as sign-out, and delete only those rows, even if another renewal just committed.
-        deleteRefreshTokens: (grant) =>
-          database.transaction().execute(async (tx) => {
-            const tokens = tx.selectFrom("oauthRefreshToken").select("id");
-            const family =
-              "authorizationCodeId" in grant
-                ? tokens.where("authorizationCodeId", "=", grant.authorizationCodeId)
-                : tokens
-                    .where("clientId", "=", grant.clientId)
-                    .where("userId", "=", ControlPlaneAccountIdSchema.parse(grant.userId));
-            // FOR UPDATE: these rows are about to be deleted.
-            const locked = await family.orderBy("id").forUpdate().execute();
-            if (locked.length)
+        // as sign-out, and repeat in separate transactions until a pass finds none so a
+        // successor committed while an earlier pass waited is retired in id order too.
+        deleteRefreshTokens: async (grant) => {
+          const scope =
+            "authorizationCodeId" in grant
+              ? { authorizationCodeId: grant.authorizationCodeId }
+              : {
+                  clientId: grant.clientId,
+                  userId: ControlPlaneAccountIdSchema.parse(grant.userId),
+                };
+          let deleted = 0;
+          do {
+            deleted = await database.transaction().execute(async (tx) => {
+              const tokens = tx.selectFrom("oauthRefreshToken").select("id");
+              const family =
+                "authorizationCodeId" in scope
+                  ? tokens.where("authorizationCodeId", "=", scope.authorizationCodeId)
+                  : tokens
+                      .where("clientId", "=", scope.clientId)
+                      .where("userId", "=", scope.userId);
+              // FOR UPDATE: these rows are about to be deleted.
+              const locked = await family.orderBy("id").forUpdate().execute();
+              if (!locked.length) return 0;
               await tx
                 .deleteFrom("oauthRefreshToken")
                 .where(sql<boolean>`id = any(${locked.map(({ id }) => id)}::text[])`)
                 .execute();
-          }),
+              return locked.length;
+            });
+          } while (deleted > 0);
+        },
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
         schema: {
           oauthAccessToken: { modelName: "oauthAccessTokens" },
