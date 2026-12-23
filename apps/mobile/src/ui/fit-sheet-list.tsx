@@ -1,5 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Platform,
   ScrollView,
   StyleSheet,
   useWindowDimensions,
@@ -9,7 +10,7 @@ import {
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { verticalBarHead } from "../layout.js";
 import { color, space } from "../theme.js";
-import { useFitSheetHeight } from "./fit-sheet.js";
+import { SheetWindow, useFitSheetHeight } from "./fit-sheet.js";
 import { useContentInsets } from "./pane.js";
 import { useVerticalBar } from "./vertical-bar.js";
 
@@ -32,13 +33,17 @@ export function FitSheetList(props: {
   const window = useWindowDimensions();
   const besideBar = useVerticalBar();
   const safe = useSafeAreaInsets();
+  // UIKit stands what a sheet holds on the window's bottom inset, past the height asked of it.
+  // Android hands that inset to what the sheet holds instead.
+  const windowBottom = useContext(SheetWindow)?.bottom ?? 0;
+  const under = Platform.OS === "ios" ? windowBottom : 0;
   const list = useRef<ScrollViewInstance>(null);
   const [belowStatus, setBelowStatus] = useState(false);
   // Read before the sheet is first drawn. Its full width never makes it taller, so it stays below.
   useLayoutEffect(() => {
     if (besideBar)
       list.current?.measure((_x, _y, _width, height) =>
-        setBelowStatus(window.height - height >= verticalBarHead),
+        setBelowStatus(window.height - standsOff - under - height >= verticalBarHead),
       );
   });
   const wide = besideBar && belowStatus;
@@ -51,18 +56,24 @@ export function FitSheetList(props: {
         style={[styles.sheet, { maxHeight: tallest }]}
       >
         {props.bar}
-        <Rows rest={props.rest ?? 0}>{props.children}</Rows>
+        <Rows least={space[12] - under} rest={props.rest ?? 0}>
+          {props.children}
+        </Rows>
       </ScrollView>
     </SafeAreaInsetsContext.Provider>
   );
 }
 
-function Rows(props: { readonly children: ReactNode; readonly rest: number }): ReactNode {
+function Rows(props: {
+  readonly children: ReactNode;
+  readonly least: number;
+  readonly rest: number;
+}): ReactNode {
   const insets = useContentInsets();
   return (
     <View
       style={{
-        paddingBottom: Math.max(insets.bottom + props.rest, space[12]),
+        paddingBottom: Math.max(insets.bottom + props.rest, props.least),
         paddingLeft: insets.left,
         paddingRight: insets.right,
       }}
@@ -71,5 +82,8 @@ function Rows(props: { readonly children: ReactNode; readonly rest: number }): R
     </View>
   );
 }
+
+/** How far off the screen's foot iOS floats a sheet that does not reach its top. */
+const standsOff = 8;
 
 const styles = StyleSheet.create({ sheet: { backgroundColor: color.surfaceElevated } });

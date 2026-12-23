@@ -1106,24 +1106,15 @@ integration("Durable tab icons", () => {
       name: "Kept",
       idempotencyKey: "kept-profile",
     });
-    const keptId = TabIdSchema.parse("page-kept");
-    await new TabStore(db).recordPage({
-      id: keptId,
-      ownerId: host.ownerId,
-      computerId: DeviceIdSchema.parse(runtime.runnerId),
-      kind: "page",
-      title: "Kept",
-      url: urlTwo,
-      favicon: iconA,
-      openedBy: "person",
-      pageBinding: { lineageId: sessionId, sessionId, surfaceId: keptId },
-      profileId: profile.id,
-      profileName: profile.name,
-    });
+    await db
+      .updateTable("personalTabs")
+      .set({ favicon: iconA, profileId: profile.id, profileName: profile.name })
+      .where("id", "=", TabIdSchema.parse("page-b"))
+      .execute();
     const closedTab = await testRpcData(
       host.origin,
       "commands.dispatch",
-      { type: "tab.close", tabIds: ["page-a", "page-kept"], idempotencyKey: "icon-close" },
+      { type: "tab.close", tabIds: ["page-a", "page-b"], idempotencyKey: "icon-close" },
       { headers: host.ownerHeaders },
     );
     expect(closedTab.type).toBe("tab.close");
@@ -1142,9 +1133,9 @@ integration("Durable tab icons", () => {
       );
       return { body: await answer.text(), status: answer.status };
     };
-    const kept = await lastIcon("page-kept", host.ownerHeaders);
+    const kept = await lastIcon("page-b", host.ownerHeaders);
     expect(JSON.parse(kept.body)).toMatchObject({ data: { favicon: iconA } });
-    expect((await lastIcon("page-kept", stranger.headers)).status).toBe(401);
+    expect((await lastIcon("page-b", stranger.headers)).status).toBe(401);
     // A closed Guest page leaves none behind, and a tab that never was has none.
     for (const tabId of ["page-a", "page-gone"])
       expect(JSON.parse((await lastIcon(tabId, host.ownerHeaders)).body)).toMatchObject({

@@ -176,7 +176,10 @@ vi.mock("../ui/screen.js", () => ({
 }));
 vi.mock("../ui/motion.js", hollow);
 vi.mock("../ui/toast.js", hollow);
-vi.mock("../ui/fit-sheet.js", () => ({ useFitSheetHeight: () => 800 }));
+vi.mock("../ui/fit-sheet.js", async () => {
+  const { createContext } = await import("react");
+  return { SheetWindow: createContext(null), useFitSheetHeight: () => 800 };
+});
 vi.mock("../ui/symbol.js", hollow);
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => <i data-testid="placeholder" /> }));
 vi.mock(

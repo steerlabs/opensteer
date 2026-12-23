@@ -85,7 +85,7 @@ const { RemovedView } = await import("../phone-setup/removed-view.js");
 const { removedCopy } = await import("../phone-setup/removed-copy.js");
 const { DeploymentGate } = await import("./deployment-gate.js");
 const { StartupFailureView } = await import("../startup-failure.js");
-const { SheetWindowTop } = await import("../ui/fit-sheet.js");
+const { SheetWindow } = await import("../ui/fit-sheet.js");
 const { ConnectionDetails } = await import("../ui/connection-details.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
@@ -224,7 +224,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
         }}
         testID="sheet"
       >
-        <SheetWindowTop.Provider value={narrowest.insets.top}>
+        <SheetWindow.Provider value={{ bottom: 0, top: narrowest.insets.top }}>
           <ConnectionDetails
             action={{ label: "Reconnect", onPress: () => undefined }}
             explanation="Your phone can’t reach Studio Mac mini. Messages you send wait here and go when it’s back."
@@ -237,7 +237,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
             ]}
             state="Reconnecting…"
           />
-        </SheetWindowTop.Provider>
+        </SheetWindow.Provider>
       </View>,
       { ...narrowest.insets, top: 0 },
     );
@@ -265,7 +265,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
     const { container, frames } = await draw(
       landscape,
       <View style={{ maxHeight: landscape.window.height, width: landscape.window.width }}>
-        <SheetWindowTop.Provider value={landscape.insets.top}>
+        <SheetWindow.Provider value={{ bottom: 0, top: landscape.insets.top }}>
           <ConnectionDetails
             action={{ label: "Reconnect", onPress: () => undefined }}
             explanation="Your phone can’t reach Studio Mac mini."
@@ -275,7 +275,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
             others={[]}
             state="Offline"
           />
-        </SheetWindowTop.Provider>
+        </SheetWindow.Provider>
       </View>,
       landscape.insets,
     );

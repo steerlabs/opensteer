@@ -60,7 +60,10 @@ vi.mock("react-native-safe-area-context", async () => {
 });
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => false }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0, left: 0, right: 0 }) }));
-vi.mock("../ui/fit-sheet.js", () => ({ useFitSheetHeight: () => 800 }));
+vi.mock("../ui/fit-sheet.js", async () => {
+  const { createContext } = await import("react");
+  return { SheetWindow: createContext(null), useFitSheetHeight: () => 800 };
+});
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock(
   "../ui/primitives.js",

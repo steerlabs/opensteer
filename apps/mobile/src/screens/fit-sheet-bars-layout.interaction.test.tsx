@@ -121,7 +121,7 @@ const { MessageHistoryScreen } = await import("./message-history.js");
 const { ReplyPlacesScreen } = await import("./reply-places.js");
 const { ConnectionDetails } = await import("../ui/connection-details.js");
 const { SheetBar } = await import("../ui/sheet-bar.js");
-const { SheetWindowTop } = await import("../ui/fit-sheet.js");
+const { SheetWindow } = await import("../ui/fit-sheet.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -159,7 +159,7 @@ async function draw(phone: LayoutPhone, fontScale: number, sheet: ReactNode) {
           }}
           testID="sheet"
         >
-          <SheetWindowTop.Provider value={phone.insets.top}>{sheet}</SheetWindowTop.Provider>
+          <SheetWindow.Provider value={{ bottom: 0, top: phone.insets.top }}>{sheet}</SheetWindow.Provider>
         </View>
       </View>,
     ),

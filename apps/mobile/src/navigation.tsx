@@ -36,7 +36,7 @@ import type { YourNameParams } from "./screens/your-name.js";
 import { SidebarShell } from "./sidebar/sidebar-shell.js";
 import { color } from "./theme.js";
 import type { FileViewerParams } from "./thread/file-viewer.js";
-import { SheetWindowTop } from "./ui/fit-sheet.js";
+import { SheetWindow } from "./ui/fit-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
 import { duration } from "./ui/motion.js";
 import { Pane } from "./ui/pane.js";
@@ -240,9 +240,9 @@ function ScreenLayout(props: {
   readonly route: { readonly key: string; readonly params?: unknown };
 }) {
   const focused = useIsFocused();
-  // The window's top inset, read here outside the sheet's own pane, for a sheet that fits its
+  // The window's insets, read here outside the sheet's own pane, for a sheet that fits its
   // contents to grow no further than the window lets it (`useFitSheetHeight`).
-  const windowTop = useSafeAreaInsets().top;
+  const window = useSafeAreaInsets();
   const content = (
     <WorkspaceRoute value={props.route.key}>
       <RouteReferences route={props.route}>{props.children}</RouteReferences>
@@ -251,9 +251,9 @@ function ScreenLayout(props: {
   return (
     <>
       {props.modal ? (
-        <SheetWindowTop.Provider value={windowTop}>
+        <SheetWindow.Provider value={window}>
           <Pane>{content}</Pane>
-        </SheetWindowTop.Provider>
+        </SheetWindow.Provider>
       ) : (
         content
       )}
