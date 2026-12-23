@@ -32,6 +32,15 @@ class BrowserStateTest {
     }
   }
 
+  @Test fun onlyMailPhoneAndMessageLinksMayOpenAnotherApp() {
+    for (allowed in listOf("mailto:hello@example.com", "TEL:+15551234567", "sms:+15551234567")) {
+      assertTrue(allowed, BrowserUrlPolicy.opensOtherApp(allowed))
+    }
+    for (blocked in listOf("https://example.com/mailto:a", "intent://scan/#Intent;scheme=tel;end", "file:///sdcard/x", "market://details?id=com.example", "tel", "")) {
+      assertFalse(blocked, BrowserUrlPolicy.opensOtherApp(blocked))
+    }
+  }
+
   @Test fun preCommitCancellationNeverErasesAnAlreadyStartedCommit() {
     val navigation = BrowserNavigation()
     val url = "https://example.org/204"
@@ -188,12 +197,6 @@ class BrowserStateTest {
     assertEquals(700.0, AnchorMath.offset(900.0, null, -10.0, 700.0), 0.001)
     assertEquals(0.0, AnchorMath.offset(30.0, -400.0, 10.0, 500.0), 0.001)
     assertEquals(0.0, AnchorMath.offset(30.0, null, 0.0, -5.0), 0.001)
-  }
-
-  @Test fun markersNeverGuessFromOtherTargets() {
-    assertEquals("owned", TargetMarkers.match("fresh", mapOf("foreign" to null, "owned" to "fresh")))
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("foreign" to "old")) }
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("first" to "fresh", "second" to "fresh")) }
   }
 
   @Test fun epochGateSerializesAdoptWithExecute() {

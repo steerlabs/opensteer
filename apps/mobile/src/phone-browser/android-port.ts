@@ -16,6 +16,7 @@ export function composeAndroidBrowserPort(
       return { ...identity, epoch: views.currentEpoch?.() ?? identity.epoch ?? input.epoch };
     },
     async qualify(input) {
+      await invoke(() => views.qualify(input));
       const qualification = await invoke(() => connection.initialize(input));
       const epoch = views.currentEpoch?.() ?? qualification.epoch ?? input.epoch;
       return { ...qualification, epoch };

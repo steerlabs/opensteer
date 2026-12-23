@@ -5,10 +5,10 @@ import { FakePhoneBrowserNative } from "./fake-native.test-support.js";
 import { composeAndroidBrowserPort } from "./android-port.js";
 import { PhoneBrowserError, type PhoneBrowserNativeEvent } from "./native-port.js";
 
-test("Android starts the views, then reads what the connection proved, by its own epoch", async () => {
+test("Android tests the views, then reads what the connection proved, by its own epoch", async () => {
   const views = new FakePhoneBrowserNative("android");
   const connection = new FakePhoneBrowserNative("android");
-  const probed = vi.spyOn(views, "initialize");
+  const probed = vi.spyOn(views, "qualify");
   const read = vi.spyOn(connection, "initialize");
   const viewFence = vi.spyOn(views, "fence");
   const port = composeAndroidBrowserPort(views, connection);
@@ -17,6 +17,7 @@ test("Android starts the views, then reads what the connection proved, by its ow
   views.epoch = epoch;
   const identity = { epoch, deploymentId: "enrolled-deployment", runnerId: "runner" };
   await port.initialize(identity);
+  expect(probed).not.toHaveBeenCalled();
   expect(read).not.toHaveBeenCalled();
   expect(await port.qualify(identity)).toEqual({ ...connection.qualification, epoch });
   expect(port.currentEpoch?.()).toBe(epoch);

@@ -26,7 +26,7 @@ export function composeIphoneBrowserPort(
     ...wrappedPhoneBrowserViews(views, invoke),
     initialize: (input) => invoke(() => views.initialize(input)),
     async qualify(input) {
-      const qualification = await invoke(() => views.qualify!(input));
+      const qualification = await invoke(() => views.qualify(input));
       const descriptor = phoneBrowserDescriptor(qualification);
       if (descriptor) await invoke(() => connection.configure({ ...input, descriptor }));
       const epoch = views.currentEpoch?.();
