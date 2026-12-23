@@ -228,11 +228,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     shell.content.height === props.bounds.height;
   // The stack keeps to its own span: after the column, or alone on the larger
   // side of any fold it is not beside. Margins, not a new parent, so the stack
-  // keeps its place in the tree. With the whole surface it fills it, and is as wide as
-  // the window in the very frame that turns.
+  // keeps its place in the tree. The whole surface is a share of it rather than a
+  // measured width, so it is right in the very frame the window turns.
   const contentPlace = useMemo(
     () =>
-      measured && !wholeSurface
+      measured
         ? {
             flex: 0,
             marginBottom: contentEdges.bottom,
@@ -240,7 +240,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
               contentEdges.start -
               (sidebarEdges === null ? 0 : sidebarEdges.start + (column?.width ?? 0)),
             marginTop: contentEdges.top,
-            width: shell.content.width,
+            width: wholeSurface ? ("100%" as const) : shell.content.width,
           }
         : styles.fill,
     [column?.width, contentEdges, measured, shell.content.width, sidebarEdges, wholeSurface],

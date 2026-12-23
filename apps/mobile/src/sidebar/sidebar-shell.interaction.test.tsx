@@ -791,8 +791,8 @@ describe("the sidebar as the window changes shape", () => {
     const { container, render } = await mount([home, threadA]);
     expect(lastPanel().docked).toBe(true);
     const sidebarColumn = () => container.querySelector('[data-testid="sidebar-column"]');
-    // It fills the surface, so it is as wide as the window in the frame that turns.
-    const whole = { flex: 1 };
+    // A share of the surface, so it is as wide as the window in the frame that turns.
+    const whole = { marginBottom: 0, marginStart: 0, marginTop: 0, width: "100%" };
     // Room for the sidebar beside a page and its agent's Thread, but that is three panes.
     const fromThread = {
       key: "owned-key",
@@ -986,7 +986,7 @@ describe("the shell around what the system reserves", () => {
     const task = await mount([home, threadA]);
     expect(stackStyle(task.container)).toMatchObject({ marginBottom: 0, marginTop: 440 });
     // A page measures the fold itself, to arrange tabletop around it.
-    const whole = { flex: 1 };
+    const whole = { marginBottom: 0, marginStart: 0, marginTop: 0, width: "100%" };
     const fromThread = await mount([
       home,
       threadA,

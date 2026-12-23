@@ -63,7 +63,7 @@ export function useBottomBar(): BottomBar {
       column: {
         alignSelf: "center",
         width: "100%",
-        ...(readingWidth === null ? {} : { maxWidth: readingWidth + insets.left + insets.right }),
+        maxWidth: readingWidth === null ? "100%" : readingWidth + insets.left + insets.right,
       },
       gap: space[8],
       height: bottomBarHeight,
