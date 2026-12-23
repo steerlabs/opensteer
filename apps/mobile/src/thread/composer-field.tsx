@@ -46,7 +46,13 @@ export function ComposerField({
       style={[styles.lane, !open && styles.laneRest]}
     >
       {restLine === "" ? null : (
-        <View pointerEvents="none" style={styles.restLine} testID="composer-rest-line">
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={styles.restLine}
+          testID="composer-rest-line"
+        >
           <Text
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
@@ -97,7 +103,8 @@ function restLaneFits(width: number, fontScale: number, trailing: number): boole
 }
 
 const styles = StyleSheet.create({
-  fieldUnder: { opacity: 0 },
+  // Unseen under the line, but not zero: a screen reader finds no field in a view with no opacity.
+  fieldUnder: { opacity: 0.011 },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
   laneRest: { height: composerLaneHeight, overflow: "hidden" },
   restLine: {

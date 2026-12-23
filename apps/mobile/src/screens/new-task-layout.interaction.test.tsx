@@ -514,7 +514,7 @@ describe("Home's stage", () => {
         expect(
           textFaults(frames, {
             column: readingColumn(phone),
-            preview: (words) => words === "Mac mini · Opensteer",
+            preview: (words) => words === "Mac mini · Opensteer" || restInvitation(words),
           }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
