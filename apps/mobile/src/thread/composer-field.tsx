@@ -34,7 +34,10 @@ export function ComposerField({
 }): ReactNode {
   const { fontScale } = useWindowDimensions();
   const lineHeight = type.body.lineHeight * Math.min(fontScale, controlFontScaleLimit);
-  const restLine = useMemo(() => (open ? "" : firstLine(editor.value)), [open, editor.value]);
+  const words = useMemo(() => (open ? "" : firstLine(editor.value)), [open, editor.value]);
+  // At rest one line says it all: the draft's first, or the invitation, whole or cut short, where
+  // the editor would wrap either out of the line at a large text size.
+  const restLine = open ? "" : words || (editor.placeholder ?? "");
   return (
     <Pressable
       accessible={false}
@@ -47,7 +50,7 @@ export function ComposerField({
           <Text
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
-            style={styles.restWords}
+            style={[styles.restWords, words === "" && styles.restInvitation]}
           >
             {restLine}
           </Text>
@@ -105,5 +108,6 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
+  restInvitation: { color: color.muted },
   restWords: { ...type.body, color: color.text },
 });

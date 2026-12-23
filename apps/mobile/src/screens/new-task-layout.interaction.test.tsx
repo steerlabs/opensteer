@@ -398,6 +398,9 @@ const bottom = (rect: Rect): number => rect.y + rect.height;
 const right = (rect: Rect): number => rect.x + rect.width;
 const centreX = (rect: Rect): number => rect.x + rect.width / 2;
 
+/** The bar at rest keeps to one line, so at a large text size its invitation ends in an ellipsis. */
+const restInvitation = (words: string): boolean => words === "Ask Opensteer to…";
+
 describe("the Tasks screen's heading and its composer", () => {
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
@@ -405,7 +408,7 @@ describe("the Tasks screen's heading and its composer", () => {
         const { container, frames } = await home(phone, fontScale);
         expect(frames.settled, "the layout never comes to rest").toBe(true);
         expect(
-          textFaults(frames, { column: readingColumn(phone) }),
+          textFaults(frames, { column: readingColumn(phone), preview: restInvitation }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const title = textElement(container, heading);
@@ -431,7 +434,7 @@ describe("the Tasks screen's empty state", () => {
         const { container, frames } = await home(phone, fontScale);
         expect(frames.settled, "the layout never comes to rest").toBe(true);
         expect(
-          textFaults(frames, { column: readingColumn(phone) }),
+          textFaults(frames, { column: readingColumn(phone), preview: restInvitation }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");

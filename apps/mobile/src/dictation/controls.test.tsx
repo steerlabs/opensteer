@@ -24,6 +24,7 @@ vi.mock("../ui/motion.js", () => ({
   duration: { enter: 0, exit: 0 },
   enter: undefined,
   exit: undefined,
+  move: undefined,
 }));
 let cleanup: (() => void) | undefined;
 afterEach(async () => {

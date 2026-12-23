@@ -11,6 +11,7 @@ import { Window } from "happy-dom";
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  I18nManager: { isRTL: false },
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ fontScale: 1, height: 844, width: 390 }),
   ActivityIndicator: () => <span>Checking…</span>,
