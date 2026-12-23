@@ -1134,7 +1134,9 @@ integration("Durable tab icons", () => {
       return { body: await answer.text(), status: answer.status };
     };
     const kept = await lastIcon("page-b", host.ownerHeaders);
-    expect(JSON.parse(kept.body)).toMatchObject({ data: { favicon: iconA } });
+    expect(JSON.parse(kept.body)).toMatchObject({
+      data: { favicon: iconA, site: "https://b.example" },
+    });
     expect((await lastIcon("page-b", stranger.headers)).status).toBe(401);
     // A closed Guest page leaves none behind, and a tab that never was has none.
     for (const tabId of ["page-a", "page-gone"])

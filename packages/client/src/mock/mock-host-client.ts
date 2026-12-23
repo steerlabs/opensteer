@@ -82,6 +82,7 @@ import {
 } from "@opensteer/core";
 import {
   DeviceMachineAccessUpdateCommandSchema,
+  lastTabIcon,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
   type PhoneScreenAccess,
@@ -5291,6 +5292,8 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  /** The mock forgets where a closed tab was, and takes it to have stayed on the site asked for. */
+  readonly readClosedTabIcon = (tabId: string) => this.#places.icon(tabId, lastTabIcon, undefined);
   readonly #uploadedTabPreviews = new Map<
     string,
     { readonly ref: string; readonly uri: string; readonly width: number; readonly height: number }

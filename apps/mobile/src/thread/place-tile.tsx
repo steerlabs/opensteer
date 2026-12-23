@@ -44,6 +44,7 @@ export const PlaceTile = memo(function PlaceTile(props: {
           shape={shape}
           size={size}
           tabId={icon.tabId ?? null}
+          url={icon.url}
         />
       ) : icon.kind === "app" ? (
         // An app's icon is a tile already, and fills this one; on a disc it keeps its own margin.
@@ -77,9 +78,10 @@ function SiteFace(props: {
   readonly shape: ViewStyle;
   readonly size: number;
   readonly tabId: string | null;
+  readonly url: string | null;
 }): ReactNode {
   const { shape, size } = props;
-  const favicon = useTabIcon(props.hostClient, props.tabId, props.iconRef);
+  const favicon = useTabIcon(props.hostClient, props.tabId, props.iconRef, props.url);
   // An icon this phone already holds is drawn at once; only one that arrives later fades in.
   const [loaded, setLoaded] = useState(favicon);
   const [failed, setFailed] = useState<string | null>(null);

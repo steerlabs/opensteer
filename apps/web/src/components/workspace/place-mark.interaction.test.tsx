@@ -31,11 +31,15 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function host(read = vi.fn<HostClient["readBrowserTabIcon"]>(async () => blue)) {
+function host(
+  read = vi.fn<HostClient["readBrowserTabIcon"]>(async () => blue),
+  closed = vi.fn<HostClient["readClosedTabIcon"]>(async () => null),
+) {
   let connection: HostConnectionState = "connected";
   const listeners = new Set<() => void>();
   const client = {
     readBrowserTabIcon: read,
+    readClosedTabIcon: closed,
     // A tab never shown on this device, asleep or awake elsewhere: its icon is the tab's own.
     tabViewer: () => null,
     getSnapshot: () => ({ connection }),
@@ -171,22 +175,56 @@ it("bounds failed retries and retries the same reference after reconnect", async
 });
 
 it("asks once for a closed tab's icon where the Home has none, and again only after an error", async () => {
-  const read = vi
-    .fn<HostClient["readBrowserTabIcon"]>()
+  const closed = vi
+    .fn<HostClient["readClosedTabIcon"]>()
     .mockRejectedValueOnce(new Error("Disconnected"))
     .mockResolvedValue(null);
-  const owner = host(read);
+  const owner = host(undefined, closed);
   const { render } = await mount(owner.client, lastTabIcon);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(30_000);
   });
-  expect(read).toHaveBeenCalledTimes(2);
-  // Scrolled away and back, or after a reconnect, a closed tab still has none.
+  expect(closed).toHaveBeenCalledTimes(2);
+  // Scrolled away and back, or after a reconnect, that closed tab still has none.
   await render(owner.client, null);
   await render(owner.client, lastTabIcon);
   await owner.connect("offline");
   await owner.connect("connected");
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(closed).toHaveBeenCalledTimes(2);
+  expect(owner.read).not.toHaveBeenCalled();
+});
+
+it("draws a closed tab's last icon only for a page of the site it was on", async () => {
+  // One tab, taken from a shop to a map and closed there, with a reply about each.
+  const closed = vi.fn<HostClient["readClosedTabIcon"]>(async (_tabId, site) =>
+    site === "https://map.example" ? blue : null,
+  );
+  const owner = host(undefined, closed);
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const urls = ["https://shop.example", "https://map.example/route?to=home", null];
+  await act(async () =>
+    root?.render(
+      urls.map((url) => (
+        <PlaceMark
+          hostClient={owner.client}
+          icon={{ kind: "site", ref: lastTabIcon, tabId: "tab", url }}
+          key={String(url)}
+        />
+      )),
+    ),
+  );
+  expect(
+    [...container.querySelectorAll(".place-mark")].map(
+      (mark) => mark.querySelector("img")?.getAttribute("src") ?? null,
+    ),
+  ).toEqual([null, blue, null]);
+  // A page with no address could be of any site, and is not asked about.
+  expect(closed.mock.calls).toEqual([
+    ["tab", "https://shop.example"],
+    ["tab", "https://map.example"],
+  ]);
 });
 
 it("waits for connection and discards an older reference's late completion", async () => {

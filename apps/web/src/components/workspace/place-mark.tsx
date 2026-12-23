@@ -52,6 +52,7 @@ export const PlaceMark = memo(function PlaceMark({
           iconRef={icon.ref}
           name={name}
           tabId={icon.tabId ?? null}
+          url={icon.url}
         />
       ) : (
         <SiteMark favicon={null} name={name} />
@@ -65,11 +66,13 @@ function SiteIcon({
   iconRef,
   name,
   tabId,
+  url,
 }: {
   readonly hostClient: HostClient;
   readonly iconRef: string | null;
   readonly name: string | undefined;
   readonly tabId: string | null;
+  readonly url: string | null;
 }) {
-  return <SiteMark favicon={useTabIcon(hostClient, tabId, iconRef)} name={name} />;
+  return <SiteMark favicon={useTabIcon(hostClient, tabId, iconRef, url)} name={name} />;
 }

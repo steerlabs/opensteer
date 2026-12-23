@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
-import { lastTabIcon } from "@opensteer/protocol";
+import { browserPageSite, lastTabIcon } from "@opensteer/protocol";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 interface Icon {
   readonly tabId: string;
   readonly iconRef: string;
+  /** The site a closed tab's icon is wanted for; null for an open tab, whose ref names its icon. */
+  readonly site: string | null;
   src: string | null;
-  /** The Home answered that a closed tab has none, which cannot change. */
+  /** The Home answered that a closed tab has none of this site. */
   none: boolean;
   reading: boolean;
   queued: boolean;
@@ -40,13 +42,18 @@ function clientCache(hostClient: HostClient): ClientIconCache {
   return cache;
 }
 
-function entry(hostClient: HostClient, key: string, tabId: string, iconRef: string): Icon {
+function entry(
+  hostClient: HostClient,
+  key: string,
+  { iconRef, site, tabId }: Pick<Icon, "iconRef" | "site" | "tabId">,
+): Icon {
   const cache = clientCache(hostClient);
   let icon = cache.icons.get(key);
   if (!icon) {
     icon = {
       tabId,
       iconRef,
+      site,
       src: null,
       none: false,
       reading: false,
@@ -82,7 +89,10 @@ function drain(hostClient: HostClient, cache: ClientIconCache) {
     cache.inFlight += 1;
     let request: Promise<string | null | undefined>;
     try {
-      request = hostClient.readBrowserTabIcon(icon.tabId, icon.iconRef);
+      request =
+        icon.site === null
+          ? hostClient.readBrowserTabIcon(icon.tabId, icon.iconRef)
+          : hostClient.readClosedTabIcon(icon.tabId, icon.site);
     } catch {
       request = Promise.resolve(undefined);
     }
@@ -94,7 +104,7 @@ function drain(hostClient: HostClient, cache: ClientIconCache) {
         if (src) {
           icon.src = src;
           for (const listener of icon.listeners) listener();
-        } else if (src === null && icon.iconRef === lastTabIcon) {
+        } else if (src === null && icon.site !== null) {
           icon.none = true;
         } else {
           // A lost connection or a catalog race says nothing about immutable icon content.
@@ -124,20 +134,27 @@ function enqueue(hostClient: HostClient, cache: ClientIconCache, icon: Icon) {
  * A page tab's stored site icon, read once per client, tab and reference and
  * shared by every row that shows it; null until it arrives, when a row shows
  * its glyph. A tab asleep or never shown here is read the same: reading an
- * icon never wakes or binds the page.
+ * icon never wakes or binds the page. A tab that has closed (`lastTabIcon`) has
+ * the icon of the last site it was on, which is drawn only for a page `url` of
+ * that site: agents take one tab through many.
  */
 export function useTabIcon(
   hostClient: HostClient,
   tabId: string | null,
   iconRef: string | null,
+  url: string | null = null,
 ): string | null {
   const connection = useHostSelector(hostClient, selectConnection);
-  const key = tabId === null || iconRef === null ? null : `${tabId}\u0000${iconRef}`;
+  const site = iconRef === lastTabIcon ? browserPageSite(url ?? "") : null;
+  const key =
+    tabId === null || iconRef === null || site === ""
+      ? null
+      : `${tabId}\u0000${iconRef}\u0000${site ?? ""}`;
   const subscribe = useCallback(
     (listener: () => void) => {
       if (key === null || tabId === null || iconRef === null) return () => {};
       const cache = clientCache(hostClient);
-      const icon = entry(hostClient, key, tabId, iconRef);
+      const icon = entry(hostClient, key, { iconRef, site, tabId });
       icon.listeners.add(listener);
       return () => {
         icon.listeners.delete(listener);
@@ -151,7 +168,7 @@ export function useTabIcon(
         }
       };
     },
-    [hostClient, iconRef, key, tabId],
+    [hostClient, iconRef, key, site, tabId],
   );
   const get = useCallback(
     () => (key === null ? null : (caches.get(hostClient)?.icons.get(key)?.src ?? null)),
@@ -160,7 +177,11 @@ export function useTabIcon(
   const src = useSyncExternalStore(subscribe, get, get);
   useEffect(() => {
     if (key !== null && tabId !== null && iconRef !== null && connection === "connected")
-      enqueue(hostClient, clientCache(hostClient), entry(hostClient, key, tabId, iconRef));
-  }, [connection, hostClient, iconRef, key, tabId]);
+      enqueue(
+        hostClient,
+        clientCache(hostClient),
+        entry(hostClient, key, { iconRef, site, tabId }),
+      );
+  }, [connection, hostClient, iconRef, key, site, tabId]);
   return src;
 }
