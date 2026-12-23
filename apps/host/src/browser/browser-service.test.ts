@@ -11345,7 +11345,6 @@ describe("work under a connection's authority never uses the clipboard or change
     const opened = await service.openAgentSession({
       agentBindingId: selectedWork,
       ownerId,
-      owner: selectedAgent,
       profileId: kept.id,
     });
     const forward = (sessionId: BrowserSessionId) =>
