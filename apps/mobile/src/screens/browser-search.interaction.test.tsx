@@ -55,6 +55,7 @@ const state = vi.hoisted(() => ({
   }[],
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => state.focused,
   useNavigation: () => ({
     isFocused: () => state.focused,
     goBack: state.goBack,

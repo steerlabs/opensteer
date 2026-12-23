@@ -112,6 +112,7 @@ import {
 } from "../ui/pane.js";
 import { physicalInset, physicalMargin } from "../ui/physical-edges.js";
 import { AppText, Notice } from "../ui/primitives.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 import { useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
@@ -1123,6 +1124,8 @@ export function BrowserPage(props: {
     if (streamedDocument !== null) expandBar();
   }, [expandBar, streamedDocument]);
   const focused = useIsFocused();
+  // This phone's own page needs no Home.
+  useConnectionInBar(local ? hostClient.connection : null);
   // The page's leading edge is its own history's, at its first page too, as Safari's is: the
   // screen's swipe never takes the person out of the browser.
   const stack = useNavigation();
