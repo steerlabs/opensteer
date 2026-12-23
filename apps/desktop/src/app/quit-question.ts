@@ -20,7 +20,15 @@ export function quitQuestionParentOptions(title: string): BrowserWindowConstruct
   };
 }
 
-type ParentWindow = Pick<BrowserWindow, "center" | "show" | "isDestroyed" | "destroy">;
+/** A question whose other answer than quitting may have words of its own. */
+export interface QuitQuestion extends QuitConfirmation {
+  readonly cancel?: string;
+}
+
+type ParentWindow = Pick<
+  BrowserWindow,
+  "center" | "show" | "showInactive" | "isDestroyed" | "destroy"
+>;
 
 /**
  * Quit Opensteer's question. Parented, so macOS shows it as a sheet that waits
@@ -28,7 +36,8 @@ type ParentWindow = Pick<BrowserWindow, "center" | "show" | "isDestroyed" | "des
  * unparented one cannot be. The parent goes with the question.
  */
 export function parentedQuitQuestion(options: {
-  readonly focus: () => void;
+  /** Brings the app forward to ask; absent where a system prompt may have the keyboard. */
+  readonly focus?: () => void;
   readonly createParent: () => ParentWindow;
   readonly showMessageBox: (
     parent: ParentWindow,
@@ -36,17 +45,18 @@ export function parentedQuitQuestion(options: {
   ) => Promise<{ readonly response: number }>;
   /** Told once the question is showing, for a journey that dismisses it. */
   readonly shown?: () => void;
-}): (confirmation: QuitConfirmation, signal: AbortSignal) => Promise<boolean> {
-  return async ({ message, detail }, signal) => {
+}): (question: QuitQuestion, signal: AbortSignal) => Promise<boolean> {
+  return async ({ message, detail, cancel }, signal) => {
     signal.throwIfAborted();
-    options.focus();
+    options.focus?.();
     const parent = options.createParent();
     try {
       parent.center();
-      parent.show();
+      if (options.focus) parent.show();
+      else parent.showInactive();
       const answer = options.showMessageBox(parent, {
         type: "warning",
-        buttons: [menuBarWords("menubar.quit"), menuBarWords("common.cancel")],
+        buttons: [menuBarWords("menubar.quit"), cancel ?? menuBarWords("common.cancel")],
         defaultId: 1,
         cancelId: 1,
         message,

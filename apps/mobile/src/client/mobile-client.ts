@@ -1443,6 +1443,12 @@ export class MobileClient {
     const attempt = ++this.#accountSignInAttempt;
     this.#publishAccountSignIn({ provider: chosen.success ? chosen.data : null });
     try {
+      // A sign-in this phone couldn't read may simply be back, with no browser to open.
+      if (
+        this.oauth.credentialStorageFailure() &&
+        (await this.oauth.state()).account.status === "signed-in"
+      )
+        return;
       const result = await this.oauth.beginAccountSignIn({
         ...(loginHint ? { loginHint } : {}),
         ...(chosen.success ? { provider: chosen.data } : {}),

@@ -84,6 +84,11 @@ export class DesktopQuitRouting {
     return this.#quitBeforeStart;
   }
 
+  /** Opened again since: the last of the two is what the person wants. */
+  openedBeforeStart(): void {
+    this.#quitBeforeStart = false;
+  }
+
   attach(mode: { quitRequested(): void; quitCompletely(): Promise<boolean> }): void {
     this.#mode = mode;
   }

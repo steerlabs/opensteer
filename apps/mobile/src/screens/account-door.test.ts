@@ -307,8 +307,9 @@ it("keeps secure-storage sign-in failures readable", () => {
       false,
     ),
   ).toMatchObject({
-    disabled: true,
-    title: "Sign in",
+    // Failure mode: the words say to try again, and the button to do it with is off.
+    disabled: false,
+    title: "Try signing in again",
     description: "Opensteer couldn't save your sign-in on this phone. Try again.",
   });
 });
