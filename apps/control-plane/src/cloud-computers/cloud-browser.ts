@@ -78,6 +78,7 @@ export type ControllerRequest = {
 }[keyof Bodies];
 
 type Login = NonNullable<z.infer<typeof login>>;
+/** Adapters return `{ exitVersionChanged: true }` when /exit replies 409 with "exit version changed". */
 export type BrowserControllerPort = (
   request: ControllerRequest,
   signal?: AbortSignal,
