@@ -213,8 +213,13 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
         </AppText>
       ) : (
         <>
-          <View {...unseen} style={styles.room} testID="host-line-room">
-            <AppText {...text} numberOfLines={1}>
+          <View
+            {...unseen}
+            // Until its pieces are measured the plain line stands in, never cut at its end.
+            style={plan === null ? null : styles.room}
+            testID="host-line-room"
+          >
+            <AppText {...text} ellipsizeMode="head" numberOfLines={1} style={ink}>
               {`${before}${host}${after}`}
             </AppText>
           </View>

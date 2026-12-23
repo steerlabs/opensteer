@@ -182,7 +182,7 @@ patchedDependencies:
     hash: df78d1817909461e56c055778090670c9758511508e85fd9f75452b0bda539a0
     path: patches/expo-notifications@58.1.6.patch
   expo-symbols@58.0.4:
-    hash: f673a6e12e246283fbcec765b4b03d2592ed2f239e81534ac3587377b78fb1e3
+    hash: c7fade98d6c8d15cc92ae597d1ccefe0906f08490aceca6f54c811ba0ff67494
     path: patches/expo-symbols@58.0.4.patch
   playwright-core@1.66.0:
     hash: 2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d
@@ -1113,7 +1113,7 @@ importers:
         version: 58.0.4(expo@58.0.22(@babel/core@7.29.7)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
       expo-symbols:
         specifier: ~58.0.4
-        version: 58.0.4(patch_hash=f673a6e12e246283fbcec765b4b03d2592ed2f239e81534ac3587377b78fb1e3)(349f150d71cfc7eaf912c7d2ab9db389)
+        version: 58.0.4(patch_hash=c7fade98d6c8d15cc92ae597d1ccefe0906f08490aceca6f54c811ba0ff67494)(349f150d71cfc7eaf912c7d2ab9db389)
       expo-system-ui:
         specifier: ~58.0.6
         version: 58.0.6(expo@58.0.22(@babel/core@7.29.7)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))
@@ -16534,7 +16534,7 @@ snapshots:
 
   expo-structured-headers@58.0.1: {}
 
-  expo-symbols@58.0.4(patch_hash=f673a6e12e246283fbcec765b4b03d2592ed2f239e81534ac3587377b78fb1e3)(349f150d71cfc7eaf912c7d2ab9db389):
+  expo-symbols@58.0.4(patch_hash=c7fade98d6c8d15cc92ae597d1ccefe0906f08490aceca6f54c811ba0ff67494)(349f150d71cfc7eaf912c7d2ab9db389):
     dependencies:
       '@expo-google-fonts/material-symbols': 0.4.48
       expo: 58.0.22(@babel/core@7.29.7)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2)
