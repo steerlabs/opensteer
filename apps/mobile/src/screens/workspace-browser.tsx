@@ -507,9 +507,22 @@ function ClosedTab(props: {
 /** A phone or window that refused its last view and may allow a fresh one. */
 const retriable: ReadonlySet<TabUnavailableCode> = new Set(["paused", "protected"]);
 
+const returnsWithComputer = "This tab opens as soon as its computer is back.";
+
+/**
+ * Which computer an offline tab waits for. A plugin's server can run on a computer other than its
+ * tab's, so that one is not named.
+ */
+function offlineTitle(tab: Tab): string {
+  return tab.kind === "plugin" || !tab.computer.name
+    ? "This computer is offline."
+    : `${tab.computer.name} is offline.`;
+}
+
 /**
  * A tab that cannot open now says why. One paused or protected may be asked
- * again. A stopped plugin's server is managed in its settings.
+ * again. A stopped plugin's server is managed in its settings. One whose computer
+ * is away waits for it, so closing it is only the second thing offered.
  */
 function UnavailableTab(props: {
   readonly deploymentId: string;
@@ -549,6 +562,14 @@ function UnavailableTab(props: {
             navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
         }
       : null;
+  if (tab.unavailableCode === "computer-offline")
+    return (
+      <TabStatus
+        also={close}
+        detail={closing.failure ?? returnsWithComputer}
+        title={offlineTitle(tab)}
+      />
+    );
   const action = settings ?? again;
   return (
     <TabStatus
@@ -592,7 +613,7 @@ function ViewedTab(
   const starting = own || waking || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
-  const { state, retry, reconnect } = useTabViewer(
+  const { state, retry, rebind, reconnect } = useTabViewer(
     props.hostClient,
     props.tab.tabId,
     !local && props.presence.shown,
@@ -605,13 +626,20 @@ function ViewedTab(
     last.current = null;
     retry();
   }, [retry]);
+  // A page keeps its place, its address and its bar while its computer is away.
+  const offline = !available && tab.kind === "page" && tab.unavailableCode === "computer-offline";
   // Retain a remote viewer only while reactivating that exact page. On a
   // switch detach its input immediately and let the new tab own the toolbar.
-  if (local || last.current?.surfaceId !== tab.tabId || state.status === "failed")
+  if (local || offline || last.current?.surfaceId !== tab.tabId || state.status === "failed")
     last.current = null;
-  if (!local && state.status === "ready" && state.viewer.kind === "page")
+  if (!local && !offline && state.status === "ready" && state.viewer.kind === "page")
     last.current = state.viewer;
-  if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
+  if (
+    !available &&
+    !offline &&
+    reconnect.state !== "reconnecting" &&
+    reconnect.state !== "timed-out"
+  )
     return (
       <Screen>
         <UnavailableTab
@@ -625,24 +653,28 @@ function ViewedTab(
   // With no Home there is nobody to ask for the page, and it says so instead of loading on.
   const unasked = !local && !props.connected && state.status === "activating";
   const status =
-    state.status === "failed" ? (
+    offline && !onThisPhone ? (
+      <TabStatus detail={returnsWithComputer} title={offlineTitle(tab)} />
+    ) : state.status === "failed" && !offline ? (
       <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
-    ) : state.status === "waiting" || unasked ? (
+    ) : state.status === "waiting" || unasked || offline ? (
       <TabStatus
-        action={{
-          label: "Try again",
-          onPress: unasked
-            ? () => {
-                askAgain(hostClient, tab.tabId);
-                retryConnection(hostClient.connection);
-              }
-            : reactivate,
-        }}
+        {...(offline
+          ? {}
+          : {
+              action: {
+                label: "Try again",
+                onPress: unasked
+                  ? () => {
+                      askAgain(hostClient, tab.tabId);
+                      retryConnection(hostClient.connection);
+                    }
+                  : reactivate,
+              },
+            })}
         delayed={unasked}
         detail={
-          onThisPhone
-            ? "This tab opens as soon as this phone is ready."
-            : "This tab opens as soon as its computer is back."
+          onThisPhone ? "This tab opens as soon as this phone is ready." : returnsWithComputer
         }
         title={onThisPhone ? "Waiting for this phone…" : "Reconnecting…"}
         waiting
@@ -650,7 +682,7 @@ function ViewedTab(
     ) : null;
   // A page can show its controls even when activation needs another attempt.
   const viewer: WorkspaceViewer | null =
-    !local && state.status === "ready"
+    !local && !offline && state.status === "ready"
       ? state.viewer
       : tab.kind === "page"
         ? (last.current ?? { kind: "page", sessionId: localSessionId, surfaceId: tab.tabId })
@@ -660,6 +692,7 @@ function ViewedTab(
     <Focused
       {...rest}
       onReactivate={retry}
+      onSessionLost={rebind}
       reconnect={reconnect}
       viewer={viewer}
       pendingStatus={status}
@@ -678,6 +711,7 @@ type Companion = { readonly kind: "thread"; readonly threadId: string } | { read
 function Focused(
   props: TabSurfaceProps & {
     readonly onReactivate: () => void;
+    readonly onSessionLost: () => void;
     readonly reconnect: ReturnType<typeof useTabViewer>["reconnect"];
     readonly tab: Tab;
     readonly viewer: WorkspaceViewer;
@@ -1156,6 +1190,7 @@ function Focused(
         onWent={onWent}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
+        onSessionLost={props.onSessionLost}
         onSwitchTab={onSwitchTab}
         onTyping={setTyping}
         onViewing={setPage}
@@ -1412,6 +1447,8 @@ function BrowserTab(props: {
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
   readonly onReactivate: () => void;
+  /** The session this page was shown in is gone: ask where the tab is now, as no Open. */
+  readonly onSessionLost: () => void;
   readonly onSwitchTab: (tabId: string) => void;
   readonly onTyping: (typing: boolean) => void;
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
@@ -1511,7 +1548,7 @@ function BrowserTab(props: {
   if (live && session && !local) previous.current = { tabId, session };
   const lastSession =
     vanished && previous.current?.tabId === tabId ? previous.current.session : null;
-  const { onReactivate } = props;
+  const { onReactivate, onSessionLost } = props;
   useEffect(() => {
     if (!vanished) {
       asked.current = null;
@@ -1524,14 +1561,14 @@ function BrowserTab(props: {
     queueMicrotask(() => {
       if (!current || hostClient.getSnapshot().tabs.syncing) return;
       asked.current = tabId + sessionId;
-      onReactivate();
+      onSessionLost();
     });
     return () => {
       current = false;
     };
   }, [
     hostClient,
-    onReactivate,
+    onSessionLost,
     props.connected,
     props.presence.shown,
     sessionId,

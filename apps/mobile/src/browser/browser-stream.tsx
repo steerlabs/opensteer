@@ -1,13 +1,18 @@
 import { TabPicture, type TabPictureSource } from "../screens/tab-picture.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { browserViewState, browserWakeLine, tabWakingWords } from "@opensteer/client/host";
+import {
+  browserSleepWords,
+  browserViewState,
+  browserWakeLine,
+  tabWakingWords,
+} from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
 import { createBrowserTouchGesture } from "@opensteer/shared/browserTouch";
 import {
   forgetTabStill,
-  useBrowserPresentationWait,
   useBrowserSleep,
   useBrowserTabAwake,
+  useSlowPicture,
   useViewerGrace,
 } from "@opensteer/client/react";
 import type {
@@ -68,9 +73,7 @@ export interface BrowserStreamProps {
   >;
   readonly hostClient: Pick<
     HostClient,
-    | "browserPresentationDeadline"
     | "getSnapshot"
-    | "markBrowserPagePresented"
     | "browserFrames"
     | "browserWatchFrames"
     | "retainBrowserWatch"
@@ -142,7 +145,7 @@ export function BrowserStream(props: BrowserStreamProps) {
 }
 
 function BrowserStreamView({
-  active: requestedActive,
+  active,
   stalePulse = 0,
   hostClient,
   controller = hostClient,
@@ -170,17 +173,6 @@ function BrowserStreamView({
   // Asking again takes the feed anew: a fresh subscription on both sockets.
   const [attempt, setAttempt] = useState(0);
   const ready = session.state === "ready";
-  const {
-    error: presentationError,
-    presented: presentationPresented,
-    retry: retryPresentation,
-  } = useBrowserPresentationWait(
-    hostClient,
-    session.id,
-    tabId ?? "",
-    requestedActive && ready && interactive,
-  );
-  const active = requestedActive && !presentationError;
   const kept = interactive && held;
   const frames = interactive ? hostClient.browserFrames : hostClient.browserWatchFrames;
   const target = useMemo(
@@ -192,7 +184,7 @@ function BrowserStreamView({
   );
   const mediaIdentity = `${session.id}:${tabId}:${attempt}`;
   const surfaceKey = `${tabId}:${attempt}`;
-  const surfaceMounted = requestedActive || kept;
+  const surfaceMounted = active || kept;
   // What the media surface last reported, kept only for the surface that reported it.
   const [reported, setReported] = useState<{
     readonly identity: string;
@@ -355,9 +347,16 @@ function BrowserStreamView({
   }, [onPicture, presented]);
   const picture = mediaPictureStatus(mediaState, showsStill || hasNativePicture);
   const view = browserViewState(feed, picture, interactive ? "control" : "watch");
-  useEffect(() => {
-    if (shownFrame !== null) presentationPresented();
-  }, [shownFrame, presentationPresented]);
+  const slow = useSlowPicture(
+    interactive &&
+      active &&
+      ready &&
+      view.connection === "connecting" &&
+      view.shows !== "picture" &&
+      !view.waking &&
+      picture.state !== "protected",
+    tabId,
+  );
   const size = useRef({ width: 0, height: 0 });
   const origin = useRef({ x: 0, y: 0 });
   const [stageSize, setStageSize] = useState(size.current);
@@ -686,7 +685,7 @@ function BrowserStreamView({
   useEffect(() => {
     if (wakeWords !== null) AccessibilityInfo.announceForAccessibility(wakeWords);
   }, [wakeWords]);
-  if (!requestedActive && !kept) return null;
+  if (!active && !kept) return null;
   // The same rules as the web's: Retry only where it can help, a sleeping tab waking, never failed.
   const pictureError =
     view.connection !== "failed"
@@ -697,7 +696,6 @@ function BrowserStreamView({
           ? presentClientIssue(view.error).title
           : null;
   const words =
-    presentationError ??
     leaseError ??
     pictureError ??
     (view.shows === "nothing"
@@ -705,10 +703,11 @@ function BrowserStreamView({
         ? (wakeAlone?.text ?? null)
         : view.waking && feedError === null
           ? tabWakingWords
-          : streamLabel(session.state, feedState, feedError)
+          : slow
+            ? browserSleepWords.longer
+            : streamLabel(session.state, feedState, feedError)
       : null);
-  const retry =
-    feedError !== null || presentationError !== null || leaseError !== null || view.retry;
+  const retry = feedError !== null || leaseError !== null || view.retry;
 
   // Delay only the first, uneventful join. A refused touch must always get feedback.
   const veil =
@@ -884,7 +883,9 @@ function BrowserStreamView({
               ? { label: wakeOnPicture.text }
               : view.waking
                 ? { label: tabWakingWords }
-                : {})}
+                : slow
+                  ? { label: `${browserSleepWords.lastPicture} · ${browserSleepWords.longer}` }
+                  : {})}
           />
         </Animated.View>
       ) : null}
@@ -898,10 +899,7 @@ function BrowserStreamView({
               accessibilityRole="button"
               accessibilityLabel="Try again"
               accessibilityHint="Reconnects this page"
-              onPress={() => {
-                retryPresentation();
-                setAttempt((current) => current + 1);
-              }}
+              onPress={() => setAttempt((current) => current + 1)}
               style={styles.retry}
             >
               <Text style={styles.retryLabel}>Try again</Text>
