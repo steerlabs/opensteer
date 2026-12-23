@@ -608,16 +608,18 @@ describe("one mixed grid", () => {
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
-  it("says beside its title that the Home can't be reached, where a pill would cover a card", async () => {
+  it("says under its title that the Home can't be reached, where a pill would cover a card", async () => {
     const { container, host } = await mount();
     const said = () => container.querySelector('[data-stack-bar] [aria-label="You\'re offline"]');
     expect(said()).toBeNull();
     expect(saidInBar(host.connection)).toBe(true);
-    vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+    const away = {
       ...host.connection.getSnapshot(),
-      network: "offline",
+      issue: { code: "connection", reason: "offline" },
       phase: "recovering",
-    } as never);
+      showInterruption: true,
+    } as const;
+    vi.spyOn(host.connection, "getSnapshot").mockReturnValue(away);
     act(() => host.goOffline());
     expect(said()).not.toBeNull();
   });
