@@ -167,6 +167,21 @@ class ProfileManifestTest {
     assertThrows(BrowserFailure::class.java) { ProfileManifest({ "broken" }, {}) }
   }
 
+  @Test fun aFolderIsUsedAsItIsOnlyByTheProfileThatSetItUp() {
+    var durable: String? = null
+    val manifest = ProfileManifest({ durable }, { durable = it })
+    val fresh = manifest.create(ProfileBinding("deployment", "runner", manifest.storageInstanceId, "profile", "binding"), false, false)
+    // WebView made a new folder, or gave out one whose owner it forgot, a Guest's for instance.
+    assertFalse(fresh.mustEmpty(null))
+    assertTrue(fresh.mustEmpty("another"))
+    // It forgot this profile and made it again: from its own folder nothing is lost.
+    val used = manifest.initialized(fresh.handle)
+    assertFalse(used.mustEmpty(used.handle))
+    assertTrue(used.mustEmpty("another"))
+    // Whose the folder is cannot be told, though this profile was used before.
+    assertTrue(used.mustEmpty(null))
+  }
+
   @Test fun failedPersistenceDoesNotPublishAnErasureTransition() {
     var durable: String? = null
     var failing = false

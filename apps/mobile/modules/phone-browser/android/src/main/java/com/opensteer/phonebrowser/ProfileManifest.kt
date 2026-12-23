@@ -11,6 +11,13 @@ internal data class ProfileBinding(val deploymentId: String, val runnerId: Strin
 
 internal data class ProfileEntry(val handle: String, val name: String, val binding: ProfileBinding, val guest: Boolean, val initialized: Boolean, val deletionId: String?, val deleted: Boolean) {
   fun json() = JSONObject().put("handle", handle).put("name", name).put("binding", binding.json()).put("guest", guest).put("initialized", initialized).put("deletionId", deletionId ?: JSONObject.NULL).put("deleted", deleted)
+  /**
+   * Whether the folder WebView gave this profile must be emptied before use. `marker` is the handle
+   * of the profile that set it up. WebView writes down which folder is whose some seconds after it
+   * made one. When the app ends before that, the folder stays, its owner is forgotten, and the next
+   * profile made, a Guest's or another person's, is given it with all that is in it.
+   */
+  fun mustEmpty(marker: String?): Boolean = if (marker == null) initialized else marker != handle
 }
 
 internal class ProfileManifest(read: () -> String?, private val write: (String) -> Unit) {

@@ -22,12 +22,16 @@ internal class NativeProfiles(context: Context) {
   private val file = AtomicFile(File(context.noBackupFilesDir, "phone-browser/manifest.json"))
   val manifest: ProfileManifest
   private val loaded = mutableMapOf<String, Profile>()
+  /** Folders that were not the profile's own, emptied once in this process before it uses them. */
+  private val emptied = mutableMapOf<String, CompletableFuture<Unit>>()
   private val activeGuests = mutableSetOf<String>()
   private val guestOwners = mutableMapOf<String, String>()
   private val guestSessions = GuestSessionProfiles()
   private val denied = mutableSetOf<String>()
   private val previewRegistry = ValidatedProfileRegistry()
   val startupDeleted = mutableListOf<String>()
+  private val markerUrl = "https://phone-browser.invalid"
+  private val markerName = "__Host-opensteer_profile"
 
   init {
     val names = ProfileStore.getInstance().allProfileNames
@@ -59,34 +63,39 @@ internal class NativeProfiles(context: Context) {
     val previous = manifest.find(binding)
     if (previous != null && previous.guest != guest) throw BrowserFailure("forbidden")
     val entry = previous ?: manifest.create(binding, initialized, guest)
-    if (initialized && !entry.initialized) throw BrowserFailure("profile-missing")
     if (entry.deleted || denied.contains(entry.handle) || entry.deletionId != null && !(entry.guest && activeGuests.contains(entry.handle))) {
       if (previous != null || !entry.guest) throw BrowserFailure("profile-erasing")
     }
-    if (entry.initialized && !ProfileStore.getInstance().allProfileNames.contains(entry.name)) throw BrowserFailure("profile-missing")
     if (entry.guest) activeGuests.add(entry.handle)
     try {
       val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
-      if (entry.initialized) {
-        if (!hasMarker(profile, entry)) {
-          previewRegistry.revoke(entry.handle)
-          throw BrowserFailure("profile-missing")
-        }
+      val marker = marker(profile)
+      if (entry.initialized && marker == entry.handle) {
         previewRegistry.recordValidated(entry)
         return CompletableFuture.completedFuture(entry)
       }
+      previewRegistry.revoke(entry.handle)
+      if (entry.mustEmpty(marker)) emptied.getOrPut(entry.handle) { empty(profile) }
       val result = CompletableFuture<ProfileEntry>()
-      profile.cookieManager.setCookie("https://phone-browser.invalid", "__Host-opensteer_profile=${entry.handle}; Path=/; Secure; HttpOnly; SameSite=Strict") { accepted ->
+      val finish = {
+        canCommit()
+        if (denied.contains(entry.handle) || manifest.byHandle(entry.handle).deleted) throw BrowserFailure("profile-erasing")
+        profile.cookieManager.flush()
+        manifest.initialized(entry.handle).also(previewRegistry::recordValidated)
+      }
+      (emptied[entry.handle] ?: CompletableFuture.completedFuture(Unit)).whenComplete { _, failed ->
         try {
-          val finish = {
-            canCommit()
-            if (denied.contains(entry.handle) || manifest.byHandle(entry.handle).deleted) throw BrowserFailure("profile-erasing")
-            if (!accepted) throw BrowserFailure("profile-unavailable")
-            profile.cookieManager.flush()
-            manifest.initialized(entry.handle).also(previewRegistry::recordValidated)
+          if (failed != null) throw failed
+          profile.cookieManager.setCookie(markerUrl, "$markerName=${entry.handle}; Path=/; Secure; HttpOnly; SameSite=Strict") { accepted ->
+            try {
+              if (!accepted) throw BrowserFailure("profile-unavailable")
+              result.complete(if (gate != null) gate.execute(epoch, finish) else finish())
+            } catch (error: Throwable) { result.completeExceptionally(error) }
           }
-          result.complete(if (gate != null) gate.execute(epoch, finish) else finish())
-        } catch (error: Throwable) { result.completeExceptionally(error) }
+        } catch (_: Throwable) {
+          emptied.remove(entry.handle)
+          result.completeExceptionally(BrowserFailure("profile-unavailable"))
+        }
       }
       return result
     } catch (error: Throwable) { activeGuests.remove(entry.handle); if (error is BrowserFailure) throw error; throw BrowserFailure("profile-unavailable") }
@@ -103,7 +112,7 @@ internal class NativeProfiles(context: Context) {
       throw BrowserFailure("profile-missing")
     }
     val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
-    if (!hasMarker(profile, entry)) {
+    if (marker(profile) != entry.handle) {
       previewRegistry.revoke(handle)
       throw BrowserFailure("profile-missing")
     }
@@ -129,8 +138,25 @@ internal class NativeProfiles(context: Context) {
     guestOwners[handle] = session
   }
 
-  private fun hasMarker(profile: Profile, entry: ProfileEntry): Boolean = profile.cookieManager.getCookie("https://phone-browser.invalid")
-    ?.split(';')?.any { it.trim() == "__Host-opensteer_profile=${entry.handle}" } == true
+  /** The handle of the profile that set this folder up. */
+  private fun marker(profile: Profile): String? = profile.cookieManager.getCookie(markerUrl)
+    ?.split(';')?.map { it.trim() }?.find { it.startsWith("$markerName=") }?.substringAfter('=')
+
+  private fun empty(profile: Profile): CompletableFuture<Unit> {
+    val result = CompletableFuture<Unit>()
+    val emptied = Runnable {
+      try { profile.cookieManager.flush(); result.complete(Unit) }
+      catch (error: Exception) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
+    }
+    // Clear the profile's network cache too, without clearing unrelated WebViews.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+      WebStorageCompat.deleteBrowsingData(profile.webStorage, emptied)
+    } else {
+      profile.webStorage.deleteAllData()
+      profile.cookieManager.removeAllCookies { emptied.run() }
+    }
+    return result
+  }
 
   fun flush() { loaded.values.forEach { it.cookieManager.flush() } }
 
@@ -141,41 +167,20 @@ internal class NativeProfiles(context: Context) {
     try { manifest.tombstone(entry.handle, deletionId) }
     finally { activeGuests.remove(entry.handle); guestOwners.remove(entry.handle); guestSessions.remove(entry.handle); close(entry.name) }
     if (entry.deleted) return CompletableFuture.completedFuture(mapOf("state" to "deleted", "deletionId" to deletionId))
-    val result = CompletableFuture<Map<String, String>>()
-    val profile = loaded.remove(entry.handle)
-    if (profile == null) result.complete(mapOf("state" to "pending-restart", "deletionId" to deletionId))
-    else {
-      val cleared = Runnable {
-        try { profile.cookieManager.flush(); result.complete(mapOf("state" to "pending-restart", "deletionId" to deletionId)) }
-        catch (error: Exception) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
-      }
-      // Clear the profile's network cache too, without clearing unrelated WebViews.
-      if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-        WebStorageCompat.deleteBrowsingData(profile.webStorage, cleared)
-      } else {
-        profile.webStorage.deleteAllData()
-        profile.cookieManager.removeAllCookies { cleared.run() }
-      }
-    }
-    return result
+    val pending = mapOf("state" to "pending-restart", "deletionId" to deletionId)
+    emptied.remove(entry.handle)
+    val profile = loaded.remove(entry.handle) ?: return CompletableFuture.completedFuture(pending)
+    return empty(profile).thenApply { pending }
   }
 
-  fun list(deploymentId: String, runnerId: String): List<Map<String, Any>> {
-    val store = ProfileStore.getInstance()
-    val present = store.allProfileNames
-    return manifest.inventory(deploymentId, runnerId)
-      .filter { entry ->
-        entry.deletionId != null || (
-          entry.initialized &&
-          present.contains(entry.name) &&
-          (loaded[entry.handle] ?: store.getProfile(entry.name))?.let { hasMarker(it, entry) } == true
-        )
-      }
+  /** Whatever became of its folder, a profile that was once set up here can be used: `ensure`. */
+  fun list(deploymentId: String, runnerId: String): List<Map<String, Any>> =
+    manifest.inventory(deploymentId, runnerId)
+      .filter { it.deletionId != null || it.initialized }
       .map { entry ->
         if (entry.deletionId == null) mapOf("phase" to "ready", "binding" to entry.binding.fields())
         else mapOf("phase" to "deleted", "binding" to entry.binding.fields(), "deletionId" to entry.deletionId, "erasure" to if (entry.deleted) "deleted" else "pending-restart")
       }
-  }
 
   fun guestActive(handle: String) = activeGuests.contains(handle)
   fun endGuest(handle: String, close: (String) -> Unit): CompletableFuture<Map<String, String>> {
