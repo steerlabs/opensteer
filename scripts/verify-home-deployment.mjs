@@ -836,17 +836,17 @@ async function waitForHarnessCatalog(api, cookie, ca, environmentId, harnessInst
         try {
           const frame = JSON.parse(data.toString());
           if (frame.type !== "host.resource") return;
-          if (frame.reply)
-            expectStatus(
-              await rpc(
-                api,
-                "harness.catalog.refresh",
-                { environmentId, harnessInstanceId },
-                cookie,
-              ),
-              200,
+          if (frame.reply) {
+            const refreshed = await rpc(
+              api,
+              "harness.catalog.refresh",
+              { environmentId, harnessInstanceId },
+              cookie,
             );
-          else if (!("harness-catalog" in frame.revisions)) return;
+            // The engine became ready while it was being read: its new catalog follows as a frame.
+            if (refreshed.json?.error?.reason !== "harness-catalog-stale-read")
+              expectStatus(refreshed, 200);
+          } else if (!("harness-catalog" in frame.revisions)) return;
           const catalog = expectStatus(
             await readRpc(
               api,
