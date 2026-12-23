@@ -643,11 +643,14 @@ export function bindLocalTabs(
           seenHome.set(tabId, { row, homeTag: tag(row), recTag: tag(existing) });
         const url = viewUrl(view, existing.url);
         const title = view.title || existing.title;
-        store.updateDeviceTabs((d) =>
-          d.note(tabId, url, title, existing, existing.generation ?? 1, true),
-        );
-        const rec = records.records.get(tabId);
-        if (rec && !rec.closed) markReported(recordDescriptor(rec));
+        if (
+          store.updateDeviceTabs((d) =>
+            d.note(tabId, url, title, existing, existing.generation ?? 1, true),
+          )
+        ) {
+          const rec = records.records.get(tabId);
+          if (rec && !rec.closed) markReported(recordDescriptor(rec));
+        }
         continue;
       }
       if (outlived(client, tabId)) {

@@ -213,16 +213,24 @@ export class DeviceTabs {
     const nextUrl = PageOpenUrlSchema.safeParse(url).data ?? prev?.tab.url ?? openableUrl(base.url);
     const title = name.slice(0, 1024);
     const sameGen = prev?.tab.generation === generation;
-    if (sameGen && !prev.closed && prev.tab.url === nextUrl && prev.tab.title === title)
-      return false;
     const ref = this.homeLayout ?? this.#homeList?.layout;
-    const at = sameGen
-      ? prev.at
-      : ref && tabLayoutIds(ref).includes(tabId)
+    const at =
+      (sameGen ? prev.at : undefined) ??
+      (ref && tabLayoutIds(ref).includes(tabId)
         ? ref.revision
         : knownToHome
-          ? 0
-          : undefined;
+          ? ref
+            ? ref.revision + 1
+            : 0
+          : undefined);
+    if (
+      sameGen &&
+      !prev.closed &&
+      prev.tab.url === nextUrl &&
+      prev.tab.title === title &&
+      prev.at === at
+    )
+      return false;
     this.records.set(tabId, {
       tab: asRecordTab({ ...(sameGen ? prev.tab : base), url: nextUrl, title }, generation),
       closed: false,
