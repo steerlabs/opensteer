@@ -84,6 +84,7 @@ vi.mock("../ui/vertical-bar.js", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
+  useIsFocused: () => true,
   useNavigation: () => ({
     dispatch: () => undefined,
     goBack: () => undefined,
