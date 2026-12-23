@@ -98,17 +98,17 @@ it("tries again through the account's own sign-in", async () => {
   expect(bridge.signIn).toHaveBeenCalledOnce();
 });
 
-it("says so plainly when the keychain still refuses", async () => {
+it("says so plainly when trying again fails", async () => {
   await mount(async () =>
     Promise.reject(
       desktopRefusal(
-        "Opensteer still can’t use this Mac’s keychain. Unlock the login keychain, then try again.",
+        "Opensteer is still finishing another change on this Mac. Try again in a moment.",
       ),
     ),
   );
   await act(async () => button("Try again")!.click());
   await act(async () => undefined);
   expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-    "Opensteer still can’t use this Mac’s keychain. Unlock the login keychain, then try again.",
+    "Opensteer is still finishing another change on this Mac. Try again in a moment.",
   );
 });

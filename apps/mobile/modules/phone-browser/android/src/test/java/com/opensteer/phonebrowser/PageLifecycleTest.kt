@@ -5,6 +5,18 @@ import org.junit.Test
 import java.io.File
 
 class PageLifecycleTest {
+  @Test fun aPageInUseReloadsByItselfUntilItKeepsEnding() {
+    val revival = PageRevival()
+    assertTrue(revival.reloads(100_000))
+    assertTrue(revival.reloads(130_000))
+    // The third time within a minute, loading it again is not helping.
+    assertFalse(revival.reloads(150_000))
+    // The person's own Reload starts over.
+    revival.reset()
+    assertTrue(revival.reloads(151_000))
+    val apart = PageRevival()
+    for (time in 0L..3_600_000L step 45_000L) assertTrue(apart.reloads(time))
+  }
   @Test fun personPickerSurvivesAnEpochFenceAndActivityStopButNotTeardownOrReplacedPage() {
     val person = PageChooser(3, 1, "document", true)
     assertTrue(person.survivesFence())
@@ -57,6 +69,23 @@ class PageLifecycleTest {
 
     origin.recordPersonTouch(3_801_000L)
     assertTrue(origin.isPersonOwned(mountedInteractive = true, nowMs = 3_801_500L))
+  }
+  @Test fun aTouchLetsAPageAskOnlyOnce() {
+    val origin = TabInteractionOrigin()
+    assertFalse("nobody has touched the page", origin.spendTouch())
+    origin.recordPersonTouch(1_000L, onPage = true)
+    assertTrue(origin.spendTouch())
+    assertFalse("a timer in the page asks again", origin.spendTouch())
+    origin.recordPersonTouch(1_500L)
+    assertFalse("Stop is not a touch on the page", origin.spendTouch())
+    origin.recordPersonTouch(2_000L, onPage = true)
+    origin.beginRemoteAction(2_100L); origin.endRemoteAction(2_200L)
+    assertFalse("an agent has acted since", origin.spendTouch())
+    origin.beginRemoteAction(2_300L); origin.recordPersonTouch(2_400L, onPage = true); origin.endRemoteAction(2_500L)
+    assertFalse("an agent was acting", origin.spendTouch())
+    origin.recordPersonTouch(3_000L, onPage = true)
+    origin.reset()
+    assertFalse("a new view has no touch", origin.spendTouch())
   }
   @Test fun mountAttachmentPolicyAlwaysReattachesWhenWebViewWasParkedOnDetach() {
     // Even if cached tabId and hostId match, a parked WebView (actualParentMatchesHost == false) MUST reattach.

@@ -1,5 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
-import { beforeEach, expect, test, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakePhoneBrowserNative } from "./fake-native.test-support.js";
 import type { PhoneBrowserPlatform } from "./platform.js";
 
@@ -31,6 +33,7 @@ beforeEach(() => {
   state.initialize.mockReset().mockResolvedValue(undefined);
   state.dispose.mockReset().mockResolvedValue(undefined);
 });
+afterEach(() => vi.useRealTimers());
 
 function platformFixture() {
   let enrollment: ReturnType<PhoneBrowserPlatform["getEnrollment"]> = {
@@ -151,11 +154,58 @@ test("erasure revokes synchronously even before enrollment has been removed", as
 
 test("a browser that failed to start tries again the next time the app opens", async () => {
   state.initialize.mockRejectedValueOnce(new Error("forbidden"));
-  const { startPhoneBrowserRuntime } = await import("./runtime.js");
+  const { startPhoneBrowserRuntime, usePhoneBrowserStarting } = await import("./runtime.js");
+  const starting = () =>
+    renderToStaticMarkup(createElement(() => String(usePhoneBrowserStarting())));
+  expect(starting()).toBe("false");
   startPhoneBrowserRuntime(platformFixture().platform);
+  expect(starting()).toBe("true");
   await vi.waitFor(() => expect(state.dispose).toHaveBeenCalledOnce());
   await settle();
+  // Nothing waits for a browser that isn't coming.
+  expect(starting()).toBe("false");
   state.change("background");
   state.change("active");
+  expect(starting()).toBe("true");
   await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledTimes(2));
+  await settle();
+  expect(starting()).toBe("false");
+});
+
+test("a browser that failed to start keeps trying while the app is open", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  state.initialize
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockRejectedValueOnce(new Error("timeout"));
+  const { startPhoneBrowserRuntime, usePhoneBrowserStarting } = await import("./runtime.js");
+  const starting = () =>
+    renderToStaticMarkup(createElement(() => String(usePhoneBrowserStarting())));
+  const failedTimes = async (times: number) => {
+    await vi.waitFor(() => expect(state.dispose).toHaveBeenCalledTimes(times));
+    await settle();
+  };
+  startPhoneBrowserRuntime(platformFixture().platform);
+  await failedTimes(1);
+  expect(starting()).toBe("false");
+  vi.advanceTimersByTime(1_000);
+  await failedTimes(2);
+  // A retry of its own is quiet: what the screen says does not come and go with each.
+  expect(starting()).toBe("false");
+
+  // Nothing starts behind the person's back, and what waited starts when they return.
+  state.change("background");
+  vi.advanceTimersByTime(60_000);
+  await settle();
+  expect(state.initialize).toHaveBeenCalledTimes(2);
+  state.change("active");
+  await failedTimes(3);
+
+  vi.advanceTimersByTime(1_000);
+  await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledTimes(4));
+  await settle();
+  // It started, so nothing is tried again.
+  vi.advanceTimersByTime(60_000);
+  await settle();
+  expect(state.initialize).toHaveBeenCalledTimes(4);
 });

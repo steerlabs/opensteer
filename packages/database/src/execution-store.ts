@@ -69,7 +69,6 @@ import { readRunThreadState } from "./run-thread-state.js";
 import { newestMessageWindow } from "./message-window.js";
 
 import { assertSendEligible, executionEnvironmentAdmitted } from "./resource-access.js";
-import { hasUncertainEarlierExecution } from "./personal-run-state.js";
 import {
   assertActiveExecutionBinding as assertActiveExecutionBindingInStore,
   assertActiveGrant as assertActiveGrantInStore,
@@ -890,26 +889,6 @@ export async function acquireExecutionBinding(
         await wakeTriggerSchedules(transaction);
         await wakeWatches(transaction, clearedThread.environmentId);
       }
-    }
-    // A reference only identifies native state; it does not prove that the
-    // first input was accepted. Earlier unstarted attempts need an ordered
-    // Runner terminal or proof that dispatch never began: a Run that was never
-    // bound, or whose execute was never claimed. Without a reference, even a
-    // confirmed start cannot be resumed.
-    if (
-      await hasUncertainEarlierExecution(transaction, {
-        threadId: session.threadId,
-        providerSessionId: session.id,
-        runOrdinal: run.runOrdinal,
-        stateLayout: session.stateLayout,
-        hasNativeReference: session.providerSessionReference !== null,
-      })
-    ) {
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "This AI session has an uncertain native start and cannot be replayed. Choose Start fresh in the AI menu to continue in this conversation.",
-      });
     }
     const replacement = await pendingReplacementAttempt(transaction, input.runId);
     if (replacement?.reason === "recovery") {

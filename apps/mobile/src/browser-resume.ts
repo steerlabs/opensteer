@@ -12,6 +12,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { InitialState } from "@react-navigation/native";
 import { z } from "zod";
+import { isPopup } from "./browser/popup-openers.js";
 import { paramsTabId, resumableProfile, tabRoute, type TabRoute } from "./browser/surface-route.js";
 import type { MobileSelection } from "./client/mobile-client.js";
 import { homePlaceState, isTabsGrid, type StackView } from "./navigation-places.js";
@@ -111,16 +112,13 @@ function browserTarget(
   if (state.routes[presented]?.name === "BrowserTabs") return "grid";
   const index = presented < 0 ? state.index : presented - 1;
   const route = state.routes[index];
-  // New tab opens only from a grid or its sheet. Never replay the picker.
-  if (route?.name === "OpenApp") return "grid";
   if (!openedFromTabs(state, index, deploymentId)) return isTabsGrid(home) ? "grid" : "task";
-  // Keep only the front page, never the chain underneath it or a popup.
+  // Keep only the front page, never the chain underneath it.
   const params = route?.params;
   if (
     route?.name !== "WorkspaceBrowser" ||
     !isRecord(params) ||
-    params["deploymentId"] !== deploymentId ||
-    params["popup"] === true
+    params["deploymentId"] !== deploymentId
   )
     return "grid";
   if (params["resume"] !== undefined) return "ignore";
@@ -180,9 +178,11 @@ export class BrowserResume {
     const current = scope(selection, loginId);
     if (!current || target === "task") return this.clear();
     const grid = { schemaVersion: 1 as const, ...current, page: null };
-    if (target === "grid") return this.#save(grid);
-
     const { hostClient } = selection;
+    // A popup never comes back without the page that opened it.
+    if (target === "grid" || (hostClient && isPopup(hostClient, target.tabId)))
+      return this.#save(grid);
+
     const { tabId } = target;
     // A navigation event can precede authentication or the tab's first publication.
     // Observe only that gap. Neither event should navigate or revive an old choice.

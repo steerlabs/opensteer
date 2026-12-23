@@ -47,13 +47,14 @@ class PhoneConnectionModule : Module() {
         AsyncFunction("prepare") { input: Map<String, Any?> -> admitted { runtime().prepare(input.objectValue().text("deploymentId")).native() } }
         AsyncFunction("enrollFromHost") { input: Map<String, Any?>, promise: Promise ->
           admitted {
+            // The person is done with the name they gave. The browser's self-test, which adding waits for,
+            // never takes the focus from a text field.
+            appContext.currentActivity?.run { runOnUiThread { currentFocus?.clearFocus() } }
             val value = input.objectValue()
             finish(promise, runtime().enrollFromHost(value.text("origin", max = 8192), value.text("authorization", max = 16384),
                 value.text("deploymentId"), value.text("name", max = 120), value.number("apiVersion", min = 1, max = Int.MAX_VALUE.toLong()).toInt(),
-                (value["access"] as? JsonObject)?.also { access ->
-                    access.only("browser", "apps", "files")
-                    for (key in listOf("browser", "apps", "files")) Wire.requireThat((access[key] as? JsonPrimitive)?.booleanOrNull != null)
-                }, value["devicesV1"] == JsonPrimitive(true), value.text("hostInstanceId"))) { it.native() }
+                // The Home defines these switches and refuses any it does not know.
+                value["access"] as? JsonObject, value["devicesV1"] == JsonPrimitive(true), value.text("hostInstanceId"))) { it.native() }
           }
         }
         AsyncFunction("discardPendingEnrollment") { admitted { runtime().discardPendingEnrollment().native() } }

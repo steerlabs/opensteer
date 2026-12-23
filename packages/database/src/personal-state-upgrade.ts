@@ -631,15 +631,6 @@ async function deriveCards(
       throw new Error("Personal conversion canonical card count changed");
     return stage(cursor, canonicalKinds[canonicalKinds.indexOf(kind) + 1] ?? "ledger");
   }
-  if (kind === "run") {
-    await sql`select id from runs where id = any(${ids}::text[]) order by id for no key update`.execute(
-      tx,
-    );
-    await sql`update runs r set execute_claim_state=case
-      when exists (select 1 from commands where run_id=r.id and type='run.execute' and attempts=0 limit 1) then 'unclaimed'
-      when exists (select 1 from commands where run_id=r.id and type='run.execute' limit 1) then 'claimed'
-      else 'not-created' end where r.id = any(${ids}::text[])`.execute(tx);
-  }
   return {
     ...cursor,
     key: last,

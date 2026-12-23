@@ -42,6 +42,19 @@ class AdoptionAndQualificationTest {
     assertThrows(BrowserFailure::class.java) { adopt(epoch = 3, allocated = 2, state = TabState.LIVE, previousGeneration = 6, adoptLive = true) }
   }
 
+  @Test fun aPassedSelfTestIsRememberedUntilAppWebViewOrAndroidChanges() {
+    val file = java.io.File(java.nio.file.Files.createTempDirectory("self-test").toFile(), "phone-browser/self-test")
+    val first = SelfTestProof(file, "app 1, WebView 133, Android 16")
+    assertFalse(first.holds)
+    first.keep()
+    assertFalse("this process ran the test itself", first.holds)
+    assertTrue(SelfTestProof(file, "app 1, WebView 133, Android 16").holds)
+    assertFalse(SelfTestProof(file, "app 2, WebView 133, Android 16").holds)
+    assertFalse(SelfTestProof(file, "app 1, WebView 134, Android 16").holds)
+    file.writeText("app 1, Web")
+    assertFalse("a write that was cut off", SelfTestProof(file, "app 1, WebView 133, Android 16").holds)
+  }
+
   @Test fun debuggerShutdownFailureOnlyRemovesCdpAndNeverInventsOtherAbilities() {
     val receipts = mapOf("native browser" to true, "native input" to true, "native picture" to true,
       "native staging" to true, "passed" to true, "clipboard denial" to true)

@@ -270,6 +270,7 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     openInterfaceReview: noOp,
+    openPluginConnect: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

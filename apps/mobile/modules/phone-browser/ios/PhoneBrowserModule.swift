@@ -186,6 +186,12 @@ public final class PhoneBrowserModule: Module {
     }
     browserAsyncFunction("initialize") { (input: BrowserInitializeInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else {
+        return ["platform": "ios", "runtimeId": "unavailable", "storageInstanceId": "unavailable", "epoch": 0]
+      }
+      return try await PhoneBrowserPool.shared.start(input)
+    }
+    browserAsyncFunction("qualify") { (input: BrowserInitializeInput) async throws -> [String: Any] in
+      guard #available(iOS 17, *) else {
         return ["platform": "ios", "runtimeId": "unavailable", "storageInstanceId": "unavailable", "epoch": 0, "browser": false,
           "sharedControl": false, "agentActions": false, "cdpBoundary": false, "fileStaging": false]
       }

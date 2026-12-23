@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 internal class QualificationProbe(private val context: Context, private val pool: PhoneBrowserPool, private val cdp: CdpOwner) {
   val receipts = linkedMapOf<String, Any?>()
   fun runNative(profiles: NativeProfiles, deployment: String, runner: String) {
+    receipts.keys.removeAll { it.startsWith("native ") }
     val epoch = pool.gate.epoch
     var tab: NativeTab? = null
     var entry: ProfileEntry? = null
@@ -22,24 +23,28 @@ internal class QualificationProbe(private val context: Context, private val pool
       entry = pool.await(pool.ui(epoch) {
         profiles.ensure(ProfileBinding(deployment, runner, profiles.manifest.storageInstanceId, UUID.randomUUID().toString(), UUID.randomUUID().toString()), false, true, pool.gate, epoch)
       })
-      pool.fixture = { url -> if (url == address) """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Native qualification</title><input id="text"><script>window.trusted=[];document.addEventListener('input',e=>trusted.push(e.isTrusted));</script>""" else null }
+      pool.fixture = { url -> if (url == address) """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Native qualification</title><label>Message<input id="text"></label><script>window.trusted=[];document.addEventListener('input',e=>trusted.push(e.isTrusted));</script>""" else null }
       val current = pool.create(epoch, "native-probe-$nonce", entry.name, 720, 960)
       tab = current
       pool.navigate(epoch, current.id, address)
       check(JSONObject(pool.evaluate(current, epoch, "({ready:document.title==='Native qualification'})")).getBoolean("ready"))
       receipts["native browser"] = true
       ability("native input") {
-        val editorReady = CompletableFuture<android.view.inputmethod.InputConnection>()
+        val editorReady = CompletableFuture<Unit>()
         val previous = pool.onEditingContextChanged
+        var focused: android.view.View? = null
         fun observe(changed: NativeTab) {
-          if (changed === current && changed.editor?.inputType?.let { it != android.text.InputType.TYPE_NULL } == true)
-            changed.connection?.let { editorReady.complete(it) }
+          if (changed === current && changed.connection != null && changed.editor?.inputType?.let { it != android.text.InputType.TYPE_NULL } == true)
+            editorReady.complete(Unit)
         }
-        pool.ui(epoch) {
-          pool.onEditingContextChanged = { changed -> previous?.invoke(changed); observe(changed) }
-          current.view?.requestFocus() ?: throw BrowserFailure("target-suspended")
+        fun takeFocus() = pool.ui(epoch) {
+          val view = current.view ?: throw BrowserFailure("target-suspended")
+          pool.canTakeFocus(view).also { if (it) { focused = view.rootView.findFocus(); view.requestFocus() } }
         }
+        // A person who is typing keeps the focus. This waits for them, for as long as the request lasts.
+        while (!takeFocus()) Thread.sleep(100)
         try {
+          pool.ui(epoch) { pool.onEditingContextChanged = { changed -> previous?.invoke(changed); observe(changed) } }
           val point = JSONObject(pool.evaluate(current, epoch, "(()=>{const r=document.querySelector('#text').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"))
           pool.ui(epoch) {
             val view = current.view ?: throw BrowserFailure("target-suspended")
@@ -52,12 +57,20 @@ internal class QualificationProbe(private val context: Context, private val pool
             }
           }
           pool.ui(epoch) { observe(current) }
-          val connection = editorReady.get(3, TimeUnit.SECONDS)
-          pool.ui(epoch) { check(connection.commitText("native fixture", 1)) }
+          editorReady.get(3, TimeUnit.SECONDS)
+          val typed = pool.rendererSignal(epoch, current) { token -> "document.addEventListener('input',()=>window[${JSONObject.quote(current.ackBridge)}].postMessage(${JSONObject.quote(token)}),{once:true})" }
+          pool.ui(epoch) {
+            // The tap asks for the keyboard, over whatever the person is looking at.
+            val view = current.view ?: throw BrowserFailure("target-suspended")
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+            val connection = current.connection ?: view.onCreateInputConnection(android.view.inputmethod.EditorInfo())
+            check(connection?.commitText("native fixture", 1) == true)
+          }
+          typed.get(3, TimeUnit.SECONDS)
           val edited = JSONObject(pool.evaluate(current, epoch, "({value:document.querySelector('#text').value,trusted:trusted.length>0&&trusted.every(Boolean)})"))
           check(edited.getString("value") == "native fixture" && edited.getBoolean("trusted"))
         } finally {
-          pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous }
+          RequestDeadline.cleanup { pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous; focused?.requestFocus() } }
         }
       }
       ability("native picture") {
@@ -80,10 +93,10 @@ internal class QualificationProbe(private val context: Context, private val pool
       receipts["native failure"] = if (error is BrowserFailure) error.reason else error.javaClass.simpleName
     } finally {
       files.close(); pool.fixture = null
-      pool.ui(pool.gate.epoch) {
+      RequestDeadline.cleanup { pool.ui(pool.gate.epoch) {
         tab?.let { pool.destroyNow(it.id) }
         entry?.let { profiles.endGuest(it.handle) { name -> pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach(pool::destroyNow) } }
-      }
+      } }
     }
   }
   private fun ability(name: String, action: () -> Unit) {
@@ -113,8 +126,7 @@ internal class QualificationProbe(private val context: Context, private val pool
       } }
       tab = pool.create(epoch, "probe-$nonce", entry.name, 720, 960)
       pool.await(tab.document)
-      cdp.mapBlank(tab)
-      val target = tab.targetPath ?: throw BrowserFailure("target-not-ready")
+      val target = cdp.mapTarget(epoch, tab)
       val current = tab
       cdp.probe(epoch) {
         val name = "webview_devtools_remote_${android.os.Process.myPid()}"
@@ -184,17 +196,11 @@ internal class QualificationProbe(private val context: Context, private val pool
           command(page, "Emulation.setFocusEmulationEnabled", JSONObject().put("enabled", true))
           command(page, "Emulation.clearDeviceMetricsOverride")
           command(page, "Emulation.setFocusEmulationEnabled", JSONObject().put("enabled", false))
-          val before = current.document
-          command(page, "Page.navigate", JSONObject().put("url", "$base/next"))
-          pool.ui(epoch) { if (current.document === before) pool.retireDocument(current) }
-          pool.await(current.document)
+          lands(epoch, current) { command(page, "Page.navigate", JSONObject().put("url", "$base/next")) }
           check(evaluate(page, "({marker:window.__qualification})").getInt("marker") == 123)
           command(page, "Page.removeScriptToEvaluateOnNewDocument", JSONObject().put("identifier", script))
           command(page, "Page.getNavigationHistory")
-          val reload = current.document
-          command(page, "Page.reload")
-          pool.ui(epoch) { if (current.document === reload) pool.retireDocument(current) }
-          pool.await(current.document)
+          lands(epoch, current) { command(page, "Page.reload") }
           command(page, "Runtime.evaluate", JSONObject().put("expression", "new Promise(r=>document.readyState==='complete'?r(true):addEventListener('load',()=>r(true),{once:true}))").put("awaitPromise", true))
           command(page, "Page.stopLoading")
           val frames = command(page, "Page.getFrameTree").getJSONObject("frameTree")
@@ -225,12 +231,21 @@ internal class QualificationProbe(private val context: Context, private val pool
     } finally {
       upload.delete()
       pool.fixture = null
-      val cleanupEpoch = pool.gate.epoch
-      pool.ui(cleanupEpoch) {
+      RequestDeadline.cleanup { pool.ui(pool.gate.epoch) {
         tab?.let { pool.destroyNow(it.id) }
         entry?.let { profiles.endGuest(it.handle) { name -> pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach(pool::destroyNow) } }
-      }
+      } }
     }
+  }
+  /** Runs a command that loads a page and waits for its document. The command answers before the page commits. */
+  private fun lands(epoch: Int, tab: NativeTab, command: () -> Unit) {
+    val before = tab.documentId
+    val landed = CompletableFuture<Unit>()
+    val previous = pool.onChanged
+    pool.ui(epoch) {
+      pool.onChanged = { changed -> previous?.invoke(changed); if (changed === tab && tab.documentId != before) landed.complete(Unit) }
+    }
+    try { command(); pool.await(landed) } finally { RequestDeadline.cleanup { pool.ui(pool.gate.epoch) { pool.onChanged = previous } } }
   }
   private fun command(socket: NativeCdpSocket, method: String, params: JSONObject = JSONObject(), session: String? = null): JSONObject {
     val response = socket.call(method, params, session)

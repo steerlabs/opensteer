@@ -2,6 +2,7 @@ import {
   canStartTaskOnComputer,
   folderName,
   taskGroupOffer,
+  wakesForTask,
   type ExecutionComputer,
   type NewTaskPlacePart,
 } from "@opensteer/client/host";
@@ -24,6 +25,8 @@ export function homeComputerStatus(
   computer: ExecutionComputer | null,
   connection: "offline" | "ready",
 ): HomeComputerStatus | null {
+  if (connection === "ready" && computer && wakesForTask(computer))
+    return { label: "Asleep", dot: color.mutedDim };
   if (connection === "offline" || computer?.online === false)
     return { label: "Offline", dot: color.mutedDim };
   if (computer && !canStartTaskOnComputer(computer))

@@ -9,6 +9,7 @@ interface SettingsHost {
   readonly machines: HostSnapshot["machines"];
   /** Null while the Host does not move quiet tasks to Done, or has not said after how long. */
   readonly quietTaskDays: HostSnapshot["quietTaskDays"];
+  readonly searchSuggestionsAvailable: boolean;
 }
 
 /**
@@ -33,6 +34,7 @@ export function useSettingsHost(hostClient: HostClient | null): SettingsHost | n
       machineRevision: snapshot.machineRevision,
       machines: snapshot.machines,
       quietTaskDays: snapshot.quietTasksAvailable === true ? snapshot.quietTaskDays : null,
+      searchSuggestionsAvailable: snapshot.searchSuggestionsAvailable === true,
     };
     if (
       previous !== null &&

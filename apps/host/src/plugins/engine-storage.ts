@@ -69,12 +69,15 @@ const registryPresent = "to_regclass('public.plugins') IS NOT NULL AS registry";
 const inventoryTables = {
   apps: "plugin_engine.plugin_engine_apps",
   accounts: "plugin_engine.plugin_engine_accounts",
+  signInApps: "plugin_engine.plugin_engine_stored_oauth_clients",
 } as const;
+
+export type EngineInventory = keyof typeof inventoryTables;
 
 /** A missing table on a fresh Home, or an empty owner inventory, needs no runtime. */
 export function engineInventoryEmpty(
   databaseUrl: string,
-  kind: keyof typeof inventoryTables,
+  kind: EngineInventory,
   owner: string,
 ): Promise<boolean> {
   const table = inventoryTables[kind];

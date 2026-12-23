@@ -5,11 +5,12 @@ import {
   StackRouter,
   type NavigationAction,
 } from "@react-navigation/native";
+import { oneBrowser } from "./navigation-places.js";
 import { PendingDestination } from "./pending-destination.js";
 import { SideMemory } from "./side-memory.js";
 import { personalRouteInvalid } from "./side-memory-validity.js";
 import type { HostSnapshot } from "@opensteer/client/host";
-import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
+import { tabStoreFixture } from "@opensteer/client/test-support";
 import { TabIdSchema } from "@opensteer/core";
 
 // Use the real stack router without importing the native rendering layer in Node.
@@ -177,7 +178,14 @@ describe("warm mobile navigation on the native stack router", () => {
     memory.account("account");
     const router = StackRouter({ initialRouteName: "Home" });
     const options = {
-      routeNames: ["Home", "Deployments", "Thread", "WorkspaceBrowser", "Settings", "Subagent"],
+      routeNames: [
+        "Home",
+        "Deployments",
+        "Thread",
+        "WorkspaceBrowser",
+        "Settings",
+        "BrowserSearch",
+      ],
       routeParamList: {},
       routeGetIdList: {},
     };
@@ -226,53 +234,86 @@ describe("warm mobile navigation on the native stack router", () => {
     });
   });
 
-  it("trims only confirmed deletion/closure", () => {
+  it("trims only a confirmed deletion, and leaves a closed tab to its own screen", () => {
     const f = fixture();
+    const trim = (snapshot: object) =>
+      f.memory.trim(f.state(), (route) => personalRouteInvalid(route, snapshot as HostSnapshot));
+    const snapshot = { deploymentId: "d", connection: "offline", threadLookups: {}, tasks: null };
     f.enter(task);
     f.push(page);
-    const unavailable = {
-      deploymentId: "d",
-      connection: "offline",
-      threadLookups: {},
-      tasks: null,
-    } as unknown as HostSnapshot;
-    expect(
-      f.memory.trim(f.state(), (route) => personalRouteInvalid(route, unavailable)),
-    ).toBeNull();
-    expect(f.state().routes.map((route) => route.name)).toEqual([
-      "Home",
-      "Thread",
-      "WorkspaceBrowser",
-    ]);
-    const live = (tabs: HostSnapshot["tabs"]) =>
-      ({
-        ...unavailable,
-        connection: "connected",
-        session: "authenticated",
-        can: {
-          createTasks: true,
-          useVoice: true,
-          manageComputers: true,
-          managePrivateResources: true,
-        },
-        tabs,
-      }) as unknown as HostSnapshot;
-    const listed = tabStoreFixture([tabFixture({ tabId: pageTabId })]);
-    const syncing = tabStoreFixture([]);
-    syncing.disconnected();
-    // Still syncing, then listed: neither is closure.
-    for (const tabs of [syncing, listed])
-      expect(
-        f.memory.trim(f.state(), (route) => personalRouteInvalid(route, live(tabs))),
-      ).toBeNull();
-    f.apply(
-      f.memory.trim(f.state(), (route) => personalRouteInvalid(route, live(tabStoreFixture([])))),
-    );
-    expect(f.state().routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
-    f.push(page);
-    const deleted = { ...unavailable, threadLookups: { task: "missing" } } as HostSnapshot;
-    f.apply(f.memory.trim(f.state(), (route) => personalRouteInvalid(route, deleted)));
+    expect(trim(snapshot)).toBeNull();
+    // The tab closed elsewhere while the person types in search over it.
+    f.push({ name: "BrowserSearch", params: { deploymentId: "d" } });
+    const live = { connection: "connected", session: "authenticated", can: {} };
+    expect(trim({ ...snapshot, ...live, tabs: tabStoreFixture([]) })).toBeNull();
+    f.apply(trim({ ...snapshot, threadLookups: { task: "missing" } }));
     expect(f.state().routes.map((route) => route.name)).toEqual(["Home"]);
+  });
+});
+
+describe("one browser screen, on the native stack router", () => {
+  const options = {
+    routeNames: ["Home", "Thread", "WorkspaceBrowser", "BrowserTabs", "BrowserSearch", "SetupAi"],
+    routeParamList: {},
+    routeGetIdList: {},
+  };
+  const router = StackRouter({});
+  const tab = (tabId: string, params: object = {}) => ({
+    name: "WorkspaceBrowser",
+    params: { deploymentId: "d", tabId, ...params },
+  });
+  const task = { name: "Thread", params: { deploymentId: "d", threadId: "task" } };
+  const opened = (
+    routes: readonly { readonly name: string; readonly params?: object }[],
+    action: NavigationAction,
+  ) => {
+    const state = router.getRehydratedState(
+      { index: routes.length, routes: [{ name: "Home" }, ...routes] },
+      options,
+    );
+    const next = router.getStateForAction(
+      state,
+      action as Parameters<typeof router.getStateForAction>[1],
+      options,
+    );
+    const settled = oneBrowser(router.getRehydratedState(next!, options));
+    expect(settled.index).toBe(settled.routes.length - 1);
+    const page = state.routes.find(({ name }) => name === first.name);
+    return { front: settled.routes.at(-1), page, routes: settled.routes.slice(1) };
+  };
+  const first = tab("one", { selectedFromTabs: true, threadId: "task" });
+  const second = tab("two");
+  const inPlace = {
+    ...second,
+    params: { ...second.params, selectedFromTabs: true, threadId: "task" },
+  };
+
+  it.each([
+    ["a page", [task, first], StackActions.push(second.name, second.params)],
+    [
+      "a page's search",
+      [task, first, { name: "BrowserSearch" }],
+      StackActions.replace(second.name, { ...second.params, arrival: "card" }),
+    ],
+    [
+      "search over the Tabs sheet",
+      [task, first, { name: "BrowserTabs" }, { name: "BrowserSearch" }],
+      StackActions.replace(second.name, second.params),
+    ],
+  ])("puts a tab opened from %s in that page's place, over what opened it", (_, routes, action) => {
+    const { front, page, routes: after } = opened(routes, action);
+    expect(after).toMatchObject([task, inPlace]);
+    // Nothing of the tab before it, nor how it arrived, stays; the screen itself does.
+    expect(front?.params).toEqual(inPlace.params);
+    expect(front?.key).toBe(page?.key);
+  });
+
+  it("leaves a tab over anything else, a sign-in over a page included, where it was put", () => {
+    const push = StackActions.push(second.name, second.params);
+    expect(opened([task], push).routes).toMatchObject([task, second]);
+    const signIn = [first, { name: "SetupAi" }];
+    expect(opened(signIn, push).routes).toMatchObject([...signIn, second]);
+    expect(opened([first, task], push).routes).toMatchObject([first, task, second]);
   });
 });
 

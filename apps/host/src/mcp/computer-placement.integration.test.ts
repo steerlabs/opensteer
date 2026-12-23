@@ -1045,7 +1045,11 @@ describeStore("computerId placement and live facts", (it) => {
       ownerId: f.userId,
       withEngine: true,
     });
-    const gone = new Set<string>([temporary.runnerId, offline.runnerId]);
+    // Both sleep: the Home can wake the Cloud Computer, and only its person the Mac.
+    const cloud = await seedComputer(store, { name: "Cloud", ownerId: f.userId, withEngine: true });
+    const mac = await seedComputer(store, { name: "Mac", ownerId: f.userId, withEngine: true });
+    const asleep = new Set<string>([cloud.runnerId, mac.runnerId]);
+    const gone = new Set<string>([temporary.runnerId, offline.runnerId, ...asleep]);
     const goneEnvironments = new Set<string>([temporary.environmentId, offline.environmentId]);
     const admin = new AdministrationToolHandlers(
       new AdministrationService(
@@ -1054,9 +1058,10 @@ describeStore("computerId placement and live facts", (it) => {
           integrations: { devices: { deviceConnections: async () => [] } },
           runners: {
             agentsStoppedSince: () => null,
-            asleepSince: () => null,
+            asleepSince: (runnerId: RunnerId) => (asleep.has(runnerId) ? now : null),
             identityForRunner: () => undefined,
             isRunnerConnected: (runnerId: RunnerId) => !gone.has(runnerId),
+            wakesForWork: (runnerId: RunnerId) => runnerId === cloud.runnerId,
             liveMachineFacts: () => undefined,
             moduleReadiness: () => "ready",
           },
@@ -1094,16 +1099,29 @@ describeStore("computerId placement and live facts", (it) => {
         ).computers.map((row) => [row.computerId, row.canRunTasks]),
       );
 
-    // The person's own Run: only connected computers whose Run tasks switch is on report
-    // canRunTasks: true. Offline computers (permanent or temporary) remain listed with
-    // canRunTasks: false.
+    // The person's own Run: only computers whose Run tasks switch is on and that are connected,
+    // or that their Home can wake, report canRunTasks: true. Offline computers (permanent or
+    // temporary) and a sleeping Mac remain listed with canRunTasks: false.
     expect(await canRunTasks(runCaller())).toEqual({
       [homeDeviceId]: true,
       [laptop.deviceId]: true,
       [switchedOff.deviceId]: false,
       [temporary.deviceId]: false,
       [offline.deviceId]: false,
+      [cloud.deviceId]: true,
+      [mac.deviceId]: false,
     });
+    const listed = await admin.computer_list({
+      caller: runCaller(),
+      input: {},
+      operationKey: "asleep",
+    });
+    for (const { deviceId } of [cloud, mac])
+      expect(listed.computers.find(({ computerId }) => computerId === deviceId)).toMatchObject({
+        online: false,
+        asleep: true,
+        asleepSince: now.toISOString(),
+      });
     // A selected grant naming the laptop whole may run tasks there; it is told of no other.
     expect(
       await canRunTasks(
@@ -1248,6 +1266,7 @@ describeStore("computerId placement and live facts", (it) => {
       deviceAccess: {} as never,
       execution: { homeEnvironmentFor: async () => f.environmentId } as never,
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       needAsk: {} as never,
       realtime: {} as never,
       savedLogins: {} as never,

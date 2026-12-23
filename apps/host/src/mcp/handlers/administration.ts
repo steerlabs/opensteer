@@ -80,7 +80,9 @@ export class AdministrationToolHandlers {
       store.database,
       caller,
       all,
-      ({ runnerId }) => runnerId !== null && runners.isRunnerConnected(runnerId),
+      ({ runnerId }) =>
+        runnerId !== null &&
+        (runners.isRunnerConnected(runnerId) || runners.wakesForWork(runnerId)),
     );
     const computers = new Set(
       all.flatMap(({ id, runnerId }) => (runnerId && taking.has(id) ? [runnerId as string] : [])),

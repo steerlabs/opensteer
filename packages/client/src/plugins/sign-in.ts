@@ -13,6 +13,7 @@ import type {
   PluginOAuthStartSchema,
   PluginOAuthStatusSchema,
   PluginRequirementTarget,
+  PluginSignInService,
 } from "@opensteer/protocol";
 import {
   authorizationStatusReturned,
@@ -37,124 +38,120 @@ export type PluginSignInHost = Pick<HostClient, "rpc" | "dispatch">;
 export type PluginSignInClient = PluginSignInHost & Pick<HostClient, "connection">;
 export type PluginAttemptId = PluginOAuthStatus["attemptId"];
 
-/* ---- What the person chooses from ---- */
+/* ---- What the person signs in with ---- */
 
-export interface PluginSignInOption {
-  /** Unique within one preparation. */
-  readonly key: string;
-  readonly kind: "one-click" | "saved-app" | "automatic";
-  readonly method: string;
-  readonly review: string;
-  readonly label: string;
-  readonly detail: string | null;
+/** Registering an app of the person's own at the service, and what it gives back. */
+export interface PluginOwnAppForm {
+  /** Where the app is kept: its service's own identity, never shown. */
+  readonly issuer: string | null;
+  /** The exact address to register at the service. */
+  readonly redirectUri: string;
+  /** What to allow the app there. */
   readonly scopes: readonly string[];
-  /** What begin names as the client; null uses the method's own (one-click). */
-  readonly client: PluginOAuthClientChoice | null;
-  /** A saved app the person can forget from here. */
-  readonly savedApp: string | null;
+  /** Whether the service gives a client secret with the ID. */
+  readonly secret: "required" | "optional" | "none";
 }
 
-/** Entering an OAuth app the person registered at the provider themselves. */
-export interface PluginOwnAppForm {
+/** One way in at the service. A press signs in with one app, never a choice between them. */
+export interface PluginSignInMethod {
   readonly method: string;
   readonly review: string;
-  /** The exact address to register at the provider. */
-  readonly redirectUri: string;
-  readonly scopes: readonly string[];
-  /** Whether the provider wants a client secret with the id. */
-  readonly secret: "required" | "optional" | "none";
+  /** Tells several ways apart, such as a region or a sandbox; null when there is only one. */
+  readonly label: string | null;
+  readonly service: PluginSignInService;
+  /**
+   * Whose app signs in. `ready`: one Opensteer has or registers by itself. `own`: the person's,
+   * once they have added it. `needed`: nobody's yet, so they add theirs first.
+   */
+  readonly app: "ready" | "own" | "needed";
+  /** Beside the person's own app, one is `ready` too. */
+  readonly either: boolean;
+  /** What begin names as the client; null lets the Host use the one that is ready. */
+  readonly client: PluginOAuthClientChoice | null;
+  /** Null where only Opensteer's app may sign in. */
+  readonly ownApp: PluginOwnAppForm | null;
 }
 
 export interface PluginSignInChoices {
   readonly connection: string;
   /** Sent back unchanged with begin. */
   readonly consent: PluginOAuthMethods["consent"];
-  readonly options: readonly PluginSignInOption[];
-  readonly ownApp: PluginOwnAppForm | null;
-  readonly oneClickUnavailable: string | null;
+  readonly methods: readonly PluginSignInMethod[];
+  /** Opensteer's own apps need the person signed in to their Opensteer account, and they aren't. */
+  readonly accountNeeded: boolean;
 }
 
 const text = (value: unknown) => (typeof value === "string" && value ? value : null);
 const strings = (value: unknown) =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
-/** The browser sign-ins a preparation offers, best first. API keys are offered by the review. */
+/** "oauthEu" is "EU", "liveOAuth" is "Live": a method's name without the part every one shares. */
+function methodLabel(method: string) {
+  const words = method
+    .replace(/o_?auth2?/giu, " ")
+    .replace(/([a-z])([A-Z])/gu, "$1 $2")
+    .replace(/[-_\s]+/gu, " ")
+    .trim();
+  if (!words) return "Standard";
+  return /^[a-z]{2}\d*$/iu.test(words)
+    ? words.toLocaleUpperCase()
+    : `${words[0]!.toLocaleUpperCase()}${words.slice(1).toLocaleLowerCase()}`;
+}
+
+/** The browser sign-ins a preparation offers. API keys are offered by the review. */
 export function pluginSignInChoices(
   prepared: PluginOAuthMethods,
   providerName: string,
 ): PluginSignInChoices {
-  const options: PluginSignInOption[] = [];
-  let ownApp: PluginOwnAppForm | null = null;
-  let oneClickUnavailable: string | null = null;
-  for (const entry of prepared.methods) {
-    const setup = entry.setup;
-    if (setup.kind !== "oauth2" || setup.grant !== "authorization_code") continue;
-    if (setup.oneClickUnavailable === "account-not-linked")
-      oneClickUnavailable = "One-click sign-in needs you signed in to your Opensteer account.";
-    else if (setup.oneClickUnavailable === "no-provider-app")
-      oneClickUnavailable = `Opensteer has no sign-in app for ${providerName}.`;
-    const scopes = strings(setup.scopes);
-    const base = { method: entry.method, review: entry.review, scopes };
-    if (entry.oneClick) {
-      options.push({
-        ...base,
-        key: `${entry.method}:one-click`,
-        kind: "one-click",
-        label: `Sign in with ${providerName}`,
-        detail: "Uses Opensteer's own app. The account stays on this computer.",
-        client: null,
-        savedApp: null,
-      });
-    }
-    for (const saved of Array.isArray(setup.clients) ? setup.clients : []) {
-      if (!saved || typeof saved !== "object" || Array.isArray(saved)) continue;
-      const id = text(saved.id);
-      const clientId = text(saved.clientId);
-      if (!id || !clientId) continue;
-      const registered = saved.source === "registered";
-      options.push({
-        ...base,
-        key: `${entry.method}:saved:${id}`,
-        kind: "saved-app",
-        label: registered ? "Use the app registered earlier" : `Use your app ${clientId}`,
-        detail: registered
-          ? `Registered automatically as ${clientId}.`
-          : saved.hasSecret === true
-            ? "Saved with its client secret."
-            : "Saved without a client secret.",
-        client: { id },
-        savedApp: id,
-      });
-    }
-    if (setup.mode === "automatic")
-      options.push({
-        ...base,
-        key: `${entry.method}:automatic`,
-        kind: "automatic",
-        label: "Sign in with automatic setup",
-        detail: `${providerName} lets Opensteer register its own app for this computer.`,
-        client: { automatic: true },
-        savedApp: null,
-      });
-    ownApp ??= {
-      ...base,
-      redirectUri: prepared.redirectUri,
-      secret:
-        setup.tokenEndpointAuthMethod === "none"
-          ? "none"
-          : setup.tokenEndpointAuthMethod === undefined
-            ? "optional"
-            : "required",
-    };
-  }
+  const offered = prepared.methods.flatMap((entry) => {
+    const { setup } = entry;
+    if (setup.kind !== "oauth2" || setup.grant !== "authorization_code") return [];
+    // The newest: saving another for the service leaves an earlier one until it is removed.
+    const own = (Array.isArray(setup.clients) ? setup.clients : [])
+      .flatMap((client) =>
+        client && typeof client === "object" && !Array.isArray(client) && client.source === "manual"
+          ? (text(client.id) ?? [])
+          : [],
+      )
+      .at(-1);
+    const app = own ? "own" : setup.mode === "automatic" ? "ready" : "needed";
+    if (app === "needed" && entry.ownApp === false) return [];
+    return [
+      {
+        accountNeeded: app === "needed" && setup.oneClickUnavailable === "account-not-linked",
+        method: {
+          method: entry.method,
+          review: entry.review,
+          service: entry.service ?? { name: providerName, appsUrl: null },
+          app,
+          either: app === "own" && setup.mode === "automatic",
+          client: own ? { id: own } : null,
+          ownApp:
+            entry.ownApp === false
+              ? null
+              : {
+                  issuer: text(setup.issuer),
+                  redirectUri: prepared.redirectUri,
+                  scopes: strings(setup.scopes),
+                  secret:
+                    setup.tokenEndpointAuthMethod === "none"
+                      ? "none"
+                      : setup.tokenEndpointAuthMethod === undefined
+                        ? "optional"
+                        : "required",
+                },
+        } satisfies Omit<PluginSignInMethod, "label">,
+      },
+    ];
+  });
   return {
     connection: prepared.connection,
     consent: prepared.consent,
-    options,
-    ownApp,
-    oneClickUnavailable: options.some(({ kind }) => kind === "one-click")
-      ? null
-      : oneClickUnavailable,
+    methods: offered.map(({ method }) => ({
+      ...method,
+      label: offered.length > 1 ? methodLabel(method.method) : null,
+    })),
+    accountNeeded: offered.length > 0 && offered.every(({ accountNeeded }) => accountNeeded),
   };
 }
 
@@ -246,6 +243,8 @@ export type PluginSignInEnd =
       readonly kind:
         | "denied"
         | "failed"
+        /** The service refused the person's own app: its codes are wrong. */
+        | "app-rejected"
         | "expired"
         | "cancelled"
         /** The Host is reached remotely and must be linked to an Account first. */
@@ -266,7 +265,7 @@ export function pluginSignInFailure(failureCode: string | null): string {
     case "scope-escalation":
       return "The service didn't grant every permission the plugin needs. Sign in again and approve them all.";
     case "client-rejected":
-      return "The service rejected the OAuth app. Check its client ID, secret and registered address.";
+      return "The service didn't accept the app Opensteer signed in with. Try again later.";
     case "grant-rejected":
       return "The service rejected the sign-in. Start again.";
     case "invalid-provider-response":
@@ -279,20 +278,24 @@ export function pluginSignInFailure(failureCode: string | null): string {
   }
 }
 
-export function pluginSignInEnd(status: PluginOAuthStatus): PluginSignInEnd {
+/** `own`: the person's own app signed in, so a service that refuses it refuses their codes. */
+export function pluginSignInEnd(status: PluginOAuthStatus, own = false): PluginSignInEnd {
   switch (status.status) {
     case "completed":
       return status.account
         ? { kind: "completed", account: status.account }
         : { kind: "failed", message: pluginSignInFailure(null) };
     case "denied":
-      return { kind: "denied", message: "You didn't approve access at the service." };
+      return { kind: "denied", message: "You didn't approve access." };
     case "expired":
       return { kind: "expired", message: "The sign-in took too long and expired. Start again." };
     case "cancelled":
       return { kind: "cancelled", message: "Sign-in was cancelled." };
     case "failed":
-      return { kind: "failed", message: pluginSignInFailure(status.failureCode) };
+      return {
+        kind: own && status.failureCode === "client-rejected" ? "app-rejected" : "failed",
+        message: pluginSignInFailure(status.failureCode),
+      };
     default:
       return { kind: "error", message: "The sign-in is still open." };
   }
@@ -312,7 +315,7 @@ export function pluginSignInRefusal(
   if (reason === "plugin-consent-changed")
     return {
       kind: "review-changed",
-      message: "What this sign-in asks for changed. Review it again before signing in.",
+      message: "This plugin changed what it asks for. Check it again, then sign in.",
     };
   if (reason === "account-link-mismatch")
     return { kind: "failed", message: pluginSignInFailure("account-link-mismatch") };
@@ -324,32 +327,42 @@ export function pluginSignInRefusal(
 
 /* ---- One sign-in, step by step ---- */
 
+/** How the last sign-in ended, kept while the next one is made ready. */
+type PluginSignInSetback = Exclude<PluginSignInEnd, { kind: "completed" }>;
 export type PluginSignInState =
-  | { readonly step: "preparing" }
-  | { readonly step: "choosing"; readonly choices: PluginSignInChoices; readonly issue?: string }
-  | { readonly step: "starting"; readonly choices: PluginSignInChoices; readonly key: string }
+  | { readonly step: "preparing"; readonly setback?: PluginSignInSetback }
+  | {
+      readonly step: "choosing";
+      readonly choices: PluginSignInChoices;
+      readonly setback?: PluginSignInSetback;
+      readonly issue?: string;
+    }
+  | {
+      readonly step: "starting";
+      readonly choices: PluginSignInChoices;
+      readonly method: PluginSignInMethod;
+    }
   | {
       readonly step: "waiting";
       readonly choices: PluginSignInChoices;
-      readonly key: string;
+      readonly method: PluginSignInMethod;
+      /** Whether an app of the person's own is signing in. */
+      readonly own: boolean;
       readonly attemptId: PluginAttemptId;
       readonly expiresAt: string;
       readonly cancelling: boolean;
       readonly issue?: string;
       readonly statusFailed?: boolean;
     }
-  | { readonly step: "ended"; readonly end: PluginSignInEnd };
+  | { readonly step: "completed"; readonly account: string }
+  /** No sign-in could be made ready; asking again may. */
+  | { readonly step: "unavailable"; readonly setback: PluginSignInSetback };
 
-export type PluginSignInPick =
-  | { readonly option: PluginSignInOption }
-  | {
-      readonly ownApp: {
-        readonly clientId: string;
-        readonly clientSecret?: string;
-        /** Remember the app for later sign-ins. */
-        readonly save: boolean;
-      };
-    };
+export interface PluginSignInPick {
+  readonly method: PluginSignInMethod;
+  /** The codes of an app the person registered, kept for its service once they sign in. */
+  readonly ownApp?: { readonly clientId: string; readonly clientSecret?: string };
+}
 
 export class PluginSignInFlow {
   readonly #client: PluginSignInClient;
@@ -400,12 +413,16 @@ export class PluginSignInFlow {
     return createClientAction(this.#client, { key: words.label, ...words });
   }
 
-  /** A fresh connection: every start and every refusal needs a new one. */
-  prepare(): Promise<void> {
+  /**
+   * A fresh connection. Every sign-in uses one up, so the next is made ready as soon as one ends
+   * and trying again is a single press; `setback` is how it ended, for the person to read.
+   */
+  prepare(setback?: PluginSignInSetback): Promise<void> {
     if (this.#closed) return Promise.resolve();
     this.#stopReading?.();
     const generation = ++this.#generation;
-    this.#set({ step: "preparing" }, generation);
+    const last = setback ? { setback } : {};
+    this.#set({ step: "preparing", ...last }, generation);
     const command = {
       type: "plugin.authorization.prepare" as const,
       idempotencyKey: mutationIdempotencyKey("plugin-auth-prepare"),
@@ -441,15 +458,26 @@ export class PluginSignInFlow {
         this.#scope = clientScopeKey(this.#client.connection.getSnapshot().scope);
         this.#set(
           state.status === "ready"
-            ? { step: "choosing", choices: state.data }
+            ? { step: "choosing", choices: state.data, ...last }
             : {
-                step: "ended",
-                end: pluginSignInRefusal(state.issue.reason, presentClientIssue(state.issue).title),
+                step: "unavailable",
+                setback: pluginSignInRefusal(
+                  state.issue.reason,
+                  presentClientIssue(state.issue).title,
+                ),
               },
           generation,
         );
       });
     });
+  }
+
+  /** The sign-in is over: done, or the next one is made ready. A cancel needs no words. */
+  #end(end: PluginSignInEnd, generation: number) {
+    if (this.#closed || generation !== this.#generation) return;
+    if (end.kind === "completed")
+      this.#set({ step: "completed", account: end.account }, generation);
+    else void this.prepare(end.kind === "cancelled" ? undefined : end);
   }
 
   /** Call from the person's click: a browser surface opens its window before anything waits. */
@@ -458,20 +486,15 @@ export class PluginSignInFlow {
     if (state.step !== "choosing" || this.#scope !== this.#currentScope()) return;
     const { choices } = state;
     const generation = this.#generation;
-    const key = "option" in pick ? pick.option.key : "own-app";
-    const method = "option" in pick ? pick.option.method : choices.ownApp?.method;
-    const review = "option" in pick ? pick.option.review : choices.ownApp?.review;
-    if (!method || !review) return;
-    const client: PluginOAuthClientChoice | null =
-      "option" in pick
-        ? pick.option.client
-        : {
-            clientId: pick.ownApp.clientId.trim(),
-            ...(pick.ownApp.clientSecret?.trim()
-              ? { clientSecret: pick.ownApp.clientSecret.trim() }
-              : {}),
-            ...(pick.ownApp.save ? { save: true } : {}),
-          };
+    const { method, ownApp } = pick;
+    const secret = ownApp?.clientSecret?.trim();
+    const client: PluginOAuthClientChoice | null = ownApp
+      ? {
+          clientId: ownApp.clientId.trim(),
+          ...(secret ? { clientSecret: secret } : {}),
+          save: true,
+        }
+      : method.client;
     let launch: PluginSignInLaunch;
     const send = this.#action({
       label: "start sign-in",
@@ -481,7 +504,6 @@ export class PluginSignInFlow {
         this.#beginCommand({
           choices,
           method,
-          review,
           client,
           launch,
           signal,
@@ -501,7 +523,7 @@ export class PluginSignInFlow {
       this.#set({ ...state, issue: "Couldn't open the sign-in page." });
       return;
     }
-    this.#set({ step: "starting", choices, key });
+    this.#set({ step: "starting", choices, method });
     void send.run(undefined).then(async (outcome) => {
       send.dispose();
       if (this.#closed || generation !== this.#generation || this.#scope !== this.#currentScope()) {
@@ -515,17 +537,18 @@ export class PluginSignInFlow {
           this.#set(issue ? { step: "choosing", choices, issue } : { step: "choosing", choices });
           return;
         }
-        this.#set({
-          step: "ended",
-          end: pluginSignInRefusal(outcome.issue?.reason, issue ?? "Couldn't start sign-in."),
-        });
+        this.#end(
+          pluginSignInRefusal(outcome.issue?.reason, issue ?? "Couldn't start sign-in."),
+          generation,
+        );
         return;
       }
       const started = outcome.value;
       this.#set({
         step: "waiting",
         choices,
-        key,
+        method,
+        own: ownApp !== undefined || method.app === "own",
         attemptId: started.attemptId,
         expiresAt: started.expiresAt,
         cancelling: false,
@@ -545,8 +568,7 @@ export class PluginSignInFlow {
 
   async #beginCommand(input: {
     readonly choices: PluginSignInChoices;
-    readonly method: string;
-    readonly review: string;
+    readonly method: PluginSignInMethod;
     readonly client: PluginOAuthClientChoice | null;
     readonly launch: PluginSignInLaunch;
     readonly signal: AbortSignal;
@@ -561,8 +583,8 @@ export class PluginSignInFlow {
       input: {
         connection: choices.connection,
         consent: choices.consent,
-        method: input.method,
-        review: input.review,
+        method: input.method.method,
+        review: input.method.review,
         ...(input.client ? { client: input.client } : {}),
         surface: this.#surface.surface,
         returnPath: route.returnPath,
@@ -613,7 +635,7 @@ export class PluginSignInFlow {
       if (state.step !== "waiting") return;
       if (status.status === "ready") {
         this.#stopReading?.();
-        this.#set({ step: "ended", end: pluginSignInEnd(status.data) }, generation);
+        this.#end(pluginSignInEnd(status.data, state.own), generation);
       } else {
         const { statusFailed: _error, ...waiting } = state;
         if (status.status === "failed") this.#set({ ...waiting, statusFailed: true }, generation);
@@ -658,7 +680,7 @@ export class PluginSignInFlow {
           !authorizationTerminalStatuses.has(result.status)
         )
           throw new Error("The Host didn't report how sign-in ended.");
-        return pluginSignInEnd(result);
+        return pluginSignInEnd(result, state.own);
       },
     });
     const outcome = await action.run(undefined);
@@ -673,11 +695,8 @@ export class PluginSignInFlow {
     if (outcome.kind === "confirmed") {
       this.#stopReading?.();
       const end = outcome.value;
-      this.#set(
-        {
-          step: "ended",
-          end: reason && end.kind === "cancelled" ? { kind: "error", message: reason } : end,
-        },
+      this.#end(
+        reason && end.kind === "cancelled" ? { kind: "error", message: reason } : end,
         generation,
       );
       return;
@@ -700,18 +719,32 @@ function outcomeMessage(outcome: ActionOutcome<unknown>): string | null {
     : null;
 }
 
-/** Forgets a saved OAuth app. What a preparation offers changes, so prepare again after. */
-export async function forgetPluginOAuthApp(client: PluginSignInHost, savedApp: string) {
+/** Keeps an app of the person's own, in place of any they had for that service. */
+export async function savePluginOwnApp(
+  client: PluginSignInHost,
+  app: { readonly issuer: string; readonly clientId: string; readonly clientSecret?: string },
+) {
+  const secret = app.clientSecret?.trim();
   const result = await client.dispatch({
-    type: "plugin.oauthApp.remove",
-    idempotencyKey: mutationIdempotencyKey(`plugin-oauth-app:${savedApp}`),
-    client: savedApp,
+    type: "plugin.oauthApp.save",
+    idempotencyKey: mutationIdempotencyKey("plugin-own-app"),
+    input: {
+      issuer: app.issuer,
+      clientId: app.clientId.trim(),
+      ...(secret ? { clientSecret: secret } : {}),
+    },
   });
-  if (result.type !== "plugin.oauthApp.remove")
+  if (result.type !== "plugin.oauthApp.save")
     throw new Error("The Host answered a different command.");
 }
 
-/** Whether ending this way is worth starting again from the same screen. */
-export function pluginSignInRetryable(end: PluginSignInEnd) {
-  return end.kind !== "completed" && end.kind !== "account-link-required";
+/** Goes back to Opensteer's app for that service. Accounts signed in with this one keep working. */
+export async function removePluginOwnApp(client: PluginSignInHost, app: string) {
+  const result = await client.dispatch({
+    type: "plugin.oauthApp.remove",
+    idempotencyKey: mutationIdempotencyKey(`plugin-oauth-app:${app}`),
+    client: app,
+  });
+  if (result.type !== "plugin.oauthApp.remove")
+    throw new Error("The Host answered a different command.");
 }

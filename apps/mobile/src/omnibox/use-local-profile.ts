@@ -8,7 +8,7 @@ import {
   type HostSnapshot,
   type LocalProfileOffer,
 } from "@opensteer/client/host";
-import { useHostSelectorWhen } from "@opensteer/client/react";
+import { useHostSelector } from "@opensteer/client/react";
 import { useCallback, useMemo, useRef } from "react";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { useScreenAction } from "../ui/client-feedback.js";
@@ -28,14 +28,13 @@ export interface LocalProfile {
 export function useLocalProfile(
   hostClient: HostClient,
   here: BrowserHere,
-  active: boolean,
   onCreated: (choice: BrowserIdentityChoice) => void,
 ): LocalProfile {
   const selectOffer = useCallback(
     (snapshot: HostSnapshot) => localProfileOffer(snapshot, here),
     [here],
   );
-  const offer = useHostSelectorWhen(hostClient, active, selectOffer, null, sameOffer);
+  const offer = useHostSelector(hostClient, selectOffer, sameOffer);
   const request = useRef<{ readonly key: string; readonly offer: LocalProfileOffer } | null>(null);
   const action = useScreenAction<LocalProfileOffer, void>(hostClient, "local-profile-create", {
     label: "create this profile",
@@ -47,7 +46,7 @@ export function useLocalProfile(
       const asked = request.current;
       const choice = await createLocalProfile(hostClient, asked.offer, asked.key);
       request.current = null;
-      onCreated(choice);
+      if (choice !== null) onCreated(choice);
     },
   });
   const { dismiss, line, run, running } = action;

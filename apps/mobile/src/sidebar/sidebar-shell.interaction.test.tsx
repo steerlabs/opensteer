@@ -439,11 +439,11 @@ describe("the sidebar as the window changes shape", () => {
     // A sheet over a root leaves it in charge.
     await render([onTabs, { key: "sheet", name: "NewThread" }]);
     expect(harness.drawer.swipeOpen).toBe(true);
-    // New tab is a page drilled into, as a tab is: its own swipe goes back to the grid.
-    await render([onTabs, { key: "new-tab", name: "OpenApp" }]);
-    expect(harness.drawer.swipeOpen).toBe(false);
-    // So is an agent's task opened from its mark on a card, though a task alone over Home's new
-    // task is a root.
+    // Search is presented over whatever it was opened from, which stays in charge.
+    await render([onTabs, { key: "search", name: "BrowserSearch" }]);
+    expect(harness.drawer.swipeOpen).toBe(true);
+    // An agent's task opened from its mark on a card is drilled into, though a task alone
+    // over Home's new task is a root.
     await render([onTabs, { ...threadA, key: "from-tabs" }]);
     expect(harness.drawer.swipeOpen).toBe(false);
     // Phone setup over Home is a step to finish, not somewhere to be.
@@ -602,8 +602,8 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dock?.current).toBe("Thread");
     await render([onTabs, { key: "tab", name: "WorkspaceBrowser", params: tabBRoute }]);
     expect(harness.dock?.current).toBeNull();
-    await render([onTabs, { key: "new-tab", name: "OpenApp" }]);
-    expect(harness.dock?.current).toBeNull();
+    await render([onTabs, { key: "search", name: "BrowserSearch" }]);
+    expect(harness.dock).toMatchObject({ covered: true, current: "Tabs" });
     await render([onTabs, { ...threadA, key: "from-tabs" }]);
     expect(harness.dock?.current).toBe("Thread");
     await render([

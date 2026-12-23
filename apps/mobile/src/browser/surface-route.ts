@@ -31,18 +31,17 @@ export type TabRoute = {
   readonly threadId?: string;
   /** Choosing from Tabs in place leaves no grid in the stack to identify this as browsing. */
   readonly selectedFromTabs?: true;
-  readonly editAddress?: boolean;
-  /** A popup the person's input opened: when it ends they return to the page under it. */
-  readonly popup?: boolean;
+  /** Where the page's own search sends this tab, handed back as search closes; let go once sent. */
+  readonly goTo?: { readonly typed: boolean; readonly url: string } | undefined;
   /**
    * What the person chose in a sheet over this tab (who is in it, or its tabs), handed back as
    * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
    */
   readonly chosen?: PlaceChoice | undefined;
   /**
-   * How it arrives when that is not a push: chosen in New tab, it fades in where New tab stood;
-   * opened from its card in the grid, it is put under that card once the card has grown to fill
-   * the screen (`tab-zoom.tsx`). Let go once it has arrived, so it leaves as any tab does.
+   * How it arrives when that is not a push: a pin's tab fades in over the grid; one opened from
+   * its card, or from search, is put under what fills the screen then, the card grown to its size
+   * (`tab-zoom.tsx`) or search as it fades. Let go once it has arrived, so it leaves as any tab does.
    */
   readonly arrival?: "new-tab" | "card" | undefined;
 };
@@ -57,19 +56,25 @@ export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string):
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };
 }
 
-/** The tab sheet and its New tab picker both change the page under them in place. */
-export function selectedTabParams(tabId: TabId) {
-  return {
-    editAddress: false,
-    popup: false,
-    selectedFromTabs: true,
-    tabId,
-  } satisfies Partial<TabRoute>;
+/** Another tab in a page's place, with nothing left over from the one before it. */
+export function shownTabParams(tabId: TabId) {
+  return { goTo: undefined, tabId } satisfies Partial<TabRoute>;
 }
 
-/** Only a page in a saved profile may be selected automatically on a cold launch. */
+/** The tab sheet, and a search over it, change the page under them in place. */
+export function selectedTabParams(tabId: TabId) {
+  return { ...shownTabParams(tabId), selectedFromTabs: true } satisfies Partial<TabRoute>;
+}
+
+/**
+ * Only a page in a saved profile may be selected automatically on a cold launch. A computer that is
+ * offline costs nobody their place: it comes back, and until this phone connects it is one itself.
+ */
 export function resumableProfile(tab: Tab | undefined): BrowserProfileId | undefined {
-  return tab?.kind === "page" && tab.state !== "unavailable" ? tab.profile?.profileId : undefined;
+  return tab?.kind === "page" &&
+    (tab.state !== "unavailable" || tab.unavailableCode === "computer-offline")
+    ? tab.profile?.profileId
+    : undefined;
 }
 
 /** The tab a route held in the stack, or a link, names; null for anything else. */

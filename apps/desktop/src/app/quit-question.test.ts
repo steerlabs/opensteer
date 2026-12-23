@@ -6,6 +6,7 @@ function fixture(answer: Promise<{ response: number }>) {
     destroyed: false,
     center: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
     isDestroyed() {
       return this.destroyed;
     },
@@ -48,6 +49,27 @@ it("treats a question the shutdown dismissed as unanswered, and still removes it
   dismissed.resolve({ response: 1 });
   await expect(asking).rejects.toThrow("logging out");
   expect(parent.destroy).toHaveBeenCalledOnce();
+});
+
+it("leaves the keyboard where it is when it isn't told to take it", async () => {
+  const parent = {
+    center: vi.fn(),
+    show: vi.fn(),
+    showInactive: vi.fn(),
+    isDestroyed: () => false,
+    destroy: vi.fn(),
+  };
+  const showMessageBox = vi.fn(async (_parent: unknown, _options: unknown) => ({ response: 1 }));
+  const ask = parentedQuitQuestion({ createParent: () => parent, showMessageBox });
+  await expect(
+    ask({ ...question, cancel: "Keep Waiting" }, new AbortController().signal),
+  ).resolves.toBe(false);
+  // Failure mode: a password half typed into macOS's own prompt goes to Opensteer instead.
+  expect(parent.show).not.toHaveBeenCalled();
+  expect(parent.showInactive).toHaveBeenCalledOnce();
+  expect(showMessageBox.mock.calls[0]![1]).toMatchObject({
+    buttons: [expect.any(String), "Keep Waiting"],
+  });
 });
 
 it("asks nothing once the shutdown began", async () => {

@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopPrivateFilesystem } from "./desktop-private-files.js";
 import {
+  ProtectedCiphertextUnreadableError,
   ProtectedJsonFile,
   ProtectedStateUnreadableError,
+  ProtectedStorageUnavailableError,
   type DesktopSecretCryptography,
   type ProtectedJsonContent,
 } from "./protected-json-file.js";
@@ -29,6 +31,25 @@ describe("ProtectedJsonFile", () => {
     await file.write({ schemaVersion: 2, value: "rebuilt" });
     await expect(file.read()).resolves.toEqual({ schemaVersion: 2, value: "rebuilt" });
   });
+
+  it.each(["critical", "rebuildable"] as const)(
+    "never reads a %s file it can't decrypt as absent",
+    async (content) => {
+      const cryptography = fakeCryptography();
+      const file = await protectedFile(content, undefined, cryptography);
+      await file.write({ schemaVersion: 2, value: "saved" });
+      const cause = new Error("Error while decrypting the ciphertext.");
+      cryptography.decryptStringAsync = async () => {
+        throw cause;
+      };
+
+      // Failure mode: Opensteer Connect reads "off", and takes down a route that works.
+      const error = await file.read().catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(ProtectedCiphertextUnreadableError);
+      expect(error).toBeInstanceOf(ProtectedStorageUnavailableError);
+      expect(error).toMatchObject({ cause });
+    },
+  );
 
   it("refuses to silently reset critical content", async () => {
     const file = await protectedFile("critical");
@@ -85,12 +106,13 @@ describe("ProtectedJsonFile", () => {
 async function protectedFile(
   content: ProtectedJsonContent,
   privateFiles?: DesktopPrivateFilesystem,
+  cryptography = fakeCryptography(),
 ): Promise<ProtectedJsonFile<{ readonly schemaVersion: 2; readonly value: string }>> {
   const directory = await mkdtemp(path.join(tmpdir(), "opensteer-protected-json-"));
   directories.push(directory);
   return new ProtectedJsonFile({
     content,
-    cryptography: fakeCryptography(),
+    cryptography,
     filePath: path.join(directory, "state.json"),
     maxFileBytes: 8_192,
     maxPlaintextBytes: 4_096,

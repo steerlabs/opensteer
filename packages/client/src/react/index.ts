@@ -20,6 +20,7 @@ export * from "./use-run-page.js";
 export * from "./use-action-review.js";
 export * from "./use-browser-presentation-wait.js";
 export * from "./use-schedules.js";
+export * from "./use-search-suggestions.js";
 export * from "./use-app-cover.js";
 export * from "./use-app-icon.js";
 export * from "./use-host-read.js";
@@ -64,6 +65,7 @@ export * from "./use-reference.js";
 
 export * from "./use-transcript-message.js";
 export * from "./use-answered-question.js";
+export * from "./use-plugin-connect.js";
 export * from "./use-plugin-data-version.js";
 export * from "./use-home-suggestions.js";
 export * from "./use-plugin-engine.js";

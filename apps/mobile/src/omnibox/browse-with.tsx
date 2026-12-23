@@ -1,11 +1,12 @@
 import {
+  profileAwayWords,
   sameIdentity,
   type BrowserIdentityChoice,
   type StartPageProfileChoice,
 } from "@opensteer/client/host";
 import type { ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
+import { Platform, StyleSheet, View } from "react-native";
+import { color, controlFontScaleLimit, material, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
@@ -16,9 +17,8 @@ const createLabel = `Create a profile on this ${
 }`;
 
 /**
- * The profile a site opens with, quietly on the line over the field: Browse with, its mark and
- * name. A tap opens the profiles to choose from, Guest last; the choice is kept for the next new
- * tab or omnibox open.
+ * The profile a site opens with, quietly at the end of search's first heading: its mark and name.
+ * A tap opens the profiles to choose from, Guest last; the choice is kept for the next new tab.
  */
 export function BrowseWith(props: {
   /** Offers this phone a profile of its own, under the ones it can already browse with. */
@@ -26,11 +26,11 @@ export function BrowseWith(props: {
   readonly onPick: (identity: BrowserIdentityChoice) => void;
   readonly profiles: readonly StartPageProfileChoice[];
   readonly selected: StartPageProfileChoice;
-  readonly testID?: string;
 }): ReactNode {
   const { presentation } = props.selected;
   const { create, creating } = props.localProfile;
   const profiles: readonly NativeMenuOption[] = props.profiles.map((profile) => ({
+    ...(profile.away === null ? {} : { detail: profileAwayWords(profile)! }),
     disabled: !profile.available,
     id: profile.identity.kind === "guest" ? "guest" : profile.identity.profileId,
     label:
@@ -52,62 +52,26 @@ export function BrowseWith(props: {
               [{ disabled: creating, id: "create-local", label: createLabel, onPress: create }],
             ]
       }
-      style={styles.withMenu}
       title="Browse with"
     >
-      <View style={styles.with} testID={props.testID ?? "new-tab-browse-with"}>
+      <View style={styles.with} testID="search-browse-with">
+        <ProfileDisc profile={props.selected} />
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
           numberOfLines={1}
-          role="caption"
+          role="captionMedium"
+          style={styles.name}
           tone="muted"
         >
-          Browse with
+          {creating ? "Creating…" : presentation.name}
         </AppText>
-        <View style={styles.profile}>
-          <ProfileDisc profile={props.selected} />
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            style={styles.withName}
-            tone="soft"
-          >
-            {presentation.name}
-          </AppText>
-          <Symbol name="chevron.down" size={10} tint={color.muted} weight="semibold" />
-        </View>
+        <Symbol name="chevron.down" size={9} tint={color.muted} weight="semibold" />
       </View>
     </NativeMenu>
   );
 }
 
-/** The same offer in plain words beside Browse with: one tap, and new tabs use what it makes. */
-export function CreateLocalProfile(props: { readonly localProfile: LocalProfile }): ReactNode {
-  const { create, creating } = props.localProfile;
-  if (create === null) return null;
-  return (
-    <Pressable
-      accessibilityLabel={createLabel}
-      accessibilityRole="button"
-      accessibilityState={{ busy: creating, disabled: creating }}
-      disabled={creating}
-      onPress={create}
-      style={({ pressed }) => [styles.create, pressed && styles.createPressed]}
-      testID="new-tab-create-profile"
-    >
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        role="caption"
-        tone={creating ? "muted" : "soft"}
-      >
-        {creating ? "Creating…" : createLabel}
-      </AppText>
-    </Pressable>
-  );
-}
-
-export function ProfileDisc(props: { readonly profile: StartPageProfileChoice }): ReactNode {
+function ProfileDisc(props: { readonly profile: StartPageProfileChoice }): ReactNode {
   const { presentation } = props.profile;
   return presentation.kind === "profile" ? (
     <View style={[styles.disc, material.mark, { backgroundColor: presentation.tint }]}>
@@ -116,30 +80,20 @@ export function ProfileDisc(props: { readonly profile: StartPageProfileChoice })
       </AppText>
     </View>
   ) : (
-    <View style={[styles.disc, styles.guestDisc]}>
-      <Symbol name="person.crop.circle" size={13} tint={color.textSoft} />
-    </View>
+    <Symbol name="person.crop.circle" size={16} tint={color.muted} />
   );
 }
 
 const styles = StyleSheet.create({
-  create: { justifyContent: "center", minHeight: touchTarget },
-  createPressed: { opacity: 0.6 },
-  disc: { alignItems: "center", borderRadius: 9, height: 18, justifyContent: "center", width: 18 },
-  discText: { color: color.inkOnEmber, fontSize: 10, fontWeight: "700", lineHeight: 13 },
-  guestDisc: { backgroundColor: color.surfaceRaised },
-  profile: {
-    ...material.quiet,
+  disc: { alignItems: "center", borderRadius: 8, height: 16, justifyContent: "center", width: 16 },
+  discText: { color: color.inkOnEmber, fontSize: 9, fontWeight: "700", lineHeight: 12 },
+  name: { flexShrink: 1, maxWidth: 140 },
+  // A whole finger's height that takes no more of the heading's line than its words.
+  with: {
     alignItems: "center",
-    borderRadius: radius.full,
     flexDirection: "row",
-    flexShrink: 1,
     gap: space[6],
-    minHeight: 32,
-    paddingLeft: space[6],
-    paddingRight: space[10],
+    marginVertical: (20 - touchTarget) / 2,
+    minHeight: touchTarget,
   },
-  with: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
-  withMenu: { alignSelf: "flex-start", maxWidth: "100%" },
-  withName: { flexShrink: 1, fontWeight: "600" },
 });

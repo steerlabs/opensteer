@@ -9,6 +9,7 @@ import {
   pluginItemKey,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { deriveCenteredColumnMargin, deriveLayout } from "../layout.js";
 import {
   layoutPanes,
   layoutTextSizes,
@@ -24,12 +25,13 @@ import {
 } from "../../test-support/yoga-frames.js";
 
 /*
- * New tab, laid out by React Native's own layout engine on the common phones, beside iPhone
- * Duo's vertical bar, unfolded and in a tablet's pane, at the default and the largest text size.
+ * Search, laid out by React Native's own layout engine on the common phones, beside iPhone Duo's
+ * vertical bar, unfolded and in a tablet's pane, at the default and the largest text size.
  * What can go wrong:
- * - the headings, the first place's chip, the chosen place's name, the profile line, the field's
- *   words and a row's first icon start on different edges, so the sheet reads as pieces rather
- *   than one column;
+ * - the field and Close leave the window, touch, or stop short of iPhone Duo's own width;
+ * - what was typed is not the first row, or results run under the time and battery;
+ * - the headings, the first place's chip, the chosen place's name and a row's first icon start on
+ *   different edges, so the start page reads as pieces rather than one column;
  * - the line of places stops short of the sheet's sides, so chips scrolled aside cut off midway;
  * - a full row of icons doesn't end where it started, mirrored;
  * - a row holds other than as many tiles as stand at least twice their body apart with room for
@@ -61,20 +63,28 @@ vi.mock("react-native-reanimated", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
   return {
     ...base,
+    // Read as the UI thread would: the styles of this frame.
+    useAnimatedStyle: (run: () => object) => run(),
     withDelay: (_delay: number, value: unknown) => value,
     withSpring: (value: unknown) => value,
   };
 });
-vi.mock("react-native-keyboard-controller", async () => {
-  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
-  return {
-    KeyboardAvoidingView: (props: { children?: ReactNode; style?: unknown }) => (
-      <View style={props.style}>{props.children}</View>
-    ),
-  };
-});
+vi.mock("react-native-keyboard-controller", () => ({
+  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaFrame: () => ({ ...layoutWindow, x: 0, y: 0 }),
+}));
+vi.mock("../ui/native-layout.js", () => ({
+  deriveComposerBottomInset: (safe: number) => Math.max(safe, 8),
+  useDuoBottomBarInset: () => null,
+}));
+vi.mock("../ui/vertical-bar.js", () => ({
+  useVerticalBar: () => geometry.insets.left !== geometry.insets.right,
+}));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
+  useIsFocused: () => true,
   useNavigation: () => ({
     dispatch: () => undefined,
     goBack: () => undefined,
@@ -95,7 +105,6 @@ vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => geometry.insets,
   useTopBand: () => ({ inBand: false, rowTop: geometry.insets.top, under: geometry.insets.top }),
 }));
-vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", async () => {
   const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
@@ -144,11 +153,6 @@ vi.mock("expo-haptics", () => ({
   selectionAsync: async () => undefined,
 }));
 
-// The sheet's bar is `sheet-bar`'s to lay out; here it is a bar of its height.
-vi.mock("../ui/sheet-bar.js", async () => {
-  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
-  return { SheetBar: () => <View style={{ height: 56 }} /> };
-});
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null }));
 vi.mock("../computers/phone-display-native.js", () => ({
   macWindowVideoSupported: () => true,
@@ -157,7 +161,8 @@ vi.mock("../computers/phone-display-native.js", () => ({
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 
-const { OpenAppScreen } = await import("./open-app.js");
+const { BrowserSearchScreen } = await import("./browser-search.js");
+const { bottomBarHeight } = await import("../shell/bottom-bar-metrics.js");
 const { layoutReactNative } = await import("../../test-support/yoga-frames.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -183,9 +188,8 @@ const panes: readonly LayoutPhone[] = [...layoutPanes, largePhone];
 const pane = (name: string) => panes.find((each) => each.name === name)!;
 
 /**
- * New tab as a sheet over a pane: the pane's width, its own top under the sheet's grabber. It
- * opens on the person's own apps, or on `place` (a name: "Mac mini", "Phones") as if chosen last
- * time.
+ * Search over a pane, below the pane's top inset. It opens on the person's own apps, or on `place`
+ * (a name: "Mac mini", "Phones") as if chosen last time.
  */
 async function newTab(
   phone: LayoutPhone,
@@ -222,7 +226,7 @@ async function newTab(
   await act(async () =>
     root.render(
       <View style={{ height: phone.window.height, width: phone.window.width }}>
-        <OpenAppScreen route={{ params: { deploymentId: "deployment" } }} />
+        <BrowserSearchScreen route={{ params: { deploymentId: "deployment" } }} />
       </View>,
     ),
   );
@@ -252,6 +256,18 @@ function one(container: Element, selector: string): Element {
 }
 const firstText = (element: Element): Element => one(element, '[data-rn="Text"]');
 const right = (rect: Rect): number => rect.x + rect.width;
+const bottom = (rect: Rect): number => rect.y + rect.height;
+/** The column results stand in: a pane's own width, centred once it is wider than reads well. */
+function column(phone: LayoutPhone): { readonly left: number; readonly right: number } {
+  const { height, width } = phone.window;
+  const usable = width - phone.insets.left - phone.insets.right;
+  const { readingWidth } = deriveLayout(width, height, { insets: phone.insets });
+  const margin = deriveCenteredColumnMargin({
+    maxContentWidth: readingWidth,
+    viewportWidth: usable,
+  });
+  return { left: phone.insets.left + margin, right: width - phone.insets.right - margin };
+}
 
 /** The icons of a grid's first row, in order. */
 function firstRow(frames: Frames, grid: Element): Rect[] {
@@ -265,30 +281,15 @@ const placeGrid = (container: Element): Element =>
 
 const phones = ["a 4.7-inch phone", "a 6.1-inch phone", "a 6.9-inch phone"];
 
-describe("New tab's one edge", () => {
+describe("the start page's one edge", () => {
   for (const name of [...phones, "iPhone Duo beside its vertical bar", "iPhone Duo unfolded"])
     for (const fontScale of layoutTextSizes)
-      it(`starts every section's name, its first icon and the profile line on one edge, ends a full row mirrored, and stands the field in a tab's bar, on ${name} at text size ${fontScale}`, async () => {
+      it(`starts every section's name and its first icon on one edge, and ends the profile and a full row mirrored, on ${name} at text size ${fontScale}`, async () => {
         const phone = pane(name);
         const { container, frames } = await newTab(phone, fontScale);
         expect(frames.settled, "the layout never comes to rest").toBe(true);
-        const sheetLeft = phone.insets.left;
-        const sheetRight = phone.window.width - phone.insets.right;
+        const { left: sheetLeft, right: sheetRight } = column(phone);
         const edge = sheetLeft + 28;
-        // The bar a tab has, where a tab has it: Back on the bar's edge, then the field where a
-        // tab's address stands, out to the bar's far edge.
-        const bar = one(container, '[data-testid="new-tab-bar"]');
-        const back = frames.frame(bar.children[0]!);
-        const capsule = frames.frame(
-          one(container, '[data-testid="new-tab-field"]').parentElement!,
-        );
-        expect(back.x).toBeCloseTo(sheetLeft + 12, 1);
-        expect(back.height).toBeGreaterThanOrEqual(44);
-        expect(capsule.x).toBeCloseTo(right(back) + 8, 1);
-        expect(right(capsule)).toBeCloseTo(sheetRight - 12, 1);
-        expect(
-          Math.abs(capsule.y + capsule.height / 2 - (back.y + back.height / 2)),
-        ).toBeLessThanOrEqual(0.5);
         // Pinned, Recent, and the places, one under the next.
         const headings = all(container, '[data-testid="new-tab-heading"]');
         expect(headings.map((heading) => heading.textContent)).toEqual([
@@ -315,9 +316,15 @@ describe("New tab's one edge", () => {
         const action = one(panel, '[data-testid="new-tab-place-action"]');
         expect(right(frames.frame(firstText(action)))).toBeLessThanOrEqual(sheetRight - 28 + 0.5);
         expect(right(frames.frame(action))).toBeLessThanOrEqual(sheetRight - 16 + 0.5);
+        // The profile stands at the end of the first heading's own line.
+        const profile = frames.frame(one(container, '[data-testid="search-browse-with"]'));
+        const first = frames.frame(headings[0]!);
+        expect(right(profile)).toBeCloseTo(sheetRight - 28, 1);
+        expect(profile.height).toBeGreaterThanOrEqual(44);
+        expect(right(first)).toBeLessThanOrEqual(profile.x);
         expect(
-          frames.frame(firstText(one(container, '[data-testid="new-tab-browse-with"]'))).x,
-        ).toBeCloseTo(edge, 1);
+          Math.abs(first.y + first.height / 2 - (profile.y + profile.height / 2)),
+        ).toBeLessThanOrEqual(1);
         for (const grid of all(container, '[data-testid="new-tab-grid"]'))
           expect(firstRow(frames, grid)[0]!.x).toBeCloseTo(edge, 1);
         // A full row ends on the edge mirrored: the person's own apps fill one on a phone.
@@ -329,7 +336,7 @@ describe("New tab's one edge", () => {
       });
 });
 
-describe("New tab's tiles", () => {
+describe("the start page's tiles", () => {
   for (const [name, across] of [
     ["the smallest phone", 3],
     ["a 4.7-inch phone", 4],
@@ -349,7 +356,7 @@ describe("New tab's tiles", () => {
       expect(body).toBe(48);
       const pitch = row[1]!.x - row[0]!.x;
       // How many bodies fit between the shared edges at that pitch.
-      const inner = phone.window.width - phone.insets.left - phone.insets.right - 2 * 28;
+      const inner = column(phone).right - column(phone).left - 2 * 28;
       expect(Math.round((inner - body) / pitch) + 1).toBe(across);
       expect(pitch / body).toBeGreaterThanOrEqual(1.75 - 0.01);
       expect(pitch / body).toBeLessThanOrEqual(2.3);
@@ -455,7 +462,7 @@ describe("New tab's tiles", () => {
   });
 });
 
-describe("New tab's computer that can't show its apps", () => {
+describe("a computer that can't show its apps", () => {
   for (const name of [...phones, "the smallest phone"])
     for (const fontScale of layoutTextSizes)
       it(`says why in one card on the gutters, its sign on the chips' edge and its words whole, on ${name} at text size ${fontScale}`, async () => {
@@ -504,78 +511,77 @@ describe("New tab's computer that can't show its apps", () => {
       });
 });
 
-describe("New tab's section names and foot", () => {
+describe("the start page's section names and end", () => {
   for (const name of [...phones, "the smallest phone", "iPhone Duo beside its vertical bar"])
     for (const fontScale of layoutTextSizes)
-      it(`keeps every section name whole, 12 over what it names, and the profile line over the field, on ${name} at text size ${fontScale}`, async () => {
+      it(`keeps every section name whole and its last tile clear of the field, on ${name} at text size ${fontScale}`, async () => {
         const phone = pane(name);
         const { container, frames } = await newTab(phone, fontScale);
-        for (const heading of all(container, '[data-testid="new-tab-heading"]')) {
+        for (const heading of all(container, '[data-testid="new-tab-heading"]'))
           expect(frames.cut(firstText(heading))).toBe(false);
-          const box = frames.frame(heading);
-          // A grid's first tile, with its own room above its picture, or the line of places,
-          // 12 under the name, to the point the pixel grid allows.
-          const under = heading.nextElementSibling!;
-          const top =
-            under.getAttribute("data-testid") === "new-tab-grid"
-              ? frames.frame(under.children[0]!).y
-              : frames.frame(under).y;
-          expect(Math.abs(top - (box.y + box.height) - 12)).toBeLessThanOrEqual(1);
-        }
         // Each place's name is in its chip; how many the chosen one holds is whole over its apps.
         for (const chip of all(container, '[data-testid^="new-tab-place:"]'))
           expect(chip.textContent).not.toBe("");
         expect(frames.cut(firstText(one(container, '[data-testid="new-tab-place-panel"]')))).toBe(
           false,
         );
-        const withLine = frames.frame(one(container, '[data-testid="new-tab-browse-with"]'));
-        const field = frames.frame(one(container, '[data-testid="new-tab-field"]').parentElement!);
-        expect(withLine.y + withLine.height).toBeLessThanOrEqual(field.y + 0.5);
-        expect(withLine.height).toBeGreaterThanOrEqual(44 - 0.5);
-        expect(field.y + field.height).toBeLessThanOrEqual(phone.window.height);
-        // The page scrolls clear of the foot: scrolled to its end, the last tile stands above the
-        // profile line, never under the foot's ground.
-        const scroll = frames.frame(one(container, '[data-rn="ScrollView"]'));
+        // Scrolled to its end, the last tile stands above the field, never under it.
+        const field = frames.frame(one(container, '[data-testid="search-field"]').parentElement!);
         const content = frames.frame(one(container, '[data-rn="ScrollContent"]'));
         const tiles = all(container, '[data-testid="new-tab-grid"]').at(-1)!;
         const last = frames.frame(tiles.children[tiles.children.length - 1]!);
-        const covered = scroll.y + scroll.height - withLine.y;
-        expect(content.y + content.height - (last.y + last.height)).toBeGreaterThanOrEqual(
-          covered - 0.5,
-        );
+        expect(bottom(content) - bottom(last)).toBeGreaterThan(phone.window.height - field.y);
       });
+});
 
+describe("what was typed", () => {
   for (const phone of panes)
     for (const scale of layoutTextSizes)
-      it(`keeps the first result nearest the field on ${phone.name} at text size ${scale}`, async () => {
+      it(`stands first under its heading, with the field and Close in the window's foot, on ${phone.name} at text size ${scale}`, async () => {
         const { container } = await newTab(phone, scale);
         await act(async () => geometry.change!("launch"));
         const frames = await layout(container, phone.window);
-        const card = frames.frame(one(container, '[data-testid="new-tab-results"]'));
-        const profile = frames.frame(one(container, '[data-testid="new-tab-browse-with"]'));
-        const primary = frames.frame(one(container, '[data-testid="omnibox-row:search"]'));
-        const other = frames.frame(one(container, '[data-testid="omnibox-row:tab"]'));
-        expect(primary.y).toBeGreaterThan(other.y);
-        expect(primary.height).toBeGreaterThanOrEqual(44);
-        expect(card.y).toBeGreaterThanOrEqual(0);
-        expect(card.x + card.width).toBeLessThanOrEqual(
-          phone.window.width - phone.insets.right + 0.5,
+        const { left, right: end } = column(phone);
+        const typed = frames.frame(one(container, '[data-testid="search-typed"]').parentElement!);
+        const heading = frames.frame(
+          one(container, '[data-testid="search-section:Google Suggestions"]').children[0]!,
         );
-        expect(profile.y - (card.y + card.height)).toBeCloseTo(20, 0);
+        expect(typed.y).toBeCloseTo(bottom(heading), 0);
+        // Clear of the time and battery beside iPhone Duo's vertical bar.
+        expect(typed.x).toBeCloseTo(left + 12, 1);
+        expect(right(typed)).toBeCloseTo(end - 12, 1);
+        const rows = all(container, '[data-testid^="search-row:"]').map((row) => frames.frame(row));
+        expect(rows.length).toBeGreaterThan(1);
+        let above = typed;
+        for (const row of rows) {
+          expect(row.y).toBeGreaterThanOrEqual(bottom(above) - 0.5);
+          expect(row.height).toBeGreaterThanOrEqual(44);
+          above = row;
+        }
+        const field = frames.frame(one(container, '[data-testid="search-field"]').parentElement!);
+        const close = frames.frame(one(container, '[data-testid="search-close"]').parentElement!);
+        const duo = phone.insets.left !== phone.insets.right;
+        expect(field.x).toBeCloseTo(duo ? 24 : left + 16, 1);
+        expect(right(close)).toBeCloseTo(duo ? phone.window.width - 24 : end - 16, 1);
+        expect(close.x - right(field)).toBeCloseTo(8, 1);
+        for (const each of [field, close]) {
+          expect(each.height).toBeCloseTo(bottomBarHeight, 0);
+          expect(bottom(each)).toBeCloseTo(
+            phone.window.height - Math.max(phone.insets.bottom, 8),
+            1,
+          );
+        }
       });
 
-  it("keeps New tab clear of iPhone Duo's physical right rail in RTL", async () => {
+  it("keeps clear of iPhone Duo's physical right rail in RTL", async () => {
     const duoCover = pane("iPhone Duo beside its vertical bar");
     const railLeft = duoCover.window.width - duoCover.insets.right;
     layoutReactNative.I18nManager.isRTL = true;
-    const { container, frames } = await newTab(duoCover, 1);
-
-    const bar = frames.frame(one(container, '[data-testid="new-tab-bar"]'));
-    const field = frames.frame(one(container, '[data-testid="new-tab-field"]'));
-    const scroll = frames.frame(one(container, '[data-rn="ScrollView"]'));
-    expect(bar.x + bar.width).toBeLessThanOrEqual(railLeft + 0.5);
-    expect(field.x + field.width).toBeLessThanOrEqual(railLeft + 0.5);
-    expect(scroll.x + scroll.width).toBeLessThanOrEqual(railLeft + 0.5);
-    expect(scroll.x).toBeGreaterThanOrEqual(duoCover.insets.left - 0.5);
+    const { container } = await newTab(duoCover, 1);
+    await act(async () => geometry.change!("launch"));
+    const frames = await layout(container, duoCover.window);
+    const typed = frames.frame(one(container, '[data-testid="search-typed"]').parentElement!);
+    expect(right(typed)).toBeLessThanOrEqual(railLeft - 12 + 0.5);
+    expect(typed.x).toBeCloseTo(12, 1);
   });
 });

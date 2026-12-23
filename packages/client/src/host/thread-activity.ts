@@ -13,7 +13,11 @@ import type {
   ThreadSummary,
   TranscriptEntry,
 } from "./client.js";
-import { accountGettingReady, threadAccountPreparing } from "./thread-placement.js";
+import {
+  accountGettingReady,
+  environmentWakesForTask,
+  threadAccountPreparing,
+} from "./thread-placement.js";
 
 /**
  * What a Thread is doing, as every surface shows it. `background` is a Run
@@ -92,7 +96,11 @@ export function threadStopTarget(input: ThreadStopTargetInput): RunQueueEntry | 
 
 /** Why the next Run has not started, in the order a person needs it: what is true now first. */
 export type ThreadStartWaitKind =
-  "stop-unconfirmed" | "computer-offline" | "agents-stopped" | "account-preparing";
+  | "stop-unconfirmed"
+  | "computer-offline"
+  | "computer-waking"
+  | "agents-stopped"
+  | "account-preparing";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
@@ -122,7 +130,12 @@ export function threadStartWait(
     };
   }
   if (environment && !environment.connected)
-    return { kind: "computer-offline", label: `${environment.name} is offline` };
+    return environmentWakesForTask(environment)
+      ? {
+          kind: "computer-waking",
+          label: `Waking ${environment.name}. This starts once it connects.`,
+        }
+      : { kind: "computer-offline", label: `${environment.name} is offline` };
   // The person stopped agents on the computer this task runs on.
   if (environment?.agentsStoppedSince)
     return {

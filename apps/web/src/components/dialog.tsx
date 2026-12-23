@@ -44,11 +44,10 @@ interface DialogProps {
   large?: boolean;
 }
 
-/** The mark over a question dialog's title, in the colour of what it does. */
-export interface DialogQuestion {
-  readonly icon: IconName;
-  readonly tone: "accent" | "amber" | "danger" | "neutral";
-}
+/** The mark over a question dialog's title: in the colour of what it does, or what it is about. */
+export type DialogQuestion =
+  | { readonly icon: IconName; readonly tone: "accent" | "amber" | "danger" | "neutral" }
+  | { readonly art: ReactNode };
 
 /** Whether a dialog is open around this one, which then opens in it. */
 const InDialog = createContext(false);
@@ -155,11 +154,13 @@ function DialogContent({
         tabIndex={large ? -1 : undefined}
       >
         <header className="dialog__header">
-          {question ? (
+          {!question ? null : "art" in question ? (
+            question.art
+          ) : (
             <span aria-hidden className={`dialog__mark dialog__mark--${question.tone}`}>
               <Icon name={question.icon} />
             </span>
-          ) : null}
+          )}
           <h2 className={large ? "dialog__title visually-hidden" : "dialog__title"} id={labelledBy}>
             {title}
           </h2>

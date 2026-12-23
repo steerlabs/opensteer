@@ -293,6 +293,43 @@ it.each(["keyboard", "pointer", "completion"])(
   },
 );
 
+it("never asks Google about one word with a slash, a whole address or part of one", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  client = host;
+  await host.load();
+  const choice = { kind: "profile", profileId: host.getSnapshot().browserProfiles[0]!.id } as const;
+  const asked = vi.fn(async () => ({ data: [], ok: true as const }));
+  Object.defineProperty(host.rpc, "browser.searchSuggestions.get", { value: asked });
+  const index = startPageIndex({ snapshot: host.getSnapshot(), places: [] });
+  function Harness(props: { readonly typed: string }) {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const controller = useOmnibox({
+      hostClient: host,
+      index,
+      choice,
+      inputRef,
+      initialValue: props.typed,
+      onChoose: () => undefined,
+      onFocusPage: () => undefined,
+    });
+    return <input {...controller.inputProps} ref={inputRef} />;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const typed of ["intranet/pay", "intranet/payroll", "intranet/payroll ", "payroll"]) {
+      await act(async () => root?.render(<Harness key={typed} typed={typed} />));
+      await act(async () => container.querySelector("input")!.focus());
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(asked.mock.calls).toEqual([[{ query: "payroll" }]]);
+});
+
 it("submits via the Go button even after the address input blurs", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
   client = host;
