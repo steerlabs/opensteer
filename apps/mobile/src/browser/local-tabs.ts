@@ -638,18 +638,15 @@ export function bindLocalTabs(
       if (view.managed) {
         const existing = store.get(tabId);
         if (!existing) continue;
-        const row = records.homeRows?.get(tabId);
-        if (row && !seenHome.has(tabId))
-          seenHome.set(tabId, { row, homeTag: tag(row), recTag: tag(existing) });
         const url = viewUrl(view, existing.url);
         const title = view.title || existing.title;
         if (
           store.updateDeviceTabs((d) =>
-            d.note(tabId, url, title, existing, existing.generation ?? 1, true),
+            d.note(tabId, url, title, existing, existing.generation ?? 1),
           )
         ) {
           const rec = records.records.get(tabId);
-          if (rec && !rec.closed) markReported(recordDescriptor(rec));
+          if (rec && !rec.closed && rec.at !== undefined) markReported(recordDescriptor(rec));
         }
         continue;
       }
@@ -712,7 +709,10 @@ export function bindLocalTabs(
       send();
       return true;
     }),
-    records.subscribe((home) => (reconcileHome(), !home && send())),
+    records.subscribe((home, local) => {
+      if (home) reconcileHome();
+      if (local) send();
+    }),
     store.subscribe(() => {
       if (manager.listLocalTabs(true).some((v) => v.managed)) update(false);
     }),

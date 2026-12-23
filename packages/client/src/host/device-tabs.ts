@@ -129,7 +129,11 @@ export function settle(
   if (homeRow && (homeRow.generation ?? 1) > record.tab.generation)
     return homeLayout && !inLayout
       ? undefined
-      : { tab: asRecordTab(homeRow), closed: false, at: homeLayout ? homeLayout.revision : 0 };
+      : {
+          tab: asRecordTab(homeRow),
+          closed: false,
+          ...(homeLayout ? { at: homeLayout.revision } : {}),
+        };
   const rec =
     homeRow &&
     (homeRow.computer.computerId !== record.tab.computer.computerId ||
@@ -148,12 +152,13 @@ export function settle(
 /** This phone's own tab records and last consistent Home list, overlaid once at `#publish`. */
 export class DeviceTabs {
   readonly records = new Map<TabId, DeviceTabRecord>();
-  readonly #listeners = new Set<(home?: boolean) => void>();
+  readonly #listeners = new Set<(home?: boolean, local?: boolean) => void>();
   readonly #closeSettled = new Set<(tabId: TabId) => void>();
   /** Tabs closed by command before delayed disk restore; see `recordClosed`. */
   #closedBeforeRestore: Map<TabId, number> | null = new Map();
   #homeList?: { readonly rows: ReadonlyMap<TabId, Tab>; readonly layout: TabLayout } | undefined;
-  #pendingNotify: 0 | 1 | 2 = 0;
+  /** Bit 1: Home row arrived (or restored Home list cleared). Bit 2: local record state changed. */
+  #pendingNotify = 0;
   readonly #pendingClosed: TabId[] = [];
   homeRows?: ReadonlyMap<TabId, Tab> | undefined;
   homeLayout?: TabLayout | undefined;
@@ -165,7 +170,7 @@ export class DeviceTabs {
   }
   hasOpen = (tabId: TabId) => this.records.get(tabId)?.closed === false;
   hasPending = () => this.#pendingNotify > 0 || this.#pendingClosed.length > 0;
-  subscribe(fn: (home?: boolean) => void) {
+  subscribe(fn: (home?: boolean, local?: boolean) => void) {
     this.#listeners.add(fn);
     return () => this.#listeners.delete(fn);
   }
@@ -178,7 +183,7 @@ export class DeviceTabs {
     const mode = this.#pendingNotify;
     this.#pendingNotify = 0;
     for (const tabId of closed) for (const fn of this.#closeSettled) fn(tabId);
-    if (mode) for (const fn of this.#listeners) fn(mode === 1);
+    if (mode) for (const fn of this.#listeners) fn((mode & 1) !== 0, (mode & 2) !== 0);
   }
   #bumpAt(tabId: TabId, rec: DeviceTabRecord, rev: number): boolean {
     const at = Math.max(rec.at ?? 0, rev);
@@ -193,7 +198,7 @@ export class DeviceTabs {
       closed: false,
       ...(afterTabId ? { afterTabId } : {}),
     });
-    this.#pendingNotify = 2;
+    this.#pendingNotify |= 2;
   }
 
   note(
@@ -202,7 +207,6 @@ export class DeviceTabs {
     name: string,
     base: Tab,
     generation = base.generation ?? 1,
-    knownToHome = false,
   ): boolean {
     const prev = this.records.get(tabId);
     if (
@@ -213,16 +217,11 @@ export class DeviceTabs {
     const nextUrl = PageOpenUrlSchema.safeParse(url).data ?? prev?.tab.url ?? openableUrl(base.url);
     const title = name.slice(0, 1024);
     const sameGen = prev?.tab.generation === generation;
-    const ref = this.homeLayout ?? this.#homeList?.layout;
     const at =
       (sameGen ? prev.at : undefined) ??
-      (ref && tabLayoutIds(ref).includes(tabId)
-        ? ref.revision
-        : knownToHome
-          ? ref
-            ? ref.revision + 1
-            : 0
-          : undefined);
+      (this.homeLayout && tabLayoutIds(this.homeLayout).includes(tabId)
+        ? this.homeLayout.revision
+        : undefined);
     if (
       sameGen &&
       !prev.closed &&
@@ -237,7 +236,7 @@ export class DeviceTabs {
       ...(at !== undefined ? { at } : {}),
       ...(sameGen && prev.afterTabId ? { afterTabId: prev.afterTabId } : {}),
     });
-    this.#pendingNotify = 2;
+    this.#pendingNotify |= 2;
     return true;
   }
 
@@ -246,13 +245,13 @@ export class DeviceTabs {
       tab: asRecordTab(this.records.get(tabId)?.tab ?? row),
       closed: true,
     });
-    this.#pendingNotify = 2;
+    this.#pendingNotify |= 2;
   }
 
   discard(tabId: TabId): boolean {
     if (!this.records.has(tabId) || this.records.get(tabId)!.at !== undefined) return false;
     this.records.delete(tabId);
-    this.#pendingNotify = 2;
+    this.#pendingNotify |= 2;
     return true;
   }
 
@@ -268,9 +267,9 @@ export class DeviceTabs {
       if (rejected?.has(item.tabId)) {
         this.records.delete(item.tabId);
         if (rec.closed) this.#pendingClosed.push(item.tabId);
-        this.#pendingNotify = 2;
+        this.#pendingNotify |= 2;
       } else if (rec.closed === item.closed && this.#bumpAt(item.tabId, rec, layout.revision))
-        this.#pendingNotify = 2;
+        this.#pendingNotify |= 2;
     }
   }
 
@@ -278,7 +277,7 @@ export class DeviceTabs {
   recordClosed(tabIds: readonly TabId[], layout: TabLayout): void {
     for (const id of tabIds) {
       const rec = this.records.get(id);
-      if (rec && this.#bumpAt(id, rec, layout.revision)) this.#pendingNotify = 2;
+      if (rec && this.#bumpAt(id, rec, layout.revision)) this.#pendingNotify |= 2;
       this.#closedBeforeRestore?.set(
         id,
         Math.max(this.#closedBeforeRestore.get(id) ?? 0, layout.revision),
@@ -298,7 +297,7 @@ export class DeviceTabs {
       this.records.set(tabId, at !== undefined ? { ...entry, at } : entry);
     }
     this.#homeList ??= { rows: new Map(tabs.map((tab) => [tab.tabId, tab])), layout };
-    this.#pendingNotify = 2;
+    this.#pendingNotify |= 2;
   }
 
   saved(): SavedTabs | null {
@@ -375,7 +374,7 @@ export class DeviceTabs {
         this.records.set(tabId, {
           tab: asRecordTab(homeRow),
           closed: false,
-          at: homeLayout ? homeLayout.revision : 0,
+          ...(homeLayout ? { at: homeLayout.revision } : {}),
         });
     }
     if (
@@ -388,8 +387,8 @@ export class DeviceTabs {
       for (const [id, tab] of homeRows) if (!this.records.has(id)) others.set(id, tab);
       this.#homeList = { rows: others, layout: homeLayout! };
     }
-    if (firstHomeLayout && this.records.size) this.#pendingNotify = 2;
-    else if (homeRowArrived && this.#pendingNotify < 1) this.#pendingNotify = 1;
+    if (firstHomeLayout && this.records.size) this.#pendingNotify |= 2;
+    if (homeRowArrived) this.#pendingNotify |= 1;
     if (!this.records.size) return { rows, layout };
 
     const closedIds = new Set<TabId>();
