@@ -45,6 +45,8 @@ export interface PhoneTab {
   lastDocumentId: string;
   state: PhoneTabState;
   dialog: BrowserDialog | null;
+  /** What the open prompt suggests as its answer. */
+  dialogDefault: string;
   presentationGeneration: number;
   editingContextId: string | null;
 }
@@ -133,6 +135,7 @@ export interface PhoneTabPresentation {
   readonly documentId: string;
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
+  readonly dialogDefault?: string;
   readonly offlineStanding: PhoneOfflineStanding;
   readonly offlineStandingUntil: number | null;
 }
@@ -257,6 +260,7 @@ function phoneTabPresentation(
     documentId: tab.metadata.documentId,
     geometryRevision: tab.metadata.geometryRevision,
     dialog: tab.dialog,
+    dialogDefault: tab.dialogDefault,
     offlineStanding,
     offlineStandingUntil: null,
   };

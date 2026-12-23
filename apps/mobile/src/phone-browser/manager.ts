@@ -1143,6 +1143,7 @@ export class PhoneBrowserManager {
       if (event.dialog && this.#dialogAnswers.get(tab)?.get(event.dialog.id) === "answered") return;
       if (!event.dialog && tab.dialog?.id !== event.dialogId) return;
       tab.dialog = event.dialog;
+      tab.dialogDefault = (event.dialog && event.defaultText) || "";
       this.#publishTab(tab);
       this.#dialogEvents(tab);
       await this.#broadcast(session, {
@@ -2527,6 +2528,7 @@ export class PhoneBrowserManager {
       lastDocumentId,
       state,
       dialog: null,
+      dialogDefault: "",
       presentationGeneration: 0,
       editingContextId: null,
     };
