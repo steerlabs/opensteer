@@ -47,6 +47,7 @@ import {
   agentSessionGuardsCapability,
   appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
+  machineAccessAsleepCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -376,6 +377,8 @@ export interface ReconnectingHostConnectionOptions {
   readonly agentsStoppedSince?: string | null;
   readonly containment?: ExecutionContainment;
   readonly updateHeld?: () => boolean;
+  /** This computer is held to put it to sleep once it is idle, and its Home can wake it again. */
+  readonly sleepsWhenIdle?: boolean;
   /** How long a wake probe waits for any Host frame before replacing a silent socket. */
   readonly wakeProbeTimeoutMs?: number;
 }
@@ -464,6 +467,7 @@ export class ReconnectingHostConnection {
   readonly #agentsStoppedSince: string | null | undefined;
   readonly #containment: ExecutionContainment | undefined;
   readonly #updateHeld: () => boolean;
+  readonly #sleepsWhenIdle: boolean;
   #moduleWork = 0;
   #updateModules: readonly RunnerModuleHandler[] = [];
   /** The socket the Home accepted agent-stop notices on, and how to stop telling it. */
@@ -548,6 +552,7 @@ export class ReconnectingHostConnection {
     this.#wakeProbeTimeoutMs = options.wakeProbeTimeoutMs ?? wakeProbeTimeoutMs;
     this.#containment = options.containment;
     this.#updateHeld = options.updateHeld ?? (() => false);
+    this.#sleepsWhenIdle = options.sleepsWhenIdle === true;
     if (
       !options.agents &&
       !options.browserBridge &&
@@ -716,10 +721,11 @@ export class ReconnectingHostConnection {
   }
 
   /**
-   * Whether this computer reports sleep transitions to its Home. Linux servers
-   * and Android Agent Phones never advertise or send power-state frames.
+   * Whether this computer reports sleep transitions to its Home. A Cloud Computer does;
+   * other Linux servers and Android Agent Phones never advertise or send power-state frames.
    */
   #supportsPowerState(): boolean {
+    if (this.#sleepsWhenIdle) return true;
     const devicePlatform = this.#device?.platform;
     if (devicePlatform === "linux" || devicePlatform === "android") return false;
     if (devicePlatform === "macos" || devicePlatform === "windows") return true;
@@ -728,8 +734,8 @@ export class ReconnectingHostConnection {
 
   /**
    * Tells the Home on the current primary connection that this computer is
-   * about to sleep. Best effort, sent at most once per connection, and never
-   * sent on Linux or Android.
+   * about to sleep. Best effort, sent at most once per connection, and only by
+   * a computer that reports sleep.
    */
   notifySleeping(): Promise<void> {
     if (!this.#supportsPowerState()) return Promise.resolve();
@@ -747,8 +753,12 @@ export class ReconnectingHostConnection {
    * crash. Shutdown keeps the connection open until this resolves: the Home
    * counts a loss only once the Runner disconnects. Never rejects, and gives up
    * after `stoppingRecordTimeoutMs`.
+   *
+   * A Cloud Computer going to sleep holds its Runner and only then stops it, so a stop under the
+   * hold says that first. An update or the person's shutdown holds nothing: it reads as offline.
    */
   async notifyStopping(): Promise<void> {
+    if (this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
     const active = this.#activeSink;
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
@@ -3821,6 +3831,7 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
+    machineAccessAsleepCapability,
     automaticEngineUpdatesCapability,
   ];
 }

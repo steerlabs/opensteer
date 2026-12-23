@@ -13,6 +13,11 @@ test("a page stays drawn under sheets, and under modals only where a modal is a 
   expect(routeShown(underTabs, "WorkspaceBrowser-1", "android")).toBe(true);
   expect(routeShown(underTabs, "Home-0", "ios")).toBe(false);
 
+  // Search covers the window, and leaves the page under it drawn and loaded for the way back.
+  const underSearch = stack("Home", "WorkspaceBrowser", "BrowserTabs", "BrowserSearch");
+  expect(routeShown(underSearch, "WorkspaceBrowser-1", "ios")).toBe(true);
+  expect(routeShown(underSearch, "WorkspaceBrowser-1", "android")).toBe(true);
+
   const underFlow = stack("WorkspaceBrowser", "PluginConnect");
   expect(routeShown(underFlow, "WorkspaceBrowser-0", "ios")).toBe(true);
   expect(routeShown(underFlow, "WorkspaceBrowser-0", "android")).toBe(false);

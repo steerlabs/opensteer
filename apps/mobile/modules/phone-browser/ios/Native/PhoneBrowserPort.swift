@@ -120,7 +120,7 @@ struct BrowserWireInput: Record, BrowserReference {
       progress: progress,
       historyVersion: tab.historyVersion,
       residency: residency,
-      canGoBack: tab.webView?.canGoBack ?? false,
+      canGoBack: canGoBack(tab),
       canGoForward: tab.webView?.canGoForward ?? false,
       width: Double(tab.webView?.bounds.width ?? 0),
       height: Double(tab.webView?.bounds.height ?? 0)
@@ -139,7 +139,7 @@ struct BrowserWireInput: Record, BrowserReference {
       "navigationFailed": tab.navigationError != nil, "navigationError": tab.navigationError as Any? ?? NSNull(),
       "pendingUrl": tab.pendingURL as Any? ?? NSNull(), "progress": progress as Any? ?? NSNull(),
       "residency": residency,
-      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": tab.webView?.canGoBack ?? false,
+      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": canGoBack(tab),
       "canGoForward": tab.webView?.canGoForward ?? false,
       "width": tab.webView?.bounds.width ?? 0, "height": tab.webView?.bounds.height ?? 0]
     if includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion {
@@ -162,14 +162,6 @@ struct BrowserWireInput: Record, BrowserReference {
       return [["type": name, "epoch": gate.current, "attachmentId": attachment, "event": payload]]
     }
     if name == "memoryPressure" { return [["type": name, "epoch": gate.current, "level": body["level"] ?? "critical"]] }
-    if name == "rendererGone" {
-      let affected = (body["tabIds"] as? [String] ?? []).compactMap { tabs[$0] }.map(reference)
-      var event: [String: Any] = ["type": name, "epoch": gate.current, "tabs": affected]
-      if let reloading = body["reloading"] as? Bool, reloading {
-        event["reloading"] = true
-      }
-      return [event]
-    }
     guard let id = body["tabId"] as? String, let tab = tabs[id] else { return [] }
     var event = reference(tab)
     event["type"] = name
@@ -193,6 +185,7 @@ struct BrowserWireInput: Record, BrowserReference {
       if let dialog = body["dialog"] as? [String: Any] {
         event["dialog"] = ["id": dialog["id"]!, "surfaceId": tab.id, "type": dialog["kind"]!,
           "message": String((dialog["message"] as? String ?? "").prefix(10000))]
+        event["defaultText"] = (dialog["defaultText"] as? String).map { String($0.prefix(10000)) }
       } else { event["dialog"] = NSNull(); event["dialogId"] = body["dialogId"] }
     case "upload":
       for key in ["chooserId", "accept", "multiple"] { event[key] = body[key] }
@@ -227,7 +220,8 @@ struct BrowserWireInput: Record, BrowserReference {
     return [event]
   }
 
-  func qualification(_ input: BrowserInitializeInput) async throws -> [String: Any] {
+  /// Everything the person's own pages need. What agents can do here is proven afterwards.
+  func start(_ input: BrowserInitializeInput) async throws -> [String: Any] {
     try PhoneBrowserServices.shared.install()
     try? gate.adopt(IphoneBrowserTransport.shared.connection.currentEpoch)
     flushPendingFence()
@@ -238,6 +232,11 @@ struct BrowserWireInput: Record, BrowserReference {
     lifecyclePhase = .active
     capture.refresh()
     _ = try await initialize(input)
+    return ["platform": "ios", "runtimeId": runtimeId, "storageInstanceId": stores.storageInstanceId, "epoch": gate.current]
+  }
+
+  func qualification(_ input: BrowserInitializeInput) async throws -> [String: Any] {
+    try gate.check(input.epoch)
     let result = await qualify(epoch: input.epoch)
     try gate.check(input.epoch)
     PhoneBrowserServices.shared.qualified(result)

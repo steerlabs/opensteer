@@ -55,6 +55,7 @@ class PhoneBrowserModule : Module() {
       browserOwner?.currentLifecycle()?.toMap()
     }
     AsyncFunction("initialize") { input: InitializeRecord, promise: Promise -> work(promise) { initialize(input) } }
+    AsyncFunction("qualify") { input: InitializeRecord, promise: Promise -> work(promise) { qualify(input) } }
     AsyncFunction("setForeground") { input: ForegroundRecord, promise: Promise -> priority(input, promise) { setForeground(input) } }
     AsyncFunction("ensureProfile") { input: ProfileRecord, promise: Promise -> work(promise) { ensure(input) } }
     AsyncFunction("listProfiles") { input: DeploymentRecord, promise: Promise -> work(promise) { list(input) } }

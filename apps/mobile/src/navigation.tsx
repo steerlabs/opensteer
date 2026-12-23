@@ -21,6 +21,7 @@ import type { TabRoute } from "./browser/surface-route.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
 import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
 import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
+import { oneBrowser } from "./navigation-places.js";
 import { screenPresentations } from "./navigation-presentations.js";
 import type { AccessPageParams } from "./screens/access-page.js";
 import type { BrowserHistoryDestination } from "./screens/browser-history.js";
@@ -28,7 +29,7 @@ import type { BrowserProfilesDestination } from "./screens/browser-profiles.js";
 import type { ChromeDestination } from "./screens/chrome.js";
 import { useAttachedHostOf } from "./screens/deployment-gate.js";
 import type { LayoutPageParams } from "./screens/layout-page.js";
-import type { OpenAppRoute } from "./screens/open-app.js";
+import type { BrowserSearchRoute } from "./screens/browser-search.js";
 import type { ScheduleDestination } from "./screens/schedule.js";
 import type { SetupAiParams } from "./screens/setup-ai.js";
 import type { YourNameParams } from "./screens/your-name.js";
@@ -99,15 +100,17 @@ const BrowserTabsLazyScreen = lazyScreen(
       .BrowserTabsScreen,
   "BrowserTabs",
 );
-const OpenAppLazyScreen = lazyScreen(
-  () => (require("./screens/open-app.js") as typeof import("./screens/open-app.js")).OpenAppScreen,
-  "OpenApp",
+const BrowserSearchLazyScreen = lazyScreen(
+  () =>
+    (require("./screens/browser-search.js") as typeof import("./screens/browser-search.js"))
+      .BrowserSearchScreen,
+  "BrowserSearch",
 );
 
 const primaryRouteWarmers: readonly (() => void)[] = [
   WorkspaceBrowserLazyScreen.warm,
   ThreadLazyScreen.warm,
-  OpenAppLazyScreen.warm,
+  BrowserSearchLazyScreen.warm,
   BrowserTabsLazyScreen.warm,
   HomeLazyScreen.warm,
 ];
@@ -208,15 +211,21 @@ function sheet(
   };
 }
 
-function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "done") {
+/** `close` leaves a flow that has its own Cancel or Done among its steps. */
+function flow(name: RoutesPresentedAs<"modal">, title: string, way: "cancel" | "close" | "done") {
   return ({
     navigation,
   }: {
     readonly navigation: { readonly goBack: () => void };
   }): NativeStackNavigationOptions => ({
     ...headerActions(
-      way === "cancel"
-        ? { left: { label: "Cancel", onPress: () => navigation.goBack() } }
+      way !== "done"
+        ? {
+            left: {
+              label: way === "cancel" ? "Cancel" : "Close",
+              onPress: () => navigation.goBack(),
+            },
+          }
         : { right: { label: "Done", onPress: () => navigation.goBack(), variant: "done" } },
     ),
     presentation: screenPresentations[name],
@@ -297,6 +306,12 @@ const RootStack = createNativeStackNavigator({
     </ScreenLayout>
   ),
   screenOptions: rootScreenOptions,
+  UNSTABLE_router: (router) => ({
+    getStateForAction: (state, action, options) => {
+      const next = router.getStateForAction(state, action as never, options);
+      return next && oneBrowser(next as typeof state);
+    },
+  }),
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: {
@@ -466,10 +481,10 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "Opening…" },
     },
-    // A tab chosen in New tab takes New tab's place, fading in where it stood, as a phone
-    // browser's new tab becomes the page typed into it; one opened from its card in Tabs is put
-    // under that card once it has grown to fill the screen, with no transition of its own; from
-    // anywhere else it is pushed.
+    // A tab opened from search is put under it as it fades, as a phone browser's new tab becomes
+    // the page typed into it; one opened from its card in Tabs, under that card once it has grown
+    // to fill the screen. Neither has a transition of its own. A pin's fades in; from anywhere
+    // else a tab is pushed.
     WorkspaceBrowser: {
       screen: WorkspaceBrowserLazyScreen,
       options: ({ route }) => ({
@@ -509,17 +524,17 @@ const RootStack = createNativeStackNavigator({
       ),
       options: sheet("AppShare", "Share"),
     },
-    // New tab, from `+` in Tabs or a tab's Tabs: a page of its own, as a phone browser's new
-    // tab is, drawn over the screen it came from with the same bar a tab has at its foot (Back,
-    // then the field where the address is). What is chosen takes its place; Back, or the swipe,
-    // leaves it having opened nothing.
-    OpenApp: {
-      screen: OpenAppLazyScreen,
+    // Search, for a new tab, from Tabs and from a page's address. Presented over the whole
+    // window, sidebar and rail included, it fades in as the keyboard brings its field up, and
+    // what is under it stays drawn and loaded for the way back.
+    BrowserSearch: {
+      screen: BrowserSearchLazyScreen,
       options: {
+        animation: "fade",
+        animationDuration: duration.enter,
         headerShown: false,
-        title: "New tab",
-        animation: Platform.OS === "ios" ? "slide_from_bottom" : "fade_from_bottom",
-        animationDuration: 280,
+        presentation: screenPresentations.BrowserSearch,
+        title: "Search",
       },
     },
     // The model picker starts compact and can expand for a long catalog. On iOS
@@ -822,7 +837,11 @@ const RootStack = createNativeStackNavigator({
           (require("./screens/plugin-connect.js") as typeof import("./screens/plugin-connect.js"))
             .PluginConnectScreen,
       ),
-      options: flow("PluginConnect", "Connect an account", "done"),
+      // The screen says what it is as its own title, which changes as it goes.
+      options: (props) => ({
+        ...flow("PluginConnect", "Connect an account", "close")(props),
+        headerTitle: "",
+      }),
     },
     // One device, titled with its name once it loads, wherever it is opened from: the Home's
     // page, Devices, a tab on it, a reference in a conversation.
@@ -1003,7 +1022,7 @@ type OpensteerRootParamList = {
     /** The first-message Send that opened this picker, if any. */
     readonly pickerAttemptId?: string;
   };
-  readonly OpenApp: OpenAppRoute;
+  readonly BrowserSearch: BrowserSearchRoute;
   readonly Schedule: ScheduleDestination;
   readonly Schedules: {
     readonly deploymentId: string;
@@ -1052,6 +1071,8 @@ type OpensteerRootParamList = {
     readonly pluginId: string;
     readonly requirement: string;
     readonly scope: "app" | "user";
+    readonly purpose?: "connect" | "own-app";
+    readonly installed?: boolean;
   };
   readonly SettingsDeviceDetail: { readonly deploymentId: string; readonly machineId: string };
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };

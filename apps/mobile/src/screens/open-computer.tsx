@@ -27,7 +27,7 @@ interface OpenComputerSlice {
 
 const selectOpenComputer = (state: MobileClientState): OpenComputerSlice => ({
   pending: state.pendingComputer,
-  accountAvailable: state.account.account.available,
+  accountAvailable: state.account.account.available || state.account.account.status === "error",
   accountDetail: state.account.account.detail,
   signingIn: state.accountSignIn !== null,
   signInHint: state.signInHint,

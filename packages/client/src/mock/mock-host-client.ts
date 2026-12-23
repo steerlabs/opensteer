@@ -18291,8 +18291,7 @@ function mockPluginRequest(task: (typeof mockPluginTasks)[number]): Request {
       presentation: {
         kind: "external",
         title: `Connect ${pluginName}`,
-        detail:
-          "I need your GitHub account to read your notifications.\nLinking trusts this plugin's code. Setup runs with the account before tool approval.",
+        detail: "I need your GitHub account to read your notifications.",
         subject: { kind: "plugin.account", id: pluginId },
         plugin: {
           plugin: { id: pluginId, name: pluginName, author: "catalog" },

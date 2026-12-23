@@ -18,6 +18,7 @@ import {
   quietTaskChoices,
   quietTasksFooter,
   quietTasksTitle,
+  searchSuggestionsFooter,
 } from "./settings-model.js";
 const secondary = foregroundStyle({ type: "hierarchical", style: "secondary" });
 const footnote = font({ textStyle: "footnote" });
@@ -33,6 +34,7 @@ export function GeneralSettingsForm(
     | "onPreferenceChange"
     | "storageError"
     | "quietTasks"
+    | "searchSuggestions"
     | "interface"
     | "version"
   >,
@@ -41,6 +43,7 @@ export function GeneralSettingsForm(
   const preferences = notifications?.preferences ?? null;
   const update = props.desktopUpdate;
   const quietTasks = props.quietTasks ?? null;
+  const search = props.searchSuggestions ?? null;
   const ui = props.interface ?? null;
   return (
     <>
@@ -117,6 +120,11 @@ export function GeneralSettingsForm(
             ))}
           </Picker>
           {quietTasks.line === null ? null : <LineFooter footer={quietTasks.line} />}
+        </Section>
+      )}
+      {search === null ? null : (
+        <Section footer={<Footer text={searchSuggestionsFooter} />} title="Browser">
+          <Toggle isOn={search.enabled} label="Search suggestions" onIsOnChange={search.onChange} />
         </Section>
       )}
       {ui === null ? null : (

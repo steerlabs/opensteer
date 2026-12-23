@@ -77,7 +77,6 @@ function message(
 export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
   readonly error: BrowserNavigationError | null;
   readonly crashed: boolean;
-  readonly ready: boolean;
   readonly onRetry: () => void;
   readonly onSearch: (host: string) => void;
   readonly onBack: (() => void) | null;
@@ -119,17 +118,17 @@ export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
           ) : null}
           <View style={styles.actions}>
             {kind === "tls" && props.onBack ? (
-              <SecondaryButton label="Go back" disabled={!props.ready} onPress={props.onBack} />
+              <SecondaryButton label="Go back" onPress={props.onBack} />
             ) : null}
             <SecondaryButton
               label={kind === "crashed" ? "Reload page" : "Try again"}
-              disabled={!props.ready}
+
               onPress={props.onRetry}
             />
             {kind === "dns" && host ? (
               <SecondaryButton
                 label={sentence`Search for “${host}”`}
-                disabled={!props.ready}
+
                 onPress={() => props.onSearch(host)}
               />
             ) : null}

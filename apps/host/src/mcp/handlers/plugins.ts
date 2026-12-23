@@ -1145,6 +1145,15 @@ export class PluginToolHandlers {
       .reduce((latest, link) => Math.max(latest, link.linkedAt ?? 0), 0);
     if (!reviewedAt) return;
     this.options.changed?.(input.owner);
+    const account = detail.links.find(
+      (link) => link.requirement === input.requirement && link.linkedAt === reviewedAt,
+    );
+    // Who the account is, asked once it is linked and never waited for: it only names the account.
+    if (account && !account.identity)
+      void this.options.service
+        .identifyAccount({ plugin: input.plugin, account: account.account }, owner)
+        .then(() => this.options.changed?.(input.owner))
+        .catch(() => undefined);
     const pending = await this.options.store.database
       .selectFrom("requests")
       .select("id")

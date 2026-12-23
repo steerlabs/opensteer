@@ -21,7 +21,9 @@ public struct TabPoolState: Sendable {
   public private(set) var visible: String?
   public let retainedLimit: Int
 
-  public init(retainedLimit: Int = 4) {
+  /// iOS takes a page's process back by itself when memory runs short, and the page then returns
+  /// where it was. This only bounds the views.
+  public init(retainedLimit: Int = 9) {
     self.retainedLimit = max(0, retainedLimit)
   }
 
@@ -48,7 +50,9 @@ public struct TabPoolState: Sendable {
     tabs[tab] = .live
   }
 
-  public mutating func suspend(_ tab: String) throws -> [String] {
+  /// Lets the oldest pages go to make room, but never `next`, which is about to leave this list.
+  /// With no page shown, as behind the tab grid, the one just left keeps the place it had.
+  public mutating func suspend(_ tab: String, for next: String? = nil) throws -> [String] {
     guard let state = tabs[tab] else { throw BrowserRefusal.targetClosed }
     guard state != .retained else { return [] }
     if visible == tab { visible = nil }
@@ -56,8 +60,9 @@ public struct TabPoolState: Sendable {
     tabs[tab] = .retained
     retained.append(tab)
     var evicted: [String] = []
-    while retained.count > retainedLimit {
-      let oldest = retained.removeFirst()
+    let room = retainedLimit + (visible == nil && next == nil ? 1 : 0)
+    while retained.filter({ $0 != next }).count > room, let index = retained.firstIndex(where: { $0 != next }) {
+      let oldest = retained.remove(at: index)
       tabs[oldest] = .discarded
       evicted.append(oldest)
     }

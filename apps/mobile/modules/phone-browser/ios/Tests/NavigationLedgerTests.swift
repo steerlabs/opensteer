@@ -2,34 +2,45 @@ import XCTest
 @testable import PhoneBrowserCore
 
 final class NavigationLedgerTests: XCTestCase {
+  func testSupersededNavigationWithoutCallbackCanBeReleased() {
+    let ledger = NavigationLedger<NSObject>()
+    let fixture = NSObject()
+    weak var dropped: NSObject?
+    // Reading a weak key hands it to the pool, which would otherwise keep it past the assertion.
+    autoreleasepool {
+      let blank = NSObject()
+      dropped = blank
+      ledger.submit(blank, id: "blank")
+      ledger.submit(fixture, id: "fixture")
+    }
+    XCTAssertNil(dropped)
+    ledger.finish(fixture)
+    XCTAssertEqual(ledger.started(NSObject(), id: "link"), "link")
+  }
+
   func testStopAndLateFailureAreNotNavigationFailures() {
-    var ledger = NavigationLedger<Int>()
-    ledger.submit(1, id: "one")
+    let ledger = NavigationLedger<NSObject>()
+    let first = NSObject(), second = NSObject()
+    ledger.submit(first, id: "one")
     ledger.stop()
-    XCTAssertNil(ledger.started(1, id: "late"))
-    XCTAssertNil(ledger.current(1))
-    ledger.submit(2, id: "two")
-    ledger.finish(1)
-    XCTAssertEqual(ledger.current(2), "two")
+    XCTAssertNil(ledger.started(first, id: "late"))
+    XCTAssertNil(ledger.current(first))
+    ledger.submit(second, id: "two")
+    ledger.finish(first)
+    XCTAssertEqual(ledger.current(second), "two")
     XCTAssertNil(BrowserNavigation.failureKind(NSError(domain: NSURLErrorDomain, code: -999)))
   }
 
-  func testFailedRecoveryRemainsRetryableAtTheOriginalURL() {
+  func testAFailedLoadSaysWhatFailedAndNeverThatThePageCrashed() {
     let address = "https://krillion.com/"
-    let error = NSError(domain: NSURLErrorDomain, code: -1003)
-    XCTAssertEqual(BrowserNavigation.failure(error, address: address, recovering: true),
-      ["kind": "crashed", "code": "WEBCONTENT_TERMINATED", "failedUrl": address])
-    let regular = BrowserNavigation.failure(error, address: address, recovering: false)
-    XCTAssertEqual(regular?["kind"], "dns")
-    XCTAssertEqual(regular?["code"], "-1003")
-    XCTAssertEqual(regular?["failedUrl"], address)
-    XCTAssertNil(BrowserNavigation.failure(NSError(domain: NSURLErrorDomain, code: -999),
-      address: address, recovering: true))
-    XCTAssertEqual(BrowserNavigation.failure(NSError(domain: "WebKitErrorDomain", code: 102),
-      address: address, recovering: true),
-      ["kind": "crashed", "code": "WEBCONTENT_TERMINATED", "failedUrl": address])
-    XCTAssertNil(BrowserNavigation.failure(NSError(domain: "WebKitErrorDomain", code: 204),
-      address: address, recovering: true))
+    let failure = BrowserNavigation.failure(NSError(domain: NSURLErrorDomain, code: -1003), address: address)
+    XCTAssertEqual(failure?["kind"], "dns")
+    XCTAssertEqual(failure?["code"], "-1003")
+    XCTAssertEqual(failure?["failedUrl"], address)
+    // A cancelled load, and a process that ended, are not failures of the address.
+    for error in [NSError(domain: NSURLErrorDomain, code: -999), NSError(domain: "WKErrorDomain", code: 2)] {
+      XCTAssertNil(BrowserNavigation.failure(error, address: address))
+    }
   }
 
   func testWebKitPolicyInterruptionsAreCancellationsWhileRestrictionsRemainBlocked() {
@@ -37,14 +48,13 @@ final class NavigationLedgerTests: XCTestCase {
     for code in [102, 204] {
       let error = NSError(domain: "WebKitErrorDomain", code: code)
       XCTAssertNil(BrowserNavigation.failureKind(error))
-      XCTAssertNil(BrowserNavigation.failure(error, address: address, recovering: false))
+      XCTAssertNil(BrowserNavigation.failure(error, address: address))
     }
     for code in [101, 103, 104, 105, 106] {
       let error = NSError(domain: "WebKitErrorDomain", code: code)
       XCTAssertEqual(BrowserNavigation.failureKind(error), "blocked")
-      XCTAssertEqual(BrowserNavigation.failure(error, address: address, recovering: false)?["kind"], "blocked")
+      XCTAssertEqual(BrowserNavigation.failure(error, address: address)?["kind"], "blocked")
     }
-    XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WKErrorDomain", code: 2)), "crashed")
     XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WKErrorDomain", code: 102)), "unknown")
     XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WebKitErrorDomain", code: 100)), "unknown")
   }
@@ -84,17 +94,18 @@ final class NavigationLedgerTests: XCTestCase {
   }
 
   func testSupersededNavigationCannotCommitOrFailTheNewRequest() {
-    var ledger = NavigationLedger<Int>()
-    ledger.submit(1, id: "first")
-    XCTAssertEqual(ledger.started(1, id: "generated"), "first")
-    ledger.submit(2, id: "second")
-    XCTAssertNil(ledger.current(1), "Late cancellation must not be attributed to the new navigation")
-    XCTAssertNil(ledger.started(1, id: "late-start"))
-    ledger.finish(1)
-    XCTAssertEqual(ledger.current(2), "second")
-    ledger.finish(2)
-    XCTAssertNil(ledger.current(2))
-    XCTAssertEqual(ledger.started(3, id: "person-link"), "person-link")
+    let ledger = NavigationLedger<NSObject>()
+    let first = NSMutableString(string: "same"), second = NSMutableString(string: "same")
+    ledger.submit(first, id: "first")
+    XCTAssertEqual(ledger.started(first, id: "generated"), "first")
+    ledger.submit(second, id: "second")
+    XCTAssertNil(ledger.current(first), "Late cancellation must not be attributed to the new navigation")
+    XCTAssertNil(ledger.started(first, id: "late-start"))
+    ledger.finish(first)
+    XCTAssertEqual(ledger.current(second), "second")
+    ledger.finish(second)
+    XCTAssertNil(ledger.current(second))
+    XCTAssertEqual(ledger.started(NSObject(), id: "person-link"), "person-link")
   }
 
   func testProgressCoalescerThrottlesIntermediatesAndEmitsBoundariesImmediately() {

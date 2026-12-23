@@ -273,9 +273,9 @@ function validateProvider(
           config.scopeAliases !== undefined ||
           application.placement?.header !== undefined ||
           application.placement?.scheme !== undefined)) ||
-      // Google revokes everything the person granted the project at once, so revoking for one
-      // removed account would also disconnect their other connectors and Homes.
-      config.revocation !== undefined
+      // Calendar keeps the endpoint it was published with: Homes bind saved sign-ins to these
+      // settings, so changing them disconnects every linked account. The broker never calls it.
+      (config.revocation !== undefined && application.provider !== googleCalendarMcpProvider)
     ) {
       context.addIssue({
         code: "custom",

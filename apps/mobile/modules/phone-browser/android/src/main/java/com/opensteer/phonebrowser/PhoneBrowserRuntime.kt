@@ -136,28 +136,8 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
-    pool.onRendererGone = { tabs -> emit(mapOf("type" to "rendererGone", "epoch" to gate.epoch, "tabs" to tabs.map(pool::ref))) }
-    pool.blankCommitted = { tab, attempt ->
-      val epoch = gate.epoch
-      popupWorker.execute {
-        // Mapping is only allowed on our own bootstrap page. An unavailable debugger
-        // must never close the person's tab or turn a navigation into an allocation error.
-        runCatching {
-          pool.ui(epoch) {
-            if (!foreground || pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt ||
-              tab.initialDestination == null) throw BrowserFailure("stale-document")
-          }
-          cdp.mapBlank(tab)
-        }
-        pool.main.post {
-          if (pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt) return@post
-          val target = tab.initialDestination ?: return@post
-          tab.initialDestination = null
-          if (gate.epoch == epoch && foreground && target != "about:blank") pool.load(tab, target, tab.initialId)
-          else pool.changed(tab)
-        }
-      }
-    }
+    pool.onLeave = { tab, link -> chrome.leave(tab, link) }
+    pool.onOpenTab = { opener, url -> openTab(opener, person = true, url) { pool.load(it, url) } }
   }
 
   private fun publish(event: Map<String, Any?>) {
@@ -173,40 +153,66 @@ internal class PhoneBrowserRuntime(
     tab.pendingEvents.clear()
     events.filter { it["epoch"] == gate.epoch }.forEach(emit)
   }
+  /**
+   * Starts the browser for the person's own pages. Where the self-test is still to be passed, only the
+   * part that needs WebView's debugger comes first: the debugger covers the whole process, so no page of
+   * theirs may be open.
+   */
   fun initialize(input: InitializeRecord): Map<String, Any?> {
-    val result = synchronized(this) {
+    return synchronized(this) {
       gate.check(input.epoch)
       if (input.deploymentId.isBlank() || input.runnerId.isBlank()) throw BrowserFailure("forbidden")
       if (deploymentId != null && (deploymentId != input.deploymentId || runnerId != input.runnerId)) {
         val oldEntries = BrowserStartup.profiles?.manifest?.all()?.filter { it.binding.deploymentId == deploymentId } ?: emptyList()
         if (input.epoch <= bindingEpoch || pool.tabs.isNotEmpty() || oldEntries.any { it.deletionId == null }) throw BrowserFailure("forbidden")
+        abilities = BrowserQualification(false, false, false, false)
+        cdp.qualified = false
       }
       bindingEpoch = input.epoch
       deploymentId = input.deploymentId; runnerId = input.runnerId
       if (BrowserStartup.profiles != null) downloads.bind(input.deploymentId)
       val profiles = BrowserStartup.profiles
       if (!initialized && profiles != null && foreground) {
-        probe.runNative(profiles, input.deploymentId, input.runnerId)
-        probe.run(profiles, input.deploymentId, input.runnerId)
-        val disabled = try { cdp.awaitDisabled(); true } catch (_: Exception) { false }
-        probe.receipts["debugger shutdown"] = disabled
-        abilities = BrowserQualification.from(probe.receipts, BrowserDebugging.release, disabled)
-        cdp.qualified = abilities.cdpBoundary
-        gate.check(input.epoch)
+        if (!proven) {
+          probe.run(profiles, input.deploymentId, input.runnerId)
+          probe.receipts["debugger shutdown"] = try { cdp.awaitDisabled(); true } catch (_: Exception) { false }
+          gate.check(input.epoch)
+        }
         initialized = true
       }
-      qualified = mapOf("platform" to "android", "runtimeId" to runtimeId, "storageInstanceId" to (profiles?.manifest?.storageInstanceId ?: ""),
-        "epoch" to gate.epoch,
-        "browser" to (BrowserStartup.reason == null && foreground && abilities.browser), "sharedControl" to (BrowserStartup.reason == null && foreground && abilities.sharedControl), "agentActions" to false,
-        "cdpBoundary" to cdp.qualified, "fileStaging" to abilities.fileStaging)
-      qualified
+      report()
+    }
+  }
+  private val proven get() = BrowserDebugging.release && BrowserStartup.proof?.holds == true
+  /** Proves the rest behind the person's pages, and only then lets the Home and its agents in. */
+  fun qualify(input: InitializeRecord): Map<String, Any?> {
+    val result = synchronized(this) {
+      requireReady(input.epoch)
+      if (deploymentId != input.deploymentId || runnerId != input.runnerId) throw BrowserFailure("forbidden")
+      if (!abilities.sharedControl) {
+        if (proven) abilities = BrowserQualification.full
+        else {
+          probe.runNative(profiles(), input.deploymentId, input.runnerId)
+          gate.check(input.epoch)
+          abilities = BrowserQualification.from(probe.receipts, BrowserDebugging.release, probe.receipts["debugger shutdown"] == true)
+          if (abilities == BrowserQualification.full) BrowserStartup.proof?.keep()
+        }
+        cdp.qualified = abilities.cdpBoundary
+      }
+      report()
     }
     if (result["browser"] == true && result["sharedControl"] == true) {
       connection.onBrowserQualified()
     }
     return result
   }
-  fun qualificationEvidence(): Map<String, Any?> = mapOf("providerVersion" to BrowserStartup.providerVersion, "reason" to BrowserStartup.reason, "commands" to probe.receipts.toMap(), "release" to BrowserDebugging.release)
+  private fun report(): Map<String, Any?> {
+    val usable = BrowserStartup.reason == null && foreground
+    return mapOf("platform" to "android", "runtimeId" to runtimeId, "storageInstanceId" to (BrowserStartup.profiles?.manifest?.storageInstanceId ?: ""),
+      "epoch" to gate.epoch, "browser" to (usable && abilities.browser), "sharedControl" to (usable && abilities.sharedControl), "agentActions" to false,
+      "cdpBoundary" to cdp.qualified, "fileStaging" to abilities.fileStaging).also { qualified = it }
+  }
+  fun qualificationEvidence(): Map<String, Any?> = mapOf("providerVersion" to BrowserStartup.providerVersion, "reason" to BrowserStartup.reason, "proven" to proven, "commands" to probe.receipts.toMap(), "release" to BrowserDebugging.release)
   fun attachAgent(input: AgentRecord) {
     requireReady(input.epoch)
     if (input.backend != "cdp") throw BrowserFailure("unsupported-operation")
@@ -318,8 +324,7 @@ internal class PhoneBrowserRuntime(
         val density = context.resources.displayMetrics.density
         val tab = pool.create(input.epoch, input.tabId, activeProfile.name, (input.viewport.width * density).toInt(),
           (input.viewport.height * density).toInt(), input.url, input.sessionId, activeProfile.handle,
-          retained = input.state == "retained", navigationId = input.navigationId, mapBlank = !local && cdp.qualified,
-          profileValidated = true)
+          retained = input.state == "retained", navigationId = input.navigationId, profileValidated = true)
         tab.generation = (generations[tab.id] ?: 0) + 1
         generations[tab.id] = tab.generation
         tab.creating = false
@@ -392,7 +397,6 @@ internal class PhoneBrowserRuntime(
         } else if (tab.interactionOrigin.activeRemoteActions == 0) {
           tab.interactionOrigin.recordPersonTouch(nowMs)
         }
-        tab.initialDestination = null
         tab.restoreAnchor = null
         when (input.kind) {
           "go" -> pool.load(tab, BrowserUrlPolicy.validateNavigationTarget(input.url ?: throw BrowserFailure("invalid-url")), input.navigationId)
@@ -417,17 +421,20 @@ internal class PhoneBrowserRuntime(
     if (!foreground || pool.ledger.state(opener.id) != TabState.LIVE) return false
     val person = userGesture && opener.interactionOrigin.isPersonOwned(
       mountedInteractive = opener.hostId != null && opener.interactive, nowMs = SystemClock.uptimeMillis())
-    val childId = "bsf_" + UUID.randomUUID().toString()
-    val child = try { pool.popup(gate.epoch, childId, opener, message) } catch (_: Exception) { return false }
-    // WebViewTransport has no request URL. For tapped links, expose the hit-tested
-    // destination until the first main-frame callback supplies the actual URL.
-    if (person) {
-      val hit = opener.view?.hitTestResult
-      if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-        hit.extra?.let { url -> runCatching { BrowserUrlPolicy.validateHttpUrl(url) }.getOrNull() }
-          ?.let { url -> pool.beginNavigation(child, url) }
-      }
+    val touched = if (person) opener.view?.touchedLink() else null
+    if (touched != null && chrome.leave(opener, touched)) return false
+    // The link under the touch need not be what the page opens. WebView says where it goes, a moment later.
+    return openTab(opener, person, "about:blank") { child ->
+      val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
+      transport.webView = child.view
+      child.opening = true
+      message.sendToTarget()
     }
+  }
+  /** Tells the manager of a tab opened from a page. The person's own comes in front, and Back returns. */
+  private fun openTab(opener: NativeTab, person: Boolean, url: String, begin: (NativeTab) -> Unit): Boolean {
+    val childId = "bsf_" + UUID.randomUUID().toString()
+    val child = try { pool.openTab(gate.epoch, childId, opener, url, begin) } catch (_: Exception) { return false }
     child.creating = false
     child.published = true
     child.pendingEvents.clear()
@@ -447,6 +454,9 @@ internal class PhoneBrowserRuntime(
   private fun handleLifecycle(state: PhoneLifecycleState) {
     if (Looper.myLooper() == Looper.getMainLooper()) pool.protectGuestSnapshot(state.phase == PhoneLifecyclePhase.ACTIVE)
     else pool.main.post { pool.protectGuestSnapshot(lifecycle.current().phase == PhoneLifecyclePhase.ACTIVE) }
+    // WebView keeps new cookies in memory for up to half a minute. A person who signs in to a site
+    // and swipes the app away would be signed out again.
+    if (state.phase != PhoneLifecyclePhase.ACTIVE) pool.main.post { BrowserStartup.profiles?.flush() }
     when (state.phase) {
       PhoneLifecyclePhase.ACTIVE -> {
         foreground = true
@@ -454,8 +464,6 @@ internal class PhoneBrowserRuntime(
           flushPendingFence()
           pool.foreground(true)
           downloads.foreground(true)
-          // Defer cookie flush off the synchronous onResume frame so foreground return stays frame-1.
-          pool.main.post { BrowserStartup.profiles?.flush() }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) arm.run() else pool.main.post(arm)
       }
@@ -506,7 +514,6 @@ internal class PhoneBrowserRuntime(
       foreground = input.active
       if (input.active) {
         pool.foreground(true); downloads.foreground(true)
-        BrowserStartup.profiles?.flush()
       } else {
         media.fence(); chrome.fence(fullSuspend = lifecycle.current().phase == PhoneLifecyclePhase.BACKGROUND, cancelPersonChooser = false)
         cdp.stop(); downloads.stop()

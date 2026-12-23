@@ -44,6 +44,8 @@ import {
   StackActions,
   useIsFocused,
   useNavigation,
+  useNavigationState,
+  useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
 import {
@@ -81,13 +83,7 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  newTabChoice,
-  opensHere,
-  pageTargetFrom,
-  tabLinkTarget,
-  useBrowserHere,
-} from "../browser/browser-here.js";
+import { tabLinkTarget, useBrowserHere } from "../browser/browser-here.js";
 import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
@@ -100,15 +96,22 @@ import {
 import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
-import { localTabStarting, publishLocalTab, useTabChrome } from "../browser/local-tabs.js";
+import {
+  localTabStarting,
+  publishLocalTab,
+  useOwnPage,
+  useTabChrome,
+} from "../browser/local-tabs.js";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
-import { resumableProfile, tabRoute, type TabRoute } from "../browser/surface-route.js";
+import { openerOf, rememberOpener } from "../browser/popup-openers.js";
+import { resumableProfile, shownTabParams, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
-import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
+import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { useRailDock } from "../shell/rail-dock.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
@@ -148,7 +151,8 @@ import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { isTabsGrid } from "../navigation-places.js";
+import { browserOrigin, isTabsGrid } from "../navigation-places.js";
+import { browserExit, leaveBrowser } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
@@ -176,8 +180,8 @@ export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>):
  * so nothing here chooses or swaps what is shown.
  *
  * How the page was reached — from a conversation, from Tabs, from the sidebar
- * — changes only where Back goes, which is the stack's own business, what a
- * new tab or popup carries on, and which tabs its Tabs list starts with. Who is
+ * — changes only where the way out goes, which is read from the stack
+ * (`browserExit`), and which tabs its Tabs list starts with. Who is
  * in the page comes from its occupants alone: its bar speaks for the tab's own
  * agents, never for the conversation it was opened from. Where the room fits
  * two panes, the agent's own Thread sits beside the page; on a phone, opening
@@ -358,8 +362,8 @@ interface TabSurfaceProps {
 /**
  * The tab the route names, found by its tabId in the Host's one list. A tab
  * that leaves the list while it is in front takes this device's selection to
- * the entry beside it, or back when there is none; a popup goes back to the
- * page that opened it. Arriving at a tab that is already closed says so, with
+ * the entry beside it, or back when there is none; a popup, to the page that
+ * opened it. Arriving at a tab that is already closed says so, with
  * Reopen: nothing else is ever shown in its place.
  */
 function TabSurface(props: TabSurfaceProps): ReactNode {
@@ -394,7 +398,7 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
   const keep = local || (syncing && !held.current?.local);
   const tab = listed ?? (keep ? held.current?.tab : undefined);
   const left = tab === undefined && !keep && held.current !== null;
-  const shown = props.presence.shown;
+  const { interactive } = props.presence;
   // The person's Open, made by arriving here, outlives the viewer: a tab that
   // was closed or unavailable when first seen has spent it, so its coming back
   // on its own never wakes a phone. Only Try again and Reopen renew it, and
@@ -413,21 +417,22 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
     if (unopened && intent.current === route.tabId) intent.current = null;
   }, [intent, route.tabId, unopened]);
   useEffect(() => {
-    if (!left || !shown || !navigation.isFocused()) return;
+    if (!left || !interactive) return;
     const from = held.current;
     held.current = null;
-    // Whatever left with it, as when a group closes, is no neighbour to land on.
+    const { tabs } = hostClient.getSnapshot();
+    // A popup returns to the page that opened it. Whatever left with a tab, as when a group
+    // closes, is no neighbour to land on.
     const next =
-      route.popup === true || from === null
-        ? null
-        : tabSuccessor(from.strip, hostClient.getSnapshot().tabs.strip, from.tabId);
+      openerOf(hostClient, route.tabId) ??
+      (from === null ? null : tabSuccessor(from.strip, tabs.strip, from.tabId));
     if (next === null) {
       if (navigation.canGoBack()) navigation.goBack();
       return;
     }
     succeeded.current = next;
-    navigation.setParams({ editAddress: false, popup: false, tabId: next });
-  }, [hostClient, left, navigation, route.popup, shown]);
+    navigation.setParams(shownTabParams(next));
+  }, [hostClient, interactive, left, navigation, route.tabId]);
   const ready = useConnectionReady(hostClient.connection);
   if (tab === undefined)
     return (
@@ -568,7 +573,12 @@ function ViewedTab(
   const { intent, localSessionId, ...rest } = props;
   const { tab, hostClient } = props;
   const phoneManager = usePhoneBrowserManager();
-  const starting = localTabStarting(hostClient, tab.tabId);
+  const own = useOwnPage(hostClient, tab, props.presence.shown);
+  const here = useHereDeviceId(props.route.deploymentId);
+  // The Home can only ask this phone for a page it keeps, so it waits for its browser instead.
+  const waking =
+    usePhoneBrowserStarting() && tab.kind === "page" && tab.computer.computerId === here;
+  const starting = own || waking || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
   const { state, retry, reconnect } = useTabViewer(
@@ -699,24 +709,34 @@ function Focused(
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 
-  /** Reuse the conversation that opened this page, directly or through its Tabs grid. */
+  const { key } = useRoute();
+  /** Reuse the conversation this page was opened from, directly or through its Tabs grid. */
   const openThread = useCallback(
     (threadId: string) => {
       const state = navigation.getState();
-      const depth = state?.routes[state.index - 1]?.name === "ThreadTabs" ? 2 : 1;
-      const origin = state?.routes[state.index - depth];
-      if (
-        origin?.name === "Thread" &&
-        isRecord(origin.params) &&
-        origin.params["threadId"] === threadId
-      ) {
-        if (depth === 1) navigation.goBack();
-        else navigation.dispatch(StackActions.pop(depth));
-        return;
-      }
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
+      const origin = state && browserOrigin(state, key);
+      navigation.dispatch(
+        origin?.route?.name === "Thread" &&
+          isRecord(origin.route.params) &&
+          origin.route.params["threadId"] === threadId
+          ? StackActions.pop(origin.depth)
+          : StackActions.push("Thread", { deploymentId, threadId }),
+      );
     },
-    [deploymentId, navigation],
+    [deploymentId, key, navigation],
+  );
+  // The way out, one step to the conversation side of the app or back to whatever opened the tab.
+  const exit = useNavigationState((state) => browserExit(state, key));
+  const leave = useMemo(
+    () => ({
+      exit,
+      onPress: () => {
+        const state = navigation.getState();
+        const action = state && leaveBrowser(state, key, deploymentId);
+        if (action) navigation.dispatch(action);
+      },
+    }),
+    [deploymentId, exit, key, navigation],
   );
   const showBeside = useCallback((threadId: string) => setChosen({ kind: "thread", threadId }), []);
   /**
@@ -803,32 +823,13 @@ function Focused(
   const onOpenTab = useCallback(
     (url: string) => {
       if (tab.kind !== "page") return;
-      const { browserProfiles, machines } = hostClient.getSnapshot();
-      const blank = url === "about:blank";
-      const chosen = blank ? newTabChoice(hostClient, here) : null;
-      const chosenHere = chosen !== null && opensHere(chosen, here, browserProfiles);
-      // A new tab is this phone's own, whichever page asked for it. Here it exists
-      // synchronously, even offline; elsewhere let the person type at once and open
-      // the destination in one trip.
-      if (blank && !chosenHere) {
-        navigation.dispatch(
-          StackActions.push("OpenApp", {
-            deploymentId,
-            fromPage: route.threadId === undefined ? {} : { threadId: route.threadId },
-          }),
-        );
-        return;
-      }
-      const target = chosenHere
-        ? pageTargetFrom(chosen, url, here, machines)
-        : tabLinkTarget(
-            hostClient,
-            here,
-            { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
-            url,
-          );
+      const target = tabLinkTarget(
+        hostClient,
+        here,
+        { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
+        url,
+      );
       const local =
-        chosenHere ||
         phoneManager?.localPresentation(deploymentId, tab.tabId) ||
         localTabStarting(hostClient, tab.tabId);
       const open = () =>
@@ -841,7 +842,6 @@ function Focused(
           localMachineId: here.runnerId,
           target,
           address: url,
-          ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
           failed: (error) => {
             throw error;
           },
@@ -850,36 +850,33 @@ function Focused(
         void open().catch(() => Alert.alert("Couldn’t open this page. Try again."));
       } else void opening.run(open);
     },
-    [
-      deploymentId,
-      hostClient,
-      here,
-      navigation,
-      opening,
-      route.threadId,
-      tab,
-      phoneManager,
-      viewport,
-    ],
+    [deploymentId, hostClient, here, navigation, opening, tab, phoneManager, viewport],
   );
+  // The page's address, and a new tab from its menu, are typed in search over the page.
+  const onSearch = useCallback(
+    (address: string | null) =>
+      navigation.dispatch(
+        StackActions.push("BrowserSearch", {
+          deploymentId,
+          ...(address === null ? {} : { address: { tabId: tab.tabId, url: address } }),
+        }),
+      ),
+    [deploymentId, navigation, tab.tabId],
+  );
+  const onWent = useCallback(() => navigation.setParams({ goTo: undefined }), [navigation]);
   // Another tab of the same browser takes this one's place in the route, as
-  // Safari's tab swipe does; Back still returns where the page came from.
+  // Safari's tab swipe does; the way out still returns where the page came from.
   const onSwitchTab = useCallback(
-    (tabId: string) =>
-      navigation.setParams({ editAddress: false, popup: false, tabId: TabIdSchema.parse(tabId) }),
+    (tabId: string) => navigation.setParams(shownTabParams(TabIdSchema.parse(tabId))),
     [navigation],
   );
-  // Over the page that opened it, so Back and its ending both return there.
+  // A popup takes the place of the page that opened it, and its ending returns there.
   const onPopup = useCallback(
     (tabId: string) => {
-      navigation.dispatch(
-        StackActions.push("WorkspaceBrowser", {
-          ...tabRoute(deploymentId, TabIdSchema.parse(tabId), route.threadId),
-          popup: true,
-        }),
-      );
+      rememberOpener(hostClient, TabIdSchema.parse(tabId), tab.tabId);
+      onSwitchTab(tabId);
     },
-    [deploymentId, navigation, route.threadId],
+    [hostClient, onSwitchTab, tab.tabId],
   );
   // This phone's browser comes back to the tab it showed last: the grid rings it and opens there.
   const inFront = props.presence.shown;
@@ -1110,10 +1107,12 @@ function Focused(
         browser={hosted}
         presence={props.presence}
         connected={props.connected}
-        editAddress={route.editAddress === true}
+        goTo={route.goTo}
         hostClient={hostClient}
         notices={notices}
         onOpenTab={onOpenTab}
+        onSearch={onSearch}
+        onWent={onWent}
         onSwitchTab={onSwitchTab}
         onTyping={setTyping}
         onViewing={setPage}
@@ -1128,10 +1127,12 @@ function Focused(
         connected={props.connected}
         deploymentId={deploymentId}
         hereId={here.runnerId}
-        editAddress={route.editAddress === true}
+        goTo={route.goTo}
         hostClient={hostClient}
         notices={notices}
         onOpenTab={onOpenTab}
+        onSearch={onSearch}
+        onWent={onWent}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
         onSwitchTab={onSwitchTab}
@@ -1218,10 +1219,12 @@ function Focused(
   return (
     <PlaceBarProvider
       action={placeAction}
+      leave={leave}
       onAnswer={onAnswer}
       onShowTabs={onShowTabs}
       tabs={tabsButton}
-      verticalBar={verticalBar}
+      // A web page's own controls stand where the vertical bar's native Back would.
+      verticalBar={verticalBar && viewer.kind !== "page"}
     >
       <PlaceHeader
         agents={agents}
@@ -1392,11 +1395,13 @@ function BrowserTab(props: {
   readonly deploymentId: string;
   /** This phone's own device in the Deployment, which needs no name beside a page. */
   readonly hereId: string | null;
-  readonly editAddress: boolean;
+  readonly goTo: TabRoute["goTo"];
   readonly hostClient: HostClient;
   readonly pendingStatus: ReactNode;
   readonly notices?: ReactNode;
   readonly onOpenTab: (url: string) => void;
+  readonly onSearch: (address: string | null) => void;
+  readonly onWent: () => void;
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
   readonly onReactivate: () => void;
@@ -1570,12 +1575,14 @@ function BrowserTab(props: {
       device={device}
       hostClient={hostClient}
       key={tabId}
-      editAddress={props.editAddress}
+      goTo={props.goTo}
       onOpenTab={props.onOpenTab}
+      onSearch={props.onSearch}
       onSwitchTab={props.onSwitchTab}
       pair={props.pair}
       pinChoice={props.pinChoice}
       onTyping={props.onTyping}
+      onWent={props.onWent}
       onViewing={props.onViewing}
       phoneManager={phoneManager}
       session={session ?? lastSession}

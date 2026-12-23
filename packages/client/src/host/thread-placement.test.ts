@@ -176,6 +176,48 @@ describe("Thread placement", () => {
     }
   });
 
+  it("offers the accounts of a computer that sleeps only where a task wakes it, and no sign-in there", () => {
+    const awake = environment("environment-main", "main", "Cloud Computer", [
+      { driverKind: "codex", readiness: "configured" },
+    ]);
+    const asleep = {
+      ...awake,
+      can: { executeTasks: true, wakeWorkspace: true as const },
+      connected: false,
+      status: "disconnected" as const,
+    };
+    const [here] = threadPlacementOptions([awake], harnesses);
+    const [sleeping] = threadPlacementOptions([asleep], harnesses);
+    expect(here?.available).toBe(true);
+    expect(sleeping).toEqual({
+      ...here,
+      detail: "Asleep. A task wakes this computer",
+      setupAvailable: false,
+    });
+    // The same for an account that works, one that is signed out, and one without a model.
+    const setupMethods = [{ id: "browser", kind: "browser", label: "Sign in" }];
+    for (const catalog of [
+      { setupMethods },
+      { setupMethods, status: "authentication-required", detail: "Sign in first", models: [] },
+      { setupMethods, models: [] },
+    ]) {
+      const harnessCatalogs = awake.harnessCatalogs.map(
+        (entry) => ({ ...entry, ...catalog }) as never,
+      );
+      const [ready] = threadPlacementOptions([{ ...awake, harnessCatalogs }], harnesses);
+      const [resting] = threadPlacementOptions([{ ...asleep, harnessCatalogs }], harnesses);
+      expect(ready?.setupAvailable).toBe(true);
+      expect(resting).toMatchObject({ available: ready!.available, setupAvailable: false });
+      if (ready?.availability === "authentication-required")
+        expect(resting?.detail).toBe("Asleep. Wake this computer to sign in");
+    }
+    const [offline] = threadPlacementOptions(
+      [{ ...asleep, can: { executeTasks: false, wakeWorkspace: true } }],
+      harnesses,
+    );
+    expect(offline).toMatchObject({ availability: "disconnected", available: false });
+  });
+
   it("keeps disconnected and explicitly unavailable combinations visible but unselectable", () => {
     const environments: EnvironmentSummary[] = [
       environment("environment-main", "main", "Hosted Runner", [

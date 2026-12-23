@@ -317,50 +317,23 @@ public struct DeploymentErasureTracker: Sendable {
   }
 }
 
-/// Decides whether a WebContent process termination on a mounted active tab should reload in place
-/// or fall back to discarding (protecting against rapid crash loops).
-public struct ProcessRecoveryPolicy: Equatable, Sendable {
-  public static let maxConsecutiveReloads = 2
-  public static let windowSeconds: TimeInterval = 5.0
-  public static let stableIntervalSeconds: TimeInterval = 10.0
+/// A page whose process the system ended loads again by itself, as Safari's does. Only one that
+/// keeps ending while it is in use stops, with an error the person can act on.
+public struct PageRevival: Equatable, Sendable {
+  public static let reloads = 2
+  public static let windowSeconds: TimeInterval = 60
 
-  public private(set) var consecutiveTerminations = 0
-  public private(set) var lastTerminationAt: TimeInterval?
-  public private(set) var lastLoadFinishedAt: TimeInterval?
+  private var endings: [TimeInterval] = []
 
   public init() {}
 
-  public mutating func shouldReloadInPlace(mountedActive: Bool, now: TimeInterval) -> Bool {
-    guard mountedActive else {
-      reset()
-      return false
-    }
-    if let finishedAt = lastLoadFinishedAt,
-       let lastTermination = lastTerminationAt,
-       finishedAt >= lastTermination,
-       now - finishedAt >= Self.stableIntervalSeconds {
-      reset()
-    }
-    consecutiveTerminations += 1
-    lastTerminationAt = now
-    lastLoadFinishedAt = nil
-    return consecutiveTerminations <= Self.maxConsecutiveReloads
+  /// Whether a page in use, whose process ended at `now`, loads again.
+  public mutating func reloads(at now: TimeInterval) -> Bool {
+    endings = endings.filter { now - $0 < Self.windowSeconds } + [now]
+    return endings.count <= Self.reloads
   }
 
-  /// Records that a load finished without immediately resetting the crash counter.
-  /// The counter only resets once `stableIntervalSeconds` elapses after `didFinish` without
-  /// another termination.
-  public mutating func noteLoadFinished(at now: TimeInterval) {
-    if consecutiveTerminations > 0 {
-      lastLoadFinishedAt = now
-    }
-  }
-
-  public mutating func reset() {
-    consecutiveTerminations = 0
-    lastTerminationAt = nil
-    lastLoadFinishedAt = nil
-  }
+  public mutating func reset() { endings.removeAll() }
 }
 
 /// Maps unexpected Swift errors for the module bridge fail-closed to `outcome-unknown`.

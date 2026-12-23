@@ -51,6 +51,7 @@
     "test:personal-runtime-launcher": "go -C personal-runtime-launcher test ./...",
     "test:process-supervisor": "go -C process-supervisor test ./...",
     "typecheck": "tsc --noEmit",
+    "test:electron-keychain-startup": "tsx scripts/test-electron-keychain-startup.ts",
     "test:electron-quit": "tsup --config scripts/tsup.electron-smoke.config.ts && tsx scripts/test-electron-quit.ts",
     "build:electron-native-browser-smoke": "pnpm build:native-browser-journey",
     "test:electron-downloads": "tsup --config scripts/tsup.electron-smoke.config.ts && tsx scripts/test-electron-downloads.ts",

@@ -94,7 +94,7 @@ import {
   admitWatchControlRequestInTransaction,
   type AdmissionMode,
 } from "./run-tool-admission.js";
-import { type DurableWindow } from "@opensteer/protocol";
+import { type DurableWindow, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { type Transaction, type Kysely, sql } from "kysely";
 import {
   findCommandByIdempotency,
@@ -138,7 +138,6 @@ import {
   drainAssignmentCancellation,
 } from "./assignment-store.js";
 import {
-  conversationWasLost,
   createProviderSession,
   findDelegatedThreadByIdempotency as findDelegatedThreadByIdempotencyInStore,
   delegateThreadInTransaction,
@@ -288,6 +287,7 @@ export interface EnqueueThreadInputRequest {
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly modelSelection: ModelSelection;
+    readonly recordedCatalog: HarnessInstanceCatalog | null;
     readonly steering: boolean;
   }) => void;
 }
@@ -1819,14 +1819,8 @@ export async function updateThreadExecutionSelection(
           continuationIdentity,
           harnessInstanceId: input.harnessInstanceId,
         });
-      // Ending native context the person can see takes their word for it, against that session,
-      // and so does starting again once it was lost.
-      const lost = session === undefined && (await conversationWasLost(transaction, thread));
-      if (
-        !continues &&
-        (session?.continuationIdentity || lost) &&
-        input.continuation === undefined
-      ) {
+      // Ending native context the person can see takes their word for it, against that session.
+      if (!continues && session?.continuationIdentity && input.continuation === undefined) {
         throw new OpensteerError({
           code: "conflict",
           message: "Changing native provider context requires the expected current session",

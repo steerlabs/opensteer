@@ -20,7 +20,6 @@ const enterSide = vi.hoisted(() => vi.fn(() => true));
 vi.mock("../navigation-ref.js", () => ({ navigationRef: navigation, enterSide }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
-  CommonActions: { setParams: (params: object) => ({ params }) },
 }));
 
 const deploymentId = "deployment";
@@ -97,8 +96,8 @@ describe("the phone workspace", () => {
       }),
     ).toBe(true);
     expect(navigation.dispatch).toHaveBeenCalledWith({
-      source: tab.key,
-      params: { editAddress: false, popup: false, tabId: "tab_other" },
+      name: "WorkspaceBrowser",
+      params: { deploymentId, tabId: "tab_other" },
     });
     const requestId = createId("request");
     const request = workspace(task, tab, route("RequestSheet", { requestId }));

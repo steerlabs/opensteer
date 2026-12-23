@@ -71,6 +71,7 @@ export function useToolbarShrink(): ToolbarShrink | null {
   return useContext(ToolbarShrinkContext);
 }
 
+/** A control in a group or capsule stands on that glass rather than its own. */
 const ToolbarGroupContext = createContext(false);
 const CapsuleSlotRefContext = createContext<RefObject<HostInstance | null> | null>(null);
 
@@ -104,33 +105,34 @@ export function Toolbar(props: {
 }
 
 /**
- * One glass capsule holding several round controls (such as More over Tabs on
- * iPhone Duo's cover rail). Each child drops its own glass and renders a bare
- * 44×44 slot inside the shared rim.
+ * One glass capsule holding round controls that belong together: a page's Back
+ * and Forward, or the way out and Tabs. Each child drops its own glass and
+ * renders a bare 44×44 slot. In a bar it is as tall as the bar's other
+ * controls; upright on iPhone Duo's rail it is `TabDock`'s own capsule.
  */
 export function ToolbarGroup(props: {
   readonly accessibilityLabel: string;
   readonly axis: "horizontal" | "vertical";
   readonly children: ReactNode;
-  readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
-  const axisStyle = props.axis === "vertical" ? styles.column : styles.row;
-  return (
+  const shrink = useToolbarShrink();
+  const group = (
     <GlassSurface
       interactive
       shape="capsule"
-      style={[styles.group, axisStyle, props.style]}
+      style={props.axis === "vertical" ? styles.railGroup : null}
       tint={color.floatTint}
     >
       <View
         accessibilityLabel={props.accessibilityLabel}
         accessibilityRole="toolbar"
-        style={[styles.groupInner, axisStyle]}
+        style={props.axis === "vertical" ? null : styles.row}
       >
         <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>
       </View>
     </GlassSurface>
   );
+  return shrink === null ? group : <ShrinkingRound shrink={shrink}>{group}</ShrinkingRound>;
 }
 
 /**
@@ -148,6 +150,7 @@ export const ToolbarButton = memo(function ToolbarButton(
     /** What the control shows, where a symbol does not say enough. */
     readonly face?: ReactNode;
     readonly label: string;
+    readonly onLongPress?: (() => void) | undefined;
     readonly onPress: () => void;
     readonly ref?: Ref<HostInstance>;
     readonly selected?: boolean;
@@ -155,7 +158,11 @@ export const ToolbarButton = memo(function ToolbarButton(
   } & Pick<PressableProps, "accessibilityActions" | "onAccessibilityAction">,
 ): ReactNode {
   const disabled = props.disabled === true;
-  const tint = disabled ? color.mutedDim : props.selected === true ? color.inkOnEmber : color.text;
+  const tint = disabled
+    ? color.textDisabled
+    : props.selected === true
+      ? color.inkOnEmber
+      : color.text;
   const count = props.count === undefined ? null : countFace(props.count);
   return (
     <Pressable
@@ -169,6 +176,7 @@ export const ToolbarButton = memo(function ToolbarButton(
       }}
       disabled={disabled}
       onAccessibilityAction={props.onAccessibilityAction}
+      onLongPress={props.onLongPress}
       onPress={props.onPress}
       ref={props.ref}
       style={({ pressed }) => [styles.slot, pressed && styles.pressed]}
@@ -305,16 +313,17 @@ export function ToolbarCapsule(props: {
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
   const shrink = useToolbarShrink();
+  const children = <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>;
   if (shrink === null) {
     return (
       <GlassSurface interactive shape="capsule" style={[styles.capsule, props.style]}>
-        {props.children}
+        {children}
       </GlassSurface>
     );
   }
   return (
     <ShrinkingCapsule shrink={shrink} style={props.style}>
-      {props.children}
+      {children}
     </ShrinkingCapsule>
   );
 }
@@ -637,12 +646,7 @@ const styles = StyleSheet.create({
     height: touchTarget,
     overflow: "hidden",
   },
-  capsuleSlot: {
-    flex: 1,
-    height: touchTarget,
-    minWidth: 0,
-  },
-  column: { flexDirection: "column" },
+  capsuleSlot: { height: touchTarget },
   content: {
     alignItems: "center",
     flexDirection: "row",
@@ -663,13 +667,6 @@ const styles = StyleSheet.create({
   },
   countText: { fontSize: 12, fontWeight: "700", lineHeight: 15, fontVariant: ["tabular-nums"] },
   longCount: { fontSize: 10 },
-  group: {
-    borderColor: color.lineStrong,
-    borderRadius: radius.full,
-    borderWidth: bottomBarRim,
-    overflow: "hidden",
-  },
-  groupInner: { flex: 1, padding: tabDockInset },
   miniBox: {
     alignItems: "center",
     flexDirection: "row",
@@ -699,6 +696,13 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   pressed: { opacity: 0.7 },
+  railGroup: {
+    borderColor: color.lineStrong,
+    borderRadius: radius.full,
+    borderWidth: bottomBarRim,
+    overflow: "hidden",
+    padding: tabDockInset,
+  },
   round: {
     alignItems: "center",
     height: touchTarget,

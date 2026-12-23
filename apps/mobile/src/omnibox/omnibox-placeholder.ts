@@ -30,5 +30,3 @@ export function omniboxPlaceholder(textRoom: number, fontScale: number, browsing
 export function omniboxAccessibilityLabel(browsing: boolean): string {
   return browsing ? "Search tabs, websites and apps" : "Search tabs and apps";
 }
-
-export const omniboxAccessibilityHint = "Return opens the first result.";

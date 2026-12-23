@@ -2,6 +2,7 @@ import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import {
+  browserOrigin,
   homePlace,
   type HomePlace,
   type StackRoute,
@@ -166,6 +167,33 @@ export function enterTopLevel(
   if (action === null) return false;
   navigation.dispatch(action);
   return true;
+}
+
+/** Conversations a tab is opened from: a task, a subagent of one, a connected agent. */
+const conversations: ReadonlySet<string> = new Set(["AgentView", "Subagent", "Thread"]);
+
+/**
+ * Where a tab's way out goes, by where browsing began (`browserOrigin`): back to the conversation
+ * the tab was opened from; to a new task, from Home and its Tabs; and, as Done, back to anything
+ * else that opened it, such as Settings or a sign-in, which goes on from there.
+ */
+export type BrowserExit = "conversation" | "done" | "new-task";
+
+export function browserExit(state: StackView, key: string): BrowserExit {
+  const { route } = browserOrigin(state, key);
+  if (route === undefined || route.name === "Home") return "new-task";
+  return conversations.has(route.name) ? "conversation" : "done";
+}
+
+/** The one step out of the browser from the tab's screen `key`. The tab stays open. */
+export function leaveBrowser(
+  state: StackView,
+  key: string,
+  deploymentId: string,
+): NavigationAction | null {
+  return browserExit(state, key) === "new-task"
+    ? openTopLevel(state, placeTarget("NewTask", deploymentId))
+    : StackActions.pop(browserOrigin(state, key).depth);
 }
 
 /**

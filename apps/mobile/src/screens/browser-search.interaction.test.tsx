@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   approvedAppItemKey,
   BrowserPreferences,
@@ -18,7 +18,6 @@ import { MockHostClient, mockIphoneRunnerId } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import {
   BrowserProfileIdSchema,
-  BrowserSurfaceIdSchema,
   createId,
   RunnerIdSchema,
   WindowIdSchema,
@@ -27,10 +26,10 @@ import {
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
-import { bindLocalTabs, closeOnPhone } from "../browser/local-tabs.js";
+import { bindLocalTabs } from "../browser/local-tabs.js";
 import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
 import { PhoneBrowserManager } from "../phone-browser/manager.js";
-import { OpenAppScreen, type OpenAppRoute } from "./open-app.js";
+import { BrowserSearchScreen, type BrowserSearchRoute } from "./browser-search.js";
 
 vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },
@@ -38,39 +37,36 @@ vi.mock("expo-haptics", () => ({
   selectionAsync: vi.fn(async () => undefined),
 }));
 
-/** The stack New tab stands on: over Tabs, unless a test puts it over a tab. */
+/** The stack search is presented over: Tabs, unless a test puts it over a page or the sheet. */
 const overTabs = [
-  { key: "tabs", name: "Tabs" },
-  { key: "new-tab", name: "OpenApp" },
+  { key: "tabs", name: "Home" },
+  { key: "search", name: "BrowserSearch" },
 ] as const;
 const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   focused: true,
-  blurListeners: new Set<() => void>(),
-  dismissKeyboard: vi.fn(),
+  alert: vi.fn(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
-  setOptions: vi.fn(),
-  routes: [] as readonly { readonly key: string; readonly name: string }[],
+  routes: [] as readonly {
+    readonly key: string;
+    readonly name: string;
+    readonly params?: object;
+  }[],
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => state.focused,
   useNavigation: () => ({
-    addListener: (event: string, listener: () => void) => {
-      if (event === "blur") state.blurListeners.add(listener);
-      return () => {
-        if (event === "blur") state.blurListeners.delete(listener);
-      };
-    },
     isFocused: () => state.focused,
     goBack: state.goBack,
     dispatch: state.dispatch,
     getState: () => ({ index: state.routes.length - 1, routes: state.routes }),
-    setOptions: state.setOptions,
   }),
   CommonActions: {
     setParams: (params: object) => ({ type: "SET_PARAMS", payload: { params } }),
   },
   StackActions: {
+    pop: (count: number) => ({ type: "POP", payload: { count } }),
     push: (name: string, params: object) => ({ type: "PUSH", payload: { name, params } }),
     replace: (name: string, params: object) => ({ type: "REPLACE", payload: { name, params } }),
   },
@@ -94,6 +90,14 @@ vi.mock("../ui/pane.js", () => ({
   useTopBand: () => ({ under: 0 }),
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
+vi.mock("../ui/screen.js", () => ({
+  useCenteredContentInsets: () => ({ paddingLeft: 12, paddingRight: 12 }),
+}));
+vi.mock("../ui/native-layout.js", () => ({
+  deriveComposerBottomInset: () => 8,
+  useDuoBottomBarInset: () => null,
+}));
+vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => false }));
 vi.mock("../computers/app-mark.js", () => ({ AppMark: () => null, MacAppIcon: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -105,10 +109,10 @@ vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/address-text.js", () => ({
   AddressText: (props: { value: string }) => <span>{props.value}</span>,
 }));
-vi.mock("react-native-keyboard-controller", async () => ({
-  ...(await import("../../test-support/tab-screen-mocks.js")).keyboardController,
-  KeyboardController: { dismiss: state.dismissKeyboard },
-}));
+vi.mock(
+  "react-native-keyboard-controller",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboardController,
+);
 vi.mock(
   "../ui/keyboard.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).keyboard,
@@ -145,7 +149,13 @@ vi.mock(
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
-type MenuOption = { readonly id: string; readonly label: string; readonly onPress: () => void };
+type MenuOption = {
+  readonly detail?: string;
+  readonly disabled?: boolean;
+  readonly id: string;
+  readonly label: string;
+  readonly onPress: () => void;
+};
 vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
     accessibilityLabel: string;
@@ -155,7 +165,12 @@ vi.mock("../thread/composer-menu.js", () => ({
     <div aria-label={props.accessibilityLabel} data-native-menu>
       {props.children}
       {(props.options.flat() as MenuOption[]).map((option) => (
-        <button key={option.id} onClick={option.onPress}>
+        <button
+          disabled={option.disabled}
+          key={option.id}
+          onClick={option.onPress}
+          title={option.detail}
+        >
           {option.label}
         </button>
       ))}
@@ -185,7 +200,7 @@ vi.mock("@expo/ui/community/menu", () => ({
 }));
 vi.mock("react-native", async () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
-  Alert: { alert: vi.fn() },
+  Alert: { alert: state.alert },
   FlatList: (await import("../../test-support/tab-screen-mocks.js")).reactNative.FlatList,
   I18nManager: { isRTL: false },
   Platform: {
@@ -280,7 +295,7 @@ const windowInfo = (windowId: typeof chosenWindow, title: string) => ({
   minimized: false,
   onScreen: true,
 });
-const field = "Search websites, apps and devices";
+const field = "Search or enter website";
 let root: Root | null = null;
 let container: HTMLDivElement;
 afterEach(async () => {
@@ -290,7 +305,6 @@ afterEach(async () => {
   state.host?.dispose();
   vi.clearAllMocks();
   state.focused = true;
-  state.blurListeners.clear();
   state.routes = overTabs;
 });
 async function setup(
@@ -323,15 +337,15 @@ async function setup(
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  const render = (fromPage?: OpenAppRoute["fromPage"]) =>
+  const render = (from: Omit<BrowserSearchRoute, "deploymentId"> = {}) =>
     act(async () =>
       root!.render(
-        <OpenAppScreen
+        <BrowserSearchScreen
           route={{
             params: {
               deploymentId: "deployment",
               ...(options.guest === true ? { guest: true } : {}),
-              ...(fromPage ? { fromPage } : {}),
+              ...from,
             },
           }}
         />,
@@ -428,6 +442,17 @@ async function submit() {
       .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })),
   );
 }
+/** What search found: each heading's rows, by title. */
+function found(): Record<string, string[]> {
+  return Object.fromEntries(
+    [...container.querySelectorAll('[data-testid^="search-section:"]')].map((section) => [
+      section.getAttribute("data-testid")!.slice("search-section:".length),
+      [
+        ...section.querySelectorAll('[data-testid="search-typed"], [data-testid^="search-row:"]'),
+      ].map((row) => row.getAttribute("aria-label")!.split(", ")[0]!),
+    ]),
+  );
+}
 async function waitFor(condition: () => boolean, what: string): Promise<void> {
   await vi.waitFor(
     () => {
@@ -458,18 +483,12 @@ async function listed(host: MockHostClient): Promise<readonly PluginSummaryView[
 }
 const appsLoaded = () => places().some((place) => place.startsWith("Your apps, "));
 
-it("is a page with a tab's bar, whose Back leaves it having opened nothing", async () => {
+it("opens ready to type, and closing it leaves everything as it was", async () => {
   const w = await setup();
   await w.render();
-  // No sheet's bar: Back and the field stand in the bar a tab has.
-  expect(container.querySelector("h1")).toBeNull();
-  const bar = container.querySelector('[data-testid="new-tab-bar"]')!;
-  expect(document.activeElement).toBe(bar.querySelector("input"));
-  expect(bar.contains(button("Back"))).toBe(true);
-  expect(
-    bar.contains(container.querySelector('input[aria-label="Search websites, apps and devices"]')),
-  ).toBe(true);
-  await press("Back");
+  expect(document.activeElement).toBe(container.querySelector(`input[aria-label="${field}"]`));
+  await type("example.com");
+  await press("Close search");
   expect(state.goBack).toHaveBeenCalledOnce();
   expect(state.dispatch).not.toHaveBeenCalled();
   expect(w.open).not.toHaveBeenCalled();
@@ -523,9 +542,9 @@ it("opens on the person's own apps, shows each place's own tiles when chosen, an
   expect(panel().querySelector('[aria-label="All apps"]')).toBeNull();
   await shown("Your apps");
   await press("All apps");
-  // Over New tab, so Back returns to it.
-  expect(state.goBack).not.toHaveBeenCalled();
+  // Search closes first, so Back returns to what is under it.
   expect(state.dispatch.mock.calls).toEqual([
+    [{ type: "POP", payload: { count: 1 } }],
     [{ type: "PUSH", payload: { name: "Apps", params: { deploymentId: "deployment" } } }],
   ]);
 });
@@ -543,8 +562,8 @@ it("shows a computer's apps and how many once chosen, Add app opening that compu
   await act(async () =>
     macMini.querySelector<HTMLButtonElement>('[aria-label="Add an app on Mac mini"]')!.click(),
   );
-  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
+    [{ type: "POP", payload: { count: 1 } }],
     [
       {
         type: "PUSH",
@@ -577,8 +596,8 @@ it("says why a computer can't show its apps in one notice, which is itself the w
   expect(notice.getAttribute("data-testid")).toBe("new-tab-place-notice");
   expect(asking.querySelector('[data-testid="new-tab-place-action"]')).toBeNull();
   await act(async () => notice.click());
-  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
+    [{ type: "POP", payload: { count: 1 } }],
     [
       {
         type: "PUSH",
@@ -627,6 +646,8 @@ it("says what to do when there is nothing at all to show", async () => {
   expect(sections()).toEqual([]);
   expect(tiles()).toEqual([]);
   expect(container.textContent).toContain("Type a website or a search below.");
+  // Whose browser it is to be can be chosen here too.
+  expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
 });
 
 it("opens a tile's tab in New tab's place", async () => {
@@ -649,7 +670,7 @@ it("opens a tile's tab in New tab's place", async () => {
         type: "REPLACE",
         payload: {
           name: "WorkspaceBrowser",
-          params: { arrival: "new-tab", deploymentId: "deployment", tabId: tab.tabId },
+          params: { arrival: "card", deploymentId: "deployment", tabId: tab.tabId },
         },
       },
     ],
@@ -982,7 +1003,6 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
   ).toEqual(["Open as Guest on Mac mini", "Open as Guest on Studio Mac"]);
   await submit();
   expect(w.open).toHaveBeenCalledOnce();
-  expect(state.dismissKeyboard).not.toHaveBeenCalled();
   const mac = button("Open as Guest on Mac mini");
   await act(async () => {
     mac.click();
@@ -1000,21 +1020,17 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
     { typed: true },
   );
   const tab = await openedTab(w.open);
-  expect(state.dismissKeyboard).toHaveBeenCalledOnce();
-  expect(state.dismissKeyboard.mock.invocationCallOrder[0]).toBeLessThan(
-    state.dispatch.mock.invocationCallOrder[0]!,
-  );
   expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "REPLACE",
     payload: {
       name: "WorkspaceBrowser",
-      params: { arrival: "new-tab", deploymentId: "deployment", tabId: tab.tabId },
+      params: { arrival: "card", deploymentId: "deployment", tabId: tab.tabId },
     },
   });
   expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
 });
 
-it("retires a Guest computer choice on edit, dismiss, changing profile or leaving New tab", async () => {
+it("lets go of a Guest computer choice on an edit or another profile", async () => {
   const w = await setup();
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   await w.render();
@@ -1025,16 +1041,6 @@ it("retires a Guest computer choice on edit, dismiss, changing profile or leavin
   await type("example.net");
   expect(choices()).toBeNull();
   await type("example.org");
-  expect(choices()).toBeNull();
-  await submit();
-  await press("Cancel computer selection");
-  expect(choices()).toBeNull();
-  expect(container.querySelector("input")?.value).toBe("example.org");
-  await submit();
-  expect(choices()).not.toBeNull();
-  await act(async () => {
-    for (const blur of state.blurListeners) blur();
-  });
   expect(choices()).toBeNull();
   await submit();
   expect(choices()).not.toBeNull();
@@ -1055,7 +1061,7 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
   await type("example.com");
   // What it would do comes first among the matches.
   expect(
-    container.querySelector('[data-testid^="omnibox-row:"]')?.getAttribute("aria-label"),
+    container.querySelector('[data-testid="search-typed"]')?.getAttribute("aria-label"),
   ).toContain("Go to site · Guest");
   await submit();
   expect(w.open.mock.calls.at(-1)).toEqual([
@@ -1102,7 +1108,7 @@ it("finds an open tab to switch to, a Mac app and an Opensteer app, as typed", a
         type: "REPLACE",
         payload: {
           name: "WorkspaceBrowser",
-          params: { arrival: "new-tab", deploymentId: "deployment", tabId: coffee.tabId },
+          params: { arrival: "card", deploymentId: "deployment", tabId: coffee.tabId },
         },
       },
     ],
@@ -1132,50 +1138,186 @@ it("opens an Opensteer app's tile as its tab, in New tab's place", async () => {
   expect(w.open.mock.calls).toEqual([[{ kind: "plugin", pluginId: trip.id }]]);
   expect(state.dispatch.mock.calls[0]![0]).toMatchObject({
     type: "REPLACE",
-    payload: { name: "WorkspaceBrowser", params: { arrival: "new-tab" } },
+    payload: { name: "WorkspaceBrowser", params: { arrival: "card" } },
   });
   expect(state.goBack).not.toHaveBeenCalled();
 });
 
-it("over a tab, shows what is chosen in that tab's own screen and fades away, never stacking a tab on a tab", async () => {
-  state.routes = [
-    { key: "tabs", name: "Tabs" },
-    { key: "tab-a", name: "WorkspaceBrowser" },
-    { key: "new-tab", name: "OpenApp" },
-  ];
-  const w = await setup();
-  await w.render();
-  await waitFor(appsLoaded, "the apps loaded");
-  await act(async () => tile("Trip budget").click());
-  await waitFor(() => state.goBack.mock.calls.length === 1, "New tab went");
-  const tab = await openedTab(w.open);
-  expect(state.setOptions).toHaveBeenCalledWith({ animation: "fade" });
-  expect(state.dispatch.mock.calls).toEqual([
-    [
-      {
-        type: "SET_PARAMS",
-        payload: {
-          params: { editAddress: false, popup: false, selectedFromTabs: true, tabId: tab.tabId },
-        },
-        source: "tab-a",
-      },
-    ],
-  ]);
-  // The tab is shown before New tab goes, so the screen under it never shows the old one.
-  expect(state.dispatch.mock.invocationCallOrder[0]).toBeLessThan(
-    state.goBack.mock.invocationCallOrder[0]!,
-  );
-});
-
-it("opens New tab from a page with the person's choice, preserving the opener for Back and the original task", async () => {
+it("over the Tabs sheet, puts what is chosen in the page under it and closes both", async () => {
   state.routes = [
     { key: "page", name: "WorkspaceBrowser" },
-    { key: "new-tab", name: "OpenApp" },
+    { key: "sheet", name: "BrowserTabs" },
+    { key: "search", name: "BrowserSearch" },
+  ];
+  const w = await setup();
+  await w.render({ tabs: true });
+  await waitFor(appsLoaded, "the apps loaded");
+  await act(async () => tile("Trip budget").click());
+  await waitFor(() => state.dispatch.mock.calls.length === 1, "search went");
+  const tab = await openedTab(w.open);
+  // The stack puts it in the page's place, and closes the sheet with search (`oneBrowser`).
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: {
+        arrival: "card",
+        deploymentId: "deployment",
+        selectedFromTabs: true,
+        tabId: tab.tabId,
+      },
+    },
+  });
+});
+
+describe("a page's own address", () => {
+  async function onAddress(profile: "Work" | null, options: Parameters<typeof setup>[0] = {}) {
+    const w = await setup(options);
+    const url = "https://example.org/start";
+    const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!.id;
+    const tab = await w.openTab(
+      profile === null
+        ? { guest: true, kind: "page", computerId: w.app.machineId as never, url }
+        : { kind: "page", profileId: BrowserProfileIdSchema.parse(work), url },
+    );
+    w.open.mockClear();
+    state.routes = [
+      { key: "page", name: "WorkspaceBrowser", params: { tabId: tab.tabId } },
+      { key: "search", name: "BrowserSearch" },
+    ];
+    await w.render({ address: { tabId: tab.tabId, url } });
+    return { ...w, tab, url, work };
+  }
+  const address = () => container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+  const enter = () =>
+    act(async () =>
+      address().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })),
+    );
+  const handed = (goTo: object) => ({
+    type: "SET_PARAMS",
+    payload: { params: { goTo } },
+    source: "page",
+  });
+
+  it("goes there in that tab, whatever profile new tabs use", async () => {
+    const { open, url } = await onAddress("Work");
+    expect(address().value).toBe(url);
+    // The tab's own profile is not the person's to change here.
+    expect(container.querySelector('[aria-label^="Browse with"]')).toBeNull();
+    await act(async () => typeInto(container, "Address", "coffee near me"));
+    await enter();
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+      handed({ typed: false, url: "https://www.google.com/search?q=coffee%20near%20me" }),
+    );
+    expect(state.goBack).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("only closes once the page under it shows another tab", async () => {
+    const { snapshot } = await onAddress("Work");
+    const other = [...snapshot.tabs.rows.values()].find(({ title }) => title === "Friday dinner")!;
+    const [page, search] = state.routes;
+    state.routes = [{ ...page!, params: { tabId: other.tabId } }, search!];
+    await act(async () => typeInto(container, "Address", "example.net"));
+    await enter();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("goes there again on Return with the address left as it was, and offers no apps to launch", async () => {
+    const { url } = await onAddress("Work");
+    expect(sections()).not.toContain("Apps and devices");
+    await enter();
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(handed({ typed: false, url }));
+    expect(state.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("opens a Favorite in that tab though its own profile's computer is offline", async () => {
+    const { host, snapshot } = await onAddress(null);
+    const travel = snapshot.browserProfiles.find(({ name }) => name === "Travel")!;
+    await act(async () => {
+      host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", travel.id)];
+    });
+    expect(tile("news.example").disabled).toBe(false);
+    await act(async () => tile("news.example").click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+      handed({ typed: false, url: "https://news.example/" }),
+    );
+  });
+
+  it("finds only that profile's history, and none for a Guest page", async () => {
+    const pages = (work: string, personal: string) =>
+      [work, personal].map((profileId) => ({
+        lastVisitAt: new Date().toISOString(),
+        profileId: BrowserProfileIdSchema.parse(profileId),
+        title: "Shared page",
+        typedCount: 1,
+        url: "https://shared.example/",
+        visitCount: 1,
+      }));
+    for (const profile of ["Work", null] as const) {
+      const host = new MockHostClient({ latencyMs: 0 });
+      const [personal, work] = ["Personal", "Work"].map(
+        (name) => host.getSnapshot().browserProfiles.find((each) => each.name === name)!.id,
+      );
+      vi.spyOn(host.browserHistory, "entries").mockReturnValue(pages(work!, personal!));
+      await onAddress(profile, { host });
+      await act(async () => typeInto(container, "Address", "shared"));
+      const found = container.querySelectorAll('[data-testid="search-row:recent"]');
+      expect(found).toHaveLength(profile === null ? 0 : 1);
+      await act(async () => root!.unmount());
+      root = null;
+      container.remove();
+    }
+  });
+
+  it("switches to an open tab in the page's place, and never offers the tab itself", async () => {
+    const { snapshot, tab } = await onAddress("Work");
+    await act(async () => typeInto(container, "Address", "example.org"));
+    expect(container.querySelector('[data-testid="search-row:tab"]')).toBeNull();
+    await act(async () => typeInto(container, "Address", "coffee"));
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="search-row:tab"]')!.click(),
+    );
+    const coffee = [...snapshot.tabs.rows.values()].find(
+      ({ title }) => title === "Coffee shortlist",
+    )!;
+    expect(coffee.tabId).not.toBe(tab.tabId);
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "REPLACE",
+      payload: {
+        name: "WorkspaceBrowser",
+        params: { arrival: "card", deploymentId: "deployment", tabId: coffee.tabId },
+      },
+    });
+  });
+
+  it("says why it can't go there without a connection, keeping what was typed", async () => {
+    const { host } = await onAddress("Work");
+    vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+      ...host.connection.getSnapshot(),
+      network: "offline",
+      phase: "recovering",
+    } as never);
+    await act(async () => typeInto(container, "Address", "example.net"));
+    await enter();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(address().value).toBe("example.net");
+    expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+      "Not opened.",
+    );
+  });
+});
+
+it("opens New tab from a page with the person's choice", async () => {
+  state.routes = [
+    { key: "page", name: "WorkspaceBrowser" },
+    { key: "search", name: "BrowserSearch" },
   ];
   const w = await setup();
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
-  await w.render({ threadId: "thread-1" });
+  await w.render();
   expect(document.activeElement).toBe(container.querySelector("input"));
   expect(w.open).not.toHaveBeenCalled();
   await type("example.org");
@@ -1196,9 +1338,8 @@ it("opens New tab from a page with the person's choice, preserving the opener fo
       name: "WorkspaceBrowser",
       params: {
         deploymentId: "deployment",
-        threadId: "thread-1",
         tabId: tab.tabId,
-        arrival: "new-tab",
+        arrival: "card",
       },
     },
   });
@@ -1209,7 +1350,7 @@ it("browses with the main computer's profile on a phone with no browser of its o
   const w = await setup({ choice: null });
   await w.render();
   expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
-  expect(container.querySelector('[data-testid="new-tab-create-profile"]')).toBeNull();
+  expect(container.textContent).not.toContain("Create a profile");
   await type("example.com");
   await submit();
   expect(w.open).toHaveBeenCalledOnce();
@@ -1279,19 +1420,24 @@ it("keeps a profile picked after holding +, since the person picked it", async (
 /** This phone with a browser of its own, as it is once enrolled, until the case ends. */
 async function withLocalBrowser(
   w: Awaited<ReturnType<typeof setup>>,
-  run: (runnerId: string) => Promise<void>,
+  run: (
+    runnerId: string,
+    manager: PhoneBrowserManager,
+    native: FakePhoneBrowserNative,
+  ) => Promise<void>,
 ) {
   const runnerId = mockIphoneRunnerId;
+  const native = new FakePhoneBrowserNative();
   const manager = new PhoneBrowserManager({
     deploymentId: "deployment",
     runnerId,
     uuid: () => crypto.randomUUID(),
-    native: new FakePhoneBrowserNative(),
+    native,
   });
   await manager.initialize();
   const detach = bindLocalTabs(w.host, "deployment", manager);
   try {
-    await run(runnerId);
+    await run(runnerId, manager, native);
   } finally {
     await act(async () => detach());
     await manager.dispose();
@@ -1337,17 +1483,14 @@ it("gives this phone a profile of its own in one tap, asking for the same one wh
       });
     await w.render();
     expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
-    const inline = () =>
-      container.querySelector<HTMLButtonElement>('[data-testid="new-tab-create-profile"]');
-    expect(inline()?.textContent).toBe("Create a profile on this phone");
-    // The picker offers it too, after the profiles.
-    expect(container.querySelector("[data-native-menu] button:last-child")?.textContent).toBe(
-      "Create a profile on this phone",
-    );
-    await act(async () => inline()!.click());
+    // Offered after the profiles.
+    const offer = () =>
+      container.querySelector<HTMLButtonElement>("[data-native-menu] button:last-child")!;
+    expect(offer().textContent).toBe("Create a profile on this phone");
+    await act(async () => offer().click());
     expect(container.querySelector('[data-role="action-line"]')).not.toBeNull();
     expect(w.host.browserPreferences.browserChoice).toBeNull();
-    await act(async () => inline()!.click());
+    await act(async () => offer().click());
     const [first, second] = dispatch.mock.calls.map(([command]) => command);
     expect(first).toMatchObject({
       type: "browser.profile.create",
@@ -1361,9 +1504,74 @@ it("gives this phone a profile of its own in one tap, asking for the same one wh
   });
 });
 
-it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
-  // Browsing with Guest, which keeps no history, still shows where the person has been.
+it("keeps what the person picks while this phone's profile is still being made", async () => {
+  const w = await setup({ choice: null });
+  w.snapshot.browserProfiles = w.snapshot.browserProfiles.filter(({ name }) => name !== "Shopping");
+  await withLocalBrowser(w, async (runnerId) => {
+    const created = {
+      homeRunnerId: RunnerIdSchema.parse(runnerId),
+      id: createId("browserProfile"),
+      name: "Alex's iPhone",
+    };
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(w.host, "dispatch").mockImplementationOnce(async () => {
+      await gate.promise;
+      w.snapshot.browserProfiles = [...w.snapshot.browserProfiles, created];
+      return { type: "browser.profile.create", profile: created } as never;
+    });
+    await w.render();
+    await press("Create a profile on this phone");
+    await press("Guest");
+    await act(async () => gate.resolve());
+    await type("example");
+    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+    expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
+  });
+});
+
+/** Sets what the Home's history holds: each address, in the profile named. */
+function visited(
+  w: Awaited<ReturnType<typeof setup>>,
+  pages: readonly (readonly [string, string])[],
+) {
+  vi.spyOn(w.host.browserHistory, "entries").mockReturnValue(
+    pages.map(([profile, url]) => ({
+      lastVisitAt: new Date().toISOString(),
+      profileId: BrowserProfileIdSchema.parse(
+        w.snapshot.browserProfiles.find(({ name }) => name === profile)!.id,
+      ),
+      title: "",
+      typedCount: 1,
+      url,
+      visitCount: 1,
+    })),
+  );
+}
+
+it("signs no site in once the person chose Guest", async () => {
   const w = await setup();
+  const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!;
+  visited(w, [
+    ["Work", "https://mail.example/inbox"],
+    ["Work", "https://news.example/"],
+  ]);
+  w.host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", work.id)];
+  await w.render();
+  expect(tiles().filter((label) => label.includes("example"))).toEqual(["news.example"]);
+  await act(async () => tile("news.example").click());
+  expect(w.open.mock.calls.at(-1)![0]).toMatchObject({
+    guest: true,
+    url: "https://news.example/",
+  });
+  await type("mail");
+  expect(found()["History"]).toBeUndefined();
+  // A profile chosen again brings its pages back.
+  await press("Work · Mac mini");
+  expect(found()["History"]).toEqual(["mail.example/inbox"]);
+});
+
+it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
+  const w = await setup({ choice: null });
   const personal = w.snapshot.browserProfiles.find((profile) => profile.name === "Personal")!;
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   // What the Host's history holds across the person's profiles: one site visited twice in
@@ -1380,7 +1588,6 @@ it("shows the sites of every profile among Recent, each naming and opening in it
       : [],
   );
   await w.render();
-  expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
   expect(tiles().filter((label) => label.includes("example."))).toEqual([
     "example.org, Personal",
     "example.org, Work",
@@ -1407,7 +1614,9 @@ it("shows the sites of every profile among Recent, each naming and opening in it
 });
 
 it("looks up each history match's favicon in the profile that visited it", async () => {
-  const w = await setup({ guest: true });
+  const w = await setup();
+  const shopping = w.snapshot.browserProfiles.find(({ name }) => name === "Shopping")!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: shopping.id });
   const profileId = (name: string) =>
     BrowserProfileIdSchema.parse(
       w.snapshot.browserProfiles.find((profile) => profile.name === name)?.id,
@@ -1430,13 +1639,13 @@ it("looks up each history match's favicon in the profile that visited it", async
   await type("shared");
   expect(iconRef).toHaveBeenCalledWith(personal, page.url);
   expect(iconRef).toHaveBeenCalledWith(work, page.url);
-  // Both profiles' history rows stay visibly distinct rather than collapsing to identical "Go" tags.
-  const recentText = [...container.querySelectorAll('[data-testid="omnibox-row:recent"]')].map(
+  // Each says the profile it opens in, since neither is the one search browses with.
+  const recentText = [...container.querySelectorAll('[data-testid="search-row:recent"]')].map(
     (row) => row.textContent ?? "",
   );
   expect(recentText).toEqual([
-    expect.stringContaining("Go · Personal"),
-    expect.stringContaining("Go · Work"),
+    expect.stringContaining("example.org · Personal"),
+    expect.stringContaining("example.org · Work"),
   ]);
 });
 
@@ -1448,6 +1657,48 @@ it("retries the approved list", async () => {
   expect(w.list).toHaveBeenCalledTimes(2);
   await act(async () => {});
   expect(places().some((place) => place.startsWith("Phones, "))).toBe(false);
+});
+
+it.each(["waiting", "failed"])(
+  "shows Favorites, Recent and the profile to browse with while the apps are %s",
+  async (approved) => {
+    const w = await setup({ choice: null });
+    visited(w, [
+      ["Work", "https://mail.example/"],
+      ["Work", "https://news.example/"],
+    ]);
+    const work = w.snapshot.browserProfiles.find(({ name }) => name === "Work")!;
+    w.host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", work.id)];
+    if (approved === "failed") w.list.mockRejectedValue(new Error("Unavailable"));
+    else w.list.mockReturnValue(new Promise(() => undefined));
+    await w.render();
+    expect(sections()).toEqual(["Favorites", "Recent", "Apps and devices"]);
+    expect(tiles()).toEqual(expect.arrayContaining(["news.example, Work", "mail.example, Work"]));
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    // Only the apps wait, or say why they didn't come.
+    expect(container.querySelector('[aria-label="Not loaded yet"]') !== null).toBe(
+      approved === "waiting",
+    );
+    expect(container.querySelector('[aria-label="Try again"]') !== null).toBe(
+      approved === "failed",
+    );
+  },
+);
+
+it("waits for no apps while the Home is away", async () => {
+  const w = await setup({ choice: null });
+  visited(w, [["Work", "https://mail.example/"]]);
+  w.list.mockReturnValue(new Promise(() => undefined));
+  const { connection } = w.host;
+  vi.spyOn(connection, "getSnapshot").mockReturnValue({
+    ...connection.getSnapshot(),
+    issue: { code: "connection", reason: "unreachable" },
+    phase: "recovering",
+    showInterruption: true,
+  });
+  await w.render();
+  expect(sections()).toEqual(["Recent"]);
+  expect(container.querySelector('[aria-label="Not loaded yet"]')).toBeNull();
 });
 
 it.each(["unmount", "blur"])(
@@ -1473,6 +1724,58 @@ it.each(["unmount", "blur"])(
     expect(state.dispatch).not.toHaveBeenCalled();
   },
 );
+
+/** Lets a page being opened go, by changing the words or by closing search. */
+async function letGo(how: string) {
+  if (how === "edit") return type("example.org");
+  await act(async () => root!.unmount());
+  root = null;
+}
+
+it.each(["edit", "close"])("leaves a page the Home opened in Tabs after a %s", async (how) => {
+  const w = await setup();
+  const gate = Promise.withResolvers<void>();
+  w.open.mockImplementationOnce(async (target, options) => {
+    await gate.promise;
+    return w.openTab(target, options);
+  });
+  await w.render();
+  await press("Work · Mac mini");
+  await type("example.com");
+  await submit();
+  await letGo(how);
+  const close = vi.spyOn(w.host, "closeTabs");
+  await act(async () => gate.resolve());
+  const { tabId } = await openedTab(w.open);
+  await act(async () => {});
+  expect(close).not.toHaveBeenCalled();
+  expect(w.snapshot.tabs.get(tabId)).toBeDefined();
+  expect(state.dispatch).not.toHaveBeenCalled();
+});
+
+it.each(["edit", "close"])("leaves no page behind on this phone after a %s", async (how) => {
+  const w = await setup();
+  await withLocalBrowser(w, async (_runnerId, manager, native) => {
+    const gate = Promise.withResolvers<void>();
+    const create = native.createLocalTab.bind(native);
+    const creating = vi.spyOn(native, "createLocalTab").mockImplementation(async (input) => {
+      await gate.promise;
+      return create(input);
+    });
+    await w.render();
+    await type("example.com");
+    await submit();
+    const { tabId } = creating.mock.calls[0]![0];
+    expect(w.snapshot.tabs.get(tabId)).toBeDefined();
+    await letGo(how);
+    // Gone from the list at once, before the phone's browser answers.
+    expect(w.snapshot.tabs.get(tabId)).toBeUndefined();
+    await act(async () => gate.resolve());
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    expect(w.snapshot.tabs.get(tabId)).toBeUndefined();
+    expect(state.dispatch).not.toHaveBeenCalled();
+  });
+});
 
 it("populates multi-window menus for favorite and Recent Mac apps while Your apps is selected", async () => {
   const w = await setup();
@@ -1558,28 +1861,6 @@ it("guards lazy Mac app window fetches with pending state, double-tap protection
   ]);
 });
 
-it("cancels opening when focus is lost during a lazy Mac app window fetch and still caches windows", async () => {
-  const w = await setup();
-  const pendingWindows = Promise.withResolvers<readonly ReturnType<typeof windowInfo>[]>();
-  w.windows.mockImplementation(() => pendingWindows.promise);
-
-  await w.render();
-  await waitFor(appsLoaded, "the apps loaded");
-  const macMini = await shown("Mac mini");
-
-  await act(async () => tile("Notes", macMini).click());
-  // Leave focus before listComputerAppWindows resolves.
-  state.focused = false;
-  await act(async () =>
-    pendingWindows.resolve([windowInfo(otherWindow, "First"), windowInfo(chosenWindow, "Chosen")]),
-  );
-
-  expect(w.open).not.toHaveBeenCalled();
-  expect(state.dispatch).not.toHaveBeenCalled();
-  // Fetched windows were persisted into state so the context menu reflects them.
-  expect(tile("Notes", macMini).closest("[data-tile-menu]")!.textContent).toContain("Chosen");
-});
-
 it("does not prematurely retain a browser viewer when opening a page tab", async () => {
   const w = await setup();
   vi.spyOn(w.host, "tabViewer").mockReturnValue({
@@ -1598,7 +1879,7 @@ it("does not prematurely retain a browser viewer when opening a page tab", async
   expect(retainBrowserViewer).not.toHaveBeenCalled();
 });
 
-it("submits krillion.com as Guest offline before native creation settles and keeps its DNS failure in the tab", async () => {
+it("opens krillion.com as Guest offline once this phone has made its page, keeping its DNS failure in the tab", async () => {
   const w = await setup({ guest: true });
   w.snapshot.connection = "connecting";
   w.snapshot.network = "offline";
@@ -1634,7 +1915,9 @@ it("submits krillion.com as Guest offline before native creation settles and kee
       viewport: { width: 393, height: 852 },
     });
     expect(w.snapshot.tabs.get(tabId)).toMatchObject({ profile: null, url, loading: true });
-    expect(w.snapshot.tabs.strip.ordered).toContain(tabId);
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    await act(async () => gate.resolve());
     expect(state.dispatch.mock.calls).toEqual([
       [
         {
@@ -1642,7 +1925,7 @@ it("submits krillion.com as Guest offline before native creation settles and kee
           payload: {
             name: "WorkspaceBrowser",
             params: {
-              arrival: "new-tab",
+              arrival: "card",
               deploymentId: "deployment",
               tabId,
             },
@@ -1650,8 +1933,6 @@ it("submits krillion.com as Guest offline before native creation settles and kee
         },
       ],
     ]);
-    expect(manager.getTabPresentation(tabId)).toBeNull();
-    await act(async () => gate.resolve());
     expect(w.snapshot.tabs.get(tabId)).toMatchObject({ navigationError, loading: false, url });
     expect(w.open).not.toHaveBeenCalled();
     expect(sync).not.toHaveBeenCalled();
@@ -1663,12 +1944,9 @@ it("submits krillion.com as Guest offline before native creation settles and kee
   }
 });
 
-it("alerts once if a local omnibox open rejects after navigation blur, and stays silent when closed deliberately", async () => {
-  const { Alert } = await import("react-native");
-  const alertSpy = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+it("says in search when this phone can't make the page, keeping what was typed", async () => {
   const w = await setup({ guest: true });
   w.snapshot.connection = "connecting";
-  w.snapshot.network = "offline";
   w.snapshot.browserAvailable = false;
   const native = new FakePhoneBrowserNative();
   const manager = new PhoneBrowserManager({
@@ -1680,112 +1958,89 @@ it("alerts once if a local omnibox open rejects after navigation blur, and stays
   await manager.initialize();
   const detach = bindLocalTabs(w.host, "deployment", manager);
   try {
-    // 1. Genuine local allocation failure after navigation blur still alerts the user.
-    const firstGate = Promise.withResolvers<never>();
-    const createSpy = vi
-      .spyOn(native, "createLocalTab")
-      .mockImplementationOnce(() => firstGate.promise);
+    vi.spyOn(native, "createLocalTab").mockRejectedValueOnce(new Error("allocation failed"));
     await w.render();
     await type("example.com");
     await submit();
-    expect(createSpy).toHaveBeenCalledOnce();
-    const firstTabId = createSpy.mock.calls[0]![0].tabId;
-    expect(state.dispatch).toHaveBeenCalledOnce();
-    // Simulate REPLACE blurring OpenApp (which invokes dismissOpen and increments generation).
-    await act(async () => {
-      for (const listener of state.blurListeners) listener();
-    });
-    await act(async () => {
-      firstGate.reject(new Error("native allocation failed"));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(w.snapshot.tabs.get(firstTabId)).toBeUndefined();
-    expect(alertSpy).toHaveBeenCalledExactlyOnceWith("Couldn’t open this page. Try again.");
-
-    // 2. Deliberate close while starting suppresses any error alert.
-    alertSpy.mockClear();
-    const secondGate = Promise.withResolvers<never>();
-    createSpy.mockImplementationOnce(() => secondGate.promise);
-    await w.render();
-    await type("example.org");
+    expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+      "Couldn’t open this page. Try again.",
+    );
+    expect(container.querySelector("input")?.value).toBe("example.com");
+    expect(state.alert).not.toHaveBeenCalled();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    // Return tries again, and the words that failed go with the page they were about.
     await submit();
-    const secondTabId = createSpy.mock.calls[1]![0].tabId;
-    await act(async () => {
-      void closeOnPhone(w.host, BrowserSurfaceIdSchema.parse(secondTabId));
-      secondGate.reject(new Error("aborted after deliberate close"));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(alertSpy).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-role="action-line"]')).toBeNull();
   } finally {
-    alertSpy.mockRestore();
     await act(async () => detach());
     await manager.dispose();
   }
 });
 
-it("clears a new address on Android without dropping focus, the selected profile or opening a tab", async () => {
-  const { Platform } = await import("react-native");
-  const previous = Platform.OS;
-  Object.assign(Platform, { OS: "android" });
-  try {
-    const w = await setup();
-    const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
-    w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
-    await w.render({});
-    const input = container.querySelector("input")!;
-    await type("example.org");
-    await press("Clear search");
-    expect(document.activeElement).toBe(input);
-    expect(input.value).toBe("");
-    expect(container.querySelector('[data-testid="new-tab-results"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
-    await submit();
-    expect(w.open).not.toHaveBeenCalled();
-  } finally {
-    Object.assign(Platform, { OS: previous });
-  }
+it("clears what was typed without dropping the keyboard or the chosen profile", async () => {
+  const w = await setup();
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
+  await w.render();
+  const input = container.querySelector("input")!;
+  await type("example.org");
+  await press("Clear search");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("");
+  expect(container.querySelector('[data-testid^="search-section:"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  await submit();
+  expect(w.open).not.toHaveBeenCalled();
 });
 
-it("shows and reads an untitled page's address only once when offering to switch", async () => {
+it("switches to an open tab whose computer is offline, which says so on its own screen", async () => {
+  const w = await setup();
+  const coffee = [...w.snapshot.tabs.rows.values()].find(
+    ({ title }) => title === "Coffee shortlist",
+  )!;
+  w.host.patchLocalTab(coffee.tabId, { state: "unavailable" });
+  await w.render();
+  await type("coffee");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="search-row:tab"]')!.click(),
+  );
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: { arrival: "card", deploymentId: "deployment", tabId: coffee.tabId },
+    },
+  });
+});
+
+it("names an untitled page by its address, then its site", async () => {
   const w = await setup();
   const url = "https://example.org/";
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
   await w.openTab({ kind: "page", profileId: BrowserProfileIdSchema.parse(work.id), url });
   await w.render();
   await type(url);
-  const row = container.querySelector('[data-testid="omnibox-row:tab"]')!;
-  expect(row.getAttribute("aria-label")).toBe(`${url}, Switch to tab`);
-  expect(row.textContent?.split(url)).toHaveLength(2);
+  const row = container.querySelector('[data-testid="search-row:tab"]')!;
+  expect(row.getAttribute("aria-label")).toBe(`${url}, example.org, Switch to tab`);
 });
 
-it("switches to an already-open tab on Return when its exact address is typed", async () => {
+it("opens the address typed on Return, with a tab already there offered under it", async () => {
   const w = await setup();
+  const url = "https://example.org/";
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  await w.openTab({ kind: "page", profileId: BrowserProfileIdSchema.parse(work.id), url });
+  w.open.mockClear();
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
   await w.render();
-  const openPage = [...w.snapshot.tabs.rows.values()].find(
-    (tab) => tab.kind === "page" && tab.state !== "unavailable" && typeof tab.url === "string",
-  )!;
-  await type(openPage.url!);
-  const firstRow = container.querySelector<HTMLButtonElement>('[data-testid^="omnibox-row:"]')!;
-  expect(firstRow.getAttribute("aria-label")).toContain("Switch to tab");
+  await type("example.org");
+  expect(found()).toEqual({ Website: ["example.org"], "Open Tabs": [url] });
   await submit();
-  expect(w.open).not.toHaveBeenCalled();
-  expect(state.dispatch.mock.calls).toEqual([
-    [
-      {
-        type: "REPLACE",
-        payload: {
-          name: "WorkspaceBrowser",
-          params: { arrival: "new-tab", deploymentId: "deployment", tabId: openPage.tabId },
-        },
-      },
-    ],
-  ]);
+  expect(w.open).toHaveBeenCalledOnce();
 });
 
-it("keeps the profile a person began typing with, and says why when its computer went offline", async () => {
-  const w = await setup({ choice: null });
+/** Lets a case take the Mac mini, where Work lives, offline once search is drawn. */
+function macMini(w: Awaited<ReturnType<typeof setup>>) {
   const listeners = new Set<() => void>();
   const subscribe = w.host.subscribe.bind(w.host);
   vi.spyOn(w.host, "subscribe").mockImplementation((listener) => {
@@ -1796,28 +2051,43 @@ it("keeps the profile a person began typing with, and says why when its computer
       off();
     };
   });
-  await w.render();
-  await type("example.com");
-  const offline = {
-    ...w.snapshot,
-    browserPlacements: w.snapshot.browserPlacements.map((placement) =>
-      placement.label === "Mac mini" ? { ...placement, available: false } : placement,
-    ),
-    machines: w.snapshot.machines.map((machine) =>
-      machine.name === "Mac mini" ? { ...machine, status: "offline" as const } : machine,
-    ),
+  return {
+    goesOffline: () => {
+      const offline = {
+        ...w.snapshot,
+        browserPlacements: w.snapshot.browserPlacements.map((placement) =>
+          placement.label === "Mac mini" ? { ...placement, available: false } : placement,
+        ),
+        machines: w.snapshot.machines.map((machine) =>
+          machine.name === "Mac mini" ? { ...machine, status: "offline" as const } : machine,
+        ),
+      };
+      vi.spyOn(w.host, "getSnapshot").mockImplementation(() => offline);
+      return act(async () => {
+        for (const listener of listeners) listener();
+      });
+    },
   };
-  vi.spyOn(w.host, "getSnapshot").mockImplementation(() => offline);
-  await act(async () => {
-    for (const listener of listeners) listener();
-  });
-  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
-  await submit();
-  expect(w.open).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
-    "Work is on Mac mini, which is offline.",
-  );
-});
+}
+
+it.each(["began typing with", "picked"])(
+  "keeps the profile a person %s, and says why when its computer went offline",
+  async (how) => {
+    const w = await setup(how === "picked" ? {} : { choice: null });
+    const mac = macMini(w);
+    await w.render();
+    if (how === "picked") await press("Work · Mac mini");
+    else await type("example.com");
+    await mac.goesOffline();
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    if (how === "picked") await type("example.com");
+    await submit();
+    expect(w.open).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+      "Work is on Mac mini, which is offline.",
+    );
+  },
+);
 
 it("browses with what is online when the chosen profile's computer is offline, keeping the choice", async () => {
   const w = await setup();
@@ -1825,6 +2095,12 @@ it("browses with what is online when the chosen profile's computer is offline, k
   w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: travel.id });
   await w.render();
   expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  // Its item says where it lives and why it can't be chosen.
+  const item = [...container.querySelectorAll<HTMLButtonElement>("[data-native-menu] button")].find(
+    ({ textContent }) => textContent!.startsWith("Travel"),
+  )!;
+  expect(item.disabled).toBe(true);
+  expect(item.title).toMatch(/^Travel is on .+, which is offline\.$/u);
   await type("example.com");
   await submit();
   expect(w.open).toHaveBeenCalledOnce();
@@ -1846,13 +2122,11 @@ it.each(["edit", "profile"])(
     await submit();
     await submit();
     expect(w.open).toHaveBeenCalledOnce();
-    expect(container.querySelectorAll('[data-role="progressbar"]')).toHaveLength(1);
-    expect(
-      container.querySelector('button[data-testid="omnibox-row:address"]:disabled'),
-    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="search-typed"] i')).not.toBeNull();
+    expect(container.querySelector('button[data-testid="search-typed"]:disabled')).not.toBeNull();
     if (change === "edit") await type("example.org");
     else await press("Work · Mac mini");
-    expect(container.querySelector('[data-role="progressbar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="search-typed"] i')).toBeNull();
     const second = Promise.withResolvers<Tab>();
     w.open.mockReturnValueOnce(second.promise);
     await submit();
@@ -1862,9 +2136,8 @@ it.each(["edit", "profile"])(
       else first.reject(new Error("Previous browser offline"));
     });
     expect(container.querySelector('[data-role="action-line"]')).toBeNull();
-    expect(container.querySelectorAll('[data-role="progressbar"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="search-typed"] i')).not.toBeNull();
     expect(state.dispatch).not.toHaveBeenCalled();
-    expect(state.dismissKeyboard).not.toHaveBeenCalled();
     expect(container.querySelector("input")?.value).toBe(
       change === "edit" ? "example.org" : "example.com",
     );
@@ -1872,32 +2145,6 @@ it.each(["edit", "profile"])(
     expect(state.dispatch).toHaveBeenCalledOnce();
   },
 );
-
-it("invalidates an in-flight open on blur even if New tab regains focus before it resolves", async () => {
-  const w = await setup();
-  const deferred = Promise.withResolvers<Tab>();
-  const created = [...w.host.getSnapshot().tabs.rows.values()][0]!;
-  w.open.mockImplementationOnce(() => deferred.promise);
-
-  await w.render();
-  await type("example.com");
-  await submit();
-  expect(w.open).toHaveBeenCalledTimes(1);
-
-  // Blur invalidates the in-flight open token immediately; refocusing before resolution must not
-  // let the stale open replace the screen.
-  await act(async () => {
-    state.focused = false;
-    for (const listener of state.blurListeners) listener();
-    state.focused = true;
-  });
-  await act(async () => {
-    deferred.resolve(created);
-    await Promise.resolve();
-  });
-
-  expect(state.dispatch).not.toHaveBeenCalled();
-});
 
 it("preconnects native media only on webpage submit, never speculatively on keystrokes", async () => {
   const { registerMobileMediaHost } = await import("../browser/media-host-registry.js");
@@ -1937,4 +2184,89 @@ it("preconnects native media only on webpage submit, never speculatively on keys
     if (prevExpo === undefined) delete g.expo;
     else g.expo = prevExpo;
   }
+});
+
+describe("Google's suggestions", () => {
+  const suggest = (host: MockHostClient, rows: (query: string) => readonly string[]) => {
+    const asked = vi.fn(async ({ query }: { query: string }) => ({
+      data: [...rows(query)],
+      ok: true as const,
+    }));
+    Object.defineProperty(host.rpc, "browser.searchSuggestions.get", { value: asked });
+    return asked;
+  };
+  const bank = ["hotels", "home depot", "homewood suites", "how to boil an egg", "hulu"];
+
+  it("stand under what was typed, then a few pages from history, then open tabs", async () => {
+    const w = await setup({ choice: null });
+    visited(
+      w,
+      ["hotels.example", "house.example", "horse.example", "hood.example"].map((site) => [
+        "Personal",
+        `https://${site}/`,
+      ]),
+    );
+    suggest(w.host, (query) => bank.filter((row) => row.startsWith(query)));
+    await w.render();
+    await type("ho");
+    await waitFor(() => found()["Google Suggestions"]!.length > 1, "suggestions came");
+    expect(found()).toEqual({
+      "Google Suggestions": ["ho", ...bank.filter((row) => row.startsWith("ho"))],
+      History: ["hotels.example", "house.example", "horse.example"],
+    });
+    // The arrow puts a suggestion in the field and goes nowhere.
+    await press("Put home depot in the search field");
+    expect(container.querySelector("input")!.value).toBe("home depot");
+    expect(w.open).not.toHaveBeenCalled();
+    await submit();
+    expect(w.open.mock.calls.at(-1)![0]).toMatchObject({
+      url: "https://www.google.com/search?q=home%20depot",
+    });
+  });
+
+  it("are never asked for one word with a slash, a whole address or part of one", async () => {
+    const w = await setup();
+    const asked = suggest(w.host, () => bank);
+    await w.render();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const text of ["intranet/pay", "intranet/payroll", "intranet/payroll ", "payroll"]) {
+        await type(text);
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(asked.mock.calls).toEqual([[{ query: "payroll" }]]);
+  });
+
+  it("come after open tabs in a search from Tabs", async () => {
+    const w = await setup();
+    suggest(w.host, () => ["coffee near me"]);
+    await w.render({ tabs: true });
+    await type("coffee");
+    await waitFor(() => "Google Suggestions" in found(), "suggestions came");
+    expect(Object.keys(found()).slice(0, 3)).toEqual([
+      "Google Search",
+      "Open Tabs",
+      "Google Suggestions",
+    ]);
+    expect(found()["Open Tabs"]).toEqual(["Coffee shortlist"]);
+  });
+
+  it("are not asked for once the person turns them off, and search works without them", async () => {
+    const w = await setup();
+    const asked = suggest(w.host, () => bank);
+    w.host.browserPreferences.showSearchSuggestions = false;
+    await w.render();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await type("coffee");
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(asked).not.toHaveBeenCalled();
+    expect(found()).toEqual({ "Google Search": ["coffee"], "Open Tabs": ["Coffee shortlist"] });
+  });
 });

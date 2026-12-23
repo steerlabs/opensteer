@@ -1,3 +1,5 @@
+import type { ClientConnection } from "@opensteer/client/connections";
+import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useMemo, type ReactElement, type ReactNode } from "react";
 import { I18nManager, Platform, Pressable, StyleSheet, View } from "react-native";
@@ -10,8 +12,10 @@ import {
 } from "../theme.js";
 import { NativeMenu, type NativeMenuSection } from "../thread/composer-menu.js";
 import { barGlassInset, barItemWidth, useBarTitleWidth } from "../ui/bar-title.js";
+import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { useLiquidGlass } from "../ui/glass.js";
 import { AppText } from "../ui/primitives.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 import { Symbol } from "../ui/symbol.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 
@@ -30,6 +34,7 @@ export type SetTabHeader = (options: NativeStackNavigationOptions | null) => voi
 interface TitleProps {
   readonly label: string;
   readonly count: number;
+  readonly connection: ClientConnection;
   readonly groupColor?: string | undefined;
   readonly onBack?: (() => void) | undefined;
 }
@@ -41,10 +46,10 @@ export function TabHeading(
     readonly action: ReactElement | null;
   },
 ): ReactNode {
-  const { action, count, label, groupColor, onBack, onHeaderChange } = props;
+  const { action, connection, count, label, groupColor, onBack, onHeaderChange } = props;
   const title = useMemo(
-    () => ({ count, label, groupColor, onBack }),
-    [count, label, groupColor, onBack],
+    () => ({ connection, count, label, groupColor, onBack }),
+    [connection, count, label, groupColor, onBack],
   );
   useLayoutEffect(() => {
     onHeaderChange?.({
@@ -84,13 +89,55 @@ function StackTitle({
   );
 }
 
+/**
+ * The Home still being tried is said on a second line, as under a task's title: floating, it would
+ * cover the first card and its Close. It opens the connection's details, where Retry is.
+ */
 function Title({
+  connection,
+  ...name
+}: TitleProps & { readonly stackWidth?: number }): ReactElement {
+  const navigation = useNavigation();
+  const status = useBarConnectionStatus(connection);
+  useConnectionInBar(connection);
+  return (
+    <>
+      <Name {...name} short={status !== null} />
+      {status === null ? null : (
+        <Pressable
+          accessibilityHint="Opens connection details."
+          accessibilityLabel={status.label}
+          accessibilityRole="button"
+          hitSlop={{ bottom: space[12], left: space[8], right: space[8] }}
+          onPress={() => navigation.navigate("ConnectionDetails", { session: "tasks" })}
+          style={({ pressed }) => pressed && styles.pressed}
+        >
+          <AppText
+            maxFontSizeMultiplier={headerFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            tone="muted"
+          >
+            {status.label}
+          </AppText>
+        </Pressable>
+      )}
+    </>
+  );
+}
+
+function Name({
   count,
   label,
   groupColor,
   onBack,
+  short,
   stackWidth,
-}: TitleProps & { readonly stackWidth?: number }): ReactElement {
+}: Omit<TitleProps, "connection"> & {
+  /** A line stands under it: the two share the bar's height, and Back reaches up instead. */
+  readonly short: boolean;
+  readonly stackWidth?: number;
+}): ReactElement {
   const fontScaleLimit = stackWidth === undefined ? controlFontScaleLimit : headerFontScaleLimit;
   const summary = `${label}, ${count} ${count === 1 ? "tab" : "tabs"}`;
   const words = (
@@ -123,7 +170,8 @@ function Title({
         accessibilityLabel={`Back to Tabs, ${summary}`}
         accessibilityRole="button"
         onPress={onBack}
-        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        hitSlop={short ? backSlop : undefined}
+        style={({ pressed }) => [styles.row, short && styles.short, pressed && styles.pressed]}
       >
         <Symbol name={chevron} size={13} tint={groupColor ?? color.textSoft} weight="semibold" />
         {words}
@@ -131,14 +179,15 @@ function Title({
     );
   }
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, short && styles.short]}>
       {onBack ? (
         <Pressable
           accessibilityHint="Shows every tab"
           accessibilityLabel="Tabs"
           accessibilityRole="button"
           onPress={onBack}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+          hitSlop={short ? backSlop : undefined}
+          style={({ pressed }) => [styles.back, short && styles.short, pressed && styles.pressed]}
         >
           <Symbol name={chevron} size={13} tint={color.textSoft} weight="semibold" />
           <AppText maxFontSizeMultiplier={fontScaleLimit} role="caption" tone="soft">
@@ -151,7 +200,7 @@ function Title({
         accessible
         accessibilityRole="header"
         accessibilityLabel={summary}
-        style={[styles.row, styles.shrink]}
+        style={[styles.row, short && styles.short, styles.shrink]}
       >
         {words}
       </View>
@@ -248,7 +297,10 @@ export function tabFilterHeading({
   return { label, action };
 }
 
+const backSlop = { left: space[8], right: space[8], top: space[12] };
+
 const styles = StyleSheet.create({
+  short: { minHeight: 0 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
   inlineTitle: { flex: 1, minWidth: 0 },
   shrink: { flexShrink: 1, minWidth: 0 },

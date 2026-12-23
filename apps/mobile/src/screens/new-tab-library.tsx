@@ -357,17 +357,24 @@ function PhoneArt(): ReactNode {
 }
 
 /** A section's quiet name over its tiles: Favorites, Recent, Apps and devices. */
-export function ShelfHeading(props: { readonly children: string }): ReactNode {
+export function ShelfHeading(props: {
+  readonly children: string;
+  /** Stands at the end of its line. */
+  readonly trailing?: ReactNode;
+}): ReactNode {
   return (
-    <View accessibilityRole="header" style={styles.heading} testID="new-tab-heading">
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        role="secondaryMedium"
-        style={styles.headingText}
-      >
-        {props.children}
-      </AppText>
+    <View style={styles.heading}>
+      <View accessibilityRole="header" style={styles.headingWords} testID="new-tab-heading">
+        <AppText
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          role="secondaryMedium"
+          style={styles.headingText}
+        >
+          {props.children}
+        </AppText>
+      </View>
+      {props.trailing}
     </View>
   );
 }
@@ -388,7 +395,7 @@ const styles = StyleSheet.create({
     top: 0,
   },
   centred: { textAlign: "center" },
-  compact: { borderRadius: radius.sm, height: 32, width: 32 },
+  compact: { borderRadius: radius.sm, height: 30, width: 30 },
   compactFavicon: { borderRadius: 3, height: 18, width: 18 },
   corner: {
     alignItems: "center",
@@ -426,8 +433,16 @@ const styles = StyleSheet.create({
     rowGap: space[12],
   },
   name: { fontSize: 12.5, fontWeight: "500", lineHeight: nameLine },
-  heading: { marginBottom: space[12], paddingHorizontal: libraryInset },
+  heading: {
+    alignItems: "center",
+    columnGap: space[12],
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: space[12],
+    paddingHorizontal: libraryInset,
+  },
   headingText: { fontWeight: "600", letterSpacing: -0.2 },
+  headingWords: { flexShrink: 1 },
   light: { backgroundColor: color.faviconBacking },
   pressed: { opacity: 0.72, transform: [{ scale: 0.94 }] },
   squircle: {

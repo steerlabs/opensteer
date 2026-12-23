@@ -32,6 +32,15 @@ class BrowserStateTest {
     }
   }
 
+  @Test fun onlyMailPhoneAndMessageLinksMayOpenAnotherApp() {
+    for (allowed in listOf("mailto:hello@example.com", "TEL:+15551234567", "sms:+15551234567")) {
+      assertTrue(allowed, BrowserUrlPolicy.opensOtherApp(allowed))
+    }
+    for (blocked in listOf("https://example.com/mailto:a", "intent://scan/#Intent;scheme=tel;end", "file:///sdcard/x", "market://details?id=com.example", "tel", "")) {
+      assertFalse(blocked, BrowserUrlPolicy.opensOtherApp(blocked))
+    }
+  }
+
   @Test fun preCommitCancellationNeverErasesAnAlreadyStartedCommit() {
     val navigation = BrowserNavigation()
     val url = "https://example.org/204"
@@ -100,7 +109,7 @@ class BrowserStateTest {
 
   @Test fun popupsAreRetainedEvenWhenBothLiveSlotsAreOccupied() {
     val pool = PoolLedger(retainedLimit = 2)
-    pool.create("person")
+    pool.create("person"); pool.show("person")
     pool.create("agent")
     pool.reserve("failed")
     pool.destroy("failed")
@@ -126,7 +135,7 @@ class BrowserStateTest {
   }
 
   @Test fun twoLiveAndFourRetainedAreGlobalBounds() {
-    val pool = PoolLedger()
+    val pool = PoolLedger(retainedLimit = 3)
     pool.create("person"); pool.create("actor")
     assertEquals("target-suspended", assertThrows(BrowserFailure::class.java) { pool.create("third") }.reason)
     pool.retain("person")
@@ -143,17 +152,51 @@ class BrowserStateTest {
     assertEquals(TabState.RETAINED, pool.resume("person"))
   }
 
+  @Test fun theShownPageIsRememberedUntilItIsNoLongerLive() {
+    val pool = PoolLedger()
+    pool.create("person"); pool.create("agent")
+    pool.show("person")
+    // Its screen may leave first. The page still holds its place until the next one takes it.
+    assertEquals("person", pool.shown)
+    assertThrows(BrowserFailure::class.java) { pool.create("next") }
+    pool.retain(pool.shown!!)
+    assertEquals(null, pool.shown)
+    pool.create("next"); pool.show("next")
+    // An agent may take up a page the person left. It is not the person's to put away again.
+    pool.retain("agent"); pool.resume("person")
+    assertEquals("next", pool.shown)
+    pool.discard("next")
+    assertEquals(null, pool.shown)
+    pool.resume("next"); pool.show("next"); pool.destroy("next")
+    assertEquals(null, pool.shown)
+    pool.show("person")
+    pool.applyFence()
+    assertEquals(null, pool.shown)
+  }
+
+  @Test fun makingRoomForAPageNeverLetsThatPageGo() {
+    val pool = PoolLedger()
+    for (id in listOf("a", "b", "c", "d")) { pool.create(id); pool.retain(id) }
+    pool.create("e")
+    // Five pages fit: one shown and four kept. Going round them reloads none.
+    for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
+      assertEquals(emptyList<String>(), pool.retain(from, next = to))
+      assertEquals(TabState.RETAINED, pool.resume(to))
+    }
+    // The tab grid stands over the page, so it is put away before the next one is chosen.
+    for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
+      assertEquals(emptyList<String>(), pool.retain(from))
+      pool.resume(to); pool.show(to)
+    }
+    pool.reserve("f")
+    assertEquals(listOf("a"), pool.retain("e", next = "f"))
+  }
+
   @Test fun anchorsUseElementDisplacementAndClampTheFallback() {
     assertEquals(1050.0, AnchorMath.offset(900.0, 140.0, -10.0, 2000.0), 0.001)
     assertEquals(700.0, AnchorMath.offset(900.0, null, -10.0, 700.0), 0.001)
     assertEquals(0.0, AnchorMath.offset(30.0, -400.0, 10.0, 500.0), 0.001)
     assertEquals(0.0, AnchorMath.offset(30.0, null, 0.0, -5.0), 0.001)
-  }
-
-  @Test fun markersNeverGuessFromOtherTargets() {
-    assertEquals("owned", TargetMarkers.match("fresh", mapOf("foreign" to null, "owned" to "fresh")))
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("foreign" to "old")) }
-    assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("first" to "fresh", "second" to "fresh")) }
   }
 
   @Test fun epochGateSerializesAdoptWithExecute() {

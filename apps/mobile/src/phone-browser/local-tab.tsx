@@ -202,7 +202,6 @@ export function LocalPhoneTab(props: {
         snapshot.session !== "authenticated" ||
         row?.kind !== "page" ||
         row.state === "unavailable" ||
-        row.unavailableCode ||
         row.loading ||
         row.pendingUrl ||
         row.navigationError ||
@@ -365,7 +364,8 @@ export function LocalPhoneTab(props: {
   useLayoutEffect(() => {
     if (!shown || slice.mount) setFailed(null);
   }, [shown, slice.mount]);
-  if (!ready) return status("This tab could not open.");
+  // Its page has just ended here, and the screen around it is about to say what follows.
+  if (!ready) return null;
   return (
     <>
       <PhoneBrowserTabHost

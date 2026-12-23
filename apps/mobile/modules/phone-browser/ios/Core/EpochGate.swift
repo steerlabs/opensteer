@@ -20,6 +20,7 @@ public enum BrowserRefusal: String, Error {
   case dialogOpen = "dialog-open"
   case outcomeUnknown = "outcome-unknown"
   case forbidden = "forbidden"
+  case hostNotReady = "host-not-ready"
 }
 
 public final class EpochGate: @unchecked Sendable {

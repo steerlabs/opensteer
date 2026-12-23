@@ -172,6 +172,18 @@ integration.sequential("thread input queue promotion", () => {
           threadId: thread.id,
         });
         bindingGeneration = binding.bindingGeneration;
+        // An engine names its conversation before it starts answering.
+        if (phase === "running")
+          await store.bindProviderSession({
+            bindingGeneration,
+            harnessInstanceId: harness.id,
+            providerSessionId: binding.providerSessionId,
+            providerSessionReference: `${suffix}-native`,
+            runId: initial.run.id,
+            runnerBootId,
+            runnerId,
+            threadId: thread.id,
+          });
       }
       if (phase === "running") {
         await store.commitRunnerEvent({
@@ -639,6 +651,39 @@ integration.sequential("thread input queue promotion", () => {
         to: "native",
       });
     });
+
+    it.for([
+      { moved: true, says: { kind: "handoff", from: "native", to: "native" } },
+      { moved: false, says: undefined },
+    ])(
+      "after a Run whose engine never named its conversation, says an account changed only if it did (moved: $moved)",
+      async ({ moved, says }, { storeFixture }) => {
+        const { database, fixture, queued, store } = storeFixture;
+        const f = await fixture("unnamed");
+        await database
+          .updateTable("providerSessions")
+          .set({ providerSessionReference: null })
+          .where("threadId", "=", f.thread.id)
+          .execute();
+        if (moved)
+          await store.updateThreadExecutionSelection({
+            continuation: { expectedProviderSessionId: f.initial.run!.providerSessionId },
+            continuationIdentity: otherLogin,
+            harnessInstanceId: (await account(storeFixture, f, "Work", otherLogin)).id,
+            idempotencyKey: "move",
+            modelSelection,
+            requestedBy: f.userId,
+            threadId: f.thread.id,
+          });
+        await queued(f, "next");
+        const { run, context } = await startNext(storeFixture, f);
+        expect(run.providerSessionId).not.toBe(f.initial.run!.providerSessionId);
+        expect(run.reportContext?.executionChange).toEqual(says);
+        expect(context.initialContext?.messages.map(({ id }) => id)).toContain(
+          f.initial.message.id,
+        );
+      },
+    );
 
     it("moves the session to another account signed in to the same provider identity", async ({
       storeFixture,
@@ -5448,6 +5493,48 @@ integration.sequential("thread input queue promotion", () => {
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
   });
+
+  it.for([
+    { failure: undefined, ends: { failure: null, status: "interrupted" } },
+    {
+      failure: "The AI engine could not be started.",
+      ends: {
+        failure: expect.objectContaining({ message: "The AI engine could not be started." }),
+        status: "failed",
+      },
+    },
+  ])(
+    "ends a call that cannot wait for another try, saying why when the Host failed ($failure)",
+    async ({ ends, failure }, { storeFixture }) => {
+      const { database, fixture, store } = storeFixture;
+      const f = await fixture("voice-retry", { phase: "queued" });
+      const call = await store.startVoiceCall({
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harness.id,
+        ownerId: f.userId,
+        sessionId: randomUUID(),
+      });
+      if (call.busy) throw new Error("Expected idle voice thread");
+      const execute = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", call.runId)
+        .where("type", "=", "run.execute")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(execute.id, "voice-retry");
+      await store.retryCommand(execute.id, new Error("private"), {
+        failure,
+        provenNotStarted: true,
+      });
+      await expect(
+        database
+          .selectFrom("runs")
+          .select(["failure", "status"])
+          .where("id", "=", call.runId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual(ends);
+    },
+  );
 
   it("requeues a batchedInExecute steer cleanly when retrying a bound voice Run with provenNotStarted", async ({
     storeFixture,
