@@ -975,6 +975,13 @@ class StatementOrigin {
     return this.#stack;
   }
 }
+function exemptLoneStatement(sql: string, issuer: StatementOrigin): boolean {
+  // The Host holds the deployment lease and has not begun serving browser work.
+  return (
+    sql.startsWith("update browser_sessions b") &&
+    issuer.stack.includes("recoverConnectionCdpAttempts")
+  );
+}
 async function checked(
   client: Client,
   config: QueryConfig,
@@ -1079,7 +1086,8 @@ async function checked(
     if (
       locksRows(statementTokens) &&
       !issuer.fromMigration &&
-      (productScope.getStore() || issuer.fromProduct)
+      (productScope.getStore() || issuer.fromProduct) &&
+      !exemptLoneStatement(sql, issuer)
     ) {
       // A lone statement is a transaction of its own, and locks its rows like any other.
       await checked(client, { text: "begin" }, issuer);

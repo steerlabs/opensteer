@@ -1378,6 +1378,8 @@ export async function recordReconciledConnectionCdpAttempt(
 export async function recoverConnectionCdpAttempts(
   database: Kysely<DatabaseSchema>,
 ): Promise<void> {
+  // Startup only. The Host holds the deployment authority lease and has not started
+  // serving browser work yet, so no other Host or live session writer competes here.
   await sql`update browser_sessions b
     set standard_cdp_attempts = (
       select jsonb_object_agg(id, case when not (witness ? 'connectionId') or witness ?| array['terminalEvidenceAt', 'contactLostAt']
