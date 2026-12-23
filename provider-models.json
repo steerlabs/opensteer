@@ -1,0 +1,578 @@
+{
+  "version": 2,
+  "updatedAt": "2026-12-21T19:30:00.002Z",
+  "providers": {
+    "codex": {
+      "defaultModel": "gpt-6.3-astra",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "shortName": "Astra 6.3",
+          "aliases": ["astra", "astra-6.3"],
+          "minVersion": "0.177.3"
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol",
+          "shortName": "Sol 6.2",
+          "aliases": ["sol", "sol-6.2"]
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "shortName": "Terra 6.1",
+          "aliases": ["terra", "terra-6.1"]
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "shortName": "Luna 6",
+          "aliases": ["luna", "luna-6"],
+          "minVersion": "0.155.0"
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "name": "GPT-6.2 Astra",
+          "shortName": "Astra 6.2",
+          "aliases": ["astra-6.2"],
+          "legacy": true
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "name": "GPT-6.1 Sol",
+          "shortName": "Sol 6.1",
+          "aliases": ["sol-6.1"],
+          "legacy": true,
+          "minVersion": "0.153.0"
+        },
+        {
+          "id": "gpt-6-astra",
+          "name": "GPT-6 Astra",
+          "shortName": "Astra 6",
+          "aliases": ["astra-6"],
+          "legacy": true,
+          "minVersion": "0.153.0"
+        },
+        {
+          "id": "gpt-6-sol",
+          "name": "GPT-6 Sol",
+          "shortName": "Sol 6",
+          "aliases": ["sol-6"],
+          "legacy": true
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "name": "GPT-5.6 Sol",
+          "shortName": "GPT-5.6 Sol",
+          "aliases": ["sol-5.6"],
+          "legacy": true
+        },
+        {
+          "id": "gpt-5.6-terra",
+          "name": "GPT-5.6 Terra",
+          "shortName": "GPT-5.6 Terra",
+          "aliases": ["terra-5.6"],
+          "legacy": true
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "name": "GPT-5.6 Luna",
+          "shortName": "GPT-5.6 Luna",
+          "aliases": ["luna-5.6"],
+          "legacy": true
+        },
+        { "id": "gpt-5.5", "name": "GPT-5.5", "shortName": "GPT-5.5", "legacy": true },
+        {
+          "id": "gpt-5.4-mini",
+          "name": "GPT-5.4 Mini",
+          "shortName": "GPT-5.4 Mini",
+          "aliases": ["mini-5.4"],
+          "legacy": true
+        },
+        {
+          "id": "gpt-5.3-codex-spark",
+          "name": "GPT-5.3 Codex Spark",
+          "shortName": "Spark",
+          "aliases": ["spark"],
+          "legacy": true
+        }
+      ]
+    },
+    "claude": {
+      "defaultModel": "claude-opus-5-6",
+      "models": [
+        {
+          "id": "claude-opus-5-6",
+          "name": "Claude Opus 5.6",
+          "shortName": "Opus 5.6",
+          "aliases": ["opus", "opus-5.6", "claude-opus-5.6"],
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-6",
+          "name": "Claude Sonnet 5.6",
+          "shortName": "Sonnet 5.6",
+          "aliases": ["sonnet", "sonnet-5.6", "claude-sonnet-5.6"],
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "shortName": "Opus 5.5",
+          "aliases": ["opus-5.5", "claude-opus-5.5"],
+          "minVersion": "2.1.280",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" },
+            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "shortName": "Sonnet 5.5",
+          "aliases": ["sonnet-5.5", "claude-sonnet-5.5"],
+          "minVersion": "2.1.284",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Claude Fable 5.2",
+          "shortName": "Fable 5.2",
+          "aliases": ["fable", "fable-5.2", "claude-fable-5.2"],
+          "minVersion": "2.1.321",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" },
+            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-fable-5-1",
+          "name": "Claude Fable 5.1",
+          "shortName": "Fable 5.1",
+          "aliases": ["fable-5.1", "claude-fable-5.1"],
+          "legacy": true,
+          "minVersion": "2.1.257",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-fable-5",
+          "name": "Claude Fable 5",
+          "shortName": "Fable 5",
+          "legacy": true,
+          "minVersion": "2.1.169",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-opus-5",
+          "name": "Claude Opus 5",
+          "shortName": "Opus 5",
+          "aliases": ["opus-5", "claude-opus-5.0", "claude-opus-5-0"],
+          "legacy": true,
+          "minVersion": "2.1.219",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" },
+            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-opus-4-8",
+          "name": "Claude Opus 4.8",
+          "shortName": "Opus 4.8",
+          "aliases": ["opus-4.8", "claude-opus-4.8"],
+          "legacy": true,
+          "minVersion": "2.1.154",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" },
+            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-opus-4-7",
+          "name": "Claude Opus 4.7",
+          "shortName": "Opus 4.7",
+          "aliases": ["opus-4.7", "claude-opus-4.7"],
+          "legacy": true,
+          "minVersion": "2.1.111",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "xhigh",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-opus-4-6",
+          "name": "Claude Opus 4.6",
+          "shortName": "Opus 4.6",
+          "aliases": ["opus-4.6", "claude-opus-4.6", "claude-opus-4-6-20251117"],
+          "legacy": true,
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            {
+              "defaultValue": "1m",
+              "id": "context",
+              "label": "Context Window",
+              "type": "select",
+              "values": [
+                { "label": "200k", "value": "200k" },
+                { "label": "1M", "value": "1m" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-opus-4-5",
+          "name": "Claude Opus 4.5",
+          "shortName": "Opus 4.5",
+          "legacy": true,
+          "contextWindow": 200000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5",
+          "name": "Claude Sonnet 5",
+          "shortName": "Sonnet 5",
+          "aliases": ["sonnet-5", "claude-sonnet-5.0", "claude-sonnet-5-0"],
+          "legacy": true,
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-sonnet-4-6",
+          "name": "Claude Sonnet 4.6",
+          "shortName": "Sonnet 4.6",
+          "aliases": ["sonnet-4.6", "claude-sonnet-4.6", "claude-sonnet-4-6-20251117"],
+          "legacy": true,
+          "contextWindow": 200000,
+          "options": [
+            {
+              "defaultValue": "high",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            {
+              "defaultValue": "200k",
+              "id": "context",
+              "label": "Context Window",
+              "type": "select",
+              "values": [
+                { "label": "200k", "value": "200k" },
+                { "label": "1M", "value": "1m" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "shortName": "Haiku 5.5",
+          "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"],
+          "releasedAt": "2026-10-07",
+          "minVersion": "2.1.293",
+          "contextWindow": 1000000,
+          "options": [
+            {
+              "defaultValue": "medium",
+              "id": "effort",
+              "label": "Reasoning",
+              "type": "select",
+              "values": [
+                { "label": "Low", "value": "low" },
+                { "label": "Medium", "value": "medium" },
+                { "label": "High", "value": "high" },
+                { "label": "Extra High", "value": "xhigh" },
+                { "label": "Max", "value": "max" }
+              ]
+            },
+            { "defaultValue": false, "id": "ultracode", "label": "Ultracode", "type": "toggle" }
+          ]
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "name": "Claude Haiku 4.5",
+          "shortName": "Haiku 4.5",
+          "aliases": ["haiku-4.5", "claude-haiku-4.5", "claude-haiku-4-5-20251001"],
+          "legacy": true,
+          "contextWindow": 200000,
+          "options": [
+            { "defaultValue": true, "id": "thinking", "label": "Thinking", "type": "toggle" }
+          ]
+        }
+      ]
+    },
+    "antigravity": {
+      "defaultModel": "gemini-3.8-flash-high",
+      "models": [
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "shortName": "Carbon",
+          "aliases": ["carbon"],
+          "releasedAt": "2026-11-10"
+        },
+        {
+          "id": "gemini-4-argon",
+          "name": "Gemini 4 Argon",
+          "shortName": "Argon",
+          "aliases": ["argon"]
+        },
+        { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "shortName": "3.8 Flash" },
+        {
+          "id": "gemini-3.8-flash-high",
+          "name": "Gemini 3.8 Flash (High)",
+          "shortName": "3.8 Flash"
+        },
+        {
+          "id": "gemini-3.8-flash-medium",
+          "name": "Gemini 3.8 Flash (Medium)",
+          "shortName": "3.8 Flash"
+        },
+        {
+          "id": "gemini-3.8-flash-low",
+          "name": "Gemini 3.8 Flash (Low)",
+          "shortName": "3.8 Flash"
+        },
+        {
+          "id": "gemini-3.7-flash-high",
+          "name": "Gemini 3.7 Flash (High)",
+          "shortName": "3.7 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.7-flash-medium",
+          "name": "Gemini 3.7 Flash (Medium)",
+          "shortName": "3.7 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.7-flash-low",
+          "name": "Gemini 3.7 Flash (Low)",
+          "shortName": "3.7 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.6-flash-high",
+          "name": "Gemini 3.6 Flash (High)",
+          "shortName": "3.6 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.6-flash-medium",
+          "name": "Gemini 3.6 Flash (Medium)",
+          "shortName": "3.6 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.6-flash-low",
+          "name": "Gemini 3.6 Flash (Low)",
+          "shortName": "3.6 Flash",
+          "legacy": true
+        },
+        {
+          "id": "gemini-pro-agent",
+          "name": "Gemini 3.1 Pro (High)",
+          "shortName": "3.1 Pro",
+          "legacy": true
+        },
+        {
+          "id": "gemini-3.1-pro-low",
+          "name": "Gemini 3.1 Pro (Low)",
+          "shortName": "3.1 Pro",
+          "legacy": true
+        }
+      ]
+    }
+  }
+}
