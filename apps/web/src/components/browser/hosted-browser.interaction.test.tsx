@@ -167,6 +167,21 @@ it("restores a hosted page in the workspace without activating runtime media or 
   expect(wire.post).toHaveBeenCalledWith({ t: "reload", tabId: "one" });
 });
 
+it("says that the browser is opening while another one is awaited, though its tabs are known", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  expect(page.textContent).not.toContain("Opening your browser…");
+  open.mockResolvedValueOnce({ ok: true, data: { waiting: "starting" } });
+  await act(async () => receive({ t: "open", reason: "session" }));
+  await settle(50);
+  expect(browser.getSnapshot().tabs).toHaveLength(1);
+  expect(element(".browser-stage .place-state").textContent).toBe("Opening your browser…");
+  // It asks again by itself, and the words go when the new document has named its tabs.
+  await settle(1_100);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(wire.load).toHaveBeenCalledTimes(2);
+  expect(page.querySelector(".browser-stage .place-state")).toBeNull();
+});
+
 it("keeps the same person frame behind New tab, creates once on Enter and releases it with the workspace", async () => {
   const { page, open, browser } = await hostedWorkspace();
   const surface = page.querySelector("[data-live-page]")!;
