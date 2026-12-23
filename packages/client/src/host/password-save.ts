@@ -5,7 +5,8 @@ import type { BrowserPasswordSaveState } from "./browser-editing.js";
 
 /**
  * Asking to keep a login the person typed in Opensteer's browser, worded the
- * same on every surface. See docs/passwords.md#saving-for-people.
+ * same on every surface. Saving adds a login and never changes an existing
+ * one, and what an agent typed is never offered.
  */
 export const passwordSaveAction = "Save";
 export const passwordSaveDismissAction = "Not now";

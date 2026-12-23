@@ -1,11 +1,7 @@
 # Landing page display fonts
 
-The two WOFF2 files are subsets of the Fraunces variable faces in the workspace's
-Fontsource package. Both axes and all layout features are preserved. The remaining
-characters still use the original Fontsource faces. Keep the accompanying SIL Open
-Font License with the subsets.
-
-To regenerate after a font update, run this from the marketing app directory.
+Subsets of Fraunces from the workspace's Fontsource package. Keep the SIL Open Font
+License with them. To regenerate, run this from the marketing app directory.
 
 ```sh
 for style in normal italic; do

@@ -32,15 +32,16 @@ curl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/insta
 ```
 
 Or download it from [Releases](https://github.com/steerlabs/opensteer/releases). Open it and follow
-setup to sign in, connect Chrome and pair your phone.
+setup.
 
-**On Windows.** There's no download yet, so run it from source for now.
+**On Windows.** Download the installer from
+[Releases](https://github.com/steerlabs/opensteer/releases).
 
 **On a Linux server.** Run your own Home on one HTTPS hostname. See
 [Opensteer Home on Linux](deploy/home/README.md).
 
-**On a Cloud Computer.** If your Account offers a [Linux workspace](docs/linux-workspace.md),
-connect it from Settings. You can run an agent on Linux without setting up SSH.
+**On a Cloud Computer.** If your plan includes one, set it up in **Settings → Account → Cloud
+Computer**.
 
 **From source.** Install the Node and pnpm versions in [package.json](package.json), Go and
 Docker, then run
@@ -53,15 +54,9 @@ pnpm dev
 
 ## Documents
 
-- [What agents can use](docs/what-agents-can-use.md) explains Allow, Ask first and Don't allow.
-- [Point and ask](docs/point.md) explains how to send a selection to a new or running task.
-- [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
-  on purpose.
-- [Agent directory](docs/agent-directory.md): what "verified" means at consent.
-- [Passwords](docs/passwords.md), [AI engines](docs/ai-engines.md) and
-  [Plugin accounts](docs/plugin-accounts.md).
-- [Opensteer Home on Linux](deploy/home/README.md).
-- [Releases](docs/releases.md).
+- [Known limits](docs/known-limits.md): what can surprise you.
+- [Telemetry](docs/telemetry.md): what the Mac app sends, and how to turn it off.
+- [Releases](docs/releases.md)
 
 ## Contributing
 

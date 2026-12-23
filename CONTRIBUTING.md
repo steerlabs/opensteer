@@ -1,21 +1,14 @@
 # Contributing
 
-Use the tool versions in [package.json](package.json) and follow
-[README.md](README.md) for setup. Work on a branch and open a focused pull
-request on [steerlabs/opensteer](https://github.com/steerlabs/opensteer) with the
-problem, resulting behavior and validation. Reproduce bugs before changing code.
-The required `Check` must pass; pull requests are squash-merged.
+Follow the [README](README.md) to set up. Reproduce a bug before you fix it, and open a focused pull
+request that says what changed and which checks you couldn't run. `Check` must pass, and pull
+requests are squash-merged.
 
-`pnpm check:changed` runs the checks your diff affects and `pnpm check` runs them
-all; each script in `scripts/` explains itself with `--help`. Database-backed
-suites start through `pnpm test:integration`, which provides their databases.
-GUI journeys run in the supported macOS test environment. Say which checks you
-could not run.
+- `pnpm check:changed` runs what your diff affects, including integration tests.
+- `pnpm check` runs typecheck, build, lint, format checks and unit tests.
+- Each script in `scripts/` explains itself with `--help`.
 
-Documentation here describes the product and how to operate it. A rule for code
-lives in a test, a lint or a comment beside the code it governs.
-
-For a local macOS app without signing credentials, see the
-[Desktop contributor package](apps/desktop/README.md).
+Put a rule for code in a test, a lint or a comment beside that code. Write docs only for what the
+code, `--help` and the app can't say.
 
 By contributing, you agree your contribution is licensed under the MIT license.

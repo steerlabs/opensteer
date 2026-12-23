@@ -2504,7 +2504,9 @@ export const DesktopPointSubscriptionSchema = z
 export type DesktopPointSubscription = z.infer<typeof DesktopPointSubscriptionSchema>;
 export const DesktopPointEventSchema = z.strictObject({
   generation: z.uuid(),
+  /** Null when the pick is over: drop its preview. */
   crop: PointCropSchema.nullable(),
+  /** The floating panel's window name, for one `window.open("about:blank", panel)`. */
   panel: z.uuid().optional(),
   inWorkspace: z.boolean(),
 });

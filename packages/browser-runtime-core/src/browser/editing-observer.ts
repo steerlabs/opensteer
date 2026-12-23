@@ -141,7 +141,7 @@ export const personSaveSettleMs = 2_000;
 
 /**
  * A login a person submitted, read once in the private world. Its values
- * never enter an event, a log or the wire; see docs/passwords.md#saving-for-people.
+ * never enter an event, a log or the wire.
  */
 export interface PersonSaveSnapshot {
   /** The password fields it came from, as their edits were reported. */

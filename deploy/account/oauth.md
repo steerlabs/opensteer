@@ -1,21 +1,20 @@
 # Hosted Google OAuth
 
-[Account](account.yaml) loads the [provider registry](oauth-providers.json)
-and [Google rollout groups](oauth-google-rollout.json). Set both `_CLIENT_ID`
-and `_CLIENT_SECRET` for each enabled group in the runtime configuration.
+Account reads its provider registry from the runtime secret, not from
+[oauth-providers.json](oauth-providers.json). After editing that file:
 
-| Credential prefix                       | Project                    | Use                            |
-| --------------------------------------- | -------------------------- | ------------------------------ |
-| `OPENSTEER_GOOGLE_CALENDAR_MCP`         | `opensteer-prod`           | Calendar MCP                   |
-| `OPENSTEER_GOOGLE_APPS_MCP`             | `opensteer-apps-prod`      | Workspace MCP and Drive Picker |
-| `OPENSTEER_GOOGLE_APPS_REST`            | `opensteer-apps-prod`      | REST and Photos Picker         |
-| `OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED` | `opensteer-workspace-prod` | Restricted Workspace MCP       |
+1. Run the [registry tool](../../.github/scripts/account-oauth-registry.ts), which adds a new secret
+   version. `--dry-run` shows the change first.
+2. Update `ACCOUNT_RUNTIME_SECRET_VERSION` and `ACCOUNT_SECRET_PROVIDER_CLASS` together in the
+   `account` environment, then release.
+3. Check the provider list at `/v1/oauth-broker/metadata?version=5`.
 
-Dedicated Drive and Gmail MCP clients take precedence over the shared MCP client.
-Register each redirect at `/v1/oauth-broker/callback/<provider>` on the Account
-origin. The [registry tool](../../.github/scripts/account-oauth-registry.ts)
-supports `--dry-run`.
+Register `/v1/oauth-broker/callback/<provider>` on the Account origin with each provider. Each
+[rollout group](oauth-google-rollout.json) you enable needs its `_CLIENT_ID` and `_CLIENT_SECRET`.
 
-For a new runtime version, update `ACCOUNT_RUNTIME_SECRET_VERSION` and
-`ACCOUNT_SECRET_PROVIDER_CLASS` together in the `account` environment. Verify
-the provider list at `/v1/oauth-broker/metadata?version=5`.
+| Credential prefix                       | Google Cloud project       |
+| --------------------------------------- | -------------------------- |
+| `OPENSTEER_GOOGLE_CALENDAR_MCP`         | `opensteer-prod`           |
+| `OPENSTEER_GOOGLE_APPS_MCP`             | `opensteer-apps-prod`      |
+| `OPENSTEER_GOOGLE_APPS_REST`            | `opensteer-apps-prod`      |
+| `OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED` | `opensteer-workspace-prod` |

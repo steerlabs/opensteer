@@ -357,7 +357,7 @@ export const passwordsLoginPasswordMaxBytes = 4_096;
 /**
  * A login a person just typed into a page on this Mac, held by the broker in
  * memory until `save.commit`, `save.cancel` or `expiresAt`. Never prompts and
- * writes nothing. See docs/passwords.md#saving-for-people.
+ * writes nothing.
  */
 export const PasswordsBrokerSaveBeginParamsSchema = z.strictObject({
   transactionId: z.uuid(),

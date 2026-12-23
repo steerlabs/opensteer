@@ -61,7 +61,8 @@ Options:
   --regression-budget N     Allowed majority regressions against baseline (default: 0)
   -h, --help                Show this help
 
-See evals/agent-tools/README.md for case format and scoring details.`);
+Known limits: the memory cold-read pair uses hand-written Markdown, so it does not prove that one
+engine can read what another wrote. Erasure checks cannot see a file edit undone between two calls.`);
 } else {
   await main();
 }

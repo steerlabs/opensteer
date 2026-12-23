@@ -1,60 +1,28 @@
 # Known limits
 
-## Computers and tasks
+What can surprise you, and the app doesn't say.
 
-An Opensteer account has one main computer, a Mac or a Cloud Computer. Other devices
-connect through the same account. Each task runs on the computer chosen when it was
-created.
+## Agents
 
-Relative file links start in the task's working folder. Files in Agent home move
-with it when you change main computers. Links from before an earlier move may
-need updating if Opensteer did not record the original location. Other folders
-stay on the computer where the task ran. The computer holding the file must be
-online and the file must still be inside an authorized folder.
+- Agents from the ACP Registry, and local ACP commands, run as you with no sandbox. Install
+  only ones you trust.
+- When you approve a script that controls apps or a browser, you approve every change it makes.
+- "Read-only" is what a plugin's author says about a tool. Opensteer can't check it.
+- Agents that share a browser profile share its sign-ins.
+- Stopping an agent doesn't undo what it did, and a plugin with its own connection can keep
+  running. If an outcome is unknown, check it before you repeat the action.
+- Updating an engine in Settings can also change the CLI your terminal uses.
 
-Published HTML visuals and the local images they include are saved with the
-conversation. They can be viewed while the task computer is offline, as long
-as Home is reachable. They use inline scripts and styles. External images in
-Markdown load only when you choose to load them.
+## Passwords
 
-**Change main computer** transfers your Home. Keep both computers online until it
-finishes. Agents pause, running tasks stop and earlier tasks remain as history.
-The previous Mac stays connected as a device. Moving off a Cloud Computer deletes
-it and ends its subscription.
+- Logins and cards stay on the Mac that saved them (macOS 14 or later), with no sync or backup.
+  Removing that Mac from Opensteer deletes them, and signing out can too. **Start fresh** doesn't.
+- An agent working on a page can read the fields Opensteer fills there.
 
-**Start new on this Mac** creates an empty Home. Your previous tasks, automations
-and files do not transfer, and the account loses access to the previous Home.
+## Computers and phones
 
-If your Account offers a [Linux workspace](linux-workspace.md), its programs and
-files live on a separate disk. Save changes before moving off a Cloud Computer.
-Deleting it also deletes Linux.
-
-An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
-shell and the Cloud Browser, and cannot control desktop apps on it.
-
-[Workers](linux-workspace.md#workers) use your computer’s files and sign-ins
-directly. Stopping a worker does not undo changes it made to those files.
-
-Restoring a disk returns it to the time of its snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
-use their own backup and restore process.
-
-## Devices and sign-ins
-
-- Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)
-  can transfer a site's sign-in from a Chrome profile. Your Chrome tabs stay in Chrome.
-- [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
-  must be online to fill them, even when you approve a request from your phone.
-- An iPhone screen added on a Mac appears separately until you link it from that iPhone's
-  device page.
-- With no contact to your Home, a phone still lists the tabs it last knew, and those in its
-  own browser keep working. A tab on another computer opens when that computer is back.
-  The phone keeps no copy of Guest tabs, only that you closed one until your Home knows.
-  An update of the phone app can drop what you opened or closed since the phone last reached
-  your Home.
-
-## Interrupted work
-
-[Stopping an agent](connecting-an-agent.md) leaves completed actions in place. A
-[plugin](plugins-and-custom-ui.md) with its own connection can keep running independently.
-If a computer goes offline, Opensteer may show **Stopping** until it can confirm the result.
-If the outcome is unknown after a stop or move, check the last action before repeating it.
+- Files stay on the computer where the task ran. It must be online to open them.
+- An Ubuntu Cloud Computer has no screen, so agents can't control desktop apps on it. Anything left
+  running there, even an open SSH session, can keep it awake and cost money.
+- Updating the phone app can lose tabs you opened or closed while it couldn't reach your Home.
+- If a custom interface won't load, open your Opensteer address with `/?safe-mode=1`.

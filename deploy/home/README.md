@@ -1,8 +1,7 @@
 # Opensteer Home on Linux
 
 A self-hosted Home runs on Ubuntu 24.04 with systemd. For public HTTPS, point
-the hostname at the server and open TCP ports 80 and 443. To use an existing
-Cloud Computer, see [Your Linux workspace](../../docs/linux-workspace.md).
+the hostname at the server and open TCP ports 80 and 443.
 
 ## Install
 
@@ -28,23 +27,21 @@ switch to public HTTPS.
 
 ## Configuration
 
-See the [installer](install.sh) and `sudo opensteer-home --help` for available
-options. The default configuration is `/etc/opensteer-home/config.env`.
+Settings are in `/etc/opensteer-home/config.env`. See `sudo opensteer-home --help`
+for commands, including `update` and `rollback`.
 
-- `OPENSTEER_HOME_RELEASE_MANIFEST_URL` sets the update feed. Manual updates
-  and rollback use `sudo opensteer-home update` and `sudo opensteer-home rollback`.
+- `OPENSTEER_HOME_RELEASE_MANIFEST_URL` sets the update feed.
 - For app addresses, set `OPENSTEER_HOME_APP_HOST_SUFFIX` to a separate domain,
   point its wildcard DNS record at the Home and restart `opensteer-home`.
 - `OPENSTEER_HOME_IPV6_ENABLED=true` enables IPv6 at installation.
-- The [Compose file](compose.yaml) defines resource limits. The installer also
-  supports a browser proxy and an optional problem report collector.
 
 ## Backup and restore
 
 Daily restic backups use four files in `/etc/opensteer-home/secrets/` with
 mode `0600`. Keep independent copies of `backup_repository`, `backup_password`,
-`backup_accessKeyId` and `backup_secretAccessKey`. Run `sudo opensteer-home backup`
-to take a backup and `sudo opensteer-home snapshots` to list recovery points.
+`backup_accessKeyId` and `backup_secretAccessKey`. Each backup stops the Home while
+it copies the data. `sudo opensteer-home backup` takes one now, and
+`sudo opensteer-home snapshots` lists them.
 
 1. Prepare the destination with the same hostname, release and repository settings.
 2. Permanently stop the source Home. The restore command relies on your confirmation.
@@ -58,6 +55,5 @@ to take a backup and `sudo opensteer-home snapshots` to list recovery points.
 6. Reconnect agents and sign in on each device you still trust. Pair browser extensions
    again. Tasks, files, memory and stored credentials remain as of the backup.
 
-The restore runs `node dist/deployment-transfer.js restored` in the isolated Host image
-before activating the new volumes. If this step fails, leave those volumes offline and
-repeat the restore. Ordinary restarts and moves do not run this command.
+If a restore fails, it removes the new data and puts the previous Home back, unless it
+says recovery is pending.

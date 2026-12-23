@@ -8,8 +8,7 @@ const skip: PersonSaveBegin = { kind: "skip" };
 
 /**
  * Hands a login a person typed to the broker, which holds it until the person
- * answers. Desktop main keeps only transaction ids; see
- * docs/passwords.md#saving-for-people.
+ * answers. Desktop main keeps only transaction ids.
  */
 export class PasswordsPersonSaveAuthority {
   readonly #session: Session;
