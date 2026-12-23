@@ -45,7 +45,6 @@ import {
   stopPluginWorkflow,
   unlinkPluginAccount,
   type InstalledPluginView,
-  type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
 import {
   useAppView,
@@ -70,7 +69,6 @@ import {
   formatWhen,
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
-import { PluginConnectDialog } from "./plugin-connect.js";
 import { PluginSharing } from "./plugin-sharing.js";
 import { PluginServer } from "./plugin-server.js";
 import { RenamePlugin } from "./rename-plugin.js";
@@ -383,9 +381,8 @@ function AccountsSection({
   readonly data: InstalledPluginView;
   readonly reload: () => void;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, openPluginConnect } = useShell();
   const action = usePluginAction();
-  const [connecting, setConnecting] = useState<PluginRequirementTarget | null>(null);
   if (!data.requirements.length) return null;
   return (
     <section className="settings-group">
@@ -398,6 +395,7 @@ function AccountsSection({
             scope: requirement.scope,
           };
           const issue = pluginRequirementIssue(requirement);
+          const connect = () => openPluginConnect({ target, onChanged: reload });
           return (
             <div className="plugin-requirement" key={`${requirement.scope}:${requirement.name}`}>
               <SettingsRow
@@ -411,17 +409,13 @@ function AccountsSection({
                     <button
                       className={`btn btn--small${issue ? " btn--primary" : ""}`}
                       disabled={!requirement.consent}
-                      onClick={() => setConnecting(target)}
+                      onClick={connect}
                       type="button"
                     >
                       {requirement.links.length ? (issue ? "Review" : "Add") : "Connect"}
                     </button>
                   ) : (
-                    <button
-                      className="btn btn--small"
-                      onClick={() => setConnecting(target)}
-                      type="button"
-                    >
+                    <button className="btn btn--small" onClick={connect} type="button">
                       Change
                     </button>
                   )
@@ -466,16 +460,6 @@ function AccountsSection({
         })}
       </div>
       <SettingsError message={action.error} />
-      {connecting ? (
-        <PluginConnectDialog
-          onClose={() => setConnecting(null)}
-          onLinked={() => {
-            setConnecting(null);
-            reload();
-          }}
-          target={connecting}
-        />
-      ) : null}
     </section>
   );
 }

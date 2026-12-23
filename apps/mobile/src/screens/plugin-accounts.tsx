@@ -1,14 +1,30 @@
 import {
   updatePluginAccount,
   type ConnectedAccountView,
+  installPlugin,
+  matchingSignIns,
+  ownAppInstallFailure,
   pluginAccountRemoval,
   pluginAccountRowDetail,
+  pluginCatalogInstalled,
+  pluginCatalogReader,
+  pluginOwnAppRemoval,
   readPluginAccounts,
   removePluginAccount,
+  removePluginOwnApp,
+  signInPluginsText,
+  subscribePluginCatalogInvalidation,
+  type PluginRequirementTarget,
+  type PluginSignInView,
 } from "@opensteer/client/plugins";
 import type { HostClient } from "@opensteer/client/host";
-import { usePluginEngine } from "@opensteer/client/react";
-import type { StaticScreenProps } from "@react-navigation/native";
+import {
+  useDebouncedValue,
+  usePagedList,
+  usePluginEngine,
+  usePluginsList,
+} from "@opensteer/client/react";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useState, type ReactNode } from "react";
 import { confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
@@ -27,13 +43,18 @@ export function PluginAccountsScreen({
 }: StaticScreenProps<{ readonly deploymentId: string }>): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
-    <PluginAccounts host={host} key={route.params.deploymentId} />
+    <PluginAccounts
+      deploymentId={route.params.deploymentId}
+      host={host}
+      key={route.params.deploymentId}
+    />
   ) : (
     <DeploymentGate deploymentId={route.params.deploymentId} />
   );
 }
 
-function PluginAccounts({ host }: { host: HostClient }) {
+function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
+  const navigation = useNavigation();
   const accounts = usePluginRead(
     host,
     () => readPluginAccounts(host),
@@ -55,9 +76,19 @@ function PluginAccounts({ host }: { host: HostClient }) {
     reconcile: async (id) => {
       const fresh = await readPluginAccounts(host);
       accounts.reload();
-      return fresh.some((account) => account.id === id)
+      return fresh.accounts.some((account) => account.id === id)
         ? notDone("removed")
         : { kind: "confirmed", value: undefined };
+    },
+  });
+  const [adding, setAdding] = useState(false);
+  const removeApp = useScreenAction(host, "remove-own-app", {
+    label: "remove your app",
+    done: "removed",
+    happened: "your app was removed",
+    execute: async (id: string) => {
+      await removePluginOwnApp(host, id);
+      accounts.reload();
     },
   });
   const sections: NativeSettingsSection[] = [];
@@ -75,7 +106,7 @@ function PluginAccounts({ host }: { host: HostClient }) {
           },
         ]
       : [{ key: "loading", kind: "text", label: "Loading accounts…" }]
-    : accounts.data.length === 0
+    : accounts.data.accounts.length === 0
       ? [
           {
             key: "none",
@@ -84,7 +115,7 @@ function PluginAccounts({ host }: { host: HostClient }) {
             detail: "Connecting an account to a plugin saves it here.",
           },
         ]
-      : accounts.data.map((row) => {
+      : accounts.data.accounts.map((row) => {
           const label = row.label || row.id;
           const remove = () => {
             const text = pluginAccountRemoval(row);
@@ -123,9 +154,59 @@ function PluginAccounts({ host }: { host: HostClient }) {
         : "Saved on this computer for your plugins. Tap an account to remove it.",
     },
   });
+  const { ownApps, signIns = [] } = accounts.data ?? {};
+  const setUp = (target: PluginRequirementTarget) => {
+    setAdding(false);
+    navigation.navigate("PluginConnect", { deploymentId, ...target, purpose: "own-app" });
+  };
+  if (ownApps)
+    sections.push({
+      key: "own-apps",
+      title: "Your own apps",
+      rows: [
+        ...ownApps.map((app): NativeSettingsRow => {
+          const text = pluginOwnAppRemoval(app);
+          const remove = () =>
+            confirmDestructive({
+              title: text.title,
+              message: text.message,
+              confirm: text.confirm,
+              onConfirm: () => void removeApp.run(app.id),
+            });
+          // Its codes are pasted through a plugin that signs in there.
+          const { target } = app;
+          return {
+            key: app.id,
+            kind: "button",
+            label: app.service.name,
+            detail: app.clientId,
+            mark: { definitionId: app.service.name.toLocaleLowerCase(), name: app.service.name },
+            disabled: removeApp.running,
+            onPress: target ? () => setUp(target) : remove,
+            opens: target !== undefined,
+            actions: [
+              ...(target ? [{ label: "Replace codes", onPress: () => setUp(target) }] : []),
+              { label: "Remove", destructive: true, onPress: remove },
+            ],
+          };
+        }),
+        { key: "add", kind: "button", label: "Add an app", onPress: () => setAdding(true) },
+      ],
+      footer: settingsFooter(removeApp.line) ?? {
+        text: "Sign in with these instead of Opensteer's.",
+      },
+    });
   return (
     <>
       <NativeSettingsPage sections={sections} />
+      {adding ? (
+        <ChooseService
+          host={host}
+          onChoose={setUp}
+          onClose={() => setAdding(false)}
+          signIns={signIns}
+        />
+      ) : null}
       {editing ? (
         <EditPluginAccount
           host={host}
@@ -135,6 +216,108 @@ function PluginAccounts({ host }: { host: HostClient }) {
         />
       ) : null}
     </>
+  );
+}
+
+/** Which service to add an app for: those of the plugins installed, then any in the catalog. */
+function ChooseService({
+  host,
+  onChoose,
+  onClose,
+  signIns,
+}: {
+  host: HostClient;
+  onChoose: (target: PluginRequirementTarget) => void;
+  onClose: () => void;
+  signIns: readonly PluginSignInView[];
+}) {
+  const [query, setQuery] = useState("");
+  const search = useDebouncedValue(query.trim());
+  const installed = usePluginsList(host).state;
+  const list = usePagedList(
+    search ? pluginCatalogReader(host, search) : null,
+    `own-app-catalog:${search}`,
+    host,
+    subscribePluginCatalogInvalidation(host),
+  );
+  const action = usePluginAction(host, "own-app-install", "install this plugin", "installed");
+  const found = matchingSignIns(signIns, query);
+  const catalog = search
+    ? list.items
+        .filter(
+          (entry) =>
+            entry.auth.some(({ kind }) => kind === "oauth2") &&
+            !pluginCatalogInstalled(entry, installed.plugins ?? []),
+        )
+        .slice(0, 6)
+    : [];
+  return (
+    <NativeSettingsPage
+      sheet={{ title: "Which service?", onClose }}
+      sections={[
+        {
+          key: "search",
+          title: "",
+          rows: [
+            { key: "search", kind: "input", label: "Search", value: query, onChange: setQuery },
+          ],
+          ...(action.footer ? { footer: action.footer } : {}),
+        },
+        ...(found.length
+          ? [
+              {
+                key: "installed",
+                title: "Your plugins",
+                rows: found.map((signIn): NativeSettingsRow => {
+                  const plugins = signInPluginsText(signIn);
+                  return {
+                    key: `${signIn.target.pluginId}:${signIn.target.requirement}`,
+                    kind: "button",
+                    label: signIn.service.name,
+                    ...(plugins ? { detail: plugins } : {}),
+                    mark: {
+                      definitionId: signIn.service.name.toLocaleLowerCase(),
+                      name: signIn.service.name,
+                    },
+                    opens: true,
+                    onPress: () => onChoose(signIn.target),
+                  };
+                }),
+              },
+            ]
+          : []),
+        ...(catalog.length
+          ? [
+              {
+                key: "catalog",
+                title: "Not installed yet",
+                rows: catalog.map((entry): NativeSettingsRow => ({
+                  key: entry.id,
+                  kind: "button",
+                  label: action.pending === entry.id ? `Installing ${entry.name}…` : entry.name,
+                  detail: "Install it and add your app",
+                  mark: {
+                    definitionId: entry.id,
+                    name: entry.name,
+                    plugin: { hostClient: host, iconRef: entry.iconRef },
+                  },
+                  disabled: action.pending !== null,
+                  onPress: () =>
+                    action.run(entry.id, async () => {
+                      const result = await installPlugin(host, {
+                        kind: "catalog",
+                        catalogId: entry.id,
+                      });
+                      if (result.status !== "installed")
+                        action.setError(ownAppInstallFailure(entry));
+                      else if (result.needs) onChoose(result.needs);
+                    }),
+                })),
+              },
+            ]
+          : []),
+      ]}
+    />
   );
 }
 
