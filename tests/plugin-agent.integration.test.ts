@@ -3597,6 +3597,10 @@ test("a new version's tools are listed with just the accounts agents may use wit
     discoveryWrites = [];
   });
   const third = await link("Third");
+  const all = { kind: "all" } as const;
+  // Some seconds after a change the Home also looks for incoming webhooks, with every account or
+  // not at all. One that is always refused keeps that out of what is counted here.
+  await ruleFor(id, "refuse", all, await link("Refused"));
   // It tells which accounts it was run with, before anyone calls it.
   const files = calendarFiles(
     'await ctx.fetch("https://api.fixture.invalid/discover-with/"+user.accounts.service.map(a=>a.id).sort().join("+"),{method:"POST"});',
@@ -3613,7 +3617,6 @@ test("a new version's tools are listed with just the accounts agents may use wit
     expect(result, JSON.stringify(result)).toMatchObject({ status: "installed" });
     return ran();
   };
-  const all = { kind: "all" } as const;
   expect(await ranWith()).toEqual([[work, personalId, third].sort().join("+")]);
 
   await ruleFor(id, "refuse", all, work);
@@ -3649,7 +3652,12 @@ test("a new version's tools are listed with just the accounts agents may use wit
     let saved = false;
     const authorize = vi.spyOn(authority, "authorize").mockImplementation(async (input, signal) => {
       const answer = await original(input, signal);
-      if (!saved && input.plugin === id && input.operation === "background") {
+      if (
+        !saved &&
+        input.plugin === id &&
+        input.operation === "background" &&
+        !input.userAccounts
+      ) {
         saved = true;
         await ruleFor(id, rule, tools, personalId);
       }
