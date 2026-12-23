@@ -95,9 +95,11 @@ const restMs = 500;
  */
 export function PageToneProvider(props: {
   readonly children: ReactNode;
+  /** The tone it begins in, when it takes over from another bar: it turns from there. */
+  readonly from?: PageTone;
   readonly tone: PageTone;
 }): ReactNode {
-  const [tone, setTone] = useState(props.tone);
+  const [tone, setTone] = useState(props.from ?? props.tone);
   const wanted = useRef(props.tone);
   wanted.current = props.tone;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);

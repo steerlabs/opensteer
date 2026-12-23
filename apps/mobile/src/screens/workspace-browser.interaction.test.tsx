@@ -221,7 +221,10 @@ vi.mock("@react-navigation/native", async () => {
     useNavigation: () => navigation,
   };
 });
-vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 88 }));
+vi.mock("@react-navigation/elements", async () => ({
+  HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
+  useHeaderHeight: () => 88,
+}));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy" },
@@ -2349,6 +2352,26 @@ describe("mobile pages", () => {
     }
   });
 
+  it("keeps the bar over both pages of a swipe, which come in under it", async () => {
+    motion.reduced = false;
+    try {
+      const { container } = await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+      act(() => state.swipe!.onUpdate({ translationX: -104 }));
+      const preview = container.querySelector('[data-testid="tab-swipe-preview"]')!;
+      for (const over of ["tab-swipe-page", "page-toolbar"]) {
+        const drawn = container.querySelector(`[data-testid="${over}"]`)!;
+        expect(preview.contains(drawn)).toBe(false);
+        // Later in the tree is nearer the person.
+        expect(
+          preview.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING,
+          over,
+        ).toBeTruthy();
+      }
+    } finally {
+      motion.reduced = true;
+    }
+  });
+
   it("previews and opens the next tab on a rightward swipe in RTL", async () => {
     motion.reduced = false;
     Object.assign(I18nManager, { isRTL: true });
@@ -2384,6 +2407,13 @@ describe("mobile pages", () => {
     }
   });
 
+  /** Whether the picture of the tab swiped to stands in for its page, which is out of the way. */
+  const standsIn = (container: HTMLElement) =>
+    container.querySelector('[data-testid="tab-swipe-preview"]') !== null &&
+    JSON.parse(
+      container.querySelector<HTMLElement>('[data-testid="tab-swipe-page"]')!.dataset["style"]!,
+    ).opacity < 0.1;
+
   it.each(["Show picture", "Protect picture"])(
     "keeps the same preview through activation until the new page reports %s",
     async (action) => {
@@ -2412,12 +2442,13 @@ describe("mobile pages", () => {
           }),
         );
         expect(preview()).toBe(held);
+        expect(standsIn(container)).toBe(true);
         const button = [...container.querySelectorAll("button")].find(
           (button) => button.textContent === action,
         );
         expect(button).toBeDefined();
         act(() => button?.click());
-        expect(preview()).toBeNull();
+        expect(standsIn(container)).toBe(false);
       } finally {
         motion.reduced = true;
       }
@@ -2456,9 +2487,15 @@ describe("mobile pages", () => {
       press(container, "Phone frame");
       press(container, "Show picture");
       expect(preview()).toBe(held);
+      expect(standsIn(container)).toBe(true);
       next = { ...next, geometryRevision: 7 };
       await render();
       press(container, "Show picture");
+      expect(standsIn(container)).toBe(false);
+      // Behind the page by now, the picture goes a moment later.
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
       expect(preview()).toBeNull();
     } finally {
       vi.useRealTimers();

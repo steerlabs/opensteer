@@ -124,12 +124,14 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             onPress={props.onEdit}
             style={({ pressed }) => [styles.address, pressed && styles.pressed]}
           >
-            <Animated.View
-              {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
-              style={[styles.site, moved]}
-            >
-              <ShrinkLabel style={styles.label}>{words("secondaryMedium")}</ShrinkLabel>
-            </Animated.View>
+            <View style={styles.window}>
+              <Animated.View
+                {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
+                style={[styles.site, moved]}
+              >
+                <ShrinkLabel style={styles.label}>{words("secondaryMedium")}</ShrinkLabel>
+              </Animated.View>
+            </View>
           </Pressable>
           <ShrinkFade>{props.reload}</ShrinkFade>
           {props.loading ? (
@@ -168,4 +170,7 @@ const styles = StyleSheet.create({
   siteText: { maxWidth: "100%" },
   // As tall as the bar, which does not centre what a gesture wraps: the capsule is centred here.
   slot: { alignSelf: "stretch", flex: 1, justifyContent: "center", minWidth: 0 },
+  // A swiped address goes out of sight between the menu and Reload, never over them. Up and down it
+  // is free, as the bar shrinks.
+  window: { marginVertical: -space[24], overflow: "hidden", paddingVertical: space[24] },
 });

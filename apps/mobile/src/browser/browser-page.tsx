@@ -1,4 +1,11 @@
-import { PagePreview, TabSwipeStage, useSwipeArrival } from "./tab-swipe-stage.js";
+import {
+  PagePreview,
+  SwipeOver,
+  TabSwipeStage,
+  useSwipeArrival,
+  useSwipeTone,
+  type NeighbourPlace,
+} from "./tab-swipe-stage.js";
 import { pagePictureStyle } from "./browser-frame.js";
 import { useTabSwipe } from "./tab-swipe.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
@@ -37,6 +44,7 @@ import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -46,6 +54,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   AccessibilityInfo,
@@ -445,16 +454,19 @@ export function BrowserPage(props: {
   // A card grows into the page itself, not the strips of its colour around it.
   const { left, right } = useContentInsets();
   const strips = useRef({ bottom: 0, top: 0 });
+  const nativeBar = useContext(HeaderHeightContext) ?? 0;
   const reportStage = useCallback(() => {
     if (!props.presence.shown || !cardZoom?.stage) return;
     stage.current?.measureInWindow?.((x, y, width, height) => {
+      // Android lays it out below the system's bar at first, which the page then puts away.
+      if (nativeBar > 0 && Math.abs(y - nativeBar) < 1) return;
       const { bottom, top } = strips.current;
       const page = local
         ? { height: height - top - bottom, width: width - left - right, x: x + left, y: y + top }
         : { height, width, x, y };
       if (page.width > 0 && page.height > 0) cardZoom.stage(tabId, page);
     });
-  }, [cardZoom, left, local, props.presence.shown, right, tabId]);
+  }, [cardZoom, left, local, nativeBar, props.presence.shown, right, tabId]);
   const [reportedAspect, setReportedAspect] = useState<number | null>(null);
   const [drawnGeometry, setDrawnGeometry] = useState<number | null>(null);
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
@@ -1005,7 +1017,10 @@ export function BrowserPage(props: {
     [arrivalId, cardZoom, framing, swipeArrived],
   );
   useEffect(() => {
-    if (local && (localPresentation?.mount || failed || hostedTab)) pictureReady("ready");
+    if (!local || !(localPresentation?.mount || failed || hostedTab)) return;
+    // The page's view is in its place, and draws in it a few frames later.
+    const drawn = setTimeout(() => pictureReady("ready"), localDrawMs);
+    return () => clearTimeout(drawn);
   }, [failed, hostedTab, local, localPresentation?.mount, pictureReady]);
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
@@ -1167,6 +1182,7 @@ export function BrowserPage(props: {
   // A page of this phone's own says its colour; what covers it, or streams in, is the app's dark.
   const pageColor = localPresentation?.pageColor ?? null;
   const tone = failed || shield ? darkTone : toneOver(pageColor);
+  const toneBefore = useSwipeTone(tone);
   usePageStatusBar(tone.scheme);
   const bottomBar = useBottomBar();
   const pageTop = pageTopInset(
@@ -1256,44 +1272,43 @@ export function BrowserPage(props: {
     top,
     wouldVeil,
   ]);
-  const chrome = useMemo(
-    (): PageChrome | null =>
-      local
-        ? {
-            // The page's view reaches the screen's sides, so its own background stands beside it,
-            // under iPhone Duo's rail or a landscape phone's cutout, as Safari's does.
-            barInsets: {
-              bottom: footHeight,
-              left: heldInsets.left,
-              right: heldInsets.right,
-              // A bar floating at the head covers the page's top (at least the full top band on Duo);
-              // with the bar at the foot, the page starts clear of the status bar and scrolls under it.
-              // A paired standing head puts the page below it in flow.
-              top: top
-                ? floats
-                  ? Math.max(headRegion, band.inBand ? band.under : 0)
-                  : 0
-                : pageTop,
-            },
-            onPageScroll: floats ? floating.onPageScroll : null,
-          }
-        : null,
+  // What stands over the edges of a page of this phone's own.
+  const heldBars = useMemo(
+    () => ({
+      bottom: footHeight,
+      left: heldInsets.left,
+      right: heldInsets.right,
+      // A bar floating at the head covers the page's top (at least the full top band on Duo);
+      // with the bar at the foot, the page starts clear of the status bar and scrolls under it.
+      // A paired standing head puts the page below it in flow.
+      top: top ? (floats ? Math.max(headRegion, band.inBand ? band.under : 0) : 0) : pageTop,
+    }),
     [
       band.inBand,
       band.under,
-      floating.onPageScroll,
       floats,
       footHeight,
       headRegion,
       heldInsets.left,
       heldInsets.right,
       pageTop,
-      local,
       top,
     ],
   );
-  const stripTop = pageRunsUnderBars ? 0 : (chrome?.barInsets.top ?? 0);
-  const stripBottom = pageRunsUnderBars ? 0 : (chrome?.barInsets.bottom ?? 0);
+  const chrome = useMemo(
+    (): PageChrome | null =>
+      local
+        ? {
+            // The page's view reaches the screen's sides, so its own background stands beside it,
+            // under iPhone Duo's rail or a landscape phone's cutout, as Safari's does.
+            barInsets: heldBars,
+            onPageScroll: floats ? floating.onPageScroll : null,
+          }
+        : null,
+    [floating.onPageScroll, floats, heldBars, local],
+  );
+  const stripTop = local && !pageRunsUnderBars ? heldBars.top : 0;
+  const stripBottom = local && !pageRunsUnderBars ? heldBars.bottom : 0;
   useLayoutEffect(() => {
     strips.current = { bottom: stripBottom, top: stripTop };
     if (stripBottom + stripTop > 0) reportStage();
@@ -1308,7 +1323,7 @@ export function BrowserPage(props: {
   const swipe = useTabSwipe(
     interactive && position > 0 ? tabIds[position - 1] : undefined,
     interactive && position >= 0 ? tabIds[position + 1] : undefined,
-    Math.max(0, pageWidth - heldInsets.left - heldInsets.right),
+    pageWidth,
     onSwitchTab,
   );
   const voice = useVoiceAction();
@@ -1483,7 +1498,7 @@ export function BrowserPage(props: {
     />
   );
   const toolbar = (
-    <PageToneProvider tone={tone}>
+    <PageToneProvider from={toneBefore} tone={tone}>
       <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
         {rail ? null : pageHistory}
         {addressCapsule}
@@ -1495,7 +1510,7 @@ export function BrowserPage(props: {
   const railShown = rail !== null && !keyboardUp && !keyboardOpen;
   const railNode =
     rail === null ? null : (
-      <PageToneProvider tone={tone}>
+      <PageToneProvider from={toneBefore} tone={tone}>
         <PageRail here={here} history={pageHistory} rail={rail} shown={railShown} />
       </PageToneProvider>
     );
@@ -1506,6 +1521,21 @@ export function BrowserPage(props: {
   // page's own foot until then (`pageFoot`). A standing bar covers nothing. The page's size
   // changes with none of them.
   const streamTop = top ? band.under : pageTop;
+  // What this place has around a streamed page's stage: its sides, and what it cannot scroll under.
+  const streamEdges = {
+    bottom: floats ? 0 : footOutset,
+    left: heldInsets.left,
+    right: heldInsets.right,
+    top: top && !floats ? 0 : streamTop,
+  };
+  // The tabs swiped between are one browser's, so both are this phone's own or both streamed.
+  const neighbourPlace = (id: string): NeighbourPlace =>
+    local
+      ? {
+          ground: props.phoneManager?.getTabPresentation(id)?.pageColor ?? color.surfaceElevated,
+          inset: pageRunsUnderBars ? { ...heldBars, bottom: 0, top: 0 } : heldBars,
+        }
+      : { ground: color.background, inset: streamEdges };
   const pageHead = floats && top ? Math.max(0, headRegion - band.under) : 0;
   const pageFoot = floats && !keyboardOpen ? footHeight : 0;
   const clear = { height: Math.max(0, room.height - pageHead - pageFoot), width: rested.width };
@@ -1629,18 +1659,24 @@ export function BrowserPage(props: {
         ) : null}
         <View style={styles.native} testID="local-page">
           <View
-            // Behind the page too, so its colour holds beside it as it swipes to the next tab.
-            style={[styles.native, pageColor === null ? null : { backgroundColor: pageColor }]}
+            style={styles.native}
             ref={stage}
             collapsable={false}
             onLayout={reportStage}
             testID="local-content"
           >
-            <TabSwipeStage sides={sides} swipe={swipe}>
+            <TabSwipeStage
+              around={noEdges}
+              ground={pageColor ?? color.background}
+              place={neighbourPlace}
+              swipe={swipe}
+            >
               <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
             </TabSwipeStage>
-            {errorPage}
-            {pageDialog}
+            <SwipeOver swipe={swipe}>
+              {errorPage}
+              {pageDialog}
+            </SwipeOver>
           </View>
           {props.notices === null || props.notices === undefined ? null : (
             <View
@@ -1727,7 +1763,13 @@ export function BrowserPage(props: {
             style={styles.stage}
             testID="page-stage"
           >
-            <TabSwipeStage swipe={swipe} restingHeight={room.height}>
+            <TabSwipeStage
+              around={streamEdges}
+              ground={color.background}
+              place={neighbourPlace}
+              restingHeight={room.height}
+              swipe={swipe}
+            >
               {session === null ? (
                 <View style={styles.pending} pointerEvents="box-none" testID="pending-page">
                   {props.pendingStatus ?? (
@@ -1783,154 +1825,156 @@ export function BrowserPage(props: {
                 </Animated.View>
               )}
             </TabSwipeStage>
-            {offer !== null ? (
-              <Animated.View
-                entering={appear}
-                exiting={exit}
-                pointerEvents="box-none"
-                style={[
-                  styles.fitBand,
-                  offer.place === "below"
-                    ? {
-                        bottom: pageFoot,
-                        height: clear.height - picture.height,
-                        left: 0,
-                        right: 0,
-                      }
-                    : { bottom: pageFoot, right: 0, top: pageHead, width: picture.left },
-                ]}
-                testID="page-fit-band"
-              >
-                <FitToScreenChip onPress={fit} words={offer.words} />
-              </Animated.View>
-            ) : null}
-            {errorPage}
-            {(props.notices === null || props.notices === undefined) &&
-            pageProblem === null &&
-            !feed.inputError &&
-            !passkey &&
-            !fillNotice &&
-            !saveNotice &&
-            !tabReturn.note ? null : (
-              <View pointerEvents="box-none" style={[styles.stageTopStack, { top: pageHead }]}>
-                {props.notices === null || props.notices === undefined ? null : (
-                  <View pointerEvents="box-none" testID="page-notices">
-                    {props.notices}
-                  </View>
-                )}
-                {pageProblem === null &&
-                !feed.inputError &&
-                !passkey &&
-                !fillNotice &&
-                !saveNotice &&
-                !tabReturn.note ? null : (
-                  <View pointerEvents="box-none" style={styles.top}>
-                    {passkey ? (
-                      <View style={styles.card}>
-                        <AppText role="secondary">{passkeyNotice}</AppText>
-                      </View>
-                    ) : null}
-                    {pageProblem !== null ? (
-                      <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
-                    ) : feed.inputError ? (
-                      // The page refused a touch or key, and says why; the next one clears it.
-                      <Notice
-                        detail={presentClientIssue(feed.inputError).title}
-                        title="That didn’t reach the page"
-                        tone="neutral"
-                      />
-                    ) : fillNotice !== null ? (
-                      <Animated.View entering={appear} exiting={exit}>
-                        <Notice
-                          detail={fillNotice}
-                          title="Your login wasn’t filled"
-                          tone="neutral"
-                        />
-                      </Animated.View>
-                    ) : saveNotice !== null ? (
-                      <Animated.View entering={appear} exiting={exit}>
-                        <Notice
-                          detail={saveNotice.detail}
-                          title={saveNotice.title}
-                          tone="neutral"
-                        />
-                      </Animated.View>
-                    ) : tabReturn.note !== null ? (
-                      <Animated.View entering={appear} exiting={exit}>
-                        <Notice
-                          action={{ label: "Close", onPress: tabReturn.seen }}
-                          detail={tabReturn.note.detail}
-                          title={tabReturn.note.title}
-                          tone="neutral"
-                        />
-                      </Animated.View>
-                    ) : null}
-                  </View>
-                )}
-              </View>
-            )}
-            {pageDialog}
-            {passwordSave &&
-            !passwordSave.result &&
-            passwordSave.offer.offer.kind === "save" &&
-            !signingIn &&
-            !keyboardOpen ? (
-              <PasswordSaveBanner
-                bottom={space[12] + pageFoot}
-                onAnswer={(save) => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  editing.answerPasswordSave(save);
-                }}
-                save={passwordSave}
-              />
-            ) : null}
-            {signingIn && sessionId !== undefined && signInSite !== null && tab !== undefined ? (
-              <View style={[styles.card, styles.bottom, { bottom: space[12] + pageFoot }]}>
-                <View style={styles.row}>
-                  <View style={styles.grow}>
-                    <ChromeSignInAction
-                      connected={props.connected}
-                      hostClient={hostClient}
-                      key={`${sessionId}:${signInSite}`}
-                      sessionId={sessionId}
-                      tabId={tabId}
-                      site={signInSite}
-                      url={tab.url}
-                    />
-                  </View>
-                  <Pressable
-                    accessibilityLabel="Close"
-                    accessibilityRole="button"
-                    hitSlop={space[8]}
-                    onPress={() => setSigningIn(false)}
-                    style={styles.iconButton}
-                  >
-                    <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
-                  </Pressable>
-                </View>
-              </View>
-            ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
-              <Animated.View
-                entering={appear}
-                exiting={exit}
-                style={[styles.keyboard, { bottom: space[12] + pageFoot }]}
-              >
-                <Pressable
-                  accessibilityHint="Types into the page"
-                  accessibilityLabel="Keyboard"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setPageFocused(true);
-                    setTyping(true);
-                  }}
-                  style={({ pressed }) => pressed && styles.pressed}
+            <SwipeOver swipe={swipe}>
+              {offer !== null ? (
+                <Animated.View
+                  entering={appear}
+                  exiting={exit}
+                  pointerEvents="box-none"
+                  style={[
+                    styles.fitBand,
+                    offer.place === "below"
+                      ? {
+                          bottom: pageFoot,
+                          height: clear.height - picture.height,
+                          left: 0,
+                          right: 0,
+                        }
+                      : { bottom: pageFoot, right: 0, top: pageHead, width: picture.left },
+                  ]}
+                  testID="page-fit-band"
                 >
-                  <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
-                    <Symbol name="keyboard" size={19} tint={color.text} />
-                  </GlassSurface>
-                </Pressable>
-              </Animated.View>
-            ) : null}
+                  <FitToScreenChip onPress={fit} words={offer.words} />
+                </Animated.View>
+              ) : null}
+              {errorPage}
+              {(props.notices === null || props.notices === undefined) &&
+              pageProblem === null &&
+              !feed.inputError &&
+              !passkey &&
+              !fillNotice &&
+              !saveNotice &&
+              !tabReturn.note ? null : (
+                <View pointerEvents="box-none" style={[styles.stageTopStack, { top: pageHead }]}>
+                  {props.notices === null || props.notices === undefined ? null : (
+                    <View pointerEvents="box-none" testID="page-notices">
+                      {props.notices}
+                    </View>
+                  )}
+                  {pageProblem === null &&
+                  !feed.inputError &&
+                  !passkey &&
+                  !fillNotice &&
+                  !saveNotice &&
+                  !tabReturn.note ? null : (
+                    <View pointerEvents="box-none" style={styles.top}>
+                      {passkey ? (
+                        <View style={styles.card}>
+                          <AppText role="secondary">{passkeyNotice}</AppText>
+                        </View>
+                      ) : null}
+                      {pageProblem !== null ? (
+                        <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
+                      ) : feed.inputError ? (
+                        // The page refused a touch or key, and says why; the next one clears it.
+                        <Notice
+                          detail={presentClientIssue(feed.inputError).title}
+                          title="That didn’t reach the page"
+                          tone="neutral"
+                        />
+                      ) : fillNotice !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            detail={fillNotice}
+                            title="Your login wasn’t filled"
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : saveNotice !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            detail={saveNotice.detail}
+                            title={saveNotice.title}
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : tabReturn.note !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            action={{ label: "Close", onPress: tabReturn.seen }}
+                            detail={tabReturn.note.detail}
+                            title={tabReturn.note.title}
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : null}
+                    </View>
+                  )}
+                </View>
+              )}
+              {pageDialog}
+              {passwordSave &&
+              !passwordSave.result &&
+              passwordSave.offer.offer.kind === "save" &&
+              !signingIn &&
+              !keyboardOpen ? (
+                <PasswordSaveBanner
+                  bottom={space[12] + pageFoot}
+                  onAnswer={(save) => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    editing.answerPasswordSave(save);
+                  }}
+                  save={passwordSave}
+                />
+              ) : null}
+              {signingIn && sessionId !== undefined && signInSite !== null && tab !== undefined ? (
+                <View style={[styles.card, styles.bottom, { bottom: space[12] + pageFoot }]}>
+                  <View style={styles.row}>
+                    <View style={styles.grow}>
+                      <ChromeSignInAction
+                        connected={props.connected}
+                        hostClient={hostClient}
+                        key={`${sessionId}:${signInSite}`}
+                        sessionId={sessionId}
+                        tabId={tabId}
+                        site={signInSite}
+                        url={tab.url}
+                      />
+                    </View>
+                    <Pressable
+                      accessibilityLabel="Close"
+                      accessibilityRole="button"
+                      hitSlop={space[8]}
+                      onPress={() => setSigningIn(false)}
+                      style={styles.iconButton}
+                    >
+                      <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
+                    </Pressable>
+                  </View>
+                </View>
+              ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
+                <Animated.View
+                  entering={appear}
+                  exiting={exit}
+                  style={[styles.keyboard, { bottom: space[12] + pageFoot }]}
+                >
+                  <Pressable
+                    accessibilityHint="Types into the page"
+                    accessibilityLabel="Keyboard"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setPageFocused(true);
+                      setTyping(true);
+                    }}
+                    style={({ pressed }) => pressed && styles.pressed}
+                  >
+                    <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
+                      <Symbol name="keyboard" size={19} tint={color.text} />
+                    </GlassSurface>
+                  </Pressable>
+                </Animated.View>
+              ) : null}
+            </SwipeOver>
           </View>
         </GestureDetector>
         {ready && tab !== undefined && !dialog && !signingIn ? (
@@ -1967,6 +2011,11 @@ export function BrowserPage(props: {
     </View>
   );
 }
+
+/** How long a page's view takes to draw once it is put in its place. */
+const localDrawMs = 150;
+
+const noEdges = { bottom: 0, left: 0, right: 0, top: 0 } as const;
 
 function useScreenReaderEnabled(): boolean {
   const [enabled, setEnabled] = useState(false);
@@ -2313,7 +2362,7 @@ const styles = StyleSheet.create({
   picture: { transformOrigin: "left top" },
   pressed: { opacity: 0.7 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },
-  stage: { backgroundColor: color.background, flex: 1, minHeight: 0, overflow: "hidden" },
+  stage: { flex: 1, minHeight: 0, overflow: "hidden" },
   stageTopStack: { left: 0, position: "absolute", right: 0, top: 0 },
   top: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[12] },
   typingField: { flex: 1, minWidth: 0 },

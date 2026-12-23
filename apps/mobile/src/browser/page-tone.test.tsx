@@ -106,3 +106,30 @@ it("never takes the marks away: they change halfway, on a ground both read on", 
     vi.useRealTimers();
   }
 });
+
+it("goes on from the bar it takes over from", () => {
+  vi.useFakeTimers();
+  const seen: string[] = [];
+  const Probe = () => {
+    seen.push(usePageTone().scheme);
+    return null;
+  };
+  const root = createRoot(document.createElement("div"));
+  try {
+    act(() => {
+      root.render(
+        <PageToneProvider from={lightTone} tone={darkTone}>
+          <Probe />
+        </PageToneProvider>,
+      );
+    });
+    expect(new Set(seen)).toEqual(new Set(["light"]));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(seen.at(-1)).toBe("dark");
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});
