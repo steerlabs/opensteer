@@ -28,7 +28,12 @@ import {
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId, HarnessIdSchema } from "@opensteer/core";
-import { personalSettings, TriggerStore } from "@opensteer/database";
+import {
+  createMemoryPass,
+  environmentsToWake,
+  personalSettings,
+  TriggerStore,
+} from "@opensteer/database";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -46,6 +51,7 @@ import {
 } from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
+import { memoryPassScript } from "../agents/memory-pass-script.js";
 import { managedWorkspaceComputer } from "../identity/managed-workspace.js";
 import { PersonalResources } from "../server/personal-resources.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
@@ -678,6 +684,43 @@ it.each([true, false])(
           .executeTakeFirstOrThrow(),
       ).toEqual({ runnerId: null, leaseExpiresAt: null });
       await setStatus("paused");
+      if (primary) {
+        // The Home's own memory passes come due while the computer sleeps. They wait for it.
+        for (const systemRole of ["memory-light", "memory-nightly"] as const)
+          await createMemoryPass(db, {
+            ownerId,
+            execution: {
+              environmentId,
+              harnessInstanceId: harness.id,
+              modelSelection: testModelSelection,
+            },
+            systemRole,
+            script: memoryPassScript(systemRole),
+            source: {
+              kind: "schedule",
+              schedule: { kind: "cron", expression: "0 3 * * *", timezone: "UTC" },
+            },
+            pauseReason: null,
+          });
+        const listing = vi.spyOn(host.store, "listPendingCommands");
+        const due = new Date();
+        await db
+          .updateTable("triggers")
+          .set({ nextFireAt: due })
+          .where("systemRole", "is not", null)
+          .execute();
+        // The Home's own schedule loop may be first to claim them.
+        await watches.claimDueSchedules(due);
+        // The coordinator saw both, and its look at what may wake the computer has had its turn.
+        await vi.waitFor(async () => {
+          expect(await listing.mock.results.at(-1)?.value).toHaveLength(2);
+        });
+        listing.mockRestore();
+        const passes = (await host.store.listPendingCommands()).map((command) => command.id);
+        expect(passes).toHaveLength(2);
+        expect(await environmentsToWake(db, passes)).toEqual([]);
+        expect(wakes).toHaveLength(0);
+      }
       const turn = await host.store.enqueueThreadInput({
         threadId: thread.id,
         requestedBy: ownerId,

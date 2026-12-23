@@ -250,12 +250,11 @@ programs and active watches can wake the connected device. Resuming a
 watch on Linux can start billable compute. Pause the watch to let Linux
 sleep again once everything else finishes.
 
-Automatic memory updates can also wake your Cloud Computer. If your AI
-account is unavailable or two light passes fail in a row, Opensteer gives
-a quiet computer at least two hours before trying another scheduled light
-pass. New personal task activity can bring that check forward. You can
-still run an update yourself. The nightly pass keeps its schedule. A later
-pass picks up work since the last successful update.
+Automatic memory updates never wake your Cloud Computer. One that comes due
+while it sleeps runs the next time the computer is awake and picks up work
+since the last successful update. You can still run an update yourself,
+which wakes the computer. While the computer is awake and quiet, Opensteer
+gives it at least two hours between scheduled light passes.
 
 For a new task, pick your Cloud Computer. On mobile, open the picker in
 **+**. Choosing a computer or opening a draft leaves it asleep.

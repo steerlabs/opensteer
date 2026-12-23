@@ -81,7 +81,10 @@ import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { HostProviders } from "../plugins/host-providers.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
-import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
+import {
+  hasUnfinishedPluginWorkflows,
+  skipRestoredPluginSchedules,
+} from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
@@ -215,6 +218,7 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
+  resumeAfterRestore,
   recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
@@ -943,15 +947,32 @@ export async function createHostRuntime(
         reportMutationFailure(error);
       },
     });
-    const seeded = await database
-      .selectFrom("clientSyncState")
-      .select("resourceRevisions")
-      .where("deploymentId", "=", deployment.id)
-      .executeTakeFirst();
+    // Only offline restore sets this marker. This Host owns the database
+    // until shutdown and only the owner's committed Resume clears it.
+    const { seed, restoreId: pendingRestore } = await database
+      .selectNoFrom((eb) => [
+        eb
+          .selectFrom("clientSyncState")
+          .select("resourceRevisions")
+          .where("deploymentId", "=", deployment.id)
+          .as("seed"),
+        eb
+          .selectFrom("mainComputer")
+          .select("restoreId")
+          .where("singletonKey", "=", "primary")
+          .as("restoreId"),
+      ])
+      .executeTakeFirstOrThrow();
     const isFreshDeploymentBoot =
-      !seeded || Object.values(seeded.resourceRevisions).every((revision) => revision === "0");
-    if (seeded) {
-      resourceRevisions.seed(seeded.resourceRevisions);
+      !seed || Object.values(seed).every((revision) => revision === "0");
+    if (seed) resourceRevisions.seed(seed);
+    let waitingForResume = pendingRestore != null;
+    const restorePending = () => waitingForResume;
+    const deferredStarts: Array<() => Promise<void>> = [];
+    function afterRestore(start: () => Promise<void>) {
+      if (!waitingForResume) return start();
+      deferredStarts.push(start);
+      return Promise.resolve();
     }
     // A fresh Home with zero committed mutations has no persisted asks or
     // provider refusals. Every subsequent boot seeds these indexes from storage.
@@ -1021,8 +1042,7 @@ export async function createHostRuntime(
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database, {
-      skipQuietLightSchedules: config.managedHome !== undefined,
-      deferQuietMemoryRetries: config.managedHome?.personalLinux === true,
+      computerSleeps: config.managedHome !== undefined,
     });
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
@@ -2069,6 +2089,7 @@ export async function createHostRuntime(
     let lastEngineStatus: string | undefined;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
+      restorePending,
       databaseUrl: config.databaseUrl,
       releaseVersion: config.webDistribution?.expectedHostVersion,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
@@ -4860,6 +4881,7 @@ export async function createHostRuntime(
       },
     });
     const hosting = new PluginHosting({
+      restorePending,
       dataDirectory,
       plugins: pluginStore,
       hosting: new PluginHostingStore(database),
@@ -5463,6 +5485,18 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        resumeRestore: async (restoreId) => {
+          await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
+          waitingForResume = false;
+          // Resume has committed. Starting a worker must not delay lease renewal
+          // or turn that committed decision into a failed command.
+          for (const start of deferredStarts.splice(0))
+            void start().catch((error: unknown) =>
+              app.log.warn({ err: error }, "Could not start a service after Resume"),
+            );
+          if (leaseKeeper) await leaseKeeper.renewNow();
+          else wakeMainComputerWork();
+        },
         transferArchive: async (transferId) =>
           servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
         ...(config.mainComputer
@@ -5646,7 +5680,7 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
-    void pluginService.start().catch(() => undefined);
+    void afterRestore(() => pluginService!.start().catch(() => undefined));
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5944,7 +5978,7 @@ export async function createHostRuntime(
     // Resuming can start a new publish for a shared app. Discard any lease
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
-    await hosting.resume().catch(() => undefined);
+    await afterRestore(() => hosting.resume().catch(() => undefined));
     // Publishing a shipped plugin starts work. A restored Home must first
     // end the old lease and ask Account for its own. A later lease grant
     // or a new hosting Runner wakes a deferred publish.
@@ -6030,20 +6064,22 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
     if (!leaseKeeper?.superseded) await idleCompactionService.start();
-    usageLimitRecoveryService = new UsageLimitRecoveryService({
-      list: () => listLimitRecoveryCandidates(store.database),
-      autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
-      autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
-      admit: async (input) => {
-        const resumed = await admitUsageLimitResume(store.database, input);
-        if (resumed) coordinator.wake();
-        return resumed;
-      },
-      onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+    await afterRestore(async () => {
+      usageLimitRecoveryService = new UsageLimitRecoveryService({
+        list: () => listLimitRecoveryCandidates(store.database),
+        autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
+        autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+        admit: async (input) => {
+          const resumed = await admitUsageLimitResume(store.database, input);
+          if (resumed) coordinator.wake();
+          return resumed;
+        },
+        onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+      });
+      if (!leaseKeeper?.superseded) {
+        await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
+      }
     });
-    if (!leaseKeeper?.superseded) {
-      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
-    }
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),

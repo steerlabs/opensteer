@@ -75,6 +75,7 @@ export function mainComputerStatus(
     return { state, lastBackupAt: null, backingUp: false, change: null, target };
   return {
     state,
+    ...(row.restoreId ? { restoreId: row.restoreId } : {}),
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }
@@ -216,6 +217,7 @@ export async function recordLeaseRenewed(
         updatedAt: new Date(),
       })
       .where("singletonKey", "=", "primary")
+      .where("restoreId", "is", null)
       .where("supersededEpoch", "is", null)
       .returningAll()
       .executeTakeFirst(),

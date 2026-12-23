@@ -37,6 +37,10 @@ import { sql } from "kysely";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type WebSocket from "ws";
+import { HostedCdp } from "../browser/hosted-cdp.js";
+import { page as hostedPage } from "../browser/hosted-browser.test-support.js";
 import { NotificationDispatcher } from "../notifications/notification-dispatcher.js";
 import { BrowserReplService } from "../browser-use/browser-repl-service.js";
 
@@ -715,6 +719,45 @@ describeStore("a connected agent's direct work", (it) => {
       release.resolve();
       await original;
     }
+  });
+
+  it("checks the current grant before looking up an explicitly named profile", async ({
+    storeFixture,
+  }) => {
+    const profiles = vi.fn(async () => [
+      { id: profile, name: "Work", home: null },
+      { id: other, name: "Other", home: null },
+    ]);
+    const s = await setUp(storeFixture, "browser-grant-lookup", { profiles });
+    const offered = (await s.agent.client.listTools()).tools
+      .map(({ name }) => name)
+      .filter((name) => name.startsWith("browser_"))
+      .sort();
+    expect(offered).toEqual(["browser_connect", "browser_use"]);
+    const call = (name: string, profileId: string) =>
+      s.call(name, { profileId, ...(name === "browser_use" ? { code: script.code } : {}) });
+    for (const name of offered) {
+      const hidden = await call(name, other);
+      expect(hidden).toEqual(await call(name, createId("browserProfile")));
+      expect(hidden.structuredContent).toEqual({
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      });
+    }
+
+    // Keep the client and its old tool list while the person withdraws the last profile.
+    await commands(storeFixture, s.f.userId).update(s.agent.id, {
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    const unknown = "opensteer_unknown_fixture_tool";
+    const absent = await s.call(unknown, {});
+    for (const name of offered) {
+      const hidden = await call(name, profile);
+      expect(hidden).toEqual(await call(name, createId("browserProfile")));
+      expect(hidden.isError).toBe(true);
+      expect(JSON.stringify(hidden).replaceAll(name, unknown)).toBe(JSON.stringify(absent));
+    }
+    expect(profiles).not.toHaveBeenCalled();
+    expect(s.runBrowserScript).not.toHaveBeenCalled();
   });
 
   it("hides a completed operation when narrowing removes its tool", async ({ storeFixture }) => {
@@ -2633,6 +2676,146 @@ describeStore("a connected agent's direct work", (it) => {
       },
     ]);
   });
+
+  it.for([
+    { method: "Runtime.evaluate", reply: "lost", status: "unknown" },
+    { method: "Accessibility.queryAXTree", reply: "lost", status: "failed" },
+    { method: "Runtime.evaluate", reply: "unsent", status: "failed" },
+    { method: "Runtime.evaluate", reply: "answered", status: "completed" },
+    { method: "Runtime.evaluate", reply: "deadline", status: "unknown" },
+  ] as const)(
+    "records a hosted $method ($reply) as $status",
+    async ({ method: command, reply, status }, { storeFixture }) => {
+      const sent = reply !== "unsent";
+      const schedule = vi.fn((_callback: () => void) => () => {});
+      const s = await setUp(storeFixture, "hosted-disconnect");
+      const expression = 'document.title = "Saved"';
+      const parameters = command === "Runtime.evaluate" ? { expression } : {};
+      let writes = 0;
+      let title = "Before";
+      const socket = new (class extends EventEmitter {
+        readyState = 1;
+        bufferedAmount = 0;
+        terminate() {
+          this.readyState = 3;
+        }
+        send(frame: string) {
+          const { id, method, params } = JSON.parse(frame);
+          if (method === command) {
+            writes++;
+            // The guest applies the edit, then drops the connection instead of answering.
+            if (method === "Runtime.evaluate" && params.expression === expression) title = "Saved";
+            queueMicrotask(() => {
+              if (reply === "deadline") return schedule.mock.calls.at(-1)![0]();
+              if (reply === "answered")
+                this.emit(
+                  "message",
+                  JSON.stringify({ id, result: { result: { type: "string", value: title } } }),
+                );
+              this.emit("close");
+            });
+            return;
+          }
+          const result =
+            method === "Opensteer.tabs"
+              ? { tabs: [{ ...hostedPage("test"), targetId: "target" }] }
+              : method === "Target.attachToTarget"
+                ? { sessionId: "physical" }
+                : {};
+          queueMicrotask(() => this.emit("message", JSON.stringify({ id, result })));
+        }
+      })();
+      const cdp = new HostedCdp({
+        grant: async () => "ws://127.0.0.1/",
+        authorize: async () => {},
+        connect: () => socket as unknown as WebSocket,
+        onEvent: () => {},
+        targets: async () => {},
+      });
+      const openPage = async () => {
+        const targetId = "target";
+        const { sessionId } = (await cdp.request({
+          method: "Target.attachToTarget",
+          parameters: { targetId, flatten: true },
+        })) as { sessionId: string };
+        return { tabId: "tab", targetId, sessionId };
+      };
+      const repl = new BrowserReplService({
+        clock: { now: Date.now, schedule },
+        port: {
+          listPages: async () => [],
+          newPage: openPage,
+          openPage,
+          subscribe: () => () => {},
+          command: async ({ sessionId }, method, params, _, { maxBytes, maxDepth, maxEntries }) => {
+            if (!sent) socket.readyState = 3;
+            return JSON.stringify(
+              await cdp.request({
+                method,
+                sessionId,
+                replyBudget: { maxBytes, maxDepth, maxEntries },
+                ...(params ? { parameters: params } : {}),
+              }),
+            );
+          },
+        },
+      });
+      try {
+        s.runBrowserScript.mockImplementation(({ code, signal, recheck }) =>
+          repl.execute("hosted", code, signal, undefined, recheck),
+        );
+        const args = {
+          profileId: profile,
+          operationKey: "lost-hosted-reply",
+          code: `const p = await openPage("tab"); print(await p.cdp(${JSON.stringify(command)}, ${JSON.stringify(parameters)}));`,
+        };
+        const first = await s.call("browser_use", args);
+        const receipt = first.structuredContent as Record<string, unknown>;
+        expect(receipt).toMatchObject({ status, operationId: expect.any(String) });
+        if (reply === "answered") expect(JSON.stringify(first.content)).toContain("Saved");
+        if (reply === "deadline")
+          expect(receipt).toMatchObject({
+            error: {
+              code: "outcome-unknown",
+              message: expect.stringContaining("may already have happened"),
+            },
+          });
+        if (reply === "lost" && status === "unknown") {
+          const message =
+            "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.";
+          expect(receipt).toMatchObject({
+            error: { code: "outcome-unknown", message },
+            next: agentOperationEndingSentence("contact-lost"),
+          });
+          expect(JSON.stringify(first.content)).toContain(message);
+        }
+        const replay = await s.call("browser_use", args);
+        if (status === "completed")
+          expect(replay.structuredContent).toMatchObject({
+            status,
+            operationId: receipt.operationId,
+          });
+        else
+          expect(replay.structuredContent).toEqual({
+            ...receipt,
+            ...(status === "unknown" ? { ending: "contact-lost" } : {}),
+          });
+        expect(s.runBrowserScript).toHaveBeenCalledOnce();
+        expect(writes).toBe(Number(sent));
+        expect(title).toBe(sent && command === "Runtime.evaluate" ? "Saved" : "Before");
+        const rows = await storeFixture.database
+          .selectFrom("agentOperations")
+          .select(["state", "outcome"])
+          .where("connectionId", "=", s.agent.id)
+          .where("operationKey", "=", args.operationKey)
+          .execute();
+        expect(rows).toEqual([{ state: status, outcome: status }]);
+      } finally {
+        cdp.close();
+        await repl.close();
+      }
+    },
+  );
 
   it("returns an unknown receipt for a lost reply without a Stop or authority refusal", async ({
     storeFixture,

@@ -33,9 +33,8 @@ type Answer = { status: number; body: string };
  * (`/v1/realtime`, `/v1/media`, a browser session's connect, the two computer-use displays)
  * authenticate it in `HostAuthenticator.authenticateSession`, whose refusal `auth.origin.test.ts`
  * walks; every other takes a machine's token (a Runner, a bridge, `/internal/v1/media`, an app
- * tunnel, the shell, a connection drain, the desktop supervisor's hello). A new file here is a
- * socket to sort before this test passes again.
- * (A refused upgrade holds the Host's close in this harness, so sockets are not opened here.)
+ * tunnel, the shell, a connection drain, the desktop supervisor's hello). The Host's boundary
+ * only closes refused ones. A new file here is a socket to sort before this test passes again.
  */
 const socketSources = [
   "apps/host/src/access/personal-remote-administration-routes.ts",
@@ -47,6 +46,7 @@ const socketSources = [
   "apps/host/src/server.ts",
   "apps/host/src/server/browser-source-registration.ts",
   "apps/host/src/server/connection-drain.ts",
+  "apps/host/src/server/host-http-boundary.ts",
   "apps/host/src/server/runner-ingress.ts",
   "apps/host/src/shell/shell-routes.ts",
 ];

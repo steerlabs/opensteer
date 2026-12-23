@@ -3996,6 +3996,66 @@ describe("LocalRunnerService", () => {
     await removing;
     expect(computerUse.stopForSlot).toHaveBeenCalledWith(personal.deploymentId);
   });
+
+  it("exposes browser exit only to owned Account Homes and removes it on leave or sign-out", async () => {
+    const config = await configuration(await temporaryDirectory());
+    const targets = mutableTargetAuthority();
+    const paired = targets.add("https://paired.opensteer.test");
+    const owned = targets.add("https://owned.opensteer.test");
+    targets.source(owned.deploymentId, {
+      kind: "account",
+      issuer: "https://account.example.com",
+      subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+    });
+
+    const browserExit = {
+      connect: vi.fn(),
+      control: vi.fn(async () => undefined),
+      disconnect: vi.fn(async () => undefined),
+      removeForHome: vi.fn(async () => undefined),
+    };
+    const running = fixture(config, targets, undefined, undefined, {
+      browserExit: browserExit as unknown as LocalRunnerServiceDependencies["browserExit"],
+      leaveFetch: vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    });
+
+    // Manually paired Home: never advertised browserExit in bootstrap.
+    const pairedStart = running.service.start(startInput(paired.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const pairedChild = running.children[0]!;
+    pairedChild.emit("spawn");
+    connect(pairedChild);
+    await pairedStart;
+    expect(pairedChild.messages[0]).not.toHaveProperty("browserExit");
+
+    // Owned Account Home: receives browserExit: true and connects with owned: true.
+    const ownedStart = running.service.start(startInput(owned.deploymentId));
+    await eventually(() => running.children.length === 2);
+    const ownedChild = running.children[1]!;
+    ownedChild.emit("spawn");
+    connect(ownedChild);
+    await ownedStart;
+    expect(ownedChild.messages[0]).toMatchObject({ browserExit: true });
+    ownedChild.emit("message", { type: "runner.worker.exit-ready", connected: true });
+    await eventually(() => browserExit.connect.mock.calls.length === 1);
+    expect(browserExit.connect).toHaveBeenCalledWith(
+      owned.deploymentId,
+      expect.any(Function),
+      expect.objectContaining({ owned: true }),
+    );
+
+    // Leaving the Account Home (same path used by sign-out) removes the browser exit.
+    const leaving = running.service.leaveAccountMemberships();
+    await eventually(() => hasStopMessage(ownedChild));
+    ownedChild.emit("exit", 0);
+    await leaving;
+    expect(browserExit.removeForHome).toHaveBeenCalledWith(owned.deploymentId);
+
+    const removingPaired = removeDevice(running.service, paired.deploymentId);
+    await eventually(() => hasStopMessage(pairedChild));
+    pairedChild.emit("exit", 0);
+    await removingPaired;
+  });
 });
 
 function fakeComputerUse(
@@ -4153,6 +4213,7 @@ function fixture(
     readonly onFinishingSignIn?: LocalRunnerServiceDependencies["onFinishingSignIn"];
     readonly bindRetryDelaysMs?: LocalRunnerServiceDependencies["bindRetryDelaysMs"];
     readonly agentsStoppedSince?: LocalRunnerServiceDependencies["agentsStoppedSince"];
+    readonly browserExit?: LocalRunnerServiceDependencies["browserExit"];
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
     readonly userEnvironment?: LocalRunnerServiceDependencies["userEnvironment"];
     readonly mainComputer?: LocalRunnerServiceDependencies["mainComputer"];
@@ -4197,6 +4258,7 @@ function fixture(
     ...(options.profileErasure ? { profileErasure: options.profileErasure } : {}),
     ...(options.erasePasswords ? { erasePasswords: options.erasePasswords } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
+    ...(options.browserExit ? { browserExit: options.browserExit } : {}),
     fork,
     inspectIdentity: async (dataDirectory: string) => readTestIdentity(dataDirectory),
     homeDirectory: config.dataDirectory,

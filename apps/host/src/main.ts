@@ -1,4 +1,3 @@
-import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
 import {
   personalUpgradeHeartbeatLine,
@@ -8,7 +7,7 @@ import { parseHostConfig } from "@opensteer/config";
 import { hostStopper } from "./runtime/host-stop.js";
 import { createHostRuntime } from "./runtime/runtime.js";
 import { suggestionsDefaultPlugin } from "./plugins/default-plugins/suggestions.js";
-import { shutdownSignals } from "@opensteer/shared/processControl";
+import { shutdownSignals, startedDirectly } from "@opensteer/shared/processControl";
 
 export async function main(environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   let config: ReturnType<typeof parseHostConfig>;
@@ -85,8 +84,7 @@ function safeRequestLog(request: { readonly method?: unknown; readonly url?: unk
   };
 }
 
-const entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(entry).href) {
+if (startedDirectly(import.meta.url)) {
   main().catch((error: unknown) => {
     process.stderr.write(
       `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,

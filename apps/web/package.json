@@ -41,6 +41,7 @@
     "test:browser-downloads": "tsx scripts/browser-downloads-journey.ts",
     "test:computer-windows": "tsx scripts/computer-windows-journey.ts",
     "test:connection-consent-scroll": "tsx scripts/connection-consent-scroll-journey.ts",
+    "test:phone-page": "tsx scripts/phone-page-journey.ts",
     "test:phone-setup": "tsx scripts/phone-setup-journey.ts",
     "test:journeys": "tsx scripts/run-journeys.ts"
   },
