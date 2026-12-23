@@ -566,7 +566,6 @@ async function importLegacyActivity(
     { id: string; thread: ThreadId; place: string; move: boolean }
   >();
   const terminal = new Map<RunId, { run: RunId; thread: ThreadId; reply: string | null }>();
-  const runnerSafe = new Set<RunId>();
   let scope: { runId: RunId | null; threadId: ThreadId; valid: boolean } | undefined;
   for (const row of page) {
     if (!row.threadId) continue;
@@ -586,12 +585,6 @@ async function importLegacyActivity(
         thread: row.threadId,
         reply: eventDataId(row.data, "replyId"),
       });
-    if (
-      (row.type === "run.failed" || row.type === "run.interrupted") &&
-      row.runId &&
-      row.runnerOrdinal !== null
-    )
-      runnerSafe.add(row.runId);
     if (
       row.type !== "tool.started" &&
       row.type !== "tool.completed" &&
@@ -620,18 +613,14 @@ async function importLegacyActivity(
       if (card) owned.set(card.id, card);
     }
   }
-  const runIds = [...new Set([...runnerSafe, ...terminal.keys()])];
-  if (runIds.length)
+  if (terminal.size)
     await tx
       .selectFrom("runs")
       .select("id")
-      .where("id", "in", runIds)
+      .where("id", "in", [...terminal.keys()])
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-  if (runnerSafe.size)
-    await sql`update runs set runner_safety_terminal=true
-    where id = any(${[...runnerSafe]}::text[])`.execute(tx);
   if (terminal.size)
     await sql`update runs r set terminal_reply_message_id=(
       select id from messages m where m.id=record.reply and m.run_id=r.id and m.thread_id=r.thread_id

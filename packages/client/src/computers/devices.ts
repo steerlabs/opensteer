@@ -95,9 +95,13 @@ export function deviceStoppedLabel(
 
 /** Calm explanation shown on a sleeping Device's page, or null when not asleep. */
 export function deviceAsleepDetail(
-  machine: Pick<MachineSummary, "status" | "asleepSince">,
+  machine: Pick<MachineSummary, "status" | "asleepSince" | "device">,
 ): string | null {
-  return isDeviceAsleep(machine) ? deviceAsleepExplanation : null;
+  if (!isDeviceAsleep(machine)) return null;
+  // Of the computers that say they sleep, only a Cloud Computer runs Linux, and its Home wakes it.
+  return machine.device?.platform === "linux"
+    ? deviceWords("devices.asleep.wakes")
+    : deviceAsleepExplanation;
 }
 
 /** Whether the Home removes this computer once its Runner has been disconnected for 10 minutes. */

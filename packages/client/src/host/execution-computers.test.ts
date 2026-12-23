@@ -16,6 +16,8 @@ import {
   resolveDeviceDisplayName,
   selectionForExecutionComputer,
   showTaskComputerLabel,
+  canStartTaskOnComputer,
+  wakesForTask,
 } from "./execution-computers.js";
 import { visibleDeviceConnectedNotices } from "../computers/computers.js";
 import { threadPlacementOptions } from "./thread-placement.js";
@@ -1189,6 +1191,36 @@ describe("executionComputers", () => {
       }),
     ).toBe("env-asleep");
   });
+});
+
+it("starts a task on a computer that sleeps only where its Home wakes it for one", () => {
+  const away = (can: EnvironmentSummary["can"], change: Partial<EnvironmentSummary> = {}) =>
+    executionComputers({
+      environments: [
+        makeEnvironment("env-cloud", "main", "Cloud Computer", {
+          can,
+          connected: false,
+          managedWorkspace: true,
+          status: "disconnected",
+          ...change,
+        }),
+      ],
+      machines: [],
+    })[0]!;
+  const asleep = away({ executeTasks: true, wakeWorkspace: true });
+  expect([canStartTaskOnComputer(asleep), wakesForTask(asleep)]).toEqual([true, true]);
+  // Shut down or not known to sleep, stopped by the person, or a Mac with its lid closed.
+  for (const computer of [
+    away({ executeTasks: false, wakeWorkspace: true }),
+    away(
+      { executeTasks: true, wakeWorkspace: true },
+      { agentsStoppedSince: "2026-02-04T01:00:00Z" },
+    ),
+    away({ executeTasks: true }, { managedWorkspace: undefined }),
+  ])
+    expect([canStartTaskOnComputer(computer), wakesForTask(computer)]).toEqual([false, false]);
+  const awake = away({ executeTasks: true }, { connected: true, status: "connected" });
+  expect([canStartTaskOnComputer(awake), wakesForTask(awake)]).toEqual([true, false]);
 });
 
 it("offers wake only for an offline, eligible, linked device and grants no execution rights", () => {

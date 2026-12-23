@@ -1998,7 +1998,7 @@ export class OpensteerStore {
   async retryCommand(
     commandId: CommandRow["id"],
     error: unknown,
-    options?: { readonly provenNotStarted?: boolean | undefined },
+    options?: Parameters<typeof commandStore.retryCommand>[4],
   ): Promise<void> {
     return commandStore.retryCommand(this.#database, this.#links, commandId, error, options);
   }

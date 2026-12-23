@@ -254,9 +254,8 @@ export function ExecutionControls({
         onAccount={chooseAccount}
         blocked={stuck}
         disabled={controlsDisabled}
-        // Offered on the AI in use as well as beside the others: recovering an
-        // uncertain native session must not need a detour through another
-        // engine and back.
+        // Offered on the AI in use as well as beside the others: a new session
+        // must not need a detour through another engine and back.
         freshStart={
           reviewFresh && current
             ? {

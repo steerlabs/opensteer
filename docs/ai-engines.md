@@ -39,9 +39,13 @@ If the account you choose needs a new session, the composer shows where
 context will go. **Undo** keeps the original account. **Send** applies the
 change to the task, including any messages still waiting, then queues your
 message. If the new account needs a different access mode, you choose and
-confirm that change separately. **Start fresh** is still available on the
-current account to recover a session with recent messages. **Clear context for
-the next message** leaves earlier messages out and keeps the transcript.
+confirm that change separately. **Start fresh** begins a new session on the
+current account with recent messages; a task never needs it to keep working.
+**Clear context for the next message** leaves earlier messages out and keeps
+the transcript.
+
+If a message fails, send another: the task continues in the same session, or in
+a new one that carries over earlier messages when the engine cannot resume it.
 
 A new session can carry over earlier messages. When space is limited,
 Opensteer keeps recent requests and replies and the opening request in the

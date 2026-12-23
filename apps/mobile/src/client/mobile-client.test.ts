@@ -827,6 +827,41 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     },
   );
 
+  it("signs back in without a browser once a phone locked at launch is unlocked", async () => {
+    const saved = new MemorySecureStore();
+    await createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore: saved }).write(
+      "account",
+      JSON.stringify(legacyAccountCredential()),
+    );
+    // A new launch: the same Keychain, and nothing of it in memory yet.
+    const secureStore = new MemorySecureStore();
+    for (const key of saved.keys) secureStore.put(key, saved.peek(key)!);
+    let locked = true;
+    const read = secureStore.getItemAsync.bind(secureStore);
+    vi.spyOn(secureStore, "getItemAsync").mockImplementation(async (...input) => {
+      if (locked) throw new Error("User interaction is not allowed.");
+      return read(...input);
+    });
+    const port = testPort({ held: false, realCredentials: true });
+    const { client } = open(port.factory, undefined, {
+      accountOrigin,
+      records: createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore }),
+    });
+    try {
+      await client.initialize();
+      expect(client.getSnapshot().account.account.status).toBe("error");
+      const browser = vi.spyOn(client.oauth, "beginAccountSignIn");
+      // Whatever launch was still reading has met the lock.
+      await client.oauth.state();
+      locked = false;
+      await client.signInAccount();
+      expect(browser).not.toHaveBeenCalled();
+      expect((await client.oauth.state()).account.status).toBe("signed-in");
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("rechecks Account sign-in when a connection changes source on the same route", async () => {
     const port = testPort({ held: false, realCredentials: true });
     const { client } = open(port.factory, undefined, { accountOrigin });

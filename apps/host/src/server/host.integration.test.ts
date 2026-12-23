@@ -2688,6 +2688,9 @@ describe("durable harness catalogs", () => {
       // The registry answers a generation only for a connected Runner.
       connectionGenerationFor: () => (options.connected ? 1 : undefined),
       isAvailable: () => options.connected,
+      offeredAgents: () =>
+        options.connected ? { harnessDrivers: options.harnessDrivers ?? [] } : undefined,
+      takesWork: () => options.connected,
       manageHarnessAuthentication,
       reconcileHarnesses,
     };
