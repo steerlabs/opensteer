@@ -981,7 +981,10 @@ function exemptLoneStatement(sql: string, issuer: StatementOrigin): boolean {
   // library logs a failed prune and continues. Actual deadlocks still fail the suite.
   if (sql === 'delete from "auth_rate_limits" where "auth_rate_limits"."last_request" < $1')
     return issuer.stack.includes("/better-auth/dist/api/rate-limiter/");
-  // The Host holds the deployment lease and has not begun serving browser work.
+  // The Host holds the deployment lease and has not begun serving shell or browser
+  // work. Deployment adoption uses an explicit transaction and stays checked.
+  if (sql.startsWith('update "machine_access_sessions"'))
+    return issuer.stack.includes("endAllOpenShellSessions");
   return (
     sql.startsWith("update browser_sessions b") &&
     issuer.stack.includes("recoverConnectionCdpAttempts")
