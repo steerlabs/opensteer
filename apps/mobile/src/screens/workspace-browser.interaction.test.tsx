@@ -3088,6 +3088,16 @@ describe("a plugin page open as a tab", () => {
     expect(webView()?.getAttribute("data-uri")).toContain(pluginId);
   });
 
+  it("takes its name out of the bar when it leaves, as at a sign-out", async () => {
+    await openApp();
+    act(() => roots.pop()?.unmount());
+    const left = Object.assign(
+      {},
+      ...state.setOptions.mock.calls.map(([value]) => value as object),
+    ) as object;
+    expect(left).toMatchObject({ headerTitle: "Tabs", headerTransparent: false, title: "Tabs" });
+  });
+
   it("links a stopped plugin tab to its settings without activating it", async () => {
     state.extraTabs = [
       {
