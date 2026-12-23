@@ -450,6 +450,7 @@
     "apps/host/src/identity/request-credential-headers.ts",
     "apps/host/src/identity/request-response-vault.ts",
     "apps/host/src/main-computer/archive-download-route.ts",
+    "apps/host/src/main-computer/following-work.ts",
     "apps/host/src/main-computer/lease-keeper.ts",
     "apps/host/src/main-computer/main-computer-account-client.ts",
     "apps/host/src/main-computer/main-computer-change.ts",

@@ -395,6 +395,13 @@ integration("Cloud Computer website pages", () => {
       expect(status.body).toContain(cloudWords("cloud.plan.restart"));
       const checkout = await page(path, person);
       expect(checkout.body).toContain(`name="renew" value="${id}"`);
+      expect(checkout.body).toContain(cloudWords("cloud.plan.restartDetail"));
+      // One that Opensteer moved off says before the button that it moves back.
+      const left = (leftAt: Date | null) =>
+        database.updateTable("cloudComputers").set({ leftAt }).where("id", "=", id).execute();
+      await left(new Date());
+      expect((await page(path, person)).body).toContain(cloudWords("cloud.plan.restartReturns"));
+      await left(null);
       expect(checkout.body).not.toContain('type="checkbox"');
       expect(checkout.body).not.toContain('name="timeZone"');
       expect(checkout.body.includes('name="personalLinux"')).toBe(personal);

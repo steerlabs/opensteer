@@ -277,10 +277,10 @@ describe("Opensteer Cloud Computer on the phone", () => {
     ]);
     expect(shown.join(" ")).not.toContain("$");
     expect(shown.join(" ")).toContain(
-      "Tasks and automations assigned to your computer still need it awake.",
+      "Only those that work with files on your computer need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",

@@ -66,6 +66,14 @@ export { readIntegrationAccountBinding } from "./integration-account-binding.js"
 export { requestSettlementActor } from "./request-settlement.js";
 export * from "./memory-pass-store.js";
 export { environmentsToWake } from "./memory-wake-window.js";
+export {
+  continueAtMainComputer,
+  followedAccounts,
+  followingWork,
+  placeFollowingTasks,
+  type FollowedAccount,
+  type FollowingAccount,
+} from "./following-work.js";
 
 export * from "./agent-connection-store.js";
 export * from "./agent-connection-tokens.js";

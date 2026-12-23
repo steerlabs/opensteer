@@ -89,12 +89,7 @@ export function openableOpensteers(
     const cloud = kind === "cloud";
     const one = (reach: Opensteer["reach"]): Opensteer[] => [{ entry, kind, reach }];
     // Before anything else: a stopped Cloud Computer answers nowhere, at its address or not.
-    // One that only went silent is judged like any other Home, by its route.
-    if (
-      computer?.status === "suspended" ||
-      (computer?.status === "needs_attention" &&
-        computer.reasonCode !== "cloud-computer-not-responding")
-    )
+    if (computer?.status === "suspended" || computer?.status === "needs_attention")
       return one({ cant: "cloud-stopped" });
     const probe = probes?.get(entry.id);
     if (entry.reachability === "canonical") {

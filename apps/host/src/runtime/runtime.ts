@@ -226,7 +226,6 @@ import {
   readMainComputer,
   removeProfileTabs,
   resumeAfterRestore,
-  recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
   AttachmentStore,
@@ -361,6 +360,7 @@ import {
   type NotificationPublicationTarget,
 } from "../notifications/notification-publication-client.js";
 import { createHostServer } from "../server.js";
+import { FollowingWork } from "../main-computer/following-work.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
@@ -713,6 +713,7 @@ export async function createHostRuntime(
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
   let memoryProvisioning: MemoryPassService | undefined;
+  let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
@@ -2615,6 +2616,7 @@ export async function createHostRuntime(
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
       memoryProvisioning?.observe(reaction);
+      followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
@@ -4166,6 +4168,7 @@ export async function createHostRuntime(
                 catalogConvergence?.wake();
               }
               memoryProvisioning?.wake();
+              followingWork?.wake();
               wakeDefaults();
             }
           },
@@ -4825,6 +4828,13 @@ export async function createHostRuntime(
       placeContext,
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
+    });
+    const movedWork = new FollowingWork({
+      store,
+      connectedBoot: (environmentId) =>
+        runners.identityForEnvironment(environmentId)?.bootId ?? null,
+      onError: (error) =>
+        app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
     const memoryPasses = new MemoryPassService({
       store,
@@ -5520,6 +5530,7 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -5539,6 +5550,7 @@ export async function createHostRuntime(
               mainComputer: {
                 startChange: (target) => mainComputerReady(mainComputerChange).start(target),
                 cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
                 renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
               },
@@ -5838,6 +5850,8 @@ export async function createHostRuntime(
     void ui.wake();
     memoryPasses.wake();
     await memoryPasses.idle();
+    followingWork = movedWork;
+    movedWork.wake();
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
@@ -5885,8 +5899,9 @@ export async function createHostRuntime(
       inFlight: () => readHomeWorkInFlight(database),
       commandsRunning: () => sealedHome.running(),
       fence: (sealed) => sealedHome.fence(sealed),
+      // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
-        await watchService?.deploymentChanged().catch((error: unknown) => {
+        await watchService?.settle().catch((error: unknown) => {
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },
@@ -5951,7 +5966,6 @@ export async function createHostRuntime(
           renewLease: async () => {
             await leaseKeeper?.renewNow();
           },
-          recordAutomaticMoveAudit: (target) => recordCloudComputerAutoMoveAudit(database, target),
           onError: reportMainComputerError("Moving Opensteer to another computer hit a problem"),
         })
       : undefined;
@@ -6003,9 +6017,9 @@ export async function createHostRuntime(
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onWaitingCloudComputer: (computer) => {
-            void mainComputerChange
-              ?.startAutomaticCloudComputerMove(computer)
-              .catch(reportMainComputerError("Auto-moving Opensteer to the Cloud Computer failed"));
+            void mainComputerState
+              .recordWaitingCloudComputer(computer?.computerId ?? null)
+              .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })
@@ -6308,6 +6322,7 @@ export async function createHostRuntime(
         await step("admission", () => admission.close());
         await step("Run finishes", () => finishLoop?.close());
         await step("task result returns", () => assignmentReturns?.close());
+        await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
         await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());

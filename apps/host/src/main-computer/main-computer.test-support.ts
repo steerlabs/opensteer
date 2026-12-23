@@ -49,6 +49,7 @@ export class MemoryMainComputerState implements MainComputerState {
       change: null,
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
+      waitingCloudComputerId: null,
       declinedCloudComputerIds: [],
       clockWrongAt: null,
       leaseTakenAt: null,
@@ -142,6 +143,9 @@ export class MemoryMainComputerState implements MainComputerState {
     if (this.row && !this.row.declinedCloudComputerIds.includes(computerId)) {
       this.row.declinedCloudComputerIds = [...this.row.declinedCloudComputerIds, computerId];
     }
+  }
+  async recordWaitingCloudComputer(computerId: string | null) {
+    if (this.row) this.row.waitingCloudComputerId = computerId;
   }
   async computerName() {
     return this.name;

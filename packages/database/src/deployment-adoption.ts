@@ -1,5 +1,6 @@
 import { lockDeviceAccess } from "./device-access-lock.js";
 import {
+  ExecutionPreferencesSchema,
   OpensteerError,
   runTerminationUnprovenCode,
   type DeploymentId,
@@ -9,7 +10,8 @@ import {
   type RunnerId,
   type TriggerId,
 } from "@opensteer/core";
-import { compileDeviceAccess } from "./device-access-compiler.js";
+import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import type { StoredDevicePolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { settleOrphanedAgentOperations } from "./agent-work-store.js";
@@ -19,6 +21,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
+import { markFollowingTasks } from "./following-work.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunner } from "./runner-store.js";
@@ -262,7 +265,7 @@ export async function completeDeploymentAdoption(
         transaction,
       );
       const deployment = await adoptedDeployment(transaction, input);
-      const computers = await rebindMainComputer(transaction, input, now);
+      const { former, report } = await rebindMainComputer(transaction, input, now);
       const epoch = (input.completion ? input.completion.fromEpoch : deployment.epoch) + 1;
       await transaction
         .updateTable("deployments")
@@ -287,6 +290,8 @@ export async function completeDeploymentAdoption(
           publicOrigin: deployment.canonicalOrigin,
         })
         .execute();
+      if (former && former.environmentIds.length > 0)
+        await markFollowingTasks(transaction, former.environmentIds, former.agentHome);
       if (input.completion) {
         // The target starts with no Account credential from the source; completion installs the new one.
         await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
@@ -303,7 +308,7 @@ export async function completeDeploymentAdoption(
           .where("singletonKey", "=", "opensteer-account")
           .execute();
       }
-      rebound = { epoch, ...computers };
+      rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
     return { ...settled, ...rebound! };
@@ -326,6 +331,8 @@ const clearedMainComputer = {
   change: null,
   pendingCompletionTransferId: null,
   pendingCompletionToken: null,
+  waitingCloudComputerId: null,
+  declinedCloudComputerIds: sql<readonly string[]>`'[]'::jsonb`,
 };
 
 /**
@@ -737,7 +744,7 @@ export async function settleSealedHomeWork(
 }
 
 /**
- * Pending user tasks stay on their computer. A managed memory wake reads the
+ * Pending user tasks follow the main computer (`following-work.ts`). A managed memory wake reads the
  * hosting computer's Agent home, so it cannot be dispatched there after a move.
  * Skip only work known never to have left. The next pass reads from the last
  * completed pass, including changes covered by this skipped wake.
@@ -1124,6 +1131,42 @@ async function skipMissedSchedules(
 }
 
 /**
+ * What the former main computer keeps as a device: tasks and Opensteer's browser were always on
+ * there, whatever its saved rules said beneath that, so they stay on. Its other rules are the
+ * person's and stay as they are. Tasks run on a device only where agents may use all its files.
+ */
+function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolicy {
+  const rules = deviceRules(policy);
+  return { ...policy, rules: { ...rules, kept: { ...rules.kept, browser: true, runTasks: true } } };
+}
+
+/**
+ * The person's last choice of computer was the main one because it was the main one: new tasks
+ * start on the new main computer until they choose another. `personal_settings` is held already.
+ */
+async function forgetComputerChoices(
+  transaction: Transaction<DatabaseSchema>,
+  environmentIds: ReadonlySet<string>,
+): Promise<void> {
+  const row = await transaction
+    .selectFrom("personalSettings")
+    .select("executionPreferences")
+    .where("singletonKey", "=", "personal")
+    .executeTakeFirstOrThrow();
+  const preferences = ExecutionPreferencesSchema.parse(row.executionPreferences);
+  await transaction
+    .updateTable("personalSettings")
+    .set({
+      executionPreferences: jsonValue({
+        ...preferences,
+        history: preferences.history.filter((entry) => !environmentIds.has(entry.environmentId)),
+      }),
+    })
+    .where("singletonKey", "=", "personal")
+    .execute();
+}
+
+/**
  * Exactly one main computer afterwards. The old one keeps its id, key, device, browser profiles
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
@@ -1140,7 +1183,7 @@ async function rebindMainComputer(
     .updateTable("personalSettings")
     .set({ agentHomeRebind: true })
     .where("singletonKey", "=", "personal")
-    .returning("ownerId")
+    .returning(["ownerId", "agentHomePath"])
     .executeTakeFirst();
   // The new main computer enrolls as an initial one, and the Host here enrolls its own services
   // under their configured keys: none of the old computer's Deployment-authored enrollments,
@@ -1286,19 +1329,28 @@ async function rebindMainComputer(
           .where("runnerId", "=", runner.id)
           .where("role", "=", "self"),
       )
-      .returning("id")
+      .returning(["id", "accessPolicy"])
       .execute();
-    for (const { id } of devices)
-      await compileDeviceAccess(transaction, id, { forceRevision: true });
+    for (const { id, accessPolicy } of devices)
+      await compileDeviceAccess(transaction, id, {
+        forceRevision: true,
+        ...(to.kind === "local" ? { policy: formerMainComputerPolicy(accessPolicy) } : {}),
+      });
   }
-  if (changedRunnerIds.length > 0)
-    await transaction
-      .selectFrom("executionEnvironments")
-      .select("id")
-      .where("runnerId", "in", changedRunnerIds)
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute();
+  const environments = changedRunnerIds.length
+    ? await transaction
+        .selectFrom("executionEnvironments")
+        .select(["id", "runnerId"])
+        .where("runnerId", "in", changedRunnerIds)
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute()
+    : [];
+  const formerMain = environments
+    .filter(({ runnerId }) => runnerId !== promote?.id)
+    .map(({ id }) => id);
+  if (settings && formerMain.length > 0)
+    await forgetComputerChoices(transaction, new Set(formerMain));
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")
@@ -1306,8 +1358,11 @@ async function rebindMainComputer(
       .where("runnerId", "=", runner.id)
       .execute();
   return {
-    formerMainRunnerIds: mains.map((main) => main.id),
-    promotedRunnerId: promote?.id ?? null,
+    report: {
+      formerMainRunnerIds: mains.map((main) => main.id),
+      promotedRunnerId: promote?.id ?? null,
+    },
+    former: settings ? { environmentIds: formerMain, agentHome: settings.agentHomePath } : null,
   };
 }
 

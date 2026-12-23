@@ -27,6 +27,7 @@ import {
   readMainComputer,
   recordLeaseRenewed,
 } from "./main-computer-store.js";
+import { environmentAgentsOff } from "./device-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
@@ -519,6 +520,83 @@ describeStore("adopting a Deployment", (test) => {
       ownerKind: "user",
       ownerUserId: task.userId,
       kind: expect.any(String),
+    });
+  });
+
+  for (const [files, tasks] of [
+    ["allow", true],
+    [undefined, false],
+  ] as const)
+    test(`after a change, the old main computer ${tasks ? "still runs tasks and Opensteer's browser" : "runs tasks only where agents may use its files"}`, async ({
+      storeFixture: f,
+    }) => {
+      await f.createRunFixture("adopt-former-main-access");
+      const main = await mainComputer(f);
+      // As a main computer is first saved: its fixed switches on, and off in the rules beneath.
+      const rules = {
+        preset: "ask",
+        ...(files ? { files } : {}),
+        kept: { browser: false, runTasks: false, forwarding: true },
+      };
+      const access = files
+        ? { reach: "owner", commands: true, forwarding: true }
+        : { reach: "nobody", commands: false, forwarding: false };
+      await f.database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`access_policy || ${JSON.stringify({ ...access, use: true, apps: true, browser: true, agents: true, rules })}::jsonb`,
+        })
+        .where("id", "=", (await selfDevice(f, main.runnerId)).id)
+        .execute();
+      const { accessPolicy: before } = await selfDevice(f, main.runnerId);
+
+      await adopt(f);
+
+      const { accessPolicy: after } = await selfDevice(f, main.runnerId);
+      expect(after).toEqual({
+        ...before,
+        agents: tasks,
+        rules: { ...rules, kept: { ...rules.kept, browser: true, runTasks: true } },
+      });
+      expect(
+        await f.database
+          .selectNoFrom(environmentAgentsOff(main.environmentId).as("off"))
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ off: !tasks });
+    });
+
+  test("after a change, new tasks no longer start on the old main computer by the last choice", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-choices");
+    await f.enablePersonalRemoteAccess();
+    const main = await mainComputer(f);
+    const device = await ownersDevice(f, task.userId);
+    const choice = (environmentId: EnvironmentId) => ({
+      environmentId,
+      harnessInstanceId: createId("harnessInstance"),
+      modelSelection: { providerId: "native", modelId: "test-model", options: {} },
+    });
+    const onDevice = choice(device.environmentId);
+    const { executionPreferences: before } = await f.database
+      .selectFrom("personalSettings")
+      .select("executionPreferences")
+      .executeTakeFirstOrThrow();
+    await f.database
+      .updateTable("personalSettings")
+      .set({
+        executionPreferences: jsonValue({
+          ...before,
+          history: [choice(main.environmentId), onDevice],
+        } as never),
+      })
+      .execute();
+
+    await adopt(f);
+
+    expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
+      ...before,
+      history: [onDevice],
     });
   });
 

@@ -240,9 +240,9 @@ describe("Cloud Computer screen", () => {
           {
             id,
             egress: "assigned",
-            status: "needs_attention",
-            reason: "Silent.",
-            reasonCode: "cloud-computer-not-responding",
+            status: "ready",
+            address: "https://home.example.test",
+            silent: true,
           },
         ],
       },
@@ -769,12 +769,11 @@ describe("what the Account reports about a Cloud Computer", () => {
     const silent = {
       id,
       egress: "assigned",
-      status: "needs_attention",
-      reason: "The Account’s sentence.",
-      reasonCode: "cloud-computer-not-responding",
+      status: "ready",
+      address: "https://home.example.test",
+      silent: true,
     } as const;
     expect(cloudComputerDetail(silent)).toMatchObject({
-      address: null,
       canSuspend: true,
       canDelete: true,
       status: {

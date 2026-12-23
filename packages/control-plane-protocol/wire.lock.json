@@ -1901,10 +1901,6 @@
         ],
         "additionalProperties": false
       },
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
-      },
       "managedHome": {
         "type": "object",
         "properties": {
@@ -3376,6 +3372,10 @@
                   "maxLength": 2048,
                   "format": "uri"
                 },
+                "silent": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "workspace": {
                   "type": "object",
                   "properties": {
@@ -4289,9 +4289,64 @@
   "CloudComputerReleaseFeedResponseSchema": {
     "type": "object",
     "properties": {
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
+      "release": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "maxLength": 79,
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"
+          },
+          "images": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "runner": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "browser-runtime": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "browser-egress": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "channel-runtime": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "gateway": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              }
+            },
+            "required": [
+              "host",
+              "runner",
+              "browser-runtime",
+              "browser-egress",
+              "channel-runtime",
+              "gateway"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "version",
+          "images"
+        ],
+        "additionalProperties": false
       },
       "portalOrigin": {
         "type": "string",
@@ -4331,7 +4386,8 @@
       }
     },
     "required": [
-      "releaseManifestUrl"
+      "release",
+      "recipe"
     ],
     "additionalProperties": false
   },
@@ -4574,10 +4630,6 @@
           "images"
         ],
         "additionalProperties": false
-      },
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
       },
       "managedHome": {
         "type": "object",
@@ -8522,6 +8574,10 @@
         "minLength": 16,
         "maxLength": 64
       },
+      "workReady": {
+        "type": "boolean",
+        "const": true
+      },
       "mainComputer": {
         "type": "object",
         "properties": {
@@ -11911,6 +11967,10 @@
                   "type": "string",
                   "maxLength": 2048,
                   "format": "uri"
+                },
+                "silent": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "workspace": {
                   "type": "object",

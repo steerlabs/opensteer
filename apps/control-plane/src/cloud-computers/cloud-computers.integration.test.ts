@@ -3408,7 +3408,7 @@ integration("Cloud Computer Account service", () => {
       expect((await renew()).waitingCloudComputer).toBeUndefined();
 
       // Once generation 2 boots via /boot, it receives adoptsDeploymentId, waitingToAdopt flips
-      // true, and the Mac sees the waiting Cloud Computer hint.
+      // true, and the Mac can offer the waiting Cloud Computer to its owner.
       const gen2Boot = await bootable(nextGen);
       expect(gen2Boot.adoptsDeploymentId).toBe(mac);
       expect((await getDesired(id))?.waitingToAdopt).toBe(true);

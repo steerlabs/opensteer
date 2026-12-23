@@ -81,6 +81,13 @@ const deployedWithService = new Set([
   "ManagedHomeClaimRequestSchema",
 ]);
 
+// A managed Home is named its whole release now, not a manifest to read. No account had a Cloud
+// Computer on these releases, and a Home that finds no manifest address keeps the one it has.
+const wholeReleaseFeed = [
+  "CloudComputerReleaseFeedResponseSchema/properties/releaseManifestUrl was removed",
+  "CloudComputerReleaseFeedResponseSchema/properties/release was added where readers refuse unknown fields",
+];
+
 /**
  * Changes one release's own readers are known to shrug off, found by reading
  * its code. Each is a fact about that release and goes when it stops being served.
@@ -100,7 +107,11 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=needs_attention]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=suspended]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
+    ...wholeReleaseFeed,
   ],
+  "desktop-v0.1.923": wholeReleaseFeed,
+  "desktop-v0.1.977": wholeReleaseFeed,
+  "desktop-v0.2.20": wholeReleaseFeed,
 };
 
 export type AccountWire = Readonly<Record<string, JsonSchema>>;

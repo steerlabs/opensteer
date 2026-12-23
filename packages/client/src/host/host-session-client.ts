@@ -4383,6 +4383,14 @@ export class HttpHostClient {
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
   }
 
+  async continueOnMainComputer(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey("thread-continue-on-main"),
+      threadId: ThreadIdSchema.parse(threadId),
+      type: "thread.continueOnMainComputer",
+    });
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("thread-stop-recheck"),
@@ -6492,6 +6500,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
     taskFamily: available.has("task-family-v1"),
     snapshot: {
       threadRenameAvailable: available.has("thread-titles-v1"),
+      workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
       taskMarksAvailable: available.has("task-marks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),

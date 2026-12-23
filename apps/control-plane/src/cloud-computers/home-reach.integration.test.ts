@@ -75,11 +75,8 @@ integration("a Cloud Computer a person can reach", () => {
     return { account, computer, deploymentId, id, provision, read, say };
   }
   const starting = { status: "preparing", steps: expect.arrayContaining([]) };
-  const silent = {
-    status: "needs_attention",
-    reasonCode: "cloud-computer-not-responding",
-    reason: "Your Cloud Computer can’t be reached right now. It may be restarting.",
-  };
+  // Released apps read it as ready and judge it by its route.
+  const silent = { status: "ready", silent: true };
 
   it("is starting until its signed route is heard, and gives that address and no other", async () => {
     const home = await claimed();
@@ -108,8 +105,7 @@ integration("a Cloud Computer a person can reach", () => {
     try {
       f.now = new Date(+heardAt + connectLivenessLifetimeMilliseconds + minute);
       const away = await home.read();
-      expect(away).toMatchObject(silent);
-      expect(away).not.toHaveProperty("address");
+      expect(away).toMatchObject({ ...silent, address: origin });
       expect(away).not.toHaveProperty("steps");
       // The machine goes down with it: that is the provider's word, and changes nothing here.
       const computer = (await f.getDesired(home.id))!;
@@ -122,7 +118,9 @@ integration("a Cloud Computer a person can reach", () => {
     }
     // Back, before the provider has said so.
     await home.say("ready", origin);
-    expect(await home.read()).toMatchObject({ status: "ready", address: origin });
+    const back = await home.read();
+    expect(back).toMatchObject({ status: "ready", address: origin });
+    expect(back).not.toHaveProperty("silent");
     // Up, and telling the Account that its own tunnel is down.
     await home.say("offline", origin);
     try {

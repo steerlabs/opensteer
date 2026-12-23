@@ -15,6 +15,7 @@ import {
   useUsageLimitRecovery,
   useTaskExecution,
 } from "@opensteer/client/react";
+import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
@@ -1956,6 +1957,9 @@ const ThreadView = memo(function ThreadView({
                     tone="failed"
                   />
                 ) : null}
+                {voiceThread || endedOriginMessage !== null ? null : (
+                  <ContinueOnMainNotice runQueue={runQueue} thread={thread} />
+                )}
                 {voiceThread ? (
                   <VoiceStart
                     dockHidden={phoneStage && !sheetOpen}

@@ -291,8 +291,7 @@ export function registerCloudComputerPortal(
     if (
       (state.kind === "computer" &&
         (state.computer.status === "preparing" ||
-          (state.computer.status === "needs_attention" &&
-            state.computer.reasonCode === "cloud-computer-not-responding") ||
+          (state.computer.status === "ready" && state.computer.silent) ||
           state.computer.deletion ||
           (state.computer.status === "ready" &&
             state.computer.personalLinux &&
@@ -312,7 +311,8 @@ export function registerCloudComputerPortal(
   }
 
   async function open(account: ControlPlaneAccountId, computer: CloudComputerView) {
-    if (computer.status !== "ready" || !computer.deploymentId || !options.openHome) return null;
+    if (computer.status !== "ready" || computer.silent) return null;
+    if (!computer.deploymentId || !options.openHome) return null;
     return options.openHome(account, computer.deploymentId);
   }
 
@@ -343,6 +343,7 @@ export function registerCloudComputerPortal(
         account: pageAccount(session),
         plan,
         ...(current ? { renew: current.id } : {}),
+        ...(current?.left ? { returns: true } : {}),
         ...(nonce ? { nonce } : {}),
         requestId: randomUUID(),
         refusal,

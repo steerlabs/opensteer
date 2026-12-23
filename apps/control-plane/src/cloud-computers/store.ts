@@ -4189,21 +4189,24 @@ function outageBegin(
 
 interface HomeHeard {
   readonly origin: string;
+  /** Zero, as `until`, while the Home says that it is not up. */
   readonly at: number;
   readonly until: number;
 }
 
-/** Where and when Connect last heard a Home, as the account's directory reads it for any Home. */
+/**
+ * Where and when Connect last heard a Home, as the account's directory reads it for any Home. Null
+ * until it has signed its route.
+ */
 function homeHeard(home: Parameters<typeof connectLastSeen>[0]): HomeHeard | null {
+  if (home.connectAccessRoute === null) return null;
   const seen = connectLastSeen(home);
-  return (
-    seen && {
-      origin: PersonalHostAccessRouteEnvelopeSchema.parse(home.connectAccessRoute).document.route
-        .origin,
-      at: Date.parse(seen.observedAt),
-      until: Date.parse(seen.expiresAt),
-    }
-  );
+  return {
+    origin: PersonalHostAccessRouteEnvelopeSchema.parse(home.connectAccessRoute).document.route
+      .origin,
+    at: seen ? Date.parse(seen.observedAt) : 0,
+    until: seen ? Date.parse(seen.expiresAt) : 0,
+  };
 }
 
 /**
@@ -4336,20 +4339,13 @@ function view(
   // signed. What the provider says of the machine (`phase`) is another fact, for the operator.
   if (heard && heard.until > now.getTime())
     return { ...base, status: "ready", address: heard.origin };
-  if (row.bootstrapReceiptAt) {
-    const started = row.readinessStartedAt.getTime();
-    if (
-      (heard && heard.at > started - homeStartMs) ||
-      now.getTime() - Math.max(started, row.bootstrapReceiptAt.getTime()) > homeStartMs
-    )
-      return {
-        ...base,
-        status: "needs_attention",
-        reason: cloudWords("cloud.reason.not-responding"),
-        reasonCode: "cloud-computer-not-responding",
-      };
-  }
-  if (row.claimError || claimOverdue(row, now.getTime()))
+  const started = row.readinessStartedAt.getTime();
+  const overdue =
+    row.bootstrapReceiptAt !== null &&
+    now.getTime() - Math.max(started, row.bootstrapReceiptAt.getTime()) > homeStartMs;
+  if (heard && row.bootstrapReceiptAt && (overdue || heard.at > started - homeStartMs))
+    return { ...base, status: "ready", address: heard.origin, silent: true };
+  if (row.claimError || overdue || claimOverdue(row, now.getTime()))
     return {
       ...base,
       status: "needs_attention",

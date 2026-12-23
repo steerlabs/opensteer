@@ -23,6 +23,7 @@ import {
   mainComputerStatusFeedMigrationName,
   restorePauseMigrationName,
   runStartProofMigrationName,
+  waitingCloudComputerMigrationName,
   taskGroupsMigrationName,
   migrateToLatest,
 } from "./migrations.js";
@@ -109,6 +110,7 @@ describeStore(
         { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
         { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
         { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
+        { migrationName: waitingCloudComputerMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

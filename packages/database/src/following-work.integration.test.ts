@@ -1,0 +1,596 @@
+import {
+  createId,
+  HarnessIdSchema,
+  runTerminationUnprovenCode,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type RunnerId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
+import { randomUUID } from "node:crypto";
+import { expect } from "vitest";
+import { leaveBackgroundWork, recordBackgroundWork } from "./background-work-store.js";
+import { withDatabaseTransaction } from "./connection.js";
+import {
+  continueAtMainComputer,
+  followedAccounts,
+  followingWork,
+  markFollowingTasks,
+  placeFollowingTasks,
+} from "./following-work.js";
+import { repairPersonalStateInMigration } from "./personal-mutation.js";
+import { personalComputerGrant } from "./runner-store.js";
+import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
+import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import { TriggerStore } from "./trigger-store.js";
+
+const agentHome = "/Users/sam/Opensteer";
+
+/** The change's own step, on tasks of the former main computer. */
+function mark(f: StoreFixture, environmentId: EnvironmentId) {
+  return withDatabaseTransaction(f.database, (transaction) =>
+    repairPersonalStateInMigration(transaction, "current", () =>
+      markFollowingTasks(transaction, [environmentId], agentHome),
+    ),
+  );
+}
+
+/** Another computer, with an account of the same engine: the new main one as far as work goes. */
+async function newComputer(f: StoreFixture, userId: UserId) {
+  await f.enablePersonalRemoteAccess();
+  const runnerId = createId("runner");
+  const environmentId = createId("environment");
+  const id = `ren_${randomUUID()}`;
+  await f.store.createRunnerEnrollment({
+    allowedModules: personalComputerGrant,
+    createdBy: userId,
+    initialAccess: { use: true, browser: true, apps: true, files: true, agents: true },
+    expiresAt: new Date(Date.now() + 600_000),
+    id,
+    idempotencyKey: id,
+    name: "New computer",
+    requestFingerprint: id,
+    runnerKind: "local",
+    tokenHash: `sha256:${id}`,
+  });
+  await f.store.enrollRunnerConnection({
+    descriptor: testRunnerDescriptor({
+      environmentId,
+      name: "New computer",
+      runnerId,
+      runnerKind: "local",
+    }),
+    enrollmentTokenHash: `sha256:${id}`,
+    publicKeyFingerprint: `sha256:${id}`,
+    publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${id}\n-----END PUBLIC KEY-----\n`,
+  });
+  return { runnerId, environmentId };
+}
+
+async function account(f: StoreFixture, environmentId: EnvironmentId, like: HarnessInstanceId) {
+  const { driverKind, sourceId } = await f.database
+    .selectFrom("harnessInstances")
+    .select(["driverKind", "sourceId"])
+    .where("id", "=", like)
+    .executeTakeFirstOrThrow();
+  const created = await f.store.createHarnessInstance({
+    config: {},
+    driverKind: HarnessIdSchema.parse(driverKind),
+    environmentId,
+    name: "The same engine there",
+    sourceId,
+    stateKind: "isolated",
+  });
+  return new Map([[like, { harnessInstanceId: created.id }]]);
+}
+
+const row = (f: StoreFixture, threadId: ThreadId) =>
+  f.database
+    .selectFrom("threads")
+    .select(["environmentId", "folder", "followsMainComputer", "unconfirmedStopRunId"])
+    .where("id", "=", threadId)
+    .executeTakeFirstOrThrow();
+
+describeStore("work that follows the main computer", (test) => {
+  test("is held from the change on, and goes on where the new main computer is", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-held");
+    const queued = await f.enqueueHumanTrigger({
+      requestedBy: task.userId,
+      threadId: task.threadId,
+      content: [{ type: "text", text: "Queued" }],
+      idempotencyKey: "follow-queued",
+    });
+    const triggers = new TriggerStore(f.database);
+    const automation = async (
+      name: string,
+      source: Parameters<TriggerStore["create"]>[0]["source"],
+    ) =>
+      (
+        await triggers.create({
+          actorThreadId: null,
+          anchorThreadId: task.threadId,
+          createdBy: task.userId,
+          idempotencyKey: name,
+          name,
+          script: { interpreter: null, text: "console.log('ok')" },
+          source,
+        })
+      ).trigger.id;
+    const daily = await automation("daily", {
+      kind: "schedule",
+      schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+    });
+    const watch = await automation("watch", { kind: "watch" });
+
+    await mark(f, task.environmentId);
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 1_000) })
+      .where("id", "=", daily)
+      .execute();
+    const { occurrences } = await triggers.claimDueSchedules();
+    expect(occurrences).toHaveLength(1);
+    const commands = [queued.command.id, occurrences[0]!.commandId];
+    for (const id of commands) expect(await f.store.claimCommand(id, "early")).toBeNull();
+    expect((await f.store.listPendingCommands()).filter(({ id }) => commands.includes(id))).toEqual(
+      [],
+    );
+
+    const there = await newComputer(f, task.userId);
+    expect((await followedAccounts(f.database)).map((one) => one.harnessInstanceId)).toEqual([
+      task.harnessInstance.id,
+    ]);
+    // Without an account there it goes on waiting.
+    const place = (accounts: Parameters<typeof placeFollowingTasks>[1]["accounts"]) =>
+      placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      });
+    expect(await place(new Map())).toMatchObject({ placed: 0 });
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    expect(await place(accounts)).toMatchObject({ placed: 1 });
+    expect(await place(accounts)).toEqual({ last: null, placed: 0 });
+
+    const moved = { environmentId: there.environmentId };
+    expect(await row(f, task.threadId)).toMatchObject({ ...moved, followsMainComputer: false });
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["environmentId", "harnessInstanceId", "status"])
+        .where("id", "=", queued.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      ...moved,
+      harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+      status: "queued",
+    });
+    expect(
+      await f.database
+        .selectFrom("triggerOccurrences")
+        .select(["environmentId", "status"])
+        .where("triggerId", "=", daily)
+        .execute(),
+    ).toEqual([{ ...moved, status: "pending" }]);
+    expect(
+      await f.database
+        .selectFrom("triggerWatchActivations")
+        .select(["environmentId", "desired"])
+        .where("triggerId", "=", watch)
+        .orderBy("createdAt")
+        .execute(),
+    ).toEqual([
+      { environmentId: task.environmentId, desired: "stopped" },
+      { ...moved, desired: "active" },
+    ]);
+    for (const id of commands)
+      expect((await f.store.claimCommand(id, "there"))?.command.environmentId).toBe(
+        there.environmentId,
+      );
+  });
+
+  test("moves a waiting message with the AI picked for it, to that one's counterpart", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-picked");
+    const { driverKind, sourceId } = task.harnessInstance;
+    const other = await f.store.createHarnessInstance({
+      config: {},
+      driverKind,
+      environmentId: task.environmentId,
+      name: "Work",
+      sourceId,
+      stateKind: "isolated",
+    });
+    const { modelSelection } = task.thread;
+    const send = (name: string, harnessInstanceId?: HarnessInstanceId) =>
+      f.store.enqueueThreadInput({
+        requestedBy: task.userId,
+        threadId: task.threadId,
+        content: [{ type: "text", text: name }],
+        idempotencyKey: name,
+        policy: "queue",
+        source: { kind: "human" },
+        ...(harnessInstanceId ? { execution: { harnessInstanceId, modelSelection } } : {}),
+      });
+    const first = await send("follow-picked-first", other.id);
+    await send("follow-picked-second");
+    await mark(f, task.environmentId);
+    expect((await followedAccounts(f.database)).map((one) => one.harnessInstanceId)).toEqual(
+      [task.harnessInstance.id, other.id].sort(),
+    );
+
+    const there = await newComputer(f, task.userId);
+    const [own, picked] = [
+      await account(f, there.environmentId, task.harnessInstance.id),
+      await account(f, there.environmentId, other.id),
+    ];
+    await placeFollowingTasks(f.database, {
+      environmentId: there.environmentId,
+      accounts: new Map([...own, ...picked]),
+      after: null,
+    });
+
+    const counterpart = picked.get(other.id)!.harnessInstanceId;
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["environmentId", "harnessInstanceId"])
+        .where("id", "=", first.run!.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ environmentId: there.environmentId, harnessInstanceId: counterpart });
+    expect(
+      (
+        await f.database
+          .selectFrom("threadInputs")
+          .innerJoin("messages", "messages.id", "threadInputs.messageId")
+          .select("execution")
+          .where("threadInputs.threadId", "=", task.threadId)
+          .where("state", "=", "pending")
+          .orderBy("messages.sequence")
+          .execute()
+      ).map(({ execution }) => execution),
+    ).toEqual([{ harnessInstanceId: counterpart, modelSelection }, null]);
+  });
+
+  test("tells a task once what it left running on its former computer", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-background");
+    await f.database
+      .updateTable("runs")
+      .set({ status: "completed", completedAt: new Date() })
+      .where("id", "=", task.run.id)
+      .execute();
+    await recordBackgroundWork(
+      f.database,
+      { environmentIds: [task.environmentId], runnerBootId: "former-boot" },
+      {
+        threadId: task.threadId,
+        sequence: 1,
+        items: [{ id: "one", kind: "command", label: "npm run dev" }],
+      },
+    );
+    const running = async () =>
+      (
+        await f.database
+          .selectFrom("threads")
+          .select("backgroundWork")
+          .where("id", "=", task.threadId)
+          .executeTakeFirstOrThrow()
+      ).backgroundWork;
+    await leaveBackgroundWork(f.database);
+    expect(await running()).not.toBeNull();
+
+    await mark(f, task.environmentId);
+    const there = await newComputer(f, task.userId);
+    await placeFollowingTasks(f.database, {
+      environmentId: there.environmentId,
+      accounts: await account(f, there.environmentId, task.harnessInstance.id),
+      after: null,
+    });
+    for (let n = 0; n < 2; n++) await leaveBackgroundWork(f.database);
+    expect(await running()).toBeNull();
+    const told = await f.database
+      .selectFrom("messages")
+      .select("content")
+      .where("threadId", "=", task.threadId)
+      .where("kind", "=", "continuation")
+      .execute();
+    expect(told).toHaveLength(1);
+    expect(JSON.stringify(told)).toContain("It may still be running there.");
+  });
+
+  test("waits for a computer that never confirmed a stop, or for the person's word", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-unconfirmed");
+    await f.database
+      .updateTable("runs")
+      .set({
+        status: "failed",
+        completedAt: new Date(),
+        failure: JSON.stringify({
+          code: runTerminationUnprovenCode,
+          message: "Nobody saw it stop",
+          retryable: false,
+          status: "failed",
+        }) as never,
+      })
+      .where("id", "=", task.run.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ status: "failed", unconfirmedStopRunId: task.run.id })
+      .where("id", "=", task.threadId)
+      .execute();
+    await mark(f, task.environmentId);
+    const there = await newComputer(f, task.userId);
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toEqual({ last: task.threadId, placed: 0 });
+    expect(await row(f, task.threadId)).toMatchObject({
+      environmentId: task.environmentId,
+      followsMainComputer: true,
+    });
+
+    const go = (ownerId = task.userId) =>
+      continueAtMainComputer(f.database, {
+        ownerId,
+        threadId: task.threadId,
+        environmentId: there.environmentId,
+        accounts,
+        connectedBootId: null,
+      });
+    await expect(go(createId("user"))).rejects.toMatchObject({ code: "not_found" });
+    await go();
+    await go();
+    expect(await row(f, task.threadId)).toEqual({
+      environmentId: there.environmentId,
+      folder: null,
+      followsMainComputer: false,
+      unconfirmedStopRunId: null,
+    });
+    // How that Run ended is still not known.
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["status", "failure", "environmentId"])
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      status: "failed",
+      failure: { code: runTerminationUnprovenCode },
+      environmentId: task.environmentId,
+    });
+  });
+
+  test("stays with a folder outside Agent home until the person goes on without it, never while it works", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-folder");
+    const inFolder = (folder: string | null) =>
+      f.database.updateTable("threads").set({ folder }).where("id", "=", task.threadId).execute();
+    const { ownerId } = await f.database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: task.runnerId as RunnerId, agentHomePath: agentHome })
+      .returning("ownerId")
+      .executeTakeFirstOrThrow();
+    for (const [folder, inside] of [
+      [`${agentHome}/taxes`, "taxes"],
+      [agentHome, null],
+      ["taxes", "taxes"],
+    ] as const) {
+      await inFolder(folder);
+      expect(await followingWork(f.database, ownerId)).toMatchObject({
+        tasks: 1,
+        staying: { tasks: 0 },
+      });
+      await mark(f, task.environmentId);
+      expect(await row(f, task.threadId)).toMatchObject({
+        folder: inside,
+        followsMainComputer: true,
+      });
+      await f.database.updateTable("threads").set({ followsMainComputer: false }).execute();
+    }
+    await inFolder("/Users/sam/code");
+    expect(await followingWork(f.database, ownerId)).toEqual({
+      tasks: 0,
+      automations: 0,
+      staying: { tasks: 1, automations: 0, folders: ["/Users/sam/code"] },
+    });
+    await mark(f, task.environmentId);
+    expect(await row(f, task.threadId)).toMatchObject({
+      folder: "/Users/sam/code",
+      followsMainComputer: false,
+    });
+
+    const there = await newComputer(f, task.userId);
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    const go = () =>
+      continueAtMainComputer(f.database, {
+        ownerId: task.userId,
+        threadId: task.threadId,
+        environmentId: there.environmentId,
+        accounts,
+        connectedBootId: null,
+      });
+    await expect(go()).rejects.toMatchObject({ code: "conflict" });
+    expect(await row(f, task.threadId)).toMatchObject({ environmentId: task.environmentId });
+    await f.database
+      .updateTable("runs")
+      .set({ status: "completed", completedAt: new Date() })
+      .where("id", "=", task.run.id)
+      .execute();
+    await go();
+    expect(await row(f, task.threadId)).toMatchObject({
+      environmentId: there.environmentId,
+      folder: null,
+    });
+  });
+
+  /** A task with a watch that runs on its computer, and what the Home says of each. */
+  async function watched(f: StoreFixture, name: string) {
+    const task = await f.createRunFixture(name);
+    const triggers = new TriggerStore(f.database);
+    const { trigger } = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: name,
+      name,
+      script: { interpreter: null, text: "setInterval(() => {}, 1000);" },
+      source: { kind: "watch" },
+    });
+    const connects = async (
+      on: { readonly environmentId: EnvironmentId; readonly runnerId: RunnerId },
+      runnerBootId: string,
+      earlierBootsContained = true,
+    ) =>
+      (
+        await triggers.reconcileWatchesForRunner({
+          earlierBootsContained,
+          environmentId: on.environmentId,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          runnerBootId,
+          runnerConnectionGeneration: 1,
+          runnerId: on.runnerId,
+        })
+      ).activations.map(({ activation }) => activation);
+    const reports = (
+      activation: Awaited<ReturnType<typeof connects>>[number],
+      observed: "running" | "stopped",
+    ) =>
+      triggers.applyWatchStatus({
+        activationId: activation.id,
+        executionGeneration: activation.executionGeneration,
+        healthySince: null,
+        lastError: null,
+        lastExitCode: null,
+        observed,
+        restartCount: 0,
+        runnerBootId: activation.runnerBootId!,
+        runnerConnectionGeneration: activation.runnerConnectionGeneration!,
+        runnerId: activation.runnerId!,
+        stderrTail: "",
+        stdoutTail: "",
+      });
+    const former = { environmentId: task.environmentId, runnerId: task.runnerId as RunnerId };
+    const [running] = await connects(former, "former-boot-1");
+    await reports(running!, "running");
+    const activations = () =>
+      f.database
+        .selectFrom("triggerWatchActivations")
+        .select(["environmentId", "desired", "observed"])
+        .where("triggerId", "=", trigger.id)
+        .orderBy("createdAt")
+        .execute();
+    await mark(f, task.environmentId);
+    const there = await newComputer(f, task.userId);
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    return {
+      task,
+      triggers,
+      running: running!,
+      former,
+      there,
+      connects,
+      reports,
+      activations,
+      place: async () =>
+        (
+          await placeFollowingTasks(f.database, {
+            environmentId: there.environmentId,
+            accounts,
+            after: null,
+          })
+        ).placed,
+      go: (connectedBootId: string | null) =>
+        continueAtMainComputer(f.database, {
+          ownerId: task.userId,
+          threadId: task.threadId,
+          environmentId: there.environmentId,
+          accounts,
+          connectedBootId,
+        }),
+    };
+  }
+
+  test("starts no watch on the former computer that is back first, and moves it once that has ended", async ({
+    storeFixture: f,
+  }) => {
+    const w = await watched(f, "watch-back-first");
+    expect(await w.triggers.watchOwnerForWake(w.former.environmentId)).toBeUndefined();
+    // Back, and unable to show that what it ran before has ended: nothing starts, nothing moves.
+    expect(await w.connects(w.former, "former-boot-2", false)).toEqual([]);
+    expect(await w.place()).toBe(0);
+    // Back with that shown.
+    expect(await w.connects(w.former, "former-boot-3")).toEqual([]);
+    expect(await w.activations()).toEqual([
+      { environmentId: w.former.environmentId, desired: "active", observed: "stopped" },
+    ]);
+    expect(await w.connects(w.former, "former-boot-3")).toEqual([]);
+    expect(await w.place()).toBe(1);
+    expect(await w.connects(w.former, "former-boot-3")).toEqual([]);
+    expect(await w.connects(w.there, "new-boot-1")).toHaveLength(1);
+    expect(await w.activations()).toEqual([
+      { environmentId: w.former.environmentId, desired: "stopped", observed: "stopped" },
+      { environmentId: w.there.environmentId, desired: "active", observed: "starting" },
+    ]);
+  });
+
+  test("keeps a task with a watch where it is while the former computer is away", async ({
+    storeFixture: f,
+  }) => {
+    const w = await watched(f, "watch-away");
+    expect(await w.place()).toBe(0);
+    expect(await w.connects(w.there, "new-boot-1")).toEqual([]);
+    expect(await row(f, w.task.threadId)).toMatchObject({
+      environmentId: w.former.environmentId,
+      followsMainComputer: true,
+    });
+    // Its own word that the program ended is as good as a new boot.
+    await w.reports(w.running, "stopped");
+    expect(await w.place()).toBe(1);
+    expect(await w.connects(w.there, "new-boot-1")).toHaveLength(1);
+  });
+
+  test("goes on past a watch nobody saw end at the person's word, and stops it on the former computer", async ({
+    storeFixture: f,
+  }) => {
+    const w = await watched(f, "watch-continue");
+    // It is seen to run there now: theirs to pause first, as a Run is theirs to stop.
+    await expect(w.go(w.running.runnerBootId)).rejects.toMatchObject({ code: "conflict" });
+    expect(await w.activations()).toHaveLength(1);
+    await w.go(null);
+    expect(await w.connects(w.there, "new-boot-1")).toHaveLength(1);
+    // The former computer, still in the boot it was in, is told to run nothing.
+    expect(await w.connects(w.former, w.running.runnerBootId!)).toEqual([]);
+    await w.reports(w.running, "stopped");
+    expect(await w.activations()).toEqual([
+      { environmentId: w.former.environmentId, desired: "stopped", observed: "stopped" },
+      { environmentId: w.there.environmentId, desired: "active", observed: "starting" },
+    ]);
+  });
+
+  test("starts its watch again where it was when that computer became the main one again", async ({
+    storeFixture: f,
+  }) => {
+    const w = await watched(f, "watch-home");
+    expect(await w.connects(w.former, "former-boot-2")).toEqual([]);
+    await placeFollowingTasks(f.database, {
+      environmentId: w.former.environmentId,
+      accounts: new Map(),
+      after: null,
+    });
+    expect(await w.connects(w.former, "former-boot-2")).toHaveLength(1);
+  });
+});

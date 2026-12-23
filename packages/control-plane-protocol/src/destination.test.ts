@@ -111,8 +111,8 @@ describe("the Opensteers an app can open", () => {
 
   it("judges a Cloud Computer that only went silent by its route, like any other Home", () => {
     const silent = (id: string) => ({
-      ...cloud("needs_attention", id),
-      reasonCode: "cloud-computer-not-responding" as const,
+      ...cloud("ready", id),
+      silent: true as const,
     });
     const away = computer("offline", { kind: "cloud-computer" });
     expect(reach(openableOpensteers([away], [silent(away.id)], now))).toEqual([

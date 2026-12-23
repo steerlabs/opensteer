@@ -5,13 +5,14 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (38)
+## Tasks, inputs, Requests (39)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `thread.start` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | Create and send in one transaction |
 | `thread.create` | new task; parent = `input` | person-view | nf | nf | nf | nf | released apps only: they open a task, then send its first message; an agent uses `thread.start` |
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `thread.continueOnMainComputer` | task ← `threadId` | person-view | nf | nf | nf | nf | person only: a task leaves the computer its files are on, or a Run there nobody saw stop |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
 | `thread.sendMessage` | task ← `threadId` | widen-self | now | now | now | now | `connection` with selected grant: own lineage only |
 | `thread.inputQueue.resume` | task queue ← `threadId` (+ who paused it, stored) | widen-self | now | now | now | now | X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -119,7 +120,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.disconnect` | a device-app connection ← `connectionId` | narrow | now | ask | now | now | `dev-admin:50` |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
-## Remote access, account link, sign-ins (13)
+## Remote access, account link, sign-ins (14)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -134,6 +135,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | ask | ask | ask | nf | `server.ts:2452` |
 

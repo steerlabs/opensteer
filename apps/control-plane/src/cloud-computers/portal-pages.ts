@@ -204,8 +204,15 @@ export function cloudComputerLandingBody(input: {
     computer.reasonCode === "cloud-computer-deletion-pending";
   const linux =
     personal && computer.status === "ready" ? personalLinuxStatus(computer.workspace) : null;
-  const status =
-    computer.status === "ready"
+  const silent = computer.status === "ready" && computer.silent === true;
+  const status = silent
+    ? row({
+        icon: "server",
+        title: cloudWords("cloud.status.not-responding"),
+        detail: cloudWords("cloud.reason.not-responding"),
+        tone: "warn",
+      })
+    : computer.status === "ready"
       ? linux
         ? row({
             icon: "server",
@@ -225,7 +232,7 @@ export function cloudComputerLandingBody(input: {
         ? row({
             icon: "server",
             title: "Waiting for Opensteer",
-            detail: cloudWords("cloud.move.waiting"),
+            detail: `${cloudWords("cloud.move.waiting")} ${cloudWords("cloud.move.paying")}`,
             tone: "busy",
           })
         : computer.status === "suspended"
@@ -239,12 +246,7 @@ export function cloudComputerLandingBody(input: {
             })
           : row({
               icon: "server",
-              title: cloudWords(
-                computer.status === "needs_attention" &&
-                  computer.reasonCode === "cloud-computer-not-responding"
-                  ? "cloud.status.not-responding"
-                  : "cloud.status.attention",
-              ),
+              title: cloudWords("cloud.status.attention"),
               detail: cloudComputerReason(computer),
               tone: "warn",
             });
@@ -496,6 +498,8 @@ export function cloudComputerCheckoutBody(input: {
   readonly plan: Plan;
   readonly requestId: string;
   readonly renew?: string;
+  /** Opensteer moved off the computer this restarts, and moves back to it. */
+  readonly returns?: boolean;
   readonly nonce?: string;
   readonly refusal: CloudComputerRefusal | null;
 }): string {
@@ -524,7 +528,7 @@ export function cloudComputerCheckoutBody(input: {
     account: input.account,
     title: cloudWords(input.renew ? "cloud.plan.restart" : "cloud.web.checkout.title"),
     description: cloudWords("cloud.web.checkout.detail"),
-    content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords("cloud.plan.restartDetail")) : changes(personal)}
+    content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal)}
     <form class="form" id="checkout" method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
       ${approval}${clock}
     </form>`,

@@ -174,38 +174,61 @@ export async function endLostBackgroundWork(
   runnerId: RunnerId,
   runnerBootId: string | null,
 ): Promise<void> {
-  const lost = await database
-    .selectFrom("threads")
-    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
-    .select(["threads.id", "threads.environmentId", "threads.backgroundWork"])
-    .select((eb) =>
-      eb
-        .selectFrom("runs")
-        .select("runs.id")
-        .whereRef("runs.threadId", "=", "threads.id")
-        .orderBy("runs.runOrdinal", "desc")
-        .limit(1)
-        .as("runId"),
-    )
+  const lost = await tasksWithBackgroundWork(database)
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "runs.environmentId")
     .where("executionEnvironments.runnerId", "=", runnerId)
-    .where(hasBackgroundWork("threads"))
     .where(
       sql<boolean>`threads.background_work->>'runnerBootId' is distinct from ${runnerBootId}::text`,
     )
     .execute();
-  for (const { id, environmentId, backgroundWork, runId } of lost) {
-    if (!backgroundWork || !runId) continue;
+  await forgetBackgroundWork(
+    database,
+    lost,
+    runnerBootId
+      ? "Stopped when Opensteer restarted on this computer."
+      : "Stopped because this computer was removed.",
+  );
+}
+
+/** A task that went on at the main computer no longer reaches what it left running elsewhere. */
+export async function leaveBackgroundWork(database: Kysely<DatabaseSchema>): Promise<void> {
+  const left = await tasksWithBackgroundWork(database)
+    .whereRef("runs.environmentId", "!=", "threads.environmentId")
+    .execute();
+  await forgetBackgroundWork(
+    database,
+    left,
+    "Left on the computer this task was on before. It may still be running there.",
+  );
+}
+
+/** Each task with something left running, and its last Run, which left it. */
+function tasksWithBackgroundWork(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("threads")
+    .innerJoin("runs", (join) =>
+      join.onRef("runs.threadId", "=", "threads.id").on(
+        sql<boolean>`runs.run_ordinal = (select max(run_ordinal) from runs last_run
+            where last_run.thread_id = threads.id and last_run.started_at is not null)`,
+      ),
+    )
+    .select(["threads.id", "threads.backgroundWork", "runs.id as runId", "runs.environmentId"])
+    .where(hasBackgroundWork("threads"));
+}
+
+async function forgetBackgroundWork(
+  database: Kysely<DatabaseSchema>,
+  tasks: Awaited<ReturnType<ReturnType<typeof tasksWithBackgroundWork>["execute"]>>,
+  why: string,
+): Promise<void> {
+  for (const { id, environmentId, backgroundWork, runId } of tasks) {
+    if (!backgroundWork) continue;
     // Told before it is forgotten, so a Home that stops between the two tells it again.
     await recordBackgroundReport(database, [environmentId], {
       reportId: `lost:${id}:${backgroundWork.runnerBootId}`,
       threadId: id,
       runId,
-      text: backgroundEndedText(
-        runnerBootId
-          ? "Stopped when Opensteer restarted on this computer."
-          : "Stopped because this computer was removed.",
-        backgroundWork.items,
-      ),
+      text: backgroundEndedText(why, backgroundWork.items),
       wakes: false,
     });
     await commitPersonalMutation(database, async (transaction) => {

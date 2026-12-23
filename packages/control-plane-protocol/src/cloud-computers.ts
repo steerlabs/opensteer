@@ -458,7 +458,6 @@ export const CloudComputerReasonCodeSchema = z.enum([
   "cloud-computer-claim-failed",
   "cloud-computer-bootstrap-expired",
   "cloud-computer-provisioning-failed",
-  "cloud-computer-not-responding",
 ]);
 export type CloudComputerReasonCode = z.infer<typeof CloudComputerReasonCodeSchema>;
 
@@ -646,6 +645,8 @@ export const CloudComputerViewSchema = z.discriminatedUnion("status", [
     ...cloudComputerViewFields,
     status: z.literal("ready"),
     address: httpsUrl,
+    /** Its Home was heard before and isn't now. Apps that can't read this judge it by its route. */
+    silent: z.literal(true).optional(),
     workspace: LinuxWorkspaceSchema.optional(),
   }),
   z.object({
@@ -841,25 +842,17 @@ export const cloudComputerClaimReceiptPath = (id: CloudComputerId) =>
 export const CloudComputerClaimRequestSchema = z.strictObject({
   authorityEnvelope: HostDiscoveryEnvelopeSchema,
 });
-export type CloudComputerClaimRequest = z.infer<typeof CloudComputerClaimRequestSchema>;
 export const CloudComputerClaimResponseSchema = z.strictObject({
   /** Null once the Account has the Home's receipt: nothing is left to do. */
   claim: ManagedHomeClaimRequestSchema.nullable(),
 });
-export type CloudComputerClaimResponse = z.infer<typeof CloudComputerClaimResponseSchema>;
 export const CloudComputerClaimReceiptRequestSchema = z.strictObject({
   authorityEnvelope: HostDiscoveryEnvelopeSchema,
   receipt: ManagedHomeClaimReceiptSchema,
 });
-export type CloudComputerClaimReceiptRequest = z.infer<
-  typeof CloudComputerClaimReceiptRequestSchema
->;
 export const CloudComputerClaimReceiptResponseSchema = z.strictObject({
   recorded: z.literal(true),
 });
-export type CloudComputerClaimReceiptResponse = z.infer<
-  typeof CloudComputerClaimReceiptResponseSchema
->;
 
 /** Exact bytes the Home signs, in a fixed field order every runtime agrees on. */
 export function managedHomeClaimReceiptSigningBytes(
