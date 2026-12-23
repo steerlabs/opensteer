@@ -1106,8 +1106,9 @@ integration("Durable tab icons", () => {
       name: "Kept",
       idempotencyKey: "kept-profile",
     });
+    const keptId = TabIdSchema.parse("page-kept");
     await new TabStore(db).recordPage({
-      id: TabIdSchema.parse("page-kept"),
+      id: keptId,
       ownerId: host.ownerId,
       computerId: DeviceIdSchema.parse(runtime.runnerId),
       kind: "page",
@@ -1115,6 +1116,7 @@ integration("Durable tab icons", () => {
       url: urlTwo,
       favicon: iconA,
       openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: keptId },
       profileId: profile.id,
       profileName: profile.name,
     });

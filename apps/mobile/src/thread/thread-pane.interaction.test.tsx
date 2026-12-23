@@ -3670,8 +3670,8 @@ describe("surfaces belonging to one reply", () => {
     };
     expect(listedFor(first)).toEqual([
       "Shared page, example.com, closed",
-      "First phone, finished",
       "Notes, finished",
+      "First phone, finished",
     ]);
 
     const secondRunId = createId("run");
@@ -3720,13 +3720,13 @@ describe("surfaces belonging to one reply", () => {
 
     expect(listedFor(first)).toEqual([
       "Shared page, example.com, closed",
-      "First phone, finished",
       "Notes, finished",
+      "First phone, finished",
     ]);
     expect(listedFor(second)).toEqual([
       "Shared page, example.com, closed",
-      "Second phone, finished",
       "Calendar, finished",
+      "Second phone, finished",
     ]);
   });
 });
