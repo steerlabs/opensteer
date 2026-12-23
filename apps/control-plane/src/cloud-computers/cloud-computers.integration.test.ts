@@ -28,6 +28,7 @@ import {
   cloudComputersDesiredPath,
   GoogleComputeServerRefSchema,
   hostLeasePath,
+  hostOffersCloudComputerHeader,
   hostTransferArchivePath,
   hostTransferCompletePath,
   hostTransferPath,
@@ -93,8 +94,6 @@ integration("Cloud Computer Account service", () => {
     checkout,
     checkoutUrl,
     cipher,
-    claimErrors,
-    claimer,
     cloud,
     createBillingStore,
     complete,
@@ -120,7 +119,6 @@ integration("Cloud Computer Account service", () => {
     publicOrigin,
     purchase,
     purge,
-    releaseManifestUrl,
     report,
     requestAs,
     stripe,
@@ -186,7 +184,7 @@ integration("Cloud Computer Account service", () => {
       steps: steps("done", "done", "current"),
     });
     const home = fakeHome({ hostname: preparing.hostname, boot: install });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
+    expect(await home.claim()).toBe(true);
 
     const period = Math.floor(fixture.now.getTime() / 1000) + 3600;
     const stripePeriod = (current_period_end: number) => ({
@@ -416,9 +414,10 @@ integration("Cloud Computer Account service", () => {
         })
       ).statusCode,
     ).toBe(409);
-    const setup = await cloud.setupCodeForReadyHome(id, pinned.generation);
-    expect(digestSecret(setup!)).toBe(config.setupCodeDigest);
-    expect(JSON.stringify(config)).not.toContain(setup!);
+    const offered = (await fakeHome({ hostname: pinned.hostname, boot: config }).ask()).json();
+    const setup: string = offered.claim.setupCode;
+    expect(digestSecret(setup)).toBe(config.setupCodeDigest);
+    expect(JSON.stringify(config)).not.toContain(setup);
     expect(logs.join("")).not.toContain(first.bootstrapToken!);
 
     // Down again 50 ms after it became ready: the provisioner's deadline clock starts again with
@@ -447,39 +446,16 @@ integration("Cloud Computer Account service", () => {
     expect((await complete(computer)).statusCode).toBe(200);
     expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
     const home = fakeHome({ hostname: computer.hostname, boot: booted });
-    let crash = true;
-    const crashing = {
-      claimDue: () => cloud.claimDue(),
-      claimMaterial: (job: Parameters<typeof cloud.claimMaterial>[0]) => cloud.claimMaterial(job),
-      deferClaim: (job: Parameters<typeof cloud.deferClaim>[0], at: Date) =>
-        cloud.deferClaim(job, at),
-      failClaim: (job: Parameters<typeof cloud.failClaim>[0], reason: string) =>
-        cloud.failClaim(job, reason),
-      recordClaim: async (...args: Parameters<typeof cloud.recordClaim>) => {
-        if (crash) {
-          crash = false;
-          throw new Error("Account stopped before recording the claim");
-        }
-        return cloud.recordClaim(...args);
-      },
-    };
-    // The Home committed its owner, then Account lost the answer.
-    expect(await claimer(home.fetch, crashing).runOnce()).toBe(1);
+    // The Home took its owner, and its receipt never reached Account.
+    const first = await home.take((await home.ask()).json().claim);
     expect(home.state.owner).toBe(account.id);
-    const first = home.state.receipt;
     expect((await cloud.show(id, account.id)).status).toBe("preparing");
-    // Not due again until its backoff passes.
-    expect(await claimer(home.fetch).runOnce()).toBe(0);
-    // Its backoff elapses (moved, not waited for: the assertion is signed at the real time).
-    await database
-      .updateTable("cloudComputers")
-      .set({ claimNextAt: new Date(fixture.now.getTime() - 1) })
-      .where("id", "=", id)
-      .execute();
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
-    expect(claimErrors).toHaveLength(1);
+    // It asks again, answers the same claim with its first receipt, and may say so twice.
+    expect(await home.claim()).toBe(true);
     expect(home.state.claims).toBe(2);
     expect(home.state.receipt).toBe(first);
+    expect((await home.send(first!)).json()).toEqual({ recorded: true });
+    expect((await home.ask()).json()).toEqual({ claim: null });
     expect(
       (
         await database
@@ -504,31 +480,34 @@ integration("Cloud Computer Account service", () => {
       boot: booted,
       deploymentId: "dep_00000000-0000-4000-8000-000000000099",
     });
-    expect(await claimer(impostor.fetch).runOnce()).toBe(1);
+    expect((await impostor.ask()).statusCode).toBe(409);
+    expect(await impostor.claim()).toBe(false);
     expect(impostor.state.claims).toBe(0);
-    expect(await cloud.show(id, account.id)).toMatchObject({
-      status: "needs_attention",
-      reason: "Opensteer couldn’t add this Cloud Computer to your account. Contact support.",
-    });
-    expect(await claimer(impostor.fetch).runOnce()).toBe(0);
     await expect(directory.listDeployments(account.id)).resolves.toEqual([]);
-    expect(await runCloudComputerOperator(cloud, ["show", id])).toMatchObject({
-      claim: { error: "setup-failed", receiptAt: null },
-    });
+    const home = fakeHome({ hostname: computer.hostname, boot: booted });
+    // A receipt for another claim, or changed on the way, gives nobody this Home.
+    const receipt = (await home.take((await home.ask()).json().claim))!;
+    for (const forged of [
+      { ...receipt, document: { ...receipt.document, linkGeneration: "x".repeat(43) } },
+      { ...receipt, signature: "A".repeat(86) },
+    ])
+      expect((await home.send(forged)).statusCode).toBe(409);
+    await expect(directory.listDeployments(account.id)).resolves.toEqual([]);
+
+    // Unclaimed for an hour, it needs a person; its Home goes on asking and still gets its owner.
+    expect((await cloud.show(id, account.id)).status).toBe("preparing");
     await database
       .updateTable("cloudComputers")
       .set({ readinessStartedAt: new Date(fixture.now.getTime() - 61 * 60_000) })
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
-    expect(await runCloudComputerOperator(cloud, ["claim-retry", id])).toEqual({ queued: true });
-    const home = fakeHome({ hostname: computer.hostname, boot: booted });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
-    expect(home.state.owner).toBe(account.id);
-    expect(await runCloudComputerOperator(cloud, ["show", id])).toMatchObject({
-      claim: { error: null, receiptAt: expect.any(Date) },
-      generation: computer.generation,
-      readinessStartedAt: fixture.now,
+    expect(await cloud.show(id, account.id)).toMatchObject({
+      status: "needs_attention",
+      reason: "Your Cloud Computer took too long to set up. Contact support.",
     });
+    expect(await home.claim()).toBe(true);
+    expect(home.state.owner).toBe(account.id);
+    expect((await cloud.show(id, account.id)).status).toBe("ready");
     await expect(runCloudComputerOperator(cloud, ["claim-retry", id])).rejects.toThrow(
       "no eligible failed claim",
     );
@@ -538,7 +517,6 @@ integration("Cloud Computer Account service", () => {
     const { account, id } = await buy();
     const computer = (await getDesired(id))!;
     const booted = await bootable(computer);
-    expect(booted.releaseManifestUrl).toBe(releaseManifestUrl);
     expect(booted.release.images.host).toMatch(/@sha256:/u);
     const run = (...args: string[]) => runCloudComputerOperator(cloud, args);
     expect(await run("show", id)).toMatchObject({
@@ -654,9 +632,7 @@ integration("Cloud Computer Account service", () => {
     const booted = await bootable(current);
     expect((await complete(current)).statusCode).toBe(200);
     expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
-    expect(
-      await claimer(fakeHome({ hostname: current.hostname, boot: booted }).fetch).runOnce(),
-    ).toBe(1);
+    expect(await fakeHome({ hostname: current.hostname, boot: booted }).claim()).toBe(true);
     const depId = DeploymentIdSchema.parse(identity.deploymentId);
     const read = () => requestAs(account, "GET", accountCloudComputerPath(id));
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
@@ -692,7 +668,7 @@ integration("Cloud Computer Account service", () => {
     expect(JSON.stringify(await cloud.watch(30 * 60_000))).not.toContain("backup_overdue");
   });
 
-  it("tells a booted Home the feed it updates from now, and nobody else", async () => {
+  it("tells a booted Home the release it is to run now, and nobody else", async () => {
     const { id } = await buy();
     const computer = (await getDesired(id))!;
     const booted = await bootable(computer);
@@ -711,10 +687,9 @@ integration("Cloud Computer Account service", () => {
     const answer = await read(credentials(oidc.clientSecret));
     expect(answer.statusCode).toBe(200);
     expect(answer.headers["cache-control"]).toBe("no-store");
-    // The account's feed as it is configured now, not the one the Home was born with, and the
-    // recipe of its release: the installer and SHA-256 pinned in the account's own config.
+    // The whole release as the account's own config names it now: version, digests and recipe.
     expect(CloudComputerReleaseFeedResponseSchema.parse(answer.json())).toEqual({
-      releaseManifestUrl,
+      release: { version: config.release.version, images: config.release.images },
       portalOrigin: portalOrigin.origin,
       appHostSuffix: null,
       recipe: { url: "https://releases.example.test/install.sh", sha256: digest },
@@ -724,15 +699,14 @@ integration("Cloud Computer Account service", () => {
     expect((await read(`Bearer ${computer.bootstrapToken}`)).statusCode).toBe(401);
   });
 
-  it("omits appHostSuffix in desired and sends explicit null on boot/release-feed when no apps domain is configured, and emits <cc-label>.<appsDomain> when configured (M1, S5)", async () => {
+  it("sends an explicit null appHostSuffix on boot/release-feed when no apps domain is configured, and emits <cc-label>.<appsDomain> when configured (M1, S5)", async () => {
     const { id } = await buy();
     const desiredDefault = (await getDesired(id))!;
-    expect(desiredDefault.appHostSuffix).toBeUndefined();
     const bootedDefault = await bootable(desiredDefault);
     expect(bootedDefault.appHostSuffix).toBeNull();
 
     // With OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN configured, the same stored Home derives
-    // <cc-label>.<appsDomain> in desired, boot, and release-feed without any DB migration.
+    // <cc-label>.<appsDomain> in boot and release-feed without any DB migration.
     const separateConfig = { ...config, appsDomain: "home-apps.example.net" };
     const separateStore = new CloudComputerStore(database, {
       config: separateConfig,
@@ -745,8 +719,6 @@ integration("Cloud Computer Account service", () => {
       purgeBackupStep: purge,
     });
     const expectedSuffix = `${id.replace("_", "-")}.home-apps.example.net`;
-    const separateDesired = (await separateStore.desired()).computers.find((c) => c.id === id)!;
-    expect(separateDesired.appHostSuffix).toBe(expectedSuffix);
     const separateBoot = await separateStore.boot(id, {
       hostname: desiredDefault.hostname,
       bootstrapToken: desiredDefault.bootstrapToken!,
@@ -2095,7 +2067,7 @@ integration("Cloud Computer Account service", () => {
     ).toEqual({ recorded: true });
     expect((await getDesired(id, "google"))?.bootstrapReceiptRecorded).toBe(false);
     const home = fakeHome({ hostname: computer.hostname, boot: booted });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
+    expect(await home.claim()).toBe(true);
     expect((await getDesired(id, "google"))?.bootstrapReceiptRecorded).toBe(true);
   });
 
@@ -2331,9 +2303,7 @@ integration("Cloud Computer Account service", () => {
       const booted = await bootable(computer);
       expect((await complete(computer)).statusCode).toBe(200);
       expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
-      expect(
-        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
-      ).toBe(1);
+      expect(await fakeHome({ hostname: computer.hostname, boot: booted }).claim()).toBe(true);
     }
     const macRefusal = {
       code: "conflict",
@@ -2406,13 +2376,11 @@ integration("Cloud Computer Account service", () => {
       const linking = linkMac(account.id, paused);
       linking.catch(() => undefined);
       await pause.reached;
-      const claiming = claimer(
-        fakeHome({ hostname: computer.hostname, boot: booted }).fetch,
-      ).runOnce();
+      const claiming = fakeHome({ hostname: computer.hostname, boot: booted }).claim();
       pause.release();
 
       await expect(linking).rejects.toMatchObject(macRefusal);
-      await expect(claiming).resolves.toBe(1);
+      await expect(claiming).resolves.toBe(true);
       expect(await slots(account.id)).toBe(1);
       await expect(directory.listDeployments(account.id)).resolves.toHaveLength(1);
       await expect(
@@ -2482,7 +2450,7 @@ integration("Cloud Computer Account service", () => {
         }),
       ]);
       expect((await complete(computer)).statusCode).toBe(409);
-      await expect(cloud.claimDue()).resolves.toBeUndefined();
+      expect(await fakeHome({ hostname: computer.hostname, boot: booted }).claim()).toBe(false);
     });
 
     it("rebuilds a paid Cloud Computer waiting to adopt an abandoned Opensteer as a fresh one", async () => {
@@ -2644,7 +2612,9 @@ integration("Cloud Computer Account service", () => {
         provisionConnect(completed.deploymentCredential, cloudHost.hostInstanceId),
       ).resolves.toMatchObject({ routeOrigin: stableAddress });
 
-      // The Cloud Computer is now ready and listed as this Deployment's computer; the old Mac is superseded.
+      // Listed as this Deployment's computer, the old Mac superseded, and ready once it is heard.
+      expect(await cloud.listForAccount(account.id)).toMatchObject([{ status: "preparing" }]);
+      await fixture.heard(macHost.deploymentId);
       expect(await cloud.listForAccount(account.id)).toEqual([
         expect.objectContaining({
           id: bought.id,
@@ -2796,11 +2766,14 @@ integration("Cloud Computer Account service", () => {
         epoch: 1,
         mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
       };
-      const renew = async () => {
+      const renew = async (offers = true) => {
         const response = await http({
           method: "POST",
           url: hostLeasePath,
-          headers: { authorization: bearer(macCredential) },
+          headers: {
+            authorization: bearer(macCredential),
+            ...(offers ? { [hostOffersCloudComputerHeader]: "1" } : {}),
+          },
           payload: leaseBody,
         });
         expect(response.statusCode).toBe(200);
@@ -2832,6 +2805,8 @@ integration("Cloud Computer Account service", () => {
         computerId: bought.id,
         name: "Cloud Computer",
       });
+      // A released Home would move at once, unasked: it asks without the word, and hears of none.
+      expect(await renew(false)).not.toHaveProperty("waitingCloudComputer");
 
       // Once a transfer is open, the hint disappears while the transfer is reported.
       await publishConnectRoute(database, macHost.deploymentId);
@@ -3345,7 +3320,7 @@ integration("Cloud Computer Account service", () => {
         status: "waiting-for-opensteer",
         adoptsDeploymentId: mac,
       });
-      await expect(cloud.claimDue()).resolves.toBeUndefined();
+      expect(await fakeHome({ hostname: computer.hostname, boot: booted }).claim()).toBe(false);
       await expect(
         database
           .selectFrom("deployments")
@@ -3377,9 +3352,7 @@ integration("Cloud Computer Account service", () => {
         account.id,
       );
       const mac = macHost.deploymentId;
-      expect(
-        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
-      ).toBe(1);
+      expect(await fakeHome({ hostname: computer.hostname, boot: booted }).claim()).toBe(false);
 
       // The Account must bump to a fresh generation and NOT advertise waitingToAdopt /
       // waitingCloudComputer until the new VM boots into adoption mode.
@@ -3429,7 +3402,10 @@ integration("Cloud Computer Account service", () => {
           await http({
             method: "POST",
             url: hostLeasePath,
-            headers: { authorization: bearer(macCredential) },
+            headers: {
+              authorization: bearer(macCredential),
+              [hostOffersCloudComputerHeader]: "1",
+            },
             payload: {
               deploymentId: mac,
               hostInstanceId: macHost.hostInstanceId,
@@ -3441,7 +3417,7 @@ integration("Cloud Computer Account service", () => {
       expect((await renew()).waitingCloudComputer).toBeUndefined();
 
       // Once generation 2 boots via /boot, it receives adoptsDeploymentId, waitingToAdopt flips
-      // true, and the Mac sees the waiting Cloud Computer hint.
+      // true, and the Mac can offer the waiting Cloud Computer to its owner.
       const gen2Boot = await bootable(nextGen);
       expect(gen2Boot.adoptsDeploymentId).toBe(mac);
       expect((await getDesired(id))?.waitingToAdopt).toBe(true);
@@ -3486,7 +3462,6 @@ integration("Cloud Computer Account service", () => {
           .execute(),
       ).resolves.toEqual([{ id: mac }]);
       expect(await slots(account.id)).toBe(1);
-      await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
     /** Its Opensteer on the owner's own server: a Deployment that keeps no lease. */
@@ -3585,9 +3560,7 @@ integration("Cloud Computer Account service", () => {
 
       // An Opensteer on the owner's own server appears before the claim records its Deployment.
       const home = await selfHosted(account.id);
-      expect(
-        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
-      ).toBe(1);
+      expect(await fakeHome({ hostname: computer.hostname, boot: booted }).claim()).toBe(false);
 
       await expect(
         database
@@ -3610,7 +3583,6 @@ integration("Cloud Computer Account service", () => {
       await expect(accountDeployments(account.id)).resolves.toEqual([
         { id: home, mainComputerKind: null },
       ]);
-      await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
     it("never creates two Cloud Computers or two Opensteers when two purchases race", async () => {

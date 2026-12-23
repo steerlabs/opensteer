@@ -28,17 +28,7 @@ const recordedPath = (tag: string) => `packages/control-plane-protocol/wire.serv
 const stableTag = /^desktop-v(\d+)\.(\d+)\.(\d+)$/u;
 
 /** Schemas a peer sends and only the hosted service reads, beyond the ones named `*Request`. */
-const serviceReads = new Set([
-  "HostNotificationPublicationSchema",
-  // Only the provisioner sends this status document, to Account. Account
-  // never returns reports to older provisioners or installed apps.
-  "CloudComputerReportSchema",
-  // These are also one-way provisioner inputs. The only readers are
-  // the Account lease, revision check and desired-state routes.
-  "CloudComputerCheckSchema",
-  "CloudComputerLeaseSchema",
-  "CloudComputerDesiredPageSchema",
-]);
+const serviceReads = new Set(["HostNotificationPublicationSchema"]);
 
 /**
  * Who reads a schema decides what may change. Only the service reads a
@@ -52,10 +42,20 @@ export function readers(name: string): "service" | "peers" | "both" {
   return "both";
 }
 
-// The browser pool, retired before any account had a Cloud Computer. No installed app reads or sends
-// these: only a Cloud Computer's own Home and installer, whose release this service names, the
-// provisioner deployed with it, and the pool's hosts.
-const retiredBrowserPool = [
+/**
+ * Exchanged only with the provisioner, which is deployed with this service, and with a Cloud
+ * Computer's own Home while it is first set up, whose release this service names. No installed app
+ * reads or sends them. What a running Home goes on asking, such as its release feed, is not here.
+ */
+const deployedWithService = new Set([
+  "CloudComputerBootResponseSchema",
+  "CloudComputerCheckSchema",
+  "CloudComputerDesiredPageSchema",
+  "CloudComputerDesiredResponseSchema",
+  "CloudComputerLeaseSchema",
+  "CloudComputerReportSchema",
+  "CloudComputerSnapshotBootSchema",
+  // The earlier claim, and the browser pool: gone before any account had a Cloud Computer.
   "BrowserPoolHostBootCompleteRequestSchema",
   "BrowserPoolHostBootCompleteResponseSchema",
   "BrowserPoolHostBootRequestSchema",
@@ -73,18 +73,20 @@ const retiredBrowserPool = [
   "BrowserPoolSlotDesiredPageSchema",
   "BrowserPoolSlotDesiredResponseSchema",
   "BrowserPoolSlotReportSchema",
-  "ManagedBrowserPoolRegistrationRequestSchema",
-  "ManagedBrowserPoolTargetResponseSchema",
   "CloudComputerEgressResponseSchema",
   "CloudComputerPoolNetworkResponseSchema",
-  "CloudComputerBootResponseSchema/properties/egress",
-  "CloudComputerBootResponseSchema/properties/browserPool",
-  "CloudComputerBootResponseSchema/properties/browserPoolNetwork",
-  "CloudComputerSnapshotBootSchema/properties/browserPool",
-  "CloudComputerSnapshotBootSchema/properties/browserPoolNetwork",
-  "CloudComputerLeaseSchema/properties/poolNetwork",
-  "CloudComputerLeaseSchema/properties/poolAdminPort",
-].map((name) => `${name} was removed`);
+  "ManagedBrowserPoolRegistrationRequestSchema",
+  "ManagedBrowserPoolTargetResponseSchema",
+  "ManagedHomeClaimReceiptSchema",
+  "ManagedHomeClaimRequestSchema",
+]);
+
+// A managed Home is named its whole release now, not a manifest to read. No account had a Cloud
+// Computer on these releases, and a Home that finds no manifest address keeps the one it has.
+const wholeReleaseFeed = [
+  "CloudComputerReleaseFeedResponseSchema/properties/releaseManifestUrl was removed",
+  "CloudComputerReleaseFeedResponseSchema/properties/release was added where readers refuse unknown fields",
+];
 
 /**
  * Changes one release's own readers are known to shrug off, found by reading
@@ -102,15 +104,14 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
     "RemoveAccountDeploymentResponseSchema was removed",
     // No account has a Cloud Computer, so no 0.1.808 app or Home ever reads or sends these.
     "CloudComputerBackupReportSchema was removed",
-    "CloudComputerBootResponseSchema/properties/adoptsDeploymentId was added where readers refuse unknown fields",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=needs_attention]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=suspended]/properties/reasonCode/enum changed",
     "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
-    ...retiredBrowserPool,
+    ...wholeReleaseFeed,
   ],
-  "desktop-v0.1.923": retiredBrowserPool,
-  "desktop-v0.1.977": retiredBrowserPool,
-  "desktop-v0.2.20": retiredBrowserPool,
+  "desktop-v0.1.923": wholeReleaseFeed,
+  "desktop-v0.1.977": wholeReleaseFeed,
+  "desktop-v0.2.20": wholeReleaseFeed,
 };
 
 export type AccountWire = Readonly<Record<string, JsonSchema>>;
@@ -152,6 +153,7 @@ export function accountWire(
 /** What `current` does that a release recorded as `released` cannot live with. */
 export function accountWireBreaks(released: AccountWire, current: AccountWire): string[] {
   return Object.entries(released).flatMap(([name, schema]) => {
+    if (deployedWithService.has(name)) return [];
     const next = current[name];
     if (!next) return [`${name} was removed`];
     const before = inlineReferences(schema);
@@ -164,6 +166,38 @@ export function accountWireBreaks(released: AccountWire, current: AccountWire): 
       ]),
     ];
   });
+}
+
+/**
+ * What every Home sends by itself, in bodies that refuse an unknown field. If the Account goes back
+ * one build, that build must still take them, or every newer Home loses its lease and pauses.
+ * Something new is said beside the body, in a header an earlier Account does not look at
+ * (`hostOffersCloudComputerHeader`).
+ */
+const everyHomeSends = [
+  "ConnectProjectionRequestSchema",
+  "HostBrowserSessionsRequestSchema",
+  "HostLeaseReleaseRequestSchema",
+  "HostLeaseRequestSchema",
+  "HostNotificationPublicationSchema",
+  "ProvisionConnectRequestSchema",
+  "PublishHostAuthorityRequestSchema",
+];
+/** Said by a Cloud Computer's Home alone. The Account cannot go back once one exists. */
+const cloudHomesOnly = [
+  "HostLeaseRequestSchema/properties/workReady was added where readers refuse unknown fields",
+];
+
+/** What a Home of `current` sends that the Account of `released` would refuse. */
+export function homeWireBreaks(released: AccountWire, current: AccountWire): string[] {
+  return everyHomeSends
+    .flatMap((name) => {
+      const [reads, sends] = [released[name], current[name]];
+      return reads && sends
+        ? breakingChanges(inlineReferences(reads), inlineReferences(sends), "output", name)
+        : [];
+    })
+    .filter((change) => !cloudHomesOnly.includes(change));
 }
 
 type Version = readonly [number, number, number];
@@ -219,7 +253,7 @@ export function cutOffRefusals(input: {
 }
 
 /** What must be put right in this commit, and what it would break for a served release. */
-function check(root: string): { repairs: string[]; breaks: string[] } {
+function check(root: string): { repairs: string[]; breaks: string[]; refused: string[] } {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   const read = (file: string) =>
@@ -251,6 +285,7 @@ function check(root: string): { repairs: string[]; breaks: string[] } {
       .filter((tag) => !served.includes(tag))
       .map((tag) => `${tag} is no longer served. Remove its entry from shruggedOff.`),
   ];
+  const refused: string[] = [];
   const breaks = served.flatMap((tag) => {
     // A tag carries its own record once the lock existed when it was cut.
     let record: AccountWire;
@@ -263,11 +298,13 @@ function check(root: string): { repairs: string[]; breaks: string[] } {
       }
       record = read(recordedPath(tag));
     }
+    // Only the newest: the Account goes back one build, not to an old one.
+    if (tag === served.at(-1)) refused.push(...homeWireBreaks(record, current));
     return accountWireBreaks(record, current)
       .filter((change) => !shruggedOff[tag]?.includes(change))
       .map((change) => `${tag}: ${change}`);
   });
-  return { repairs, breaks };
+  return { repairs, breaks, refused };
 }
 
 const help = `Usage: tsx scripts/account-wire.ts [--write]
@@ -284,13 +321,17 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   else if (process.argv.includes("--write"))
     writeFileSync(path.join(root, lockPath), `${JSON.stringify(accountWire(), null, 2)}\n`);
   else {
-    const { repairs, breaks } = check(root);
+    const { repairs, breaks, refused } = check(root);
     if (repairs.length) console.error(repairs.join("\n"));
     if (breaks.length)
       console.error(
         `${breaks.join("\n")}\n\nInstalled apps still read or send this. Keep what they use: add fields as optional, keep the ones they read, and send a new shape only to callers that ask for it. If only the service reads a schema, name it in serviceReads.`,
       );
-    if (repairs.length || breaks.length) process.exitCode = 1;
+    if (refused.length)
+      console.error(
+        `${refused.join("\n")}\n\nEvery Home sends this by itself, and the Account one build back would refuse it. Say it in a header instead.`,
+      );
+    if (repairs.length || breaks.length || refused.length) process.exitCode = 1;
     else console.log(`The Account wire serves every Stable release from ${servedSince} on.`);
   }
 }

@@ -272,6 +272,15 @@ export function environmentAgentsOff(
         or switch_device.access_policy->>'use' = 'false'))`;
 }
 
+/**
+ * Whether a task was on the main computer when that changed and is still to be placed on the new
+ * one (`following-work.ts`), as SQL over the unaliased `threads` row: nothing of it starts until
+ * then. False without a row.
+ */
+export function taskFollowsMainComputer(): RawBuilder<boolean> {
+  return sql<boolean>`coalesce(threads.follows_main_computer, false)`;
+}
+
 /** Said when a task would start on a computer whose Agents switch is off. */
 export const agentsOffMessage =
   "Tasks are off on this computer. Ask the person to turn them on, or use another computer.";

@@ -65,6 +65,7 @@ export function createHostApiHandlers(
     | "machines.list"
     | "machines.wakeWorkspace"
     | "problems.get"
+    | "mainComputer.change.preview"
     | "assignment.get"
     | "thread.assignments.list"
     | "browser.searchSuggestions.get"

@@ -279,13 +279,13 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).toContain("Your Opensteer, always on in the cloud.");
     expect(page.textContent).toContain("Works while your computer sleeps");
     expect(page.textContent).toContain(
-      "Tasks and automations assigned to your computer still need it awake.",
+      "Only those that work with files on your computer need it awake.",
     );
     expect(page.querySelector(".cloud-computer__price .card__row-title")?.textContent).toBe(
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
   });
 
@@ -413,7 +413,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).toContain("Cloud Computer is ready");
     expect(page.textContent).not.toContain("Linux workspace");
     expect(page.textContent).not.toContain("Connect your agents again");
-    expect(page.textContent).toContain("Add SSH key");
+    expect(page.textContent).not.toContain("Add SSH key");
     expect(acted).not.toHaveBeenCalled();
     expect(bridge.select).not.toHaveBeenCalled();
     await act(async () => button(page, "Open AI settings").click());
@@ -681,14 +681,12 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(bridge.select).not.toHaveBeenCalled();
   });
 
-  it("points to Devices on the current Mac Home without starting a move", async () => {
+  it("offers to move on the current Mac Home, and starts nothing by itself", async () => {
     const bridge = bridgeFor(scene("waiting"));
     const page = await mount(bridge, { deploymentId: cloudDeployment });
     expect(page.textContent).toContain("Change… next to Your agents run on");
-    const devices = page.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
-    expect(devices?.textContent).toBe("Open Devices");
-    await act(async () => devices!.click());
-    expect(path).toBe("/settings/devices");
+    expect(page.textContent).toContain("Your subscription has started");
+    expect(button(page, "Move Opensteer…").disabled).toBe(false);
     expect(bridge.select).not.toHaveBeenCalled();
     expect(bridge.cloudComputerAct).not.toHaveBeenCalled();
   });
@@ -697,9 +695,8 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const account = scene("waiting");
     const bridge = bridgeFor(account);
     const page = await mount(bridge, { deploymentId: "other" });
-    expect(page.textContent).not.toContain("Open Devices");
-    expect(page.textContent).toContain("Keep the computer Opensteer runs on awake");
-    expect(page.textContent).toContain("Moving now can stop running tasks.");
+    expect(page.textContent).not.toContain("Move Opensteer…");
+    expect(page.textContent).toContain("nothing runs on it until you move Opensteer there");
     vi.spyOn(account, "read").mockResolvedValue(await scene("preparing").read());
     await act(async () => button(page, "Check status").click());
     expect(page.textContent).toContain("Setting up your computer");
@@ -868,7 +865,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await act(async () => next.resolve(empty));
     expect(read.mock.calls.length).toBeGreaterThan(reads);
     expect(windowBridge.cloudComputerRead).not.toHaveBeenCalled();
-    expect(page.textContent).not.toContain("Cloud Computer is ready");
+    expect(page.textContent).not.toContain("Your Cloud Computer is ready");
   });
 
   it("makes workers opt-in and sends only the confirmed limit and duration", async () => {

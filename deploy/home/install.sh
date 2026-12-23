@@ -46,9 +46,12 @@ if $resume_managed; then
   [[ $# == 0 && -s "$home_dir/boot/spec.json" ]] || usage
   managed="$home_dir/boot/spec.json"
   token_path="$home_dir/boot/token"
-  if [[ ${OPENSTEER_HOME_LOCAL_TLS:-false} == true ]]; then local_tls=true; fi
 fi
 if [[ -n $managed ]]; then
+  # Nothing reaches a Cloud Computer's Home from outside. Its owner, their devices and their Linux
+  # computer all come over its own Connect tunnel, so its gateway stays on this machine.
+  local_tls=true
+  OPENSTEER_HOME_BIND_IP=127.0.0.1
   [[ -z $hostname && -z $manifest && -n $token_path ]] && ! $local_images || usage
   [[ $token_path == /* ]] || token_path="$PWD/$token_path"
   if ! $resume_managed && ! $prepare; then
@@ -85,7 +88,6 @@ if [[ -n $managed ]]; then
     fi
     printf '%s\n' "$token_path" > "$boot/original-token-path"
     {
-      printf 'OPENSTEER_HOME_LOCAL_TLS=%s\n' "$local_tls"
       for key in COMPOSE_PROJECT_NAME CURL_CA_BUNDLE OPENSTEER_HOME_BIND_IP OPENSTEER_HOME_HTTP_PORT OPENSTEER_HOME_HTTPS_PORT OPENSTEER_HOME_BACKUP_NETWORK; do
         value=${!key:-}
         if [[ -n $value ]]; then
@@ -218,11 +220,6 @@ if [[ -n $managed ]]; then
       fi
     fi
     adopting_deployment=$(jq -r '.adoptsDeploymentId // empty' "$result")
-    OPENSTEER_HOME_RELEASE_MANIFEST_URL=$(jq -r '.releaseManifestUrl // empty' "$result")
-    if [[ ! -f "$home_dir/config.env" && -n $OPENSTEER_HOME_RELEASE_MANIFEST_URL ]]; then
-      managed_feed_resolution "$OPENSTEER_HOME_RELEASE_MANIFEST_URL" >/dev/null ||
-        fail 'The Account update feed must resolve only to public HTTPS addresses.'
-    fi
   fi
 fi
 
@@ -279,13 +276,9 @@ else
   printf 'env_%s\n' "$(cat /proc/sys/kernel/random/uuid)" | save_secret "$home_dir/secrets/environment_id"
 
   if [[ -n $managed ]]; then
-    if jq -e '.ipv6Enabled' "$result" >/dev/null; then touch "$home_dir/ipv6.enabled"; fi
     touch "$home_dir/managed"
-    # Provider snapshots cover the whole computer. Only a legacy restore needs restic credentials.
-    if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
-      for item in repository password accessKeyId secretAccessKey; do
-        jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"
-      done
+    if jq -e '.managedHome.personalLinux == true' "$result" >/dev/null; then
+      touch "$home_dir/personal-linux"
     fi
     OPENSTEER_HOME_APP_HOST_SUFFIX=$(account_app_host_suffix "$result")
     # A Cloud Computer's Home is claimed by its Account and signs its owner in with it.
@@ -385,12 +378,6 @@ else
       # Exit 78 stops the managed unit without recording a permanent boot/refused marker so a
       # later billing-resume power-on can still check Account again.
       exit "$adopt_status"
-    fi
-    snapshot=$(jq -r '.restoreSnapshot // empty' "$result")
-    if [[ -n $snapshot ]]; then
-      # shellcheck source=deploy/home/backup.sh
-      source "$release_dir/backup.sh"
-      backup_command managed-restore "$snapshot"
     fi
     start_pod
     identity=$(local_discovery)

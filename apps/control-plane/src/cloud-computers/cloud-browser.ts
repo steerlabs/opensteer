@@ -3,7 +3,7 @@ import { BrowserExitAction } from "@opensteer/control-plane-protocol/browser-exi
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { z } from "zod";
 import type { CloudComputerId } from "@opensteer/control-plane-protocol";
@@ -61,6 +61,7 @@ export const controllerBodies = {
     ipv6: z.boolean().optional(),
     tz: z.string().optional(),
   }),
+  "/endpoint/read": z.strictObject({ endpointId: z.string() }),
   "/exit/read": z.strictObject({ browser }),
   "/exit": z
     .strictObject({
@@ -123,6 +124,29 @@ type OpenAnswer =
 const decode = (reply: unknown): z.infer<typeof response> =>
   response.safeParse(reply).data ?? { waiting: "opening" };
 
+const endpoint = z.object({
+  endpoint: z.object({ requiresCleartextAuth: z.boolean() }).nullable(),
+});
+/**
+ * The only way an exit's login leaves the Account. Just the browser service knows how each exit
+ * takes it, so it is asked every time. A login that would travel unencrypted, or for an exit the
+ * service does not know, stays here.
+ */
+function encryptedLogins(controller: BrowserControllerPort): BrowserControllerPort {
+  return async (request, signal) => {
+    if ("login" in request.body && request.body.login) {
+      const { proxy } = request.body.login;
+      const known = endpoint.safeParse(
+        await controller({ path: "/endpoint/read", body: { endpointId: proxy } }, signal),
+      ).data;
+      if (!known) return wait;
+      if (known.endpoint?.requiresCleartextAuth !== false)
+        return { waiting: "no exit: unencrypted login" };
+    }
+    return controller(request, signal);
+  };
+}
+
 /**
  * The browser of a computer that has just become `deploymentId`'s, made in the transaction that
  * says so, with its row locked. The same Opensteer coming back finds its own; another Opensteer's
@@ -155,6 +179,10 @@ export async function browserErased(tx: Tx, computerId: CloudComputerId) {
     .where("state", "!=", "closed")
     .executeTakeFirst());
 }
+
+/** What the browser service keeps of an allocation, and tells its owner by: `digestOf` there. */
+export const allocationKey = (allocation: string) =>
+  createHash("sha256").update(JSON.stringify(allocation)).digest("hex").slice(0, 32);
 
 interface Options {
   deviceExit?: boolean;
@@ -190,7 +218,10 @@ export class CloudBrowsers {
     );
   }
   constructor(db: Db, options: Options) {
-    this.#operations = new BrowserOperations(db, options.controller);
+    this.#operations = new BrowserOperations(
+      db,
+      options.controller && encryptedLogins(options.controller),
+    );
     if (options.deviceExit && options.controller)
       this.devices = new DeviceExits(db, options.now, async (tx, row, take) => {
         if (
@@ -221,6 +252,105 @@ export class CloudBrowsers {
       .where("c.deletionRequestedAt", "is", null)
       .where("c.billingStatus", "=", "active")
       .where("b.state", "in", ["first", "open"]);
+  }
+  /**
+   * Gives a suspended computer a browser that exists already, in place of its own that nobody has
+   * opened: one whose disk another browser service hands over, under the id written on that disk. It
+   * keeps the allocation of the one it replaces, which no browser service has seen. In two steps,
+   * because the browser service takes that disk only while nothing has asked it for the id. Without
+   * `key` it checks, writes nothing and answers the one the disk is restored under. With it, once the
+   * disk is there, the browser becomes the computer's, known as open, so nothing ever makes an empty
+   * one of its name. Repeating that answers the same; another key changes nothing.
+   */
+  async takeOver(computerId: CloudComputerId, browser: string, key?: string) {
+    return this.db.transaction().execute(async (tx) => {
+      const computer = await tx
+        .selectFrom("cloudComputers")
+        .select(["state", "operatorSuspension"])
+        .where("id", "=", computerId)
+        .where("accountId", "is not", null)
+        .where("deletionRequestedAt", "is", null)
+        .where("tombstonedAt", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
+      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
+      if (computer.state !== "suspended" || computer.operatorSuspension === null)
+        throw new ControlPlaneError("conflict", "Suspend this Cloud Computer first");
+      // The sign-ins before the browser, in key order, as a sign-out takes them.
+      await tx
+        .selectFrom("cloudBrowserSignIns as s")
+        .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+        .select("s.who")
+        .where("b.computerId", "=", computerId)
+        .where("b.state", "in", ["first", "open"])
+        .orderBy("s.browser")
+        .orderBy("s.who")
+        // FOR UPDATE: they get the other browser's id, which is part of their key.
+        .forUpdate("s")
+        .execute();
+      const rows = await tx
+        .selectFrom("cloudComputerBrowsers")
+        .selectAll()
+        .where((eb) =>
+          eb.or([
+            eb("browser", "=", browser),
+            eb.and([eb("computerId", "=", computerId), eb("state", "in", ["first", "open"])]),
+          ]),
+        )
+        .orderBy("browser")
+        // FOR UPDATE: its own unopened row is replaced.
+        .forUpdate()
+        .execute();
+      const known = rows.find((row) => row.browser === browser);
+      if (
+        key &&
+        known?.computerId === computerId &&
+        known.state === "open" &&
+        allocationKey(known.allocation) === key
+      )
+        return { browser, key, taken: true };
+      if (known) throw new ControlPlaneError("conflict", "This Account already knows that browser");
+      const [own] = rows;
+      if (!own) throw new ControlPlaneError("conflict", "This computer has no browser yet");
+      const device = await tx
+        .selectFrom("cloudBrowserExitDevices")
+        .select("browser")
+        .where("browser", "=", own.browser)
+        .executeTakeFirst();
+      if (own.state !== "first" || own.startAttempted || device || own.claimId)
+        throw new ControlPlaneError("conflict", "This computer's own browser is in use");
+      const expected = allocationKey(own.allocation);
+      if (!key) return { browser, key: expected, taken: false };
+      if (key !== expected)
+        throw new ControlPlaneError("conflict", "That is not the key the first step answered");
+      await tx
+        .updateTable("cloudComputerBrowsers")
+        .set({ state: "closing", allocation: randomUUID() })
+        .where("browser", "=", own.browser)
+        .execute();
+      await tx
+        .insertInto("cloudComputerBrowsers")
+        .values({
+          browser,
+          allocation: own.allocation,
+          // The stops that move over are numbered by it: every later open must come after them.
+          operationNumber: own.operationNumber,
+          computerId,
+          deploymentId: own.deploymentId,
+          state: "open",
+          startAttempted: true,
+        })
+        .execute();
+      // Who signed out before stays signed out.
+      await tx
+        .updateTable("cloudBrowserSignIns")
+        .set({ browser })
+        .where("browser", "=", own.browser)
+        .execute();
+      await tx.deleteFrom("cloudComputerBrowsers").where("browser", "=", own.browser).execute();
+      return { browser, key, taken: true };
+    });
   }
   /** The Home's browser, or null while there is none or nothing runs browsers yet. A suspended
    * computer keeps its own: only opening it is refused. */

@@ -1,5 +1,5 @@
 import { quietLightSchedule } from "./memory-wake-window.js";
-import { environmentAgentsOff } from "./device-store.js";
+import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
 import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -1339,6 +1339,7 @@ export class TriggerStore {
       .selectFrom("triggerWatchActivations")
       .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
       .innerJoin("triggerRevisions", "triggerRevisions.id", "triggerWatchActivations.revisionId")
+      .innerJoin("threads", "threads.id", "triggerWatchActivations.anchorThreadId")
       .select(["triggers.anchorThreadId", "triggers.createdBy", "triggers.originConnectionId"])
       .where("triggerWatchActivations.environmentId", "=", environmentId)
       .where("triggerWatchActivations.desired", "=", "active")
@@ -1349,6 +1350,7 @@ export class TriggerStore {
       .where(executableProgram)
       .where((eb) => eb.not(homeWorkHeld()))
       .where((eb) => eb.not(environmentAgentsOff(environmentId)))
+      .where((eb) => eb.not(taskFollowsMainComputer()))
       .distinct()
       .execute();
     for (const trigger of candidates) {
@@ -1412,6 +1414,7 @@ export class TriggerStore {
               .execute();
           }
         }
+        if (input.earlierBootsContained) await confirmFollowingWatchesEnded(transaction, input);
         const rows = await transaction
           .selectFrom("triggerWatchActivations")
           .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
@@ -1420,8 +1423,12 @@ export class TriggerStore {
             "triggerRevisions.id",
             "triggerWatchActivations.revisionId",
           )
+          .innerJoin("threads", "threads.id", "triggerWatchActivations.anchorThreadId")
           .selectAll("triggerWatchActivations")
-          .select(executableProgram.as("executable"))
+          .select([
+            executableProgram.as("executable"),
+            taskFollowsMainComputer().as("followsMainComputer"),
+          ])
           .where("triggerWatchActivations.environmentId", "=", input.environmentId)
           .where("triggerWatchActivations.desired", "=", "active")
           .where("triggers.kind", "=", "watch")
@@ -1489,6 +1496,22 @@ export class TriggerStore {
           if (row.observed === "halted") {
             continue;
           }
+          const sameExecution =
+            row.runnerBootId === input.runnerBootId &&
+            !row.terminalEvidenceAt &&
+            row.observed !== "stopped" &&
+            row.observed !== "expired";
+          const priorBootUncontained =
+            !sameExecution &&
+            input.earlierBootsContained === false &&
+            row.runnerBootId !== null &&
+            row.runnerBootId !== input.runnerBootId &&
+            !row.terminalEvidenceAt &&
+            row.observed !== "stopped" &&
+            row.observed !== "expired";
+          // Its task is to be placed on the new main computer first: no computer starts it before.
+          // What cannot be shown to have ended here is said below, as for any other.
+          if (row.followsMainComputer && !priorBootUncontained) continue;
           if (input.unavailableReason !== undefined) {
             await transaction
               .updateTable("triggerWatchActivations")
@@ -1506,19 +1529,6 @@ export class TriggerStore {
             continue;
           }
           const witness = await automationHandoffWitness(transaction, trigger);
-          const sameExecution =
-            row.runnerBootId === input.runnerBootId &&
-            !row.terminalEvidenceAt &&
-            row.observed !== "stopped" &&
-            row.observed !== "expired";
-          const priorBootUncontained =
-            !sameExecution &&
-            input.earlierBootsContained === false &&
-            row.runnerBootId !== null &&
-            row.runnerBootId !== input.runnerBootId &&
-            !row.terminalEvidenceAt &&
-            row.observed !== "stopped" &&
-            row.observed !== "expired";
           if (priorBootUncontained) {
             const now = new Date();
             const detail =
@@ -1597,7 +1607,7 @@ export class TriggerStore {
               .where("id", "=", row.id)
               .execute();
           }
-          const { executable: _executable, ...prior } = row;
+          const { executable: _executable, followsMainComputer: _follows, ...prior } = row;
           const updated = preserve
             ? await transaction
                 .insertInto("triggerWatchActivations")
@@ -2052,6 +2062,7 @@ export class TriggerStore {
         .where("id", "=", activation.id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      if (terminal) await wakePlacementOf(transaction, [activation.anchorThreadId]);
       return {
         activation: watchActivationFromRow(updated),
       };
@@ -4298,6 +4309,77 @@ async function stopActiveWatchActivation(
     .where("triggerId", "=", triggerId)
     .where("desired", "=", "active")
     .execute();
+}
+/**
+ * A watch whose program may still be running: it was started on a computer that has neither said
+ * that it ended nor been removed. SQL over `trigger_watch_activations`.
+ */
+export function watchEndUnconfirmed() {
+  return sql<boolean>`(trigger_watch_activations.runner_id is not null
+    and trigger_watch_activations.terminal_evidence_at is null
+    and trigger_watch_activations.observed not in ('stopped', 'expired')
+    and exists (select 1 from runners
+      where runners.id = trigger_watch_activations.runner_id and runners.revoked_at is null))`;
+}
+
+/**
+ * A computer that proves nothing of its earlier boots still runs has thereby ended the watches it
+ * ran then. A new start there records that for any other watch; one whose task waits to leave the
+ * computer is not started there again, so it is recorded here.
+ */
+async function confirmFollowingWatchesEnded(
+  transaction: Transaction<DatabaseSchema>,
+  computer: { readonly runnerId: RunnerId; readonly runnerBootId: string },
+): Promise<void> {
+  const ended = await transaction
+    .updateTable("triggerWatchActivations")
+    .set({ leaseExpiresAt: null, observed: "stopped", updatedAt: new Date() })
+    .where("runnerId", "=", computer.runnerId)
+    .where("runnerBootId", "is distinct from", computer.runnerBootId)
+    .where(watchEndUnconfirmed())
+    .where("anchorThreadId", "in", (eb) =>
+      eb.selectFrom("threads").select("threads.id").where("threads.followsMainComputer", "=", true),
+    )
+    .returning("anchorThreadId")
+    .execute();
+  await wakePlacementOf(
+    transaction,
+    ended.map(({ anchorThreadId }) => anchorThreadId),
+  );
+}
+
+/** Tasks that waited only for this can go on at the new main computer now. */
+async function wakePlacementOf(
+  transaction: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+): Promise<void> {
+  if (threadIds.length === 0) return;
+  const waiting = await transaction
+    .selectFrom("threads")
+    .select("id")
+    .where("id", "in", threadIds)
+    .where("followsMainComputer", "=", true)
+    .limit(1)
+    .executeTakeFirst();
+  if (waiting) await wakeTriggerSchedules(transaction);
+}
+
+/** The automation's task is on another computer now: its running script ends, and starts there. */
+export async function moveWatchActivation(
+  transaction: Transaction<DatabaseSchema>,
+  triggerId: TriggerId,
+  environmentId: EnvironmentId,
+  now: Date,
+): Promise<void> {
+  const active = await transaction
+    .selectFrom("triggerWatchActivations")
+    .select(["anchorThreadId", "createdBy", "revisionId"])
+    .where("triggerId", "=", triggerId)
+    .where("desired", "=", "active")
+    .executeTakeFirst();
+  if (!active) return;
+  await stopActiveWatchActivation(transaction, triggerId, now);
+  await createWatchActivation(transaction, { ...active, environmentId, triggerId });
 }
 async function automationHandoffWitness(
   transaction: Transaction<DatabaseSchema>,

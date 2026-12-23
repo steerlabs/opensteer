@@ -8,9 +8,8 @@ release_recipe() {
     rm -f -- "$2"
 }
 
-# release_waiting OLD NEW SEEN: a release whose installer and images (NEW) name different releases
-# (SEEN says how: the installer's version, or the installers the manifest and the account name)
-# changes nothing. The same mismatch at a later check is recorded as waiting since the
+# release_waiting OLD NEW SEEN: a release whose images (NEW) and installer (SEEN) name different
+# versions changes nothing. The same mismatch at a later check is recorded as waiting since the
 # first, for the Home's problems; an update that goes through clears it.
 release_waiting() {
   local waiting="$home_dir/update.waiting" seen="$1 $2 $3"
@@ -62,10 +61,10 @@ settled() {
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
-  local feed named old_version new_version bundle_version change identity remembered since why first unit pod old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
+  local feed old_version new_version bundle_version change identity remembered since why first unit pod old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
-    [[ $# == 1 ]] || fail 'Managed Homes update only from the Account feed.'
+    [[ $# == 1 ]] || fail 'Managed Homes update only to the release their Opensteer account names.'
   fi
   old_suffix=$(configured_app_host_suffix 2>/dev/null || :)
   from=$(current_release) || fail 'This Home has no current release.'
@@ -79,14 +78,13 @@ update_home() (
   trap 'rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
   if [[ $# == 2 ]]; then
     cp -- "$2" "$manifest" || fail 'The release manifest could not be read. Nothing was changed.'
+  elif $pinned; then
+    # Its account names the whole release: version, image digests and recipe. Whoever serves a
+    # manifest or an installer cannot choose what a managed Home runs.
+    managed_release "$manifest" "$manifest.recipe" ||
+      fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
   else
-    if $pinned; then
-      # The feed its account gives now, checked as at boot; its own when the account is silent.
-      # The recipe comes only from the account's answer, never from a manifest.
-      feed=$(managed_feed "$manifest.recipe") || fail 'No update feed passed the checks.'
-    else
-      feed=$(configured_feed) || fail "This Home's update feed could not be read from config.env."
-    fi
+    feed=$(configured_feed) || fail "This Home's update feed could not be read from config.env."
     if [[ -z $feed ]]; then
       if [[ $1 == scheduled-update ]]; then
         echo 'No update feed is set; nothing to check.'
@@ -94,30 +92,13 @@ update_home() (
       fi
       fail "Set OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://…' in config.env or supply a release manifest."
     fi
-    fetch_manifest "$feed" "$manifest" "$pinned" ||
+    fetch_manifest "$feed" "$manifest" ||
       fail 'The release manifest could not be fetched. Nothing was changed.'
   fi
   if ! $pinned; then release_recipe "$manifest" "$manifest.recipe"; fi
-  # A managed Home's release is its images and its account's pinned recipe together: without the
-  # pin (the account did not answer, or named none) it does not update, and the next check tries.
-  if $pinned && [[ ! -s "$manifest.recipe" ]]; then
-    fail 'The Opensteer account gave no recipe for this release: not updating now; the next check tries again.'
-  fi
   release_to_env "$manifest" "$manifest.env" "$pinned"
   old_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$from/images.env")
   new_version=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$manifest.env")
-  # A managed Home's release is one thing: the feed's manifest names the installer its images were
-  # published with (`recipe`, as a self-hosted Home's manifest does), and only when that is the one
-  # its account pins do they update together. Either half published before the other, in any
-  # order, changes nothing until the other is there.
-  if $pinned; then
-    release_recipe "$manifest" "$manifest.named"
-    named=$(jq -r .sha256 "$manifest.named" 2>/dev/null) || named=''
-    if [[ $named != "$(jq -r .sha256 "$manifest.recipe")" ]]; then
-      release_waiting "$old_version" "$new_version" "${named:-no-recipe} $(jq -r .sha256 "$manifest.recipe")"
-      return 0
-    fi
-  fi
   # A release is its version, its image digests and its recipe together.
   change=$(release_change "$(release_named "$from")" "$manifest.env")
   case $change in

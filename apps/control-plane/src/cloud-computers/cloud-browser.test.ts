@@ -44,6 +44,13 @@ const replies = {
   "/device": { 200: z.strictObject({ device: z.string() }) },
   "/device/remove": { 200: z.strictObject({ removed: z.literal(true) }) },
   "/device/beat": { 200: z.strictObject({ target }) },
+  "/endpoint/read": {
+    200: z.strictObject({
+      endpoint: z
+        .strictObject({ requiresCleartextAuth: z.boolean(), allowCleartextAuth: z.boolean() })
+        .nullable(),
+    }),
+  },
   "/exit": {
     200: z.strictObject({ ...selected, version }),
     409: z.strictObject({ error: z.enum(["browser is held", "exit version changed"]) }),

@@ -1,17 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
-/** Compose's `!reset` tag: the key is removed from what the files before it set. */
-const reset = Symbol("reset");
-const parse = (text: string) =>
-  parseYaml(text, {
-    merge: true,
-    customTags: [{ tag: "!reset", identify: () => false, resolve: () => reset }],
-  }) as unknown;
+const parse = (text: string) => parseYaml(text, { merge: true }) as unknown;
+const composeAvailable = spawnSync("docker", ["compose", "version"]).status === 0;
 
 const home = join(import.meta.dirname, "../deploy/home");
 const read = (name: string) => readFileSync(join(home, name), "utf8");
@@ -54,13 +49,20 @@ function composeFiles(markers: readonly string[]): string[] {
 }
 
 it("uses managed limits without running a browser and keeps self-hosted egress optional", () => {
-  expect(composeFiles(["managed"])).toEqual(["compose.yaml", "compose.managed.yaml"]);
-  expect(composeFiles(["managed", "secrets/egress_url"])).toEqual([
+  for (const markers of [["managed"], ["managed", "secrets/egress_url"]])
+    expect(composeFiles(markers)).toEqual([
+      "compose.yaml",
+      "compose.managed.yaml",
+      "compose.local-runner.yaml",
+    ]);
+  expect(composeFiles(["managed", "personal-linux"])).toEqual([
     "compose.yaml",
     "compose.managed.yaml",
+    "compose.personal-linux.yaml",
   ]);
-  expect(composeFiles([])).toEqual(["compose.yaml"]);
-  expect(composeFiles(["secrets/egress_url"])).toEqual(["compose.yaml", "compose.egress.yaml"]);
+  const selfHosted = ["compose.yaml", "compose.local-browser.yaml", "compose.local-runner.yaml"];
+  expect(composeFiles([])).toEqual(selfHosted);
+  expect(composeFiles(["secrets/egress_url"])).toEqual([...selfHosted, "compose.egress.yaml"]);
 });
 
 /** `home_limits` from `common.sh`: a Cloud Computer's limits for a machine of this size. */
@@ -354,20 +356,6 @@ it("applies the machine's limits on a managed Cloud Computer only, never on a se
       mem_limit: `\${OPENSTEER_HOME_LIMIT_${name}_MEMORY:?Machine limits required}`,
       memswap_limit: `\${OPENSTEER_HOME_LIMIT_${name}_MEMORY:?Machine limits required}`,
     });
-  // No local Browser Runtime runs, so the Runner is not pointed at one: its bridge settings go.
-  const bridge = [
-    "OPENSTEER_BROWSER_BRIDGE_URL",
-    "OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE",
-    "OPENSTEER_BROWSER_RUNTIME_ID",
-  ];
-  expect(override.services.runner?.environment).toEqual({
-    OPENSTEER_NODE_OLD_SPACE_MB: "${OPENSTEER_HOME_HEAP_RUNNER:?Machine limits required}",
-    ...Object.fromEntries(bridge.map((name) => [name, reset])),
-  });
-  const base = parse(read("compose.yaml")) as {
-    services: { runner: { environment: Record<string, string> } };
-  };
-  for (const name of bridge) expect(base.services.runner.environment).toHaveProperty(name);
   // The self-hosted recipe keeps its own limits and their OPENSTEER_HOME_* overrides, and no
   // file counts Runs.
   expect(read("compose.yaml")).not.toContain("OPENSTEER_HOME_LIMIT_");
@@ -439,12 +427,109 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
       "channel-runtime",
     ]);
   }
+  // With a Linux computer of the owner's own, no Runner starts here.
+  expect(mergedServices(["managed", "personal-linux"]).runner?.scale).toBe(0);
+  expect(runningServices(["managed", "personal-linux"])).toEqual([
+    "host",
+    "gateway",
+    "channel-runtime",
+  ]);
   // Maintenance and update count what runs, not the six images, or a managed Home would be torn
   // down and restarted on every maintenance pass and could never update.
   expect(read("opensteer-home")).toContain('pod_healthy "$snapshot"');
   expect(read("common.sh")).toMatch(/^pod_healthy\(\) \{\n(?:.*\n)*?.*running_services/mu);
   expect(read("common.sh")).toMatch(/^service_images\(\) \{\n(?:.*\n)*?.*running_services/mu);
 });
+
+it("only adds to what every Home has, since Docker Compose cannot be trusted to take away", () => {
+  const files = readdirSync(home).filter((name) => /^compose\..*yaml$/u.test(name));
+  expect(files.length).toBeGreaterThan(5);
+  for (const file of files) expect(read(file), file).not.toMatch(/!(?:reset|override)/u);
+  // The Host's secrets, whole in each of the two files a Home has exactly one of.
+  const secrets = (file: string) =>
+    (parse(read(file)) as { services: { host: { secrets?: string[] } } }).services.host.secrets;
+  expect(secrets("compose.yaml")).toBeUndefined();
+  expect(secrets("compose.local-runner.yaml")).toContain("main_token");
+  expect(secrets("compose.personal-linux.yaml")).toEqual(
+    secrets("compose.local-runner.yaml")!.filter((name) => name !== "main_token"),
+  );
+});
+
+it.skipIf(!composeAvailable)(
+  "gives each kind of Home its own Runner token and browser or none, as Compose itself reads the files",
+  () => {
+    const token = "OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE";
+    const bridge = [
+      "OPENSTEER_BROWSER_BRIDGE_URL",
+      "OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE",
+      "OPENSTEER_BROWSER_RUNTIME_ID",
+    ];
+    for (const [markers, localRunner, localBrowser] of [
+      [[], true, true],
+      [["managed"], true, false],
+      [["managed", "personal-linux"], false, false],
+    ] as const) {
+      const { host, runner } = composeConfig(markers);
+      const secrets = host!.secrets!.map((secret) => secret.source);
+      expect(host!.environment).toMatchObject({ OPENSTEER_DEPLOYMENT_KIND: "personal" });
+      expect(secrets).toContain("messaging_token");
+      expect(token in host!.environment).toBe(localRunner);
+      expect(secrets.includes("main_token")).toBe(localRunner);
+      expect(host!.environment.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX).toBe(
+        localRunner ? undefined : "true",
+      );
+      expect(runner!.scale).toBe(localRunner ? undefined : 0);
+      for (const name of bridge) expect(name in runner!.environment, name).toBe(localBrowser);
+    }
+  },
+);
+
+/** The services as this machine's own Docker Compose reads the files of a Home with these markers. */
+function composeConfig(markers: readonly string[]) {
+  const directory = mkdtempSync(join(tmpdir(), "opensteer-home-compose-"));
+  try {
+    const images = ["HOST", "GATEWAY", "RUNNER", "BROWSER_RUNTIME", "BROWSER_EGRESS"]
+      .concat("CHANNEL_RUNTIME")
+      .map((name) => [`OPENSTEER_HOME_${name}_IMAGE`, `example.invalid/${name.toLowerCase()}:1`]);
+    const limits = composeEnvironment(markers)
+      .filter((line) => line.startsWith("OPENSTEER_"))
+      .map((line) => line.split("=") as [string, string]);
+    const printed = execFileSync(
+      "docker",
+      [
+        "compose",
+        "--project-directory",
+        directory,
+        ...composeFiles(markers).flatMap((file) => ["-f", join(home, file)]),
+        "config",
+        "--format",
+        "json",
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          OPENSTEER_HOME_HOSTNAME: "home.example.test",
+          ...Object.fromEntries([...images, ...limits]),
+        },
+      },
+    );
+    return (
+      JSON.parse(printed) as {
+        services: Record<
+          string,
+          {
+            environment: Record<string, string>;
+            scale?: number;
+            secrets?: { source: string }[];
+          }
+        >;
+      }
+    ).services;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 /** `running_services` from `common.sh` for a Home directory holding these markers. */
 function runningServices(markers: readonly string[]): string[] {
@@ -508,6 +593,16 @@ it("lets an operator stop and inspect a Home on any machine, even one too small 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it("keeps a Cloud Computer's gateway on its own machine, with a certificate of its own", () => {
+  const install = read("install.sh");
+  const managed = install.slice(install.indexOf("if [[ -n $managed ]]; then\n"));
+  expect(managed).toMatch(
+    /^if.*\n(?: {2}#.*\n)+ {2}local_tls=true\n {2}OPENSTEER_HOME_BIND_IP=127\.0\.0\.1\n/u,
+  );
+  // Both published ports follow that address.
+  expect(read("compose.yaml").match(/\$\{OPENSTEER_HOME_BIND_IP:-0\.0\.0\.0\}:/gu)).toHaveLength(2);
 });
 
 it("neither pulls nor checks the two browser images on a Cloud Computer, which never runs them", () => {

@@ -48,7 +48,6 @@ integration("optional Linux workspaces", () => {
     report,
     bootable,
     complete,
-    claimer,
     fakeHome,
     getDesired,
     createAccount,
@@ -61,7 +60,7 @@ integration("optional Linux workspaces", () => {
     expect((await complete(computer)).statusCode).toBe(200);
     expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
     const home = fakeHome({ hostname: computer.hostname, boot });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
+    expect(await home.claim()).toBe(true);
     return { account, id, boot, computer, path: accountCloudComputerWorkspacePath(id) };
   }
   it("publishes the capability only after a claim and refuses other owners and malformed keys", async () => {
@@ -233,6 +232,7 @@ integration("optional Linux workspaces", () => {
       // Warnings are throttled, but the next read can still recover immediately.
       expect((await requestAs(account, "GET", path)).json()).toEqual({ ...base, workspace: state });
       f.now = new Date(f.now.getTime() + 60_000);
+      await f.heard(base.deploymentId);
       views.mockImplementationOnce(() => {
         throw new Error("private provider details");
       });

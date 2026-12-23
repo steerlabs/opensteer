@@ -19,6 +19,7 @@ import { AsleepStepLine, GateAsleepLine } from "../asleep-moment.js";
 import { ConnectionGateView } from "../connection-shell.js";
 import { DevicesSection } from "./devices-page.js";
 import { HomeFacts } from "./home-facts.js";
+import { MainComputerHeldNotice } from "./main-computer-card.js";
 import { createBrowserHostClient } from "../../host/browser-host-client.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -339,6 +340,63 @@ describe("Devices: the main computer card", () => {
       expect.objectContaining({
         type: "mainComputer.change.start",
         target: { kind: "device", deviceId: air },
+      }),
+    );
+  });
+
+  it("says a Cloud Computer is ready, moves only on a press, and keeps the button after Not now", async () => {
+    const { container } = await render(
+      <>
+        <MainComputerHeldNotice />
+        <DevicesSection />
+      </>,
+      { main: "cloud-ready", onThisComputer: true },
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector(".composer-notice")?.textContent).toContain(
+        "Your Cloud Computer is ready",
+      ),
+    );
+    expect(container.querySelectorAll(".devices-main .main-hold")).toHaveLength(1);
+    expect(container.textContent).toContain("Nothing runs on it until you move Opensteer there.");
+    const dispatch = vi.spyOn(host!, "dispatch");
+    // It opens the one dialog, with the Cloud Computer chosen and what moves counted.
+    await act(async () => button("Move Opensteer…")!.click());
+    expect(dispatch).not.toHaveBeenCalled();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
+      "cc_mock_ready",
+    );
+    await vi.waitFor(() => expect(dialog.textContent).toMatch(/Moving along: \d+ tasks/u));
+    expect(button("Move Opensteer")!.disabled).toBe(false);
+    const later = [...dialog.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "Not now",
+    )!;
+    await act(async () => later.click());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "mainComputer.change.notNow", computerId: "cc_mock_ready" }),
+    );
+  });
+
+  it("goes on saying on Devices what a Cloud Computer put off waits for, and moves to it on a press", async () => {
+    const { container } = await render(
+      <>
+        <MainComputerHeldNotice />
+        <DevicesSection />
+      </>,
+      { main: "cloud-put-off", onThisComputer: true },
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector(".devices-main .main-hold")).not.toBeNull(),
+    );
+    expect(container.querySelector(".composer-notice")).toBeNull();
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Move Opensteer…")!.click());
+    await act(async () => button("Move Opensteer")!.click());
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "mainComputer.change.start",
+        target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
       }),
     );
   });

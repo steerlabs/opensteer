@@ -108,20 +108,29 @@ describe("threadStartHold", () => {
 
 describe("threadStartWait", () => {
   // What holds a Run now comes first: an unconfirmed stop, then its computer offline or stopped.
-  type State = { connected?: boolean; wakes?: true; agentsStoppedSince?: string | null };
+  interface State {
+    connected?: boolean;
+    wakes?: true;
+    agentsStoppedSince?: string | null;
+    executeTasks?: boolean;
+    harnessDrivers?: readonly { readiness: string }[];
+  }
   const environment = (state: State) =>
     ({
       capabilities: [],
       connected: state.connected ?? true,
       harnessAuthenticationAllowed: true,
       harnessCatalogs: [],
-      harnessDrivers: [],
+      harnessDrivers: state.harnessDrivers ?? [],
       id: "env_cc",
       kind: "personal",
       name: "Cloud Computer",
       runnerId: "rnr_cc",
       status: "connected",
-      can: { executeTasks: true, ...(state.wakes ? { wakeWorkspace: true } : {}) },
+      can: {
+        executeTasks: state.executeTasks ?? true,
+        ...(state.wakes ? { wakeWorkspace: true } : {}),
+      },
       agentsStoppedSince: state.agentsStoppedSince ?? null,
     }) as unknown as EnvironmentSummary;
   const wait = (reason: "previous-stop-unconfirmed" | null, state: State) =>
@@ -137,12 +146,31 @@ describe("threadStartWait", () => {
         runStartHoldReason: reason,
       },
     }) ?? null;
+  it("says where tasks turned off on a connected computer are turned on again", () => {
+    expect(
+      threadStartHold({
+        environments: [environment({ executeTasks: false })],
+        runQueue: [run("queued")],
+        thread: {
+          ...thread,
+          status: "running" as const,
+          environmentId: "env_cc",
+          harnessInstanceId: "hin_1",
+          harnessLabel: "OpenCode",
+        },
+      }),
+    ).toBe("Waiting: tasks are turned off on Cloud Computer. Turn them on for it in Devices.");
+  });
   it.each([
     ["previous-stop-unconfirmed", {}, "stop-unconfirmed"],
     ["previous-stop-unconfirmed", { connected: false }, "stop-unconfirmed"],
     [null, { agentsStoppedSince: "2026-11-25T10:00:00.000Z" }, "agents-stopped"],
     [null, { connected: false }, "computer-offline"],
     [null, { connected: false, wakes: true }, "computer-waking"],
+    [null, { connected: false, executeTasks: false }, "computer-offline"],
+    [null, { executeTasks: false }, "tasks-off"],
+    [null, { executeTasks: false, harnessDrivers: [{ readiness: "ready" }] }, "tasks-off"],
+    [null, { executeTasks: false, harnessDrivers: [{ readiness: "unavailable" }] }, null],
     [null, {}, null],
   ] as const)("a Run held %s on a computer %j reads as %s", (reason, state, kind) => {
     expect(wait(reason, state)?.kind ?? null).toBe(kind);

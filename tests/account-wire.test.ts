@@ -4,6 +4,7 @@ import {
   accountWire,
   accountWireBreaks,
   cutOffRefusals,
+  homeWireBreaks,
   readers,
   servedReleases,
 } from "../scripts/account-wire.js";
@@ -163,21 +164,14 @@ describe("what a served release cannot live with", () => {
     expect(accountWireBreaks(old, response(email.omit({ id: true })))).not.toEqual([]);
   });
 
-  it("treats only provisioner requests as service inputs", () => {
-    for (const name of [
-      "CloudComputerCheckSchema",
-      "CloudComputerLeaseSchema",
-      "CloudComputerDesiredPageSchema",
-    ]) {
-      expect(readers(name)).toBe("service");
-      const older = wire({ [name]: z.strictObject({ holder: z.uuid() }) });
-      const next = wire({
-        [name]: z.strictObject({ holder: z.uuid(), shared: z.literal(true).optional() }),
-      });
-      expect(accountWireBreaks(older, next)).toEqual([]);
-      expect(accountWireBreaks(next, older)).not.toEqual([]);
-    }
-    expect(readers("CloudComputerDesiredResponseSchema")).toBe("peers");
+  it("lets what only the provisioner and a first boot exchange change with the service", () => {
+    const strict = wire({ CloudComputerLeaseSchema: z.strictObject({ holder: z.uuid() }) });
+    expect(accountWireBreaks(strict, {})).toEqual([]);
+    // A running Home goes on asking for its release feed, whatever release it is.
+    const feed = wire({ CloudComputerReleaseFeedResponseSchema: z.object({ url: z.url() }) });
+    expect(accountWireBreaks(feed, {})).toEqual([
+      "CloudComputerReleaseFeedResponseSchema was removed",
+    ]);
   });
 
   it("refuses removing a schema a served release uses", () => {
@@ -192,5 +186,35 @@ describe("what a served release cannot live with", () => {
     expect(readers("TelemetryBatchEnvelopeSchema")).toBe("service");
     expect(readers("TelemetryBatchResponseSchema")).toBe("peers");
     expect(readers("AccountHostSessionGrantClaimsSchema")).toBe("both");
+  });
+});
+
+describe("what every Home sends by itself", () => {
+  const lease = z.strictObject({
+    epoch: z.number(),
+    mainComputer: z.strictObject({ kind: z.string() }),
+  });
+  const against = (now: z.ZodType) =>
+    homeWireBreaks(
+      accountWire({ HostLeaseRequestSchema: lease }),
+      accountWire({ HostLeaseRequestSchema: now }),
+    );
+  const refuses = (field: string) => [
+    `HostLeaseRequestSchema/properties/${field} was added where readers refuse unknown fields`,
+  ];
+
+  it("refuses a new field, even an optional one or one inside, that an earlier Account refuses", () => {
+    expect(against(lease)).toEqual([]);
+    expect(against(lease.extend({ offers: z.literal(true).optional() }))).toEqual(
+      refuses("offers"),
+    );
+    const mainComputer = z.strictObject({ kind: z.string(), model: z.string().optional() });
+    expect(against(lease.extend({ mainComputer }))).toEqual(
+      refuses("mainComputer/properties/model"),
+    );
+  });
+
+  it("lets a Cloud Computer's Home say when its work may start", () => {
+    expect(against(lease.extend({ workReady: z.literal(true).optional() }))).toEqual([]);
   });
 });
