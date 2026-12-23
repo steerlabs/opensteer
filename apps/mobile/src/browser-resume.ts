@@ -12,7 +12,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { InitialState } from "@react-navigation/native";
 import { z } from "zod";
-import { openerOf } from "./browser/popup-openers.js";
+import { isPopup } from "./browser/popup-openers.js";
 import { paramsTabId, resumableProfile, tabRoute, type TabRoute } from "./browser/surface-route.js";
 import type { MobileSelection } from "./client/mobile-client.js";
 import { homePlaceState, isTabsGrid, type StackView } from "./navigation-places.js";
@@ -180,7 +180,7 @@ export class BrowserResume {
     const grid = { schemaVersion: 1 as const, ...current, page: null };
     const { hostClient } = selection;
     // A popup never comes back without the page that opened it.
-    if (target === "grid" || (hostClient && openerOf(hostClient, target.tabId) !== null))
+    if (target === "grid" || (hostClient && isPopup(hostClient, target.tabId)))
       return this.#save(grid);
 
     const { tabId } = target;

@@ -9,6 +9,7 @@ import {
 } from "@react-navigation/native";
 import { withOpeningViewport } from "./browser-viewport.js";
 import { openOnPhone } from "./local-tabs.js";
+import { rememberOpener } from "./popup-openers.js";
 import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
 import { tabRoute } from "./surface-route.js";
 
@@ -39,16 +40,17 @@ export async function openMobileTab(input: {
   failed: (error: unknown) => void;
 }): Promise<void> {
   const { navigation } = input;
-  const destination = (tabId: TabId) => tabRoute(input.deploymentId, tabId, input.threadId);
-  const browser = workspaceBrowsers(input.hostClient).forTarget(input.target);
+  const { hostClient, openerTabId } = input;
+  const destination = (tabId: TabId) => {
+    // Back on its first page closes it and returns to the page its link was on.
+    if (openerTabId) rememberOpener(hostClient, tabId, openerTabId, { popup: false });
+    return tabRoute(input.deploymentId, tabId, input.threadId);
+  };
+  const browser = workspaceBrowsers(hostClient).forTarget(input.target);
   const target = browser.hosted ? input.target : withOpeningViewport(input.target, input.viewport);
   const local = browser.hosted
     ? null
-    : openOnPhone(
-        input.hostClient,
-        target,
-        input.openerTabId ? { openerTabId: input.openerTabId } : undefined,
-      );
+    : openOnPhone(hostClient, target, openerTabId ? { openerTabId } : undefined);
   if (local) {
     navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(local.tabId)));
     await local.opened.catch(input.failed);
@@ -56,7 +58,7 @@ export async function openMobileTab(input: {
   }
   const preconnect = () =>
     preconnectRemotePageMedia(
-      input.hostClient,
+      hostClient,
       target,
       input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
     );
