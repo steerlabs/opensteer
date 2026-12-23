@@ -454,6 +454,9 @@ internal class PhoneBrowserRuntime(
   private fun handleLifecycle(state: PhoneLifecycleState) {
     if (Looper.myLooper() == Looper.getMainLooper()) pool.protectGuestSnapshot(state.phase == PhoneLifecyclePhase.ACTIVE)
     else pool.main.post { pool.protectGuestSnapshot(lifecycle.current().phase == PhoneLifecyclePhase.ACTIVE) }
+    // WebView keeps new cookies in memory for up to half a minute. A person who signs in to a site
+    // and swipes the app away would be signed out again.
+    if (state.phase != PhoneLifecyclePhase.ACTIVE) pool.main.post { BrowserStartup.profiles?.flush() }
     when (state.phase) {
       PhoneLifecyclePhase.ACTIVE -> {
         foreground = true
@@ -461,8 +464,6 @@ internal class PhoneBrowserRuntime(
           flushPendingFence()
           pool.foreground(true)
           downloads.foreground(true)
-          // Defer cookie flush off the synchronous onResume frame so foreground return stays frame-1.
-          pool.main.post { BrowserStartup.profiles?.flush() }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) arm.run() else pool.main.post(arm)
       }
@@ -513,7 +514,6 @@ internal class PhoneBrowserRuntime(
       foreground = input.active
       if (input.active) {
         pool.foreground(true); downloads.foreground(true)
-        BrowserStartup.profiles?.flush()
       } else {
         media.fence(); chrome.fence(fullSuspend = lifecycle.current().phase == PhoneLifecyclePhase.BACKGROUND, cancelPersonChooser = false)
         cdp.stop(); downloads.stop()
