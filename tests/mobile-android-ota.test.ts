@@ -335,6 +335,7 @@ describe("OTA guards", () => {
         "phone-browser",
         "phone-connection",
         "phone-display",
+        "reader-focus",
         "remote-text-input",
         "notification-preview",
         "expo-updates",

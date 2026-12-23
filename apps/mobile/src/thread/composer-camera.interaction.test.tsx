@@ -7,27 +7,30 @@ import * as platform from "../../test-support/answer-file-platform.js";
 /*
  * The camera a composer opens over itself. What can go wrong: the permission's answer comes after
  * the person has left, and the camera opens over another screen; it stays on behind the app or a
- * covered screen; a photo taken as it closes is kept, or left on the phone; a refusal is argued with
- * at once; the pane behind it is still read by a screen reader.
+ * covered screen, or under the task list; a photo taken as it closes is kept, or left on the phone; a
+ * refusal is argued with at once; a phone being turned shows it out of shape.
  */
 
 const world = vi.hoisted(() => ({
   alert: vi.fn(),
   appState: new Set<(state: string) => void>(),
   back: new Set<() => boolean>(),
+  covered: false,
   focused: true,
   granted: true,
   canAskAgain: true,
   asked: null as PromiseWithResolvers<{ granted: boolean }> | null,
   camera: null as { onCameraReady: () => void; onMountError: () => void; facing: string } | null,
   photo: null as PromiseWithResolvers<string> | null,
+  readerFocus: vi.fn(),
 }));
 
 vi.mock("react-native", async () => {
+  const React = await import("react");
   const { layoutReactNative } = await import("../../test-support/yoga-frames.js");
   return {
     ...layoutReactNative,
-    AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
+    AccessibilityInfo: { sendAccessibilityEvent: world.readerFocus },
     Alert: { alert: world.alert },
     AppState: {
       addEventListener: (_: string, listener: (state: string) => void) => {
@@ -42,7 +45,15 @@ vi.mock("react-native", async () => {
       },
     },
     Linking: { openSettings: vi.fn() },
-    findNodeHandle: () => null,
+    Pressable: ({
+      ref,
+      ...props
+    }: Record<string, unknown> & { readonly ref?: { current: unknown } }) => {
+      React.useLayoutEffect(() => {
+        if (ref) ref.current = props["accessibilityLabel"];
+      });
+      return <layoutReactNative.Pressable {...props} />;
+    },
   };
 });
 vi.mock("react-native-reanimated", async () => ({
@@ -52,8 +63,8 @@ vi.mock("react-native-reanimated", async () => ({
   useAnimatedStyle: () => ({}),
   useSharedValue: (value: number) => ({ value }),
   // Nothing moves here: an animation is over as it starts.
-  withTiming: (value: number, _: unknown, done?: () => void) => {
-    done?.();
+  withTiming: (value: number, _: unknown, done?: (finished: boolean) => void) => {
+    done?.(true);
     return value;
   },
 }));
@@ -102,6 +113,7 @@ vi.mock("../shell/bottom-bar.js", () => ({
 }));
 vi.mock("../shell/tab-dock-room.js", () => ({ useTabDockYield: () => undefined }));
 vi.mock("../ui/pane.js", () => ({ usePaneInView: () => true }));
+vi.mock("../sidebar/sidebar-context.js", () => ({ useSidebarVisible: () => world.covered }));
 vi.mock("../ui/glass.js", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
@@ -113,13 +125,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let container: HTMLElement;
 const onPhoto = vi.fn();
+/** Whether the panel was still there as the control was told it had closed. */
+const onClosed = vi.fn(() => lens() !== null);
 let removePlus: () => void;
 
 function Plus() {
   const open = useComposerCamera();
-  return (
-    <button aria-label="Camera" onClick={() => open({ onClosed: () => undefined, onPhoto })} />
-  );
+  return <button aria-label="Camera" onClick={() => open({ onClosed, onPhoto })} />;
 }
 function Pane() {
   const [plus, setPlus] = useState(true);
@@ -136,7 +148,13 @@ const press = (label: string) =>
   act(async () => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click());
 
 beforeEach(async () => {
-  Object.assign(world, { asked: null, canAskAgain: true, focused: true, granted: true });
+  Object.assign(world, {
+    asked: null,
+    canAskAgain: true,
+    covered: false,
+    focused: true,
+    granted: true,
+  });
   vi.clearAllMocks();
   container = document.createElement("div");
   document.body.append(container);
@@ -179,7 +197,7 @@ it("drops a photo that lands after the panel was closed", async () => {
   );
 });
 
-it("goes with Back, the app leaving the screen, another screen and the control that opened it", async () => {
+it("goes with Back, the app leaving the screen, another screen, the task list over it and the control that opened it", async () => {
   const ways: readonly (() => Promise<unknown>)[] = [
     () => act(async () => void [...world.back].at(-1)!()),
     () => act(async () => world.appState.forEach((listener) => listener("background"))),
@@ -187,6 +205,12 @@ it("goes with Back, the app leaving the screen, another screen and the control t
       world.focused = false;
       await draw();
       world.focused = true;
+      await draw();
+    },
+    async () => {
+      world.covered = true;
+      await draw();
+      world.covered = false;
       await draw();
     },
     () => act(async () => removePlus()),
@@ -202,6 +226,40 @@ it("goes with Back, the app leaving the screen, another screen and the control t
   }
   expect(world.back.size + world.appState.size).toBe(0);
 });
+
+it("takes a screen reader in, and hands it back once it is gone", async () => {
+  await press("Camera");
+  expect(world.readerFocus).toHaveBeenCalledExactlyOnceWith("Take photo", "focus");
+  expect(onClosed).not.toHaveBeenCalled();
+  await press("Close camera");
+  expect(onClosed).toHaveBeenCalledOnce();
+  expect(onClosed).toHaveReturnedWith(false);
+});
+
+// Its size is layout's alone, so it is right in the very frame a phone is turned in.
+it.each([
+  ["a phone", { height: 860, width: 412 }],
+  ["a phone turned", { height: 380, width: 860 }],
+  ["a narrow pane", { height: 1100, width: 320 }],
+  ["a square one", { height: 560, width: 600 }],
+])(
+  "is as large as the bar and the room allow on %s, and never wider than a photo",
+  async (_, window) => {
+    await press("Camera");
+    const { layout } = await import("../../test-support/yoga-frames.js");
+    const frames = await layout(container, window);
+    const panel = frames.frame(container.querySelector('[data-testid="camera-panel"]')!);
+    const bar = window.width - 16;
+    const height = Math.min(window.height * 0.68, (bar * 4) / 3);
+    const width = Math.min(bar, (height * 4) / 3);
+    // To the nearest point.
+    const off = (is: number, wanted: number) => Math.abs(is - wanted);
+    expect(off(panel.height, height)).toBeLessThanOrEqual(1);
+    expect(off(panel.width, width)).toBeLessThanOrEqual(1);
+    expect(off(panel.x + panel.width / 2, window.width / 2)).toBeLessThanOrEqual(1);
+    expect(off(panel.y + panel.height, window.height - 12)).toBeLessThanOrEqual(1);
+  },
+);
 
 it("asks on the first tap, and never opens for an answer that comes after the person left", async () => {
   world.granted = false;

@@ -1,4 +1,3 @@
-import { useIsFocused } from "@react-navigation/native";
 import {
   createContext,
   use,
@@ -8,11 +7,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Alert, Linking, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { Alert, Linking } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import type { AttachmentSource } from "../platform/attachment-draft-files.js";
 import { useTabDockYield } from "../shell/tab-dock-room.js";
-import { usePaneInView } from "../ui/pane.js";
+import { useInFront } from "../ui/in-front.js";
 import { loadCameraPanel } from "./load-camera-panel.js";
 
 /** What the camera was opened for. */
@@ -55,7 +54,8 @@ export function useComposerCamera(): OpenCamera {
 
 /**
  * A pane that can open the camera over its own composer. The panel is drawn by `place`, which puts
- * it where the bar is; the rest of the pane stays as it was, out of a screen reader's reach.
+ * it where the bar is. The camera runs only while the pane is in front of the person: whatever
+ * covers it or takes it away ends it.
  */
 export function ComposerCameraLayer(props: {
   readonly children: ReactNode;
@@ -63,11 +63,8 @@ export function ComposerCameraLayer(props: {
   readonly place: (panel: ReactNode) => ReactNode;
   readonly tabDock: boolean;
 }): ReactNode {
-  const focused = useIsFocused();
-  const inView = usePaneInView();
-  const active = focused && inView;
+  const active = useInFront();
   const [shown, setShown] = useState<CameraShot | null>(null);
-  const [paneHeight, setPaneHeight] = useState(0);
   // Set from the tap until the panel is gone. The permission's answer can come after the person has
   // left, or after another tap.
   const wanted = useRef<CameraShot | null>(null);
@@ -82,6 +79,13 @@ export function ComposerCameraLayer(props: {
   useEffect(() => {
     if (!active && wanted.current !== null) withdraw(wanted.current);
   }, [active, withdraw]);
+  // Told once the panel is gone, so that what it kept a screen reader from can be reached again.
+  const closed = useRef<CameraShot | null>(null);
+  useEffect(() => {
+    if (shown !== null) return;
+    closed.current?.onClosed();
+    closed.current = null;
+  }, [shown]);
 
   const open = useCallback<OpenCamera>((shot) => {
     if (wanted.current !== null || !canOpen.current) return;
@@ -113,36 +117,23 @@ export function ComposerCameraLayer(props: {
 
   // Under the panel the bar has its whole row, and the dock would stand over the shutter.
   useTabDockYield(props.tabDock && shown !== null);
-  const measure = useCallback((event: LayoutChangeEvent) => {
-    setPaneHeight(event.nativeEvent.layout.height);
-  }, []);
   const Panel = shown === null ? null : loadCameraPanel().CameraPanel;
   return (
     <CameraContext value={camera}>
-      <View
-        accessibilityElementsHidden={shown !== null}
-        // One native view for good: hiding it must never rebuild what it holds.
-        collapsable={false}
-        importantForAccessibility={shown === null ? "auto" : "no-hide-descendants"}
-        onLayout={measure}
-        style={styles.fill}
-      >
-        {props.children}
-      </View>
+      {props.children}
       {shown === null || Panel === null
         ? null
         : props.place(
             <Panel
               onClosed={() => {
+                if (wanted.current === shown) closed.current = shown;
                 withdraw(shown);
-                shown.onClosed();
               }}
               onFailed={() => {
                 withdraw(shown);
                 cameraUnavailable();
               }}
               onPhoto={shown.onPhoto}
-              paneHeight={paneHeight}
             />,
           )}
     </CameraContext>
@@ -152,5 +143,3 @@ export function ComposerCameraLayer(props: {
 function cameraUnavailable(): void {
   Alert.alert("The camera could not be used", "Close other apps that use it, then try again.");
 }
-
-const styles = StyleSheet.create({ fill: { flex: 1 } });

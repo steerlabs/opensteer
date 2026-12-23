@@ -219,12 +219,20 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     () => (shell.sidebarRect === null ? null : edgesAround(props.bounds, shell.sidebarRect, rtl)),
     [props.bounds, rtl, shell.sidebarRect],
   );
+  const docked = column !== null;
+  // A tab opens out of its card only where its page takes the very room the grid has: the whole
+  // surface, as a page always does. Beside a docked column or a fold the stack has less.
+  const wholeSurface =
+    !docked &&
+    shell.content.width === props.bounds.width &&
+    shell.content.height === props.bounds.height;
   // The stack keeps to its own span: after the column, or alone on the larger
   // side of any fold it is not beside. Margins, not a new parent, so the stack
-  // keeps its place in the tree.
+  // keeps its place in the tree. With the whole surface it fills it, and is as wide as
+  // the window in the very frame that turns.
   const contentPlace = useMemo(
     () =>
-      measured
+      measured && !wholeSurface
         ? {
             flex: 0,
             marginBottom: contentEdges.bottom,
@@ -235,16 +243,9 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             width: shell.content.width,
           }
         : styles.fill,
-    [column?.width, contentEdges, measured, shell.content.width, sidebarEdges],
+    [column?.width, contentEdges, measured, shell.content.width, sidebarEdges, wholeSurface],
   );
   const geometry = `${shell.sidebar.mode}:${shell.content.x},${shell.content.y},${shell.content.width},${shell.content.height}`;
-  const docked = column !== null;
-  // A tab opens out of its card only where its page takes the very room the grid has: the whole
-  // surface, as a page always does. Beside a docked column or a fold the stack has less.
-  const wholeSurface =
-    !docked &&
-    shell.content.width === props.bounds.width &&
-    shell.content.height === props.bounds.height;
   const dockedRef = useRef(docked);
   dockedRef.current = docked;
   useLayoutEffect(() => {

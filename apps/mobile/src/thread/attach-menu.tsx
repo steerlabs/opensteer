@@ -1,6 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { useRef, type ReactNode } from "react";
-import { AccessibilityInfo, findNodeHandle, type HostInstance } from "react-native";
+import type { HostInstance } from "react-native";
+import { moveReaderTo } from "../../modules/reader-focus/index.js";
 import type { AttachmentSource } from "../platform/attachment-draft-files.js";
 import type { AddTabsParams } from "../screens/add-tabs.js";
 import { attachmentsFull } from "./attach.js";
@@ -50,10 +51,7 @@ export function AttachMenu(props: {
           label: "Camera",
           onPress: () =>
             openCamera({
-              onClosed: () => {
-                const handle = findNodeHandle(trigger.current);
-                if (typeof handle === "number") AccessibilityInfo.setAccessibilityFocus(handle);
-              },
+              onClosed: () => moveReaderTo(trigger.current),
               onPhoto: props.onTake,
             }),
         }),

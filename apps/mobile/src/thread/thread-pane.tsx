@@ -127,6 +127,7 @@ import { useAppForeground } from "../ui/foreground.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
+import { useInFront } from "../ui/in-front.js";
 import { usePaneInView } from "../ui/pane.js";
 import { useCenteredContentInsets } from "../ui/screen.js";
 import { TaskScopeContext, ThreadMark, type TaskScope } from "./task-line.js";
@@ -183,7 +184,6 @@ import { transcriptReferences, useWorkspaceItems } from "../voice/workspace-item
 import { VoiceStartBar } from "../voice/start-bar.js";
 import { earlierCallsLabel, voiceHistoryMode } from "@opensteer/client/voice";
 import { useVoiceAskedRequest, useVoiceOn } from "../voice/use-voice-value.js";
-import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { settingsDisabledReason } from "./settings/settings-controller.js";
 import {
   TranscriptGroupRow,
@@ -584,8 +584,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // screen, or kept out of view in its own, sees nothing, including on the
   // render it first mounts on. The sidebar covers the screen without blurring
   // the route under it, so it counts as looking away too.
-  const sidebarVisible = useSidebarVisible();
-  const focused = navigationFocused && !sidebarVisible && inView;
+  const focused = useInFront();
   const composerMenu = useComposerMenu(focused && appForeground);
   // What an arriving alert has to know before it interrupts: an alert about
   // the conversation in front of the reader, at its latest activity, is telling
