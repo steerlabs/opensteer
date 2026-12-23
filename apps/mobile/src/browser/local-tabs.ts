@@ -473,7 +473,7 @@ export function bindLocalTabs(
   >();
   const acknowledged = new Set<TabId>();
   const closing = new Map<TabId, Promise<void>>();
-  const tag = (t: { url?: string; title: string }) => `${t.url ?? ""}\0${t.title}`;
+  const tag = (t: { url?: string | undefined; title: string }) => `${t.url ?? ""}\0${t.title}`;
   const markReported = (t: LocalTabDescriptor) =>
     reported.set(t.tabId, { key: pageKey(t), url: t.url, title: t.title });
   const recordDescriptor = (
