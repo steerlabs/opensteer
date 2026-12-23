@@ -658,10 +658,9 @@ internal class PhoneBrowserPool(
     val previous = ledger.resume(tab.id)
     try {
       tab.live = true
-      if (previous == TabState.DISCARDED) {
-        construct(tab, coveredPlace = false)
-        comeBack(tab)
-      }
+      if (previous == TabState.DISCARDED) construct(tab, coveredPlace = false)
+      // Its process may have ended in the background, before the tab was put away: its view is empty.
+      if (previous == TabState.DISCARDED || tab.processGone) comeBack(tab)
       place(tab)
     } catch (error: Throwable) {
       when (previous) {
