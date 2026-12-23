@@ -9,16 +9,20 @@ import {
   type Tab,
   type ThreadStatus,
 } from "@opensteer/core";
+import { lastTabIcon } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { tabFixture, tabStoreFixture } from "../test-support/tab-fixtures.js";
 import type { HostSnapshot, PlaceEntry, TaskEntry } from "./client.js";
 import {
   conversationSurfaces,
+  currentPlaces,
   liveWork,
   messagePages,
-  placePage,
+  placeDetail,
+  placesCount,
+  placesHeading,
+  recordedPlace,
   replyPlaces,
-  runPages,
   sameConversationSurfaceSource,
 } from "./surfaces.js";
 import { ThreadStateProjection } from "./thread-state.js";
@@ -73,14 +77,22 @@ it("names a message page from its listed tab, and as it was sent once that tab c
   ];
   expect(messagePages(pages, snapshot([], [page("tab-1", "current.example")]))[0]).toMatchObject({
     destination: { kind: "tab", tabId: "tab-1" },
+    icon: { kind: "site", tabId: "tab-1" },
     title: "current.example",
     site: "current.example",
-    ended: false,
   });
-  expect(messagePages(pages, snapshot([], []))[0]).toMatchObject({
+  // Closed, it opens nothing and is still drawn with the icon that tab last showed.
+  expect(messagePages(pages, snapshot([], []))[0]).toEqual({
+    destination: null,
+    icon: {
+      kind: "site",
+      ref: lastTabIcon,
+      tabId: "tab-1",
+      url: "https://recorded.example/path",
+    },
+    key: "tab-1",
     title: "Recorded title",
     site: "recorded.example",
-    ended: true,
   });
 });
 
@@ -196,44 +208,68 @@ describe("a Run's pages", () => {
   });
 
   it("names a stop by its listed tab, and as recorded once that tab closes", () => {
-    const listed = snapshot([], [page("tab-b", "wayfair.com")]);
-    expect(placePage(stop(), listed)).toMatchObject({
-      title: "wayfair.com",
+    const listed = snapshot([], [page("tab-b", "www.wayfair.com")]);
+    expect(recordedPlace(stop(), listed)).toMatchObject({
       site: "wayfair.com",
-      ended: false,
       destination: { kind: "tab", tabId: "tab-b" },
     });
     const closed = snapshot([], []);
-    expect(placePage(stop(), closed)).toMatchObject({
+    expect(recordedPlace(stop(), closed)).toMatchObject({
       title: "Recorded title",
       site: "recorded.example",
-      ended: true,
+      destination: null,
     });
-    expect(placePage(stop({ title: "  " }), closed).title).toBe("recorded.example");
-    expect(placePage(stop({ title: "", site: null }), closed).title).toBe("Tab");
+    expect(recordedPlace(stop({ title: "  " }), closed).title).toBe("recorded.example");
+    expect(recordedPlace(stop({ title: "", site: null }), closed).title).toBe("Page");
   });
 
   it("lists each tab its Runs used once, by first use, keeping a closed one as recorded", () => {
-    const pages = runPages(
+    const uses = [
+      use("tab-b", "2026-10-15T10:02:00.000Z"),
+      use("tab-a", "2026-10-15T10:00:00.000Z"),
+      use("tab-b", "2026-10-15T10:01:00.000Z"),
+      use("tab-gone", "2026-10-15T10:03:00.000Z", "Recorded page"),
+      { ...use("tab-other", "2026-10-15T10:04:00.000Z"), runId: "run-other" },
+    ];
+    const source = snapshot([], [page("tab-a", "amazon.com"), page("tab-b", "wayfair.com")]);
+    const places = replyPlaces({ runId: run, work: [] }, uses, source);
+    expect(places.map(({ key, title, destination }) => [key, title, destination !== null])).toEqual(
       [
-        use("tab-b", "2026-10-15T10:02:00.000Z"),
-        use("tab-a", "2026-10-15T10:00:00.000Z"),
-        use("tab-b", "2026-10-15T10:01:00.000Z"),
-        use("tab-gone", "2026-10-15T10:03:00.000Z", "Recorded page"),
-        { ...use("tab-other", "2026-10-15T10:04:00.000Z"), runId: "run-other" },
+        ["tab-a", "amazon.com", true],
+        ["tab-b", "wayfair.com", true],
+        ["tab-gone", "Recorded page", false],
       ],
-      snapshot([], [page("tab-a", "amazon.com"), page("tab-b", "wayfair.com")]),
-      [run],
     );
-    expect(pages.map(({ key, title, ended }) => [key, title, ended])).toEqual([
-      ["tab-a", "amazon.com", false],
-      ["tab-b", "wayfair.com", false],
-      ["tab-gone", "Recorded page", true],
+    // A reply that a message joined counts every one of its Runs; one with no Run used nothing.
+    const joined = { runId: run, responseRuns: [{ runId: run }, { runId: "run-other" }], work: [] };
+    expect(replyPlaces(joined as never, uses, source).map(({ key }) => key)).toContain("tab-other");
+    expect(replyPlaces({ runId: null, work: [] }, uses, source)).toEqual([]);
+  });
+
+  it("stops opening a listed place once its tab closes, and keeps how it was named", () => {
+    const before = snapshot([], [page("tab-a", "amazon.com"), page("tab-b", "wayfair.com")]);
+    const places = messagePages(
+      [stop({ tabId: tabId("tab-a") }), stop()].map(({ tabId, title }) => ({
+        documentId: "document",
+        sessionId: BrowserSessionIdSchema.parse(
+          `bsn_${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`,
+        ),
+        tabId,
+        title,
+        type: "browser-page" as const,
+        url: "https://recorded.example/",
+      })),
+      before,
+    );
+    const after = currentPlaces(places, snapshot([], [page("tab-b", "wayfair.com")]));
+    expect(after.map(({ title, destination }) => [title, destination !== null])).toEqual([
+      ["amazon.com", false],
+      ["wayfair.com", true],
     ]);
   });
 });
 
-it("keeps one reply chip per tab, of its kind, from place entries and page usage together", () => {
+it("lists one place per tab, of its kind, from place entries, steps and page usage together", () => {
   const runId = "run-example";
   const machineId = DeviceIdSchema.parse(createId("runner"));
   const source = snapshot(
@@ -243,6 +279,8 @@ it("keeps one reply chip per tab, of its kind, from place entries and page usage
       tabFixture({
         tabId: tabId("window"),
         kind: "window",
+        appName: "Notes",
+        bundleId: "com.apple.Notes",
         computer: { computerId: machineId, name: "Mac" },
       }),
       tabFixture({
@@ -261,6 +299,9 @@ it("keeps one reply chip per tab, of its kind, from place entries and page usage
     title: id,
     site: null,
   });
+  const step = (integration: object, at: string) =>
+    ({ kind: "tool", id: at, runId, createdAt: at, integration }) as never;
+  const computerApp = { app: "Notes", bundleId: "com.apple.Notes", runnerId: machineId };
   const turn = {
     runId,
     work: [
@@ -268,6 +309,12 @@ it("keeps one reply chip per tab, of its kind, from place entries and page usage
       entry("window", "2026-11-02T13:00:01.000Z"),
       entry("phone", "2026-11-02T13:00:02.000Z"),
       entry("closed", "2026-11-02T13:00:03.000Z"),
+      // The same window, named by a step in it; and an app with no window listed.
+      step({ computerApp }, "2026-11-02T13:00:04.000Z"),
+      step(
+        { computerApp: { ...computerApp, app: "Slack", bundleId: "com.slack" } },
+        "2026-11-02T13:00:05.000Z",
+      ),
     ],
   };
   const pageUse = {
@@ -278,15 +325,20 @@ it("keeps one reply chip per tab, of its kind, from place entries and page usage
     firstUsedAt: "2026-11-02T12:59:00.000Z",
     lastUsedAt: "2026-11-02T13:00:00.000Z",
   };
-  const chips = replyPlaces(turn, [pageUse], source);
-  expect(chips.map((chip) => chip.kind)).toEqual(["page", "app", "phone", "page"]);
-  expect(
-    chips.map((chip) =>
-      chip.kind === "page"
-        ? chip.page.ended
-        : chip.kind === "app"
-          ? chip.app.ended
-          : chip.phone.ended,
-    ),
-  ).toEqual([false, false, false, true]);
+  const places = replyPlaces(turn, [pageUse], source);
+  expect(places.map(({ icon, destination }) => [icon.kind, destination !== null])).toEqual([
+    ["site", true],
+    ["app", true],
+    ["phone", true],
+    ["site", false],
+    ["app", false],
+  ]);
+  expect(places.map(placeDetail)).toEqual([null, "App", "Phone", null, "App"]);
+  expect(placesCount(places)).toBe("2 pages, 2 apps, 1 phone");
+  expect(placesHeading(places)).toBe("Pages, apps and phones");
+  expect([placesCount(places.slice(0, 1)), placesHeading(places.slice(0, 1))]).toEqual([
+    "1 page",
+    "Pages",
+  ]);
+  expect(placesHeading(places.slice(0, 2))).toBe("Pages and apps");
 });

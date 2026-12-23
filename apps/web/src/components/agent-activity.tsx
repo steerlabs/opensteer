@@ -18,7 +18,6 @@ import {
   TraceLine,
   TraceRow,
   TraceTextScope,
-  replyPlaceChip,
   type TranscriptTextScope,
 } from "./trace.js";
 import {
@@ -115,6 +114,7 @@ import {
   justSent,
   messagePages,
   replyPlaces,
+  sameValue,
   threadActivityIndicator,
   turnByline,
   turnComputer,
@@ -181,7 +181,7 @@ import { readableMarkdown } from "./references/readable-markdown.js";
 import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icon.js";
 import { Popover } from "./popover.js";
-import { pageChip, sameChips, SurfaceChip, SurfaceChips } from "./surface-chips.js";
+import { PlaceChip, ReplyPlaces } from "./surface-chips.js";
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { useToast } from "./toast.js";
@@ -1403,15 +1403,12 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
 function ReplySurfaces({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   const uses = useContext(TranscriptBrowserUses);
   const whole = useContext(ActivityOfTurn).get(turnKey)?.turn ?? turn;
-  const surfaces = useTabRead(
+  const places = useTabRead(
     useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => replyPlaces(whole, uses, sessions).map(replyPlaceChip),
-      [uses, whole],
-    ),
-    sameChips,
+    useCallback((tabs: TranscriptTabSource) => replyPlaces(whole, uses, tabs), [uses, whole]),
+    sameValue,
   );
-  return <SurfaceChips label="Pages and apps this reply used" surfaces={surfaces} />;
+  return <ReplyPlaces places={places} />;
 }
 
 /**
@@ -2563,18 +2560,15 @@ function MessagePages({ pages }: { pages: readonly BrowserPageContentPart[] }) {
 
 /** Each page as the message drawn names it, an opened message's whole list included. */
 function MessagePageChips({ pages }: { pages: readonly BrowserPageContentPart[] }) {
-  const chips = useTabRead(
+  const places = useTabRead(
     useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => messagePages(pages, sessions).map(pageChip),
-      [pages],
-    ),
-    sameChips,
+    useCallback((tabs: TranscriptTabSource) => messagePages(pages, tabs), [pages]),
+    sameValue,
   );
   return (
     <div aria-label="Pages included" className="msg--user__pages" role="group">
       {pages.map((part, index) => (
-        <SurfaceChip key={`${part.sessionId}:${part.tabId}`} surface={chips[index]!} withSite />
+        <PlaceChip key={`${part.sessionId}:${part.tabId}`} place={places[index]!} />
       ))}
     </div>
   );
@@ -2589,27 +2583,33 @@ function MessagePlaces({
   if (places.length === 0) return null;
   return (
     <div aria-label="Places included" className="msg--user__pages" role="group">
-      {places.map((part) => (
-        <SurfaceChip
-          key={
-            part.type === "phone"
-              ? `${part.machineId}:${part.display}`
-              : `${part.machineId}:${part.app.bundleId}`
-          }
-          surface={{
-            acting: false,
-            destination: null,
-            ended: false,
-            key:
-              part.type === "phone"
-                ? `phone:${part.machineId}`
-                : `app:${part.machineId}:${part.app.bundleId}`,
-            site: null,
-            title: part.name,
-            ...(part.type === "phone" ? { phone: true as const } : { app: part.app }),
-          }}
-        />
-      ))}
+      {places.map((part) => {
+        const key =
+          part.type === "phone"
+            ? `phone:${part.machineId}:${part.display}`
+            : `app:${part.machineId}:${part.app.bundleId}`;
+        return (
+          <PlaceChip
+            closed={false}
+            key={key}
+            place={{
+              destination: null,
+              icon:
+                part.type === "phone"
+                  ? { kind: "phone" }
+                  : {
+                      bundleId: part.app.bundleId,
+                      kind: "app",
+                      machineId: part.machineId,
+                      name: part.name,
+                    },
+              key,
+              site: null,
+              title: part.name,
+            }}
+          />
+        );
+      })}
     </div>
   );
 }

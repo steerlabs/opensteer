@@ -41,6 +41,7 @@ import {
   browserHistoryMaxEntries,
   browserHistoryRetentionMs,
   createBrowserSessionId,
+  lastTabIcon,
   previousReleaseEligibility,
   type BrowserHistory,
   type BrowserTabOpenCommand,
@@ -1731,7 +1732,8 @@ export class MockPlaceWorld {
   /** As the Host serves it: a listed page tab's stored icon, awake or not. */
   async icon(tabId: string, iconRef: string, row: Tab | undefined): Promise<string | null> {
     BrowserTabIconInputSchema.parse({ tabId, iconRef });
-    const stored = row?.kind === "page" && row.iconRef === iconRef;
+    // A closed tab has no row here; the Home still serves the icon it last showed.
+    const stored = iconRef === lastTabIcon || (row?.kind === "page" && row.iconRef === iconRef);
     return BrowserTabIconResultSchema.parse({ favicon: stored ? iconData : null }).favicon;
   }
   /**

@@ -76,7 +76,8 @@ a.trace-line__head:hover {
   height: 15px;
 }
 
-.trace-line__icon .site-mark {
+.trace-line__icon .place-mark,
+.trace-line__icon .place-mark > * {
   width: 15px;
   height: 15px;
   border-radius: 4px;

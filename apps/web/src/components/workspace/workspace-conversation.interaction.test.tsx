@@ -176,7 +176,7 @@ describe("a reply's live picture belongs to its working Run", () => {
   ];
   const picture = () => pictures()[0] ?? null;
   const chipTitles = (row: Element) =>
-    [...row.querySelectorAll(".surface-chip__title")].map((title) => title.textContent);
+    [...row.querySelectorAll(".reply-places__words")].map((title) => title.textContent);
   const browserPlaces = () =>
     placeList(client.getSnapshot()).filter(
       (item) => item.kind === "page" && item.availability === "ready",
@@ -232,7 +232,7 @@ describe("a reply's live picture belongs to its working Run", () => {
     expect(picture()).toBeNull();
     // The page stays a chip under the reply that used it, where it was.
     expect(
-      [...document.querySelectorAll(".transcript .surface-chip__title")].map((t) => t.textContent),
+      [...document.querySelectorAll(".transcript .reply-places__words")].map((t) => t.textContent),
     ).toContain(place.title);
   });
 
@@ -262,7 +262,7 @@ describe("a reply's live picture belongs to its working Run", () => {
     }
   });
 
-  it("keeps overflow pages reachable once the reply settles", async () => {
+  it("counts several pages in one pill, and lists every one of them from it", async () => {
     await mount(`/tasks/${task}`);
     const { home, place: first } = await workingIn("Coffee shortlist");
     const others = browserPlaces()
@@ -275,14 +275,23 @@ describe("a reply's live picture belongs to its working Run", () => {
     await vi.waitFor(
       () =>
         expect(
-          document.querySelector(".transcript .surface-chip--more"),
-          "Settled reply never offered its overflow pages",
+          document.querySelector(".transcript .reply-places"),
+          "Settled reply never offered its pages",
         ).not.toBeNull(),
       { timeout: 1500 },
     );
-    await click(element(".transcript .surface-chip--more"));
-    for (const place of [first, ...others])
-      expect(document.body.textContent).toContain(place.title);
+    const pill = element(".transcript .reply-places");
+    expect(pill.textContent).toBe("5 pages");
+    expect(pill.querySelectorAll(".place-tile")).toHaveLength(3);
+    await click(pill);
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".popover--places .place-row")];
+    expect(rows().map((row) => row.querySelector(".place-row__title")?.textContent)).toEqual(
+      [first, ...others].map((place) => place.title),
+    );
+    // Opening one leaves the list behind it.
+    await click(rows()[1]!);
+    expect(rows()).toHaveLength(0);
+    expect(element(".place").getAttribute("data-place-key")).toBe(others[0]!.key);
   });
 
   it("closing its page keeps the card, then Run end hands off to its muted chip", async () => {
@@ -292,19 +301,19 @@ describe("a reply's live picture belongs to its working Run", () => {
     expect(picture()?.dataset.placeKey).toBe(place.key);
     await act(async () => client.stopRun(home));
     expect(picture()).toBeNull();
-    expect(document.querySelector(".transcript .surface-chip--ended")).not.toBeNull();
+    expect(document.querySelector(".transcript .reply-places--ended")).not.toBeNull();
     await vi.waitFor(
       () =>
         expect(
-          document.querySelector(".transcript .surface-chip--ended"),
+          document.querySelector(".transcript .reply-places--ended"),
           "Closed page chip never settled",
         ).not.toBeNull(),
       { timeout: 1500 },
     );
-    const chip = [...document.querySelectorAll(".transcript .surface-chip")].find((candidate) =>
+    const chip = [...document.querySelectorAll(".transcript .reply-places")].find((candidate) =>
       candidate.textContent?.includes(place.title),
     );
-    expect(chip?.classList.contains("surface-chip--ended")).toBe(true);
+    expect(chip?.classList.contains("reply-places--ended")).toBe(true);
   });
 
   it("a stopped reply keeps its pages under how it ended", async () => {
@@ -334,19 +343,19 @@ describe("a reply's live picture belongs to its working Run", () => {
     expect(picture()?.dataset.placeKey).toBe(place.key);
     await act(async () => client.stopRun(home));
     expect(picture()).toBeNull();
-    expect(document.querySelector(".transcript .surface-chip--ended")).not.toBeNull();
+    expect(document.querySelector(".transcript .reply-places--ended")).not.toBeNull();
     await vi.waitFor(
       () =>
         expect(
-          document.querySelector(".transcript .surface-chip--ended"),
+          document.querySelector(".transcript .reply-places--ended"),
           "Closed page chip never settled",
         ).not.toBeNull(),
       { timeout: 1500 },
     );
-    const chip = [...document.querySelectorAll(".transcript .surface-chip")].find((candidate) =>
+    const chip = [...document.querySelectorAll(".transcript .reply-places")].find((candidate) =>
       candidate.textContent?.includes(place.title),
     );
-    expect(chip?.classList.contains("surface-chip--ended")).toBe(true);
+    expect(chip?.classList.contains("reply-places--ended")).toBe(true);
   });
 
   it("closing a previous page leaves the current card alone", async () => {

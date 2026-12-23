@@ -1,151 +1,73 @@
+import {
+  placeDetail,
+  placesCount,
+  placesHeading,
+  type NamedPlace,
+  type TabDestination,
+} from "@opensteer/client/host";
 import { observeResize } from "@opensteer/shared/resizeObserver";
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Link, useLocation } from "react-router";
-import { useOptionalWorkspace } from "./workspace/workspace-context.js";
-import type { RunPage, TabDestination, TurnApp, TurnPhone } from "@opensteer/client/host";
-import type { ComputerAppIdentity } from "@opensteer/protocol";
-import { AppMark } from "./computer-apps/app-icons.js";
-import { Icon } from "./icon.js";
+import { TranscriptHostClientContext } from "./attachments/message-attachments.js";
 import { Popover } from "./popover.js";
-import { SiteMark } from "./site-mark.js";
+import { PlaceMark } from "./workspace/place-mark.js";
+import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 
-/** One page, Mac app or phone a message names, and exactly where it opens. */
-export interface ChipSurface {
-  readonly key: string;
-  readonly title: string;
-  /** The page's site; null for an app. */
-  readonly site: string | null;
-  /** The open page's site icon, when its browser has one. */
-  readonly favicon?: string | null;
-  /** Present for a Mac app. */
-  readonly app?: ComputerAppIdentity;
-  /** A phone's whole screen. */
-  readonly phone?: true;
-  /** Null once nothing is left to open: an app or phone the agent finished with. */
-  readonly destination: TabDestination | null;
-  /** The browser closed, or the agent finished with the app or phone. */
-  readonly ended: boolean;
-  /** Ended because the browser stopped working, not because it was closed. */
-  readonly failed?: boolean;
-  readonly acting: boolean;
+/** A place in words: its title, its site, and that it can no longer be opened. */
+export function placeWords(place: NamedPlace, closed = place.destination === null): string {
+  return [place.title, place.site, closed ? closedWord(place) : null].filter(Boolean).join(", ");
 }
-
-/** The same chip, drawn the same: what a chip read of the tab list redraws for. */
-export function sameChip(left: ChipSurface, right: ChipSurface): boolean {
-  return (
-    left === right ||
-    (left.key === right.key &&
-      left.title === right.title &&
-      left.site === right.site &&
-      (left.favicon ?? null) === (right.favicon ?? null) &&
-      left.phone === right.phone &&
-      left.ended === right.ended &&
-      left.failed === right.failed &&
-      left.acting === right.acting &&
-      (left.destination?.tabId ?? null) === (right.destination?.tabId ?? null) &&
-      (left.app === right.app ||
-        (left.app !== undefined &&
-          right.app !== undefined &&
-          left.app.bundleId === right.app.bundleId &&
-          left.app.displayName === right.app.displayName &&
-          left.app.teamId === right.app.teamId)))
-  );
+/** What hovering a place says: all of what it may have cut off, or why it opens nothing. */
+export function placeTooltip(place: NamedPlace, closed = place.destination === null): string {
+  if (!closed) return [place.title, place.site].filter(Boolean).join(" · ");
+  return place.icon.kind === "site"
+    ? "This page was closed"
+    : `The agent finished with this ${place.icon.kind === "phone" ? "phone" : "app"}`;
 }
-
-export function sameChips(left: readonly ChipSurface[], right: readonly ChipSurface[]): boolean {
-  return (
-    left === right ||
-    (left.length === right.length && left.every((chip, index) => sameChip(chip, right[index]!)))
-  );
-}
-
-/** A Run's page as a chip, told apart by whether its browser closed or stopped working. */
-export function pageChip(page: RunPage): ChipSurface {
-  return {
-    acting: page.acting,
-    destination: page.destination,
-    ended: page.ended,
-    favicon: page.favicon,
-    key: page.key,
-    site: page.site,
-    title: page.title,
-  };
-}
-
-/** A Mac app a reply's steps worked in, as a chip. */
-export function appChip(app: TurnApp): ChipSurface {
-  return {
-    acting: app.acting,
-    app: app.app,
-    destination: app.destination,
-    ended: app.ended,
-    key: app.key,
-    site: null,
-    title: app.title,
-  };
-}
-
-/** A phone a reply's steps worked on, as a chip. */
-export function phoneChip(phone: TurnPhone): ChipSurface {
-  return {
-    acting: phone.acting,
-    destination: phone.destination,
-    ended: phone.ended,
-    key: phone.key,
-    phone: true,
-    site: null,
-    title: phone.title,
-  };
-}
+const closedWord = (place: NamedPlace) => (place.icon.kind === "site" ? "closed" : "finished");
 
 /**
- * One page, app or phone as a chip that opens exactly it in the stage. A green dot
- * says an agent is acting there now. A closed one stays, muted, and opens
- * nothing; nothing else is put in its place.
+ * One page, app or phone a message names, as a chip that opens exactly it in the stage, its site
+ * after its title. A closed one stays, muted, and opens nothing; nothing else is put in its place.
  */
-export function SurfaceChip({
-  surface,
-  withSite = false,
+export function PlaceChip({
+  closed,
+  place,
 }: {
-  readonly surface: ChipSurface;
-  /** Says the site after the title, where the chip stands alone. */
-  readonly withSite?: boolean;
+  /** Whether it can no longer be opened; false for one that only names what it was. */
+  readonly closed?: boolean;
+  readonly place: NamedPlace;
 }) {
+  const hostClient = useContext(TranscriptHostClientContext);
   const chipRef = useRef<HTMLElement | null>(null);
-  const endedNote = surface.app
-    ? "The agent finished with this app"
-    : surface.phone
-      ? "The agent finished with this phone"
-      : surface.failed
-        ? "This browser stopped working"
-        : "This page was closed";
-  const site = withSite && surface.site && surface.site !== surface.title ? surface.site : null;
-  const siteFits = useSiteFits(chipRef, site, surface.title);
-  const acting = surface.acting && !surface.ended;
-  const tooltip = surface.ended
-    ? endedNote
-    : [surface.title, surface.site].filter(Boolean).join(" · ");
-  const className = [
-    "surface-chip",
-    site ? "surface-chip--with-site" : "",
-    surface.ended ? "surface-chip--ended" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const body = (
-    <>
-      {surface.app ? (
-        <AppMark
-          identity={surface.app}
-          machineId={surface.key.startsWith("app:") ? (surface.key.split(":")[1] ?? null) : null}
-        />
-      ) : surface.phone ? (
-        <Icon name="phone" />
-      ) : (
-        <SiteMark favicon={surface.favicon ?? null} />
-      )}
-      <span className="surface-chip__title">{surface.title}</span>
-      {acting ? <span aria-hidden className="live-dot" /> : null}
+  const site = place.site !== place.title ? place.site : null;
+  const siteFits = useSiteFits(chipRef, site, place.title);
+  const ended = closed ?? place.destination === null;
+  return (
+    <SurfaceLink
+      className={[
+        "surface-chip",
+        site ? "surface-chip--with-site" : "",
+        ended ? "surface-chip--ended" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      destination={place.destination}
+      elementRef={(node) => {
+        chipRef.current = node;
+      }}
+      label={placeWords(place, ended)}
+      title={placeTooltip(place, ended)}
+    >
+      <PlaceMark hostClient={hostClient} icon={place.icon} />
+      <span className="surface-chip__title">{place.title}</span>
       {site ? (
         <span
           aria-hidden={!siteFits}
@@ -156,34 +78,6 @@ export function SurfaceChip({
           {site}
         </span>
       ) : null}
-    </>
-  );
-  const label = [
-    surface.title,
-    surface.site,
-    surface.ended
-      ? surface.app || surface.phone
-        ? "finished"
-        : surface.failed
-          ? "stopped working"
-          : "closed"
-      : acting
-        ? "agent working"
-        : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
-  return (
-    <SurfaceLink
-      className={className}
-      destination={surface.ended ? null : surface.destination}
-      elementRef={(node) => {
-        chipRef.current = node;
-      }}
-      label={label}
-      title={tooltip}
-    >
-      {body}
     </SurfaceLink>
   );
 }
@@ -199,6 +93,7 @@ export function SurfaceLink({
   destination,
   elementRef,
   label,
+  onOpen,
   title,
 }: {
   readonly children: ReactNode;
@@ -206,6 +101,8 @@ export function SurfaceLink({
   readonly destination: TabDestination | null;
   readonly elementRef?: (node: HTMLElement | null) => void;
   readonly label: string;
+  /** As it opens in the stage, and not in a tab of the browser's own. */
+  readonly onOpen?: () => void;
   readonly title: string;
 }) {
   const location = useLocation();
@@ -225,6 +122,7 @@ export function SurfaceLink({
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
         event.preventDefault();
+        onOpen?.();
         workspace.nav.showPlace(destination, { byPerson: true });
       }}
       title={title}
@@ -270,61 +168,104 @@ function useSiteFits(
   return fits;
 }
 
-/**
- * A reply's pages and apps in the order its Run first used them: the first
- * three, then how many more, listed on request. An agent acting in a hidden
- * one lights "+N"'s dot.
- */
-export function SurfaceChips({
-  label,
-  surfaces,
-}: {
-  readonly label: string;
-  readonly surfaces: readonly ChipSurface[];
-}) {
-  const [open, setOpen] = useState(false);
-  const moreRef = useRef<HTMLButtonElement | null>(null);
-  if (surfaces.length === 0) return null;
-  const shown = surfaces.slice(0, 3);
-  const rest = surfaces.slice(3);
-  const restActing = rest.some((surface) => surface.acting && !surface.ended);
+/** A place's icon on a ground of its own, so icons of any shape and colour read as one set. */
+function PlaceTile({ place }: { readonly place: NamedPlace }) {
+  const hostClient = useContext(TranscriptHostClientContext);
   return (
-    <div aria-label={label} className="surface-chips" role="group">
-      {shown.map((surface) => (
-        <SurfaceChip key={surface.key} surface={surface} />
+    <span aria-hidden className="place-tile">
+      <PlaceMark hostClient={hostClient} icon={place.icon} name={place.site ?? place.title} />
+    </span>
+  );
+}
+
+const shownIcons = 3;
+
+/**
+ * What a finished reply used, as one pill whatever it used: a single place is named and opened by
+ * it; several are counted beside their icons, and it lists them.
+ */
+export function ReplyPlaces({ places }: { readonly places: readonly NamedPlace[] }) {
+  const [open, setOpen] = useState(false);
+  const pill = useRef<HTMLButtonElement | null>(null);
+  const [first] = places;
+  if (first === undefined) return null;
+  const only = places.length === 1 ? first : null;
+  const count = placesCount(places);
+  const icons = (
+    <span className="reply-places__icons">
+      {places.slice(0, shownIcons).map((place) => (
+        <PlaceTile key={place.key} place={place} />
       ))}
-      {rest.length > 0 ? (
-        <>
-          <button
-            aria-expanded={open}
-            aria-haspopup="dialog"
-            aria-label={`${rest.length} more${restActing ? ", agent working" : ""}`}
-            className="surface-chip surface-chip--more"
-            onClick={() => setOpen((value) => !value)}
-            ref={moreRef}
-            type="button"
-          >
-            +{rest.length}
-            {restActing ? <span aria-hidden className="live-dot" /> : null}
-          </button>
-          {open && moreRef.current ? (
-            <Popover
-              anchor={moreRef.current}
-              className="popover--surfaces"
-              label={label}
-              onClose={() => setOpen(false)}
-              role="dialog"
-            >
-              {/* Following a chip leaves the list behind it. */}
-              <div className="surface-chips__list" onClick={() => setOpen(false)}>
-                {rest.map((surface) => (
-                  <SurfaceChip key={surface.key} surface={surface} withSite />
-                ))}
-              </div>
-            </Popover>
-          ) : null}
-        </>
+    </span>
+  );
+  return (
+    <div aria-label="Pages and apps this reply used" className="surface-chips" role="group">
+      {only ? (
+        <SurfaceLink
+          className={`reply-places${only.destination ? "" : " reply-places--ended"}`}
+          destination={only.destination}
+          label={placeWords(only)}
+          title={placeTooltip(only)}
+        >
+          {icons}
+          <span className="reply-places__words">{only.title}</span>
+        </SurfaceLink>
+      ) : (
+        <button
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label={`${count} used`}
+          className="reply-places"
+          onClick={() => setOpen((value) => !value)}
+          ref={pill}
+          type="button"
+        >
+          {icons}
+          <span className="reply-places__words">{count}</span>
+        </button>
+      )}
+      {open && pill.current ? (
+        <Popover
+          anchor={pill.current}
+          className="popover--places"
+          label={placesHeading(places)}
+          onClose={() => setOpen(false)}
+          role="dialog"
+        >
+          {places.map((place) => (
+            // Opening a place leaves the list behind it.
+            <PlaceRow key={place.key} onOpen={() => setOpen(false)} place={place} />
+          ))}
+        </Popover>
       ) : null}
     </div>
+  );
+}
+
+/** One place in the list: its icon, its title and where it is, each on a line of its own. */
+function PlaceRow({
+  onOpen,
+  place,
+}: {
+  readonly onOpen: () => void;
+  readonly place: NamedPlace;
+}) {
+  const detail = placeDetail(place);
+  const ended = place.destination === null;
+  return (
+    <SurfaceLink
+      className={`place-row${ended ? " place-row--ended" : ""}`}
+      destination={place.destination}
+      label={placeWords(place)}
+      onOpen={onOpen}
+      title={placeTooltip(place)}
+    >
+      <PlaceTile place={place} />
+      <span className="place-row__words">
+        <span className="place-row__title">{place.title}</span>
+        {detail ? <span className="place-row__detail">{detail}</span> : null}
+      </span>
+      {ended ? <span className="place-row__state">Closed</span> : null}
+    </SurfaceLink>
   );
 }

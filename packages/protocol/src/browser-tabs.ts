@@ -84,6 +84,11 @@ export const BrowserPagePresenceSchema = z.object({
 });
 
 export const BrowserTabIconRefSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+/**
+ * The icon a tab last showed, whatever its ref: how a tab that has closed, and has no row to name
+ * one, is still drawn with its site's icon.
+ */
+export const lastTabIcon = "last";
 
 export const BrowserSessionOpenerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("you") }),

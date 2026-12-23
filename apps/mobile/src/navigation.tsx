@@ -1,6 +1,6 @@
 import type { PluginSource } from "@opensteer/client/access";
 import { cloudComputerCopy } from "@opensteer/client/computers";
-import { connectedAgentsCopy } from "@opensteer/client/host";
+import { connectedAgentsCopy, type NamedPlace } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
@@ -647,6 +647,16 @@ const RootStack = createNativeStackNavigator({
       ),
       options: sheet("MessageHistory", "Edit history", "fit"),
     },
+    // The pages, apps and phones a finished reply used, from the pill under it.
+    // It is as tall as its list, so the reply stays in view.
+    ReplyPlaces: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/reply-places.js") as typeof import("./screens/reply-places.js"))
+            .ReplyPlacesScreen,
+      ),
+      options: sheet("ReplyPlaces", "Pages", "fit"),
+    },
     // Running now: what works for a conversation at this moment, from the
     // capsule over its composer. It opens part-way so the conversation stays
     // in view; a row opens over the conversation.
@@ -1099,6 +1109,11 @@ type OpensteerRootParamList = {
   readonly MessageHistory: {
     readonly deploymentId: string;
     readonly messageId: string;
+    readonly threadId: string;
+  };
+  readonly ReplyPlaces: {
+    readonly deploymentId: string;
+    readonly places: readonly NamedPlace[];
     readonly threadId: string;
   };
   readonly Subagent: {

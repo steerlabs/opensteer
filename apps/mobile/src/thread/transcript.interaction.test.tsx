@@ -25,6 +25,7 @@ import {
   type MessageEntry,
   type NodeEntry,
   type PlaceEntry,
+  type NamedPlace,
   type ReasoningEntry,
   type RunEntry,
   type ToolEntry,
@@ -35,7 +36,7 @@ import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/clien
 import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
-import { ThreadIdSchema } from "@opensteer/core";
+import { TabIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import {
   TranscriptAppTabsContext,
@@ -1459,7 +1460,8 @@ describe("native page rail", () => {
     };
     vi.spyOn(client, "getSnapshot").mockReturnValue({ ...client.getSnapshot(), browserUses });
     const open = vi.fn();
-    return { client, tab, stop, open, surfaces: { hostClient: client, threadId, open } };
+    const list = vi.fn();
+    return { client, tab, stop, list, open, surfaces: { hostClient: client, list, open, threadId } };
   }
   it("presses the exact destination, and names an ended page without opening it", async () => {
     const f = fixture();
@@ -1528,6 +1530,31 @@ describe("native page rail", () => {
       let row = actions.parentElement!;
       while (!row.contains(chip)) row = row.parentElement!;
       expect(row.textContent).not.toContain(note.body);
+    } finally {
+      f.client.dispose();
+    }
+  });
+
+  // Failure mode: a reply that used several pages ends on rows of links beside its actions.
+  it("opens the one page a reply used, and counts and lists several from one pill", () => {
+    const f = fixture();
+    try {
+      const view = setup(false, f.surfaces);
+      const settled = { ...run, status: "completed" as const, replyMessageId: note.id };
+      view.render([settled, command, note]);
+      press(view.container, f.tab.title);
+      expect(f.open).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: f.tab.key });
+      const gone = { ...f.stop, id: "gone", tabId: TabIdSchema.parse("tab-gone") };
+      view.render([settled, gone, command, note]);
+      press(view.container, "2 pages used");
+      expect(f.open).toHaveBeenCalledOnce();
+      expect(f.list).toHaveBeenCalledOnce();
+      expect(
+        f.list.mock.calls[0]![0].map((place: NamedPlace) => [place.title, place.destination]),
+      ).toEqual([
+        [f.tab.title, { kind: "tab", tabId: f.tab.key }],
+        ["Recorded page", null],
+      ]);
     } finally {
       f.client.dispose();
     }

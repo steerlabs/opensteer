@@ -1,3 +1,4 @@
+import { lastTabIcon } from "@opensteer/protocol";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { DeviceIdSchema } from "@opensteer/core";
 import { TabStore } from "@opensteer/database";
@@ -1110,6 +1111,22 @@ integration("Durable tab icons", () => {
     expect(revokedBody).not.toContain("data:image");
     expect(revoked.status === 404 || JSON.parse(revokedBody).data?.favicon === null).toBe(true);
     steps.push({ step: "closed tab revoked", status: revoked.status });
+    // A reply still names the tab it used: its owner is served the icon that tab last showed.
+    const lastIcon = async (tabId: string, headers: Record<string, string>) => {
+      const answer = await testRpcRequest(
+        host.origin,
+        "browser.tabIcon.get",
+        { tabId, iconRef: lastTabIcon },
+        { headers },
+      );
+      return { body: await answer.text(), status: answer.status };
+    };
+    const last = await lastIcon("page-a", host.ownerHeaders);
+    expect(JSON.parse(last.body)).toMatchObject({ data: { favicon: iconA } });
+    expect((await lastIcon("page-a", stranger.headers)).status).toBe(401);
+    expect(JSON.parse((await lastIcon("page-gone", host.ownerHeaders)).body)).toMatchObject({
+      data: { favicon: null },
+    });
 
     const directory = process.env.OPENSTEER_BROWSER_PRESENCE_ARTIFACT_DIR;
     if (directory) {

@@ -205,7 +205,9 @@ vi.mock("../thread/agent-ground.js", hollow);
 vi.mock("../thread/running-now.js", hollow);
 vi.mock("../thread/subagent-rows.js", hollow);
 vi.mock("../thread/task-line.js", hollow);
-vi.mock("../thread/surface-chips.js", hollow);
+vi.mock("../thread/place-row.js", hollow);
+vi.mock("../thread/reply-places.js", hollow);
+vi.mock("../thread/tab-source.js", hollow);
 vi.mock("../thread/transcript.js", hollow);
 vi.mock("../thread/screen-showing.js", hollow);
 vi.mock("../thread/node-watch.js", hollow);
@@ -255,6 +257,7 @@ const { BrowserSearchScreen } = await import("./browser-search.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 const { ConversationActivityScreen } = await import("./conversation-activity.js");
 const { MessageHistoryScreen } = await import("./message-history.js");
+const { ReplyPlacesScreen } = await import("./reply-places.js");
 const { RunningNowScreen } = await import("./running-now.js");
 const { ThreadFindScreen } = await import("./thread-find.js");
 const { NewThreadScreen, ThreadSettingsScreen } = await import("./thread-settings.js");
@@ -354,6 +357,7 @@ function press(container: HTMLElement, label: string): void {
 const threadId = "thr_00000000-0000-4000-8000-000000000001";
 const sheets: readonly (readonly [string, ComponentType<never>, object])[] = [
   ["Edit history", MessageHistoryScreen, { messageId: "msg_1", threadId }],
+  ["Pages", ReplyPlacesScreen, { places: [], threadId }],
   ["Run details", ConversationActivityScreen, { threadId }],
   ["Find", ThreadFindScreen, { threadId }],
   ["Running now", RunningNowScreen, { threadId }],

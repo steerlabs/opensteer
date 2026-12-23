@@ -39,6 +39,7 @@ describe("what a one-line host draws in its room", () => {
       ellipsis: "…",
       kept: parts.kept,
       scheme: parts.scheme,
+      whole: `${before}${host}${after}`,
       ...Object.fromEntries(parts.labels.map((label, index) => [`label:${index}`, label])),
     };
     return planHostLine({ parts, room, width: (piece) => (pieces[piece] ?? "").length * 10 });
@@ -51,6 +52,18 @@ describe("what a one-line host draws in its room", () => {
       dropped: 0,
       kind: "line",
     });
+  });
+
+  it("draws it all in exactly the room its words take, though its pieces' rounded widths add up to more", () => {
+    const widths: Record<string, number> = { "label:0": 58.67, ellipsis: 11, kept: 69, whole: 126.33 };
+    expect(
+      planHostLine({
+        oneLine: true,
+        parts: hostLineParts("analytics.google.com"),
+        room: 126.33,
+        width: (piece) => widths[piece] ?? 0,
+      }),
+    ).toMatchObject({ dropped: 0, kind: "line" });
   });
 
   it("gives up the words around it first, entirely, before any of the host", () => {

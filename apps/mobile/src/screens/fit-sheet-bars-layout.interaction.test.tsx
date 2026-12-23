@@ -28,7 +28,7 @@ const geometry = vi.hoisted(() => ({
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
 }));
-const navigation = vi.hoisted(() => ({ goBack: vi.fn() }));
+const navigation = vi.hoisted(() => ({ goBack: vi.fn(), open: vi.fn() }));
 
 vi.mock(
   "react-native",
@@ -70,6 +70,27 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "dep", hostClient: history } }),
 }));
 
+vi.mock("../tabs/viewer-open.js", () => ({ useOpenPlace: () => navigation.open }));
+vi.mock("../thread/tab-source.js", () => ({
+  useTabSource: () => ({ browserProfiles: [], tabs: new Map(openTabs.map((id) => [id, {}])) }),
+}));
+vi.mock("../thread/place-tile.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    PlaceTile: (props: { size: number }) => (
+      <View style={{ height: props.size, width: props.size }} testID="tile" />
+    ),
+  };
+});
+const openTabs = ["tab-0", "tab-1", "tab-2", "tab-4", "tab-5", "tab-6", "tab-7"];
+const usedPages = Array.from({ length: 8 }, (_, index) => ({
+  destination: { kind: "tab", tabId: `tab-${index}` },
+  icon: { kind: "site", ref: null, tabId: `tab-${index}`, url: null },
+  key: `tab-${index}`,
+  site: `console${index}.cloud.google.com`,
+  title: `Page ${index} – Opensteer Review Demo – Google Cloud console`,
+}));
+
 const versions = [
   "Book the ferry for Saturday morning and send me the times",
   "Book the ferry for Saturday and send me the times",
@@ -92,6 +113,7 @@ const history = {
 };
 
 const { MessageHistoryScreen } = await import("./message-history.js");
+const { ReplyPlacesScreen } = await import("./reply-places.js");
 const { ConnectionDetails } = await import("../ui/connection-details.js");
 const { SheetBar } = await import("../ui/sheet-bar.js");
 const { SheetWindowTop } = await import("../ui/fit-sheet.js");
@@ -104,6 +126,7 @@ afterEach(() => {
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   navigation.goBack.mockReset();
+  navigation.open.mockReset();
 });
 
 /**
@@ -171,6 +194,48 @@ describe("the edit history sheet", () => {
         act(() => container.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
         expect(navigation.goBack).toHaveBeenCalledOnce();
       });
+});
+
+describe("the sheet of what a reply used", () => {
+  for (const phone of layoutPhones)
+    for (const fontScale of layoutTextSizes)
+      for (const count of [2, 8])
+        it(`keeps ${count} pages whole and in reach on ${phone.name} at text size ${fontScale}`, async () => {
+          const places = usedPages.slice(0, count);
+          const { close, container, frames, frame } = await draw(
+            phone,
+            fontScale,
+            <ReplyPlacesScreen
+              route={{ params: { deploymentId: "dep", places, threadId: "thr" } } as never}
+            />,
+          );
+          expect(frame.height).toBeLessThanOrEqual(phone.window.height - phone.insets.top - 10);
+          const rows = places.map(
+            ({ title }) => container.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!,
+          );
+          const tiles = [...container.querySelectorAll('[data-testid="tile"]')];
+          for (const [index, row] of rows.entries()) {
+            const { height, width, x } = frames.frame(row);
+            expect(height).toBeGreaterThanOrEqual(44);
+            expect(x + width).toBeLessThanOrEqual(phone.window.width - phone.insets.right + 0.5);
+            expect(reachable(frames, row, phone.window), `row ${index} can't be reached`).toBe(true);
+            expect(inside(frames.frame(tiles[index]!), frames.frame(row))).toBe(true);
+            // The bar's title and every icon stand on one edge.
+            expect(frames.frame(tiles[index]!).x).toBeCloseTo(
+              frames.frame(textElement(container, "Pages")).x,
+              0,
+            );
+          }
+          expect(overlaps(frames.frame(rows[0]!), close), "Close covers a page").toBe(false);
+          act(() => rows[1]!.click());
+          expect(navigation.open).toHaveBeenCalledExactlyOnceWith(places[1]!.destination);
+          // The fourth has closed since: it stays, says so, and opens nothing.
+          if (count === 8) {
+            expect(rows[3]!.getAttribute("aria-label")).toMatch(/, closed$/u);
+            act(() => rows[3]!.click());
+            expect(navigation.open).toHaveBeenCalledOnce();
+          }
+        });
 });
 
 describe("the connection sheet", () => {

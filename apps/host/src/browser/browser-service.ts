@@ -207,6 +207,7 @@ import {
   browserViewerCloseCodes,
   createBrowserSessionId,
   InitialPageReadySchema,
+  lastTabIcon,
   previousReleaseEligibility,
   projectBrowserSessionOpener,
   staleBrowserTabInventoryReason,
@@ -2848,19 +2849,23 @@ export class BrowserService {
     ownerId: UserId,
     input: BrowserTabIconInput,
   ): Promise<{ favicon: string | null }> {
+    if ("tabId" in input) {
+      // A closed tab keeps its row, and the icon it last showed; a closed Guest tab leaves neither.
+      const row = await this.#workspaceTabs?.get(ownerId, input.tabId, true);
+      const asked =
+        row?.kind === "page" && (input.iconRef === lastTabIcon || row.iconRef === input.iconRef);
+      return { favicon: asked ? row.favicon : null };
+    }
     if (this.#workspaceTabs) {
       const { rows } = await this.#workspaceTabs.snapshot(ownerId);
       const row = rows.find(
         (row) =>
           row.kind === "page" &&
-          ("tabId" in input
-            ? row.id === input.tabId
-            : row.pageBinding?.sessionId === input.sessionId) &&
+          row.pageBinding?.sessionId === input.sessionId &&
           row.iconRef === input.iconRef,
       );
       return { favicon: row?.favicon ?? null };
     }
-    if ("tabId" in input) return { favicon: null };
     if (!(await this.#repository.getBrowserSessionForOwner(input.sessionId, ownerId)))
       throw hiddenTarget("Browser session not found.", "not_found");
     const broker = this.#brokers.get(input.sessionId);
