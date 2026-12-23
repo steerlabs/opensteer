@@ -959,10 +959,12 @@ export class HostedOAuthBrokerService {
       throw new ControlPlaneError("bad_request", "Hosted OAuth revocation expiry is invalid");
     }
     const { application, oauth } = this.#qualifiedProvider(input);
-    if (!oauth.revocation) {
+    // Google revokes everything the person granted the project at once, so revoking for one removed
+    // account would also disconnect their other connectors and Homes.
+    if (!oauth.revocation || oauth.revocation.url === "https://oauth2.googleapis.com/revoke") {
       throw new ControlPlaneError(
         "bad_request",
-        "Hosted OAuth provider does not declare token revocation",
+        "Hosted OAuth provider does not support revoking one account",
       );
     }
     const context = OAuthBrokerPluginRevocationContextSchema.parse({
