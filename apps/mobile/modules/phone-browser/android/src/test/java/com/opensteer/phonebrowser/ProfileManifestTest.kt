@@ -1,5 +1,7 @@
 package com.opensteer.phonebrowser
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -11,7 +13,7 @@ class ProfileManifestTest {
     var allocations = 0
     fun open(deployment: String, session: String) = sessions.getOrCreate(deployment, "runner", session) {
       allocations++
-      java.util.concurrent.CompletableFuture.completedFuture(manifest.create(ProfileBinding(deployment, "runner", manifest.storageInstanceId, "profile-$allocations", "binding-$allocations"), false, true))
+      CompletableFuture.completedFuture(manifest.create(ProfileBinding(deployment, "runner", manifest.storageInstanceId, "profile-$allocations", "binding-$allocations"), false, true))
     }.getNow(null)
     val first = open("deployment", "session-a")
     assertSame(first, open("deployment", "session-a"))
@@ -167,19 +169,59 @@ class ProfileManifestTest {
     assertThrows(BrowserFailure::class.java) { ProfileManifest({ "broken" }, {}) }
   }
 
-  @Test fun aFolderIsUsedAsItIsOnlyByTheProfileThatSetItUp() {
-    var durable: String? = null
-    val manifest = ProfileManifest({ durable }, { durable = it })
-    val fresh = manifest.create(ProfileBinding("deployment", "runner", manifest.storageInstanceId, "profile", "binding"), false, false)
-    // WebView made a new folder, or gave out one whose owner it forgot, a Guest's for instance.
-    assertFalse(fresh.mustEmpty(null))
-    assertTrue(fresh.mustEmpty("another"))
-    // It forgot this profile and made it again: from its own folder nothing is lost.
-    val used = manifest.initialized(fresh.handle)
-    assertFalse(used.mustEmpty(used.handle))
-    assertTrue(used.mustEmpty("another"))
-    // Whose the folder is cannot be told, though this profile was used before.
-    assertTrue(used.mustEmpty(null))
+  /** A folder as WebView has it: what is marked in memory, and what of it reached the disk. */
+  private class Folder(var memory: String?) : ProfileFolder {
+    var disk = memory
+    var data = "another's"
+    val steps = mutableListOf<String>()
+    var emptying = CompletableFuture<Unit>()
+    var accepts = true
+    override fun marker() = memory
+    override fun empty(): CompletableFuture<Unit> { steps += "empty"; memory = null; return emptying }
+    override fun mark(handle: String, done: (Boolean) -> Unit) { steps += "mark"; if (accepts) memory = handle; done(accepts) }
+    override fun flush() { steps += "flush"; disk = memory }
+    fun emptied() { data = ""; emptying.complete(Unit) }
+  }
+
+  @Test fun aFolderIsKeptAsItIsOnlyByTheProfileItNames() {
+    val own = Folder("mine")
+    assertTrue(own.own("mine") { false }.isDone)
+    assertEquals(listOf("flush"), own.steps)
+    // Another's, and one that names nobody: emptying it may have been cut short before.
+    for (marker in listOf("theirs", null)) {
+      val folder = Folder(marker)
+      val ready = folder.own("mine") { false }
+      assertFalse(ready.isDone)
+      assertEquals(listOf("empty"), folder.steps)
+      folder.emptied()
+      assertTrue(ready.isDone && !ready.isCompletedExceptionally)
+      assertEquals(listOf("empty", "mark", "flush"), folder.steps)
+      assertEquals("", folder.data)
+      assertEquals("mine", folder.disk)
+    }
+  }
+
+  @Test fun aFolderIsNeverMarkedForAProfileBeingErasedNorTakenAfterAFailure() {
+    fun reason(ready: CompletableFuture<Unit>) =
+      (assertThrows(ExecutionException::class.java) { ready.get() }.cause as BrowserFailure).reason
+    var erasing = false
+    val erased = Folder("theirs")
+    val first = erased.own("mine") { erasing }
+    erasing = true
+    erased.emptied()
+    assertEquals("profile-erasing", reason(first))
+    assertEquals(listOf("empty"), erased.steps)
+
+    val full = Folder("theirs")
+    val second = full.own("mine") { false }
+    full.emptying.completeExceptionally(IllegalStateException("disk"))
+    assertEquals("profile-unavailable", reason(second))
+    assertEquals(listOf("empty"), full.steps)
+
+    val refused = Folder("theirs").apply { accepts = false }
+    val third = refused.own("mine") { false }
+    refused.emptied()
+    assertEquals("profile-unavailable", reason(third))
   }
 
   @Test fun failedPersistenceDoesNotPublishAnErasureTransition() {
