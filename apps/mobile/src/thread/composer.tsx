@@ -47,6 +47,7 @@ import {
   type ThreadPlacementOption,
   type ThreadSummary,
   type UsageLimitNotice,
+  type PlaceItem,
 } from "@opensteer/client/host";
 import {
   attachmentMaxBytes,
@@ -72,7 +73,7 @@ import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./composer-dock.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
-import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
+import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
 import { ContextMeter } from "./context-meter.js";
@@ -84,7 +85,7 @@ import {
 } from "./draft-attachments.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
 import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
+import { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } from "./shelf/place-menu.js";
 import { askAbout, RestMark } from "./shelf/shelf-lane.js";
 import { useComposerShelf, useDraftPlaces } from "./shelf/use-composer-shelf.js";
 import { AnswerBar } from "./answer-bar.js";
@@ -635,7 +636,7 @@ export const Composer = memo(function Composer(props: {
 
   const cannotAttach = disabled || textHidden || staged.items.length >= attachmentMessageMaxCount;
   // Media first, then the places the message can carry, then this Thread's own.
-  const menuSections: readonly NativeMenuSection[] = [
+  const menuSections = (recent: readonly PlaceItem[]): readonly NativeMenuSection[] => [
     [
       {
         disabled: cannotAttach,
@@ -653,7 +654,7 @@ export const Composer = memo(function Composer(props: {
       },
       ...(view.showField ? [referenceMenuOption(input, disabled || dictating)] : []),
     ],
-    placeMenuOptions(places, () => setSheetOpen(true), disabled || textHidden),
+    placeMenuOptions(places, recent, () => setSheetOpen(true), disabled || textHidden),
     [
       {
         icon: "gearshape",
@@ -863,7 +864,7 @@ export const Composer = memo(function Composer(props: {
         files={{ computer: choice.runnerLabel, place: { threadId } }}
         hostClient={hostClient}
         onPlace={(place) => places.add([place])}
-        placeSection={(query) => placeReferenceSection(places, query)}
+        placeSection={(open, query) => placeReferenceSection(places, open, query)}
         text={
           focused && !dictating && !disabled && !textHidden && !answering ? displayedText : null
         }
@@ -923,7 +924,7 @@ export const Composer = memo(function Composer(props: {
                 ? {}
                 : {
                     leading: (
-                      <NativeMenu
+                      <RecentPlacesMenu
                         accessibilityHint="Add attachments or references, change the model, or see more actions"
                         accessibilityLabel={
                           hiddenCount === 0
@@ -932,10 +933,11 @@ export const Composer = memo(function Composer(props: {
                         }
                         onPresent={hold}
                         onSettle={settle}
+                        hostClient={hostClient}
                         options={menuSections}
                       >
                         <ComposerGlyph icon="plus" count={hiddenCount} />
-                      </NativeMenu>
+                      </RecentPlacesMenu>
                     ),
                   })}
               field={

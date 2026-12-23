@@ -1,9 +1,13 @@
-import { TabIdSchema, type AgentLive, type ThreadId } from "@opensteer/core";
-import { describe, expect, it } from "vitest";
+import { createId, TabIdSchema, type AgentLive, type Tab, type ThreadId } from "@opensteer/core";
+import { describe, expect, it, vi } from "vitest";
 import type { PlaceOccupant } from "@opensteer/protocol";
 import { mockAgentLiveEpoch, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
+import { tabFixture, tabStoreFixture } from "../test-support/tab-fixtures.js";
+import type { HostSnapshot } from "./client.js";
+import { PlaceActivityStore } from "./place-activity.js";
 import {
+  actingTabCount,
   placeAgents,
   placeAgentsWords,
   samePlaceAgents,
@@ -187,5 +191,112 @@ describe("a connected agent in a place", () => {
       label: "2 agents, 1 working",
       title: "2 agents",
     });
+  });
+});
+
+describe("how many tabs an agent works in", () => {
+  const [hotels, trip] = [createId("thread"), createId("thread")];
+  const claude = mockConnectedAgents("seeded").connections.find(
+    ({ id }) => id === mockAgentWorkAgents.working,
+  )!;
+  const tabOf = (name: string, usedBy: Tab["usedBy"] = []) =>
+    tabFixture({ tabId: TabIdSchema.parse(name), usedBy });
+  function client(tabs: readonly Tab[], agentLive: Record<string, AgentLive> = {}) {
+    const store = tabStoreFixture(tabs);
+    const activity = new PlaceActivityStore();
+    let order = 0;
+    return {
+      store,
+      count: () =>
+        actingTabCount({
+          activePlaces: activity.places,
+          getSnapshot: () =>
+            ({ agentLive, browserProfiles: [], tabs: store }) as never as HostSnapshot,
+          placeActivity: activity.get,
+        }),
+      act: (tabId: string, threadId: ThreadId) =>
+        activity.apply({
+          type: "host.place-activity",
+          activity: {
+            tabId,
+            threadId,
+            runId: createId("run"),
+            generation: 1,
+            seq: 1,
+            order: ++order,
+            at: 1000,
+            expiresAt: 2000,
+            pointer: null,
+            geometryRevision: 0,
+          },
+        }),
+    };
+  }
+  const working = (tabId: string, acting = true): Record<string, AgentLive> => ({
+    [claude.id]: {
+      connectionId: claude.id,
+      activity: 1,
+      epoch: mockAgentLiveEpoch,
+      acting,
+      operations: [],
+      connections: 0,
+      place: { kind: "tab", tabId: TabIdSchema.parse(tabId) },
+    },
+  });
+
+  it("counts a tab only while the task holding it acts there", () => {
+    const { act, count } = client([
+      tabOf("tab-a", [{ taskId: hotels }]),
+      tabOf("tab-b", [{ taskId: trip }]),
+      tabOf("tab-c"),
+    ]);
+    expect(count()).toBe(0);
+    act("tab-a", hotels);
+    // Another task's presence in a tab is not work its card shows; nor is a tab no longer open.
+    act("tab-b", hotels);
+    act("tab-gone", trip);
+    expect(count()).toBe(1);
+    act("tab-b", trip);
+    expect(count()).toBe(2);
+  });
+
+  it("counts a connected agent's tab, and a tab two agents share once", () => {
+    const tabs = [
+      tabOf("tab-a", [{ connectionId: claude.id }, { taskId: hotels }]),
+      tabOf("tab-b", [{ connectionId: claude.id }]),
+    ];
+    expect(client(tabs, working("tab-b")).count()).toBe(1);
+    expect(client(tabs, working("tab-b", false)).count()).toBe(0);
+    expect(client([tabOf("tab-b")], working("tab-b")).count()).toBe(0);
+    const shared = client(tabs, working("tab-a"));
+    shared.act("tab-a", hotels);
+    expect(shared.count()).toBe(1);
+  });
+
+  it("never counts a tab before the list of open tabs has it", () => {
+    const { act, count, store } = client([]);
+    act("tab-new", hotels);
+    store.replaceRows([tabOf("tab-new", [{ taskId: hotels }])], true);
+    expect(store.strip.ordered).toEqual([]);
+    expect(count()).toBe(0);
+    store.replaceLayout({
+      revision: 2,
+      items: [{ kind: "tab", tabId: TabIdSchema.parse("tab-new") }],
+    });
+    expect(count()).toBe(1);
+  });
+
+  it("looks only at the tabs agents act in, however many are open", () => {
+    const { act, count, store } = client(
+      Array.from({ length: 1_000 }, (_, at) =>
+        tabOf(`tab-${at}`, at % 2 ? [] : [{ taskId: hotels }]),
+      ),
+    );
+    act("tab-500", hotels);
+    const rows = vi.spyOn(store, "rows", "get");
+    const looked = vi.spyOn(store, "get");
+    expect(count()).toBe(1);
+    expect(looked).toHaveBeenCalledTimes(1);
+    expect(rows).not.toHaveBeenCalled();
   });
 });

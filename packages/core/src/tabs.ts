@@ -227,6 +227,47 @@ export const TabPreviewSchema = z.object({
   height: z.number().int().min(1).max(1280),
 });
 export type TabPreview = z.infer<typeof TabPreviewSchema>;
+/** What holds between a tab's fields, for the Host's own rows and a client's view of them alike. */
+function checkTab(
+  tab: {
+    readonly kind: TabKind;
+    readonly state: z.infer<typeof TabStateSchema>;
+    readonly usedBy: readonly z.infer<typeof TabHolderSchema>[];
+  } & Partial<
+    Record<
+      | "url"
+      | "profile"
+      | "appName"
+      | "bundleId"
+      | "pluginId"
+      | "unavailableCode"
+      | "unavailableReason",
+      unknown
+    >
+  >,
+  ctx: z.RefinementCtx,
+): void {
+  const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
+  const fields = {
+    page: ["url", "profile"],
+    window: ["appName", "bundleId"],
+    phone: [],
+    plugin: ["pluginId"],
+  } as const;
+  for (const field of ["url", "profile", "appName", "bundleId", "pluginId"] as const) {
+    const required: readonly string[] = fields[tab.kind];
+    if (required.includes(field) !== (tab[field] !== undefined))
+      invalid(`${tab.kind} tab has invalid ${field}.`);
+  }
+  if (
+    (tab.state === "unavailable") !== (tab.unavailableCode !== undefined) ||
+    (tab.state === "unavailable") !== (tab.unavailableReason !== undefined)
+  )
+    invalid("Only unavailable tabs require an unavailable code and reason.");
+  const holders = tab.usedBy.map((holder) => workOwnerKey(tabWorkOwner(holder)));
+  if (holders.some((key, index) => index > 0 && key <= holders[index - 1]!))
+    invalid("usedBy must be unique and sorted by owner.");
+}
 export const TabSchema = z
   .strictObject({
     tabId: TabIdSchema,
@@ -264,28 +305,7 @@ export const TabSchema = z
     security: BrowserSecurityStateSchema.optional(),
     history: BrowserTabHistorySchema.optional(),
   })
-  .superRefine((tab, ctx) => {
-    const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
-    const fields = {
-      page: ["url", "profile"],
-      window: ["appName", "bundleId"],
-      phone: [],
-      plugin: ["pluginId"],
-    } as const;
-    for (const field of ["url", "profile", "appName", "bundleId", "pluginId"] as const) {
-      const required: readonly string[] = fields[tab.kind];
-      if (required.includes(field) !== (tab[field] !== undefined))
-        invalid(`${tab.kind} tab has invalid ${field}.`);
-    }
-    if (
-      (tab.state === "unavailable") !== (tab.unavailableCode !== undefined) ||
-      (tab.state === "unavailable") !== (tab.unavailableReason !== undefined)
-    )
-      invalid("Only unavailable tabs require an unavailable code and reason.");
-    const holders = tab.usedBy.map((holder) => workOwnerKey(tabWorkOwner(holder)));
-    if (holders.some((key, index) => index > 0 && key <= holders[index - 1]!))
-      invalid("usedBy must be unique and sorted by owner.");
-  });
+  .superRefine(checkTab);
 export type Tab = z.infer<typeof TabSchema>;
 export const TabViewSchema = z
   .object({
@@ -307,10 +327,7 @@ export const TabViewSchema = z
     navigationError: BrowserNavigationErrorViewSchema.nullable().optional(),
     history: BrowserTabHistoryViewSchema.optional(),
   })
-  .superRefine((tab, ctx) => {
-    const result = TabSchema.safeParse(tab);
-    if (!result.success) for (const issue of result.error.issues) ctx.addIssue({ ...issue });
-  });
+  .superRefine(checkTab);
 export const TabGroupSchema = z.strictObject({
   groupId: TabGroupIdSchema,
   name: z.string().trim().min(1).max(80),
