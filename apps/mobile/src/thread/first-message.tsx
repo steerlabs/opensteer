@@ -35,6 +35,7 @@ import {
   type HostSnapshot,
   type TaskStarter,
   type ThreadPlacementOption,
+  type PlaceItem,
 } from "@opensteer/client/host";
 import { attachmentMaxBytes, type PlaceContentPart, type ThreadAccessMode } from "@opensteer/core";
 import { useIsFocused } from "@react-navigation/native";
@@ -92,10 +93,10 @@ import {
   useComposerMenu,
   useDockKeyboard,
 } from "./composer-dock.js";
-import { NativeMenu, type NativeMenuSection } from "./composer-menu.js";
+import type { NativeMenuSection } from "./composer-menu.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
 import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
+import { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } from "./shelf/place-menu.js";
 import { askAbout, RestMark } from "./shelf/shelf-lane.js";
 import { useComposerShelf, type DraftPlaces } from "./shelf/use-composer-shelf.js";
 import {
@@ -735,7 +736,7 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  const menuSections: readonly NativeMenuSection[] = [
+  const menuSections = (recent: readonly PlaceItem[]): readonly NativeMenuSection[] => [
     props.attach === false
       ? []
       : [
@@ -755,7 +756,7 @@ export function FirstMessageComposer(props: {
           },
           referenceMenuOption(props.inputRef, held || dictating),
         ],
-    placeMenuOptions(places, () => setSheetOpen(true), held),
+    placeMenuOptions(places, recent, () => setSheetOpen(true), held),
     [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
   ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
@@ -1067,17 +1068,18 @@ export function FirstMessageComposer(props: {
                 />
               }
               leading={
-                <NativeMenu
+                <RecentPlacesMenu
                   accessibilityHint="Add attachments or references, or choose an AI"
                   accessibilityLabel={
                     !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
                   }
                   onPresent={holdForMenu}
                   onSettle={menu.settle}
+                  hostClient={places?.hostClient ?? null}
                   options={menuSections}
                 >
                   <ComposerGlyph count={open ? 0 : carried} icon="plus" />
-                </NativeMenu>
+                </RecentPlacesMenu>
               }
               shape={open ? "rounded" : "capsule"}
             />

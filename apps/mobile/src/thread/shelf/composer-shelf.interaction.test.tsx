@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { namedPlacePart, placePartKey } from "@opensteer/client/composer-shelf";
-import { placeList, type HostClient, type PlaceItem } from "@opensteer/client/host";
+import { namedPlacePart, placePartKey, recentPlaces } from "@opensteer/client/composer-shelf";
+import { placeList, type HostClient, type PlaceItem, type TabStore } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { BrowserPageContentPartSchema, type BrowserPageContentPart } from "@opensteer/core";
@@ -56,6 +56,9 @@ vi.mock("../../computers/app-mark.js", async () => {
   return { AppMark: Mark, MacAppIcon: Mark };
 });
 
+vi.mock("../menu-view.js", () => ({
+  MenuView: (props: { readonly children?: ReactNode }) => props.children,
+}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("../../platform/attachment-draft-files.js", () => ({
@@ -71,7 +74,8 @@ const { createThreadDraftStore } = await import("../../client/thread-drafts.js")
 const { useComposerShelf, useDraftPlaces } = await import("./use-composer-shelf.js");
 const { ComposerShelf } = await import("./composer-shelf.js");
 const { PlaceSheet } = await import("./place-sheet.js");
-const { placeMenuOptions, placeReferenceSection } = await import("./place-menu.js");
+const { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } =
+  await import("./place-menu.js");
 type DraftPlaces = import("./use-composer-shelf.js").DraftPlaces;
 type DraftAttachments = import("../draft-attachments.js").DraftAttachments;
 type ComposerAttachment = import("../draft-attachments.js").ComposerAttachment;
@@ -301,15 +305,53 @@ describe("+ and @ on a phone", () => {
     const drafts = await draftStore();
     const draft = await places({ client, drafts, offered: pagePart(pages[0]!) });
     const open = vi.fn();
-    const options = placeMenuOptions(draft.current, open, false);
-    expect(options).toHaveLength(draft.current.recent.length + 1);
-    expect(draft.current.recent.length).toBeLessThanOrEqual(3);
+    const recent = recentPlaces(placeList(client.getSnapshot()));
+    const options = placeMenuOptions(draft.current, recent, open, false);
+    expect(recent).toHaveLength(3);
+    expect(options).toHaveLength(recent.length + 1);
     expect(options.at(-1)).toMatchObject({ id: "places", label: "Tabs & Apps…" });
     options.at(-1)!.onPress();
     expect(open).toHaveBeenCalledOnce();
-    for (const [index, place] of draft.current.recent.entries())
+    for (const [index, place] of recent.entries())
       expect(options[index]).toMatchObject({ selected: draft.current.includes(place) });
-    expect(placeMenuOptions(null, open, false)).toEqual([]);
+    expect(placeMenuOptions(null, recent, open, false)).toEqual([]);
+    expect(placeMenuOptions(draft.current, [], open, false)).toEqual([]);
+  });
+
+  it("draws the bar again only for a tab on the draft, while + follows every tab that changes", async () => {
+    const { client, pages } = await host();
+    const drafts = await draftStore();
+    const [mine, other] = pages as [PlaceItem, PlaceItem];
+    await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [pagePart(mine)]);
+    let bars = 0;
+    const menus: (readonly PlaceItem[])[] = [];
+    function Bar() {
+      const draft = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
+      bars++;
+      return (
+        <RecentPlacesMenu
+          accessibilityLabel="Message actions"
+          hostClient={client}
+          options={(recent) => {
+            menus.push(recent);
+            return [placeMenuOptions(draft, recent, () => undefined, false)];
+          }}
+        >
+          {null}
+        </RecentPlacesMenu>
+      );
+    }
+    mount(<Bar />);
+    const tabs = client.getSnapshot().tabs as unknown as TabStore;
+    const change = (place: PlaceItem, title: string, updatedAt: string) =>
+      act(() => tabs.changeRows([{ ...place.tab, title, updatedAt }], [], true));
+    bars = 0;
+    change(other, "An agent was here", "2099-01-01T00:00:00.000Z");
+    expect(menus.at(-1)?.[0]?.title).toBe("An agent was here");
+    expect(bars).toBe(0);
+    change(mine, "The page on the draft", "2099-01-02T00:00:00.000Z");
+    expect(menus.at(-1)?.[0]?.title).toBe("The page on the draft");
+    expect(bars).toBeGreaterThan(0);
   });
 
   it("offers the places an @ query matches that the message does not include yet", async () => {
