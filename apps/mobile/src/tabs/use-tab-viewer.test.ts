@@ -47,8 +47,20 @@ it.each([
     "a dropped transport",
     refused("unavailable", 503, { reason: "transport-disconnected", retryable: true }),
   ],
+  [
+    "a profile whose computer is away for a moment, as right after the Home restarted",
+    refused("conflict", 409, { reason: "browser-profile-home-unavailable", retryable: true }),
+  ],
 ])("waits calmly and asks again for %s", (_case, error) => {
   expect(tabOpenWaits(error)).toBe(true);
+});
+
+it.each([
+  ["a profile that is gone", refused("conflict", 409, { reason: "browser-profile-unavailable" })],
+  ["a tab that is gone", refused("not_found", 404)],
+  ["a person who may not see it", refused("forbidden", 403)],
+])("takes no for an answer from %s", (_case, error) => {
+  expect(tabOpenWaits(error)).toBe(false);
 });
 
 it("recovers a cancelled viewer without a blank refusal", () => {
