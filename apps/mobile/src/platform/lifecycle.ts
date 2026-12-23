@@ -34,7 +34,7 @@ const foregroundNetworkWindowMs = 50;
  *
  * Two facts, from two places. Only actual background evidence suspends
  * connections. iOS `inactive` preserves the prior visibility through a system
- * prompt or multitasking switcher.
+ * prompt or multitasking switcher, and only has unsaved things saved.
  *
  * Network comes from `expo-network`'s listener, which stops being told anything
  * while the process is suspended — the radio can change, or the phone can move
@@ -51,6 +51,7 @@ export function createMobileLifecycle(options: {
   const onReadFailure = options.onReadFailure ?? (() => undefined);
   const backgroundListeners = new Set<() => void>();
   const foregroundListeners = new Set<() => void>();
+  const inactiveListeners = new Set<() => void>();
   // In the background the system may suspend the app at any moment, with no word first: a timer
   // set there may never fire, so the background is also the last chance to let go of things.
   const freezeListeners = new Set<() => void>();
@@ -110,6 +111,7 @@ export function createMobileLifecycle(options: {
   });
 
   const appStateSubscription = appState.addEventListener("change", (state) => {
+    if (state === "inactive") for (const listener of inactiveListeners) listener();
     if (state !== "active" && state !== "background") return;
     if (state === "active") {
       if (snapshot.visibility === "foreground" || foregroundTimer !== undefined) return;
@@ -153,6 +155,7 @@ export function createMobileLifecycle(options: {
       networkSubscription.remove();
       backgroundListeners.clear();
       foregroundListeners.clear();
+      inactiveListeners.clear();
       freezeListeners.clear();
       resumeListeners.clear();
       networkListeners.clear();
@@ -165,6 +168,10 @@ export function createMobileLifecycle(options: {
     onForeground(listener) {
       foregroundListeners.add(listener);
       return () => foregroundListeners.delete(listener);
+    },
+    onInactive(listener) {
+      inactiveListeners.add(listener);
+      return () => inactiveListeners.delete(listener);
     },
     onFreeze(listener) {
       freezeListeners.add(listener);

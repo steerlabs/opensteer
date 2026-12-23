@@ -2,6 +2,7 @@ import type {
   PersonalResumeCursor,
   PersonalShellSnapshotSchema,
 } from "@opensteer/protocol/personal-sync";
+import type { SavedDeviceTabs } from "./device-tabs.js";
 import type { TranscriptState } from "./thread-transcript-store.js";
 
 /**
@@ -18,20 +19,29 @@ export interface PersonalCacheScope {
   readonly deploymentId: string;
   readonly viewerId: string;
   readonly epoch: string;
-  readonly scopeKey: PersonalResumeCursor["scopeKey"];
+  readonly scopeKey: PersonalResumeCursor["scopeKey"] | "tabs";
   readonly format: typeof personalCacheFormat;
 }
 
 export type PersonalStreamCheckpoint = {
   readonly scope: PersonalCacheScope;
-  readonly cursor: PersonalResumeCursor;
 } & (
   | {
       readonly kind: "shell";
+      readonly cursor: PersonalResumeCursor;
       /** Keeps its `session`: a cold start resumes the socket with it before any read. */
       readonly state: import("zod").infer<typeof PersonalShellSnapshotSchema>;
     }
-  | { readonly kind: "detail"; readonly state: NonNullable<TranscriptState["snapshot"]> }
+  | {
+      readonly kind: "detail";
+      readonly cursor: PersonalResumeCursor;
+      readonly state: NonNullable<TranscriptState["snapshot"]>;
+    }
+  /**
+   * Nothing resumes from it, and it outlives its epoch: the tabs are the person's, whatever became
+   * of the Host's history. Its scope says which epoch the Host's part of it is of.
+   */
+  | { readonly kind: "tabs"; readonly cursor?: never; readonly state: SavedDeviceTabs }
 );
 export type PersonalShellCheckpoint = Extract<PersonalStreamCheckpoint, { kind: "shell" }>;
 
@@ -69,20 +79,31 @@ export interface PersonalStreamCache {
    * any process sharing the storage, is refused and every record saved under one is never loaded.
    */
   fence(viewer: Viewer): Promise<number>;
-  /** The newest saved shell, for this Deployment when named. */
-  latestShell(deploymentId?: string): Promise<PersonalShellCheckpoint | null>;
+  /**
+   * The newest saved shell, for this Deployment when named, with the fence it was saved under: any
+   * clear since has raised it.
+   */
+  latestShell(
+    deploymentId?: string,
+  ): Promise<(PersonalShellCheckpoint & { readonly fence: number }) | null>;
+  /** Null when nothing is saved. A record that could not be read rejects. */
   load(scope: PersonalCacheScope): Promise<PersonalStreamCheckpoint | null>;
-  /** `session` is the Host session the writer saved under; storage refuses it once that ended. */
+  /**
+   * Whether it was saved. `session` is the Host session the writer saved under; storage refuses it
+   * once that ended.
+   */
   commit(
     checkpoint: PersonalStreamCheckpoint,
     isCurrent: () => boolean,
     fence: number,
     session?: string,
     prepared?: PreparedPersonalCheckpoint,
-  ): Promise<void>;
+  ): Promise<boolean>;
   remove(scope: PersonalCacheScope): Promise<void>;
   removeThread(identity: Identity, threadId: string): Promise<void>;
   removeViewer(identity: Viewer): Promise<void>;
+  /** What was saved of the Host's history for a viewer. Their tabs outlive it, and stay as saved. */
+  removeHistory(identity: Viewer): Promise<void>;
   removeDeployment(deploymentId: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -161,8 +182,8 @@ export interface CheckpointStorage {
 export const personalCheckpointMaxBytes = 1024 * 1024;
 /**
  * How many task details, and how many bytes of them, stay saved across every Deployment. A
- * Deployment's newest shell is kept apart from this budget. A browser profile keeps few; a phone
- * that shows them with no connection asks for more.
+ * Deployment's newest shell and tabs are kept apart from this budget. A browser profile keeps few;
+ * a phone that shows them with no connection asks for more.
  */
 export interface PersonalDetailBudget {
   readonly entries: number;
@@ -185,7 +206,7 @@ function storageKey(scope: PersonalCacheScope, threadId: string | null) {
     scope.format,
     scope.deploymentId,
     scope.viewerId,
-    scope.epoch,
+    scope.scopeKey === "tabs" ? "" : scope.epoch,
     scope.scopeKey,
     threadId,
   ]);
@@ -343,10 +364,7 @@ export function createPersonalStreamCache(
   /** A record saved before its viewer's last clear is never handed out. */
   const current = async (held: Stored | null) => {
     if (!held?.scope) return null;
-    const fences = await storage.fences().catch(() => null);
-    if (fences === null || held.fence !== checkpointFence(fences, held.scope)) return null;
-    const { fence: _fence, ...checkpoint } = held;
-    return checkpoint as PersonalStreamCheckpoint;
+    return held.fence === checkpointFence(await storage.fences(), held.scope) ? held : null;
   };
   const evict = async (writtenKey: string) => {
     // A filesystem clock may give successive writes the same millisecond.
@@ -354,14 +372,16 @@ export function createPersonalStreamCache(
       (a, b) =>
         b.savedAt - a.savedAt || Number(b.key === writtenKey) - Number(a.key === writtenKey),
     );
-    // Keep one task list per Deployment, independent of the shared detail budget.
-    const shells = new Set<string>();
+    // Keep one task list, and one list of tabs, per Deployment, independent of the shared detail
+    // budget.
+    const lists = new Set<string>();
     let details = 0;
     let bytes = 0;
     const doomed = held.filter((entry) => {
-      if (entry.scopeKey === "shell") {
-        if (shells.has(entry.deploymentId)) return true;
-        shells.add(entry.deploymentId);
+      if (entry.threadId === null) {
+        const list = `${entry.scopeKey}:${entry.deploymentId}`;
+        if (lists.has(list)) return true;
+        lists.add(list);
         return false;
       }
       details++;
@@ -372,7 +392,13 @@ export function createPersonalStreamCache(
   };
   return {
     ...(options.whenQuiet ? { whenQuiet: options.whenQuiet } : {}),
-    fence: (viewer) => serial(async () => checkpointFence(await storage.fences(), viewer)),
+    fence: (viewer) => {
+      const started = invalidations;
+      return serial(async () => {
+        const currentFence = checkpointFence(await storage.fences(), viewer);
+        return blocked(viewer, started) ? -1 : currentFence;
+      });
+    },
     latestShell: (deploymentId) =>
       withRead(async (startedRemovalGen) => {
         const started = invalidations;
@@ -404,13 +430,15 @@ export function createPersonalStreamCache(
       }),
     load: (scope) =>
       withRead(async (startedRemovalGen) => {
+        // The client before this one may still be writing what was last done to its tabs.
+        if (scope.scopeKey === "tabs") await serial(async () => undefined);
         const started = invalidations;
         if (blocked(scope, started)) return null;
         const threadId = scope.scopeKey.startsWith("thread:")
           ? scope.scopeKey.slice("thread:".length)
           : undefined;
         const key =
-          threadId !== undefined || scope.scopeKey === "shell"
+          threadId !== undefined || scope.scopeKey === "shell" || scope.scopeKey === "tabs"
             ? storageKey(scope, threadId ?? null)
             : (await keys()).find(
                 (key) =>
@@ -423,19 +451,21 @@ export function createPersonalStreamCache(
         if (!key || !parsedKey || blocked(scope, started) || removed(parsedKey, startedRemovalGen))
           return null;
         const held = await current(parse(await storage.read(key)));
-        return !blocked(scope, started) && !removed(parsedKey, startedRemovalGen) ? held : null;
+        if (!held || blocked(scope, started) || removed(parsedKey, startedRemovalGen)) return null;
+        const { fence: _fence, ...checkpoint } = held;
+        return checkpoint as PersonalStreamCheckpoint;
       }),
     async commit(checkpoint, isCurrent, fence, session, prepared) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       const payload =
         prepared?.checkpoint === checkpoint && prepared.fence === fence
           ? prepared
           : preparePersonalCheckpoint(checkpoint, fence);
-      if (!payload) return;
+      if (!payload) return false;
       const { scope } = checkpoint;
       const key = storageKey(scope, threadOf(scope.scopeKey, checkpoint));
-      await serial(async () => {
-        if (!isCurrent()) return;
+      return serial(async () => {
+        if (!isCurrent()) return false;
         const written = await storage.write(
           key,
           payload.value,
@@ -443,6 +473,7 @@ export function createPersonalStreamCache(
           payload.bytes,
         );
         if (written) await evict(key);
+        return written;
       });
     },
     remove: (scope) =>
@@ -465,6 +496,13 @@ export function createPersonalStreamCache(
       clearWhere(
         (key) => key.deploymentId === identity.deploymentId && key.viewerId === identity.viewerId,
         { deploymentId: identity.deploymentId, viewerId: identity.viewerId },
+      ),
+    removeHistory: (identity) =>
+      removeWhere(
+        (key) =>
+          key.deploymentId === identity.deploymentId &&
+          key.viewerId === identity.viewerId &&
+          key.scopeKey !== "tabs",
       ),
     removeDeployment: (deploymentId) =>
       clearWhere((key) => key.deploymentId === deploymentId, { deploymentId }),

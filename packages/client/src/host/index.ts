@@ -90,6 +90,7 @@ export * from "./action-review.js";
 export * from "./tab-pins.js";
 export * from "./tab-strip.js";
 export * from "./tab-store.js";
+export * from "./device-tabs.js";
 export * from "./tabs-client.js";
 export * from "./apps.js";
 export * from "./plugin-data.js";
@@ -108,7 +109,6 @@ export * from "./browser-editing.js";
 export * from "./browser-passkeys.js";
 
 export * from "./browser-address.js";
-export * from "./browser-presentation-wait.js";
 export * from "./automation-presentation.js";
 export * from "./schedules.js";
 export * from "./app-icons.js";
@@ -156,6 +156,7 @@ export {
   noteKey,
   tabViewerStands,
   tabAskStep,
+  slowPictureWords,
   tabWakingWords,
   tabAsleepAfterAnswer,
   type TabAsk,

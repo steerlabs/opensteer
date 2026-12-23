@@ -11,6 +11,7 @@ import {
   browserSiteForTab,
   browserSiteLabel,
   browserViewState,
+  slowPictureWords,
   tabWakingWords,
   type BrowserCommand,
   type BrowserFrameView,
@@ -23,10 +24,10 @@ import {
 import {
   forgetTabStill,
   useTabStill,
-  useBrowserPresentationWait,
   useTabReturn,
   useBrowserController,
   useHostSelector,
+  useSlowPicture,
   useTab,
 } from "@opensteer/client/react";
 import {
@@ -270,11 +271,6 @@ export function PlaceBrowserView({
   // Held while the page is hidden as well: the client pauses its picture then and
   // keeps the last one, so showing the page again shows the tab at once.
   const watchable = sessionReady && tabListed;
-  const {
-    error: presentationError,
-    presented: presentationPresented,
-    retry: retryPresentation,
-  } = useBrowserPresentationWait(hostClient, sessionId, tabId, visible && watchable && !native);
   useLayoutEffect(() => {
     if (!watchable || mode.error) {
       retained.current?.release();
@@ -346,6 +342,10 @@ export function PlaceBrowserView({
   const readAuthority = () => hostClient.browserFrames.invalidationKey?.(sessionId, tabId);
   const authority = useSyncExternalStore(subscribeViewer, readAuthority, readAuthority);
   const pictureTarget = JSON.stringify([sessionId, tabId, authority, pictureKey]);
+  const slow = useSlowPicture(
+    visible && watchable && !native && paintedTab !== pictureTarget,
+    tabId,
+  );
   const mediaState = report?.target === pictureTarget ? report.snapshot : null;
   const setMediaState = useCallback(
     (snapshot: ViewerSurfaceSnapshot | null) => {
@@ -378,30 +378,25 @@ export function PlaceBrowserView({
     (!!localSessionId || (session?.state !== "closed" && session?.state !== "failed"));
   const handoff = local
     ? "admitted"
-    : !watchable || mode.error || viewer.error || retentionError || presentationError
+    : !watchable || mode.error || viewer.error || retentionError
       ? "terminal"
       : viewer.admitted || viewer.status === "live"
         ? "admitted"
-        : "pending";
+        : // A tab this slow to admit holds the one before it no longer; it is still admitted late.
+          slow
+          ? "terminal"
+          : "pending";
   useLayoutEffect(() => {
     if (handoff !== "pending") for (const release of retired.current.splice(0)) release();
   }, [sessionId, tabId, handoff]);
   const nativePresentation = useNativeBrowserPresentation({
-    active: local || (mode.mode === "pending" && watchable && !mode.error && !presentationError),
+    active: local || (mode.mode === "pending" && watchable && !mode.error),
     handoff,
     sessionId: nativeSessionId,
     surfaceId: tabId,
     stageRef,
     onUnavailable: (surfaceId) => hostClient.invalidatePageBinding?.(surfaceId, sessionId) ?? false,
   });
-  useEffect(() => {
-    if (
-      nativePresentation.placement?.sessionId === nativeSessionId &&
-      nativePresentation.placement.surfaceId === tabId &&
-      !nativePresentation.placement.parked
-    )
-      presentationPresented();
-  }, [nativePresentation.placement, presentationPresented, nativeSessionId, tabId]);
   const nativeTarget = nativePresentation.target;
   const placement = nativePresentation.placement;
   const localNavigation = nativePresentation.navigation;
@@ -571,7 +566,6 @@ export function PlaceBrowserView({
   const acceptFrame = useCallback(
     (frame: BrowserFrameView) => {
       setPicture((previous) => (sameBrowserFrameGeometry(previous, frame) ? previous : frame));
-      if (!presentationPresented()) return;
       setPaintedTab(pictureTarget);
       if (!takeKeyboard.current) return;
       takeKeyboard.current = false;
@@ -581,7 +575,7 @@ export function PlaceBrowserView({
         if (active === null || active === document.body) keyboardRef.current?.focus();
       });
     },
-    [pictureTarget, presentationPresented],
+    [pictureTarget],
   );
 
   const catalogTab = dormant || !tabListed ? undefined : row;
@@ -930,7 +924,6 @@ export function PlaceBrowserView({
                 whole,
                 mediaUpdateRequiredError ??
                   pictureUnavailable ??
-                  presentationError ??
                   (viewer.error ? presentClientIssue(viewer.error).title : null) ??
                   retentionError ??
                   mode.error ??
@@ -1203,11 +1196,6 @@ export function PlaceBrowserView({
             <div className="place-state" role="status">
               <p className="place-state__title">{ended.title}</p>
               {ended.detail ? <p className="place-state__detail">{ended.detail}</p> : null}
-              {presentationError ? (
-                <button className="btn" onClick={retryPresentation} type="button">
-                  Retry viewing
-                </button>
-              ) : null}
               {activationError && !lastingReason ? (
                 <button className="btn" onClick={onRetry} type="button">
                   Try again
@@ -1336,9 +1324,11 @@ export function PlaceBrowserView({
             </div>
           ) : waiting ? (
             <div className="browser-status" role="status">
-              {connected && (dormant || session?.state === "starting")
-                ? "Starting browser…"
-                : `Waiting for ${place?.device?.name ?? "computer"}…`}
+              {slow
+                ? slowPictureWords
+                : connected && (dormant || session?.state === "starting")
+                  ? "Starting browser…"
+                  : `Waiting for ${place?.device?.name ?? "computer"}…`}
             </div>
           ) : null}
           {streamed && compact && keyboardOffered && pageReachable && !blocked ? (

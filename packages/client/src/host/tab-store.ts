@@ -5,12 +5,14 @@ import {
   withoutTabs,
   withTabAfter,
   type ClosedPosition,
+  type DeviceId,
   type Tab,
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
+import { DeviceTabs, type SavedTabs } from "./device-tabs.js";
 import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
@@ -22,6 +24,7 @@ const emptyLayout: TabLayout = { revision: 0, items: [] };
 export interface TabCommandEffect {
   readonly layout: TabLayout;
   readonly tabs?: readonly Tab[];
+  readonly closed?: readonly TabId[];
 }
 
 export interface LocalTabInsertOptions {
@@ -76,7 +79,7 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function sameTabFields(a: Tab, b: Tab): boolean {
+export function sameTabFields(a: Tab, b: Tab): boolean {
   if (a === b) return true;
   const keysA = Object.keys(a) as (keyof Tab)[];
   if (keysA.length !== Object.keys(b).length) return false;
@@ -138,6 +141,35 @@ export class TabStore implements TabsReadModel {
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
+  /** A phone's own tabs. Any other device has none, and the Home's list is all there is. */
+  deviceTabs: DeviceTabs | undefined;
+
+  useDeviceTabs(id: { runnerId?: string | null; deviceId?: DeviceId | null } = {}): DeviceTabs {
+    const tabs = (this.deviceTabs ??= new DeviceTabs());
+    const { runnerId, deviceId } = tabs;
+    Object.assign(tabs, id);
+    // Which tabs are this device's follows from who it is.
+    if (tabs.runnerId !== runnerId || tabs.deviceId !== deviceId) this.#publish();
+    return tabs;
+  }
+  updateDeviceTabs<T>(update: (tabs: DeviceTabs) => T): T | undefined {
+    const result = this.deviceTabs && update(this.deviceTabs);
+    if (this.deviceTabs?.changed) this.#publish();
+    return result;
+  }
+  /** Shows what this phone saved until the Home answers, and never in place of what it sent. */
+  restoreDeviceTabs(saved: SavedTabs, deviceId?: DeviceId | null): void {
+    this.deviceTabs?.restore(saved, deviceId);
+    const layout = this.#receiver.meta?.layout;
+    this.#receiver.seed(
+      this.#receiver.rows.size || this.#complete
+        ? [...this.#receiver.rows.values()]
+        : (saved.tabs as Tab[]),
+      // Any layout the Home sends is newer than revision 0.
+      { layout: layout?.revision ? layout : { revision: 0, items: saved.layout.items } },
+    );
+    this.#publish();
+  }
 
   get pendingLocalCloseCount(): number {
     return this.#localClosed.size;
@@ -182,7 +214,11 @@ export class TabStore implements TabsReadModel {
     return this.#rows.get(tabId as TabId);
   }
   isLocalProvisional(tabId: string): boolean {
-    return this.#localTabs.has(tabId as TabId);
+    const id = tabId as TabId;
+    return (
+      this.#localTabs.has(id) ||
+      (this.deviceTabs?.isOpen(id) === true && !this.#authoritativeRows.has(id))
+    );
   }
   subscribe(listener: Listener): () => void {
     this.#listeners.add(listener);
@@ -279,7 +315,6 @@ export class TabStore implements TabsReadModel {
     if (this.#localClosed.has(tabId)) return;
     const provisional = this.#localTabs.get(tabId);
     const authRow = this.#authoritativeRows.get(tabId);
-    if (!provisional && !authRow) return;
     const current = this.#rows.get(tabId);
     if (!current) return;
 
@@ -375,7 +410,8 @@ export class TabStore implements TabsReadModel {
         if (!members.has(tab.tabId)) continue;
         const base = this.#receiver.rows.get(tab.tabId);
         const known = this.#authoritativeRows.get(tab.tabId);
-        if (known && known.updatedAt > tab.updatedAt) continue;
+        const older = (known?.generation ?? 1) < (tab.generation ?? 1);
+        if (known && !older && known.updatedAt > tab.updatedAt) continue;
         if (!base && this.#ahead) {
           // A row-only refresh can still predate this registration.
           this.#ahead.rows.set(tab.tabId, tab);
@@ -490,20 +526,26 @@ export class TabStore implements TabsReadModel {
    * this answer is still current after notifying subscribers.
    */
   applyCommand(effect: TabCommandEffect): boolean {
-    if (effect.layout.revision <= this.#layout.revision) return false;
-    const rows = new Map(this.#ahead?.rows);
-    for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
-    this.#ahead = { layout: effect.layout, rows };
-    this.#publish();
-    return this.#layout.revision === effect.layout.revision;
+    const newer = effect.layout.revision > this.#layout.revision;
+    this.deviceTabs?.closedByHome(effect.closed ?? [], newer);
+    if (newer) {
+      const rows = new Map(this.#ahead?.rows);
+      for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
+      this.#ahead = { layout: effect.layout, rows };
+    }
+    if (newer || this.deviceTabs?.changed) this.#publish();
+    return newer && this.#layout.revision === effect.layout.revision;
   }
 
-  clear(): void {
+  /** `samePerson`: only the Home's history is another, and a phone's own tabs outlive it. */
+  clear(samePerson = false): void {
     this.#ahead = null;
     this.#localTabs.clear();
     this.#localPatches.clear();
     this.#localClosed.clear();
     this.#syncedRows.clear();
+    if (samePerson) this.deviceTabs?.forgetHome();
+    else this.deviceTabs?.clear();
     this.#authoritativeRows = new Map();
     this.#receiver.seed([], { layout: emptyLayout });
     this.#complete = false;
@@ -511,7 +553,8 @@ export class TabStore implements TabsReadModel {
     this.#publish();
   }
 
-  #publish(): void {
+  /** The Home's list: what it sent, and what its answers to commands are ahead of that with. */
+  #homeList() {
     const base = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
     const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
     if (this.#ahead && this.#ahead.layout.revision <= streamLayout.revision) this.#ahead = null;
@@ -521,8 +564,11 @@ export class TabStore implements TabsReadModel {
       const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const id of tabLayoutIds(streamLayout))
         if (!members.has(id)) authoritativeRows.delete(id);
-      for (const [id, tab] of this.#ahead.rows)
-        if (members.has(id) && !base.has(id)) authoritativeRows.set(id, tab);
+      for (const [id, tab] of this.#ahead.rows) {
+        const held = base.get(id);
+        if (members.has(id) && (!held || (held.generation ?? 1) < (tab.generation ?? 1)))
+          authoritativeRows.set(id, tab);
+      }
     }
     if (this.#syncedRows.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
@@ -540,6 +586,15 @@ export class TabStore implements TabsReadModel {
       }
     }
     this.#authoritativeRows = authoritativeRows;
+    return { rows: authoritativeRows, layout: authoritativeLayout, complete: this.#complete };
+  }
+
+  #publish(): void {
+    const home = this.#homeList();
+    const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
+    // A phone lays its own tabs over that list. What is under way here goes on top of either.
+    const { rows: authoritativeRows, layout: authoritativeLayout } =
+      this.deviceTabs?.overlay(home, this.#rows) ?? home;
 
     // Reconcile local provisional overlay against authoritative Host state.
     for (const [tabId, entry] of this.#localTabs) {
@@ -664,6 +719,7 @@ export class TabStore implements TabsReadModel {
     for (const id of touched) for (const listener of this.#tabs.get(id) ?? []) listener();
     if (structural) for (const listener of this.#structure) listener();
     if (structural || touched.length || status) for (const listener of this.#listeners) listener();
+    this.deviceTabs?.published();
   }
   #status = { complete: false, syncing: true };
   #revision = 0;

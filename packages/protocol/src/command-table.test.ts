@@ -847,6 +847,9 @@ describe("the command table", () => {
     expect(governs("tab.close", { tabIds: ["b", "a", "a"] })).toBe(
       governs("tab.close", { tabIds: ["a", "b"] }),
     );
+    expect(governs("tab.syncLocal", { closedTabs: [{ tabId: "b", generation: 3 }] })).toBe(
+      governs("tab.syncLocal", { closedTabIds: ["b"] }),
+    );
     const target = governs("settings.plugin.enabled.set", {
       target: { kind: "plugin", pluginId: "github" },
     });

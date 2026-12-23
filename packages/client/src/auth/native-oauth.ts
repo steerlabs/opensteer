@@ -1330,7 +1330,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.state();
   }
 
-  async signOutHost(connection: DeploymentConnection): Promise<HostOAuthState> {
+  async signOutHost(
+    connection: DeploymentConnection,
+    options?: { removed: boolean },
+  ): Promise<HostOAuthState> {
     this.#assertStorageRead();
     const deploymentId = connection.authority.document.deploymentId;
     const key = hostAttachmentKey(connection);
@@ -1356,17 +1359,17 @@ export class NativeOAuthManager implements HostCredentialProvider {
     });
     this.#emitHost(connection);
     if (credential) {
-      try {
-        await this.#revoke(
-          hostEndpoints(credential.canonicalOrigin),
-          credential.refreshToken,
-          credential.canonicalOrigin,
-        );
-      } catch {
-        if (!signal.aborted && !this.#hostCredential(deploymentId)) {
-          this.#hostDetails.set(key, revocationUnconfirmedDetail);
-        }
-      }
+      const revoke = this.#revoke(
+        hostEndpoints(credential.canonicalOrigin),
+        credential.refreshToken,
+        credential.canonicalOrigin,
+      );
+      if (options?.removed) void revoke.catch(() => undefined);
+      else
+        await revoke.catch(() => {
+          if (!signal.aborted && !this.#hostCredential(deploymentId))
+            this.#hostDetails.set(key, revocationUnconfirmedDetail);
+        });
     }
     this.#emitHost(connection);
     return this.hostCredentialState(connection);

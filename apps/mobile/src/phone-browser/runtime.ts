@@ -9,7 +9,9 @@ import type { PhoneBrowserManager } from "./manager.js";
 let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
-let signedOutDeployment: string | null = null;
+const signedOutDeployments = new Set<string>();
+/** Who was last signed in to each deployment: this phone's pages were opened by them. */
+const readers = new Map<string, string>();
 /** This phone's browser could not start, as on a launch too slow for it. It keeps trying. */
 let failed = false;
 /** How long it waits before it tries again: twice as long each time. */
@@ -17,6 +19,11 @@ const firstRetryMs = 1_000;
 const longestRetryMs = 30_000;
 let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
+
+export function clearPhoneBrowser(deploymentId: string) {
+  signedOutDeployments.add(deploymentId);
+  if (deploymentId === enrolledDeployment) reconcileEnrollment?.();
+}
 
 /** Keep sync alive across route changes, scoped to the enrolled deployment and reader. */
 export function attachPhoneBrowserHost(
@@ -32,17 +39,24 @@ export function attachPhoneBrowserHost(
     const snapshot = hostClient.getSnapshot();
     // Session expiry clears the snapshot's deployment along with the viewer.
     if (snapshot.deploymentId === deploymentId || snapshot.deploymentId === null) {
-      if (snapshot.session === "authentication-required" && signedOutDeployment !== deploymentId) {
-        signedOutDeployment = deploymentId;
-        reconcileEnrollment?.();
+      if (
+        snapshot.session === "authentication-required" &&
+        !signedOutDeployments.has(deploymentId)
+      ) {
+        clearPhoneBrowser(deploymentId);
       } else if (
         snapshot.deploymentId === deploymentId &&
         snapshot.session === "authenticated" &&
-        snapshot.user &&
-        signedOutDeployment === deploymentId
+        snapshot.user
       ) {
-        signedOutDeployment = null;
-        reconcileEnrollment?.();
+        const { id } = snapshot.user;
+        const before = readers.get(deploymentId) ?? id;
+        readers.set(deploymentId, id);
+        // The pages are not the next person's: as at a sign-out, their browser starts with none.
+        if (before !== id) clearPhoneBrowser(deploymentId);
+        if (signedOutDeployments.delete(deploymentId)) {
+          reconcileEnrollment?.();
+        }
       }
     }
     const next =
@@ -89,6 +103,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryMs = firstRetryMs;
   const startOver = () => {
+    clearTimeout(retry);
     failed = false;
     retryMs = firstRetryMs;
   };
@@ -96,7 +111,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   const reconcile = () => {
     const current = platform.getEnrollment();
     const next =
-      current && current.deploymentId !== signedOutDeployment && !sameEnrollment(current, erased)
+      current && !signedOutDeployments.has(current.deploymentId) && !sameEnrollment(current, erased)
         ? current
         : null;
     if (!sameEnrollment(next, enrollment)) {

@@ -64,7 +64,7 @@ import {
   deviceAccessCommand,
   type MachineAccessUpdateInput,
 } from "./device-commands.js";
-import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
+import { BrowserProfileIdSchema, DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
@@ -88,6 +88,7 @@ import { BrowserEditingStore } from "./browser-editing.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 import type { HostCapability as AuthorityHostCapability } from "@opensteer/deployment-authority";
 import type { NativeViewerSource } from "./surfaces.js";
+import type { SavedDeviceTabs } from "./device-tabs.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
@@ -96,6 +97,7 @@ import { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPreferencesStorage } from "./browser-preferences.js";
 import { computerViewMethods } from "./computer-views.js";
 import { OwnerViewRecords } from "./owner-view-records.js";
+import { machineSelfRunnerId } from "./device-projection.js";
 import { ViewerScope, viewerScopeOf } from "./viewer-scope.js";
 import {
   ModelSelectionSchema,
@@ -267,6 +269,14 @@ export interface HttpHostClientOptions {
   readonly streamCache?: PersonalStreamCache;
   /** Only use "immediate" with storage bound to the locally held login. Defaults to "after-confirmation". */
   readonly savedStart?: SavedStartPolicy;
+  /**
+   * Keeps the open tabs with the saved state, to list and use with no Host, and what is done to
+   * them then. Only with an "immediate" start. The Runner this device is names its own profiles.
+   */
+  readonly savedTabs?: {
+    readonly localRunnerId: () => string | null;
+    readonly subscribe?: (listener: () => void) => () => void;
+  };
   readonly cacheDeploymentId?: string;
   readonly passkeys?: BrowserPasskeyPort;
   /** How this device proves the person present when the Home asks (`presence.ts`). */
@@ -464,6 +474,7 @@ export class HttpHostClient {
    */
   readonly #presenceMarks = new Map<string, number>();
   #presenceCounter = 0;
+  readonly #savedTabsOption: HttpHostClientOptions["savedTabs"];
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
@@ -1015,6 +1026,18 @@ export class HttpHostClient {
         });
       },
     });
+    this.#savedTabsOption = options.savedTabs;
+    if (options.savedTabs) {
+      const deviceTabs = this.#tabs.useDeviceTabs({ runnerId: options.savedTabs.localRunnerId() });
+      deviceTabs.subscribe(() => this.#stream.tabsChanged());
+      if (options.savedTabs.subscribe)
+        this.#lifecycleDisposers.push(
+          options.savedTabs.subscribe(() => {
+            this.#syncDevice(this.#snapshot);
+            this.#stream.tabsChanged();
+          }),
+        );
+    }
     this.#stream = new ScopedPersonalStream(
       options.streamCache,
       this.#resources,
@@ -1023,6 +1046,14 @@ export class HttpHostClient {
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
+      options.savedTabs && {
+        saved: () => this.#savedTabs(),
+        restore: ({ profiles, deviceId, ...tabs }) => {
+          this.#tabs.restoreDeviceTabs(tabs, deviceId);
+          if (!this.#snapshot.loadedResources.includes("browser-profile"))
+            this.#update({ ...this.#snapshot, browserProfiles: profiles });
+        },
+      },
     );
     if (options.savedStart === "immediate") this.initialSavedState = this.#stream.restore();
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
@@ -1059,6 +1090,7 @@ export class HttpHostClient {
       },
     });
     this.#tabs.subscribe(() => {
+      this.#stream.tabsChanged();
       this.#update(this.#snapshot);
     });
     this.#baseUrl = new URL(options.baseUrl);
@@ -1245,6 +1277,53 @@ export class HttpHostClient {
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
+  }
+
+  #syncDevice({ machines, loadedResources }: HostSnapshot): void {
+    if (!this.#savedTabsOption) return;
+    const runnerId = this.#savedTabsOption.localRunnerId();
+    const here = runnerId && machines.find((m) => machineSelfRunnerId(m) === runnerId);
+    this.#tabs.useDeviceTabs({
+      runnerId,
+      ...(here
+        ? { deviceId: DeviceIdSchema.parse(here.id) }
+        : loadedResources.includes("machine")
+          ? { deviceId: null }
+          : {}),
+    });
+  }
+
+  /** Keep full addresses only for this phone. The Home names its device and profiles. */
+  #savedTabs(): SavedDeviceTabs | null {
+    this.#syncDevice(this.#snapshot);
+    const deviceTabs = this.#tabs.deviceTabs;
+    const saved = deviceTabs?.saved();
+    if (!deviceTabs || !saved) return null;
+    const { browserProfiles, loadedResources } = this.#snapshot;
+    const listed = loadedResources.includes("browser-profile");
+    const { runnerId, deviceId } = deviceTabs;
+    const profiles = browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
+      homeRunnerId !== null && (runnerId !== null ? homeRunnerId === runnerId : !listed)
+        ? [
+            {
+              id: BrowserProfileIdSchema.parse(id),
+              name,
+              homeRunnerId: RunnerIdSchema.parse(homeRunnerId),
+            },
+          ]
+        : [],
+    );
+    const local = new Set<string>(profiles.map((profile) => profile.id));
+    return {
+      ...saved,
+      deviceId,
+      profiles,
+      tabs: saved.tabs.map((tab) =>
+        !tab.url || deviceTabs.owns(tab) || (tab.profile && local.has(tab.profile.profileId))
+          ? tab
+          : { ...tab, url: tab.url.replace(/[?#].*$/su, "") },
+      ),
+    };
   }
 
   readonly #views = new WeakMap<HostSnapshot, HostSnapshot>();
@@ -2045,9 +2124,10 @@ export class HttpHostClient {
    * attention), so nothing cleared can look already read. A new history of the same viewer (a
    * restored or re-created Host) is cleared exactly like another viewer: its state is not the
    * old one's. Only the viewer's durable drafts and outbox, which live outside this client's
-   * view state, survive it. This is the only place held data is cleared for a viewer.
+   * view state, survive it, and a phone's own tabs. This is the only place held data is cleared
+   * for a viewer.
    */
-  #forgetViewer(keep: Partial<HostSnapshot>, sameSession = false) {
+  #forgetViewer(keep: Partial<HostSnapshot>, sameSession = false, samePerson = false) {
     releaseWorkspaceBrowsers(this);
     this.#viewerGeneration++;
     if (!sameSession) {
@@ -2066,7 +2146,7 @@ export class HttpHostClient {
     this.#resourceBoundPages.clear();
     this.#rejectedResourceBindings.clear();
     this.#viewers.clear();
-    this.#tabs.clear();
+    this.#tabs.clear(samePerson);
     this.#threadState.clear();
     this.#threadRenames.clear();
     this.#threadIcons.clear();
@@ -2284,11 +2364,13 @@ export class HttpHostClient {
     this.#publishedShell = state;
     const shellAuthority = state.snapshot;
     let forgot = false;
-    const sameSession =
-      shellAuthority?.session !== undefined &&
+    const samePerson =
       this.#snapshot.user !== null &&
-      this.#snapshot.user.id === shellAuthority.viewerId &&
-      this.#snapshot.deploymentId === shellAuthority.deploymentId &&
+      this.#snapshot.user.id === shellAuthority?.viewerId &&
+      this.#snapshot.deploymentId === shellAuthority.deploymentId;
+    const sameSession =
+      samePerson &&
+      shellAuthority.session !== undefined &&
       this.#snapshot.sessionId === shellAuthority.session.sessionId;
     if (
       (old !== undefined && old.history !== state.history) ||
@@ -2297,7 +2379,7 @@ export class HttpHostClient {
         (!sameSession || old?.snapshot?.epoch !== shellAuthority.epoch))
     ) {
       const { connection, connectionInterrupted, network } = this.#snapshot;
-      this.#forgetViewer({ connection, connectionInterrupted, network }, sameSession);
+      this.#forgetViewer({ connection, connectionInterrupted, network }, sameSession, samePerson);
       forgot = true;
     }
     const shell = state.snapshot;
@@ -2889,14 +2971,12 @@ export class HttpHostClient {
     }
     const layouts = pages.flatMap((data) => (data.kind === "tab-layout" ? [data.tabs.layout] : []));
     const last = layouts.at(-1);
-    if (!last) return;
+    if (!last || layouts.some((layout) => layout.revision !== last.revision)) return;
     this.#tabs.replaceLayout({
       ...last,
       items: mergeResourceRows(
         [],
-        layouts
-          .filter((layout) => layout.revision === last.revision)
-          .flatMap((layout) => layout.items),
+        layouts.flatMap((layout) => layout.items),
         (item) => (item.kind === "tab" ? item.tabId : item.group.groupId),
       ),
     });
@@ -6392,6 +6472,11 @@ export class HttpHostClient {
       const current = new Set(snapshot.browserProfiles.map((profile) => profile.id));
       for (const profile of this.#snapshot.browserProfiles)
         if (!current.has(profile.id)) this.browserHistory.drop(profile.id);
+      this.#stream.tabsChanged();
+    }
+    if (snapshot.machines !== this.#snapshot.machines) {
+      this.#syncDevice(snapshot);
+      this.#stream.tabsChanged();
     }
     this.browserPreferences.setScope(scope);
     let reconcileBrowserTargets: (() => void) | undefined;
@@ -6548,6 +6633,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       transcriptMediaAvailable: available.has("transcript-media-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
+      tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),

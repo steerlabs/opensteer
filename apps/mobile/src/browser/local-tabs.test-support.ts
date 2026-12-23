@@ -1,20 +1,40 @@
 import {
   createTabsClient,
   TabStore,
+  type DeviceTabs,
   type HostClient,
   type HostSnapshot,
+  type SavedTabs,
 } from "@opensteer/client/host";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, type Tab, type TabId } from "@opensteer/core";
 import { vi } from "vitest";
 import { setup } from "../phone-browser/manager.test-support.js";
 import { bindLocalTabs } from "./local-tabs.js";
 
-export async function localTabsFixture(online = false) {
-  const f = await setup();
+/** A page opened here, as `openOnPhone` notes it. */
+export const opened = (tabs: DeviceTabs, tab: Tab, afterTabId?: TabId) =>
+  tabs.note(tab, {
+    url: tab.url,
+    title: tab.title,
+    generation: 1,
+    afterTabId,
+  });
+
+type Phone = Awaited<ReturnType<typeof setup>>;
+
+/** `saved`: what this phone kept of the tabs, for a launch that has not reached the Home. */
+export async function localTabsFixture(
+  online = false,
+  saved?: (phone: Phone) => SavedTabs,
+  platform?: "ios" | "android",
+) {
+  const f = await setup(platform);
   await f.disconnect();
   const tabs = new TabStore();
+  tabs.useDeviceTabs();
   const layout = { revision: 1, items: [] };
-  tabs.seed({ tabs: [], layout, complete: true });
+  if (saved) tabs.restoreDeviceTabs(saved(f));
+  else tabs.seed({ tabs: [], layout, complete: true });
   const snapshot = {
     deploymentId: f.deploymentId,
     user: { id: "reader" },
@@ -22,15 +42,19 @@ export async function localTabsFixture(online = false) {
     connection: online ? "connected" : "connecting",
     machines: [],
     browserProfiles: [{ id: f.binding.profileId, name: "Saved", homeRunnerId: f.fence.runnerId }],
+    loadedResources: [],
     tabs,
   } as unknown as HostSnapshot;
-  const sync = vi.fn<HostClient["syncLocalTabs"]>(async () => ({
-    tabs: [],
-    layout,
+  const sync = vi.fn<HostClient["syncLocalTabs"]>(async (input) => ({
+    tabs: input.tabs.flatMap(({ tabId }) => tabs.get(tabId) ?? []),
+    layout: { ...tabs.layout, revision: tabs.layout.revision + 1 },
     closeTabIds: [],
   }));
+  /** Reads the Home's list afresh. Here it says again what is held, unless a test answers. */
+  const refresh = vi.fn<HostClient["refresh"]>(async () => {});
   const subscribers = new Set<() => void>();
   const host = {
+    refresh,
     ...createTabsClient({
       store: tabs,
       dispatch: async (command) => {
@@ -57,5 +81,16 @@ export async function localTabsFixture(online = false) {
     guest: true as const,
     url: "https://example.test/",
   };
-  return { ...f, relayConnect: f.connect, sync, tabs, connect, host, guest, detach, layout };
+  return {
+    ...f,
+    relayConnect: f.connect,
+    refresh,
+    sync,
+    tabs,
+    connect,
+    host,
+    guest,
+    detach,
+    layout,
+  };
 }
