@@ -674,7 +674,9 @@ it("keeps a saved tab's title when its woken page has no title yet", async () =>
       metadata: page.metadata,
     });
     expect(f.tabs.get(row.tabId)?.title).toBe("Saved Article");
-    expect(f.tabs.deviceTabs!.records.get(row.tabId)?.tab.title).toBe("Saved Article");
+    expect(f.tabs.deviceTabs!.records.get(row.tabId)).toMatchObject({
+      tab: { title: "Saved Article" },
+    });
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(f.sync.mock.calls[0]![0].tabs[0]?.title).toBe("Saved Article");

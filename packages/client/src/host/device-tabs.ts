@@ -25,15 +25,20 @@ import { sameTabFields, sameValue } from "./tab-store.js";
  * is where the two meet; `DeviceTabs` applies it whenever the Home's list or a page here changes.
  */
 
-/** One tab of this phone, kept as long as the tab exists. */
-export interface TabRecord {
+/** One tab of this phone, kept as long as the tab exists and until the Home heard of its close. */
+export type TabRecord = OpenRecord | ClosedRecord;
+interface OpenRecord {
+  readonly closed: false;
   readonly tab: Tab & { readonly generation: number };
-  /** Closed here, and the Home has not heard of it yet. */
-  readonly closed: boolean;
   /** A revision of the Home's layout that listed it. Without one, the Home may not know the tab. */
   readonly at?: number | undefined;
   /** The tab it opened beside, for its place until the Home gives it one. */
   readonly afterTabId?: TabId | undefined;
+}
+/** All the Home needs to end it. Nothing of where the tab was outlives it, here or on the disk. */
+interface ClosedRecord {
+  readonly closed: true;
+  readonly tab: { readonly tabId: TabId; readonly generation: number };
 }
 
 /** The tabs as the Home last sent them. A layout at revision 0 is not the Home's. */
@@ -50,8 +55,8 @@ const noTabs: HomeTabs = {
 };
 
 const fromHome = (row: Tab, layout: TabLayout | undefined): TabRecord => ({
-  tab: { ...row, generation: row.generation ?? 1 },
   closed: false,
+  tab: { ...row, generation: row.generation ?? 1 },
   ...(layout ? { at: layout.revision } : {}),
 });
 
@@ -65,11 +70,12 @@ export function settle(
   // Closed and opened again elsewhere: from then on it is where the Home has it.
   if (row && (row.generation ?? 1) > record.tab.generation)
     return !layout || listed ? fromHome(row, layout) : undefined;
+  if (record.closed) return record;
   const known =
     row && !sameValue(row.computer, record.tab.computer)
       ? { ...record, tab: { ...record.tab, computer: row.computer } }
       : record;
-  if (!layout || known.closed) return known;
+  if (!layout) return known;
   if (listed) return known.at === layout.revision ? known : { ...known, at: layout.revision };
   // The Home had it, and a list at least as new does not: it was closed elsewhere.
   return known.at !== undefined && known.at <= layout.revision ? undefined : known;
@@ -148,7 +154,7 @@ export class DeviceTabs {
     const { generation, afterTabId } = page;
     if (held && held.tab.generation > generation) return false;
     if (held?.closed && held.tab.generation === generation) return false;
-    const same = held?.tab.generation === generation ? held : undefined;
+    const same = held?.closed === false && held.tab.generation === generation ? held : undefined;
     const was = same?.tab ?? tab;
     // A page can go where no tab opens, and has no title at first. The tab keeps its last ones.
     const url = PageOpenUrlSchema.safeParse(page.url).data ?? openableUrl(was.url);
@@ -156,16 +162,16 @@ export class DeviceTabs {
     if (same && was.url === url && was.title === title) return true;
     this.#put({
       ...(same ?? (afterTabId ? { afterTabId } : {})),
-      tab: { ...was, url, title, generation },
       closed: false,
+      tab: { ...was, url, title, generation },
     });
     return true;
   }
 
-  close(tab: Tab): void {
-    const held = this.records.get(tab.tabId);
+  close({ tabId, generation = 1 }: Pick<Tab, "tabId" | "generation">): void {
+    const held = this.records.get(tabId);
     if (!held?.closed)
-      this.#put({ tab: held?.tab ?? { ...tab, generation: tab.generation ?? 1 }, closed: true });
+      this.#put({ closed: true, tab: { tabId, generation: held?.tab.generation ?? generation } });
   }
 
   /** The Home closed these at this device's command. */
@@ -234,7 +240,8 @@ export class DeviceTabs {
     const listed = new Set(tabLayoutIds(home.layout));
     const records = [...this.records.values()];
     const closed = records.flatMap((record) => (record.closed ? [record.tab.tabId] : []));
-    const unplaced = records.filter(({ closed, tab }) => !closed && !listed.has(tab.tabId));
+    const open = records.flatMap((record) => (record.closed ? [] : [record]));
+    const unplaced = open.filter(({ tab }) => !listed.has(tab.tabId));
     const left = closed.length ? without(home.layout.items, new Set(closed)) : home.layout.items;
     let items = unplaced.length ? [...left] : left;
     for (const { tab, afterTabId } of unplaced)
@@ -244,8 +251,7 @@ export class DeviceTabs {
     const rows = new Map(home.rows);
     for (const tabId of closed) rows.delete(tabId);
     let groups: Map<TabId, Tab["groupId"]> | undefined;
-    for (const { tab, closed } of records) {
-      if (closed) continue;
+    for (const { tab } of open) {
       const { tabId } = tab;
       const row = home.rows.get(tabId);
       const next = row
@@ -284,24 +290,30 @@ export class DeviceTabs {
     this.#used = this.#changed = true;
   }
 
-  /** Null while there is nothing to keep. Guest pages are never kept: `SavedRecordSchema`. */
+  /** Null while there is nothing to keep. A Guest's open tab is never kept: `savedFields`. */
   saved(): SavedTabs | null {
     if (!this.#list && !this.#used) return null;
     const { rows, layout } = this.#list ?? noTabs;
     const records = [...this.records.values()].flatMap(
-      (record) => SavedRecordSchema.safeParse({ ...record, tab: savedTab(record.tab) }).data ?? [],
+      (record) =>
+        SavedRecordSchema.safeParse(
+          record.closed ? record : { ...record, tab: savedTab(record.tab) },
+        ).data ?? [],
     );
     const tabs = [...rows.values()].flatMap((tab) =>
       this.records.has(tab.tabId) ? [] : (savedTab(tab) ?? []),
     );
-    const kept = new Set([...tabs, ...records.map(({ tab }) => tab)].map(({ tabId }) => tabId));
+    const open = records.flatMap((record) => (record.closed ? [] : [record.tab]));
+    const kept = new Set([...tabs, ...open].map(({ tabId }) => tabId));
     const gone = new Set(tabLayoutIds(layout).filter((tabId) => !kept.has(tabId)));
     return {
       tabs,
       layout: { revision: layout.revision, items: without(layout.items, gone) },
-      records: records.map(({ afterTabId, ...record }) =>
-        afterTabId && kept.has(afterTabId) ? { ...record, afterTabId } : record,
-      ),
+      records: records.map((record) => {
+        if (record.closed || !record.afterTabId || kept.has(record.afterTabId)) return record;
+        const { afterTabId: _gone, ...placeless } = record;
+        return placeless;
+      }),
     };
   }
 
@@ -310,8 +322,7 @@ export class DeviceTabs {
    * to the one before. The tabs are still this person's, and each is told to the Home again.
    */
   forgetHome(): void {
-    for (const { at: _at, ...record } of this.records.values())
-      this.records.set(record.tab.tabId, record);
+    for (const [tabId, record] of this.records) this.records.set(tabId, unheard(record));
     this.#home = noTabs;
     this.#list = undefined;
     this.#changed = true;
@@ -328,7 +339,7 @@ export class DeviceTabs {
 }
 
 /** The Home's row of a tab of this phone, with what the phone knows better. */
-function asHere(row: Tab, { url, title, generation }: TabRecord["tab"]): Tab {
+function asHere(row: Tab, { url, title, generation }: OpenRecord["tab"]): Tab {
   const away = row.state === "unavailable";
   const same = row.url === url && row.title === title && (row.generation ?? 1) === generation;
   if (same && !away) return row;
@@ -357,12 +368,18 @@ const groupsOf = (items: TabLayout["items"]) =>
     ),
   );
 
+/** Whether the Home knows it is open again, now that it began another history. */
+function unheard(record: TabRecord): TabRecord {
+  if (record.closed) return record;
+  const { at: _at, ...rest } = record;
+  return rest;
+}
 /** What is left once the Home began another history: `DeviceTabs.forgetHome`. */
 export const withoutHome = <Saved extends SavedTabs>(saved: Saved): Saved => ({
   ...saved,
   tabs: [],
   layout: noTabs.layout,
-  records: saved.records.map(({ at: _at, ...record }) => record),
+  records: saved.records.map(unheard),
 });
 
 /** A page can go where no tab opens: it is then listed as a blank one. */
@@ -405,17 +422,24 @@ const savedTab = (tab: Tab) =>
     ...(tab.kind === "page" ? { url: openableUrl(tab.url) } : {}),
   }).data;
 
-const SavedRecordSchema = z.strictObject({
-  tab: savedFields.strict().safeExtend({
-    kind: z.literal("page"),
-    profile: savedFields.shape.profile.unwrap(),
-    url: PageOpenUrlSchema,
-    generation: z.number().int().positive(),
+const generation = z.number().int().positive();
+const SavedRecordSchema = z.discriminatedUnion("closed", [
+  z.strictObject({
+    closed: z.literal(false),
+    tab: savedFields.strict().safeExtend({
+      kind: z.literal("page"),
+      profile: savedFields.shape.profile.unwrap(),
+      url: PageOpenUrlSchema,
+      generation,
+    }),
+    at: z.number().int().nonnegative().optional(),
+    afterTabId: TabIdSchema.optional(),
   }),
-  closed: z.boolean(),
-  at: z.number().int().nonnegative().optional(),
-  afterTabId: TabIdSchema.optional(),
-});
+  z.strictObject({
+    closed: z.literal(true),
+    tab: z.strictObject({ tabId: TabIdSchema, generation }),
+  }),
+]);
 export const SavedTabsSchema = z.strictObject({
   tabs: z.array(SavedTabSchema),
   layout: TabLayoutSchema,

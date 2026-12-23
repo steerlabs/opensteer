@@ -460,6 +460,29 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     phone.end();
   });
 
+  it("closes a Guest tab closed with no Home, though the app was killed since", async () => {
+    const home = new Home();
+    const phone = await launch(home);
+    phone.connect(true);
+    const url = "https://guest.example/private";
+    const { tabId, opened } = openOnPhone(phone.host, { ...phone.guest, url })!;
+    await opened;
+    await phone.settle();
+    expect(home.rows.get(tabId)).toMatchObject({ url, profile: null });
+    phone.connect(false);
+    await closeOnPhone(phone.host, tabId);
+    const save = phone.saved();
+    // Of a Guest's tab only its end is saved.
+    expect(save.saved.records).toEqual([{ closed: true, tab: { tabId, generation: 1 } }]);
+    expect(JSON.stringify(save.saved)).not.toContain("guest.example");
+    const next = await killed(phone, home, save);
+    await answered(next);
+    expect(home.rows.get(tabId)?.closed).toBe(true);
+    expect(next.tabs.strip.ordered).toEqual([]);
+    expect(next.saved().saved.records).toEqual([]);
+    next.end();
+  });
+
   it("saves an answered move before the first list arrives, even at the same layout revision", async () => {
     const home = new Home();
     const { phone, tabId } = await used(home);
@@ -645,10 +668,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await phone.go(tabId, b);
     await phone.settle();
     await phone.go(tabId, to);
-    expect(phone.tabs.deviceTabs!.records.get(tabId)?.tab.url).toBe(to);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({ tab: { url: to } });
     sending.resolve();
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(phone.tabs.deviceTabs!.records.get(tabId)?.tab.url).toBe(to);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({ tab: { url: to } });
     await phone.settle();
     expect(home.rows.get(tabId)?.url).toBe(to);
     expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({

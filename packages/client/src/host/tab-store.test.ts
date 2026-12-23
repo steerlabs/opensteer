@@ -693,7 +693,7 @@ describe("a device's own copy of the tabs", () => {
     const a = page("a");
     const record: TabRecord = { tab: { ...a, generation: 1 }, closed: false, at: 5 };
     const unheard: TabRecord = { tab: record.tab, closed: false };
-    const closed: TabRecord = { tab: record.tab, closed: true };
+    const closed: TabRecord = { closed: true, tab: { tabId: a.tabId, generation: 1 } };
     // Closed and opened again elsewhere since: it is where the Home has it, even if closed here.
     const again = page("a", { generation: 3, url: "https://a.example/reopened" });
     for (const each of [record, closed])
@@ -849,7 +849,7 @@ describe("a device's own copy of the tabs", () => {
     // They wait for the Host as any other does, while the app runs.
     expect(owed(store)).toHaveLength(3);
     const saved = store.deviceTabs!.saved();
-    expect(JSON.stringify(saved)).not.toMatch(/guest|agents|unknown|secret/iu);
+    expect(JSON.stringify(saved)).not.toMatch(/guest|unknown|secret/iu);
     expect(saved).toEqual({
       tabs: [
         {
@@ -869,7 +869,8 @@ describe("a device's own copy of the tabs", () => {
         },
       ],
       layout: layout(2, "busy"),
-      records: [],
+      // Only that one was closed, for the Home to hear.
+      records: [{ closed: true, tab: { tabId: "agents", generation: 1 } }],
     });
   });
 
@@ -1016,8 +1017,8 @@ describe("a device's own copy of the tabs", () => {
     expect(store.strip.ordered).toEqual(["a", "new", "c"]);
     // The close is over with. The others stay, and the Home has had them since.
     expect(store.deviceTabs!.records.has(page("b").tabId)).toBe(false);
-    expect(store.deviceTabs!.records.get(page("new").tabId)?.at).toBe(5);
-    expect(store.deviceTabs!.records.get(page("c").tabId)?.at).toBe(5);
+    expect(store.deviceTabs!.records.get(page("new").tabId)).toMatchObject({ at: 5 });
+    expect(store.deviceTabs!.records.get(page("c").tabId)).toMatchObject({ at: 5 });
     expect(seen).toEqual([]);
   });
 
@@ -1045,7 +1046,7 @@ describe("a device's own copy of the tabs", () => {
     const saved = store.deviceTabs!.saved()!;
     expect(saved.records[0]).not.toHaveProperty("afterTabId");
     expect(JSON.stringify(saved)).not.toContain("secret");
-    expect(saved.records[1]?.afterTabId).toBe("b");
+    expect(saved.records[1]).toMatchObject({ afterTabId: "b" });
     const { url: _url, profile: _profile, ...nonPage } = page("bad");
     expect(
       SavedTabsSchema.safeParse({

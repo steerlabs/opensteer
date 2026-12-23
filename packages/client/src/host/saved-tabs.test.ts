@@ -355,7 +355,7 @@ test.each(["before the app starts", "while it runs"] as const)(
     // Without waiting for the next change or a quiet moment.
     await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
     // Where the earlier history's count stood says nothing in this one.
-    expect(f.record()!.records.every((record) => record.at === undefined)).toBe(true);
+    expect(JSON.stringify(f.record()!.records)).not.toContain('"at":');
   },
 );
 
@@ -367,15 +367,13 @@ test("takes in tabs saved under an earlier history without that history's list a
   const saved = JSON.parse(entry.value) as { scope: { epoch: string }; state: SavedDeviceTabs };
   saved.scope.epoch = crypto.randomUUID();
   const { records } = saved.state;
-  saved.state = { ...saved.state, records: records.map((record) => ({ ...record, at: 3 })) };
+  const heard = records.map((record) => (record.closed ? record : { ...record, at: 3 }));
+  saved.state = { ...saved.state, records: heard };
   f.storage.values.set(key, { ...entry, value: JSON.stringify(saved) });
   const { client, tabs } = f.launch(false);
   await client.initialSavedState;
   expect(tabs.strip.ordered).toEqual([away.added.tabId]);
-  expect([...tabs.deviceTabs!.records.values()].map(({ at }) => at)).toEqual([
-    undefined,
-    undefined,
-  ]);
+  expect(JSON.stringify([...tabs.deviceTabs!.records.values()])).not.toContain('"at":');
 });
 
 test("keeps what was done last though the client is replaced before it was saved", async () => {
@@ -758,7 +756,7 @@ test("keeps of another computer's address only what names the page", async () =>
   });
   client.flushSavedState();
   await settle();
-  expect(f.record()?.records.map(({ tab }) => [tab.tabId, tab.url])).toEqual([["own", url]]);
+  expect(f.record()?.records).toMatchObject([{ tab: { tabId: "own", url } }]);
   expect(f.record()?.tabs.map((tab) => [tab.tabId, tab.url])).toEqual([
     ["mac", "https://bank.example/statement"],
   ]);

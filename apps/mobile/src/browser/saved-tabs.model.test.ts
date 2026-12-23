@@ -2,6 +2,7 @@ import {
   createTabsClient,
   SavedTabsSchema,
   TabStore,
+  withoutHome,
   type HostClient,
   type HostSnapshot,
   type SavedTabs,
@@ -65,7 +66,9 @@ class Order {
   readonly #running = new Map<TabId, { readonly generation: number; readonly loads: number }>();
   /** Pages the phone could not open since the connection last changed. */
   readonly #failed = new Set<TabId>();
-  readonly #guests = new Set<string>();
+  readonly #guests = new Set<TabId>();
+  /** Where Guest pages went and what they were called. */
+  readonly #secrets = new Set<string>();
   /** The tabs of the profile the Home may delete. */
   readonly #ofOther = new Set<TabId>();
 
@@ -73,6 +76,8 @@ class Order {
   /** The disk as this run of the app reads it: at once, later, or not at the first try. */
   #unread: "later" | "failed" | null = null;
   #epoch = 1;
+  /** A rule that broke in the middle of an event. */
+  #wrong: string | null = null;
   #restore: (() => void) | null = null;
 
   #store!: TabStore;
@@ -153,14 +158,7 @@ class Order {
     const saved = SavedTabsSchema.parse(JSON.parse(this.#disk.json));
     // The Home's list, and where its count stood, are of the history they were saved in.
     const { epoch } = this.#online ? this.#home : this.#disk;
-    const known: SavedTabs =
-      this.#disk.epoch === epoch
-        ? saved
-        : {
-            tabs: [],
-            layout: { revision: 0, items: [] },
-            records: saved.records.map(({ at: _at, ...record }) => record),
-          };
+    const known = this.#disk.epoch === epoch ? saved : withoutHome(saved);
     this.#store.restoreDeviceTabs(
       known,
       this.#disk.deviceId ? DeviceIdSchema.parse(this.#disk.deviceId) : null,
@@ -173,6 +171,9 @@ class Order {
     if (!saved) return;
     const { deviceId } = this.#store.deviceTabs!;
     this.#disk = { json: JSON.stringify(saved), epoch: this.#epoch, deviceId };
+    const closes = new Set(saved.records.flatMap((held) => (held.closed ? [held.tab.tabId] : [])));
+    for (const { tab, closed } of this.#store.deviceTabs!.records.values())
+      if (closed && !closes.has(tab.tabId)) this.#wrong = `the close of ${tab.tabId} is not saved`;
   }
   #connect() {
     if (this.#epoch !== this.#home.epoch) this.#newHistory();
@@ -320,15 +321,16 @@ class Order {
   #recount(records: readonly TabRecord[]) {
     this.#live.clear();
     for (const tab of this.#home.open()) this.#live.add(tab.tabId);
-    for (const { tab, closed } of records) {
-      const row = this.#home.rows.get(tab.tabId);
-      const { profile } = tab;
-      const kept = profile ? this.#home.profiles.has(profile.profileId) : true;
-      if (!closed && !row && kept && !this.#home.closedGuests.has(tab.tabId))
-        this.#live.add(tab.tabId);
-      else if (closed && row && !row.closed) {
-        if (row.generation <= tab.generation) this.#live.delete(tab.tabId);
-        else if (!this.#home.generations) this.#unsure.add(tab.tabId);
+    const { closedGuests, generations, profiles, rows } = this.#home;
+    for (const { closed, tab } of records) {
+      const { tabId } = tab;
+      const row = rows.get(tabId);
+      if (!closed) {
+        const kept = tab.profile ? profiles.has(tab.profile.profileId) : !closedGuests.has(tabId);
+        if (!row && kept) this.#live.add(tabId);
+      } else if (row && !row.closed) {
+        if (row.generation <= tab.generation) this.#live.delete(tabId);
+        else if (!generations) this.#unsure.add(tabId);
       }
     }
     const pages = [...this.#browser.pages.values()].filter((page) => page.deviceOwned);
@@ -345,9 +347,12 @@ class Order {
    */
   #overtaken() {
     const { closedGuests, layout, rows } = this.#home;
-    for (const { tab, at = Infinity } of this.#known())
-      if (at <= layout.revision && !rows.has(tab.tabId) && !closedGuests.has(tab.tabId))
-        this.#unsure.add(tab.tabId);
+    for (const record of this.#known()) {
+      const { tabId } = record.tab;
+      const at = (!record.closed && record.at) || Infinity;
+      if (at <= layout.revision && !rows.has(tabId) && !closedGuests.has(tabId))
+        this.#unsure.add(tabId);
+    }
   }
   #saved = (): SavedTabs["records"] =>
     this.#disk ? SavedTabsSchema.parse(JSON.parse(this.#disk.json)).records : [];
@@ -358,12 +363,27 @@ class Order {
     return [...unread.filter(({ tab }) => !records.has(tab.tabId)), ...records.values()];
   }
 
+  /** Of a Guest tab nothing is saved but that it was closed, until the Home has heard so. */
+  #leak() {
+    if (!this.#disk) return null;
+    for (const secret of this.#secrets)
+      if (this.#disk.json.includes(secret)) return `a Guest's ${secret} is on the disk`;
+    const { tabs, layout, records } = JSON.parse(this.#disk.json) as SavedTabs;
+    const elsewhere = JSON.stringify([tabs, layout]);
+    for (const tabId of this.#guests) {
+      const record = records.find(({ tab }) => tab.tabId === tabId);
+      const bare = { closed: true, tab: { tabId, generation: 1 } };
+      if (elsewhere.includes(tabId) || (record && JSON.stringify(record) !== JSON.stringify(bare)))
+        return `more of Guest ${tabId} is on the disk than its close`;
+    }
+    return null;
+  }
   #check() {
     this.#overtaken();
     const { ordered } = this.#store.strip;
     if (new Set(ordered).size !== ordered.length) return "a tab is listed twice";
-    for (const secret of this.#guests)
-      if (this.#disk?.json.includes(secret)) return `a Guest's ${secret} is on the disk`;
+    const wrong = this.#wrong ?? this.#leak();
+    if (wrong) return wrong;
     for (const [tabId, generation] of this.#closed) {
       const tab = ordered.includes(tabId) && this.#store.get(tabId);
       const row = this.#home.rows.get(tabId);
@@ -441,7 +461,8 @@ class Order {
         );
         if (!opened) return;
         const { tabId } = opened;
-        if (guest) this.#guests.add(tabId).add(url);
+        if (guest) this.#guests.add(tabId);
+        if (guest) this.#secrets.add(url);
         else if (profileId === this.#other) this.#ofOther.add(tabId);
         if (guest || this.#home.profiles.has(profileId)) this.#live.add(tabId);
         const store = this.#store;
@@ -499,7 +520,7 @@ class Order {
         if (!page || !this.#store.get(page.tabId)) return;
         const url = this.#url(page.profileId ? "page" : "secret");
         const title = this.#random.chance(0.8) ? this.#title() : "";
-        if (!page.profileId) this.#guests.add(url);
+        if (!page.profileId) this.#secrets.add(url).add(title || url);
         this.#move(page.tabId, page.generation, url, title);
         return `${page.tabId} to ${url}`;
       },

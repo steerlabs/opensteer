@@ -484,7 +484,7 @@ export function bindLocalTabs(
         homeRunnerId === null || homeRunnerId === manager.runnerId ? [id] : [],
       ),
     );
-    for (const { tab, closed } of own.records.values())
+    for (const { closed, tab } of own.records.values())
       if (!closed && tab.profile && !kept.has(tab.profile.profileId)) {
         store.updateDeviceTabs(() => own.close(tab));
         endPage(tab.tabId);
@@ -512,11 +512,12 @@ export function bindLocalTabs(
       manager.listLocalTabs(true).flatMap((page) => (page.managed ? [page.surfaceId] : [])),
     );
     const tabs: LocalTabDescriptor[] = [];
-    const closedTabs: { tabId: TabId; generation: number }[] = [];
-    for (const { tab, closed, at, afterTabId } of own.records.values()) {
+    const closedTabs: { readonly tabId: TabId; readonly generation: number }[] = [];
+    for (const record of own.records.values()) {
+      if (record.closed) closedTabs.push(record.tab);
+      if (record.closed || localTabStarting(client, record.tab.tabId)) continue;
+      const { tab, at, afterTabId } = record;
       const { tabId, url, title, generation, profile } = tab;
-      if (closed) closedTabs.push({ tabId, generation });
-      if (closed || localTabStarting(client, tabId)) continue;
       const before = told.get(tabId);
       // The Home runs an agent's page itself, and hears of it there unless told otherwise since.
       if (managed.has(tabId) && !before) continue;
