@@ -80,6 +80,7 @@ export function AttachMenu(props: {
               },
             ]),
       ]}
+      inOrder
       {...(full === null ? {} : { title: full })}
       triggerRef={trigger}
     >

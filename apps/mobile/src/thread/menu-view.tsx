@@ -8,6 +8,8 @@ export interface MenuViewProps {
   readonly children: ReactNode;
   /** See `NativeMenu`'s `fill`. */
   readonly fill: boolean;
+  /** See `NativeMenu`'s `inOrder`. Android's menu always reads as listed. */
+  readonly inOrder?: boolean;
   /** Keep the row tappable and lift it into the menu only on a hold. */
   readonly longPress?: boolean;
   /** Android's handle for opening the menu without a touch; iOS has none. */
