@@ -46,10 +46,24 @@ export interface PickedAttachmentSource {
   readonly sizeBytes: number;
 }
 
+const copiesFolder = "attachment-drafts";
+
+/**
+ * Where a private copy is now, from the address it was saved with. iOS moves an app's documents
+ * when the app is updated, so of a saved address only the part inside the copies' own folder still
+ * holds: the Home, the person, what the file was for, and its name. What is opened there is still
+ * held to its own scope (`scopedChatDraftFile`).
+ */
+export function currentCopy(saved: string): string {
+  const inside = saved.lastIndexOf(`/${copiesFolder}/`);
+  if (inside === -1) return saved;
+  return `${new Directory(Paths.document).uri.replace(/\/+$/u, "")}${saved.slice(inside)}`;
+}
+
 function userDraftDirectory(scope: { readonly deploymentId: string; readonly userId: string }) {
   return new Directory(
     Paths.document,
-    "attachment-drafts",
+    copiesFolder,
     DeploymentIdSchema.parse(scope.deploymentId),
     UserIdSchema.parse(scope.userId),
   );

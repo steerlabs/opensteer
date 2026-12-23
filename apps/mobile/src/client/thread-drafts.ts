@@ -429,6 +429,8 @@ export function createThreadDraftStore(options: {
     scope: FirstMessageAttachmentDraftScope,
     localUris: readonly (string | null)[],
   ) => void | Promise<void>;
+  /** Where a private copy saved under this address is now: an app update can move the app's files. */
+  readonly currentCopy?: (saved: string) => string;
 }): ThreadDraftStore {
   let drafts = new Map<string, ThreadDraft>();
   let pending = new Map<string, TaskStartRecord>();
@@ -918,6 +920,22 @@ export function createThreadDraftStore(options: {
           const steering = SteeringDraftFileSchema.safeParse(decoded);
           if (!steering.success) return;
           ({ drafts, pending } = withoutSteeringDecisions(steering.data));
+        }
+        const { currentCopy } = options;
+        if (currentCopy !== undefined) {
+          const moved = (uri: string | null) => (uri === null ? null : currentCopy(uri));
+          for (const [entryKey, { attachments, ...draft }] of drafts)
+            if (attachments !== undefined)
+              drafts.set(entryKey, {
+                ...draft,
+                attachments: attachments.map((item) => ({
+                  ...item,
+                  localUri: moved(item.localUri),
+                })),
+              });
+          for (const [entryKey, { localUris, ...message }] of pending)
+            if (localUris !== undefined)
+              pending.set(entryKey, { ...message, localUris: localUris.map(moved) });
         }
         const hydrated = new Set([...drafts.keys(), ...pending.keys()]);
         const obsolete = new Map<

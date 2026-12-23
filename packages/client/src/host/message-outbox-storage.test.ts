@@ -138,3 +138,44 @@ it("keeps concurrent windows' writes and enforces the thread bound atomically", 
   expect(saved).toHaveLength(20);
   expect(new Set(saved.map((entry) => entry.localId)).size).toBe(20);
 });
+
+it("finds a waiting or refused message's copies where the device keeps them now", async () => {
+  const records = new Map<string, string>();
+  const port = {
+    read: async (key: string) => records.get(key) ?? null,
+    write: async (key: string, value: string) => void records.set(key, value),
+    remove: async (key: string) => void records.delete(key),
+  };
+  const scope = controlledClientSession().connection.getSnapshot().scope!;
+  const message = (key: string, patch: Partial<StoredMessage> = {}): StoredMessage => ({
+    localId: key,
+    command: {
+      type: "thread.sendMessage",
+      threadId: createId("thread"),
+      delivery: "queue",
+      idempotencyKey: key,
+      content: [{ type: "text", text: key }],
+    },
+    createdAt: "2026-12-23T12:00:00.000Z",
+    order: 1,
+    phase: "waiting",
+    attempted: false,
+    localAttachmentUris: [`file:///old/${key}`, null],
+    ...patch,
+  });
+  const before = createMessageOutboxStorage(port);
+  await before.put(scope, message("waiting"));
+  await before.put(
+    scope,
+    message("refused", { attempted: true, phase: "rejected", rejection: { code: "rejected" } }),
+  );
+  const after = createMessageOutboxStorage(port, (uri) => uri.replace("/old/", "/new/"));
+  const rows = await after.load(scope);
+  expect(rows.map(({ localAttachmentUris }) => localAttachmentUris)).toEqual([
+    ["file:///new/refused", null],
+    ["file:///new/waiting", null],
+  ]);
+  // What was read is still the row on disk, so Edit and Delete still find it.
+  const refused = rows[0]!;
+  expect(await after.replace(scope, refused, { ...refused, phase: "restoring" })).toBe(true);
+});

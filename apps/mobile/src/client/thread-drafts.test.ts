@@ -49,9 +49,13 @@ class FlakyFilesystem extends MemoryPrivateFilesystem {
   }
 }
 
-function open(privateFiles: MemoryPrivateFilesystem = new FlakyFilesystem()) {
+function open(
+  privateFiles: MemoryPrivateFilesystem = new FlakyFilesystem(),
+  currentCopy?: (saved: string) => string,
+) {
   return {
     drafts: createThreadDraftStore({
+      ...(currentCopy ? { currentCopy } : {}),
       filePath,
       now: () => new Date("2026-09-14T12:00:00.000Z"),
       privateFiles,
@@ -173,6 +177,32 @@ describe("createThreadDraftStore", () => {
       quote: { messageId: draftQuote },
       places: [page, { ...page, tabId: "another-tab" }],
     });
+  });
+
+  it("finds a draft's copies where the phone keeps them after an update", async () => {
+    const { drafts, privateFiles } = open();
+    const file = (name: string, localUri: string | null) => ({
+      attachmentId: `att:${name}`,
+      localUri,
+      mediaType: "image/jpeg",
+      name,
+      sizeBytes: 4,
+      status: "ready" as const,
+    });
+    await drafts.writeDraftAttachments(deploymentId, userId, threadId, [
+      file("beach.jpg", "file:///old/beach.draft"),
+      file("held.jpg", null),
+    ]);
+    const saved = drafts.readDraft(deploymentId, userId, threadId)!;
+    const updated = open(privateFiles, (uri) => uri.replace("/old/", "/new/")).drafts;
+    await updated.load();
+    const draft = updated.readDraft(deploymentId, userId, threadId)!;
+    expect(draft.attachments?.map(({ localUri }) => localUri)).toEqual([
+      "file:///new/beach.draft",
+      null,
+    ]);
+    // The same words and files, so a send already under way still settles this draft.
+    expect(draft.revision).toBe(saved.revision);
   });
 
   it("has a refused message's files checked again, and trusts those of one that never went", async () => {

@@ -64,6 +64,9 @@ export function CameraPanel(props: {
   const { onClosed, onFailed, onPhoto } = props;
   const bar = useBottomBar();
   const height = Math.round(Math.min(props.paneHeight * paneShare, bar.width * photoShape));
+  // In a short pane, such as a phone turned on its side, the bar is far wider than a photo.
+  const width = Math.round(Math.min(bar.width, height * photoShape));
+  const beside = (bar.width - width) / 2;
   const camera = useRef<CameraView>(null);
   const shutter = useRef<HostInstance>(null);
   const [facing, setFacing] = useState<CameraType>("back");
@@ -119,7 +122,7 @@ export function CameraPanel(props: {
     setBusy(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
-      const uri = await takePhoto(camera.current, bar.width / height);
+      const uri = await takePhoto(camera.current, width / height);
       const photo = { mediaType: "image/jpeg", name: photoName(new Date()), temporary: true, uri };
       // Closed while the photo was on its way: it is nobody's.
       if (leaving.current) return discardAttachmentSource(photo);
@@ -147,7 +150,11 @@ export function CameraPanel(props: {
       <Animated.View
         accessibilityViewIsModal
         onAccessibilityEscape={close}
-        style={[styles.panel, { bottom: bar.bottom, left: bar.left, right: bar.right }, frame]}
+        style={[
+          styles.panel,
+          { bottom: bar.bottom, left: bar.left + beside, right: bar.right + beside },
+          frame,
+        ]}
         testID="camera-panel"
       >
         {/* At its full size from the first frame, so growing only uncovers it. */}

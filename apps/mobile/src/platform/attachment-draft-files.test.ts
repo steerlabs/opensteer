@@ -8,6 +8,8 @@ const disk = vi.hoisted(() => ({
   ordinal: 0,
   writeGate: null as Promise<void> | null,
   sharedBytes: [] as (Uint8Array | undefined)[],
+  /** The app's documents, which iOS moves when the app is updated. */
+  paths: { document: "file:///documents", cache: "file:///cache" },
   /** What the picker hands over: a name, and an address that need not contain it. */
   picked: [{ name: "source.txt", uri: "file:///picker/source.txt" }],
 }));
@@ -77,7 +79,7 @@ vi.mock("expo-file-system", () => {
       };
     }
   }
-  return { Directory, File, Paths: { document: "file:///documents", cache: "file:///cache" } };
+  return { Directory, File, Paths: disk.paths };
 });
 vi.mock("expo-document-picker", () => ({
   getDocumentAsync: async () => ({
@@ -125,6 +127,7 @@ beforeEach(() => {
   disk.ordinal = 0;
   disk.writeGate = null;
   disk.sharedBytes = [];
+  disk.paths.document = "file:///documents";
   disk.files.set("file:///picker/source.txt", sourceBytes);
   disk.picked = [{ name: "source.txt", uri: "file:///picker/source.txt" }];
 });
@@ -215,6 +218,25 @@ describe("a chosen file's private copy", () => {
       draftFiles.importAttachment(draft, { ...source, uri: "file:///cache/gone" }),
     ).rejects.toThrow("IMG_4.HEIC is no longer there. Choose it again.");
     expect([...disk.files.keys()]).toEqual(["file:///picker/source.txt"]);
+  });
+
+  it("is found where an update moved it, and still only by whoever it belongs to", async () => {
+    const saved = (await pickChatFile(draft)).localUri;
+    const bytes = disk.files.get(saved)!;
+    disk.files.delete(saved);
+    disk.paths.document = "file:///var/mobile/moved/Documents";
+    const moved = draftFiles.currentCopy(saved);
+    disk.files.set(moved, bytes);
+    expect(moved).toBe(saved.replace("file:///documents", disk.paths.document));
+    expect(() => draftFiles.openChatDraftFile(draft, saved)).toThrow();
+    expect(draftFiles.openChatDraftFile(draft, moved).size).toBe(sourceBytes.length);
+    // Found again changes nothing, and it opens in no other person's or Home's name.
+    expect(draftFiles.currentCopy(moved)).toBe(moved);
+    for (const other of [{ userId: otherUserId }, { deploymentId: otherDeploymentId }])
+      expect(() => draftFiles.openChatDraftFile({ ...draft, ...other }, moved)).toThrow();
+    expect(() =>
+      draftFiles.openChatDraftFile(draft, draftFiles.currentCopy(`${saved}/../../x.draft`)),
+    ).toThrow();
   });
 
   it("never deletes the person's own document", async () => {
