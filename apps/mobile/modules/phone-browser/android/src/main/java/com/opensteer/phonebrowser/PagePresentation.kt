@@ -15,11 +15,12 @@ internal object PageGeometry {
 }
 
 /**
- * What a page paints behind itself: its root's background, else its body's, over WebView's own
- * white. The page draws it on one pixel, so any colour CSS can write reads back as plain sRGB.
+ * What a page paints behind itself: its body's background over its root's over WebView's own white,
+ * as WebKit counts it. The page draws it on one pixel, so any colour CSS can write reads back as
+ * plain sRGB.
  */
 internal object PageColor {
-  const val script = "(()=>{const ink=document.createElement('canvas').getContext('2d');const fill=(color)=>{ink.fillStyle=color;ink.fillRect(0,0,1,1)};fill('#fff');for(const node of [document.documentElement,document.body]){const color=node?getComputedStyle(node).backgroundColor:'';if(color&&color!=='rgba(0, 0, 0, 0)'){fill(color);break}}return [...ink.getImageData(0,0,1,1).data].slice(0,3)})()"
+  const val script = "(()=>{const ink=document.createElement('canvas').getContext('2d');for(const color of ['#fff',...[document.documentElement,document.body].map(node=>node?getComputedStyle(node).backgroundColor:'transparent')]){ink.fillStyle=color;ink.fillRect(0,0,1,1)}return [...ink.getImageData(0,0,1,1).data].slice(0,3)})()"
   private val answer = Regex("""^\[(\d{1,3}),(\d{1,3}),(\d{1,3})]$""")
 
   /** `#rrggbb`, or null where the page gave no colour. */
