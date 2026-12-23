@@ -305,6 +305,91 @@ test.each(["rows", "layout"] as const)(
   },
 );
 
+/** What was closed and opened with no Home, saved, and the app killed. */
+async function changedAway(f: ReturnType<typeof phone>) {
+  const [closed] = await f.used();
+  const away = f.launch(false);
+  await away.client.initialSavedState;
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
+  const added = page("added");
+  away.tabs.updateDeviceTabs((d) => opened(d, added));
+  away.client.flushSavedState();
+  await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
+  return { ...away, added, closed: closed! };
+}
+/** As a migration does when the Home is updated. */
+async function renewHistory({ home }: ReturnType<typeof phone>) {
+  const epoch = crypto.randomUUID();
+  const shell = home.client.scopedShell.bind(home.client);
+  vi.spyOn(home.client, "scopedShell").mockImplementation((through) => ({
+    ...shell(through)!,
+    epoch,
+  }));
+  await home.client.openTab({
+    kind: "page",
+    url: "https://more.example/",
+    profileId: BrowserProfileIdSchema.parse(home.client.getSnapshot().browserProfiles[0]!.id),
+  });
+}
+
+test.each(["before the app starts", "while it runs"] as const)(
+  "what was done with no Home outlives an update of the Home %s",
+  async (when) => {
+    const f = phone();
+    const away = await changedAway(f);
+    away.client.dispose();
+    if (when === "before the app starts") await renewHistory(f);
+    const { client, tabs } = f.launch(true);
+    await client.load();
+    if (when === "while it runs") {
+      await vi.waitFor(() => expect(tabs.complete).toBe(true));
+      for (const socket of f.home.sockets) socket.close();
+      await renewHistory(f);
+    }
+    await vi.waitFor(() => {
+      expect(tabs.complete).toBe(true);
+      expect([...tabs.rows.values()].map(({ url }) => url)).toContain("https://more.example/");
+    });
+    expect(tabs.get(away.added.tabId)?.url).toBe(away.added.url);
+    expect(tabs.get(away.closed)).toBeUndefined();
+    // Without waiting for the next change or a quiet moment.
+    await vi.waitFor(() => expect(states(f.record())).toEqual(["closed", "open"]));
+    // Where the earlier history's count stood says nothing in this one.
+    expect(f.record()!.records.every((record) => record.at === undefined)).toBe(true);
+  },
+);
+
+test("takes in tabs saved under an earlier history without that history's list and count", async () => {
+  const f = phone();
+  const away = await changedAway(f);
+  away.client.dispose();
+  const [key, entry] = [...f.storage.values].find(([key]) => key.includes('"tabs"'))!;
+  const saved = JSON.parse(entry.value) as { scope: { epoch: string }; state: SavedDeviceTabs };
+  saved.scope.epoch = crypto.randomUUID();
+  const { records } = saved.state;
+  saved.state = { ...saved.state, records: records.map((record) => ({ ...record, at: 3 })) };
+  f.storage.values.set(key, { ...entry, value: JSON.stringify(saved) });
+  const { client, tabs } = f.launch(false);
+  await client.initialSavedState;
+  expect(tabs.strip.ordered).toEqual([away.added.tabId]);
+  expect([...tabs.deviceTabs!.records.values()].map(({ at }) => at)).toEqual([
+    undefined,
+    undefined,
+  ]);
+});
+
+test("keeps what was done last though the client is replaced before it was saved", async () => {
+  const f = phone();
+  const [closed, ...rest] = await f.used();
+  const away = f.launch(false);
+  await away.client.initialSavedState;
+  away.tabs.updateDeviceTabs((d) => d.close(away.tabs.get(closed!)!));
+  away.client.dispose();
+  const again = f.launch(false, {}, away.cache);
+  await again.client.initialSavedState;
+  expect(again.tabs.strip.ordered).toEqual(rest);
+});
+
 test("a kill between a change and its save leaves the last saved list whole", async () => {
   const f = phone();
   const ordered = await f.used();
@@ -445,6 +530,7 @@ test("only a device that asks keeps a copy", async () => {
   await client.load();
   await vi.waitFor(() => expect(tabs.complete).toBe(true));
   client.dispose();
+  await settle();
   f.storage.values.clear();
   const browser = new HttpHostClient({
     baseUrl: "http://home",
