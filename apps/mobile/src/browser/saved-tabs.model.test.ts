@@ -925,7 +925,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         if (diskJson !== null) {
           const parsed = SavedTabsSchema.parse(JSON.parse(diskJson));
           tabs.deviceTabs!.deviceId ??= diskDeviceId;
-          tabs.deviceTabs!.restore(parsed);
+          tabs.restoreDeviceTabs(parsed);
           log("disk-read-retried-on-flush");
         }
       } else {
@@ -1064,7 +1064,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
       diskLoaded = true;
       if (diskJson !== null) {
         tabs.deviceTabs!.deviceId ??= diskDeviceId;
-        tabs.deviceTabs!.restore(SavedTabsSchema.parse(JSON.parse(diskJson)));
+        tabs.restoreDeviceTabs(SavedTabsSchema.parse(JSON.parse(diskJson)));
       }
     } else if (diskMode === "fail-once") {
       diskLoaded = false;
@@ -1079,7 +1079,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         diskReadPending = null;
         if (savedAtLaunch !== null) {
           tabs.deviceTabs!.deviceId ??= devAtLaunch;
-          tabs.deviceTabs!.restore(SavedTabsSchema.parse(JSON.parse(savedAtLaunch)));
+          tabs.restoreDeviceTabs(SavedTabsSchema.parse(JSON.parse(savedAtLaunch)));
           log("disk-read-resolved");
         }
       };
@@ -1774,7 +1774,7 @@ describe("saved tabs random-order model", () => {
     });
     const staleRows = structuredClone(seeded.tabs);
     const staleLayout = structuredClone(seeded.layout);
-    tabs.deviceTabs!.restore({ tabs: staleRows, layout: staleLayout, records: [] });
+    tabs.restoreDeviceTabs({ tabs: staleRows, layout: staleLayout, records: [] });
     tabs.deviceTabs!.deviceId = home.phoneDeviceId;
     const snapshot = {
       deploymentId,
@@ -1913,13 +1913,8 @@ describe("saved tabs random-order model", () => {
     oldStore.attachDeviceTabs(new DeviceTabs());
     oldStore.replaceRows(seeded.tabs, true);
     oldStore.replaceLayout(seeded.layout);
-    oldStore.deviceTabs!.note(
-      tabA,
-      "https://a.example/old",
-      "Old",
-      seeded.tabs[0]!,
-      1,
-      seeded.layout,
+    oldStore.updateDeviceTabs((d) =>
+      d.note(tabA, "https://a.example/old", "Old", seeded.tabs[0]!, 1, seeded.layout),
     );
     const savedOnDisk = SavedTabsSchema.parse(
       JSON.parse(JSON.stringify(oldStore.deviceTabs!.saved())),
@@ -1971,7 +1966,7 @@ describe("saved tabs random-order model", () => {
 
       expect(savedOnDisk.records).toHaveLength(1);
       // Delayed disk restore now lands with urlOld!
-      tabs.deviceTabs!.restore(savedOnDisk);
+      tabs.restoreDeviceTabs(savedOnDisk);
       expect(tabs.get(tabA)?.url).toBe("https://a.example/new");
       await vi.advanceTimersByTimeAsync(250);
       expect(tabs.get(tabA)?.url).toBe("https://a.example/new");

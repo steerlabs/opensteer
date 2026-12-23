@@ -288,8 +288,9 @@ it.each([
         layout: { revision: 1, items: closes.map((tabId) => ({ kind: "tab", tabId })) },
         complete: true,
       });
-      for (const tab of tabs) f.tabs.deviceTabs!.open(makeRow(tab.tabId, tab.title));
-      for (const tabId of closes) f.tabs.deviceTabs!.close(tabId, f.tabs.get(tabId)!);
+      for (const tab of tabs) f.tabs.updateDeviceTabs((d) => d.open(makeRow(tab.tabId, tab.title)));
+      for (const tabId of closes)
+        f.tabs.updateDeviceTabs((d) => d.close(tabId, f.tabs.get(tabId)!));
       const pendingCloses = () =>
         [...f.tabs.deviceTabs!.records].flatMap(([tabId, { closed }]) => (closed ? [tabId] : []));
       const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
@@ -705,8 +706,10 @@ it("excludes unknown profiles on a legacy Home once browser profiles load", asyn
       });
     const good = makeSaved(createLocalTabId(), f.binding.profileId);
     const bad = makeSaved(createLocalTabId(), goneProfileId);
-    f.tabs.deviceTabs!.open(good);
-    f.tabs.deviceTabs!.open(bad);
+    f.tabs.updateDeviceTabs((d) => {
+      d.open(good);
+      d.open(bad);
+    });
     const snapshot = f.host.getSnapshot() as unknown as {
       tabCloseGenerationAvailable?: boolean;
       loadedResources: string[];

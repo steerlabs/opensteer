@@ -24,7 +24,7 @@ export async function localTabsFixture(
   const tabs = new TabStore();
   tabs.attachDeviceTabs(new DeviceTabs());
   const layout = { revision: 1, items: [] };
-  if (saved) tabs.deviceTabs!.restore(saved(f));
+  if (saved) tabs.restoreDeviceTabs(saved(f));
   else tabs.seed({ tabs: [], layout, complete: true });
   const snapshot = {
     deploymentId: f.deploymentId,

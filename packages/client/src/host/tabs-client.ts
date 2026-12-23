@@ -72,7 +72,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     },
     async closeTabs(tabIds) {
       const { type: _type, layout, ...result } = await send({ type: "tab.close", tabIds });
-      port.store.deviceTabs?.recordClosed(result.closed, layout);
+      port.store.updateDeviceTabs((d) => d.recordClosed(result.closed, layout));
       port.store.applyCommand({ layout });
       return result;
     },
@@ -120,7 +120,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
         groupId,
         ...(tabIds ? { tabIds } : {}),
       });
-      port.store.deviceTabs?.recordClosed(result.closed, layout);
+      port.store.updateDeviceTabs((d) => d.recordClosed(result.closed, layout));
       port.store.applyCommand({ layout });
       return result;
     },

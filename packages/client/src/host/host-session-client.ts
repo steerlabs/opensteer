@@ -1053,7 +1053,7 @@ export class HttpHostClient {
           saved: () => this.#savedTabs(options.savedTabs!.localRunnerId()),
           restore: ({ profiles, deviceId, ...tabs }) => {
             deviceTabs.deviceId ??= deviceId;
-            deviceTabs.restore(tabs);
+            this.#tabs.restoreDeviceTabs(tabs);
             if (!this.#snapshot.loadedResources.includes("browser-profile"))
               this.#update({ ...this.#snapshot, browserProfiles: profiles });
           },

@@ -6642,7 +6642,7 @@ describe("mobile offline attachment", () => {
         return write(path, content);
       });
       const tabs = host.getSnapshot().tabs;
-      tabs.deviceTabs!.close(ordered[0]!, tabs.get(ordered[0]!)!);
+      tabs.updateDeviceTabs((d) => d.close(ordered[0]!, tabs.get(ordered[0]!)!));
       host.flushSavedState();
       await entered.promise;
       const leaving =
@@ -6650,7 +6650,7 @@ describe("mobile offline attachment", () => {
           ? next.client.signOut(next.deploymentId)
           : next.client.remove(next.deploymentId);
       // The phone can't reach the Home to end the session there; here it ends all the same.
-      tabs.deviceTabs!.close(ordered[1]!, tabs.get(ordered[1]!)!);
+      tabs.updateDeviceTabs((d) => d.close(ordered[1]!, tabs.get(ordered[1]!)!));
       host.flushSavedState();
       release.resolve();
       await leaving.catch(() => undefined);

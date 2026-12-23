@@ -377,9 +377,9 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       if (action === "close") {
         for (const id of ids) home.put({ ...row, tabId: id });
         await act(() => phone.host.refresh());
-        for (const id of ids) phone.tabs.deviceTabs!.close(id, phone.tabs.get(id)!);
+        for (const id of ids) phone.tabs.updateDeviceTabs((d) => d.close(id, phone.tabs.get(id)!));
       } else {
-        for (const id of ids) phone.tabs.deviceTabs!.open({ ...row, tabId: id });
+        for (const id of ids) phone.tabs.updateDeviceTabs((d) => d.open({ ...row, tabId: id }));
       }
       phone.sync.mockClear();
       const gate = Promise.withResolvers<void>();
@@ -670,13 +670,15 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await phone.go(tabId, b);
     const next = await killed(phone, home);
     const gone = createId("browserProfile");
-    next.tabs.deviceTabs!.open(
-      TabSchema.parse({
-        ...next.tabs.get(tabId)!,
-        tabId: createLocalTabId(),
-        generation: undefined,
-        profile: { profileId: gone, name: "Gone" },
-      }),
+    next.tabs.updateDeviceTabs((d) =>
+      d.open(
+        TabSchema.parse({
+          ...next.tabs.get(tabId)!,
+          tabId: createLocalTabId(),
+          generation: undefined,
+          profile: { profileId: gone, name: "Gone" },
+        }),
+      ),
     );
     expect(next.tabs.strip.ordered).toHaveLength(2);
     await answered(next);

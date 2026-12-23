@@ -11,7 +11,7 @@ import {
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
-import type { DeviceTabs } from "./device-tabs.js";
+import type { DeviceTabs, SavedTabs } from "./device-tabs.js";
 import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
@@ -145,22 +145,26 @@ export class TabStore implements TabsReadModel {
 
   attachDeviceTabs(deviceTabs: DeviceTabs): DeviceTabs {
     this.deviceTabs = deviceTabs;
-    deviceTabs.bindStore(
-      this.#localPatches,
-      () => this.#complete,
-      () => this.#publish(),
-      (tabs, layout) => {
-        if ((this.#home & 3) !== 3)
-          this.#receiver.seed(
-            this.#home & 1 ? [...this.#receiver.rows.values()] : (tabs as Tab[]),
-            {
-              layout: this.#home & 2 ? (this.#receiver.meta?.layout ?? layout) : layout,
-            },
-          );
-        this.#publish();
-      },
-    );
     return deviceTabs;
+  }
+
+  updateDeviceTabs<T>(fn: (tabs: DeviceTabs) => T): T | undefined {
+    const tabs = this.deviceTabs;
+    if (!tabs) return undefined;
+    const result = fn(tabs);
+    if (tabs.hasPending()) this.#publish();
+    return result;
+  }
+
+  restoreDeviceTabs(saved: SavedTabs): void {
+    if (!this.deviceTabs) return;
+    this.deviceTabs.restore(saved);
+    if ((this.#home & 3) !== 3)
+      this.#receiver.seed(
+        this.#home & 1 ? [...this.#receiver.rows.values()] : (saved.tabs as Tab[]),
+        { layout: this.#home & 2 ? (this.#receiver.meta?.layout ?? saved.layout) : saved.layout },
+      );
+    this.#publish();
   }
 
   get pendingLocalCloseCount(): number {
@@ -698,7 +702,9 @@ export class TabStore implements TabsReadModel {
         authoritativeRows,
         this.#home & 2 ? authoritativeLayout : undefined,
         previous,
+        this.#complete,
         this.#localClosed,
+        this.#localPatches,
       ));
 
     const touched: TabId[] = [];
@@ -724,6 +730,7 @@ export class TabStore implements TabsReadModel {
     for (const id of touched) for (const listener of this.#tabs.get(id) ?? []) listener();
     if (structural) for (const listener of this.#structure) listener();
     if (structural || touched.length || status) for (const listener of this.#listeners) listener();
+    this.deviceTabs?.flushNotifications();
   }
   #status = { complete: false, syncing: true };
   #revision = 0;
