@@ -3899,6 +3899,15 @@ it("clears stored completion news on interrupted and unproven runs while keeping
 
   await migrateToLatest(database);
 
+  // Even without a catalog, the Run is proof this Home already used AI.
+  expect(
+    (
+      await database
+        .selectFrom("personalSettings")
+        .select("aiSetupDoneAt")
+        .executeTakeFirstOrThrow()
+    ).aiSetupDoneAt,
+  ).not.toBeNull();
   const threads = await database
     .selectFrom("threads")
     .select(["id", "latestRunCompletedAt", "latestDirectMessageAt"])
@@ -4037,3 +4046,31 @@ it("leaves one count of what waits, and has each app read its shell once more (0
   expect(after["pendingRequestCount"]).toBe(2);
   expect(after).not.toHaveProperty("needsYouCount");
 });
+
+it.each(["never", "ready", "previously ready", "history"])(
+  "backfills AI setup from %s (0257)",
+  async (evidence) => {
+    await startBefore("0259_ai_setup");
+    const person = await seedPersonalFixture(database, "/tmp/opensteer-ai-setup");
+    if (evidence === "history")
+      await sql`update personal_settings set execution_preferences=jsonb_set(execution_preferences,'{history}','[{}]')`.execute(
+        database,
+      );
+    if (evidence.includes("ready")) {
+      await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+      values('harness_0257',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+        database,
+      );
+      await sql`insert into harness_catalogs(environment_id,harness_instance_id,catalog,captured_at,last_ready_at,retained)
+      values(${person.environmentId},'harness_0257',${JSON.stringify({ status: evidence === "ready" ? "ready" : "failed" })},now(),${evidence === "ready" ? null : new Date()},false)`.execute(
+        database,
+      );
+    }
+    await migrateToLatest(database);
+    const row = await database
+      .selectFrom("personalSettings")
+      .select("aiSetupDoneAt")
+      .executeTakeFirstOrThrow();
+    expect(row.aiSetupDoneAt !== null).toBe(evidence !== "never");
+  },
+);

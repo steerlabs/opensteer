@@ -317,6 +317,15 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.continueOnMainComputer": {
+    family: "tasks",
+    scope: "task",
+    // It leaves the computer its files are on, or a Run there nobody saw stop: the person's word.
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.icon.set": {
     family: "tasks",
     scope: "task",
@@ -702,6 +711,14 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("name"),
+  },
+  "settings.aiSetup.finish": {
+    effect: "database",
+    family: "settings",
+    scope: "home",
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: home("ai-setup"),
   },
   "settings.idleCompaction.set": {
     family: "settings",
@@ -1154,6 +1171,14 @@ export const commandTable: CommandTable = {
     faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("main-computer"),
+  },
+  "mainComputer.change.notNow": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+    effect: "database",
   },
   "mainComputer.change.cancel": {
     family: "home",

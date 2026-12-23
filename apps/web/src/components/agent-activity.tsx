@@ -19,7 +19,6 @@ import {
   TraceLine,
   TraceRow,
   TraceTextScope,
-  replyPlaceChip,
   type TranscriptTextScope,
 } from "./trace.js";
 import {
@@ -117,6 +116,7 @@ import {
   justSent,
   messagePages,
   replyPlaces,
+  sameValue,
   threadActivityIndicator,
   turnByline,
   turnComputer,
@@ -183,7 +183,7 @@ import { readableMarkdown } from "./references/readable-markdown.js";
 import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icon.js";
 import { Popover } from "./popover.js";
-import { pageChip, sameChips, SurfaceChip, SurfaceChips } from "./surface-chips.js";
+import { PlaceChip, ReplyPlaces } from "./surface-chips.js";
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { usePopUps } from "./pop-up.js";
@@ -959,6 +959,9 @@ function TurnView({
   // The chips are the record of a turn that is done; while it works, its place is marked in the trace.
   const placesShown = !turn.continued && turnState(turn) === "settled";
   const placesUnderOutcome = placesShown && outcome && turn.reply === null;
+  const places = placesShown ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null;
+  // They lead the reply's own line of actions; without a last word they stand under the turn.
+  const placesInReply = places !== null && !placesUnderOutcome && turn.answerId !== undefined;
   return (
     <div className="turn" data-run-id={turn.runId ?? undefined}>
       {!turn.continued && turn.run?.executionChange ? (
@@ -970,17 +973,19 @@ function TurnView({
       ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
-      <TurnContent
-        fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
-        turn={turn}
-        reveal={reveal?.id ?? null}
-        live={live}
-      />
+      <ReplyUsed value={placesInReply ? places : null}>
+        <TurnContent
+          fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
+          turn={turn}
+          reveal={reveal?.id ?? null}
+          live={live}
+        />
+      </ReplyUsed>
       <AccessLines turn={turn} />
-      {placesShown && !placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
+      {placesInReply || placesUnderOutcome ? null : places}
       {renderTask?.(turn.assignments)}
       {turn.run && outcome ? <RunOutcome run={turn.run} /> : null}
-      {placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
+      {placesUnderOutcome ? places : null}
     </div>
   );
 }
@@ -1406,15 +1411,12 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
 function ReplySurfaces({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   const uses = useContext(TranscriptBrowserUses);
   const whole = useContext(ActivityOfTurn).get(turnKey)?.turn ?? turn;
-  const surfaces = useTabRead(
+  const places = useTabRead(
     useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => replyPlaces(whole, uses, sessions).map(replyPlaceChip),
-      [uses, whole],
-    ),
-    sameChips,
+    useCallback((tabs: TranscriptTabSource) => replyPlaces(whole, uses, tabs), [uses, whole]),
+    sameValue,
   );
-  return <SurfaceChips label="Pages and apps this reply used" surfaces={surfaces} />;
+  return <ReplyPlaces places={places} />;
 }
 
 /**
@@ -2210,6 +2212,9 @@ function SubagentMessage({
 
 /* ---- Messages ---- */
 
+/** What the turn used, for its last word to lead its line of actions with. */
+const ReplyUsed = createContext<ReactNode>(null);
+
 function Reply({
   copyable = false,
   message: preview,
@@ -2224,6 +2229,8 @@ function Reply({
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
   const visualTitle = visualMessageTitle(client, message);
+  const used = useContext(ReplyUsed);
+  const words = visualTitle === null && message.body.trim() !== "";
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
       <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
@@ -2238,9 +2245,10 @@ function Reply({
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
-        {copyable && !streaming && visualTitle === null && message.body.trim() ? (
+        {copyable && !streaming && (words || used !== null) ? (
           <div className="msg--assistant__marks">
-            <CopyMark label="Copy reply" text={message.body} />
+            {used}
+            {words ? <CopyMark label="Copy reply" text={message.body} /> : null}
           </div>
         ) : null}
       </div>
@@ -2642,18 +2650,15 @@ function MessagePages({ pages }: { pages: readonly BrowserPageContentPart[] }) {
 
 /** Each page as the message drawn names it, an opened message's whole list included. */
 function MessagePageChips({ pages }: { pages: readonly BrowserPageContentPart[] }) {
-  const chips = useTabRead(
+  const places = useTabRead(
     useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => messagePages(pages, sessions).map(pageChip),
-      [pages],
-    ),
-    sameChips,
+    useCallback((tabs: TranscriptTabSource) => messagePages(pages, tabs), [pages]),
+    sameValue,
   );
   return (
     <div aria-label="Pages included" className="msg--user__pages" role="group">
       {pages.map((part, index) => (
-        <SurfaceChip key={`${part.sessionId}:${part.tabId}`} surface={chips[index]!} withSite />
+        <PlaceChip key={`${part.sessionId}:${part.tabId}`} place={places[index]!} />
       ))}
     </div>
   );
@@ -2668,27 +2673,33 @@ function MessagePlaces({
   if (places.length === 0) return null;
   return (
     <div aria-label="Places included" className="msg--user__pages" role="group">
-      {places.map((part) => (
-        <SurfaceChip
-          key={
-            part.type === "phone"
-              ? `${part.machineId}:${part.display}`
-              : `${part.machineId}:${part.app.bundleId}`
-          }
-          surface={{
-            acting: false,
-            destination: null,
-            ended: false,
-            key:
-              part.type === "phone"
-                ? `phone:${part.machineId}`
-                : `app:${part.machineId}:${part.app.bundleId}`,
-            site: null,
-            title: part.name,
-            ...(part.type === "phone" ? { phone: true as const } : { app: part.app }),
-          }}
-        />
-      ))}
+      {places.map((part) => {
+        const key =
+          part.type === "phone"
+            ? `phone:${part.machineId}:${part.display}`
+            : `app:${part.machineId}:${part.app.bundleId}`;
+        return (
+          <PlaceChip
+            key={key}
+            naming
+            place={{
+              destination: null,
+              icon:
+                part.type === "phone"
+                  ? { kind: "phone" }
+                  : {
+                      bundleId: part.app.bundleId,
+                      kind: "app",
+                      machineId: part.machineId,
+                      name: part.name,
+                    },
+              key,
+              site: null,
+              title: part.name,
+            }}
+          />
+        );
+      })}
     </div>
   );
 }

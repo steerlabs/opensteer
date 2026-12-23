@@ -461,15 +461,7 @@ function changes(personalLinux: boolean): NativeSettingsSection {
       {
         key: "changes",
         kind: "text",
-        label: cloudWords(
-          phoneOffersCloudComputer
-            ? personalLinux
-              ? "cloud.personal.changes"
-              : "cloud.changes.detail"
-            : personalLinux
-              ? "cloud.personal.changes.app"
-              : "cloud.changes.detail.app",
-        ),
+        label: cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail"),
       },
     ],
   };

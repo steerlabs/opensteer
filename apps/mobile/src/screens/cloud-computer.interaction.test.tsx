@@ -277,10 +277,10 @@ describe("Opensteer Cloud Computer on the phone", () => {
     ]);
     expect(shown.join(" ")).not.toContain("$");
     expect(shown.join(" ")).toContain(
-      "Tasks and automations assigned to your computer still need it awake.",
+      "Only those that work with files on your computer need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",
@@ -711,7 +711,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
       confirmation: `DELETE:${mockCloudComputerId}`,
     });
     await vi.waitFor(() =>
-      expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
+      expect(section("deleted")?.footer?.text).toBe(
+        "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+      ),
     );
   });
 
@@ -836,9 +838,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       };
       // Where the Cloud Computer is offered, the shared words stay.
       await open("ready", { account: pending() });
-      expect(section("status")?.footer?.text).toBe(
-        "Deleting. Waiting for Stripe to end the subscription.",
-      );
+      expect(section("status")?.footer?.text).toBe("Deleting. This can take a few minutes.");
       act(() => root?.unmount());
       await withoutOffer(async () => {
         await open("ready", { account: pending() });
@@ -877,7 +877,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
         await open("ready");
         await press(row("power", "delete"));
         expect(section("delete", state.sheet)?.footer?.text).toBe(
-          "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
+          "Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. Copies are gone for good within three days. This can’t be undone.",
         );
         expect(shown()).not.toMatch(/Stripe|subscription|refund/u);
         const word = row("delete", "word", state.sheet);
@@ -885,7 +885,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
         await act(async () => word.onChange("delete"));
         await press(row("delete", "confirm", state.sheet));
         await vi.waitFor(() =>
-          expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
+          expect(section("deleted")?.footer?.text).toBe(
+            "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+          ),
         );
         expect(state.page!.sections.map((candidate) => candidate.key)).toEqual(["deleted"]);
         expect(shown()).not.toMatch(/Not available yet|Works while your computer sleeps/u);

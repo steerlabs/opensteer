@@ -254,14 +254,13 @@ await test("the Account fixture's public-looking address is local on Linux and f
   assert.match(route.add, /getent ahostsv4 host\.lima\.internal/u);
 });
 
-await test("the managed proof claims through the Account and never signs in with a password", () => {
+await test("the managed proof waits for each Home to ask its Account and never signs in with a password", () => {
   const verifier = readFileSync(resolve(import.meta.dirname, "verify-home-deployment.mjs"), "utf8");
   const managed = verifier.slice(verifier.indexOf("async function managedProof("));
   const body = managed.slice(0, managed.indexOf("\nfunction prepareBuilder("));
   assert.doesNotMatch(body, /auth\.password\.signIn|auth\.setup\.(exchange|claim)/u);
   assert.match(body, /managedHome: \{ cloudComputerId/u);
-  assert.match(body, /accountClaim\(api, generations\[0\]/u);
-  assert.match(body, /accountClaim\(restoredApi, generations\[1\]/u);
+  assert.match(body, /await claimed\(\)/u);
 });
 
 await test("Colima test input keeps whitespace, quotes and shell metacharacters literal", () => {
@@ -1071,7 +1070,7 @@ await test("production Host parses file-only enrollment and Account credentials 
   assert.equal(config.managedHome?.oidc.clientSecret, secret);
 });
 
-await test("the managed scheduler enables the update timer from install, with or without a feed", (t) => {
+await test("the managed scheduler enables the update timer from install, whatever its config names", (t) => {
   const temp = mkdtempSync(resolve(tmpdir(), "home-schedule-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const units = resolve(temp, "units");
@@ -1085,7 +1084,7 @@ await test("the managed scheduler enables the update timer from install, with or
       encoding: "utf8",
     });
   const updateTimer = resolve(units, "opensteer-home-proof-update.timer");
-  // A managed Home asks its account for its feed at each check, so it has the timer either way.
+  // A managed Home asks its account for its release at each check, so it has the timer either way.
   for (const content of [
     "OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://release.example.test/home/stable.json'\n",
     "",
@@ -1118,12 +1117,12 @@ await test("the managed scheduler enables the update timer from install, with or
   assert.doesNotMatch(run(), /backup/u);
 });
 
-await test("managed update feed refuses nonpublic addresses, including mixed DNS answers, before curl", () => {
+await test("a managed Home fetches its installer from no nonpublic address, mixed DNS answers included", () => {
   const script = `source deploy/home/common.sh
     curl() { exit 90; }
-    fetch_manifest "$1" /dev/null true`;
+    fetch_recipe "$1" ${"a".repeat(64)} /nonexistent true`;
   for (const address of ["127.0.0.1", "localhost", "10.0.0.1", "169.254.169.254"]) {
-    const refused = spawnSync("bash", ["-c", script, "feed", `https://${address}/manifest.json`], {
+    const refused = spawnSync("bash", ["-c", script, "recipe", `https://${address}/installer.sh`], {
       encoding: "utf8",
     });
     assert.equal(refused.status, 1, address);
@@ -1143,7 +1142,7 @@ import socket
 socket.getaddrinfo = lambda *args, **kwargs: [(0, 0, 0, '', ('1.1.1.1', 443)), (0, 0, 0, '', ('${address}', 443))]
 ${source}
 `,
-        "https://feed.example.test/manifest.json",
+        "https://releases.example.test/installer.sh",
       ],
       { encoding: "utf8" },
     );
@@ -1152,19 +1151,19 @@ ${source}
   }
 });
 
-await test("managed update fetch pins the checked address and disables proxy overrides", () => {
+await test("a managed Home fetches its installer from the address it checked, past any proxy", () => {
   const args = execFileSync(
     "bash",
     [
       "-c",
       `source deploy/home/common.sh
-    curl() { printf '%s\n' "$@"; }
-    fetch_manifest https://1.1.1.1:8443/manifest.json /dev/null true`,
+    curl() { printf '%s\n' "$@"; exit; }
+    fetch_recipe https://1.1.1.1:8443/installer.sh ${"a".repeat(64)} /nonexistent true`,
     ],
     { encoding: "utf8" },
   ).split("\n");
   assert.equal(args[0], "-q");
   assert.equal(args[args.indexOf("--resolve") + 1], "1.1.1.1:8443:1.1.1.1");
   assert.equal(args[args.indexOf("--noproxy") + 1], "*");
-  assert.equal(args[args.indexOf("--") + 1], "https://1.1.1.1:8443/manifest.json");
+  assert.equal(args[args.indexOf("--") + 1], "https://1.1.1.1:8443/installer.sh");
 });

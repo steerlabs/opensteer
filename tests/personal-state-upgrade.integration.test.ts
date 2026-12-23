@@ -45,9 +45,13 @@ import {
   uiSelectionMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
+  workFollowsMainComputerMigrationName,
+  waitingCloudComputerMigrationName,
+  aiSetupMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
+import { findPersonalSettings } from "../packages/database/src/personal-settings-store.js";
 import {
   liveRequest,
   testModelSelection,
@@ -434,6 +438,9 @@ test("carries a person's work from a database the released Home last migrated th
       backgroundWorkMigrationName,
       taskListMigrationName,
       "0256_task_history",
+      workFollowsMainComputerMigrationName,
+      waitingCloudComputerMigrationName,
+      aiSetupMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
@@ -597,6 +604,9 @@ test("carries a person's work from a database the released Home last migrated th
           order by 1`.execute(database)
       ).rows.map(({ column }) => column),
     ).toEqual(["runner_enrollments.ephemeral", "runners.ephemeral"]);
+
+    // An AI has worked here, so no app offers this person AI setup again.
+    expect((await findPersonalSettings(database))?.aiSetup).toBe("done");
 
     // A person's own task, Run and Request load through the current stores.
     const store = new OpensteerStore(database);

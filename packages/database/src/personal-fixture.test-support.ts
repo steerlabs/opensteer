@@ -81,7 +81,7 @@ export async function seedPersonalOwnerResources(
   // This schema alone: a released Home's fixture stands beside today's.
   const { rows } = await sql<{ current: boolean }>`select exists (
     select from information_schema.columns where table_schema = current_schema()
-      and table_name = 'integration_connections' and column_name = 'computer_rule') as current`.execute(
+      and table_name = 'personal_settings' and column_name = 'ai_setup_done_at') as current`.execute(
     database,
   );
   if (rows[0]?.current) await initializePersonalSettings(database, input.userId, agentHome);

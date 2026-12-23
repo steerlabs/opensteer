@@ -291,6 +291,7 @@ export const HostCapabilitySchema = z.enum([
    * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
    */
   "usage-limit-recovery-v1",
+  "ai-setup-v1",
   "restore-resume-v1",
   /**
    * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it
@@ -300,6 +301,11 @@ export const HostCapabilitySchema = z.enum([
    * `runId` on `thread.inputQueue.resume`.
    */
   "message-execution-v1",
+  /**
+   * Tasks and automations follow the main computer when it changes: `mainComputer.change.preview`
+   * says how many, and `thread.continueOnMainComputer` takes one along that stayed.
+   */
+  "work-follows-main-computer-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

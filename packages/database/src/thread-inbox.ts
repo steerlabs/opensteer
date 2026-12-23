@@ -4536,18 +4536,22 @@ async function startRunOnTaskChoice(
     )?.harnessInstanceId;
   const accounts = await transaction
     .selectFrom("harnessInstances")
-    .select(["id", "driverKind"])
+    .select(["id", "driverKind", "environmentId"])
     .where("id", "in", [previousAccount ?? thread.harnessInstanceId, thread.harnessInstanceId])
     .execute();
   // A forked or rewound task has no session to hand over: its first Run on the same AI is no change.
   if (!session && (previousAccount ?? thread.harnessInstanceId) === thread.harnessInstanceId)
     return { run: started };
+  const from = accounts.find((a) => a.id === previousAccount);
+  const to = accounts.find((a) => a.id === thread.harnessInstanceId);
   return {
     run: started,
     executionChange: {
       kind: "handoff",
-      from: accounts.find((a) => a.id === previousAccount)?.driverKind ?? null,
-      to: accounts.find((a) => a.id === thread.harnessInstanceId)?.driverKind ?? null,
+      from: from?.driverKind ?? null,
+      to: to?.driverKind ?? null,
+      // Accounts are a computer's own, and a task leaves its computer only for the main one.
+      ...(from && to && from.environmentId !== to.environmentId ? { toMainComputer: true } : {}),
     },
     ...(returnedAfter === undefined ? {} : { returnedAfter }),
   };

@@ -41,6 +41,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.triggerRevision === next.triggerRevision &&
       previous.user === next.user &&
       previous.threadRenameAvailable === next.threadRenameAvailable &&
+      previous.workFollowsMainComputerAvailable === next.workFollowsMainComputerAvailable &&
       previous.taskMarksAvailable === next.taskMarksAvailable &&
       previous.messageExecutionAvailable === next.messageExecutionAvailable &&
       previous.harnessUpdateAvailable === next.harnessUpdateAvailable &&

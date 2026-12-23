@@ -47,6 +47,8 @@ vi.mock("./hosted-frame-host.js", () => ({
           loading: true,
           documentId: true,
           history: !!wire.history(),
+          find: true,
+          print: true,
           ...(initial ? { frontTab: true } : {}),
         },
       });
@@ -162,9 +164,19 @@ it("restores a hosted page in the workspace without activating runtime media or 
   expect(document.body.innerHTML).not.toContain("door=once");
   expect(page.querySelector("img[src='https://example.org/icon']")).toBeNull();
   expect(page.querySelector("[aria-label='Find in page']")).toBeNull();
-  expect(page.querySelector("[aria-label='Print']")).toBeNull();
+  expect(page.querySelector(".browser-toolbar")!.textContent).not.toMatch(/Find|Print/);
   await click(element('[data-browser-tab="' + tabId + '"] [aria-label="Reload page"]'));
   expect(wire.post).toHaveBeenCalledWith({ t: "reload", tabId: "one" });
+});
+
+it("opens Find from the page's own shortcut, also outside the desktop app", async () => {
+  const { page } = await hostedWorkspace();
+  await act(async () =>
+    receive({ t: "key", key: "f", code: "KeyF", mods: ["cmd"], repeat: false }),
+  );
+  await typeInto(element<HTMLInputElement>("[aria-label='Find in page']"), "word");
+  expect(wire.post).toHaveBeenCalledWith({ t: "find", text: "word", forward: true });
+  expect(page.querySelector("[aria-label='Find in page']")).not.toBeNull();
 });
 
 it("says that the browser is opening while another one is awaited, though its tabs are known", async () => {

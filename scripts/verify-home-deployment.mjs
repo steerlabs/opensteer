@@ -45,7 +45,6 @@ const [
   {
     CloudComputerBootResponseSchema,
     CloudComputerSnapshotBootSchema,
-    managedHomeClaimPath,
     managedHomeClaimReceiptSigningBytes,
   },
   { MediaLinkClient },
@@ -78,7 +77,6 @@ const suffix = randomBytes(5).toString("hex");
 const project = `opensteer-home-proof-${suffix}`;
 const managedProject = `${project}-managed`;
 const diskProject = `${project}-disk`;
-const replacementProject = `${project}-replacement`;
 // A self-hosted Home with its units, through every kind of update (updatesProof).
 const updatesProject = `${project}-updates`;
 const updatesHostname = `updates-${suffix}.test`;
@@ -205,10 +203,9 @@ function vmAsync(command, { managed = false, timeout = 600_000 } = {}) {
   });
 }
 
-/** The Compose project of each proof Home: false, true (legacy managed), "disk", "replacement" or "updates". */
+/** The Compose project of each proof Home: false, true (legacy managed), "disk" or "updates". */
 function homeName(managed) {
   if (managed === "disk") return diskProject;
-  if (managed === "replacement") return replacementProject;
   if (managed === "updates") return updatesProject;
   return managed ? managedProject : project;
 }
@@ -839,17 +836,17 @@ async function waitForHarnessCatalog(api, cookie, ca, environmentId, harnessInst
         try {
           const frame = JSON.parse(data.toString());
           if (frame.type !== "host.resource") return;
-          if (frame.reply)
-            expectStatus(
-              await rpc(
-                api,
-                "harness.catalog.refresh",
-                { environmentId, harnessInstanceId },
-                cookie,
-              ),
-              200,
+          if (frame.reply) {
+            const refreshed = await rpc(
+              api,
+              "harness.catalog.refresh",
+              { environmentId, harnessInstanceId },
+              cookie,
             );
-          else if (!("harness-catalog" in frame.revisions)) return;
+            // The engine became ready while it was being read: its new catalog follows as a frame.
+            if (refreshed.json?.error?.reason !== "harness-catalog-stale-read")
+              expectStatus(refreshed, 200);
+          } else if (!("harness-catalog" in frame.revisions)) return;
           const catalog = expectStatus(
             await readRpc(
               api,
@@ -1226,28 +1223,25 @@ async function managedProof(directory, shipped, managed) {
   };
   const accountSubject = `acct_${randomUUID()}`;
   const owner = { email, displayName: "Home Proof Owner", emailVerified: true };
-  const hostCredential = `osc_${randomBytes(32).toString("base64url")}`;
+  const newHostCredential = () => `osc_${randomBytes(32).toString("base64url")}`;
+  let hostCredential = newHostCredential();
+  /** The epoch the Home last renewed its lease with. */
+  let leaseEpoch = 0;
   const linkGeneration = randomBytes(32).toString("base64url");
-  // A replacement is a new generation with its own OIDC client, as the Account issues it.
-  const generations = [1, 2].map((generation) => ({
-    generation,
-    oidc: {
-      clientId: `occ_${randomUUID()}`,
-      clientSecret: `ocs_${randomBytes(32).toString("base64url")}`,
-    },
-  }));
-  const homeCredentials = (authorization) =>
-    generations.find(
-      ({ oidc }) =>
-        authorization ===
-        `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
-    );
+  const oidc = {
+    clientId: `occ_${randomUUID()}`,
+    clientSecret: `ocs_${randomBytes(32).toString("base64url")}`,
+  };
+  const isHome = (authorization) =>
+    authorization ===
+    `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`;
+  /** The Home's claim receipt, and whether the Home was told that it is recorded. */
+  let claim;
   const codes = new Map();
   const accessTokens = new Set();
 
   const release = (managedRelease ??= { version, images: managedImages() });
   const token = randomBytes(32).toString("base64url");
-  const replacementToken = randomBytes(32).toString("base64url");
   const setupToken = randomBytes(32).toString("base64url");
   const setupCodeDigest = createHash("sha256").update(setupToken).digest("hex");
   const cloudComputerId = `cc_${randomUUID()}`;
@@ -1262,13 +1256,6 @@ async function managedProof(directory, shipped, managed) {
         accessKeyId: backupFixture.accessKeyId,
         secretAccessKey: backupFixture.secretAccessKey,
       };
-  const feedAddress = `11.${Number.parseInt(suffix.slice(0, 2), 16)}.${Number.parseInt(suffix.slice(2, 4), 16)}.${Number.parseInt(suffix.slice(4, 6), 16)}`;
-  const feedDirectory = `${vmDirectory}/update-feed`;
-  const feedServer = `opensteer-home-feed-${suffix}`;
-  const feedPort = bind + 2;
-  const feedUrl = `https://${feedAddress}:${feedPort}/manifest.json`;
-  let feedAddressAdded = false;
-  let feedServerAttempted = false;
   const unit = homeName(managed);
   let bootRequests = 0;
   let releaseFeedRequests = 0;
@@ -1278,8 +1265,6 @@ async function managedProof(directory, shipped, managed) {
   const browserId = randomUUID();
   const leaseStarts = new Map();
   let interruptRenewal = false;
-  let snapshotId;
-  let replacementCompleted = false;
   const app = Fastify({ https: { key: readFileSync(key), cert: readFileSync(certificate) } });
   app.setErrorHandler((error, _request, reply) => {
     if (!(error instanceof ControlPlaneError)) throw error;
@@ -1300,6 +1285,7 @@ async function managedProof(directory, shipped, managed) {
       interruptRenewal = false;
       throw new ControlPlaneError("unavailable", "Temporary Account outage during restart");
     }
+    leaseEpoch = body.epoch;
     if (body.leaseStart && !leaseStarts.has(body.leaseStart))
       leaseStarts.set(body.leaseStart, leaseStarts.size + 1);
     const leaseGeneration = body.leaseGeneration ?? leaseStarts.get(body.leaseStart);
@@ -1325,8 +1311,7 @@ async function managedProof(directory, shipped, managed) {
       async boot(id, input, acceptsSnapshots) {
         assert.equal(id, cloudComputerId);
         assert.equal(input.hostname, managedHostname);
-        const replacing = input.bootstrapToken === replacementToken && snapshotId;
-        if (replacing ? replacementCompleted : input.bootstrapToken !== token || identity)
+        if (input.bootstrapToken !== token || identity)
           throw new ControlPlaneError(
             "unauthorized",
             "Invalid or expired Cloud Computer bootstrap token",
@@ -1339,26 +1324,14 @@ async function managedProof(directory, shipped, managed) {
         return schema.parse({
           hostname: managedHostname,
           accountOrigin,
-          setupCodeDigest: replacing ? "e".repeat(64) : setupCodeDigest,
-          managedHome: { cloudComputerId, ...generations[replacing ? 1 : 0] },
-          ...(replacing ? { restoreSnapshot: snapshotId } : {}),
-          ipv6Enabled: false,
+          setupCodeDigest,
+          managedHome: { cloudComputerId, generation: 1, oidc },
           release,
-          releaseManifestUrl: feedUrl,
           ...(disk ? { storage: "disk-snapshots" } : { backup: legacyBackup }),
         });
       },
       async bootComplete(id, input) {
         assert.equal(id, cloudComputerId);
-        if (input.bootstrapToken === replacementToken) {
-          assert.equal(input.hostname, managedHostname);
-          assert.ok(snapshotId);
-          assert.deepEqual(input.identity, identity);
-          for (const service of ["postgres", ...deployed])
-            assert.equal(health(service, "replacement"), "running/healthy");
-          replacementCompleted = true;
-          return;
-        }
         assert.deepEqual(
           { hostname: input.hostname, bootstrapToken: input.bootstrapToken },
           { hostname: managedHostname, bootstrapToken: token },
@@ -1371,19 +1344,19 @@ async function managedProof(directory, shipped, managed) {
         if (completeRequests === 1)
           throw new ControlPlaneError("unavailable", "Lost completion acknowledgement");
       },
-      // The account's release feed: the feed's address and the installer it pins with it.
+      // The release the account names: the one this Home was installed with.
       async releaseFeedForHome(id, authorization) {
         releaseFeedRequests++;
         assert.equal(id, cloudComputerId);
-        assert.ok(homeCredentials(authorization), "Release feed without the Home's credentials");
+        assert.ok(isHome(authorization), "Release feed without the Home's credentials");
         return {
-          releaseManifestUrl: feedUrl,
+          release,
           recipe: { url: spec.installerUrl, sha256: spec.installerSha256 },
         };
       },
       async reportBackupForHome(id, authorization) {
         assert.equal(id, cloudComputerId);
-        assert.ok(homeCredentials(authorization), "Backup report without the Home's credentials");
+        assert.ok(isHome(authorization), "Backup report without the Home's credentials");
       },
     },
     authenticator: {
@@ -1395,6 +1368,22 @@ async function managedProof(directory, shipped, managed) {
       throw Error("Unexpected provisioner route");
     },
     stripeWebhookSecret: "fixture",
+    // Each Home asks whose it is, once its boot-complete is recorded.
+    claims: {
+      async offer(id, authorization, envelope) {
+        asking(id, authorization, envelope);
+        return claim?.recorded ? null : claimFor(envelope);
+      },
+      async record(id, authorization, envelope, receipt) {
+        asking(id, authorization, envelope);
+        assertReceipt(envelope, receipt);
+        const first = claim;
+        claim = { receipt, recorded: Boolean(first) };
+        // Asked again after a lost answer, the Home gives its first receipt.
+        if (!first) throw new ControlPlaneError("unavailable", "Lost claim receipt");
+        assert.deepEqual(receipt, first.receipt);
+      },
+    },
   });
   // The Account's OIDC provider for this Home's client, as the Host's sign-in reads it.
   app.addContentTypeParser(
@@ -1418,15 +1407,13 @@ async function managedProof(directory, shipped, managed) {
   }));
   app.get("/api/auth/oauth2/authorize", async (request, reply) => {
     const query = request.query;
-    const client = generations.find(({ oidc }) => oidc.clientId === query.client_id);
-    assert.ok(client, "Authorization for an unknown OIDC client");
+    assert.equal(query.client_id, oidc.clientId, "Authorization for an unknown OIDC client");
     assert.equal(query.response_type, "code");
     assert.equal(query.code_challenge_method, "S256");
     assert.equal(new URL(query.redirect_uri).origin, `https://${managedHostname}`);
     const code = randomBytes(24).toString("base64url");
     codes.set(code, {
       challenge: query.code_challenge,
-      clientId: query.client_id,
       redirectUri: query.redirect_uri,
     });
     const callback = new URL(query.redirect_uri);
@@ -1435,14 +1422,12 @@ async function managedProof(directory, shipped, managed) {
     return reply.redirect(callback.href, 302);
   });
   app.post("/api/auth/oauth2/token", async (request, reply) => {
-    const client = homeCredentials(request.headers.authorization);
     const body = request.body;
     const issued = codes.get(body.code);
     codes.delete(body.code);
     if (
-      !client ||
+      !isHome(request.headers.authorization) ||
       !issued ||
-      issued.clientId !== client.oidc.clientId ||
       issued.redirectUri !== body.redirect_uri ||
       createHash("sha256").update(String(body.code_verifier)).digest("base64url") !==
         issued.challenge
@@ -1468,13 +1453,21 @@ async function managedProof(directory, shipped, managed) {
   const accountRoute = accountFixtureRoute(target, accountAddress, accountPort);
   let accountRouted = false;
 
-  /** The Account claims a ready Home once per generation with its signed assertion. */
-  async function accountClaim(api, managedHome, setupCode) {
-    const discovered = expectStatus(
-      await api("/.well-known/opensteer", { negotiation: false }),
-      200,
-    ).json.authority;
-    const document = verifyHostDiscoveryEnvelope(discovered);
+  function asking(id, authorization, envelope) {
+    assert.equal(id, cloudComputerId);
+    assert.ok(isHome(authorization), "A claim without the Home's credentials");
+    const document = verifyHostDiscoveryEnvelope(envelope);
+    if (!identity) throw new ControlPlaneError("unauthorized", "This Home has not booted yet");
+    assert.equal(document.canonicalOrigin, `https://${managedHostname}`);
+    assert.deepEqual(identity, {
+      deploymentId: document.deploymentId,
+      hostKeyFingerprint: hostKeyFingerprint(envelope.publicKey.spki),
+    });
+  }
+
+  /** The Account's signed assertion of whose Home this is, with the setup code it sealed. */
+  async function claimFor(envelope) {
+    const document = verifyHostDiscoveryEnvelope(envelope);
     const issuedAt = Math.floor(Date.now() / 1_000);
     const assertion = await new SignJWT({
       tokenUse: "opensteer-managed-home-claim",
@@ -1482,9 +1475,9 @@ async function managedProof(directory, shipped, managed) {
         canonicalOrigin: document.canonicalOrigin,
         deploymentId: document.deploymentId,
         hostInstanceId: document.hostInstanceId,
-        hostKeyFingerprint: hostKeyFingerprint(discovered.publicKey.spki),
+        hostKeyFingerprint: hostKeyFingerprint(envelope.publicKey.spki),
       },
-      claim: { cloudComputerId, generation: managedHome.generation },
+      claim: { cloudComputerId, generation: 1 },
       owner,
       link: {
         generation: linkGeneration,
@@ -1499,33 +1492,35 @@ async function managedProof(directory, shipped, managed) {
       .setExpirationTime(issuedAt + 120)
       .setJti(`mhc_${randomUUID()}`)
       .sign(accountKeys.privateKey);
-    const claimed = expectStatus(
-      await api(managedHomeClaimPath, {
-        body: { schemaVersion: 1, setupCode, assertion, hostCredential },
-        negotiation: false,
-      }),
-      200,
-    ).json;
-    assert.equal(claimed.publicKey.spki, discovered.publicKey.spki);
+    return { schemaVersion: 1, setupCode: setupToken, assertion, hostCredential };
+  }
+
+  function assertReceipt(envelope, receipt) {
+    assert.equal(receipt.publicKey.spki, envelope.publicKey.spki);
     assert.ok(
       verify(
         null,
-        managedHomeClaimReceiptSigningBytes(claimed.document),
+        managedHomeClaimReceiptSigningBytes(receipt.document),
         createPublicKey({
-          key: Buffer.from(claimed.publicKey.spki, "base64url"),
+          key: Buffer.from(receipt.publicKey.spki, "base64url"),
           format: "der",
           type: "spki",
         }),
-        Buffer.from(claimed.signature, "base64url"),
+        Buffer.from(receipt.signature, "base64url"),
       ),
       "The Home's claim receipt signature does not verify",
     );
-    assert.deepEqual(claimed.document.claim, {
-      cloudComputerId,
-      generation: managedHome.generation,
-    });
-    assert.equal(claimed.document.account.subject, accountSubject);
-    return claimed;
+    assert.deepEqual(receipt.document.claim, { cloudComputerId, generation: 1 });
+    assert.equal(receipt.document.account.subject, accountSubject);
+  }
+
+  /** Waits until the Home took its owner and its receipt is recorded. */
+  async function claimed() {
+    for (let n = 0; n < 240; n++) {
+      if (claim?.recorded) return;
+      await delay(500);
+    }
+    assert.fail("This Home did not take its owner");
   }
 
   /** The owner signs in through the Account's OIDC provider, as a browser would. */
@@ -1571,8 +1566,6 @@ async function managedProof(directory, shipped, managed) {
     // Marked first, so a route added in part is still removed.
     accountRouted = true;
     vm(accountRoute.add);
-    vm(`ip address add ${feedAddress}/32 dev lo`);
-    feedAddressAdded = true;
     vm(
       `
       install -d -m 0700 ${quote(vmDirectory)}
@@ -1606,12 +1599,7 @@ async function managedProof(directory, shipped, managed) {
       deploymentId: document.deploymentId,
       hostKeyFingerprint: hostKeyFingerprint(authority.publicKey.spki),
     });
-    const config = expectStatus(await rpc(api, "auth.config"), 200).data;
-    assert.equal(config.setupState, "required");
-    // The Account claims the Home with the setup code it sealed and its signed assertion.
-    const claim = await accountClaim(api, generations[0], setupToken);
-    assert.ok(claim);
-    assert.deepEqual(await accountClaim(api, generations[0], setupToken), claim);
+    await claimed();
     assert.equal(expectStatus(await rpc(api, "auth.config"), 200).data.setupState, "complete");
     const owner = await accountSignIn(api);
 
@@ -1634,12 +1622,12 @@ async function managedProof(directory, shipped, managed) {
       { managed, allowFailure: true },
     );
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /only from the Account feed/u);
-    const runnerIdentity = (target = managed) =>
+    assert.match(refused.stderr, /only to the release their Opensteer account names/u);
+    const runnerIdentity = () =>
       JSON.parse(
         docker([
           "exec",
-          container("runner", target),
+          container("runner", managed),
           "node",
           "-e",
           "const { runnerId, environmentId } = require('/var/lib/opensteer/identity.json'); console.log(JSON.stringify({runnerId, environmentId}));",
@@ -1648,10 +1636,10 @@ async function managedProof(directory, shipped, managed) {
     const enrolled = runnerIdentity();
     // What a person's agents would leave on this computer. Its browser is hosted, not here.
     const saved = "/var/lib/opensteer/persistence-proof";
-    const saveInRunner = (target) =>
+    const saveInRunner = () =>
       docker([
         "exec",
-        container("runner", target),
+        container("runner", managed),
         "sh",
         "-ec",
         'printf "%s" "$1" > "$2"',
@@ -1659,7 +1647,7 @@ async function managedProof(directory, shipped, managed) {
         cloudComputerId,
         saved,
       ]);
-    const savedInRunner = (target) => docker(["exec", container("runner", target), "cat", saved]);
+    const savedInRunner = () => docker(["exec", container("runner", managed), "cat", saved]);
     const refusedBackup = vm("operator backup", { managed, allowFailure: true });
     assert.notEqual(refusedBackup.status, 0);
     assert.match(refusedBackup.stderr, /back up automatically through the Opensteer Account/u);
@@ -1693,7 +1681,7 @@ async function managedProof(directory, shipped, managed) {
         assert.equal(leaseStarts.size, startCount, "Home did not renew its own Account lease");
       }
       await waitForAccount(1, 0);
-      saveInRunner(managed);
+      saveInRunner();
       const beforeRestart = placementReads;
       interruptRenewal = true;
       checked(await vmAsync(`systemctl restart ${unit}.service`, { managed }), "restart disk Home");
@@ -1702,7 +1690,7 @@ async function managedProof(directory, shipped, managed) {
       await waitForAccount(2, beforeRestart);
       assert.equal(interruptRenewal, false);
       assert.deepEqual(runnerIdentity(), enrolled);
-      assert.equal(savedInRunner(managed), cloudComputerId);
+      assert.equal(savedInRunner(), cloudComputerId);
       const resumed = expectStatus(
         await api("/v1/auth/session", { cookie: owner.cookie }),
         200,
@@ -1713,37 +1701,46 @@ async function managedProof(directory, shipped, managed) {
       assert.equal(hostKeyFingerprint(discovery.publicKey.spki), identity.hostKeyFingerprint);
       assert.equal(bootRequests, 2);
       assert.equal(completeRequests, 2);
+
+      // This disk again, as a provider's snapshot would bring it back. Its Account gives this
+      // machine alone the next epoch and a new credential; the Home takes both before it starts.
+      await vmAsync(`systemctl stop ${unit}.service`, { managed });
+      const beforeRestore = placementReads;
+      const epoch = leaseEpoch + 1;
+      hostCredential = newHostCredential();
+      const credential = `${vmDirectory}/fence/host.credential`;
+      checked(
+        await vmAsync(
+          `install -d -m 0700 ${quote(`${vmDirectory}/fence`)}
+          printf '%s' ${quote(hostCredential)} > ${quote(credential)}
+          "$OPENSTEER_HOME_DIR/current/managed-adopt.sh" restored ${epoch} ${quote(credential)}
+          test ! -e ${quote(`${vmDirectory}/fence/run`)}
+          systemctl start ${unit}.service`,
+          { managed },
+        ),
+        "ready the restored disk Home",
+      );
+      await waitForSystemd(`${unit}.service`, completed, "active", managed);
+      managedState();
+      // The former credential opens nothing at the Account any more, so this read is the fence's.
+      await waitForAccount(3, beforeRestore);
+      assert.equal(leaseEpoch, epoch);
+      assert.deepEqual(runnerIdentity(), enrolled);
+      assert.equal(savedInRunner(), cloudComputerId);
+      const restored = expectStatus(await api("/.well-known/opensteer"), 200).json.authority;
+      assert.equal(verifyHostDiscoveryEnvelope(restored).deploymentId, identity.deploymentId);
+      const restoredOwner = await accountSignIn(api);
+      assert.equal(restoredOwner.data.session.user.id, owner.data.session.user.id);
       return;
     }
-    const feedCertificate = `${feedDirectory}/certificate.pem`;
-    feedServerAttempted = true;
-    vm(
-      `
-      install -d -m 0700 ${quote(feedDirectory)}
-      cd ${quote(feedDirectory)}
-      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout key.pem -out certificate.pem \
-        -subj /CN=${feedAddress} -addext subjectAltName=IP:${feedAddress} 2>/dev/null
-      printf 'HTTP/1.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n%s' ${quote(JSON.stringify(manifest))} > manifest.json
-      systemd-run --quiet --unit=${feedServer} --working-directory=${quote(feedDirectory)} \
-        openssl s_server -quiet -accept ${feedAddress}:${feedPort} -cert certificate.pem -key key.pem -HTTP
-      for attempt in {1..50}; do
-        if ss -Hltn 'sport = :${feedPort}' | grep -Fq ${feedAddress}; then exit 0; fi
-        sleep 0.1
-      done
-      exit 1`,
-      { managed: true },
+    // The Home asks its Account which release to run and finds that it runs it. Asked without
+    // blocking, so the Account fixture, served by this process, can answer.
+    const asked = checked(
+      await vmAsync(`CURL_CA_BUNDLE=${quote(certificate)} operator update`, { managed: true }),
+      "The Home did not take its release from its Account",
     );
-    // The Home asks the Account for its feed and the installer it pins, then fetches the feed: it
-    // trusts both fixtures' certificates. Asked without blocking, so the Account fixture, served
-    // by this process, can answer.
-    const refusedFeed = await vmAsync(
-      `cat ${quote(certificate)} ${quote(feedCertificate)} > ${quote(`${feedDirectory}/both.pem`)}
-      CURL_CA_BUNDLE=${quote(`${feedDirectory}/both.pem`)} operator update`,
-      { managed: true },
-    );
-    assert.notEqual(refusedFeed.status, 0);
-    assert.equal(releaseFeedRequests, 1, refusedFeed.stderr);
-    assert.match(refusedFeed.stderr, /Managed Home releases require a digest/u);
+    assert.equal(releaseFeedRequests, 1);
+    assert.match(asked, /Already on this release/u);
     assert.equal(
       vm(
         `load_compose
@@ -1753,91 +1750,6 @@ async function managedProof(directory, shipped, managed) {
       ),
       `${release.images.host}\n${managedProject}_host-data`,
     );
-    saveInRunner(managed);
-    // Simulate a snapshot produced before managed Homes retired their restic timer.
-    // Exercise the legacy producer with fixture-only credentials outside the installed
-    // secrets. The public operator above must refuse to do this on a managed Home.
-    const backedUp = checked(
-      await vmAsync(
-        `load_compose
-      source "$release_dir/backup.sh"
-      export OPENSTEER_HOME_BACKUP_NETWORK=host
-      install -m 0600 ${quote(backupFixture.caPath)} "$home_dir/backup-ca.pem"
-      action=backup
-      backup_mounts=()
-      volume_args=()
-      hostname=${quote(managedHostname)}
-      project=$(compose_project)
-      restore_state
-      cleanup_restore=false
-      resume_after_backup=false
-      staging=$(mktemp -d "$home_dir/backup.XXXXXX")
-      trap cleanup_backup EXIT
-      RESTIC_REPOSITORY_FILE=$staging/repository
-      RESTIC_PASSWORD_FILE=$staging/password
-      AWS_ACCESS_KEY_ID_FILE=$staging/accessKeyId
-      AWS_SECRET_ACCESS_KEY_FILE=$staging/secretAccessKey
-      printf '%s\\n' ${quote(legacyBackup.repository)} > "$RESTIC_REPOSITORY_FILE"
-      printf '%s\\n' ${quote(legacyBackup.password)} > "$RESTIC_PASSWORD_FILE"
-      printf '%s\\n' ${quote(legacyBackup.accessKeyId)} > "$AWS_ACCESS_KEY_ID_FILE"
-      printf '%s\\n' ${quote(legacyBackup.secretAccessKey)} > "$AWS_SECRET_ACCESS_KEY_FILE"
-      backup_config
-      backup_home`,
-        { managed },
-      ),
-      "Create the legacy recovery fixture",
-    );
-    snapshotId = backedUp.match(/snapshot ([0-9a-f]+) saved/u)?.[1];
-    assert.ok(snapshotId);
-    vm(`systemctl stop ${unit}.service`, { managed: true });
-    const replacementTokenPath = `${vmDirectory}/replacement-token`;
-    vm(
-      `test ! -e "$OPENSTEER_HOME_DIR"
-      install -d -m 0700 "$OPENSTEER_HOME_DIR"
-      install -m 0600 ${quote(backupFixture.caPath)} "$OPENSTEER_HOME_DIR/backup-ca.pem"
-      printf '%s' ${quote(replacementToken)} > ${quote(replacementTokenPath)}
-      export CURL_CA_BUNDLE=${quote(certificate)} OPENSTEER_HOME_UNIT_PREFIX=${quote(replacementProject)} OPENSTEER_HOME_BACKUP_NETWORK=host
-      bash ${quote(bootPackage)} --local --boot-spec ${quote(specPath)} --bootstrap-token-file ${quote(replacementTokenPath)}`,
-      { managed: "replacement" },
-    );
-    const replacementMarker = `${vmDirectory}/${replacementProject}/boot/completed`;
-    await waitForSystemd(
-      `${replacementProject}-managed.service`,
-      replacementMarker,
-      "inactive",
-      "replacement",
-    );
-    await waitForSystemd(
-      `${replacementProject}.service`,
-      replacementMarker,
-      "active",
-      "replacement",
-    );
-    assert.ok(replacementCompleted);
-    assert.equal(bootRequests, 3);
-    vm(
-      `test -f "$OPENSTEER_HOME_DIR/boot/restored"
-      test ! -e "$OPENSTEER_HOME_DIR/boot/token" && test ! -e ${quote(replacementTokenPath)}`,
-      { managed: "replacement" },
-    );
-    for (const service of ["postgres", ...deployed])
-      assert.equal(health(service, "replacement"), "running/healthy");
-    assert.deepEqual(runnerIdentity("replacement"), enrolled);
-    assert.equal(savedInRunner("replacement"), cloudComputerId);
-    const restoredCa = caddyRoot("replacement");
-    const restoredApi = client(managedHostname, bind + 3, restoredCa);
-    const restoredAuthority = expectStatus(await restoredApi("/.well-known/opensteer"), 200).json
-      .authority;
-    assert.equal(
-      verifyHostDiscoveryEnvelope(restoredAuthority).deploymentId,
-      identity.deploymentId,
-    );
-    assert.equal(hostKeyFingerprint(restoredAuthority.publicKey.spki), identity.hostKeyFingerprint);
-    // The Account claims the new generation for the same linked owner; the setup code it sends
-    // is the replacement's, and the restored Account link is what the Home matches.
-    await accountClaim(restoredApi, generations[1], randomBytes(32).toString("base64url"));
-    const restoredOwner = await accountSignIn(restoredApi);
-    assert.equal(restoredOwner.data.session.user.id, owner.data.session.user.id);
   } finally {
     try {
       // A failed restart can leave systemd retrying against a later fixture.
@@ -1848,13 +1760,6 @@ async function managedProof(directory, shipped, managed) {
         fi`,
           { managed },
         ).then((child) => checked(child, "stop disk Home"));
-      if (feedServerAttempted || feedAddressAdded) {
-        vm(`
-          if ${feedServerAttempted} && systemctl show ${feedServer}.service -p LoadState --value | grep -qx loaded; then
-            systemctl stop ${feedServer}.service
-          fi
-          if ${feedAddressAdded}; then ip address del ${feedAddress}/32 dev lo; fi`);
-      }
     } finally {
       try {
         if (accountRouted) vm(accountRoute.remove);
@@ -2486,7 +2391,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
         output += data;
       });
       try {
-        await dispatch(api, ownerCookie, {
+        const { thread } = await dispatch(api, ownerCookie, {
           type: "thread.start",
           environmentId,
           title: "Home containment proof",
@@ -2977,7 +2882,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
     vm("operator stop");
   }
   await check(
-    "disk-backed managed installer requests hosted browser placement and preserves the owner, identity and data on restart",
+    "disk-backed managed installer requests hosted browser placement and preserves the owner, identity and data on restart and after a restore",
     () => {
       managedPrepared = true;
       const dir = resolve(checkoutTemp, "disk");
@@ -2987,7 +2892,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
     Boolean(setupToken),
   );
   await check(
-    "legacy managed installer retries completion, restores onto a fresh destination, and refuses mutable images",
+    "legacy managed installer retries completion and refuses mutable images",
     () => {
       managedPrepared = true;
       return managedProof(checkoutTemp, bootPackage, true);
@@ -3023,7 +2928,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
         }
         let unitsStopped = true;
         if (managedPrepared) {
-          for (const unit of [diskProject, managedProject, replacementProject])
+          for (const unit of [diskProject, managedProject])
             unitsStopped =
               clean(() =>
                 vm(`
@@ -3084,13 +2989,12 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
         if (unitsStopped) {
           clean(() => cleanupProject(diskProject));
           clean(() => cleanupProject(managedProject));
-          clean(() => cleanupProject(replacementProject));
           clean(() => cleanupProject(updatesProject));
         }
         clean(() => {
           if (registryId) docker(["rm", "-fv", registryId]);
         });
-        for (const managed of [false, true, "replacement", "updates"]) {
+        for (const managed of [false, true, "updates"]) {
           if (managed && !unitsStopped) continue;
           clean(() =>
             vm(

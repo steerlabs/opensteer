@@ -6,6 +6,7 @@ import {
   recordClockWrong,
   recordPaused,
   recordDeclinedCloudComputer,
+  recordWaitingCloudComputer,
   recordLeaseRenewed,
   recordSuperseded,
   recordTransferCompleted,
@@ -43,6 +44,7 @@ export interface MainComputerState {
   unseal(transferId: string): Promise<boolean>;
   writeChange(change: Readonly<Record<string, unknown>> | null): Promise<void>;
   recordDeclinedCloudComputer(computerId: string): Promise<void>;
+  recordWaitingCloudComputer(computerId: string | null): Promise<void>;
   computerName(): Promise<string | null>;
 }
 
@@ -68,6 +70,7 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     unseal: (transferId) => unsealMainComputer(database, transferId),
     writeChange: (change) => writeMainComputerChange(database, change),
     recordDeclinedCloudComputer: (computerId) => recordDeclinedCloudComputer(database, computerId),
+    recordWaitingCloudComputer: (computerId) => recordWaitingCloudComputer(database, computerId),
     computerName: () => readMainComputerName(database),
   };
 }

@@ -572,7 +572,8 @@ describe("the page that deletes an account", () => {
       "Save any work you need to another computer first.",
       // The same promise as deleting only the Cloud Computer.
       cloudWords("cloud.delete.billing"),
-      "Opensteer destroys the computer and its disk",
+      "Opensteer deletes the computer and its disk",
+      "Copies are gone for good within three days.",
       "deletes the payment details kept with Stripe for its subscription",
       "Stripe keeps its own records of past payments.",
       "Your account itself is deleted at once.",

@@ -8,15 +8,14 @@ import {
 import type { MessageRevisionView } from "@opensteer/core";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
 import { color, space, touchTarget } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText } from "../ui/primitives.js";
-import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
-import { useFitSheetHeight } from "../ui/fit-sheet.js";
+import { FitSheetList } from "../ui/fit-sheet-list.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { useConnectionReady } from "../ui/connection-live.js";
 import { useAttachedHost } from "./deployment-gate.js";
@@ -55,9 +54,7 @@ function History(props: {
 }): ReactNode {
   const { hostClient, messageId, threadId } = props;
   const navigation = useNavigation();
-  const insets = useContentInsets();
   const gutter = useGutter();
-  const tallest = useFitSheetHeight();
   const [revisions, setRevisions] = useState<readonly MessageRevisionView[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -114,32 +111,21 @@ function History(props: {
   const rows = revisions === null ? null : messageRevisionRows(revisions, props.viewerUserId);
   const oldest = revisions?.at(-1)?.revision;
   return (
-    <ScrollView
-      // The bar is held over the versions as they scroll, and measured with them.
-      stickyHeaderIndices={[0]}
-      // The sheet is as tall as this list, so a long history stops short of
-      // the screen's top and scrolls inside it.
-      style={[styles.sheet, { maxHeight: tallest }]}
+    <FitSheetList
+      bar={
+        <SheetBar
+          detail={
+            rows === null
+              ? null
+              : `${rows.length}${hasMore ? "+" : ""} ${rows.length === 1 ? "version" : "versions"}`
+          }
+          onClose={() => navigation.goBack()}
+          title={historySheetTitle}
+        />
+      }
+      rest={space[24]}
     >
-      <SheetBar
-        detail={
-          rows === null
-            ? null
-            : `${rows.length}${hasMore ? "+" : ""} ${rows.length === 1 ? "version" : "versions"}`
-        }
-        onClose={() => navigation.goBack()}
-        title={historySheetTitle}
-      />
-      <View
-        style={[
-          styles.content,
-          {
-            paddingBottom: insets.bottom + space[24],
-            paddingLeft: gutter + insets.left,
-            paddingRight: gutter + insets.right,
-          },
-        ]}
-      >
+      <View style={[styles.content, { paddingHorizontal: gutter }]}>
         {rows === null && failure === null ? <PlaceholderRows count={2} /> : null}
         {rows?.map((row, index) => (
           <View key={row.revision} style={[styles.row, index > 0 && styles.rowSeparated]}>
@@ -183,7 +169,7 @@ function History(props: {
           </Pressable>
         ) : null}
       </View>
-    </ScrollView>
+    </FitSheetList>
   );
 }
 
@@ -238,5 +224,4 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: space[16],
   },
-  sheet: { backgroundColor: color.surfaceElevated },
 });

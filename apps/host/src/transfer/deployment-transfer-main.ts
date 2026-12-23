@@ -17,7 +17,7 @@ import {
 } from "./deployment-transfer.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
-  deployment-transfer restored
+  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>]
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
@@ -25,6 +25,8 @@ const usage = `Usage, with the Host's own configuration in the environment:
       [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
        --from-epoch <n>]
 
+restored readies a database that came back from a backup, before its Host starts; a Cloud
+Computer's takes the epoch and credential its Account gave it. Repeat it until it exits 0.
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders, and takes only an archive written after its Home
 was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
@@ -35,25 +37,25 @@ Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer"
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
 and a fresh download of it may go through.`;
 
-async function readCompletionTokenFile(path: string): Promise<string> {
+async function readSecretFile(path: string, name: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
   try {
     const stat = await handle.stat();
     if (!stat.isFile())
       throw new OpensteerError({
         code: "bad_request",
-        message: "The completion token path must be a regular file",
+        message: `The ${name} path must be a regular file`,
       });
     if (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
       throw new OpensteerError({
         code: "bad_request",
-        message: "The completion token file must be readable only by its owner (mode 0600)",
+        message: `The ${name} file must be readable only by its owner (mode 0600)`,
       });
     const token = (await handle.readFile("utf8")).trim();
     if (!token)
       throw new OpensteerError({
         code: "bad_request",
-        message: "The completion token file is empty",
+        message: `The ${name} file is empty`,
       });
     return token;
   } finally {
@@ -128,8 +130,24 @@ export async function deploymentTransferMain(
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const [command, ...rest] = argv;
-  if (command === "restored" && rest.length === 0) {
-    await prepareRestoredDeployment(parseHostConfig(environment));
+  if (command === "restored") {
+    const { epoch, "host-credential-file": file } = parseArgs({
+      args: rest,
+      options: { epoch: { type: "string" }, "host-credential-file": { type: "string" } },
+      strict: true,
+    }).values;
+    if (
+      (epoch === undefined) !== (file === undefined) ||
+      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? "1")
+    ) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    const fence =
+      file === undefined
+        ? undefined
+        : { epoch: Number(epoch), hostCredential: await readSecretFile(file, "Host credential") };
+    await prepareRestoredDeployment(parseHostConfig(environment), fence);
     return 0;
   }
   const { values } = parseArgs({
@@ -203,7 +221,7 @@ export async function deploymentTransferMain(
     ? {
         transferId: values["transfer-id"]!.trim(),
         completionToken: hasTokenFile
-          ? await readCompletionTokenFile(values["completion-token-file"]!)
+          ? await readSecretFile(values["completion-token-file"]!, "completion token")
           : values["completion-token"]!.trim(),
         fromEpoch: Number(fromEpoch!.trim()),
       }

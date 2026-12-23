@@ -13,16 +13,21 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import {
   completeDeploymentAdoption,
+  clearRestoredMainComputer,
   holdAfterRestore,
+  installRestoreFence,
+  type RestoreFence,
   settleRestoredWork,
   resumeAfterRestore,
   deploymentTokenDerivationSalt,
 } from "./deployment-adoption.js";
 import {
   ensureMainComputerRow,
+  mainComputerStanding,
   readMainComputer,
   recordLeaseRenewed,
 } from "./main-computer-store.js";
+import { environmentAgentsOff } from "./device-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
@@ -518,6 +523,83 @@ describeStore("adopting a Deployment", (test) => {
     });
   });
 
+  for (const [files, tasks] of [
+    ["allow", true],
+    [undefined, false],
+  ] as const)
+    test(`after a change, the old main computer ${tasks ? "still runs tasks and Opensteer's browser" : "runs tasks only where agents may use its files"}`, async ({
+      storeFixture: f,
+    }) => {
+      await f.createRunFixture("adopt-former-main-access");
+      const main = await mainComputer(f);
+      // As a main computer is first saved: its fixed switches on, and off in the rules beneath.
+      const rules = {
+        preset: "ask",
+        ...(files ? { files } : {}),
+        kept: { browser: false, runTasks: false, forwarding: true },
+      };
+      const access = files
+        ? { reach: "owner", commands: true, forwarding: true }
+        : { reach: "nobody", commands: false, forwarding: false };
+      await f.database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`access_policy || ${JSON.stringify({ ...access, use: true, apps: true, browser: true, agents: true, rules })}::jsonb`,
+        })
+        .where("id", "=", (await selfDevice(f, main.runnerId)).id)
+        .execute();
+      const { accessPolicy: before } = await selfDevice(f, main.runnerId);
+
+      await adopt(f);
+
+      const { accessPolicy: after } = await selfDevice(f, main.runnerId);
+      expect(after).toEqual({
+        ...before,
+        agents: tasks,
+        rules: { ...rules, kept: { ...rules.kept, browser: true, runTasks: true } },
+      });
+      expect(
+        await f.database
+          .selectNoFrom(environmentAgentsOff(main.environmentId).as("off"))
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ off: !tasks });
+    });
+
+  test("after a change, new tasks no longer start on the old main computer by the last choice", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-choices");
+    await f.enablePersonalRemoteAccess();
+    const main = await mainComputer(f);
+    const device = await ownersDevice(f, task.userId);
+    const choice = (environmentId: EnvironmentId) => ({
+      environmentId,
+      harnessInstanceId: createId("harnessInstance"),
+      modelSelection: { providerId: "native", modelId: "test-model", options: {} },
+    });
+    const onDevice = choice(device.environmentId);
+    const { executionPreferences: before } = await f.database
+      .selectFrom("personalSettings")
+      .select("executionPreferences")
+      .executeTakeFirstOrThrow();
+    await f.database
+      .updateTable("personalSettings")
+      .set({
+        executionPreferences: jsonValue({
+          ...before,
+          history: [choice(main.environmentId), onDevice],
+        } as never),
+      })
+      .execute();
+
+    await adopt(f);
+
+    expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
+      ...before,
+      history: [onDevice],
+    });
+  });
+
   test("a change onto a device leaves that Mac once, as the main computer", async ({
     storeFixture: f,
   }) => {
@@ -702,18 +784,102 @@ describeStore("adopting a Deployment", (test) => {
 });
 
 describeStore("restoring a backup", (test) => {
-  async function restore(f: StoreFixture, personalLinux = false) {
+  async function restore(f: StoreFixture, personalLinux = false, fence?: RestoreFence) {
     const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    const now = new Date();
     try {
-      await settleRestoredWork(db, new Date());
+      if (fence) await clearRestoredMainComputer(db, now);
+      await settleRestoredWork(db, now);
       await withDatabaseTransaction(db, (tx) =>
-        holdAfterRestore(tx, new Date(), undefined, personalLinux),
+        holdAfterRestore(
+          tx,
+          now,
+          fence && ((held) => installRestoreFence(held, fence, now)),
+          personalLinux,
+        ),
       );
     } finally {
       await db.destroy();
     }
     return (await readMainComputer(f.database))!.restoreId!;
   }
+  test("takes its Account's fence, waits for a lease, and refuses an older fence", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-fenced");
+    const queued = await f.enqueueHumanTrigger({
+      requestedBy: task.userId,
+      threadId: task.threadId,
+      content: [{ type: "text", text: "Queued" }],
+      idempotencyKey: "adopt-fenced",
+    });
+    const credential = (digit: string) => `osc_${digit.repeat(43)}`;
+    const fence = (epoch: number, digit: string) => ({ epoch, hostCredential: credential(digit) });
+    // Not a Home of an Account: there is nothing to fence.
+    await expect(restore(f, true, fence(2, "b"))).rejects.toThrow(/not linked/u);
+    const now = new Date();
+    await f.database
+      .insertInto("personalRemoteAccountLink")
+      .values({
+        singletonKey: "opensteer-account",
+        challengeId: `phc_${randomUUID()}`,
+        grantId: `phg_${randomUUID()}`,
+        issuer: "https://account.example.test",
+        hostCredential: credential("a"),
+        linkGeneration: "g".repeat(43),
+        state: "active",
+        subject: `acct_${randomUUID()}`,
+        linkedAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    // The snapshot was started once without its fence: its Account told it that it is superseded.
+    await f.database
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", change: null, supersededEpoch: 2, supersededAt: now })
+      .onConflict((one) =>
+        one.column("singletonKey").doUpdateSet({ supersededEpoch: 2, supersededAt: now }),
+      )
+      .execute();
+    const held = async () => {
+      const { epoch } = await f.database
+        .selectFrom("deployments")
+        .select("epoch")
+        .executeTakeFirstOrThrow();
+      const { hostCredential } = await f.database
+        .selectFrom("personalRemoteAccountLink")
+        .select("hostCredential")
+        .executeTakeFirstOrThrow();
+      return { epoch, hostCredential };
+    };
+
+    // The second fence, after the first was lost on the way; and the same step again.
+    await restore(f, true, fence(3, "c"));
+    const id = await restore(f, true, fence(3, "c"));
+    expect(await held()).toEqual(fence(3, "c"));
+    const row = await readMainComputer(f.database);
+    expect(row).toMatchObject({
+      leaseUntil: null,
+      supersededEpoch: null,
+      restoreStandalone: false,
+    });
+    for (const stale of [fence(2, "b"), fence(3, "d"), fence(4, "c")])
+      await expect(restore(f, true, stale)).rejects.toThrow(/not the newest fence/u);
+    expect(await held()).toEqual(fence(3, "c"));
+
+    // Resume alone starts nothing: work waits for the lease only this machine can take.
+    const last = (await readMainComputer(f.database))!.restoreId ?? id;
+    await resumeAfterRestore(f.database, last);
+    expect(mainComputerStanding(await readMainComputer(f.database), new Date())).toBe(
+      "waiting-to-confirm",
+    );
+    expect(await f.store.claimCommand(queued.command.id, "held")).toBeNull();
+    await f.database
+      .updateTable("mainComputer")
+      .set({ leaseUntil: new Date(Date.now() + 60_000) })
+      .execute();
+    expect(await f.store.claimCommand(queued.command.id, "leased")).not.toBeNull();
+  });
   test("holds a queued Run, skips missed schedules and starts at the next regular time", async ({
     storeFixture: f,
   }) => {

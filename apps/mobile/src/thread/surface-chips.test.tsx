@@ -2,7 +2,8 @@
 
 import { MockHostClient } from "@opensteer/client/mock";
 import type { PlaceEntry } from "@opensteer/client/host";
-import { TabIdSchema } from "@opensteer/core";
+import { BrowserSessionIdSchema, TabIdSchema } from "@opensteer/core";
+import { lastTabIcon } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -88,9 +89,11 @@ vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/shimmer.js", () => ({
   Shimmer: (props: { readonly children?: ReactNode }) => props.children,
 }));
-vi.mock("../browser/acting-dot.js", () => ({
-  ActingDot: () => null,
-  agentWorkingLabel: "Agent working",
+vi.mock("./place-tile.js", () => ({ PlaceTile: () => null }));
+vi.mock("./shelf/place-mark.js", () => ({
+  PlaceMark: (props: {
+    readonly icon: { readonly kind: string; readonly ref?: string | null };
+  }) => <i data-icon={props.icon.kind} data-ref={props.icon.ref} />,
 }));
 
 function flatten(style: unknown): Record<string, unknown> {
@@ -98,7 +101,7 @@ function flatten(style: unknown): Record<string, unknown> {
   return typeof style === "object" && style !== null ? (style as Record<string, unknown>) : {};
 }
 
-const { SurfaceChip, TracePlace, TranscriptSurfacesContext } = await import("./surface-chips.js");
+const { MessagePages, TracePlace, TranscriptSurfacesContext } = await import("./surface-chips.js");
 const { controlFontScaleLimit, pillHeight } = await import("../theme.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -120,7 +123,9 @@ function render(element: ReactNode): HTMLDivElement {
   roots.push(root);
   act(() =>
     root.render(
-      <TranscriptSurfacesContext value={{ hostClient: client, open: vi.fn(), threadId: "thr_1" }}>
+      <TranscriptSurfacesContext
+        value={{ hostClient: client, list: vi.fn(), open: vi.fn(), threadId: "thr_1" }}
+      >
         {element}
       </TranscriptSurfacesContext>,
     ),
@@ -128,15 +133,20 @@ function render(element: ReactNode): HTMLDivElement {
   return container;
 }
 
-it("keeps a chip's host strictly single-line beside its title inside a bounded capsule", () => {
+/** A page a person included, whose tab has since closed. */
+const includedPage = (title: string, host: string) => ({
+  type: "browser-page" as const,
+  sessionId: BrowserSessionIdSchema.parse(`bsn_${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`),
+  tabId: TabIdSchema.parse("tab_closed"),
+  documentId: "document",
+  title,
+  url: `https://${host}/`,
+});
+
+it("names a page by its icon and title on one line inside a bounded capsule", () => {
   const container = render(
-    <SurfaceChip
-      ended
-      favicon={null}
-      glyph="globe"
-      onPress={vi.fn()}
-      secondary="calendar.google.com"
-      title="Opensteer - Calendar - Week of Dec 1, 2026"
+    <MessagePages
+      pages={[includedPage("Opensteer - Calendar - Week of Dec 1, 2026", "calendar.google.com")]}
     />,
   );
   const chip = container.querySelector("button")!;
@@ -149,21 +159,16 @@ it("keeps a chip's host strictly single-line beside its title inside a bounded c
   });
 
   const spans = [...chip.querySelectorAll("span")];
-  expect(spans).toHaveLength(3);
-  const [title, dot, host] = spans as [HTMLSpanElement, HTMLSpanElement, HTMLSpanElement];
-  expect(title.textContent).toBe("Opensteer - Calendar - Week of Dec 1, 2026");
-  expect(title.dataset["numberOfLines"]).toBe("1");
-  expect(JSON.parse(title.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
-  expect(dot.textContent).toBe("·");
-  expect(host.dataset["hostLine"]).toBe("true");
-  expect(host.dataset["oneLine"]).toBe("true");
-  expect(host.dataset["before"]).toBe("");
-  expect(host.dataset["host"]).toBe("calendar.google.com");
-  expect(host.dataset["maxFontScale"]).toBe(String(controlFontScaleLimit));
-  expect(JSON.parse(host.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
+  expect(spans).toHaveLength(1);
+  expect(spans[0]!.textContent).toBe("Opensteer - Calendar - Week of Dec 1, 2026");
+  expect(spans[0]!.dataset["numberOfLines"]).toBe("1");
+  expect(spans[0]!.dataset["maxFontScale"]).toBe(String(controlFontScaleLimit));
+  expect(JSON.parse(spans[0]!.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
+  // Its site is what a screen reader hears, for which the icon says nothing.
+  expect(chip.getAttribute("aria-label")).toContain("calendar.google.com");
 });
 
-it("applies an explicit maxWidth cap and keeps a trace's page row to one line", () => {
+it("draws a closed page with the icon its tab last showed, and keeps a trace's page row to one line", () => {
   const stop: PlaceEntry = {
     kind: "place",
     id: "place_1",
@@ -175,22 +180,15 @@ it("applies an explicit maxWidth cap and keeps a trace's page row to one line", 
   };
   const container = render(
     <>
-      <SurfaceChip
-        ended={false}
-        favicon={null}
-        glyph="globe"
-        maxWidth={280}
-        onPress={vi.fn()}
-        secondary="www.linkedin.com"
-        title="(4) Feed | LinkedIn"
-      />
+      <MessagePages pages={[includedPage("(4) Feed | LinkedIn", "www.linkedin.com")]} />
       <TracePlace entry={stop} />
     </>,
   );
   const [chip] = [...container.querySelectorAll("button")];
-  expect(JSON.parse(chip!.dataset["style"] ?? "{}").maxWidth).toBe(280);
-  expect(chip!.querySelector('[data-host-line="true"]')?.getAttribute("data-host")).toBe(
-    "linkedin.com",
+  expect(chip!.disabled).toBe(true);
+  expect(chip!.getAttribute("aria-label")).toBe("(4) Feed | LinkedIn, linkedin.com, closed");
+  expect([...container.querySelectorAll("[data-icon]")].map((mark) => mark.outerHTML)).toEqual(
+    Array(2).fill(`<i data-icon="site" data-ref="${lastTabIcon}"></i>`),
   );
   // The page is a trace row: its title the label on one line that gives up its end first, and
   // its site beside it drawn as a host, never as raw words.

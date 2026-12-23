@@ -8,7 +8,6 @@ import {
   CloudComputerPlanSchema,
   CloudComputerRegionSchema,
   CloudComputerReleaseSchema,
-  CloudComputerReleaseManifestUrlSchema,
 } from "@opensteer/control-plane-protocol";
 import { z } from "zod";
 
@@ -70,12 +69,6 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const integer = (min: number, max: number) =>
     z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().min(min).max(max));
   const region = read("REGION", CloudComputerLocationSchema);
-  // An installed Cloud Computer updates only from the feed its boot answer gave it: without one it
-  // could never be updated short of a replacement.
-  if (!has("RELEASE_MANIFEST_URL"))
-    throw new Error(
-      `Cloud Computers need a release feed to update from: set ${prefix}RELEASE_MANIFEST_URL`,
-    );
   const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
   const appsDomain = has("APPS_DOMAIN")
     ? read("APPS_DOMAIN", CloudComputerHostnameSchema.max(186))
@@ -108,7 +101,6 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ? { snapshotCapacity: read("SNAPSHOT_CAPACITY", integer(0, 1_000_000)) }
       : {}),
     release,
-    releaseManifestUrl: read("RELEASE_MANIFEST_URL", CloudComputerReleaseManifestUrlSchema),
     ...(env[`${prefix}BACKUP_KEY_PROJECT`] !== undefined ||
     env[`${prefix}BACKUP_KEY_PROJECT_FILE`] !== undefined
       ? {
@@ -143,10 +135,6 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
           .pipe(CloudComputerPlanSchema.shape.amountMinor),
       ),
     },
-    ipv6Enabled:
-      env[`${prefix}IPV6`] === undefined && env[`${prefix}IPV6_FILE`] === undefined
-        ? false
-        : read("IPV6", z.enum(["off", "on"])) === "on",
     /** Whom checkout sells to: the people an operator invited, or anybody. */
     sales: has("SALES") ? read("SALES", z.enum(["invited", "open"])) : ("invited" as const),
     /**

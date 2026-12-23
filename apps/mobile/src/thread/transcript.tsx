@@ -145,13 +145,8 @@ import {
   MessageDeliveryContext,
   rejectedBubble,
 } from "./message-delivery.js";
-import {
-  MessagePages,
-  MessagePlaces,
-  ReplySurfaces,
-  TracePlace,
-  type SurfaceLook,
-} from "./surface-chips.js";
+import { ReplyPlaces } from "./reply-places.js";
+import { MessagePages, MessagePlaces, TracePlace } from "./surface-chips.js";
 import { StepHead, TraceGlyph, TracePacked, TraceRow } from "./trace-row.js";
 import { trace } from "./trace-styles.js";
 import { WorkGroupRow } from "./work-group.js";
@@ -324,9 +319,7 @@ function TurnView(props: {
         {...(turn.continued === true || turnState(turn) !== "settled"
           ? {}
           : {
-              surfaces: (look: SurfaceLook) => (
-                <ReplySurfaces look={look} turn={turn} turnKey={props.turnKey} />
-              ),
+              used: <ReplyPlaces turn={turn} turnKey={props.turnKey} />,
             })}
         turn={turn}
         live={props.live ?? true}
@@ -682,7 +675,7 @@ function ReplyBubble(props: {
         {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
         {props.showSurfaces !== false &&
         (props.turn === undefined || turnState(props.turn) === "settled") ? (
-          <ReplySurfaces
+          <ReplyPlaces
             turn={props.turn ?? { runId: message.runId, work: [] }}
             turnKey={props.turnKey}
           />
@@ -814,9 +807,6 @@ export function ConversationSteps(props: {
   );
 }
 
-/** Draws what a finished reply still opens, in the look of where it stands. */
-type ReplySurfacesSlot = (look: SurfaceLook) => ReactNode;
-
 interface TurnContentProps {
   /** What of the turn to draw; all of its work unless a conversation keeps its reply apart. */
   readonly entries?: readonly WorkEntry[];
@@ -828,11 +818,11 @@ interface TurnContentProps {
   /** Conversation activity already has its own heading. */
   readonly status?: boolean;
   /**
-   * What the finished reply still opens (`ReplySurfaces`): drawn on its last
+   * What the finished reply used (`ReplyPlaces`): drawn on its last
    * word's actions line, after the actions, or after the rows when the turn
    * ended without words.
    */
-  readonly surfaces?: ReplySurfacesSlot;
+  readonly used?: ReactNode;
   readonly turn: Turn;
   readonly live: boolean;
 }
@@ -985,8 +975,8 @@ function TurnRows(
     ),
     [active, highlightRequestId, live, onOpenStep],
   );
-  const surfacesInReply =
-    props.surfaces !== undefined &&
+  const usedInReply =
+    props.used !== undefined &&
     replyId !== undefined &&
     drawnItems.some((item) => item.kind === "row" && item.row.entry.id === replyId);
   const line =
@@ -1069,9 +1059,7 @@ function TurnRows(
                 <WorkRowView
                   active={active}
                   answer={row.entry.id === replyId}
-                  {...(surfacesInReply && row.entry.id === replyId
-                    ? { surfaces: props.surfaces }
-                    : {})}
+                  {...(usedInReply && row.entry.id === replyId ? { used: props.used } : {})}
                   highlightRequestId={highlightRequestId}
                   live={props.live}
                   onOpenStep={onOpenStep}
@@ -1092,7 +1080,7 @@ function TurnRows(
           }
         })}
       </LayoutAnimationConfig>
-      {surfacesInReply ? null : props.surfaces?.("pill")}
+      {usedInReply ? null : props.used}
     </AgentRowsScope>
   );
 }
@@ -1431,8 +1419,8 @@ const WorkRowView = memo(function WorkRowView(props: {
   readonly live: boolean;
   readonly onOpenStep: (entryId: string) => void;
   readonly row: WorkRow;
-  /** For the turn's last word: what the reply still opens, trailing its actions. */
-  readonly surfaces?: ReplySurfacesSlot;
+  /** For the turn's last word: what the reply used, trailing its actions. */
+  readonly used?: ReactNode;
 }): ReactNode {
   const { row } = props;
   switch (row.kind) {
@@ -1441,7 +1429,7 @@ const WorkRowView = memo(function WorkRowView(props: {
         <AssistantMessage
           answer={props.answer === true}
           message={row.entry}
-          {...(props.surfaces === undefined ? {} : { surfaces: props.surfaces })}
+          {...(props.used === undefined ? {} : { used: props.used })}
         />
       );
     case "reasoning":
@@ -1622,8 +1610,8 @@ function AssistantMessage(props: {
   /** The turn's finished last word, which is what a person came to copy. */
   readonly answer: boolean;
   readonly message: MessageEntry;
-  /** What the finished reply still opens, trailing its actions. */
-  readonly surfaces?: ReplySurfacesSlot;
+  /** What the finished reply used, trailing its actions. */
+  readonly used?: ReactNode;
 }): ReactNode {
   const scope = useContext(TaskScopeContext);
   const client = useContext(TranscriptHostClientContext);
@@ -1651,8 +1639,8 @@ function AssistantMessage(props: {
           reads as stray glyphs in the middle of the output. What the reply used trails
           those actions on the same line, so the reply ends in one quiet row. */}
         {message.streaming === true || !props.answer ? (
-          props.surfaces === undefined ? null : (
-            <View style={styles.replySurfaces}>{props.surfaces("pill")}</View>
+          props.used === undefined ? null : (
+            <View style={styles.replyUsed}>{props.used}</View>
           )
         ) : (
           <View style={styles.marks}>
@@ -1666,9 +1654,7 @@ function AssistantMessage(props: {
                 text={body}
               />
             </View>
-            {props.surfaces === undefined ? null : (
-              <View style={styles.markSurfaces}>{props.surfaces("link")}</View>
-            )}
+            {props.used === undefined ? null : <View style={styles.markUsed}>{props.used}</View>}
           </View>
         )}
       </View>
@@ -2452,9 +2438,9 @@ const styles = StyleSheet.create({
    * 12 points under the last to land the glyphs at that same pitch.
    */
   markAfter: { marginLeft: -(touchTarget - 32) },
-  /** The places trail the last glyph by what separates the glyphs themselves. */
-  markSurfaces: { flexShrink: 1 },
-  replySurfaces: { marginTop: space[6] },
+  /** What the reply used trails the last glyph by what separates the glyphs themselves. */
+  markUsed: { flexShrink: 1 },
+  replyUsed: { marginTop: space[6] },
   replyColumn: { gap: bubble.gap },
   partRow: { alignItems: "flex-end", flexDirection: "row", gap: space[8] },
   /** Words take Messages' share of the column; what needs its width takes it, less the mark. */

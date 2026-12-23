@@ -15,7 +15,6 @@ export const accountEvents = {
   /** The provisioner recorded a failed setup. */
   "account.cloud_computer.setup_failed": "error",
   /** Claiming a ready Home for its buyer failed. */
-  "account.cloud_computer.claim_failed": "error",
   /** A Cloud Computer's run of outages has lasted the limit, and none of them is paged now. */
   "account.cloud_computer.unstable": "warn",
   /** A ready Cloud Computer has not sent its health report for an hour. */

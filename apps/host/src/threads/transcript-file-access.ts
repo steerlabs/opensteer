@@ -24,6 +24,7 @@ import {
 } from "@opensteer/protocol";
 import type { DatabaseSchema } from "@opensteer/database";
 import { isNetworkPath } from "@opensteer/shared/fileHref";
+import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import type { Kysely } from "kysely";
 import type { AttachmentService } from "../attachments/attachment-service.js";
 import type { AgentHomeFiles } from "./agent-home-files.js";
@@ -48,21 +49,6 @@ type TaskPlacement = {
   root?: Extract<HomeFileRootKind, { kind: "task" }>;
   movedFrom?: string;
 };
-
-/** Translate only descendants of the former Agent home, using its OS's path rules. */
-function homeRelativePath(home: string, file: string): string | null {
-  const paths = home.startsWith("/") ? path.posix : path.win32;
-  if (
-    !paths.isAbsolute(file) ||
-    file.startsWith("/") !== home.startsWith("/") ||
-    isNetworkPath(file) ||
-    file.split(/[/\\]/u).includes("..")
-  )
-    return null;
-  const rel = paths.relative(home, file);
-  if (rel === ".." || rel.startsWith(".." + paths.sep) || paths.isAbsolute(rel)) return null;
-  return rel.split(paths.sep).join("/");
-}
 
 /** Derive both machine and folder from stored execution state, never from a client-supplied path. */
 export async function transcriptTaskRoot(

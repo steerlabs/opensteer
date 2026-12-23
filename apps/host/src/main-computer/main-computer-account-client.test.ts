@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import { hostOffersCloudComputerHeader } from "@opensteer/control-plane-protocol/main-computer";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { AccountUnreachable } from "../access/account-directory-client.js";
@@ -15,13 +16,21 @@ const hostCredential = `osc_${"a".repeat(43)}`;
 const deploymentCredential = `osc_${"b".repeat(43)}`;
 
 function client(answer: (url: URL, init: RequestInit) => Response) {
-  const requests: { url: string; method: string; auth: string | null; body: unknown }[] = [];
+  const requests: {
+    url: string;
+    method: string;
+    auth: string | null;
+    offers?: string;
+    body: unknown;
+  }[] = [];
   const fetch = (async (input: URL, init: RequestInit) => {
     const headers = new Headers(init.headers);
+    const offers = headers.get(hostOffersCloudComputerHeader);
     requests.push({
       url: input.toString(),
       method: init.method ?? "GET",
       auth: headers.get("authorization"),
+      ...(offers === null ? {} : { offers }),
       body: typeof init.body === "string" ? JSON.parse(init.body) : (init.body ?? null),
     });
     return answer(input, init);
@@ -64,6 +73,8 @@ describe("MainComputerAccountClient", () => {
         url: "https://account.example/v1/host/lease",
         method: "POST",
         auth: `Bearer ${hostCredential}`,
+        // Beside the body: an earlier Account refuses a lease whose body says more than this.
+        offers: "1",
         body: {
           deploymentId,
           hostInstanceId,

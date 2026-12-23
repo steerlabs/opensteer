@@ -10,6 +10,7 @@ import {
   PersonalDetailSnapshotSchema,
   PersonalRequestSummarySchema,
   PersonalNetworkShellSnapshotSchema,
+  FollowingWorkSchema,
   MainComputerStatusSchema,
 } from "./personal-sync.js";
 import {
@@ -759,6 +760,16 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     title: ThreadTitleSchema,
     type: z.literal("thread.rename"),
   }),
+  /**
+   * A task that stayed on another computer goes on at the main one, with its messages so far: in
+   * Agent home if its folder was elsewhere, and though its last Run there was never confirmed as
+   * stopped.
+   */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.continueOnMainComputer"),
+  }),
 
   z.strictObject({
     icon: IconNameSchema.nullable(),
@@ -1017,6 +1028,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("viewer.timeZone.update"),
     idempotencyKey: idempotencyKeySchema,
     timeZone: TimeZoneSchema,
+  }),
+  z.strictObject({
+    type: z.literal("settings.aiSetup.finish"),
+    idempotencyKey: idempotencyKeySchema,
   }),
   z.strictObject({
     type: z.literal("settings.idleCompaction.set"),
@@ -1350,6 +1365,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("mainComputer.change.cancel"),
+  }),
+  /** "Not now" to moving to the Cloud Computer that is ready. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    computerId: z.string().min(1).max(200),
+    type: z.literal("mainComputer.change.notNow"),
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1928,6 +1949,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     registered: z.literal(true),
   }),
   z.object({ timeZone: TimeZoneSchema, type: z.literal("viewer.timeZone.update") }),
+  z.object({ type: z.literal("settings.aiSetup.finish") }),
   z.object({
     policy: IdleCompactionPolicyViewSchema,
     type: z.literal("settings.idleCompaction.set"),
@@ -2031,7 +2053,12 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("mainComputer.change.cancel"),
     mainComputer: MainComputerStatusSchema,
   }),
+  z.object({
+    type: z.literal("mainComputer.change.notNow"),
+    mainComputer: MainComputerStatusSchema,
+  }),
   z.object({ type: z.literal("mainComputer.restore.resume") }),
+  z.object({ type: z.literal("thread.continueOnMainComputer") }),
   z.object({ type: z.literal("connection.revoke") }),
   z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
   z.object({ type: z.literal("connection.remove") }),
@@ -2994,6 +3021,8 @@ const workspaceHostApi = defineRpc({
       body: z.string().max(65_536).nullable(),
     }),
   ),
+  /** What moves along when the main computer changes, and what stays on it. */
+  "mainComputer.change.preview": declaration("GET", emptyInputSchema, FollowingWorkSchema),
   "machines.list": declaration(
     "GET",
     emptyInputSchema,
@@ -3088,7 +3117,11 @@ export const hostFeatureCapabilities: Readonly<
   "command phone.screen.attach": "unified-phones-v1",
   "command phone.screen.detach": "unified-phones-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
+  "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "command mainComputer.change.notNow": "work-follows-main-computer-v1",
+  "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
+  "command settings.aiSetup.finish": "ai-setup-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
   // These shipped together. An older Home starts a task with `thread.create`.
   "command thread.start": "message-execution-v1",

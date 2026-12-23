@@ -71,26 +71,11 @@ export class MainComputerSeal {
     this.#now = ports.now ?? Date.now;
   }
 
-  // Only the owner can request that existing work be interrupted. The
-  // automatic handoff takes its first look before starting a transfer,
-  // then checks again with admission closed to catch a late command.
-  async seal(
-    transferId: string,
-    signal?: AbortSignal,
-    mode: "drain" | "idle-only" = "drain",
-  ): Promise<void | "busy"> {
+  async seal(transferId: string, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     await this.#ports.state.seal({ transferId, at: new Date(this.#now()) });
     this.#ports.fence?.(true);
-    if (mode === "idle-only" && (await this.hasWork())) return "busy";
     await this.#ports.stopWork?.();
-    // Leave the seal in place on a race. The source can lift it only
-    // when Account acknowledges that no other computer can take over.
-    if (mode === "idle-only") {
-      signal?.throwIfAborted();
-      if (await this.hasWork()) return "busy";
-      return;
-    }
     if (!(await this.#settledWithin(this.#ports.graceMs ?? 30_000, signal))) {
       signal?.throwIfAborted();
       const { runs } = await this.#ports.inFlight();

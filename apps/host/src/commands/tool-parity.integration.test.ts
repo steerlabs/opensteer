@@ -299,6 +299,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "session.revoke":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "settings.aiSetup.finish":
+    "only opensteer_command sends it, with readback through opensteer_state settings",
   "settings.idleCompaction.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "settings.usageLimitRecovery.set":

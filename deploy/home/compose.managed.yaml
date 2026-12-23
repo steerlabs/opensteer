@@ -1,5 +1,5 @@
-# A Cloud Computer: its browser runs at the hosted browser service, not here. Only this file sets
-# it apart from a self-hosted Home's shape (compose.yaml).
+# A Cloud Computer: its browser runs at the hosted browser service, not here, so it has no
+# compose.local-browser.yaml.
 # Each service's limits come from this machine (home_limits in common.sh): ceilings above each
 # part's ordinary peak, whose peaks together fit in it. Should the machine itself run out, the
 # kernel takes the plugin engine or a Run first (each raises its own score), before the Host or
@@ -28,10 +28,6 @@ services:
     memswap_limit: ${OPENSTEER_HOME_LIMIT_RUNNER_MEMORY:?Machine limits required}
     environment:
       OPENSTEER_NODE_OLD_SPACE_MB: ${OPENSTEER_HOME_HEAP_RUNNER:?Machine limits required}
-      # No local Browser Runtime runs here, so the Runner is not pointed at one.
-      OPENSTEER_BROWSER_BRIDGE_URL: !reset null
-      OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE: !reset null
-      OPENSTEER_BROWSER_RUNTIME_ID: !reset null
   # No browser runs in the VM: not Chromium, not the person's profiles, and no egress proxy that
   # could send a page out from the VM's own address. Compose creates no container for either.
   browser-runtime:

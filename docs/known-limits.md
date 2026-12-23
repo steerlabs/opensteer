@@ -4,7 +4,7 @@
 
 An Opensteer account has one main computer, a Mac or a Cloud Computer. Other devices
 connect through the same account. Each task runs on the computer chosen when it was
-created.
+created. A task on the main computer moves along when you change that.
 
 Relative file links start in the task's working folder. Files in Agent home move
 with it when you change main computers. Links from before an earlier move may
@@ -18,7 +18,14 @@ as Home is reachable. They use inline scripts and styles. External images in
 Markdown load only when you choose to load them.
 
 **Change main computer** transfers your Home. Keep both computers online until it
-finishes. Agents pause, running tasks stop and earlier tasks remain as history.
+finishes. Agents pause and running tasks stop. Your tasks and automations move along.
+Each task goes on with its messages so far. What it had left running stays behind. A task
+that works in a folder outside Agent home stays on the previous computer with that
+folder. So does one whose last run, or an automation that runs all the time, was never
+confirmed as stopped, until that computer confirms it. Either can go on at the main
+computer when you choose **Continue on** in the task. If you choose it while the previous
+computer is off, such an automation can run on both until that computer is back. A
+script that needs the previous computer fails on the new one.
 The previous Mac stays connected as a device. Moving off a Cloud Computer turns it
 off and ends its subscription. Its browser and its Linux disk are kept for 30 days,
 in case you move back, and are then deleted.
@@ -38,6 +45,10 @@ directly. Stopping a worker does not undo changes it made to those files.
 
 Restoring a disk returns it to the time of its snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
 use their own backup and restore process.
+
+A self-hosted Linux Home that updates by itself trusts whoever serves its update feed.
+The manifest there decides which images it runs. A Cloud Computer takes only the
+release its Opensteer account names.
 
 ## Devices and sign-ins
 

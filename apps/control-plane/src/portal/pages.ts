@@ -890,7 +890,7 @@ export function deleteAccountBody(input: {
           ),
           fact(
             "x",
-            `${cloudWords("cloud.delete.billing")} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments.`,
+            `${cloudWords("cloud.delete.billing")} Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. ${cloudWords("cloud.deletion.copies")} It also deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments.`,
             "gone",
           ),
           fact("x", "Your account itself is deleted at once.", "gone"),
@@ -926,7 +926,7 @@ export function accountDeletedBody(
 ): string {
   return statusPageBody({
     detail: input.cloudComputer
-      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. You can close this tab.`
+      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. ${cloudWords("cloud.deletion.copies")} You can close this tab.`
       : "You can close this tab.",
     mark: "check",
     title: "Your Opensteer account is deleted",

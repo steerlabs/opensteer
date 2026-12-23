@@ -227,6 +227,34 @@ describe("Cloud Computer screen", () => {
     expect(schedule.pending).toHaveLength(0);
   });
 
+  it("looks again while a Home isn’t responding, for when it comes back", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const answer = await account.read();
+    if (!answer.ok) throw new Error("Missing account fixture");
+    const { id } = answer.data.computers[0]!;
+    vi.spyOn(account, "read").mockResolvedValueOnce({
+      ok: true,
+      data: {
+        ...answer.data,
+        computers: [
+          {
+            id,
+            egress: "assigned",
+            status: "ready",
+            address: "https://home.example.test",
+            silent: true,
+          },
+        ],
+      },
+    });
+    const { schedule, stop } = await started(account);
+    try {
+      expect(schedule.pending).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not poll Linux from the desktop root or a cached search observer", async () => {
     const account = new MockCloudComputerAccount("ready");
     const answer = await account.read();
@@ -737,6 +765,25 @@ describe("what the Account reports about a Cloud Computer", () => {
     ).toBe("Older Account.");
   });
 
+  it("says a Home that went silent isn’t responding, not that something is wrong with it", () => {
+    const silent = {
+      id,
+      egress: "assigned",
+      status: "ready",
+      address: "https://home.example.test",
+      silent: true,
+    } as const;
+    expect(cloudComputerDetail(silent)).toMatchObject({
+      canSuspend: true,
+      canDelete: true,
+      status: {
+        label: "Not responding",
+        reason: "Your Cloud Computer can’t be reached right now. It may be restarting.",
+      },
+      steps: null,
+    });
+  });
+
   it("offers neither suspend nor delete while a deletion waits on the payment provider", () => {
     const pending = cloudComputerDetail({
       id,
@@ -746,7 +793,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       reasonCode: "cloud-computer-deletion-pending",
     });
     expect(pending).toMatchObject({ canSuspend: false, canResume: false, canDelete: false });
-    expect(pending.status.reason).toBe("Deleting. Waiting for Stripe to end the subscription.");
+    expect(pending.status.reason).toBe("Deleting. This can take a few minutes.");
   });
 
   it("words a refusal by its reason code, with the one thing to do next", () => {

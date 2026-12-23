@@ -52,10 +52,7 @@ fi
 jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --arg id "$id" '
   def secret: type == "string" and length > 0 and length <= 8192 and (test("[[:cntrl:]]") | not);
   (.hostname == $hostname and .accountOrigin == $origin) and
-  (.ipv6Enabled | type == "boolean") and
-  (.releaseManifestUrl == null or (.releaseManifestUrl |
-    type == "string" and length <= 2048 and test("^https://[a-zA-Z0-9.:/_=%+-]+$"))) and
-  (.restoreSnapshot == null or (.restoreSnapshot | type == "string" and test("^[0-9a-f]{8,64}$"))) and
+  (has("restoreSnapshot") | not) and
   (.adoptsDeploymentId == null or ((.adoptsDeploymentId |
     type == "string" and test("^dep_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
     .managedHome != null)) and
@@ -68,7 +65,8 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     (.cloudComputerId == $id) and
     (.generation | type == "number" and . >= 1 and . == floor) and
     (.oidc.clientId | type == "string" and test("^occ_[0-9a-f-]{36}$")) and
-    (.oidc.clientSecret | type == "string" and test("^ocs_[A-Za-z0-9_-]{43}$")))) and
+    (.oidc.clientSecret | type == "string" and test("^ocs_[A-Za-z0-9_-]{43}$")) and
+    (.personalLinux == null or .personalLinux == true))) and
   (.accountOrigin | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")) and
   (.portalOrigin == null or (.portalOrigin | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?\\z"))) and
   (.appHostSuffix == null or (.appHostSuffix |
@@ -76,7 +74,7 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))) and
   (if .storage == "disk-snapshots" then
     (.managedHome != null and
-      (has("backup") or has("restoreSnapshot") or has("egress") | not))
+      (has("backup") or has("egress") | not))
   else
     (has("storage") | not) and (.backup |
     (.endpoint | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")) and

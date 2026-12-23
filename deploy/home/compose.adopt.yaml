@@ -4,5 +4,3 @@
 services:
   host:
     network_mode: none
-    ports: !reset []
-    sysctls: !reset {}

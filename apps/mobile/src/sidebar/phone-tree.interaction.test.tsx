@@ -258,7 +258,11 @@ vi.mock("../ui/pane.js", () => ({
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({ PersonAvatar: () => null }));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
-vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
+vi.mock("../layout.js", () => ({
+  sidebarBottom: () => 0,
+  sidebarTop: () => 0,
+  verticalBarHead: 172,
+}));
 vi.mock("../threads/task-row.js", () => ({
   setTaskDone: () => undefined,
   plainTaskTextInset: 24,

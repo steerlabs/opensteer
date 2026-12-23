@@ -82,6 +82,7 @@ import {
 } from "@opensteer/core";
 import {
   DeviceMachineAccessUpdateCommandSchema,
+  lastTabIcon,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
   type PhoneScreenAccess,
@@ -2930,6 +2931,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "machine.access.history": async () => rpcSuccess({ nextCursor: null, sessions: [] }),
     // A computer's placed tasks are counted in this read, from the tasks the preview holds.
     // The preview sends nothing anywhere; with a destination set it shows the bytes a Host would.
+    "mainComputer.change.preview": async () => rpcSuccess(client.followingWork()),
     "problems.get": async () =>
       rpcSuccess({
         problems: client.problems,
@@ -3566,6 +3568,9 @@ async function executeMockCommand(
     // The preview's agents have no clock of the person's to keep.
     case "viewer.timeZone.update":
       return rpcSuccess({ timeZone: command.timeZone, type: command.type });
+    case "settings.aiSetup.finish":
+      client.finishAiSetup();
+      return rpcSuccess({ type: command.type });
     case "settings.idleCompaction.set":
       client.setIdleCompactionPolicy(command.policy);
       return rpcSuccess({ type: command.type, policy: command.policy });
@@ -3601,6 +3606,9 @@ async function executeMockCommand(
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
         type: command.type,
       });
+    case "thread.continueOnMainComputer":
+      client.continueOnMainComputer(command.threadId);
+      return rpcSuccess({ type: command.type });
     case "thread.stop.recheck":
       return rpcSuccess({
         proven: true,
@@ -3863,6 +3871,7 @@ async function executeMockCommand(
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":
+    case "mainComputer.change.notNow":
     case "mainComputer.change.cancel": {
       const mainComputer = client.mainComputerCommand(command);
       return mainComputer
@@ -4476,6 +4485,8 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
+  "cloud-ready",
+  "cloud-put-off",
   "moving",
   "moving-packing",
   "moving-waiting",
@@ -4499,6 +4510,12 @@ export function mockMainComputerStatus(
   switch (scene) {
     case "ok":
       return ok;
+    case "cloud-ready":
+    case "cloud-put-off":
+      return {
+        ...ok,
+        waitingCloudComputer: { computerId: "cc_mock_ready", notNow: scene === "cloud-put-off" },
+      };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
     case "moving-packing":
@@ -5313,6 +5330,8 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  /** The mock forgets where a closed tab was, and takes it to have stayed on the site asked for. */
+  readonly readClosedTabIcon = (tabId: string) => this.#places.icon(tabId, lastTabIcon, undefined);
   readonly #uploadedTabPreviews = new Map<
     string,
     { readonly ref: string; readonly uri: string; readonly width: number; readonly height: number }
@@ -6127,6 +6146,14 @@ export class MockHostClient implements HostClient {
     );
   }
 
+  async continueOnMainComputer(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-continue-on-main:${crypto.randomUUID()}`,
+      threadId: ThreadIdSchema.parse(threadId),
+      type: "thread.continueOnMainComputer",
+    });
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: `mock-stop-recheck:${crypto.randomUUID()}`,
@@ -6403,6 +6430,12 @@ export class MockHostClient implements HostClient {
     return thread;
   }
 
+  async finishAiSetup(): Promise<void> {
+    await this.dispatch({
+      type: "settings.aiSetup.finish",
+      idempotencyKey: `ai-setup:${Date.now()}`,
+    });
+  }
   async setIdleCompactionPolicy(
     policy: import("@opensteer/core").IdleCompactionPolicy,
   ): Promise<void> {
@@ -9570,6 +9603,26 @@ class MockHostState {
     this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
   }
 
+  /** What a change of the main computer takes along: every task here, for none names a folder. */
+  followingWork(): import("@opensteer/protocol/personal-sync").FollowingWork {
+    return {
+      tasks: this.snapshot.threads.filter((thread) => thread.purpose === "task").length,
+      automations: 0,
+      staying: { tasks: 0, automations: 0, folders: [] },
+    };
+  }
+
+  continueOnMainComputer(threadId: string): void {
+    const main = this.snapshot.environments.find(({ kind }) => kind === "main");
+    if (!main) throw new Error("No main computer.");
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((thread) =>
+        thread.id === threadId ? { ...thread, environmentId: main.id, folder: null } : thread,
+      ),
+    });
+  }
+
   /** `mainComputer.change.start` and `.cancel`, as the Home answers them. */
   mainComputerCommand(
     command:
@@ -9579,10 +9632,19 @@ class MockHostState {
             | { readonly kind: "device"; readonly deviceId: string }
             | { readonly kind: "cloud-computer"; readonly computerId: string };
         }
+      | { readonly type: "mainComputer.change.notNow"; readonly computerId: string }
       | { readonly type: "mainComputer.change.cancel" },
   ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
     const status = this.snapshot.mainComputer;
     if (!status) return null;
+    if (command.type === "mainComputer.change.notNow") {
+      const next = {
+        ...status,
+        waitingCloudComputer: { computerId: command.computerId, notNow: true },
+      };
+      this.update({ ...this.snapshot, mainComputer: next });
+      return next;
+    }
     if (command.type === "mainComputer.change.cancel") {
       const next = { ...status, state: "ok" as const, change: null, target: null };
       this.update({ ...this.snapshot, mainComputer: next });
@@ -10809,8 +10871,15 @@ class MockHostState {
 
   private setAuthenticationCatalog(harness: HarnessSummary, ready: boolean): void {
     const catalog = mockAccountCatalog(harness, ready);
+    const settings = this.snapshot.personalSettings;
     this.update({
       ...this.snapshot,
+      personalSettings:
+        settings &&
+        catalog.status === "ready" &&
+        catalog.models.some((model) => !model.unavailableReason)
+          ? { ...settings, aiSetup: "done" }
+          : settings,
       environments: this.snapshot.environments.map((environment) =>
         environment.id === harness.environmentId
           ? {
@@ -16821,6 +16890,13 @@ class MockHostState {
     this.update(this.snapshot);
   }
 
+  finishAiSetup(): void {
+    if (this.snapshot.personalSettings)
+      this.update({
+        ...this.snapshot,
+        personalSettings: { ...this.snapshot.personalSettings, aiSetup: "done" },
+      });
+  }
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): void {
     if (this.snapshot.personalSettings)
       this.update({
@@ -17891,7 +17967,12 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     deploymentShape: { kind: "personal" },
     deploymentId: "dep_00000000-0000-4000-8000-000000000001",
     sessionId: createId("authSession"),
-    personalSettings: { ownerId: mockUserId, agentHome: mockPersonalFolder, voiceThreadId: null },
+    personalSettings: {
+      aiSetup: "done",
+      ownerId: mockUserId,
+      agentHome: mockPersonalFolder,
+      voiceThreadId: null,
+    },
     can: { createTasks: true, useVoice: true, manageComputers: true, managePrivateResources: true },
     environments: [
       {
@@ -18198,6 +18279,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     },
     executionPreferences: emptyExecutionPreferences,
     threadRenameAvailable: true,
+    workFollowsMainComputerAvailable: true,
     taskMarksAvailable: true,
     messageExecutionAvailable: true,
     taskArrangementAvailable: true,

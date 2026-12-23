@@ -1087,6 +1087,11 @@ export interface HostSnapshot {
    * Thread started from a message is named by background work.
    */
   threadRenameAvailable: boolean;
+  /**
+   * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
+   * computer, and a task that stayed can go on there.
+   */
+  workFollowsMainComputerAvailable?: boolean;
   /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
   taskMarksAvailable: boolean;
   /**
@@ -1426,6 +1431,8 @@ export interface HostClient extends TabsClient {
    * while `threadRenameAvailable`.
    */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
+  /** Has a task that waits for another computer go on at the main one. */
+  continueOnMainComputer(threadId: string): Promise<void>;
   /** The exact assignment; a 403 or 404 also drops whatever this client held for it. */
   getAssignment(assignmentId: string): Promise<AssignmentView>;
   cancelAssignment(assignmentId: string): Promise<AssignmentSummary>;
@@ -1498,6 +1505,7 @@ export interface HostClient extends TabsClient {
 
   loadDoneTasks(deploymentId?: string): Promise<void>;
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
+  finishAiSetup(): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setUsageLimitRecoveryPolicy(
     policy: import("@opensteer/core").UsageLimitRecoveryPolicy,
@@ -1654,6 +1662,8 @@ export interface HostClient extends TabsClient {
   subscribeBrowserWatch(sessionId: string, surfaceId: string, listener: () => void): () => void;
   /** A page tab's stored site icon, whether or not this device has the page awake. */
   readBrowserTabIcon(tabId: string, iconRef: string): Promise<string | null>;
+  /** The icon a tab that has closed last showed, or null where that was another site's page. */
+  readClosedTabIcon(tabId: string, site: string): Promise<string | null>;
   /**
    * A small still of a page tab from a picture the Home already carried, or none. `have` is the
    * revision this device holds, answered `unchanged` when it is still the newest. Reading it

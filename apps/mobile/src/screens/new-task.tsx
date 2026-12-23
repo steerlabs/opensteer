@@ -31,7 +31,11 @@ import {
   type ExecutionSelection,
   type StoredMessage,
 } from "@opensteer/client/host";
-import { mainComputerHold, mainComputerWords } from "@opensteer/client/computers";
+import {
+  mainComputerHold,
+  mainComputerWords,
+  waitingCloudComputer,
+} from "@opensteer/client/computers";
 import { MainComputerHoldNotice } from "./change-main-computer.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -249,6 +253,7 @@ function NewTask(
   );
   // While Opensteer moves or is paused a new task waits and says so above the field.
   const hold = mainComputerHold(snapshot.mainComputer);
+  const cloudReady = waitingCloudComputer(snapshot.mainComputer);
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
@@ -550,6 +555,25 @@ function NewTask(
             }
             title={hold.title}
           />
+        ) : sent === null && cloudReady && !cloudReady.notNow && deploymentId ? (
+          <ComposerNotice
+            action={{
+              label: mainComputerWords("ready.move"),
+              onPress: () => navigation.navigate("SettingsDevices", { deploymentId }),
+            }}
+            closeLabel={mainComputerWords("ready.later")}
+            onClose={() =>
+              void hostClient
+                .dispatch({
+                  idempotencyKey: mutationIdempotencyKey("main-computer-not-now"),
+                  computerId: cloudReady.computerId,
+                  type: "mainComputer.change.notNow",
+                })
+                .catch(noop)
+            }
+          >
+            {`${mainComputerWords("ready.title")}. ${mainComputerWords("ready.detail")}`}
+          </ComposerNotice>
         ) : null
       }
       scrollRef={root?.scrollRef}
