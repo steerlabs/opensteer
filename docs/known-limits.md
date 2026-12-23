@@ -24,7 +24,8 @@ that works in a folder outside Agent home stays on the previous computer with th
 folder. So does one whose last run, or an automation that runs all the time, was never
 confirmed as stopped, until that computer confirms it. Either can go on at the main
 computer when you choose **Continue on** in the task. If you choose it while the previous
-computer is off, such an automation can run on both until that computer is back. A script that needs the previous computer fails on the new one.
+computer is off, such an automation can run on both until that computer is back. A
+script that needs the previous computer fails on the new one.
 The previous Mac stays connected as a device. Moving off a Cloud Computer turns it
 off and ends its subscription. Its browser and its Linux disk are kept for 30 days,
 in case you move back, and are then deleted.
