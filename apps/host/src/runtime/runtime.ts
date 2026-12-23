@@ -4391,13 +4391,6 @@ export async function createHostRuntime(
       tokens: runCapabilityTokens,
       ...runCapabilityLifetime,
     });
-    const computerWakes = new ComputerWakes({
-      runners,
-      ask: async (runnerId, ownerId, until) =>
-        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
-      name: async (runnerId) =>
-        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
-    });
     shellHub = new ShellHub({
       authenticator: runnerAuthenticator,
       callerTokens: runToolTokens,
