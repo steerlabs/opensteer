@@ -413,7 +413,8 @@ export class HostedBrowser {
           if (event.what === "history") this.historyRefused(task, event.why);
           else {
             task.resolve(task.command.tabId);
-            if (state.active === task.command.tabId) this.patch({ error: event.why });
+            if (task.command.factor !== undefined && state.active === task.command.tabId)
+              this.patch({ error: event.why });
           }
           break;
         }
@@ -545,6 +546,8 @@ export class HostedBrowser {
       (command.t === "stop" && !caps.loading)
     )
       return false;
+    // A notice answers one order; the next order starts without it.
+    if (this.#state.error) this.patch({ error: undefined });
     return this.frame.send(command);
   }
   private request(command: Request, from?: Restore) {
@@ -618,16 +621,18 @@ export class HostedBrowser {
     if (waitForHome) await this.#catalog?.flush();
   }
   // A history refusal is an answer from the frame. A transport failure carries
-  // no text for the person and must never trigger another request.
+  // no text for the person and must never trigger another request. Reading the list
+  // is this client's own doing, so only a picked entry has a refusal to tell.
   private historyRefused(task: Pending, notice: string) {
     const command = task.command;
     if (command.t !== "history") return;
     task.resolve(command.tabId);
     if (command.index === undefined && this.#latestHistory !== command.requestId) return;
     if (!this.#listed || this.#state.active !== command.tabId || !this.frame.visible) return;
+    if (command.index === undefined) return this.patch({ history: undefined });
     this.patch({ history: undefined, error: notice });
     // Refresh the list once without retrying the jump at a possibly different address.
-    if (command.index !== undefined) this.history(command.tabId);
+    this.history(command.tabId);
   }
   history(tabId: string, picked?: Pick<BrowserHistoryItem, "index" | "url">) {
     if (!this.#state.caps.history || this.frame.watch) return false;
@@ -647,7 +652,7 @@ export class HostedBrowser {
         !this.frame.visible
       )
         return;
-      this.patch({ history: undefined, error: "History is unavailable." });
+      this.patch({ history: undefined, ...(picked && { error: "History is unavailable." }) });
     });
     return true;
   }
@@ -658,7 +663,9 @@ export class HostedBrowser {
       tabId,
       requestId: this.next(),
       ...(factor !== undefined ? { factor } : {}),
-    }).catch(() => this.patch({ error: "Zoom is unavailable." }));
+    }).catch(() => {
+      if (factor !== undefined) this.patch({ error: "Zoom is unavailable." });
+    });
     return true;
   }
   navigate(command: BrowserCommand) {
