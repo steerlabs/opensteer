@@ -186,13 +186,8 @@ private class WebViewFolder(private val profile: Profile) : ProfileFolder {
       try { flush(); result.complete(Unit) }
       catch (_: Throwable) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
     }
-    // Clear the profile's network cache too, without clearing unrelated WebViews.
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-      WebStorageCompat.deleteBrowsingData(profile.webStorage, emptied)
-    } else {
-      profile.webStorage.deleteAllData()
-      profile.cookieManager.removeAllCookies { emptied.run() }
-    }
+    // The profile's network cache and service workers too, and nothing of another profile.
+    WebStorageCompat.deleteBrowsingData(profile.webStorage, emptied)
     return result
   }
 }
@@ -208,7 +203,8 @@ internal object BrowserStartup {
     try {
       val provider = WebViewCompat.getCurrentWebViewPackage(context)
       providerVersion = provider?.versionName
-      if (Build.VERSION.SDK_INT < 26 || (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) < 133 || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+      if (Build.VERSION.SDK_INT < 26 || (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) < 133 ||
+        !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) || !WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
         reason = "unsupported-webview"
         return
       }
