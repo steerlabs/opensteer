@@ -852,10 +852,7 @@ export class OpensteerStore {
     readonly origin: "agent" | "trigger";
     readonly profileId: BrowserProfileId | null;
     readonly runtimeId: string;
-    readonly pooled?: true;
     readonly hostedBrowserId?: string;
-    readonly onPooledComputer?: true;
-    readonly pooledRunner?: RunnerId;
   }): Promise<BrowserSessionRecord> {
     return browserSessionStore.createBrowserSession(this.#database, input);
   }
@@ -958,7 +955,6 @@ export class OpensteerStore {
     readonly agentBindingId: string;
     readonly ownerId: UserId;
     readonly sessionId: BrowserSessionId;
-    readonly pool?: import("./browser-pool-store.js").BrowserPoolTargetIdentity;
   }): Promise<boolean> {
     return browserSessionStore.attachBrowserSession(this.#database, input);
   }
@@ -1007,15 +1003,10 @@ export class OpensteerStore {
   }): Promise<readonly BrowserSessionWithAttachmentCountRecord[]> {
     return browserSessionStore.listActiveBrowserSessionsForAgent(this.#database, input);
   }
-  async failActiveBrowserSessions(
-    placementKey?: string,
-    pooledRunner?: RunnerId,
-    hostedBrowserId?: string,
-  ) {
+  async failActiveBrowserSessions(placementKey?: string, hostedBrowserId?: string) {
     return browserSessionStore.failActiveBrowserSessions(
       this.#database,
       placementKey,
-      pooledRunner,
       hostedBrowserId,
     );
   }
@@ -1026,12 +1017,11 @@ export class OpensteerStore {
   }) {
     return browserSessionStore.transitionBrowserSession(this.#database, input);
   }
-  /** Closes a session that is not pooled; a pooled one is refused in the statement itself. */
-  async closeUnpooledBrowserSession(input: {
+  async closeBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];
     readonly sessionId: BrowserSessionId;
   }) {
-    return browserSessionStore.closeUnpooledBrowserSession(this.#database, input);
+    return browserSessionStore.closeBrowserSession(this.#database, input);
   }
   async renewActiveExecutionBindings(input: {
     readonly activeRunIds: readonly RunId[];

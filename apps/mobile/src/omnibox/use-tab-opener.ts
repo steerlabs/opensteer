@@ -1,5 +1,4 @@
 import { workspaceBrowsers, type HostClient } from "@opensteer/client/host";
-import { browserPoolRefusalWords } from "@opensteer/client/feedback";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import type { TabId, TabTarget } from "@opensteer/core";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -147,7 +146,7 @@ async function openTab(
     phone: target.kind === "phone",
     target: request.name,
   });
-  return { line: { ...line, text: browserPoolRefusalWords(reason) ?? said } };
+  return { line: { ...line, text: said } };
 }
 
 function machineName(hostClient: HostClient, target: TabTarget): string {

@@ -68,11 +68,6 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     reason:
       "#followedAgentSession runs only without a sessionId; every connection path passes one (script attach, page bind, standard CDP ticket).",
   },
-  "This tab is unavailable to this task. Use tab_list": {
-    reason: "admitAgentBrowser, for a Run binding.",
-    connection:
-      "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId.",
-  },
   "The browser disconnected, but Opensteer could not save its ended state. Use tab_list": {
     reason:
       "#finish is the broker's own lifecycle, and an internal error reads as a generic failure to any agent.",

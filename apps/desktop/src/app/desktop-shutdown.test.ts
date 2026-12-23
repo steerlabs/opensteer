@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { App, PowerMonitor } from "electron";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DesktopShutdown,
   desktopShutdownTimeoutMs,
@@ -392,6 +392,85 @@ it.each(["reject", "watchdog"])(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+describe("an installer already waiting for the app to exit", () => {
+  const waiting = () => ({ cancel: vi.fn(), reopen: vi.fn() });
+
+  it.each(["handoff deadline", "failed handoff"])(
+    "opens the app after the install when it exits at the %s",
+    async (exit) => {
+      const { shutdown, application } = fixture();
+      const recover = vi.fn();
+      const installer = waiting();
+      shutdown.setUpdateRecovery(recover);
+      const result = shutdown.requestUpdate(
+        () =>
+          exit === "failed handoff"
+            ? Promise.reject(new Error("native error"))
+            : new Promise<void>(() => undefined),
+        installer,
+      );
+      const rejected = expect(result).rejects.toThrow("handoff failed");
+      await vi.advanceTimersByTimeAsync(
+        exit === "failed handoff" ? 0 : desktopUpdateHandoffTimeoutMs,
+      );
+      await rejected;
+      // Relaunching the old version here would stop the installer; it opens the new one instead.
+      expect(recover).not.toHaveBeenCalled();
+      expect(installer.reopen).toHaveBeenCalled();
+      expect(installer.cancel).not.toHaveBeenCalled();
+      expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
+    },
+  );
+
+  it("leaves the way back even to the updater's own quit, whose install may still fail", async () => {
+    const { shutdown } = fixture();
+    const installer = waiting();
+    const install = vi.fn(() => expect(installer.reopen).toHaveBeenCalledOnce());
+    void shutdown.requestUpdate(install, installer);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(install).toHaveBeenCalledOnce();
+  });
+
+  it("takes the update back when the system ends the session during the handoff", async () => {
+    const { shutdown, application } = fixture();
+    const installer = waiting();
+    const result = shutdown.requestUpdate(() => new Promise<void>(() => undefined), installer);
+    const rejected = expect(result).rejects.toThrow(/ended the app before/);
+    await vi.advanceTimersByTimeAsync(1);
+    shutdown.terminate("system-shutdown");
+    await rejected;
+    expect(installer.cancel).toHaveBeenCalledOnce();
+    expect(application.exit).toHaveBeenCalledExactlyOnceWith(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("takes the update back when the system ends the session during the shutdown", async () => {
+    const { shutdown, application } = fixture();
+    const installer = waiting();
+    const install = vi.fn();
+    shutdown.add({
+      component: "personal",
+      step: "stop",
+      order: 1,
+      timeoutMs: 5_000,
+      stop: () => new Promise<void>((resolve) => setTimeout(resolve, 1_000)),
+    });
+    const result = shutdown.requestUpdate(install, installer);
+    const rejected = expect(result).rejects.toThrow(/ended the app before/);
+    await vi.advanceTimersByTimeAsync(500);
+    shutdown.terminate("system-shutdown");
+    await vi.advanceTimersByTimeAsync(500);
+    await rejected;
+    expect(install).not.toHaveBeenCalled();
+    expect(installer.cancel).toHaveBeenCalledOnce();
+    expect(installer.cancel.mock.invocationCallOrder[0]).toBeLessThan(
+      application.exit.mock.invocationCallOrder[0]!,
+    );
+    expect(installer.reopen).not.toHaveBeenCalled();
+    expect(application.exit).toHaveBeenCalledExactlyOnceWith(0);
+  });
+});
 
 it("exits cleanly on SIGTERM during unarmed handoff without relaunching or waiting for watchdog", async () => {
   const { shutdown, application } = fixture();

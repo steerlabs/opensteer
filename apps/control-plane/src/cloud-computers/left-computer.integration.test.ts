@@ -1,0 +1,465 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  accountCloudComputerCheckoutPath,
+  accountCloudComputerPath,
+  accountTransferClaimPath,
+  cloudComputerDeleteConfirmation,
+  cloudComputerTransferClaimPath,
+  hostTransferArchivePath,
+  hostTransferCompletePath,
+  hostTransfersPath,
+  type CloudComputerDesired,
+  type CloudComputerId,
+} from "@opensteer/control-plane-protocol";
+import {
+  opensteerAccountNativeOAuthClients,
+  opensteerDesktopOAuthClientId,
+  type DeploymentId,
+} from "@opensteer/core";
+import { expect, it, vi } from "vitest";
+import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
+import { ControlPlaneStore } from "../database/store.js";
+import {
+  bearer,
+  completionRequest,
+  insertMacDeployment,
+  publishConnectRoute,
+  sourceArchive,
+  testHost,
+  type TestHost,
+} from "../main-computer/main-computer.test-support.js";
+import { recordBrowserGrant } from "./cloud-browser-grant.js";
+import type { ControllerRequest } from "./cloud-browser.js";
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+
+const day = 24 * 60 * 60_000;
+
+// Backups of the whole disk, and the earlier ones that go to a repository.
+for (const snapshotCapacity of [3, undefined])
+  integration(`a computer Opensteer leaves (${snapshotCapacity ? "disk" : "repository"})`, () => {
+    const controller = vi.fn(async (call: ControllerRequest): Promise<unknown> => {
+      if (call.path === "/exit") return { exit: call.body.exit, version: 1 };
+      if (call.path === "/end") return { ended: true };
+      if (call.path === "/close") return { closed: true, ms: 0 };
+      return { url: "https://r.h.browsers.example/source/slot-1/?door=fixture" };
+    });
+    const f = cloudComputerFixture({
+      ...(snapshotCapacity ? { snapshotCapacity } : {}),
+      workspaces: {
+        views: async () => new Map(),
+        change: async () => {},
+        browserController: controller,
+      },
+    });
+    const { cloud, database, stripe } = f;
+    type Person = Awaited<ReturnType<typeof f.createAccount>>;
+    interface Home {
+      readonly host: TestHost;
+      readonly credential: string;
+      readonly epoch: number;
+    }
+
+    const post = async (url: string, authorization: string, payload: unknown) => {
+      const answer = await f.http({ method: "POST", url, headers: { authorization }, payload });
+      expect(answer.statusCode, answer.body).toBe(200);
+      return answer.json();
+    };
+    /** The main computer seals, writes its archive and offers it to `target`. */
+    async function offer(home: Home, target: object): Promise<string> {
+      await publishConnectRoute(database, home.host.deploymentId);
+      const { deploymentId, hostInstanceId } = home.host;
+      const begun = (await post(hostTransfersPath, bearer(home.credential), {
+        deploymentId,
+        hostInstanceId,
+        epoch: home.epoch,
+        target,
+        archive: "source",
+      })) as { transferId: string };
+      const archive = sourceArchive(home.epoch);
+      await post(hostTransferArchivePath(begun.transferId), bearer(home.credential), archive);
+      return begun.transferId;
+    }
+    async function finish(
+      transferId: string,
+      claim: Parameters<typeof completionRequest>[0],
+      host: TestHost,
+    ): Promise<Home> {
+      const done = (await f
+        .http({
+          method: "POST",
+          url: hostTransferCompletePath(transferId),
+          payload: completionRequest(claim, host, { issuedAt: f.now }),
+        })
+        .then((answer) => {
+          expect(answer.statusCode, answer.body).toBe(200);
+          return answer.json();
+        })) as { deploymentCredential: string; epoch: number };
+      return { host, credential: done.deploymentCredential, epoch: done.epoch };
+    }
+    async function moveToMac(person: Person, home: Home): Promise<Home> {
+      const device = { kind: "device", deviceId: "device-mac", name: "Studio Mac" };
+      const transferId = await offer(home, device);
+      const claimed = await f.requestAs(person, "POST", accountTransferClaimPath(transferId), {
+        claimantKey: randomBytes(32).toString("base64url"),
+        archive: "source",
+        deviceId: device.deviceId,
+      });
+      expect(claimed.statusCode, claimed.body).toBe(200);
+      return finish(transferId, claimed.json(), testHost(home.host.deploymentId));
+    }
+    /** Boots the computer's next Home, which takes the person's Opensteer from `home`. */
+    async function moveOnto(id: CloudComputerId, home: Home): Promise<Home> {
+      expect(await cloud.lease(f.lease, true)).toBe(true);
+      const computer = (await f.getDesired(id, "google"))!;
+      const reported = await f.report(computer, {
+        phase: "provisioning",
+        observedIdentity: null,
+        ...machine(computer),
+      });
+      expect(reported.json()).toEqual({ recorded: true });
+      const boot = (await f.boot(computer)).json();
+      expect(boot.adoptsDeploymentId).toBe(home.host.deploymentId);
+      const { clientId, clientSecret } = boot.managedHome.oidc;
+      const transferId = await offer(home, { kind: "cloud-computer", computerId: id });
+      const { claim } = (await post(
+        cloudComputerTransferClaimPath(id),
+        "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
+        { archive: "source" },
+      )) as { claim: Parameters<typeof completionRequest>[0] };
+      return finish(
+        transferId,
+        claim,
+        testHost(home.host.deploymentId, `https://${computer.hostname}`),
+      );
+    }
+    const machine = (computer: CloudComputerDesired) =>
+      snapshotCapacity
+        ? {
+            providerServerId: null,
+            providerServerRef:
+              `os-${computer.id.replace("_", "-")}-${computer.generation}/7` as never,
+          }
+        : { providerServerId: computer.generation * 10 };
+
+    async function pay(person: Person) {
+      const order = f.purchase(person.id);
+      const sent = await f.requestAs(person, "POST", accountCloudComputerCheckoutPath, {
+        requestId: order.requestId,
+      });
+      expect(sent.statusCode, sent.body).toBe(200);
+      const paid = await f.webhook("checkout.session.completed", order.session);
+      expect(paid.statusCode, paid.body).toBe(200);
+      return order;
+    }
+    const row = (id: CloudComputerId) =>
+      database
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    const browser = (id: CloudComputerId) =>
+      database
+        .selectFrom("cloudComputerBrowsers")
+        .select(["browser", "state", "allocation"])
+        .where("computerId", "=", id)
+        .execute();
+    const open = (deploymentId: DeploymentId, deviceSessionId: string) =>
+      cloud.browsers.open(deploymentId, {
+        deviceSessionId,
+        grantId: null,
+        signedInAt: f.now.toISOString(),
+        expiresAt: new Date(+f.now + 60 * day).toISOString(),
+      });
+    /** A person whose Opensteer moved from their Mac to a Cloud Computer, and used it there. */
+    async function settle() {
+      controller.mockClear();
+      stripe.cancel.mockClear();
+      const person = await f.createAccount();
+      const { host, credential } = await insertMacDeployment(database, person.id);
+      const order = await pay(person);
+      const { id } = (await cloud.listForAccount(person.id))[0]!;
+      const home = await moveOnto(id, { host, credential, epoch: 1 });
+      const { deploymentId } = host;
+      await cloud.fleetEgress.import({
+        endpointId: randomUUID(),
+        country: "US",
+        username: "user",
+        password: "password",
+        requiresCleartextAuth: false,
+      });
+      const deviceSessionId = randomUUID();
+      expect(await open(deploymentId, deviceSessionId)).toHaveProperty("url");
+      // Stands for the Linux computer, which the workspace provider keeps by this computer's id.
+      await database
+        .updateTable("cloudComputers")
+        .set({ workspaceAllocated: true })
+        .where("id", "=", id)
+        .execute();
+      return { person, order, id, home, deploymentId, deviceSessionId };
+    }
+
+    it("is turned off and kept with its browser, and nobody pays for it", async () => {
+      const { person, order, id, home, deploymentId, deviceSessionId } = await settle();
+      const before = await row(id);
+      const [own] = await browser(id);
+      f.kickBilling.mockClear();
+      const mac = await moveToMac(person, home);
+      expect(mac.epoch).toBe(3);
+      expect(f.kickBilling).toHaveBeenCalled();
+
+      const kept = +f.now + 30 * day;
+      const view = () => cloud.show(id, person.id);
+      expect(await view()).toMatchObject({
+        status: "suspended",
+        reason: "Opensteer moved to another computer.",
+        left: true,
+        canResubscribe: true,
+        lapseDeletesAt: new Date(kept).toISOString(),
+      });
+      expect(await view()).not.toHaveProperty("deploymentId");
+      const left = await row(id);
+      expect(left).toMatchObject({
+        state: "suspended",
+        billingStatus: "canceled",
+        deletionRequestedAt: null,
+        workspaceAllocated: true,
+        providerServerId: before.providerServerId,
+        providerServerRef: before.providerServerRef,
+      });
+      // Its Home can no longer sign anybody in.
+      expect(left.oidcClientId).toBeNull();
+      expect(
+        await database
+          .selectFrom("oauthClients")
+          .select("clientId")
+          .where("clientId", "=", before.oidcClientId!)
+          .execute(),
+      ).toEqual([]);
+      // The provisioner turns the machine off. It is told to erase nothing.
+      const off = (await f.getDesired(id, "google"))!;
+      expect(off).toMatchObject({ state: "suspended", generation: before.generation });
+      const report = { phase: "suspended", observedIdentity: null, ...machine(off) } as const;
+      expect((await f.report(off, report)).json()).toEqual({ recorded: true });
+
+      // The browser is closed to everybody and stays where it is.
+      expect(await cloud.browsers.placement(deploymentId)).toBeNull();
+      expect(await open(deploymentId, deviceSessionId)).toEqual({ closed: true });
+      f.now = new Date(+f.now + day);
+      await cloud.browsers.drain();
+      expect(controller.mock.calls.map(([call]) => call.path)).toContain("/end");
+      expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+      expect(await browser(id)).toEqual([own]);
+
+      // The subscription ends, though Stripe fails once, and is not read back as active.
+      stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
+      const errors = vi.fn();
+      await cloud.reconcileBilling(errors);
+      expect(errors).toHaveBeenCalled();
+      expect(await view()).toMatchObject({ left: true, status: "suspended" });
+      await cloud.reconcileBilling(vi.fn());
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
+      await cloud.reconcileBilling(vi.fn());
+      expect(stripe.cancel).toHaveBeenCalledTimes(2);
+      expect(stripe.deleteIdleCustomer).not.toHaveBeenCalled();
+      // It is no second Opensteer.
+      expect(
+        await database.transaction().execute((tx) => accountOpensteerSlots(tx, person.id)),
+      ).toBe(1);
+
+      f.now = new Date(kept - 1000);
+      await cloud.reconcileBilling(vi.fn());
+      expect((await row(id)).deletionRequestedAt).toBeNull();
+      f.now = new Date(kept);
+      await cloud.reconcileBilling(vi.fn());
+      expect(await row(id)).toMatchObject({
+        state: "deleted",
+        deletionRequestedAt: expect.any(Date),
+      });
+      expect((await browser(id))[0]).toMatchObject({ state: "closing" });
+      expect(await view()).not.toHaveProperty("left");
+      // The Opensteer that moved away is untouched.
+      expect(
+        await database
+          .selectFrom("deployments")
+          .select("epoch")
+          .where("id", "=", deploymentId)
+          .execute(),
+      ).toEqual([{ epoch: 3 }]);
+    });
+
+    it("ends the previous subscription when the owner pays again before cancellation can retry", async () => {
+      const { person, order, id, home } = await settle();
+      await moveToMac(person, home);
+      stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
+      const errors = vi.fn();
+      await cloud.reconcileBilling(errors);
+      expect(errors).toHaveBeenCalled();
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("active");
+
+      const renewal = await pay(person);
+      expect((await row(id)).stripeSubscriptionId).toBe(renewal.subscription);
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
+      expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
+    it("keeps the old subscription in reach if cancellation fails during the return payment", async () => {
+      const { person, order, id, home } = await settle();
+      await moveToMac(person, home);
+      stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
+      const renewal = await pay(person);
+      expect((await row(id)).stripeSubscriptionId).toBe(order.subscription);
+      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(false);
+
+      await cloud.reconcileBilling(vi.fn());
+      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(true);
+      expect((await row(id)).stripeSubscriptionId).toBe(renewal.subscription);
+      expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
+      expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
+    it("takes Opensteer back when its owner pays again, with the same browser", async () => {
+      const { person, id, home, deploymentId } = await settle();
+      const before = await row(id);
+      const [own] = await browser(id);
+      const mac = await moveToMac(person, home);
+      f.now = new Date(+f.now + 20 * day);
+      await cloud.reconcileBilling(vi.fn());
+      const targets = (await cloud.listBackupTargets()).length;
+
+      const renewal = await pay(person);
+      const returned = await row(id);
+      expect(returned).toMatchObject({
+        state: "active",
+        billingStatus: "active",
+        billingLapsedAt: null,
+        leftAt: null,
+        stripeSubscriptionId: renewal.subscription,
+        generation: before.generation + 1,
+        adoptDeploymentId: deploymentId,
+        // A new Home, on this computer: its address, its Linux and its browser are the same.
+        hostname: before.hostname,
+        workspaceAllocated: true,
+        providerServerId: null,
+        providerServerRef: null,
+        previousProviderServerId: before.providerServerId,
+        previousProviderServerRef: before.providerServerRef,
+        bootCompletedAt: null,
+        sealedHostCredential: null,
+      });
+      expect(await cloud.show(id, person.id)).toMatchObject({
+        status: "preparing",
+        adoptsDeploymentId: deploymentId,
+      });
+      expect(await browser(id)).toEqual([own]);
+      if (!snapshotCapacity) {
+        // The last Home's repository is erased and rotated. The next Home gets an unused one.
+        const all = await cloud.listBackupTargets();
+        expect(all).toHaveLength(targets);
+        expect(all.filter((target) => target.computerId === id)).toHaveLength(1);
+        expect(all.filter((target) => target.purgeComputerId === id)).toMatchObject([
+          { needsRotation: true, computerId: null },
+        ]);
+      }
+
+      const again = await moveOnto(id, mac);
+      expect(again.epoch).toBe(4);
+      expect(await cloud.show(id, person.id)).toMatchObject({ status: "ready", deploymentId });
+      expect(await cloud.browsers.placement(deploymentId)).toEqual({ browserId: own!.browser });
+      expect(await open(deploymentId, randomUUID())).toHaveProperty("url");
+      expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+      await cloud.reconcileBilling(vi.fn());
+      expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
+    });
+
+    it("keeps the sign-ins of its owner's apps for when Opensteer comes back", async () => {
+      const { person, id, home, deploymentId } = await settle();
+      const store = new ControlPlaneStore(database, f.publicOrigin, {
+        portalOrigin: f.portalOrigin,
+      });
+      await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
+      /** An app of the person that signed in here: its own grant, and the family that renews it. */
+      const app = async () => {
+        const nativeGrant = {
+          clientId: opensteerDesktopOAuthClientId,
+          authorizationCodeId: randomUUID(),
+        };
+        await database
+          .insertInto("oauthRefreshToken")
+          .values({
+            ...nativeGrant,
+            id: randomUUID(),
+            token: randomUUID(),
+            userId: person.id,
+            sessionId: null,
+            referenceId: null,
+            scopes: JSON.stringify(["deployments:read"]),
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + 600_000),
+            authTime: new Date(),
+          })
+          .execute();
+        const grantId = "ahs_" + randomUUID();
+        await recordBrowserGrant(database, person.id, deploymentId, grantId, {
+          kind: "bearer",
+          sessionId: null,
+          nativeGrant,
+        });
+        const deviceSessionId = randomUUID();
+        const signedInAt = f.now.toISOString();
+        const expiresAt = new Date(+f.now + 60 * day).toISOString();
+        const input = { deviceSessionId, grantId, signedInAt, expiresAt };
+        return {
+          ...nativeGrant,
+          open: () => cloud.browsers.open(deploymentId, input),
+        };
+      };
+      const [phone, lost] = [await app(), await app()];
+      expect(await phone.open()).toHaveProperty("url");
+      expect(await lost.open()).toHaveProperty("url");
+      const mac = await moveToMac(person, home);
+      // Signed out while Opensteer is away.
+      await database
+        .updateTable("oauthRefreshToken")
+        .set({ revoked: new Date() })
+        .where("authorizationCodeId", "=", lost.authorizationCodeId)
+        .execute();
+      await store.purgeExpiredRenewals();
+      f.now = new Date(+f.now + day);
+      await cloud.reconcileBilling(vi.fn());
+      await pay(person);
+      await moveOnto(id, mac);
+      f.now = new Date(+f.now + 60_000);
+      await cloud.browsers.drain();
+      expect(await phone.open()).toHaveProperty("url");
+      expect(await lost.open()).toEqual({ signedOut: true });
+    });
+
+    it("is not held up by a stranger's computer that only says it has this Opensteer", async () => {
+      const { person, id, home, deploymentId } = await settle();
+      const { id: stranger } = await f.buy();
+      await database
+        .updateTable("cloudComputers")
+        .set({ deploymentId, bootCompletedAt: f.now, oidcClientId: "occ_" + randomUUID() })
+        .where("id", "=", stranger)
+        .execute();
+      await moveToMac(person, home);
+      expect(await row(id)).toMatchObject({ deploymentId: null, leftAt: expect.any(Date) });
+      expect(await row(stranger)).toMatchObject({ deploymentId, leftAt: null });
+    });
+
+    it("can be deleted at once by its owner, and then never comes back", async () => {
+      const { person, id, home } = await settle();
+      await moveToMac(person, home);
+      const deleted = await f.requestAs(person, "DELETE", accountCloudComputerPath(id), {
+        confirmation: cloudComputerDeleteConfirmation(id),
+      });
+      expect(deleted.statusCode, deleted.body).toBe(200);
+      expect(await row(id)).toMatchObject({ state: "deleted", billingStatus: "canceled" });
+      expect((await browser(id))[0]).toMatchObject({ state: "closing" });
+      expect(stripe.cancel).toHaveBeenCalledOnce();
+      expect(await cloud.show(id, person.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-deletion-pending",
+      });
+    });
+  });

@@ -52,7 +52,7 @@ describe("every browser the Home owns is given the Home's addresses (G1)", () =>
     const signers = files.flatMap(({ file, text }) =>
       constructions(text, "BrowserAttachTicketSigner").map((call) => ({ file, call })),
     );
-    expect(signers.length).toBeGreaterThanOrEqual(2);
+    expect(signers).toHaveLength(1);
     expect(signers.filter(({ call }) => !call.includes("homeAddresses"))).toEqual([]);
   });
 

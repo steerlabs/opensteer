@@ -72,7 +72,6 @@ function view(
         address: mockCloudComputerAddress,
         deploymentId: DeploymentIdSchema.parse(deploymentId),
         region,
-        egressAddress: "203.0.113.24",
         renewsAt: "2026-12-20T00:00:00.000Z",
       };
     case "needs_attention":

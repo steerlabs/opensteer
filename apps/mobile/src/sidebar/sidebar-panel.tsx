@@ -366,7 +366,7 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
 
 /**
  * The sidebar, where the person's tasks are: the places to go (New task, Tabs
- * and the connected agents, one kind of row), the open tasks under "Recent", and round
+ * and the connected agents, one kind of row), the open tasks under "Tasks", and round
  * controls that float over them — Close at the top trailing corner level with
  * New task, and a glass capsule of Search and the person at the foot. Home is
  * a new task's composer, so New task is the way back to it. As the drawer it
@@ -376,7 +376,7 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
  * floating controls stand in that bar's column instead. Docked as a column it
  * is part of the screen, on the page's ground, with nothing to close.
  *
- * Recent is every open task — working, asking,
+ * Tasks is every open task — working, asking,
  * then ready — until the Host moves it to Done, then Done's line and
  * Scheduled's.
  *
@@ -714,7 +714,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     </GlassSurface>
   );
 
-  // The body's blocks, the same in the standard order and in a tree. Recent, Done and a single
+  // The body's blocks, the same in the standard order and in a tree. Tasks, Done and a single
   // task wait for the Host's first page of tasks.
   const loaded = useMemo(
     () =>
@@ -820,7 +820,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         const heading = (title: string) => (
           <Arrive order={3} progress={progress}>
             <View style={styles.headRow}>
-              <View accessibilityRole="header" style={styles.recentHead}>
+              <View accessibilityRole="header" style={styles.partHead}>
                 <AppText
                   maxFontSizeMultiplier={controlFontScaleLimit}
                   role="secondaryMedium"
@@ -829,7 +829,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   {title}
                 </AppText>
               </View>
-              {title === "Recent" && createGroup ? (
+              {title === "Tasks" && createGroup ? (
                 <View style={styles.headMenu}>
                   <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
                 </View>
@@ -894,7 +894,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     {pinned.map((entry, index) => listed(entry, index))}
                   </>
                 )}
-                {heading("Recent")}
+                {heading("Tasks")}
                 {rest.length === 0 && pinned.length === 0 ? (
                   <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
@@ -942,7 +942,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           </View>
         );
       },
-      // Where finished and scheduled work is, at the end of Recent. Done shows once it holds
+      // Where finished and scheduled work is, at the end of Tasks. Done shows once it holds
       // something; Scheduled is always offered, since scheduled work does not wait on Done.
       done:
         loaded === null ? null : (
@@ -1266,7 +1266,7 @@ function PersonButton(props: {
 }
 
 /**
- * Done, as one quiet line at the end of Recent: it opens the Done page. Tasks
+ * Done, as one quiet line at the end of Tasks: it opens the Done page. Tasks
  * the Host just moved there for the reader add a "+N" that names them.
  */
 function DoneLine(props: {
@@ -1666,7 +1666,7 @@ const styles = StyleSheet.create({
   headRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between" },
   // Its 44pt target is centred on the heading's words, which stand at the row's foot.
   headMenu: { marginBottom: -space[6] },
-  recentHead: {
+  partHead: {
     paddingBottom: space[6],
     paddingStart: plainTaskTextInset,
     paddingTop: space[28],

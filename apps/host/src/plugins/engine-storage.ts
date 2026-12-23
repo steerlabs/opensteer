@@ -5,7 +5,7 @@ import type { SqlClient } from "effect/sql";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
 import { z } from "zod";
 import pg from "pg";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
 import {
   PluginResourceCategorySchema,
@@ -106,15 +106,23 @@ export function engineInventoryEmpty(
 
 /** The engine has no tables until its first launch. Do this offline, before
  * even a read can wake the engine and replay work saved in the snapshot. */
-export async function settleRestoredPluginWork(database: Kysely<DatabaseSchema>) {
+export async function settleRestoredPluginWork(database: Transaction<DatabaseSchema>) {
   if (!(await sql<{ present: boolean }>`${sql.raw(present)}`.execute(database)).rows[0]?.present)
     return;
+  const workflows = sql`status in ('running', 'queued')`;
+  await sql`select id from plugin_engine.plugin_engine_workflow_runs
+    where ${workflows} order by id for no key update`.execute(database);
   await sql`update plugin_engine.plugin_engine_workflow_runs
     set status = 'errored', failure = 'outcome_unknown'
-    where status in ('running', 'queued')`.execute(database);
+    where ${workflows}`.execute(database);
+  const runs = sql`status in ('running', 'ready', 'awaiting-approval')`;
+  await sql`select id from plugin_engine.plugin_engine_scheduled_runs
+    where ${runs} order by id for no key update`.execute(database);
   await sql`update plugin_engine.plugin_engine_scheduled_runs
     set status = 'interrupted', failure = 'OutcomeUnknown', finished_at = now() at time zone 'UTC'
-    where status in ('running', 'ready', 'awaiting-approval')`.execute(database);
+    where ${runs}`.execute(database);
+  await sql`select id from plugin_engine.plugin_engine_event_deliveries
+    where status = 'pending' order by id for no key update`.execute(database);
   await sql`update plugin_engine.plugin_engine_event_deliveries
     set status = 'dropped', last_error = 'outcome_unknown', lease = null, finished_at = now() at time zone 'UTC'
     where status = 'pending'`.execute(database);
@@ -122,16 +130,23 @@ export async function settleRestoredPluginWork(database: Kysely<DatabaseSchema>)
 
 /** In the same transaction as the owner's Resume. The engine stores naive UTC.
  * A claimed run may already have advanced its schedule. Keep any future time. */
-export async function skipRestoredPluginSchedules(database: Kysely<DatabaseSchema>, now: Date) {
+export async function skipRestoredPluginSchedules(
+  database: Transaction<DatabaseSchema>,
+  now: Date,
+) {
   if (!(await sql<{ present: boolean }>`${sql.raw(present)}`.execute(database)).rows[0]?.present)
     return;
-  const due = await sql<{
+  // Lock the schedules whose active run will be cleared together with those due for a new time.
+  const due = sql`enabled and (next_at <= ${now}::timestamptz at time zone 'UTC' or (active_run is not null and next_at is null))`;
+  const schedules = await sql<{
     id: string;
     timing: unknown;
-  }>`select id, timing from plugin_engine.plugin_engine_schedules
-    where enabled and (next_at <= ${now}::timestamptz at time zone 'UTC' or (active_run is not null and next_at is null))
-    order by id`.execute(database);
-  for (const row of due.rows) {
+    due: boolean;
+  }>`select id, timing, ${due} as due from plugin_engine.plugin_engine_schedules
+    where active_run is not null or (${due})
+    order by id for no key update`.execute(database);
+  for (const row of schedules.rows) {
+    if (!row.due) continue;
     const timing = EngineScheduleSettingsSchema.shape.timing.parse(row.timing);
     let next: Date;
     if (timing.kind === "interval") next = new Date(now.getTime() + timing.milliseconds);
@@ -415,7 +430,7 @@ const engineStorageColumns = {
     "failure",
     "created_at",
   ],
-  plugin_engine_event_deliveries: ["status", "next_at", "last_error", "finished_at", "lease"],
+  plugin_engine_event_deliveries: ["id", "status", "next_at", "last_error", "finished_at", "lease"],
   plugin_engine_webhook_sources: [
     "id",
     "status",

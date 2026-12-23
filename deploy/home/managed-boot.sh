@@ -75,7 +75,7 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     type == "string" and length <= 226 and
     test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))) and
   (if .storage == "disk-snapshots" then
-    (.managedHome != null and .browserPool == true and .browserPoolNetwork != null and
+    (.managedHome != null and
       (has("backup") or has("restoreSnapshot") or has("egress") | not))
   else
     (has("storage") | not) and (.backup |
@@ -86,12 +86,6 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     (.password|secret) and (.accessKeyId|secret) and (.secretAccessKey|secret))
   end)
 ' "$response" >/dev/null 2>&1 || fail "The Account returned invalid Home boot configuration."
-# Check before replacing the last known-good answer. The firewall and the
-# restart path must accept the exact network returned by the Account.
-if jq -e '.browserPool == true' "$response" >/dev/null; then
-  (source "$(dirname -- "$0")/common.sh"; pool_network_from "$response" >/dev/null) ||
-    fail "The Account returned invalid Home boot configuration."
-fi
 temporary="$destination.new"
 install -m 0600 "$response" "$temporary"
 sync "$temporary"

@@ -155,15 +155,6 @@ case "${1:-}" in
         exit 0
       fi
     fi
-    # A Cloud Computer follows the pool network its account gives now (checked as at boot).
-    if refresh_pool_network && pid=$(host_pid); then
-      apply_firewall "$pid" && check_firewall "$pid"
-    fi
-    if [[ -f "$home_dir/managed" ]]; then
-      # shellcheck source=deploy/home/managed-egress.sh
-      source "$release_dir/managed-egress.sh"
-      maintain_managed_egress
-    fi
     publish_machine_status "$snapshot"
     ;;
   stop)

@@ -480,7 +480,7 @@ async function standardDrawn(container: HTMLElement, host: MockHostClient) {
     expect(taskIds(container)).toEqual(list.open.map(({ threadId }) => threadId)),
   );
   expect(has(container, /^Tabs\b/u)).toBe(true);
-  expect(container.textContent).toContain("Recent");
+  expect(container.textContent).toContain("Tasks");
 }
 
 const [firstOpen, secondOpen] = (() => {
@@ -560,7 +560,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     expect(sidebar.current!.visibleTasks()).toEqual([]);
   });
 
-  it("draws the sample interface: its section above the phone's own places, Recent and Done", async () => {
+  it("draws the sample interface: its section above the phone's own places, Tasks and Done", async () => {
     const host = await home();
     const { container } = await panel(host);
     await vi.waitFor(() => control(container, /^Launch checklist,/u));
@@ -569,8 +569,8 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     );
     const text = container.textContent ?? "";
     expect(text.indexOf("Tabs")).toBeLessThan(text.indexOf("Threads from elsewhere"));
-    expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Recent"));
-    // Nothing asks from a strip of its own: an asking task leads Recent instead.
+    expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Tasks"));
+    // Nothing asks from a strip of its own: an asking task leads Tasks instead.
     expect(text).not.toContain("Asking");
     expect(text).toContain("3 from Slack, Email and Notes");
     await standardDrawn(container, host);
@@ -653,9 +653,9 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     expect(control(container, "Done row, done, 9").textContent).toContain("9");
     expect(control(container, "Open the link").dataset["role"]).toBe("button");
     expect(has(container, /^Tabs\b/u)).toBe(true);
-    // Only what the tree names: the places, with Tabs among them, but no Recent and no Done.
+    // Only what the tree names: the places, with Tabs among them, but no Tasks and no Done.
     expect(taskIds(container)).toEqual([]);
-    expect(container.textContent).not.toContain("Recent");
+    expect(container.textContent).not.toContain("Tasks");
   });
 
   it("leaves out exactly the tasks its Tasks excludes", async () => {

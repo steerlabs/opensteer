@@ -114,7 +114,7 @@ export function desktopUpdateMenuItem(state: DesktopUpdateState): {
     case "downloading":
       return { id: "downloading-update", enabled: false };
     case "downloaded":
-      return { id: "restart-to-update", enabled: true };
+      return { id: "restart-to-update", enabled: !state.preparing };
     case "error":
       return state.failed === "download"
         ? { id: "download-update", enabled: true }

@@ -616,7 +616,7 @@ describe("where a Cloud Computer is offered", () => {
 
 describe("what the Account reports about a Cloud Computer", () => {
   const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-0000000000bb");
-  it("shows region, browser address, renewal and the Home only when the Account gives them", () => {
+  it("shows region, renewal and the Home only when the Account gives them", () => {
     const bare = cloudComputerDetail(
       { id, egress: "assigned", status: "ready", address: "https://a.example" },
       "en-US",
@@ -624,7 +624,6 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(bare).toMatchObject({
       deploymentId: null,
       region: null,
-      browserAddress: null,
       renews: null,
       steps: null,
     });
@@ -636,7 +635,6 @@ describe("what the Account reports about a Cloud Computer", () => {
         address: "https://a.example",
         deploymentId: "dep_00000000-0000-4000-8000-0000000000c1" as never,
         region: { id: "us-central1-a", label: "Council Bluffs, Iowa" } as never,
-        egressAddress: "203.0.113.24",
         renewsAt: "2026-12-20T12:00:00.000Z",
         lastBackupAt: "2026-12-19T12:00:00.000Z",
       },
@@ -645,7 +643,6 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(full).toMatchObject({
       deploymentId: "dep_00000000-0000-4000-8000-0000000000c1",
       region: "Council Bluffs, Iowa",
-      browserAddress: "203.0.113.24",
       renews: "Renews Dec 20, 2026",
     });
     // An older Account still sends when it last backed up; nothing shows it.
@@ -666,6 +663,27 @@ describe("what the Account reports about a Cloud Computer", () => {
         .lapse,
     ).toBe(
       "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+    );
+  });
+
+  it("says why a computer Opensteer left is off, and until when it waits", () => {
+    const left = cloudComputerDetail(
+      {
+        id,
+        egress: "assigned",
+        status: "suspended",
+        reason: "Opensteer moved to another computer.",
+        reasonCode: "cloud-computer-billing-problem",
+        canResubscribe: true,
+        left: true,
+        lapseDeletesAt: "2027-01-08T12:00:00.000Z",
+      },
+      "en-US",
+    );
+    expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
+    expect(left.status.reason).toBe("Opensteer moved to another computer.");
+    expect(left.lapse).toBe(
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
     );
   });
 

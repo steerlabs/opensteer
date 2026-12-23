@@ -1,7 +1,6 @@
 import { createId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
 import {
-  browserPoolSessionGoneReason,
   RunnerAuxiliaryFrameFenceSchema,
   RunnerBootIdSchema,
   type ProtocolError,
@@ -665,25 +664,6 @@ it.each([
     }
   },
 );
-
-it("preserves a guest's confirmed session end through a browser attach refusal", async () => {
-  const f = restartFixture();
-  try {
-    const refused: ProtocolError = {
-      code: "not_found",
-      message: "The browser page closed.",
-      reason: browserPoolSessionGoneReason,
-      retryable: false,
-    };
-    f.boot({ refuseAttach: refused });
-    const { connection } = f.agent();
-    const failure = Promise.withResolvers<Error>();
-    connection.on("error", failure.resolve);
-    await expect(failure.promise).resolves.toMatchObject(refused);
-  } finally {
-    f.close();
-  }
-});
 
 it("closes the person's tab with the reason when its Runner does not return within the deadline", async () => {
   useDeadlineClock();
