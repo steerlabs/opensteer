@@ -14,6 +14,21 @@ internal object PageGeometry {
   fun renderer(observed: List<Double>): List<Double> = observed.take(3)
 }
 
+/**
+ * What a page paints behind itself: its root's background, else its body's, over WebView's own
+ * white. The page draws it on one pixel, so any colour CSS can write reads back as plain sRGB.
+ */
+internal object PageColor {
+  const val script = "(()=>{const ink=document.createElement('canvas').getContext('2d');const fill=(color)=>{ink.fillStyle=color;ink.fillRect(0,0,1,1)};fill('#fff');for(const node of [document.documentElement,document.body]){const color=node?getComputedStyle(node).backgroundColor:'';if(color&&color!=='rgba(0, 0, 0, 0)'){fill(color);break}}return [...ink.getImageData(0,0,1,1).data].slice(0,3)})()"
+  private val answer = Regex("""^\[(\d{1,3}),(\d{1,3}),(\d{1,3})]$""")
+
+  /** `#rrggbb`, or null where the page gave no colour. */
+  fun of(value: String?): String? {
+    val parts = answer.find(value ?: return null)?.groupValues?.drop(1)?.map(String::toInt) ?: return null
+    return if (parts.all { it <= 255 }) parts.joinToString("", "#") { "%02x".format(java.util.Locale.ROOT, it) } else null
+  }
+}
+
 /** Where a presented page is scrolled, in the host's density-independent units, as `onPageScroll` sends it. */
 internal data class PageScroll(val y: Double, val end: Double, val person: Boolean) {
   fun same(other: PageScroll?) = other != null && other.person == person && y.roundToLong() == other.y.roundToLong() && end.roundToLong() == other.end.roundToLong()

@@ -113,7 +113,7 @@ class PhoneBrowserModule : Module() {
           PhoneBrowserPool.current?.register(view)
         }
       }
-      Prop("barInsets") { view: PhoneBrowserPoolHost, insets: BarInsetsRecord? -> view.barInsets = insets?.let { it.top to it.bottom } }
+      Prop("barInsets") { view: PhoneBrowserPoolHost, insets: BarInsetsRecord? -> view.barInsets = insets }
       Prop("pageGestures") { view: PhoneBrowserPoolHost, on: Boolean? -> view.pageGestures = on ?: false }
       Prop("pageScroll") { view: PhoneBrowserPoolHost, on: Boolean? -> view.pageScroll = on ?: false }
     }

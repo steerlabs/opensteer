@@ -54,6 +54,9 @@ import WebKit
   var navigationError: [String: String]?
   var failedURL: String? { navigationError?["failedUrl"] }
   var lastTitle = ""
+  /// What the page paints behind itself, and so under the interface's glass. WebKit keeps the last
+  /// page's until the next one draws; it outlives the view.
+  var pageColor: String?
   var progressCoalescer = ProgressCoalescer()
   var progressScheduled = false
   var progressGeneration = 0
@@ -398,6 +401,17 @@ import WebKit
           guard let self, let tab else { return }
           if tab.pendingURL != nil, let url = view.url { tab.pendingURL = url.absoluteString }
           self.updateHistory(tab)
+          self.changed(tab)
+        }
+      },
+      view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self, weak tab] view, _ in
+        MainActor.assumeIsolated {
+          guard let self, let tab else { return }
+          var (red, green, blue, alpha) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+          guard view.underPageBackgroundColor.resolvedColor(with: view.traitCollection)
+            .getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+            let color = PageColor.hex(red: red, green: green, blue: blue, alpha: alpha) else { return }
+          tab.pageColor = color
           self.changed(tab)
         }
       },

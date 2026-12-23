@@ -75,6 +75,7 @@ export function sameChromePresentation(
     left.profileId === right.profileId &&
     left.canGoBack === right.canGoBack &&
     left.canGoForward === right.canGoForward &&
+    left.pageColor === right.pageColor &&
     left.documentId === right.documentId &&
     left.dialog === right.dialog
   );

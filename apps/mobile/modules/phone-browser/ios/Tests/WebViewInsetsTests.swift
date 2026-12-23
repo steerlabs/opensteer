@@ -46,5 +46,17 @@ import XCTest
     XCTAssertEqual(scroll.contentOffset.y, 0)
     if #available(iOS 26, *) { XCTAssertEqual(web.obscuredContentInsets, .zero) }
   }
+
+  func testAPageAtItsLeftEdgeStaysThereAsTheRoomBesideItChanges() {
+    let web = makePage()
+    let scroll = web.scrollView
+    let left = UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0)
+    web.setBrowserInsets(left, refreshing: false)
+    XCTAssertEqual(scroll.contentOffset, CGPoint(x: -84, y: -82))
+    if #available(iOS 26, *) { XCTAssertEqual(web.obscuredContentInsets, left) }
+    // The bar on the other side takes room there, and the page goes back to its own edge.
+    web.setBrowserInsets(UIEdgeInsets(top: 82, left: 0, bottom: 20, right: 84), refreshing: false)
+    XCTAssertEqual(scroll.contentOffset, CGPoint(x: 0, y: -82))
+  }
 }
 #endif

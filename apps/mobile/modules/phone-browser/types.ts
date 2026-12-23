@@ -263,11 +263,19 @@ export interface PhoneBrowserPageScroll {
   readonly person: boolean;
 }
 
+/** Physical edges the page's own controls, or the screen's, stand over. */
+export interface PhoneBrowserBarInsets {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
 export type PhoneBrowserHostProps = ViewProps & {
   hostId: string;
   onReady?: (event: NativeSyntheticEvent<{ hostId: string }>) => void;
-  /** The page's own controls float over these edges: the page lays out clear of them without changing size. */
-  barInsets?: { readonly top: number; readonly bottom: number } | null;
+  /** The page lays out clear of these and keeps its size; its own background fills them. */
+  barInsets?: PhoneBrowserBarInsets | null;
   /** Pull to refresh and edge swipes through the page's history, while its page is here. */
   pageGestures?: boolean;
   /** Whether `onPageScroll` is sent; nothing crosses per frame otherwise. */

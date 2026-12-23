@@ -255,20 +255,20 @@ public enum HostLayoutResizePolicy {
   }
 }
 
-/// Keeps a page resting at its top pinned just under a changing top bar inset without
-/// moving a page that the person has scrolled away from the top, overscrolled, or is refreshing.
+/// Keeps a page resting at its top or left edge just inside that edge's changing inset, without
+/// moving a page that the person has scrolled away from it, overscrolled, or is refreshing.
 public enum ObscuredInsetPin {
   public static func offset(
-    previousTop: Double,
-    nextTop: Double,
+    previous: Double,
+    next: Double,
     offset: Double,
     tracking: Bool,
     refreshing: Bool = false
   ) -> Double? {
-    guard !tracking, !refreshing, previousTop.isFinite, nextTop.isFinite, offset.isFinite else { return nil }
-    guard abs(nextTop - previousTop) > 0.001 else { return nil }
-    guard abs(offset - (-previousTop)) <= 0.5 else { return nil }
-    let pinned = -nextTop
+    guard !tracking, !refreshing, previous.isFinite, next.isFinite, offset.isFinite else { return nil }
+    guard abs(next - previous) > 0.001 else { return nil }
+    guard abs(offset - (-previous)) <= 0.5 else { return nil }
+    let pinned = -next
     return abs(pinned - offset) > 0.001 ? pinned : nil
   }
 }

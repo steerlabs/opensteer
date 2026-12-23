@@ -54,6 +54,22 @@ index e217b2411d20c85db3ec84bb87765c1e9407fd3b..4dc60669c04dd549bf9c9d9252642ff2
    };
  
    return edgeInsets;
+diff --git a/ios/RNSScreenWindowTraits.mm b/ios/RNSScreenWindowTraits.mm
+index 6e96bd3..01762fa 100644
+--- a/ios/RNSScreenWindowTraits.mm
++++ b/ios/RNSScreenWindowTraits.mm
+@@ -42,9 +42,8 @@
+ {
+   switch (statusBarStyle) {
+     case RNSStatusBarStyleAuto:
+-      return [UITraitCollection.currentTraitCollection userInterfaceStyle] == UIUserInterfaceStyleDark
+-          ? UIStatusBarStyleLightContent
+-          : UIStatusBarStyleDarkContent;
++      // UIKit's own choice: since iOS 26 it follows what the bar stands over, not only the traits.
++      return UIStatusBarStyleDefault;
+     case RNSStatusBarStyleInverted:
+       return [UITraitCollection.currentTraitCollection userInterfaceStyle] == UIUserInterfaceStyleDark
+           ? UIStatusBarStyleDarkContent
 diff --git a/ios/stubs/RNSGammaStubs.h b/ios/stubs/RNSGammaStubs.h
 index 816a4e64d978802c5a6e50c358ca224c3522622b..ce49c9ae035d9869e00a7fdafd45fd66888240c5 100644
 --- a/ios/stubs/RNSGammaStubs.h

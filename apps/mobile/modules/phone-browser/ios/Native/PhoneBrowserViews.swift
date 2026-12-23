@@ -56,6 +56,8 @@ final class PhoneBrowserHostView: ExpoView {
   private var insetsPending = false
   private lazy var refresh: UIRefreshControl = {
     let control = UIRefreshControl()
+    // It turns on the page's own colour, light or dark, in an app that is always dark.
+    control.tintColor = .systemGray
     control.addTarget(self, action: #selector(pulled), for: .valueChanged)
     return control
   }()

@@ -62,6 +62,8 @@ export interface NativeTabMetadata {
   readonly history?: BrowserTabHistory | null;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
+  /** What the page paints behind itself, `#rrggbb`; null until a page has said. */
+  readonly pageColor?: string | null;
   readonly width: number;
   readonly height: number;
 }

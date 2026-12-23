@@ -280,8 +280,11 @@ private struct PreviewFrameVerdict {
     if initial.secure { return .protected }
     defer { previewInFlight = false }
     let tab = initial.tab
-    guard let view = tab.webView, let scale = view.window?.screen.scale,
-      let layout = PreviewCapturePolicy.layout(bounds: view.bounds, screenScale: scale, maxWidth: maxWidth)
+    guard let view = tab.webView, let scale = view.window?.screen.scale else { return .unavailable }
+    // A card shows the page, not the strips beside it that only the interface stands on.
+    let inset = view.scrollView.adjustedContentInset
+    let sides = UIEdgeInsets(top: 0, left: inset.left, bottom: 0, right: inset.right)
+    guard let layout = PreviewCapturePolicy.layout(bounds: view.bounds.inset(by: sides), screenScale: scale, maxWidth: maxWidth)
       else { return .unavailable }
 
     let stillMatches = { () -> Bool in

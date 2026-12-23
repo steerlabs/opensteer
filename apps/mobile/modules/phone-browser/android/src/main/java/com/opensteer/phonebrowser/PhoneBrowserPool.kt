@@ -64,6 +64,8 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var targetPath: String? = null
   var committedUrl = "about:blank"
   var title = ""
+  /** What the page paints behind itself, `#rrggbb`. The last page's until the next one says its own. */
+  var pageColor: String? = null
   var canGoBack = false
   var canGoForward = false
   var contextId = UUID.randomUUID().toString()
@@ -415,6 +417,7 @@ internal class PhoneBrowserPool(
         tab.document.complete(Unit)
         val bridge = JSONObject.quote(tab.ackBridge)
         view.evaluateJavascript("""(()=>{const channel=window[$bridge];const changed=()=>channel.postMessage('geometry');const active=()=>{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;return e};const editable=(e)=>!!e&&(e.isContentEditable||((e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&!['button','checkbox','color','file','hidden','image','radio','range','reset','submit'].includes((e.type||'text').toLowerCase())))&&!e.readOnly&&!e.disabled));addEventListener('resize',changed,{passive:true});addEventListener('scroll',changed,{passive:true});if(window.visualViewport){visualViewport.addEventListener('resize',changed,{passive:true});visualViewport.addEventListener('scroll',changed,{passive:true})}addEventListener('focusin',()=>channel.postMessage('focus'));addEventListener('focusout',()=>setTimeout(()=>{if(!editable(active()))channel.postMessage('focus')},0));changed()})()""", null)
+        readColor(tab, view)
         schedulePictures()
         updateHistory(tab, view)
         changed(tab, "documentChanged")
@@ -447,6 +450,7 @@ internal class PhoneBrowserPool(
           view.scrollTo((anchor.horizontal * scale).roundToInt(), (anchor.vertical * scale).roundToInt())
         }
         tab.restoreAnchor = null
+        readColor(tab, view)
         updateHistory(tab, view)
         changed(tab)
       }
@@ -896,6 +900,7 @@ internal class PhoneBrowserPool(
       canGoForward = tab.canGoForward,
       width = width,
       height = height,
+      pageColor = tab.pageColor,
     )
   }
 
@@ -908,7 +913,7 @@ internal class PhoneBrowserPool(
       "navigationError" to tab.navigation.error, "failedUrl" to tab.navigation.failedUrl,
       "pendingUrl" to tab.navigation.pending, "progress" to tab.progress,
       "residency" to (if (tab.navigation.error?.get("kind") == "crashed") "crashed" else ledger.state(tab.id).name.lowercase()),
-      "canGoBack" to tab.canGoBack, "canGoForward" to tab.canGoForward,
+      "canGoBack" to tab.canGoBack, "canGoForward" to tab.canGoForward, "pageColor" to tab.pageColor,
       "width" to (tab.rendererGeometry.getOrNull(0)?.roundToInt() ?: ((tab.view?.width ?: tab.width) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
       "height" to (tab.rendererGeometry.getOrNull(1)?.roundToInt() ?: ((tab.view?.height ?: tab.height) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
       "viewportScale" to (tab.rendererGeometry.getOrNull(2) ?: 1.0), "offsetX" to (tab.rendererGeometry.getOrNull(3) ?: 0.0), "offsetY" to (tab.rendererGeometry.getOrNull(4) ?: 0.0), "scrollX" to (tab.rendererGeometry.getOrNull(5) ?: 0.0), "scrollY" to (tab.rendererGeometry.getOrNull(6) ?: 0.0),
@@ -1008,6 +1013,16 @@ internal class PhoneBrowserPool(
     tab.geometry = geometry
     tab.geometryRevision++
     changed(tab, "geometry")
+  }
+
+  /** WebView tells no page's background, so the page is asked as it first draws and once loaded. */
+  private fun readColor(tab: NativeTab, browser: WebView) {
+    val documentId = tab.documentId
+    browser.evaluateJavascript(PageColor.script) { value ->
+      if (tab.view !== browser || tab.documentId != documentId) return@evaluateJavascript
+      tab.pageColor = PageColor.of(value) ?: return@evaluateJavascript
+      changed(tab)
+    }
   }
 
   private fun observeGeometry(tab: NativeTab) {
