@@ -6879,6 +6879,55 @@ test("a shell past the saved row limit can resume in memory without saving a par
   expect(f.stream.shell.checkpoint()?.recentTaskIds).toEqual(recentTaskIds);
 });
 
+test("a pause Home ends is over in every app: at once in an open one, on resuming in a closed one", async () => {
+  const cache = createPersonalStreamCache(memoryCheckpointStorage());
+  const state = (stream: ScopedPersonalStream) =>
+    stream.shell.getSnapshot().snapshot?.mainComputer?.state;
+  /** The Host's next commit: the main computer's row, and nothing else. */
+  const tell = (stream: ScopedPersonalStream, from: number, next: string) =>
+    stream.receive({
+      scope: shellScope,
+      subscriptionId: "shell",
+      generation: stream.shell.getSnapshot().generation,
+      type: "host.changes",
+      fromSequence: String(from),
+      throughSequence: String(from + 1),
+      changes: [
+        {
+          entityKind: "main-computer",
+          entityId: "primary",
+          operation: "upsert",
+          sequence: String(from + 1),
+          ordinal: 0,
+          value: { state: next, lastBackupAt: null, backingUp: false, change: null },
+        },
+      ],
+    });
+
+  const f = fixture(cache);
+  f.syncShell();
+  expect(tell(f.stream, 1, "waiting-to-confirm")).toBe(true);
+  expect(state(f.stream)).toBe("waiting-to-confirm");
+  expect(tell(f.stream, 2, "ok")).toBe(true);
+  expect(state(f.stream)).toBe("ok");
+
+  // Closed while paused: it says how far it had read, and is told only what came after.
+  expect(tell(f.stream, 3, "waiting-to-confirm")).toBe(true);
+  f.stream.flushCheckpoints();
+  await vi.waitFor(async () =>
+    expect((await cache.latestShell(deploymentId))?.cursor.afterSequence).toBe("4"),
+  );
+  f.stream.disconnect();
+  const reopened = new ScopedPersonalStream(cache, undefined, deploymentId);
+  await reopened.restore();
+  const sent: ScopedClientMessage[] = [];
+  reopened.attach((frame) => sent.push(frame));
+  expect(sent[0]).toMatchObject({ type: "client.attach", cursor: { epoch, afterSequence: "4" } });
+  expect(tell(reopened, 4, "ok")).toBe(true);
+  expect(state(reopened)).toBe("ok");
+  reopened.disconnect();
+});
+
 test("cold attach does not resume a shell with a viewer purge queued behind a write", async () => {
   const storage = memoryCheckpointStorage();
   const cache = createPersonalStreamCache(storage);

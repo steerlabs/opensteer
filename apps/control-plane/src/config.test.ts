@@ -653,6 +653,30 @@ describe("control-plane configuration", () => {
         }),
       }),
     ).toThrow();
+    expect(
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_FCM_PROJECT_ID: "example-project",
+      }).push,
+    ).toEqual({
+      fcm: {
+        auth: "metadata",
+        projectId: "example-project",
+      },
+    });
+    expect(() =>
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_FCM_PROJECT_ID: "BAD_PROJECT",
+      }),
+    ).toThrow();
+    expect(() =>
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_FCM_PROJECT_ID: "example-project",
+        OPENSTEER_FCM_SERVICE_ACCOUNT_JSON: push.OPENSTEER_FCM_SERVICE_ACCOUNT_JSON,
+      }),
+    ).toThrow(/not both/u);
   });
 
   it("requires an explicit bare secure portal origin", () => {

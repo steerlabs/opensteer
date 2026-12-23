@@ -15,10 +15,8 @@ import type {
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { MainComputerRow } from "@opensteer/database";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
-import {
-  MainComputerAccountError,
-  MainComputerAccountUnreachable,
-} from "./main-computer-account-client.js";
+import { AccountUnreachable } from "../access/account-directory-client.js";
+import { MainComputerAccountError } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
 /** The `main_computer` row and its writes, in memory, with the database's rules. */
@@ -52,15 +50,20 @@ export class MemoryMainComputerState implements MainComputerState {
       declinedCloudComputerIds: [],
       clockWrongAt: null,
       leaseTakenAt: null,
+      pausedAt: null,
       pendingBackups: {},
       updatedAt: new Date(),
     };
   }
   async recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }) {
     this.writes.push("lease");
-    if (!this.row || this.row.supersededEpoch !== null) return false;
-    Object.assign(this.row, { leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt });
-    return true;
+    if (!this.row || this.row.supersededEpoch !== null) return undefined;
+    Object.assign(this.row, {
+      leaseUntil: input.leaseUntil,
+      leaseRenewedAt: input.renewedAt,
+      pausedAt: null,
+    });
+    return this.read();
   }
   async endLease() {
     this.writes.push("end-lease");
@@ -69,8 +72,12 @@ export class MemoryMainComputerState implements MainComputerState {
   async recordClockWrong(at: Date | null) {
     if (this.row) this.row.clockWrongAt = at;
   }
-  async recordLeaseTaken(at: Date | null) {
-    if (this.row) this.row.leaseTakenAt = at;
+  async recordPaused(input: { readonly at: Date; readonly leaseTaken: boolean }) {
+    this.writes.push("paused");
+    if (!this.row) return;
+    this.row.leaseUntil = null;
+    this.row.pausedAt ??= input.at;
+    this.row.leaseTakenAt = input.leaseTaken ? input.at : null;
   }
   async recordSuperseded(input: { readonly epoch: number; readonly at: Date }) {
     this.writes.push("superseded");
@@ -153,11 +160,13 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   readonly calls: string[] = [];
   #reach(call: string) {
     this.calls.push(call);
-    if (!this.reachable) throw new MainComputerAccountUnreachable(new Error("offline"));
+    if (!this.reachable) throw new AccountUnreachable(new Error("offline"));
   }
 
   /** The Account's current lease generation, and whether it was released at Sign out. */
   generation = 0;
+  /** The start each generation was issued to, in order. */
+  readonly #starts: string[] = [];
   signedOut = false;
   /** Every renewal is refused with this reason (409), as the Account would for a valid credential. */
   refusal: MainComputerRefusalReason | null = null;
@@ -173,12 +182,15 @@ export class FakeMainComputerAccount implements MainComputerAccount {
         refusal,
       });
     };
-    if (request.leaseGeneration !== undefined) {
-      if (request.leaseGeneration !== this.generation) refuse("main-computer-lease-ended");
+    // One start is given one generation, however often it asks for its first.
+    const start = this.#starts.indexOf(request.leaseStart ?? "") + 1 || undefined;
+    const generation = request.leaseGeneration ?? start;
+    if (generation !== undefined) {
+      if (generation !== this.generation) refuse("main-computer-lease-ended");
       if (this.signedOut) refuse("main-computer-signed-out");
     }
     if (this.refusal) refuse(this.refusal);
-    if (request.leaseGeneration === undefined) this.generation += 1;
+    if (generation === undefined) this.generation = this.#starts.push(request.leaseStart ?? "");
     this.signedOut = false;
     return {
       status: "current",

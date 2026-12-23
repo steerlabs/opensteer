@@ -141,4 +141,24 @@ committed=1
 # Never restore after launch: the new app may have migrated user data.
 rm -rf "$backup"
 backup=
+# The app downloads only what an update changes from the archive kept here. Without this one, its
+# first update would download the whole app again. The install is complete whether or not it stays.
+keep_archive_for_updates() {
+  caches=${HOME:-}/Library/Caches
+  # Under sudo, a folder made here would belong to root and stop the app's own updates.
+  [ "$(stat -f %u "$caches" 2>/dev/null)" = "$(id -u)" ] || return 0
+  kept=$caches/opensteer-updater
+  map=Opensteer-mac-arm64.zip.blockmap
+  expected=$(awk -v name="$map" '$2 == name {print $1}' "$tmp/SHA256SUMS")
+  fetch --max-time 20 -o "$tmp/blockmap" "$base/$map" 2>/dev/null || :
+  mkdir -p "$kept" || return 0
+  # Never beside another archive, not even for a moment: a wrong map spoils the next update.
+  rm -f "$kept/current.blockmap" || return 0
+  mv -f "$tmp/application.zip" "$kept/update.zip" || return 0
+  # Without its map, the app fetches the one published for the version it runs.
+  if [ -f "$tmp/blockmap" ] && [ "$(shasum -a 256 "$tmp/blockmap" | cut -d ' ' -f 1)" = "$expected" ]; then
+    mv -f "$tmp/blockmap" "$kept/current.blockmap"
+  fi
+}
+keep_archive_for_updates || :
 launch

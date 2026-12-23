@@ -432,7 +432,7 @@ describe("AccountDirectoryClient", () => {
       failure = error;
     }
     expect(failure).toMatchObject({
-      message: "Couldn't reach Opensteer. Check this Mac's internet connection.",
+      message: "Couldn't reach your Opensteer account. Check this computer's internet connection.",
     });
     expect(String(failure)).not.toContain(credential);
   });

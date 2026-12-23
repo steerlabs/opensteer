@@ -194,8 +194,8 @@ export interface DeploymentPredecessorTable {
 export interface MainComputerTable {
   singletonKey: "primary";
   /**
-   * When this Host's lease runs out, as it counts it; null until this Host process renews (a start
-   * clears it). What screens show and `homeWorkHeld` reads; the lease keeper is its authority.
+   * When this Host's lease runs out, as it counts it; null while it holds none. What
+   * `homeWorkHeld` reads; the lease keeper clears it at every start and as soon as it runs out.
    */
   leaseUntil: NullableTimestamp;
   leaseRenewedAt: NullableTimestamp;
@@ -217,7 +217,12 @@ export interface MainComputerTable {
   declinedCloudComputerIds: Generated<readonly string[]>;
   /** The Account refused this computer's proof for its time: its date and time are wrong. */
   clockWrongAt: Generated<Date | null>;
-  /** A newer start of this same Opensteer holds the lease; this Host process waits. */
+  /**
+   * The Account was asked for a lease and gave none: "Opensteer is paused". A lease that only ran
+   * out, or that a start has yet to ask for, is no pause. Null again as soon as one is granted.
+   */
+  pausedAt: Generated<Date | null>;
+  /** With `pausedAt`: a newer start of this same Opensteer holds the lease; this process waits. */
   leaseTakenAt: Generated<Date | null>;
   /** The backup of this database in flight, by scope (`main-computer-pending-backups-migration`). */
   pendingBackups: Generated<Record<string, unknown>>;

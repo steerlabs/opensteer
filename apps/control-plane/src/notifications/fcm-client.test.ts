@@ -187,6 +187,46 @@ describe("FcmClient", () => {
     expect(JSON.stringify(await send(unknown.instance))).not.toContain(secret);
   });
 
+  it("authenticates through the GCP metadata server for Workload Identity", async () => {
+    const calls: { readonly headers: Headers; readonly method: string; readonly url: string }[] =
+      [];
+    const fetchStub: typeof globalThis.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      calls.push({
+        headers: new Headers(init?.headers),
+        method: init?.method ?? "GET",
+        url,
+      });
+      if (url.startsWith("http://metadata.google.internal/")) {
+        return accessTokenResponse();
+      }
+      return new Response("{}", { headers: { "content-type": "application/json" }, status: 200 });
+    };
+    const instance = new FcmClient({
+      auth: "metadata",
+      fetch: fetchStub,
+      now,
+      projectId: "example-project",
+    });
+
+    await expect(send(instance)).resolves.toEqual({ outcome: "accepted", status: "delivered" });
+    await send(instance);
+
+    const tokenRequests = calls.filter((call) =>
+      call.url.startsWith("http://metadata.google.internal/"),
+    );
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0]?.method).toBe("GET");
+    expect(tokenRequests[0]?.headers.get("metadata-flavor")).toBe("Google");
+    expect(tokenRequests[0]?.url).toContain(
+      encodeURIComponent("https://www.googleapis.com/auth/firebase.messaging"),
+    );
+
+    const fcmRequests = calls.filter((call) => call.url.startsWith("https://fcm.googleapis.com/"));
+    expect(fcmRequests).toHaveLength(2);
+    expect(fcmRequests[0]?.headers.get("authorization")).toBe("Bearer ya29.test");
+  });
+
   it("retries a throttled or broken Google", async () => {
     const { instance } = client(
       () =>
