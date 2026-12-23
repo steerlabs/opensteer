@@ -24,31 +24,32 @@ dialog.showMessageBox = (_parent, { message, signal }) => {
 };
 app.relaunch = () => report("relaunched");
 const soon = () => new Promise((resolve) => setTimeout(resolve, 100));
-// What the window says once it stops opening, and, where the test names one, a button to press.
-app.on("web-contents-created", (_event, contents) =>
-  contents.on("did-finish-load", async () => {
-    if (!contents.getURL().startsWith("app://")) return;
-    const text = (selector) =>
-      contents.executeJavaScript(
-        `[...document.querySelectorAll(${JSON.stringify(selector)})].map((node) => node.textContent.trim())`,
-      );
-    for (;;) {
-      const [title] = await text("h1");
-      if (title && !title.startsWith("Opening")) {
-        report("screen", { title });
-        break;
-      }
-      await soon();
+/** What the window says once it stops opening, and, where the test names one, a button to press. */
+async function look(contents) {
+  const ask = (script) => contents.executeJavaScript(script);
+  for (;;) {
+    const title = await ask(`document.querySelector("h1")?.textContent.trim()`);
+    if (title && !title.startsWith("Opening")) {
+      report("screen", { title });
+      break;
     }
-    // A button is there before it can be pressed: the app may still be reading what it hosts.
-    const press = JSON.stringify(process.env.OPENSTEER_TEST_PRESS ?? null);
-    const pressed = () =>
-      contents.executeJavaScript(
-        `(() => { const node = [...document.querySelectorAll("button")].find((one) => !one.disabled && one.textContent.trim() === ${press}); node?.click(); return Boolean(node); })()`,
-      );
-    while (process.env.OPENSTEER_TEST_PRESS && !(await pressed())) await soon();
-  }),
-);
+    await soon();
+  }
+  // A button is there before it can be pressed: the app may still be reading what it hosts.
+  const press = process.env.OPENSTEER_TEST_PRESS;
+  const pressed = () =>
+    ask(
+      `(() => { const node = [...document.querySelectorAll("button")].find((one) => !one.disabled && one.textContent.trim() === ${JSON.stringify(press)}); node?.click(); return Boolean(node); })()`,
+    );
+  while (press && !(await pressed())) await soon();
+}
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("did-finish-load", () => {
+    if (!contents.getURL().startsWith("app://")) return;
+    // The app may be told to end while this looks, and takes its window with it.
+    look(contents).catch(() => undefined);
+  });
+});
 
 const answer = process.env.OPENSTEER_TEST_KEYCHAIN;
 let read;
