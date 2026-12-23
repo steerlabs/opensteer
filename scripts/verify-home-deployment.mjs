@@ -2391,7 +2391,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
         output += data;
       });
       try {
-        await dispatch(api, ownerCookie, {
+        const { thread } = await dispatch(api, ownerCookie, {
           type: "thread.start",
           environmentId,
           title: "Home containment proof",
