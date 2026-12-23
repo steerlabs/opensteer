@@ -659,6 +659,7 @@ export class HostedBrowser {
   }
   zoom(tabId: string, factor?: number) {
     if (!this.#state.caps.zoom) return false;
+    if (factor !== undefined) this.patch({ error: undefined });
     void this.request({
       t: "zoom",
       tabId,

@@ -1342,6 +1342,11 @@ it("says nothing of a link that is down until the person asks for something", as
   expect(browser.getSnapshot().error).toBe("Disconnected");
   browser.send({ t: "reload", tabId: "one" });
   expect(browser.getSnapshot().error).toBeUndefined();
+  frame.receive({ ...refused, what: "reload" });
+  browser.zoom("one");
+  expect(browser.getSnapshot().error).toBe("Disconnected");
+  browser.zoom("one", 1.2);
+  expect(browser.getSnapshot().error).toBeUndefined();
 });
 
 it.each([false, true])(
