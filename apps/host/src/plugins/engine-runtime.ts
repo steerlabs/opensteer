@@ -161,6 +161,7 @@ import {
   PluginServiceError,
   PluginBrokerError,
   pluginCallerSubject,
+  pluginComputerStoppedReason,
   type EngineInit,
   type PluginCaller,
   type PluginExecution,
@@ -960,9 +961,25 @@ export async function startEngine(
           ),
         );
       }).pipe(Effect.ignore);
+    /**
+     * Keeps a changed plugin's tools listed. The Home does it by itself, and an agent may have written
+     * this version, so it runs with just the accounts the person lets agents use without asking.
+     */
     const publishTools = (app: AppId) =>
       Effect.gen(function* () {
-        const accounts = yield* accountAdapter.accounts(app);
+        const permission = yield* callback("authorize", {
+          caller: config.owner,
+          mode: "automatic",
+          operation: "background",
+          plugin: app,
+        });
+        // Then the rules were not read, and nothing runs in the background.
+        if (permission.reason === pluginComputerStoppedReason) return;
+        const accounts = yield* accountAdapter.accounts(
+          app,
+          undefined,
+          permission.accountAccess?.[app],
+        );
         yield* engine.tools.index({ app, accounts });
       }).pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
     const savedAccounts = Effect.gen(function* () {

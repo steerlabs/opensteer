@@ -3481,8 +3481,9 @@ test("Stop discards an execution and cancels its Request", async () => {
   ).rejects.toThrow();
 });
 
-async function linkedCalendars(name: string) {
-  const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
+/** `first` runs whenever the plugin's code does, before it says which tools it has. */
+const calendarFiles = (first = "") =>
+  pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
     file.path !== "index.ts"
       ? file
       : {
@@ -3490,16 +3491,19 @@ async function linkedCalendars(name: string) {
           content:
             file.content.slice(0, file.content.indexOf("export default")) +
             `
-    export default defineApp({app:{accounts:{shared:service}},user:{accounts:{service:service.many()}}},async ({app,user})=>({
+    export default defineApp({app:{accounts:{shared:service}},user:{accounts:{service:service.many()}}},async (ctx)=>{const {app,user}=ctx;${first}return{
       tools:router({
         list:query({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
         write:mutation({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
         shared:mutation({input:object({})},async()=>({app:app.accounts.shared.id,user:user.accounts.service.map(a=>a.id)})),
       })
-    }));
+    }});
   `,
         },
   );
+
+async function linkedCalendars(name: string) {
+  const files = calendarFiles();
   const installed = await service.install(
     { kind: "files", files, name, publication: await home.publication(name) },
     ownerContext,
@@ -3580,6 +3584,48 @@ test("a task told Not now during plugin execution is not told to ask again", asy
     error: { code: "access_denied", next: "The person declined. Continue without this access." },
   });
 });
+
+test("a new version's tools are listed with just the accounts agents may use without asking", async ({
+  onTestFinished,
+}) => {
+  const name = "Versions";
+  const { id, slug, work, personalId, link } = await linkedCalendars(name);
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+    discoveryWrites = [];
+  });
+  const third = await link("Third");
+  // It tells which accounts it was run with, before anyone calls it.
+  const files = calendarFiles(
+    'await ctx.fetch("https://api.fixture.invalid/discover-with/"+user.accounts.service.map(a=>a.id).sort().join("+"),{method:"POST"});',
+  );
+  const ranWith = async () => {
+    discoveryWrites = [];
+    const result = await service.install(
+      { kind: "files", files, publication: await home.publication(name, id) },
+      ownerContext,
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "installed" });
+    return [...new Set(discoveryWrites.map(({ path }) => path.slice("/discover-with/".length)))];
+  };
+  const all = { kind: "all" } as const;
+  expect(await ranWith()).toEqual([[work, personalId, third].sort().join("+")]);
+
+  await ruleFor(id, "refuse", all, work);
+  await ruleFor(id, "ask", all, personalId);
+  expect(await ranWith()).toEqual([third]);
+  // That is the list a connected agent looks for: it finds the tools, and nothing runs for it.
+  const agent = await connect("full-access", "everything");
+  discoveryWrites = [];
+  expect(await call(agent, "discover", { id: `tools.${slug}` })).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ id: `tools.${slug}.list` })]),
+  });
+  expect(discoveryWrites).toEqual([]);
+
+  // While the whole plugin asks first, the Home runs none of it by itself.
+  await ruleFor(id, "ask", all);
+  expect(await ranWith()).toEqual([]);
+}, 60_000);
 
 test("a program runs on the app's own account while several linked accounts ask first", async ({
   onTestFinished,
