@@ -670,3 +670,44 @@ test("refresh reads a resource fresh at once, cancelling runner settle and super
     vi.useRealTimers();
   }
 });
+
+test("retries a torn multi-page read instead of installing mismatched pages (Finding 8)", async () => {
+  const applied: { pages: readonly unknown[]; revision: string }[] = [];
+  let attempt = 0;
+  const reads = new PersonalResourceReads({
+    read: async (kind, cursor) => {
+      if (!cursor) attempt++;
+      // Attempt 1 spans a revision change between page 1 (rev 1) and page 2 (rev 2).
+      if (attempt === 1) {
+        return {
+          ok: true,
+          data: cursor
+            ? { revision: "2.boot.0", next: null, data: { kind, page: 2, rev: 2 } as never }
+            : { revision: "1.boot.0", next: "p2", data: { kind, page: 1, rev: 1 } as never },
+        };
+      }
+      // Attempt 2 reads both pages cleanly at rev 2.
+      return {
+        ok: true,
+        data: cursor
+          ? { revision: "2.boot.0", next: null, data: { kind, page: 2, rev: 2 } as never }
+          : { revision: "2.boot.0", next: "p2", data: { kind, page: 1, rev: 2 } as never },
+      };
+    },
+    apply: (pages, revision) => applied.push({ pages, revision }),
+    canRead: () => true,
+    watchChanged: () => undefined,
+  });
+  const release = reads.watch("tab-layout", () => {});
+  await vi.waitFor(() => expect(applied).toHaveLength(1));
+  expect(attempt).toBe(2);
+  expect(applied[0]).toEqual({
+    revision: "2.boot.0",
+    pages: [
+      { kind: "tab-layout", page: 1, rev: 2 },
+      { kind: "tab-layout", page: 2, rev: 2 },
+    ],
+  });
+  release();
+  reads.dispose();
+});

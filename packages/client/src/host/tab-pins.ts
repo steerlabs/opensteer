@@ -24,7 +24,7 @@ export function tabTakesPin(host: PinHost, tab: Pick<Tab, "kind" | "profile"> | 
   return host.tabPinsAvailable === true && tab !== undefined && !isGuestTab(tab);
 }
 
-export function isGuestTab(tab: Pick<Tab, "kind" | "profile">): boolean {
+function isGuestTab(tab: Pick<Tab, "kind" | "profile">): boolean {
   return tab.kind === "page" && tab.profile === null;
 }
 

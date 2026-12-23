@@ -99,6 +99,7 @@ export interface OpenLocalTabInput {
   url?: string;
   viewport?: { width: number; height: number };
   openerTabId?: TabId;
+  reopen?: boolean;
 }
 export interface LocalPopupOpened {
   openerTabId: string;
@@ -450,18 +451,22 @@ export class LocalTabViews {
       const next = phoneTabPresentation(tab, session, offlineStanding);
       if (previous && samePresentation(previous, next)) return;
       this.#presentations.set(tab.id, next);
-      // Progress, history, and geometry are local paint updates. Sync only Host-relevant changes.
+      // Progress, history, and geometry are local paint updates. Sync only Host-relevant changes,
+      // plus address/title changes on Home- or agent-run saved pages so local records stay current.
       if (
-        tab.deviceOwned &&
-        (!previous ||
-          previous.title !== next.title ||
-          previous.url !== next.url ||
-          previous.pendingUrl !== next.pendingUrl ||
-          previous.loading !== next.loading ||
-          previous.navigationFailed !== next.navigationFailed ||
-          !sameNavigationError(previous.navigationError, next.navigationError) ||
-          previous.residency !== next.residency ||
-          previous.nativeGeneration !== next.nativeGeneration)
+        (tab.deviceOwned &&
+          (!previous ||
+            previous.title !== next.title ||
+            previous.url !== next.url ||
+            previous.pendingUrl !== next.pendingUrl ||
+            previous.loading !== next.loading ||
+            previous.navigationFailed !== next.navigationFailed ||
+            !sameNavigationError(previous.navigationError, next.navigationError) ||
+            previous.residency !== next.residency ||
+            previous.nativeGeneration !== next.nativeGeneration)) ||
+        (!tab.deviceOwned &&
+          !next.isGuest &&
+          (!previous || previous.title !== next.title || previous.url !== next.url))
       )
         this.scheduleSync();
     }

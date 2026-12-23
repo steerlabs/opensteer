@@ -1,5 +1,6 @@
 import {
   createTabsClient,
+  DeviceTabs,
   SavedTabsSchema,
   TabStore,
   type HostClient,
@@ -25,7 +26,6 @@ import {
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
-import type { PersonalResourcePageData } from "@opensteer/protocol/resources";
 import {
   TabSyncLocalInputSchema,
   type LocalTabDescriptor,
@@ -37,7 +37,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LocalPhoneTabPresentation, OpenLocalTabInput } from "../phone-browser/state.js";
 import type { PhoneBrowserManager } from "../phone-browser/manager.js";
-import { bindLocalTabs, closeOnPhone, openOnPhone, publishLocalTab } from "./local-tabs.js";
+import { bindLocalTabs, closeOnPhone, openOnPhone, reopenOnPhone } from "./local-tabs.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -224,7 +224,11 @@ class ModelHome {
     let items = withoutTabs(this.layout.items, new Set([tabId])).filter(
       (item) => item.kind === "tab" || item.group.tabIds.length > 0,
     );
-    if (existingGroup && existingGroup.kind === "group" && tabGroupOf(this.layout, tabId) === null) {
+    if (
+      existingGroup &&
+      existingGroup.kind === "group" &&
+      tabGroupOf(this.layout, tabId) === null
+    ) {
       items = items.map((item) =>
         item.kind === "group" && item.group.groupId === existingGroup.group.groupId
           ? {
@@ -403,7 +407,10 @@ class ModelHome {
         profile:
           entry.profileId === null
             ? null
-            : { profileId: entry.profileId, name: entry.profileId === this.phoneProfileId ? "Saved" : "Work" },
+            : {
+                profileId: entry.profileId,
+                name: entry.profileId === this.phoneProfileId ? "Saved" : "Work",
+              },
         generation: 1,
         createdAt: at,
         updatedAt: at,
@@ -677,6 +684,15 @@ class FakePhoneBrowser {
     this.#notifySync();
   }
 
+  /** Home's `closeViewers` ends Home-managed (non-deviceOwned) agent pages when Home closes a tab. */
+  closeManagedTab(tabId: TabId): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.deviceOwned) return;
+    this.tabs.delete(tabId);
+    this.#notifyTab(tabId);
+    this.#notifySync();
+  }
+
   /** Simulate a native page closing itself (e.g. window.close() / OOM on a pin). */
   pageEndedItself(tabId: TabId): void {
     const tab = this.tabs.get(tabId);
@@ -697,9 +713,14 @@ interface PendingSync {
   applied: { result?: TabLocalSyncResult; error?: Error } | null;
 }
 
+type ModelResourcePageData = {
+  readonly kind: "tab" | "tab-layout";
+  readonly tabs: { readonly tabs: Tab[]; readonly layout: TabLayout; readonly complete: boolean };
+};
+
 interface PendingRead {
   readonly kind: "tab" | "tab-layout";
-  readonly pages: { revision: string; data: PersonalResourcePageData }[];
+  readonly pages: { revision: string; data: ModelResourcePageData }[];
   readonly totalPages: number;
   nextPage: number;
   readonly resolver: PromiseWithResolvers<void>;
@@ -758,7 +779,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
   let pendingReads: PendingRead[] = [];
   let diskLoaded = true;
   let diskReadFailedOnce = false;
-  let diskReadPending: (() => void) | null = null;
+  let diskReadPending = null as (() => void) | null;
   /** Tabs closed via `client.closeTabs` on this process (for Finding 2 check). */
   const commandClosed = new Map<TabId, number>();
   /** Latest phone/agent navigation on THIS launch (cleared on kill) — catches Findings 1, 4, 6. */
@@ -766,10 +787,14 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
   /** Running deviceOwned pages we expect NOT to change address/close/reload unexpectedly. */
   const expectedRunning = new Map<TabId, { url: string; homeGen: number; opens: number }>();
 
+  let lastSchemaCheckedJson: string | null = null;
   function verifyDiskNoGuest(): void {
     if (diskJson === null) return;
-    const parsed = SavedTabsSchema.safeParse(JSON.parse(diskJson));
-    if (!parsed.success) fail(`Saved disk JSON failed schema: ${parsed.error.message}`);
+    if (diskJson !== lastSchemaCheckedJson) {
+      const parsed = SavedTabsSchema.safeParse(JSON.parse(diskJson));
+      if (!parsed.success) fail(`Saved disk JSON failed schema: ${parsed.error.message}`);
+      lastSchemaCheckedJson = diskJson;
+    }
     for (const gid of guestIds) {
       if (diskJson.includes(gid)) fail(`Guest tabId ${gid} leaked onto disk: ${diskJson}`);
     }
@@ -802,16 +827,17 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         commandClosed.delete(closedId);
         continue;
       }
-      if (tabs.get(closedId) !== undefined) {
+      if (tabs.strip.ordered.includes(closedId) || tabs.deviceTabs?.hasOpen(closedId)) {
         fail(
-          `Finding 2: tab ${closedId} was closed via closeTabs() yet resurrected in store.rows`,
+          `Finding 2: tab ${closedId} was closed via closeTabs() yet resurrected in strip/records`,
         );
       }
     }
 
     // Phone-owned URL & non-empty title on this launch must never revert at the same generation
     // (catches Finding 1 Races A1/A2, Finding 4 title wipe on wake, and Finding 6 delayed restore).
-    for (const [tabId, expected] of [...launchUrl]) {
+    let savedNow: ReturnType<NonNullable<TabStore["deviceTabs"]>["saved"]> | undefined;
+    for (const [tabId, expected] of launchUrl) {
       const homeRow = home.rows.get(tabId);
       const closedOnHome =
         home.closedGuests.has(tabId) || (homeRow !== undefined && homeRow.closedAt !== null);
@@ -822,7 +848,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         continue;
       }
       const shown = tabs.get(tabId);
-      if (!shown) continue;
+      if (!shown || !tabs.strip.ordered.includes(tabId)) continue;
       if ((shown.generation ?? 1) > expected.gen) {
         launchUrl.delete(tabId);
         continue;
@@ -837,30 +863,28 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           `Finding 4: Title wiped to "" for ${tabId} at gen ${expected.gen}: expected "${expected.nonEmptyTitle}"`,
         );
       }
-      // Also check that `tabs.saved()` has not silently dropped/reverted a saved-profile move
+      // Also check that persisted record state has not silently dropped/reverted a saved-profile move
       // (even while #localPatches still masks it on screen — catches Finding 1 Races A1/A2!).
       if (shown.profile !== null) {
-        const savedNow = tabs.saved();
-        if (savedNow) {
-          const outboxEntry = savedNow.outbox.find((e) => e.tab.tabId === tabId);
-          const savedRow = savedNow.tabs.find((t) => t.tabId === tabId);
-          const savedUrl = outboxEntry
-            ? outboxEntry.kind === "closed"
-              ? undefined
-              : outboxEntry.tab.url
-            : savedRow?.url;
-          if (savedUrl !== undefined && savedUrl !== expected.url) {
-            fail(
-              `Finding 1/6: saved() URL reverted for ${tabId} at gen ${expected.gen}: expected ${expected.url}, saved=${savedUrl}`,
-            );
-          }
+        const liveRec = tabs.deviceTabs?.records.get(tabId);
+        let savedUrl: string | undefined;
+        if (liveRec) {
+          savedUrl = liveRec.closed ? undefined : liveRec.tab.url;
+        } else {
+          if (savedNow === undefined) savedNow = tabs.deviceTabs?.saved() ?? null;
+          savedUrl = savedNow?.tabs.find((t) => t.tabId === tabId)?.url;
+        }
+        if (savedUrl !== undefined && savedUrl !== expected.url) {
+          fail(
+            `Finding 1/6: saved() URL reverted for ${tabId} at gen ${expected.gen}: expected ${expected.url}, saved=${savedUrl}`,
+          );
         }
       }
     }
 
     // Running page stability: a running deviceOwned page must not change address, close, or reload
     // unless its tab was closed (here or on Home), reopened to a newer generation, or profile deleted.
-    for (const [tabId, expected] of [...expectedRunning]) {
+    for (const [tabId, expected] of expectedRunning) {
       const homeRow = home.rows.get(tabId);
       const closedOnHome =
         home.closedGuests.has(tabId) || (homeRow !== undefined && homeRow.closedAt !== null);
@@ -873,13 +897,17 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         continue;
       }
       if (!live) {
-        fail(`Running page ${tabId} was unexpectedly closed while tab is still open at gen ${expected.homeGen}`);
+        return fail(
+          `Running page ${tabId} was unexpectedly closed while tab is still open at gen ${expected.homeGen}`,
+        );
       }
       if (live.url !== expected.url) {
         fail(`Running page ${tabId} unexpectedly changed URL from ${expected.url} to ${live.url}`);
       }
       if ((browser.openCounts.get(tabId) ?? 0) !== expected.opens) {
-        fail(`Running page ${tabId} loaded again unexpectedly (opens=${browser.openCounts.get(tabId)})`);
+        fail(
+          `Running page ${tabId} loaded again unexpectedly (opens=${browser.openCounts.get(tabId)})`,
+        );
       }
     }
   }
@@ -892,28 +920,35 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         diskLoaded = true;
         if (diskJson !== null) {
           const parsed = SavedTabsSchema.parse(JSON.parse(diskJson));
-          tabs.deviceId ??= diskDeviceId;
-          tabs.restore(parsed);
+          tabs.deviceTabs!.deviceId ??= diskDeviceId;
+          tabs.deviceTabs!.restore(parsed);
           log("disk-read-retried-on-flush");
         }
       } else {
         return;
       }
     }
-    const saved = tabs.saved();
+    const saved = tabs.deviceTabs!.saved();
     if (!saved) return;
     diskJson = JSON.stringify(saved);
-    if (tabs.deviceId) diskDeviceId = tabs.deviceId;
+    if (tabs.deviceTabs!.deviceId) diskDeviceId = tabs.deviceTabs!.deviceId;
     // Update durable oracle for non-Guest tabs now on disk.
     for (const id of saved.tabs.map((t) => t.tabId)) {
       if (!durableClosed.has(id)) durableOpen.add(id);
+    }
+    for (const rec of saved.records) {
+      if (rec.closed) durableOpen.delete(rec.tab.tabId);
+      else if (!durableClosed.has(rec.tab.tabId)) durableOpen.add(rec.tab.tabId);
     }
     verifyDiskNoGuest();
     log("flush-disk");
   }
 
   function startLaunch(diskMode: "immediate" | "delayed" | "fail-once", online: boolean): void {
+    const deviceTabs = new DeviceTabs();
+    deviceTabs.runnerId = runnerId;
     tabs = new TabStore();
+    tabs.attachDeviceTabs(deviceTabs);
     browser = new FakePhoneBrowser(runnerId, [profileA, profileB]);
     browser.onHostClosed = (tabId) => log(`host-closed-native(${tabId})`);
     subscribers = new Set();
@@ -981,7 +1016,8 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           }
           return Promise.resolve({
             type: "tab.close",
-            closedTabIds: closed,
+            closed,
+            failed: [],
             layout,
           } as unknown as TabCommandResult);
         }
@@ -989,7 +1025,11 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           const targetId = command.tabId;
           const row = targetId ? home.rows.get(targetId) : undefined;
           if (!targetId || !row) throw new Error("Nothing to reopen");
-          const reopened = home.reopenTab(targetId, nextUrl("https://reopen.example/r"), nextTitle("Reopened "));
+          const reopened = home.reopenTab(
+            targetId,
+            nextUrl("https://reopen.example/r"),
+            nextTitle("Reopened "),
+          );
           if (!reopened) throw new Error("Cannot reopen");
           durableClosed.delete(targetId);
           durableOpen.add(targetId);
@@ -1019,8 +1059,8 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
     if (diskMode === "immediate") {
       diskLoaded = true;
       if (diskJson !== null) {
-        tabs.deviceId ??= diskDeviceId;
-        tabs.restore(SavedTabsSchema.parse(JSON.parse(diskJson)));
+        tabs.deviceTabs!.deviceId ??= diskDeviceId;
+        tabs.deviceTabs!.restore(SavedTabsSchema.parse(JSON.parse(diskJson)));
       }
     } else if (diskMode === "fail-once") {
       diskLoaded = false;
@@ -1034,8 +1074,8 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         diskLoaded = true;
         diskReadPending = null;
         if (savedAtLaunch !== null) {
-          tabs.deviceId ??= devAtLaunch;
-          tabs.restore(SavedTabsSchema.parse(JSON.parse(savedAtLaunch)));
+          tabs.deviceTabs!.deviceId ??= devAtLaunch;
+          tabs.deviceTabs!.restore(SavedTabsSchema.parse(JSON.parse(savedAtLaunch)));
           log("disk-read-resolved");
         }
       };
@@ -1043,7 +1083,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
 
     detach = bindLocalTabs(host, deploymentId, browser as unknown as PhoneBrowserManager);
     if (online) {
-      tabs.deviceId = home.phoneDeviceId;
+      tabs.deviceTabs!.deviceId = home.phoneDeviceId;
       notifyHost();
       startMultiPageRead("tab");
       startMultiPageRead("tab-layout");
@@ -1073,7 +1113,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         : {}),
     } as unknown as HostSnapshot;
     if (online) {
-      tabs.deviceId = home.phoneDeviceId;
+      tabs.deviceTabs!.deviceId = home.phoneDeviceId;
       startMultiPageRead("tab");
       startMultiPageRead("tab-layout");
     }
@@ -1091,11 +1131,13 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         durableClosed.delete(tab.tabId);
         durableOpen.add(tab.tabId);
       }
-      const closedInput =
-        req.input.closedTabs?.map((c) => c.tabId) ?? req.input.closedTabIds ?? [];
+      const closedInput = req.input.closedTabs?.map((c) => c.tabId) ?? req.input.closedTabIds ?? [];
       for (const id of closedInput) {
         const row = home.rows.get(id);
-        if (home.closedGuests.has(id) || (row && row.closedAt !== null)) {
+        if (!row) {
+          durableOpen.delete(id);
+        } else if (home.closedGuests.has(id) || row.closedAt !== null) {
+          browser.closeManagedTab(id);
           durableOpen.delete(id);
           durableClosed.add(id);
         }
@@ -1132,9 +1174,13 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
     if (kind === "tab") {
       const all = home.openTabs();
       const mid = Math.ceil(all.length / 2);
-      const firstPage: PersonalResourcePageData = {
+      const firstPage: ModelResourcePageData = {
         kind: "tab",
-        tabs: { tabs: all.slice(0, mid), layout: { revision: 0, items: [] }, complete: mid >= all.length },
+        tabs: {
+          tabs: all.slice(0, mid),
+          layout: { revision: 0, items: [] },
+          complete: mid >= all.length,
+        },
       };
       pendingReads.push({
         kind,
@@ -1147,7 +1193,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
     } else {
       const layout = home.layoutCopy();
       const mid = Math.ceil(layout.items.length / 2);
-      const firstPage: PersonalResourcePageData = {
+      const firstPage: ModelResourcePageData = {
         kind: "tab-layout",
         tabs: {
           tabs: [],
@@ -1189,12 +1235,17 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           },
         });
       }
+      const torn = read.pages.some((p) => p.revision !== read.pages.at(-1)!.revision);
+      if (torn) {
+        log(`dropped-torn-tab-rows`);
+        return;
+      }
       const merged = mergeResourceItems(
         [],
         read.pages.flatMap((p) => (p.data.kind === "tab" ? (p.data.tabs.tabs as Tab[]) : [])),
         (t) => t.tabId,
       );
-      log(`deliver-tab-rows(${merged.length}, torn=${read.pages.some((p) => p.revision !== read.pages.at(-1)!.revision)})`);
+      log(`deliver-tab-rows(${merged.length})`);
       tabs.replaceRows(merged, true);
     } else {
       if (read.nextPage < read.totalPages) {
@@ -1233,14 +1284,17 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
   }
 
   function phoneOwnedVisibleTabs(): Tab[] {
-    return [...tabs.rows.values()].filter(
-      (t) =>
+    return tabs.strip.ordered.flatMap((id) => {
+      const t = tabs.get(id);
+      return t &&
         t.kind === "page" &&
-        (t.computer.computerId === runnerId || t.computer.computerId === home.phoneDeviceId),
-    );
+        ((t.computer.computerId as string) === runnerId ||
+          t.computer.computerId === home.phoneDeviceId)
+        ? [t]
+        : [];
+    });
   }
 
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   // Half of orders begin from an already-used phone with 1-2 tabs synced on Home and saved on disk.
   if (rand.chance(0.5)) {
     const initialCount = 1 + rand.int(2);
@@ -1261,7 +1315,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
       SavedTabsSchema.parse({
         tabs: seedTabs,
         layout: home.layoutCopy(),
-        outbox: [],
+        records: [],
       }),
     );
     startLaunch(rand.pick(["immediate", "delayed", "fail-once"] as const), rand.chance(0.5));
@@ -1277,16 +1331,22 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         const isGuest = rand.chance(0.25);
         const url = nextUrl(isGuest ? "https://guest.secret/" : "https://page.example/p");
         const existingIds = [...tabs.rows.keys()];
-        const openerTabId = existingIds.length && rand.chance(0.35) ? rand.pick(existingIds) : undefined;
+        const openerTabId =
+          existingIds.length && rand.chance(0.35) ? rand.pick(existingIds) : undefined;
         const target = isGuest
-          ? { kind: "page" as const, computerId: DeviceIdSchema.parse(runnerId), guest: true as const, url }
+          ? {
+              kind: "page" as const,
+              computerId: DeviceIdSchema.parse(runnerId),
+              guest: true as const,
+              url,
+            }
           : { kind: "page" as const, profileId: rand.chance(0.75) ? profileA : profileB, url };
         const opened = openOnPhone(host, target, openerTabId ? { openerTabId } : undefined);
         if (opened) {
           if (isGuest) {
             guestIds.add(opened.tabId);
             guestUrls.add(url);
-          } else if (!home.validProfiles.has(target.profileId)) {
+          } else if ("profileId" in target && !home.validProfiles.has(target.profileId)) {
             deletedProfileTabs.add(opened.tabId);
           }
           await opened.opened;
@@ -1308,11 +1368,14 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           const isGuest = picked.profileId === null;
           if (rand.chance(0.7)) {
             const url = nextUrl(isGuest ? "https://guest.secret/nav" : "https://page.example/nav");
-            const title = rand.chance(0.8) ? nextTitle(isGuest ? "GuestTitle " : "Nav ") : undefined;
+            const title = rand.chance(0.8)
+              ? nextTitle(isGuest ? "GuestTitle " : "Nav ")
+              : undefined;
             if (isGuest) guestUrls.add(url);
             browser.navigate(picked.tabId, url, title);
             const curGen = tabs.get(picked.tabId)?.generation ?? 1;
-            const prevTitle = title ?? launchUrl.get(picked.tabId)?.nonEmptyTitle ?? (picked.title || null);
+            const prevTitle =
+              title ?? launchUrl.get(picked.tabId)?.nonEmptyTitle ?? (picked.title || null);
             launchUrl.set(picked.tabId, { gen: curGen, url, nonEmptyTitle: prevTitle || null });
             const exp = expectedRunning.get(picked.tabId);
             if (exp) exp.url = url;
@@ -1339,7 +1402,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         // Wake an at-rest phone tab here, or reopen a closed tab via client.reopenTab, or end a pinned page.
         const sub = rand.int(3);
         const atRest = phoneOwnedVisibleTabs().filter(
-          (t) => !browser.tabs.has(t.tabId) && (t.generation ?? 1) === 1 && t.profile !== null,
+          (t) => !browser.tabs.has(t.tabId) && t.profile !== null,
         );
         const closedSaved = [...home.rows.values()].filter(
           (r) => r.closedAt !== null && r.profile !== null,
@@ -1350,23 +1413,21 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         if (sub === 0 && atRest.length) {
           const tab = rand.pick(atRest);
           const prevTitle = tab.title || null;
-          await browser.openLocalTab({
-            tabId: tab.tabId,
-            url: tab.url ?? "about:blank",
-            identity: { kind: "profile", profileId: tab.profile!.profileId },
-          });
-          publishLocalTab(host, browser as unknown as PhoneBrowserManager, tab.tabId);
-          launchUrl.set(tab.tabId, {
-            gen: tab.generation ?? 1,
-            url: tab.url ?? "about:blank",
-            nonEmptyTitle: prevTitle,
-          });
-          expectedRunning.set(tab.tabId, {
-            url: tab.url ?? "about:blank",
-            homeGen: tab.generation ?? 1,
-            opens: browser.openCounts.get(tab.tabId) ?? 1,
-          });
-          log(`wake-here(${tab.tabId})`);
+          reopenOnPhone(host, tab);
+          await drainMicrotasks();
+          if (browser.tabs.has(tab.tabId)) {
+            launchUrl.set(tab.tabId, {
+              gen: tab.generation ?? 1,
+              url: tab.url ?? "about:blank",
+              nonEmptyTitle: prevTitle,
+            });
+            expectedRunning.set(tab.tabId, {
+              url: tab.url ?? "about:blank",
+              homeGen: tab.generation ?? 1,
+              opens: browser.openCounts.get(tab.tabId) ?? 1,
+            });
+            log(`wake-here(${tab.tabId}, gen=${tab.generation ?? 1})`);
+          }
         } else if (sub === 1 && snapshot.connection === "connected" && closedSaved.length) {
           const row = rand.pick(closedSaved);
           await host.reopenTab(row.tabId);
@@ -1388,6 +1449,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           const homeGen = home.rows.get(tabId)!.generation;
           expectedRunning.delete(tabId);
           launchUrl.delete(tabId);
+          browser.closeManagedTab(tabId);
           await host.closeTabs([tabId]);
           commandClosed.set(tabId, homeGen);
           log(`close-via-command(${tabId})`);
@@ -1399,6 +1461,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         if (action === 0 && homeOpen.length) {
           const tab = rand.pick(homeOpen);
           home.closeTabs([tab.tabId]);
+          browser.closeManagedTab(tab.tabId);
           durableOpen.delete(tab.tabId);
           durableClosed.add(tab.tabId);
           log(`other-close(${tab.tabId})`);
@@ -1408,7 +1471,11 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
           );
           if (closedSaved.length) {
             const row = rand.pick(closedSaved);
-            const reopened = home.reopenTab(row.tabId, nextUrl("https://reopen.example/o"), nextTitle("Reopened "));
+            const reopened = home.reopenTab(
+              row.tabId,
+              nextUrl("https://reopen.example/o"),
+              nextTitle("Reopened "),
+            );
             if (reopened) {
               durableClosed.delete(row.tabId);
               durableOpen.add(row.tabId);
@@ -1416,8 +1483,13 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
             }
           } else if (homeOpen.some((t) => t.profile !== null)) {
             const tab = rand.pick(homeOpen.filter((t) => t.profile !== null));
-            const reopened = home.closeAndReopen(tab.tabId, nextUrl("https://reopen.example/cr"), nextTitle("Reopened "));
+            const reopened = home.closeAndReopen(
+              tab.tabId,
+              nextUrl("https://reopen.example/cr"),
+              nextTitle("Reopened "),
+            );
             if (reopened) {
+              browser.closeManagedTab(tab.tabId);
               durableClosed.delete(tab.tabId);
               durableOpen.add(tab.tabId);
               log(`other-close-reopen(${tab.tabId}, gen=${reopened.generation})`);
@@ -1500,11 +1572,11 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
         if (diskJson !== null) {
           const parsed = SavedTabsSchema.parse(JSON.parse(diskJson));
           for (const t of parsed.tabs) savedIds.add(t.tabId);
-          for (const entry of parsed.outbox) {
-            if (entry.kind !== "closed") savedIds.add(entry.tab.tabId);
+          for (const entry of parsed.records) {
+            if (!entry.closed) savedIds.add(entry.tab.tabId);
           }
         }
-        for (const id of [...durableOpen]) {
+        for (const id of durableOpen) {
           const onHome = home.rows.get(id)?.closedAt === null;
           if (!onHome && !savedIds.has(id)) durableOpen.delete(id);
         }
@@ -1524,6 +1596,8 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
 
     // Drain all pending reads, syncs, timers, and deliver fresh Home rows & layout until quiet.
     for (let round = 0; round < 12; round++) {
+      const callsBefore = syncCalls;
+      const revBefore = home.layout.revision;
       await vi.advanceTimersByTimeAsync(round === 0 ? 150 : 2_000);
       while (pendingSyncs.length) finishPendingSync(0, "answer");
       await Promise.resolve();
@@ -1539,6 +1613,7 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
       await vi.advanceTimersByTimeAsync(150);
       while (pendingSyncs.length) finishPendingSync(0, "answer");
       await Promise.resolve();
+      if (round >= 1 && syncCalls === callsBefore && home.layout.revision === revBefore) break;
     }
     flushDisk();
     verifyStepInvariants();
@@ -1548,13 +1623,17 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
     const phoneOrder = tabs.strip.ordered.filter((id) => !deletedProfileTabs.has(id));
     const homeOrder = homeTabs.map((t) => t.tabId);
     if (phoneOrder.join(",") !== homeOrder.join(",")) {
-      fail(`At-rest tab order mismatch: phone=[${phoneOrder.join(",")}] home=[${homeOrder.join(",")}]`);
+      fail(
+        `At-rest tab order mismatch: phone=[${phoneOrder.join(",")}] home=[${homeOrder.join(",")}]`,
+      );
     }
     for (const homeTab of homeTabs) {
       const phoneTab = tabs.get(homeTab.tabId);
-      if (!phoneTab) fail(`At-rest missing tab ${homeTab.tabId} on phone`);
+      if (!phoneTab) return fail(`At-rest missing tab ${homeTab.tabId} on phone`);
       if (phoneTab.url !== homeTab.url) {
-        fail(`At-rest URL mismatch for ${homeTab.tabId}: phone=${phoneTab.url} home=${homeTab.url}`);
+        fail(
+          `At-rest URL mismatch for ${homeTab.tabId}: phone=${phoneTab.url} home=${homeTab.url}`,
+        );
       }
       if (phoneTab.title !== homeTab.title) {
         fail(
@@ -1603,6 +1682,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
+    tabs.attachDeviceTabs(new DeviceTabs());
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const tabX = createLocalTabId();
@@ -1615,7 +1695,7 @@ describe("saved tabs random-order model", () => {
     });
     tabs.replaceRows(seeded.tabs, true);
     tabs.replaceLayout(seeded.layout);
-    tabs.deviceId = home.phoneDeviceId;
+    tabs.deviceTabs!.deviceId = home.phoneDeviceId;
     const gate = Promise.withResolvers<void>();
     const snapshot = {
       deploymentId,
@@ -1640,7 +1720,7 @@ describe("saved tabs random-order model", () => {
           }
           if (cmd.type === "tab.close") {
             const { closed, layout } = home.closeTabs(cmd.tabIds);
-            return { type: "tab.close", closedTabIds: closed, layout } as unknown as TabCommandResult;
+            return { type: "tab.close", closed, failed: [], layout } as unknown as TabCommandResult;
           }
           throw new Error(`Unexpected ${cmd.type}`);
         },
@@ -1662,9 +1742,9 @@ describe("saved tabs random-order model", () => {
       gate.resolve();
       await vi.advanceTimersByTimeAsync(100);
       // Verify saved state did not revert tabA to url1.
-      const saved = tabs.saved()!;
+      const saved = tabs.deviceTabs!.saved()!;
       const savedEntry =
-        saved.outbox.find((e) => e.tab.tabId === tabA)?.tab ??
+        saved.records.find((e) => e.tab.tabId === tabA)?.tab ??
         saved.tabs.find((t) => t.tabId === tabA);
       expect(savedEntry?.url).toBe("https://a.example/2");
       expect(tabs.get(tabA)?.url).toBe("https://a.example/2");
@@ -1680,6 +1760,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
+    tabs.attachDeviceTabs(new DeviceTabs());
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const seeded = home.syncLocal({
@@ -1688,8 +1769,8 @@ describe("saved tabs random-order model", () => {
     });
     const staleRows = structuredClone(seeded.tabs);
     const staleLayout = structuredClone(seeded.layout);
-    tabs.restore({ tabs: staleRows, layout: staleLayout, outbox: [] });
-    tabs.deviceId = home.phoneDeviceId;
+    tabs.deviceTabs!.restore({ tabs: staleRows, layout: staleLayout, records: [] });
+    tabs.deviceTabs!.deviceId = home.phoneDeviceId;
     const snapshot = {
       deploymentId,
       user: { id: "reader" },
@@ -1733,9 +1814,9 @@ describe("saved tabs random-order model", () => {
       await vi.advanceTimersByTimeAsync(150);
       tabs.replaceLayout(staleLayout);
       tabs.replaceRows(staleRows, true);
-      const saved = tabs.saved()!;
+      const saved = tabs.deviceTabs!.saved()!;
       const savedEntry =
-        saved.outbox.find((e) => e.tab.tabId === tabA)?.tab ??
+        saved.records.find((e) => e.tab.tabId === tabA)?.tab ??
         saved.tabs.find((t) => t.tabId === tabA);
       expect(savedEntry?.url).toBe("https://a.example/2");
       expect(tabs.get(tabA)?.url).toBe("https://a.example/2");
@@ -1751,6 +1832,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
+    tabs.attachDeviceTabs(new DeviceTabs());
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const tabB = createLocalTabId();
@@ -1763,7 +1845,7 @@ describe("saved tabs random-order model", () => {
     });
     tabs.replaceRows(seeded.tabs, true);
     tabs.replaceLayout(seeded.layout);
-    tabs.deviceId = home.phoneDeviceId;
+    tabs.deviceTabs!.deviceId = home.phoneDeviceId;
     const snapshot = {
       deploymentId,
       user: { id: "reader" },
@@ -1781,7 +1863,7 @@ describe("saved tabs random-order model", () => {
         dispatch: async (cmd) => {
           if (cmd.type === "tab.close") {
             const { closed, layout } = home.closeTabs(cmd.tabIds);
-            return { type: "tab.close", closedTabIds: closed, layout } as unknown as TabCommandResult;
+            return { type: "tab.close", closed, failed: [], layout } as unknown as TabCommandResult;
           }
           if (cmd.type === "tab.syncLocal") {
             const { type: _t, idempotencyKey: _k, ...input } = cmd;
@@ -1823,16 +1905,27 @@ describe("saved tabs random-order model", () => {
     });
     // Disk holds an offline move to urlOld from a previous launch.
     const oldStore = new TabStore();
+    oldStore.attachDeviceTabs(new DeviceTabs());
     oldStore.replaceRows(seeded.tabs, true);
     oldStore.replaceLayout(seeded.layout);
-    oldStore.moveHere(tabA, "https://a.example/old", "Old", 1);
-    const savedOnDisk = SavedTabsSchema.parse(JSON.parse(JSON.stringify(oldStore.saved())));
+    oldStore.deviceTabs!.note(
+      tabA,
+      "https://a.example/old",
+      "Old",
+      seeded.tabs[0]!,
+      1,
+      seeded.layout,
+    );
+    const savedOnDisk = SavedTabsSchema.parse(
+      JSON.parse(JSON.stringify(oldStore.deviceTabs!.saved())),
+    );
 
     // New launch connects before disk read resolves; user moves tabA to urlNew online and syncs.
     const tabs = new TabStore();
+    tabs.attachDeviceTabs(new DeviceTabs());
     tabs.replaceRows(seeded.tabs, true);
     tabs.replaceLayout(seeded.layout);
-    tabs.deviceId = home.phoneDeviceId;
+    tabs.deviceTabs!.deviceId = home.phoneDeviceId;
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const snapshot = {
       deploymentId,
@@ -1869,11 +1962,11 @@ describe("saved tabs random-order model", () => {
       browser.navigate(tabA, "https://a.example/new", "New");
       await vi.advanceTimersByTimeAsync(150);
       expect(home.rows.get(tabA)?.url).toBe("https://a.example/new");
-      expect(tabs.outbox.size).toBe(0);
+      expect(tabs.deviceTabs!.records.get(tabA)?.tab.url).toBe("https://a.example/new");
 
-      expect(savedOnDisk.outbox).toHaveLength(1);
+      expect(savedOnDisk.records).toHaveLength(1);
       // Delayed disk restore now lands with urlOld!
-      tabs.restore(savedOnDisk);
+      tabs.deviceTabs!.restore(savedOnDisk);
       expect(tabs.get(tabA)?.url).toBe("https://a.example/new");
       await vi.advanceTimersByTimeAsync(250);
       expect(tabs.get(tabA)?.url).toBe("https://a.example/new");
@@ -1883,14 +1976,16 @@ describe("saved tabs random-order model", () => {
     }
   });
 
-  it(
-    `holds all invariants across ${totalRuns} random orders (capability on & off)`,
-    async () => {
-      for (let i = 0; i < totalRuns; i++) {
+  const shardCount = 4;
+  it.each([0, 1, 2, 3])(
+    `holds all invariants across shard %i/4 of ${totalRuns} random orders (capability on & off)`,
+    async (shard) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const capability = shard % 2 === 0;
+      for (let i = shard; i < totalRuns; i += shardCount) {
         const seed = 10_000 + i;
-        await runOrder(seed, stepsPerRun, i % 2 === 0);
+        await runOrder(seed, stepsPerRun, capability);
       }
     },
-    180_000,
   );
 });

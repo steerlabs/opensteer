@@ -2,7 +2,7 @@ import type {
   PersonalResumeCursor,
   PersonalShellSnapshotSchema,
 } from "@opensteer/protocol/personal-sync";
-import type { SavedDeviceTabs } from "./tab-store.js";
+import type { SavedDeviceTabs } from "./device-tabs.js";
 import type { TranscriptState } from "./thread-transcript-store.js";
 
 /**
@@ -387,7 +387,13 @@ export function createPersonalStreamCache(
   };
   return {
     ...(options.whenQuiet ? { whenQuiet: options.whenQuiet } : {}),
-    fence: (viewer) => serial(async () => checkpointFence(await storage.fences(), viewer)),
+    fence: (viewer) => {
+      const started = invalidations;
+      return serial(async () => {
+        const currentFence = checkpointFence(await storage.fences(), viewer);
+        return blocked(viewer, started) ? -1 : currentFence;
+      });
+    },
     latestShell: (deploymentId) =>
       withRead(async (startedRemovalGen) => {
         const started = invalidations;

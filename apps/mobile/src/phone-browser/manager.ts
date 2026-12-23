@@ -418,6 +418,16 @@ export class PhoneBrowserManager {
       .map((tab) => this.getTabPresentation(tab.id)!);
   }
 
+  /** Saved-profile pages started here by Home or an agent (remembered, never declared). */
+  listManagedSavedTabs(): readonly LocalPhoneTabPresentation[] {
+    return [...this.#tabs.values()]
+      .filter((tab) => !tab.deviceOwned && this.#localStanding(tab) !== "offline-expired")
+      .flatMap((tab) => {
+        const view = this.getTabPresentation(tab.id);
+        return view && !view.isGuest ? [view] : [];
+      });
+  }
+
   /** What each page running here shows now. */
   describeLocalTabs(): LocalTabDescriptor[] {
     return this.listLocalTabs().map((snapshot): LocalTabDescriptor => {
@@ -459,6 +469,8 @@ export class PhoneBrowserManager {
       this.#assertBinding(binding);
       this.#assertProfileAvailable(session);
     }
+    // A reopened tab reuses the profile's existing session; clear its earlier close mark first.
+    if (input.reopen) session.closed.delete(id);
     this.#sessions.set(session.id, session);
     const opening: TabOpening = { session };
     this.#opening.set(id, opening);

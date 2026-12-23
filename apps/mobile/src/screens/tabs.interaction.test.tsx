@@ -951,7 +951,7 @@ describe("closing", () => {
       expect(host.getSnapshot().connection).not.toBe("connected");
       expect(sync).not.toHaveBeenCalled();
       expect(localClose).toHaveBeenCalledWith(tabId);
-      expect(host.getSnapshot().tabs.outbox.get(tabId)?.kind).toBe("closed");
+      expect(host.getSnapshot().tabs.deviceTabs?.records.get(tabId)?.closed).toBe(true);
       expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
       expect(close).not.toHaveBeenCalled();

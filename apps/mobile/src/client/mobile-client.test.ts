@@ -4535,6 +4535,29 @@ describe("MobileClient and this iPhone's apps", () => {
     client.dispose();
   });
 
+  it("awaits OAuth revocation on explicit signOut of a bound phone, while markRemoved does not", async () => {
+    const port = testPort({ held: false, realCredentials: true });
+    const iphone = boundOwner(serverId);
+    const { client } = open(port.factory, undefined, { iphoneApps: iphone.owner });
+    const home = testDeploymentConnection({ home: true, deploymentId: serverId });
+    await client.catalog.upsertAndSelect(asInput(home));
+    await client.initialize();
+    await client.select(serverId);
+    await settle();
+
+    const signOutHost = vi
+      .spyOn(client.oauth, "signOutHost")
+      .mockRejectedValueOnce(new Error("Revocation unconfirmed"))
+      .mockResolvedValueOnce({ status: "signed-out" } as never);
+
+    await expect(client.signOut(serverId)).rejects.toThrow("Revocation unconfirmed");
+    expect(signOutHost).toHaveBeenNthCalledWith(1, expect.anything(), { removed: false });
+
+    await client.markRemoved(serverId);
+    expect(signOutHost).toHaveBeenNthCalledWith(2, expect.anything(), { removed: true });
+    client.dispose();
+  });
+
   it("drops the session when the Host removes this phone, and never signs back in by itself", async () => {
     const port = testPort({ held: false, realCredentials: true });
     const iphone = boundOwner(serverId);
@@ -6618,7 +6641,8 @@ describe("mobile offline attachment", () => {
         }
         return write(path, content);
       });
-      host.getSnapshot().tabs.closeHere(ordered[0]!);
+      const tabs = host.getSnapshot().tabs;
+      tabs.deviceTabs!.close(ordered[0]!, tabs.get(ordered[0]!)!);
       host.flushSavedState();
       await entered.promise;
       const leaving =
@@ -6626,7 +6650,7 @@ describe("mobile offline attachment", () => {
           ? next.client.signOut(next.deploymentId)
           : next.client.remove(next.deploymentId);
       // The phone can't reach the Home to end the session there; here it ends all the same.
-      host.getSnapshot().tabs.closeHere(ordered[1]!);
+      tabs.deviceTabs!.close(ordered[1]!, tabs.get(ordered[1]!)!);
       host.flushSavedState();
       release.resolve();
       await leaving.catch(() => undefined);

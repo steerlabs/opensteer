@@ -115,7 +115,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       ({ binding }) => {
         // As the file keeps it. Each run of the fixture names its one profile anew.
         const text = JSON.stringify(
-          before?.saved ?? { tabs: [], layout: { revision: 0, items: [] }, outbox: [] },
+          before?.saved ?? { tabs: [], layout: { revision: 0, items: [] }, records: [] },
         );
         const { profileId } = binding;
         if (before)
@@ -185,7 +185,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
           }),
         );
       },
-      saved: () => ({ profileId, saved: structuredClone(f.tabs.saved()!) }),
+      saved: () => ({ profileId, saved: structuredClone(f.tabs.deviceTabs!.saved()!) }),
       end() {
         act(() => root.unmount());
         f.detach();
@@ -201,7 +201,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     const tabId = await phone.open(a);
     await phone.settle();
     expect(home.rows.get(tabId)).toMatchObject({ url: a, generation: 1 });
-    expect(phone.tabs.outbox.size).toBe(0);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+      closed: false,
+      at: home.layout().revision,
+    });
     phone.connect(false);
     return { phone, tabId };
   }
@@ -233,7 +236,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await next.settle();
     expect(home.rows.get(tabId)).toMatchObject({ generation: 3, url: c });
     expect(next.tabs.get(tabId)).toMatchObject({ generation: 3, url: c });
-    expect(next.tabs.outbox.size).toBe(0);
+    expect(next.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+      closed: false,
+      tab: expect.objectContaining({ generation: 3, url: c }),
+    });
     expect(shown?.generation).toBe(1);
     expect(next.told()[0]?.tabs[0]?.generation).toBe(1);
     // The old page ends. Keeping this tab selected shows the replacement once.
@@ -268,17 +274,22 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
         await phone.show(tabId);
         await phone.go(tabId, a);
       }
-      const pending = phone.tabs.outbox.get(tabId);
-      expect(pending?.kind).toBe(change);
+      const pending = phone.tabs.deviceTabs!.records.get(tabId);
+      expect(pending?.closed).toBe(change === "closed");
       gate.resolve();
       await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(phone.tabs.outbox.get(tabId)).toBe(pending);
+      expect(phone.tabs.deviceTabs!.records.get(tabId)).toBe(pending);
       const saved = phone.saved();
       await phone.settle();
       expect(home.rows.get(tabId)).toMatchObject(
         change === "closed" ? { closed: true } : { url: a, generation: 3 },
       );
-      expect(phone.tabs.outbox.size).toBe(0);
+      if (change === "closed") expect(phone.tabs.deviceTabs!.records.has(tabId)).toBe(false);
+      else
+        expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+          closed: false,
+          at: home.layout().revision,
+        });
       const next = await killed(phone, home, saved);
       expect(next.tabs.get(tabId)?.url).toBe(change === "closed" ? undefined : a);
       await answered(next);
@@ -342,13 +353,15 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       tabId,
       generation: metadata.generation,
     });
-    const pending = phone.tabs.outbox.get(tabId);
+    const pending = phone.tabs.deviceTabs!.records.get(tabId);
     home.reopen(tabId, c);
     await act(() => phone.host.refresh());
     await phone.settle();
-    expect(phone.sync).not.toHaveBeenCalled();
-    expect(pending?.kind).toBe("moved");
-    expect(phone.tabs.outbox.size).toBe(0);
+    expect(phone.told().some((input) => input.tabs.some((tab) => tab.generation === 1))).toBe(
+      false,
+    );
+    expect(pending?.tab.generation).toBe(1);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)?.tab).toMatchObject({ generation: 3, url: c });
     expect(phone.tabs.get(tabId)?.url).toBe(c);
     phone.end();
   });
@@ -364,9 +377,9 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       if (action === "close") {
         for (const id of ids) home.put({ ...row, tabId: id });
         await act(() => phone.host.refresh());
-        for (const id of ids) phone.tabs.closeHere(id);
+        for (const id of ids) phone.tabs.deviceTabs!.close(id, phone.tabs.get(id)!);
       } else {
-        for (const id of ids) phone.tabs.openHere({ ...row, tabId: id });
+        for (const id of ids) phone.tabs.deviceTabs!.open({ ...row, tabId: id });
       }
       phone.sync.mockClear();
       const gate = Promise.withResolvers<void>();
@@ -401,7 +414,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       if (action === "close")
         expect(home.rows.get(last)).toMatchObject({ generation: 3, url: c, closed: false });
       else expect(home.rows.has(last)).toBe(false);
-      expect(phone.tabs.outbox.size).toBe(0);
+      expect([...phone.tabs.deviceTabs!.records.values()].filter((r) => r.closed)).toEqual([]);
       phone.end();
     },
   );
@@ -421,7 +434,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       expect(phone.told()[0]?.closedTabs).toEqual([{ tabId, generation: 1 }]);
       expect(home.rows.get(tabId)).toMatchObject({ closed: false, url: c });
       expect(phone.tabs.strip.ordered).toEqual([tabId]);
-      expect(phone.tabs.outbox.size).toBe(0);
+      expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+        closed: false,
+        tab: expect.objectContaining({ generation: 3, url: c }),
+      });
       phone.end();
     },
   );
@@ -433,7 +449,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     if (kill) phone = await killed(phone, home);
     await answered(phone);
     expect(home.rows.get(tabId)?.closed).toBe(true);
-    expect(phone.tabs.outbox.size).toBe(0);
+    expect(phone.tabs.deviceTabs!.records.size).toBe(0);
     expect(phone.tabs.strip.ordered).toEqual([]);
     phone.end();
   });
@@ -443,10 +459,13 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     const { phone, tabId } = await used(home);
     await phone.go(tabId, b);
     const next = await killed(phone, home);
-    next.connect(true);
-    await next.settle();
+    await answered(next);
     expect(home.rows.get(tabId)?.url).toBe(b);
-    expect(next.tabs.outbox.size).toBe(0);
+    expect(next.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+      closed: false,
+      at: home.layout().revision,
+      tab: expect.objectContaining({ url: b }),
+    });
     const last = await killed(next, home);
     expect(last.tabs.get(tabId)?.url).toBe(b);
     last.end();
@@ -467,15 +486,20 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     next.connect(true);
     await next.settle();
     expect(home.open().map((tab) => tab.tabId)).toEqual([moved, elsewhere, added]);
-    expect(next.told()).toHaveLength(1);
+    // First batch sends unsent open/close; its answer provides homeLayout, so batch 2 declares `moved`.
+    expect(next.told()).toHaveLength(2);
+    expect(home.rows.get(moved)?.url).toBe(b);
     const save = next.saved();
     await act(() => next.host.refresh());
-    expect(next.tabs.outbox.size).toBe(0);
+    await next.settle();
+    expect(next.tabs.deviceTabs!.records.has(tabId)).toBe(false);
+    expect(home.rows.get(moved)?.url).toBe(b);
     const last = await killed(next, home, save);
     expect(last.tabs.strip.ordered).toEqual([moved, added]);
     expect(last.tabs.get(moved)?.url).toBe(b);
     await answered(last);
-    expect(last.tabs.outbox.size).toBe(0);
+    expect(home.rows.get(moved)?.url).toBe(b);
+    expect(last.tabs.deviceTabs!.records.has(tabId)).toBe(false);
     last.end();
   });
 
@@ -487,7 +511,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     expect(next.tabs.get(tabId)?.url).toBe(b);
     await answered(next);
     expect(home.rows.get(tabId)).toMatchObject({ generation: 1, title: b, url: b });
-    expect(next.tabs.outbox.size).toBe(0);
+    expect(next.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+      closed: false,
+      at: home.layout().revision,
+    });
     expect(next.runs(tabId)).toBe(false);
     next.end();
   });
@@ -536,7 +563,12 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       expect(home.rows.get(tabId)).toMatchObject(
         then === "moved" ? { closed: false, generation: 1, url: b } : { closed: true },
       );
-      expect(next.tabs.outbox.size).toBe(0);
+      if (then === "closed") expect(next.tabs.deviceTabs!.records.size).toBe(0);
+      else
+        expect(next.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+          closed: false,
+          at: home.layout().revision,
+        });
       expect(next.tabs.strip.ordered).toEqual(then === "moved" ? [tabId] : []);
       next.end();
     },
@@ -576,7 +608,9 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       phone.connect(false);
       if (first === "moved") await phone.go(tabId, b);
       const save = phone.saved();
-      expect(save.saved.outbox).toMatchObject([{ kind: first }]);
+      expect(save.saved.records).toMatchObject([
+        { closed: false, ...(first === "moved" ? { at: expect.any(Number) } : {}) },
+      ]);
       await answered(phone);
       await phone.go(tabId, c);
       await phone.settle();
@@ -585,7 +619,10 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
       await answered(next);
       expect(home.rows.get(tabId)?.url).toBe(first === "moved" ? b : a);
       expect(next.tabs.get(tabId)?.url).toBe(first === "moved" ? b : a);
-      expect(next.tabs.outbox.size).toBe(0);
+      expect(next.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+        closed: false,
+        at: home.layout().revision,
+      });
       next.end();
     },
   );
@@ -603,13 +640,16 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await phone.go(tabId, b);
     await phone.settle();
     await phone.go(tabId, to);
-    expect(phone.tabs.outbox.get(tabId)?.tab.url).toBe(to);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)?.tab.url).toBe(to);
     sending.resolve();
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(phone.tabs.outbox.get(tabId)?.tab.url).toBe(to);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)?.tab.url).toBe(to);
     await phone.settle();
     expect(home.rows.get(tabId)?.url).toBe(to);
-    expect(phone.tabs.outbox.size).toBe(0);
+    expect(phone.tabs.deviceTabs!.records.get(tabId)).toMatchObject({
+      closed: false,
+      at: home.layout().revision,
+    });
     phone.end();
   });
 
@@ -630,7 +670,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await phone.go(tabId, b);
     const next = await killed(phone, home);
     const gone = createId("browserProfile");
-    next.tabs.openHere(
+    next.tabs.deviceTabs!.open(
       TabSchema.parse({
         ...next.tabs.get(tabId)!,
         tabId: createLocalTabId(),
@@ -640,7 +680,12 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     );
     expect(next.tabs.strip.ordered).toHaveLength(2);
     await answered(next);
-    expect(next.told()[0]?.tabs).toHaveLength(2);
+    expect(next.told().flatMap((input) => input.tabs)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tabId, url: b }),
+        expect.objectContaining({ profileId: gone }),
+      ]),
+    );
     expect(home.rows.get(tabId)?.url).toBe(b);
     // With no profile, no Home that knows it and no page, it can open nowhere.
     expect(next.tabs.strip.ordered).toEqual([tabId]);
@@ -680,7 +725,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     next.end();
   });
 
-  it("tells the Home nothing of what was merely shown again, and closes only its own", async () => {
+  it("tells the Home nothing of another device's tabs, and closes only its own", async () => {
     const home = new Home();
     const { phone, tabId } = await used(home);
     const mac = createLocalTabId();
@@ -698,7 +743,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     await answered(next);
     next.connect(false);
     await answered(next);
-    expect(next.sync).not.toHaveBeenCalled();
+    expect(next.told().every((input) => input.tabs.every((tab) => tab.tabId !== mac))).toBe(true);
     next.end();
   });
 
@@ -725,7 +770,7 @@ describe.each(["ios", "android"] as const)("on %s", (platform) => {
     home.put({ tabId, computer: { computerId: id, name: "Phone" } });
     await act(() => phone.host.refresh());
     const next = await killed(phone, home);
-    next.tabs.deviceId = id;
+    next.tabs.deviceTabs!.deviceId = id;
     await next.show(tabId);
     expect(next.runs(tabId)).toBe(true);
     expect(next.tabs.get(tabId)?.computer.computerId).toBe(id);

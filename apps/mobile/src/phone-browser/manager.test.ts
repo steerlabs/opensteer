@@ -4138,4 +4138,30 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     });
     expect(f.manager.getTabPresentation(popupId)).toBeNull();
   });
+
+  test("reopening and closing a local tab while a sibling stays open in the same profile succeeds", async () => {
+    const f = await setup();
+    await f.disconnect();
+    const first = BrowserSurfaceIdSchema.parse(`bsf_${uuid()}`);
+    const sibling = BrowserSurfaceIdSchema.parse(`bsf_${uuid()}`);
+    const identity = { kind: "profile" as const, profileId: f.binding.profileId };
+    await f.manager.openLocalTab({ tabId: first, identity, url: "https://a.example/" });
+    await f.manager.openLocalTab({ tabId: sibling, identity, url: "https://b.example/" });
+    await f.manager.closeLocalTab(first);
+    expect(f.manager.getTabPresentation(first)).toBeNull();
+    expect(f.manager.getTabPresentation(sibling)).not.toBeNull();
+
+    // Reopening the same tabId in the still-alive profile session clears its prior closed mark.
+    await f.manager.openLocalTab({
+      tabId: first,
+      identity,
+      url: "https://a.example/reopened",
+      reopen: true,
+    });
+    expect(f.manager.getTabPresentation(first)?.url).toBe("https://a.example/reopened");
+    await f.manager.closeLocalTab(first);
+    expect(f.manager.getTabPresentation(first)).toBeNull();
+    expect(f.native.tabs.has(first)).toBe(false);
+    expect(f.native.tabs.has(sibling)).toBe(true);
+  });
 });

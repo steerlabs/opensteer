@@ -106,6 +106,39 @@ test("ends pages on private state loss but keeps them across detach", async () =
   expect(state.dispose).toHaveBeenCalledOnce();
 });
 
+test("clearPhoneBrowser before runtime startup keeps the signed-out deployment from starting until re-authenticated", async () => {
+  const { startPhoneBrowserRuntime, attachPhoneBrowserHost, clearPhoneBrowser } =
+    await import("./runtime.js");
+  clearPhoneBrowser("deployment");
+  startPhoneBrowserRuntime(platformFixture().platform);
+  await settle();
+  expect(state.initialize).not.toHaveBeenCalled();
+
+  // Foregrounding while still signed out must not start the browser either.
+  state.change("background");
+  state.change("active");
+  await settle();
+  expect(state.initialize).not.toHaveBeenCalled();
+
+  // Once a fresh authenticated session attaches, startup resumes normally.
+  let listener = () => {};
+  const hostClient = {
+    getSnapshot: () => ({
+      deploymentId: "deployment",
+      session: "authenticated",
+      user: { id: "next-user" },
+    }),
+    subscribe: (fn: () => void) => {
+      listener = fn;
+      return () => {};
+    },
+  } as unknown as HostClient;
+  attachPhoneBrowserHost({ deploymentId: "deployment", hostClient });
+  listener();
+  await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledOnce());
+  attachPhoneBrowserHost(null);
+});
+
 test.each(["deployment", null])(
   "sign-out disposes the enrolled browser with snapshot deployment %s",
   async (deploymentId) => {

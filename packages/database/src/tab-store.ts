@@ -171,6 +171,7 @@ export interface LocalTabSyncMutation {
   readonly closedTabIds: TabId[];
   readonly closedGuestTabIds: TabId[];
   readonly closeTabIds: TabId[];
+  readonly staleTabIds?: readonly TabId[];
   readonly layout: TabLayout;
   readonly replayed?: boolean;
 }
@@ -1593,6 +1594,7 @@ export class TabStore {
       const closedGuestTabIds: TabId[] = [];
       const closeTabIds: TabId[] = [];
       const syncedTabIds: TabId[] = [];
+      const staleTabIds: TabId[] = [];
 
       if (closes.size) {
         const toClose = state.rows.filter(
@@ -1691,6 +1693,7 @@ export class TabStore {
           if (entry.generation !== undefined && existing.generation > entry.generation) {
             // Host already moved past this local incarnation (e.g. reopened to a newer generation).
             syncedTabIds.push(entry.tabId);
+            staleTabIds.push(entry.tabId);
             continue;
           }
           const title = outsideName(entry.title, 1024);
@@ -1808,7 +1811,11 @@ export class TabStore {
       }
 
       const result = { tabIds: syncedTabIds, closedTabIds, closedGuestTabIds, closeTabIds };
-      const answer: LocalTabSyncMutation = { ...result, layout: state.layout };
+      const answer: LocalTabSyncMutation = {
+        ...result,
+        ...(staleTabIds.length ? { staleTabIds } : {}),
+        layout: state.layout,
+      };
       mutationMeta.set(answer, {
         replayed: false,
         changedTabIds: [...changedTabIds],

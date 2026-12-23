@@ -444,10 +444,13 @@ export class PersonalResourceReads implements PersonalResourcePort {
     }
     if (!read.current()) return;
     const { revision } = pages.at(-1)!;
+    const torn = pages.some((page) => page.revision !== revision);
     const known = this.#known.get(kind);
-    // The Host pushed something newer while this read flew: it paints nothing and reads again,
-    // once; a second identical answer waits for the next push rather than spin.
-    if (known !== undefined && newerRevision(known, revision)) {
+    // A multi-page read spanned a Host change, or the Host pushed something newer while this read
+    // flew: paint nothing and read again, once; a second identical answer waits for the next push.
+    if (torn || (known !== undefined && newerRevision(known, revision))) {
+      if (torn && (known === undefined || newerRevision(revision, known)))
+        this.#known.set(kind, revision);
       if (this.#behind.get(kind) !== revision) {
         this.#behind.set(kind, revision);
         this.#reads.changed(kind);

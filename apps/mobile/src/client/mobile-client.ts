@@ -1105,7 +1105,9 @@ export class MobileClient {
         await this.#signedOutFile.write(this.#signedOutIds());
         return;
       }
-      await this.#signOutNow(id, { revoke: false, removed: true }).catch(() => this.#republish());
+      await this.#signOutNow(id, { revoke: false, removed: true, waitForRevoke: false }).catch(() =>
+        this.#republish(),
+      );
     });
   }
 
@@ -2446,11 +2448,17 @@ export class MobileClient {
     this.#locallyActivatedAttempt = this.#attachmentAttempt;
   }
 
-  async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
+  async #signOutNow(
+    id: DeploymentId,
+    options: { revoke: boolean; removed: boolean; waitForRevoke?: boolean } = {
+      revoke: true,
+      removed: false,
+    },
+  ): Promise<void> {
     const connection = this.#requireConnection(id, await this.catalog.load());
     try {
       if (usesHostNativeOAuth(connection))
-        await this.oauth.signOutHost(connection, { removed: options.removed });
+        await this.oauth.signOutHost(connection, { removed: options.waitForRevoke === false });
       else {
         if (options.revoke) await this.#revokePersonalSession(connection, options.removed);
         await this.sessions.clear(id);

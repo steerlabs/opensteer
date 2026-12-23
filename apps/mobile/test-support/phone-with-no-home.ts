@@ -52,7 +52,7 @@ export async function phoneWithNoHome(...titles: readonly string[]) {
     deviceId: null,
     tabs: rows,
     layout: { revision: rows.length, items: rows.map(({ tabId }) => ({ kind: "tab", tabId })) },
-    outbox: [],
+    records: [],
     profiles: [{ id: profileId, name: "iPhone", homeRunnerId: runnerId }],
   };
   const f = await offlineAttachment(true, true, undefined, undefined, undefined, undefined, saved);

@@ -1,5 +1,6 @@
 import {
   createTabsClient,
+  DeviceTabs,
   TabStore,
   type HostClient,
   type HostSnapshot,
@@ -21,8 +22,9 @@ export async function localTabsFixture(
   const f = await setup(platform);
   await f.disconnect();
   const tabs = new TabStore();
+  tabs.attachDeviceTabs(new DeviceTabs());
   const layout = { revision: 1, items: [] };
-  if (saved) tabs.restore(saved(f));
+  if (saved) tabs.deviceTabs!.restore(saved(f));
   else tabs.seed({ tabs: [], layout, complete: true });
   const snapshot = {
     deploymentId: f.deploymentId,
@@ -31,6 +33,7 @@ export async function localTabsFixture(
     connection: online ? "connected" : "connecting",
     machines: [],
     browserProfiles: [{ id: f.binding.profileId, name: "Saved", homeRunnerId: f.fence.runnerId }],
+    loadedResources: [],
     tabs,
   } as unknown as HostSnapshot;
   const sync = vi.fn<HostClient["syncLocalTabs"]>(async (input) => ({

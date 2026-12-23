@@ -15,7 +15,9 @@ import {
   deviceOwnsTab,
   localBrowserProfileIds,
   localTabStarting,
+  onLocalCloseSynced,
   openOnPhone,
+  reopenOnPhone,
 } from "./local-tabs.js";
 import { PhoneBrowserError } from "../phone-browser/native-port.js";
 
@@ -110,7 +112,7 @@ it("coalesces commits and titles, keeps progress local, and reconciles a Host cl
     f.connect(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(apply).toHaveBeenCalledExactlyOnceWith([tabId]);
-    expect(f.tabs.outbox.size).toBe(0);
+    expect(f.tabs.deviceTabs!.records.size).toBe(0);
     expect(f.manager.getTabPresentation(tabId)).toBeNull();
     expect(f.tabs.get(tabId)).toBeUndefined();
     expect(f.sync.mock.calls.at(-1)![0]).toMatchObject({ tabs: [], ackedClosedTabIds: [tabId] });
@@ -156,7 +158,7 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     await closing;
     expect(f.sync).not.toHaveBeenCalled();
     const closes = () =>
-      [...f.tabs.outbox].flatMap(([tabId, { kind }]) => (kind === "closed" ? [tabId] : []));
+      [...f.tabs.deviceTabs!.records].flatMap(([tabId, { closed }]) => (closed ? [tabId] : []));
     const inFlight = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
     f.sync.mockRejectedValueOnce(new Error("link lost")).mockReturnValueOnce(inFlight.promise);
     f.connect(true);
@@ -173,8 +175,6 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     await vi.advanceTimersByTimeAsync(500);
     expect(f.sync).toHaveBeenCalledTimes(2);
     inFlight.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(closes()).toEqual([second.tabId]);
     await vi.advanceTimersByTimeAsync(100);
     expect(closes()).toEqual([]);
     expect(f.sync.mock.calls.map(([input]) => input.closedTabIds)).toEqual([
@@ -202,7 +202,7 @@ it("cancels an immediate provisional close and cleans up a refused native alloca
     f.connect(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(f.sync).not.toHaveBeenCalled();
-    expect(f.tabs.outbox.size).toBe(0);
+    expect(f.tabs.deviceTabs!.records.size).toBe(0);
     expect(closeOnPhone(f.host, "remote" as TabId)).toBeNull();
   } finally {
     f.detach();
@@ -268,38 +268,51 @@ it.each([
       const closes = Array.from({ length: count }, () => createLocalTabId());
       vi.spyOn(f.manager, "describeLocalTabs").mockReturnValue(tabs);
       const now = new Date().toISOString();
+      const makeRow = (tabId: TabId, title: string) =>
+        TabSchema.parse({
+          tabId,
+          kind: "page",
+          computer: { computerId: f.guest.computerId, name: "Phone" },
+          title,
+          url: f.guest.url,
+          profile: null,
+          groupId: null,
+          openedBy: "person",
+          state: "open",
+          usedBy: [],
+          createdAt: now,
+          updatedAt: now,
+        });
       f.tabs.seed({
-        tabs: closes.map((tabId) =>
-          TabSchema.parse({
-            tabId,
-            kind: "page",
-            computer: { computerId: f.guest.computerId, name: "Phone" },
-            title: "Test",
-            url: f.guest.url,
-            profile: null,
-            groupId: null,
-            openedBy: "person",
-            state: "open",
-            usedBy: [],
-            createdAt: now,
-            updatedAt: now,
-          }),
-        ),
+        tabs: closes.map((tabId) => makeRow(tabId, "Test")),
         layout: { revision: 1, items: closes.map((tabId) => ({ kind: "tab", tabId })) },
         complete: true,
       });
-      for (const tabId of closes) f.tabs.closeHere(tabId);
+      for (const tab of tabs) f.tabs.deviceTabs!.open(makeRow(tab.tabId, tab.title));
+      for (const tabId of closes) f.tabs.deviceTabs!.close(tabId, f.tabs.get(tabId)!);
+      const pendingCloses = () =>
+        [...f.tabs.deviceTabs!.records].flatMap(([tabId, { closed }]) => (closed ? [tabId] : []));
       const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
       f.sync.mockReturnValueOnce(first.promise);
       if (retry) f.sync.mockRejectedValueOnce(new Error("temporary failure"));
       f.connect(true);
       await vi.advanceTimersByTimeAsync(100);
-      expect(f.tabs.outbox.size).toBe(count);
+      expect(pendingCloses()).toHaveLength(count);
       expect(f.sync).toHaveBeenCalledOnce();
-      first.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
+      first.resolve({
+        tabs: [],
+        layout: {
+          revision: 2,
+          items: [
+            ...closes.slice(500).map((tabId) => ({ kind: "tab" as const, tabId })),
+            ...tabs.slice(0, 500).map(({ tabId }) => ({ kind: "tab" as const, tabId })),
+          ],
+        },
+        closeTabIds: [],
+      });
       await vi.advanceTimersByTimeAsync(100);
       expect(f.sync.mock.calls[0]![0].closedTabIds).toEqual(closes.slice(0, 500));
-      if (retry) expect([...f.tabs.outbox.keys()]).toEqual(closes.slice(500));
+      if (retry) expect(pendingCloses()).toEqual(closes.slice(500));
       expect(f.sync).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1100);
       const requests = f.sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
@@ -310,7 +323,7 @@ it.each([
       expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(
         tabs.map((tab) => ({ ...tab, generation: 1 })),
       );
-      expect(f.tabs.outbox.size).toBe(0);
+      expect(pendingCloses()).toEqual([]);
     } finally {
       f.detach();
     }
@@ -609,6 +622,226 @@ it("does not advertise readiness when initial attach tab creation fails, and res
         url: "https://example.com/fourth",
       }),
     ).toBeNull();
+  } finally {
+    f.detach();
+  }
+});
+
+it("keeps a saved tab's title when its woken page has no title yet", async () => {
+  const f = await fixture();
+  try {
+    const now = new Date().toISOString();
+    const row = TabSchema.parse({
+      tabId: createLocalTabId(),
+      kind: "page",
+      computer: { computerId: f.guest.computerId, name: "Phone" },
+      state: "unavailable",
+      unavailableCode: "computer-offline",
+      unavailableReason: "This computer is offline.",
+      title: "Saved Article",
+      url: "https://saved.example/article",
+      groupId: null,
+      openedBy: "person",
+      usedBy: [],
+      profile: { profileId: f.binding.profileId, name: "Saved" },
+      generation: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    f.tabs.seed({
+      tabs: [row],
+      layout: { revision: 2, items: [{ kind: "tab", tabId: row.tabId }] },
+      complete: true,
+    });
+    reopenOnPhone(f.host, row);
+    await vi.waitFor(() => expect(f.native.tabs.has(row.tabId)).toBe(true));
+    const page = f.native.tabs.get(row.tabId)!;
+    page.metadata = {
+      ...page.metadata,
+      revision: page.metadata.revision + 1,
+      url: "https://saved.example/article",
+      title: "",
+      loading: false,
+      pendingUrl: null,
+    };
+    await f.native.emit({
+      type: "tabChanged",
+      epoch: f.native.epoch,
+      sessionId: page.sessionId,
+      tabId: row.tabId,
+      generation: page.metadata.generation,
+      metadata: page.metadata,
+    });
+    expect(f.tabs.get(row.tabId)?.title).toBe("Saved Article");
+    expect(f.tabs.deviceTabs!.records.get(row.tabId)?.tab.title).toBe("Saved Article");
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync.mock.calls[0]![0].tabs[0]?.title).toBe("Saved Article");
+  } finally {
+    f.detach();
+  }
+});
+
+it("excludes unknown profiles on a legacy Home once browser profiles load", async () => {
+  const f = await fixture();
+  try {
+    const now = new Date().toISOString();
+    const goneProfileId = createId("browserProfile");
+    const makeSaved = (tabId: TabId, profileId: typeof f.binding.profileId) =>
+      TabSchema.parse({
+        tabId,
+        kind: "page",
+        computer: { computerId: f.guest.computerId, name: "Phone" },
+        state: "open",
+        title: "Tab",
+        url: "https://saved.example/",
+        groupId: null,
+        openedBy: "person",
+        usedBy: [],
+        profile: { profileId, name: "Profile" },
+        generation: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+    const good = makeSaved(createLocalTabId(), f.binding.profileId);
+    const bad = makeSaved(createLocalTabId(), goneProfileId);
+    f.tabs.deviceTabs!.open(good);
+    f.tabs.deviceTabs!.open(bad);
+    const snapshot = f.host.getSnapshot() as unknown as {
+      tabCloseGenerationAvailable?: boolean;
+      loadedResources: string[];
+    };
+    snapshot.tabCloseGenerationAvailable = false;
+    snapshot.loadedResources = ["browser-profile"];
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    expect(f.sync.mock.calls[0]![0].tabs.map((t) => t.tabId)).toEqual([good.tabId]);
+  } finally {
+    f.detach();
+  }
+});
+
+it("aborts a hung sync on disconnect and delivers close receipts across reconnect", async () => {
+  const f = await fixture(true);
+  try {
+    const target = { kind: "page" as const, profileId: f.binding.profileId, url: f.guest.url };
+    const { tabId, opened } = openOnPhone(f.host, target)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    f.tabs.replaceCurrent({
+      tabs: [f.tabs.get(tabId)!],
+      layout: { revision: 2, items: [{ kind: "tab", tabId }] },
+      complete: true,
+    });
+    f.sync.mockClear();
+
+    const receipt = vi.fn();
+    onLocalCloseSynced(f.host, tabId, receipt);
+    let aborted = false;
+    const hung = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
+    const syncWithSignal = vi
+      .spyOn(f.host, "syncLocalTabs")
+      .mockImplementationOnce(async (_input, options) => {
+        options?.signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return hung.promise;
+      });
+
+    await closeOnPhone(f.host, tabId);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(syncWithSignal).toHaveBeenCalledOnce();
+    expect(receipt).not.toHaveBeenCalled();
+
+    // Disconnect aborts the hung sync; reconnect starts fresh and settles close via layout.
+    f.connect(false);
+    expect(aborted).toBe(true);
+    syncWithSignal.mockRestore();
+    f.sync.mockResolvedValueOnce({
+      tabs: [],
+      layout: { revision: 3, items: [] },
+      closeTabIds: [],
+    });
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    expect(receipt).toHaveBeenCalledOnce();
+  } finally {
+    f.detach();
+  }
+});
+
+it("remembers a Home-started saved page in records without declaring it to Home", async () => {
+  const f = await fixture(true);
+  try {
+    await f.relayConnect();
+    const tabId = createLocalTabId();
+    const sessionId = `bsn_${crypto.randomUUID()}`;
+    await f.attach({
+      sessionId,
+      initialSurfaceId: tabId,
+      identity: {
+        kind: "profile-local",
+        binding: f.binding,
+        initialized: true,
+        readyUrl: "https://agent.example/start",
+      },
+      initialNavigation: { operationKey: "agent-nav", url: "https://agent.example/start" },
+    });
+    const now = new Date().toISOString();
+    const row = TabSchema.parse({
+      tabId,
+      kind: "page",
+      computer: { computerId: f.guest.computerId, name: "Phone" },
+      state: "open",
+      title: "Agent Start",
+      url: "https://agent.example/start",
+      groupId: null,
+      openedBy: "person",
+      usedBy: [],
+      profile: { profileId: f.binding.profileId, name: "Saved" },
+      generation: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    f.tabs.replaceCurrent({
+      tabs: [row],
+      layout: { revision: 2, items: [{ kind: "tab", tabId }] },
+      complete: true,
+    });
+    const nativeTab = f.native.tabs.get(tabId)!;
+    nativeTab.metadata = {
+      ...nativeTab.metadata,
+      revision: nativeTab.metadata.revision + 1,
+      url: "https://agent.example/moved",
+      title: "Agent Moved",
+      loading: false,
+      pendingUrl: null,
+    };
+    await f.native.emit({
+      type: "tabChanged",
+      epoch: f.native.epoch,
+      sessionId,
+      tabId,
+      generation: nativeTab.metadata.generation,
+      metadata: nativeTab.metadata,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.tabs.deviceTabs!.records.get(tabId)?.tab).toMatchObject({
+      url: "https://agent.example/moved",
+      title: "Agent Moved",
+    });
+    // Home-started pages are remembered locally so stale rows cannot revert them, never declared.
+    expect(f.sync).not.toHaveBeenCalled();
+    f.tabs.replaceRows(
+      [{ ...row, url: "https://agent.example/start", title: "Agent Start" }],
+      true,
+    );
+    expect(f.tabs.get(tabId)).toMatchObject({
+      url: "https://agent.example/moved",
+      title: "Agent Moved",
+    });
   } finally {
     f.detach();
   }

@@ -1612,3 +1612,33 @@ test("a local shell landing during a request cannot mask the Host's 401", async 
     warm.client.dispose();
   }
 });
+
+test("disconnect drops a revoked late shell and does not re-probe its fence", async () => {
+  const { cache } = await savedCache();
+  const saved = await cache.latestShell();
+  const late = Promise.withResolvers<typeof saved>();
+  const fence = vi.fn(cache.fence);
+  const stream = new ScopedPersonalStream(
+    { ...cache, latestShell: () => late.promise, fence },
+    undefined,
+    deploymentId,
+    undefined,
+    undefined,
+    undefined,
+    "immediate",
+  );
+  stream.attach(() => {});
+  late.resolve(saved);
+  await stream.restore();
+  await cache.removeViewer({ deploymentId, viewerId });
+  fence.mockClear();
+  stream.disconnect();
+  expect(fence).toHaveBeenCalledTimes(1);
+  await fence.mock.results[0]!.value;
+  await Promise.resolve();
+  expect(stream.shell.getSnapshot().snapshot).toBeNull();
+  // A second disconnect must not re-read the fence for the dropped late shell.
+  stream.disconnect();
+  await Promise.resolve();
+  expect(fence).toHaveBeenCalledTimes(1);
+});

@@ -1,9 +1,4 @@
 import {
-  BrowserProfileIdSchema,
-  DeviceIdSchema,
-  PageOpenUrlSchema,
-  RunnerIdSchema,
-  TabLayoutSchema,
   tabGroupOf,
   tabLayoutIds,
   withTab,
@@ -16,37 +11,13 @@ import {
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
-import { z } from "zod";
-import { OutboxEntrySchema, savedTab, SavedTabSchema, type OutboxEntry } from "./tab-outbox.js";
+import type { DeviceTabs } from "./device-tabs.js";
 import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
 type Listener = () => void;
-type Meta = { layout?: TabLayout };
+type Meta = { layout: TabLayout };
 const emptyLayout: TabLayout = { revision: 0, items: [] };
-
-/**
- * This device's own copy of the tabs, for a start without the Host: the list it last sent, and
- * what was done here that it has not answered.
- */
-export const SavedTabsSchema = z.strictObject({
-  tabs: z.array(SavedTabSchema),
-  layout: TabLayoutSchema,
-  outbox: z.array(OutboxEntrySchema),
-});
-export type SavedTabs = z.infer<typeof SavedTabsSchema>;
-/** With the saved profiles kept on this device, which only the Host names. */
-export const SavedDeviceTabsSchema = SavedTabsSchema.extend({
-  deviceId: DeviceIdSchema.nullable(),
-  profiles: z.array(
-    z.strictObject({
-      id: BrowserProfileIdSchema,
-      name: z.string(),
-      homeRunnerId: RunnerIdSchema,
-    }),
-  ),
-});
-export type SavedDeviceTabs = z.infer<typeof SavedDeviceTabsSchema>;
 
 /** A mutation's answer: the layout it committed and the tabs it returned. */
 export interface TabCommandEffect {
@@ -106,7 +77,7 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function sameTabFields(a: Tab, b: Tab): boolean {
+export function sameTabFields(a: Tab, b: Tab): boolean {
   if (a === b) return true;
   const keysA = Object.keys(a) as (keyof Tab)[];
   if (keysA.length !== Object.keys(b).length) return false;
@@ -115,11 +86,6 @@ function sameTabFields(a: Tab, b: Tab): boolean {
     if (!(key in b) || !sameValue(a[key], b[key])) return false;
   }
   return true;
-}
-
-function matchesLayout(rows: ReadonlyMap<TabId, Tab>, layout: TabLayout) {
-  const ids = tabLayoutIds(layout);
-  return ids.length === rows.size && ids.every((id) => rows.has(id));
 }
 
 function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
@@ -170,15 +136,32 @@ export class TabStore implements TabsReadModel {
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
   /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
   readonly #localClosed = new Map<TabId, number>();
-  /**
-   * What was done to this device's own tabs and not yet answered, one entry a tab. A phone's
-   * browser notes it here (`openHere`, `moveHere`, `closeHere`) and sends it from here.
-   */
-  readonly #outbox = new Map<TabId, OutboxEntry>();
-  readonly #outboxListeners = new Set<Listener>();
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
+  deviceTabs: DeviceTabs | undefined;
+  /** Bit 1: Home rows received. Bit 2: Home layout received. */
+  #home = 0;
+
+  attachDeviceTabs(deviceTabs: DeviceTabs): DeviceTabs {
+    this.deviceTabs = deviceTabs;
+    deviceTabs.bindStore(
+      this.#localPatches,
+      () => this.#complete,
+      () => this.#publish(),
+      (tabs, layout) => {
+        if ((this.#home & 3) !== 3)
+          this.#receiver.seed(
+            this.#home & 1 ? [...this.#receiver.rows.values()] : (tabs as Tab[]),
+            {
+              layout: this.#home & 2 ? (this.#receiver.meta?.layout ?? layout) : layout,
+            },
+          );
+        this.#publish();
+      },
+    );
+    return deviceTabs;
+  }
 
   get pendingLocalCloseCount(): number {
     return this.#localClosed.size;
@@ -202,21 +185,6 @@ export class TabStore implements TabsReadModel {
   get complete(): boolean {
     return this.#complete;
   }
-  /** Whether a whole list was ever known here, from the Host or saved, if only an empty one. */
-  get listed(): boolean {
-    return !!this.#whole;
-  }
-  #whole?: { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout } | undefined;
-  #restored = false;
-  deviceId: SavedDeviceTabs["deviceId"] = null;
-  get outbox(): ReadonlyMap<TabId, OutboxEntry> {
-    return this.#outbox;
-  }
-  /** Fires when there may be more to send or save, never as the tabs shown change. */
-  subscribeOutbox(listener: Listener): () => void {
-    this.#outboxListeners.add(listener);
-    return () => this.#outboxListeners.delete(listener);
-  }
   get syncing(): boolean {
     return this.#syncing;
   }
@@ -238,10 +206,10 @@ export class TabStore implements TabsReadModel {
     return this.#rows.get(tabId as TabId);
   }
   isLocalProvisional(tabId: string): boolean {
+    const id = tabId as TabId;
     return (
-      this.#localTabs.has(tabId as TabId) ||
-      (this.#outbox.get(tabId as TabId)?.kind === "opened" &&
-        !this.#authoritativeRows.has(tabId as TabId))
+      this.#localTabs.has(id) ||
+      (this.deviceTabs?.hasOpen(id) === true && !this.#authoritativeRows.has(id))
     );
   }
   subscribe(listener: Listener): () => void {
@@ -336,11 +304,10 @@ export class TabStore implements TabsReadModel {
    * rebuilds `strip` or `layout`, and short-circuits completely on no-op patches.
    */
   patchLocalTab(tabId: TabId, patch: LocalTabPatch): void {
-    const entry = this.#outbox.get(tabId);
-    if (this.#localClosed.has(tabId) || entry?.kind === "closed") return;
+    if (this.#localClosed.has(tabId) || this.deviceTabs?.records.get(tabId)?.closed) return;
     const provisional = this.#localTabs.get(tabId);
     const authRow = this.#authoritativeRows.get(tabId);
-    if (!provisional && !authRow && !entry) return;
+    if (!provisional && !authRow && !this.deviceTabs?.hasOpen(tabId)) return;
     const current = this.#rows.get(tabId);
     if (!current) return;
 
@@ -383,8 +350,10 @@ export class TabStore implements TabsReadModel {
     if (!changed || !nextTab) return;
 
     if (provisional) {
-      const tab = { ...provisional.tab, ...patch };
-      this.#localTabs.set(tabId, { ...provisional, tab });
+      this.#localTabs.set(tabId, {
+        ...provisional,
+        tab: { ...provisional.tab, ...patch },
+      });
     }
     this.#rows.set(tabId, nextTab);
     this.#rowsSnapshot = undefined;
@@ -395,9 +364,7 @@ export class TabStore implements TabsReadModel {
 
   /** A cancelled native allocation never reached sync, so no Host close will acknowledge it. */
   discardUnregisteredTab(tabId: TabId): void {
-    if (!this.isLocalProvisional(tabId)) return;
-    this.#localTabs.delete(tabId);
-    this.#outbox.delete(tabId);
+    if (!this.#localTabs.delete(tabId)) return;
     this.#localPatches.delete(tabId);
     this.#publish();
   }
@@ -422,67 +389,31 @@ export class TabStore implements TabsReadModel {
     return true;
   }
 
-  openHere(tab: Tab, afterTabId?: TabId): void {
-    this.#outbox.set(tab.tabId, {
-      kind: "opened",
-      tab: { ...tab, generation: 1, profile: tab.profile ?? null },
-      ...(afterTabId ? { afterTabId } : {}),
-    });
-    this.#publish();
-    this.#outboxChanged();
-  }
-
-  /** Capture the page before patching its live presentation. */
-  moveHere(tabId: TabId, url: string, name: string, generation = 1, ended = false): void {
-    const entry = this.#outbox.get(tabId);
-    const row = entry?.tab ?? this.#authoritativeRows.get(tabId);
-    if (!row || entry?.kind === "closed" || (row.generation ?? 1) !== generation) return;
-    const title = name.slice(0, 1024);
-    if (!ended && row.url === url && row.title === title) return;
-    if (!PageOpenUrlSchema.safeParse(url).success) return;
-    this.#outbox.set(tabId, {
-      afterTabId: entry?.afterTabId,
-      kind: entry?.kind ?? "moved",
-      tab: { ...row, url, title, generation, profile: row.profile ?? null },
-    });
-    this.#outboxChanged();
-  }
-
-  closeHere(tabId: TabId): void {
-    const row = this.#rows.get(tabId);
-    if (!row) return;
-    this.#localPatches.delete(tabId);
-    this.#outbox.set(tabId, {
-      kind: "closed",
-      tab: { ...row, generation: row.generation ?? 1, profile: row.profile ?? null },
-    });
-    this.#publish();
-    this.#outboxChanged();
-  }
-
-  #outboxChanged(): void {
-    for (const listener of this.#outboxListeners) listener();
-  }
-
-  /**
-   * Apply a partial sync atomically, preserving every untouched row and newer stream layout.
-   * `acknowledged` and `sent` are what it answers.
-   */
+  /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
   applyLocalSync(
     effect: TabCommandEffect & { closeTabIds: readonly TabId[] },
     acknowledged: readonly TabId[] = [],
-    sent: readonly OutboxEntry[] = [],
   ): void {
-    const current = effect.layout.revision >= this.#layout.revision;
+    const current = !(this.#home & 2) || effect.layout.revision >= this.#layout.revision;
     const members = new Set(tabLayoutIds(effect.layout));
     if (current) {
-      if (effect.layout.revision > this.#layout.revision)
+      const streamRev = (this.#receiver.meta?.layout ?? emptyLayout).revision;
+      if (
+        effect.layout.revision > streamRev &&
+        (!(this.#home & 2) || effect.layout.revision > this.#layout.revision)
+      )
         this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
+      this.#home |= 2;
       for (const tab of effect.tabs ?? []) {
         if (!members.has(tab.tabId)) continue;
         const base = this.#receiver.rows.get(tab.tabId);
         const known = this.#authoritativeRows.get(tab.tabId);
-        if (known && known.updatedAt > tab.updatedAt) continue;
+        if (
+          known &&
+          (known.generation ?? 1) >= (tab.generation ?? 1) &&
+          known.updatedAt > tab.updatedAt
+        )
+          continue;
         if (!base && this.#ahead) {
           // A row-only refresh can still predate this registration.
           this.#ahead.rows.set(tab.tabId, tab);
@@ -507,64 +438,12 @@ export class TabStore implements TabsReadModel {
       if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
-    for (const entry of sent) {
-      const id = entry.tab.tabId;
-      if (this.#outbox.get(id) !== entry) continue;
-      if (effect.closeTabIds.includes(id) || (entry.kind === "closed" && members.has(id)))
-        this.#outbox.delete(id);
-      else this.#outbox.set(id, { ...entry, acceptedAt: effect.layout.revision });
-    }
     this.#publish();
-    if (acknowledged.length || sent.length) this.#outboxChanged();
   }
 
   /** Clears a pending local-close mask (for example when a non-Guest tab is reopened). */
   clearLocalClosed(tabId: TabId): void {
-    const closedHere = this.#outbox.get(tabId)?.kind === "closed" && this.#outbox.delete(tabId);
-    if (this.#localClosed.delete(tabId) || closedHere) this.#publish();
-  }
-
-  /** Null before any list or tab is known: there is nothing to start from. */
-  saved(): SavedTabs | null {
-    if (!this.#whole && !this.#outbox.size) return null;
-    const { rows, layout } = this.#whole ?? { rows: new Map<TabId, Tab>(), layout: emptyLayout };
-    const tabs = [...rows.values()].flatMap((tab) => savedTab(tab) ?? []);
-    const kept = new Set(tabs.map((tab) => tab.tabId));
-    const left = new Set(tabLayoutIds(layout).filter((id) => !kept.has(id)));
-    const entries = [...this.#outbox.values()].flatMap(({ kind, tab, afterTabId }) => {
-      const saved = savedTab(tab);
-      if (!saved) return [];
-      kept.add(tab.tabId);
-      return [{ kind, tab: saved, afterTabId }];
-    });
-    return {
-      tabs,
-      layout: {
-        revision: layout.revision,
-        items: withoutTabs(layout.items, left).filter(
-          (item) => item.kind === "tab" || item.group.tabIds.length,
-        ),
-      },
-      outbox: entries.flatMap(
-        ({ kind, tab, afterTabId }) =>
-          OutboxEntrySchema.safeParse({
-            kind,
-            tab,
-            ...(afterTabId && kept.has(afterTabId) ? { afterTabId } : {}),
-          }).data ?? [],
-      ),
-    };
-  }
-
-  restore({ tabs, layout, outbox }: SavedTabs): void {
-    this.#restored = true;
-    this.#whole ??= { rows: new Map(tabs.map((tab) => [tab.tabId, tab])), layout };
-    for (const entry of outbox) {
-      const { tabId } = entry.tab;
-      if (!this.#outbox.has(tabId)) this.#outbox.set(tabId, entry);
-    }
-    this.#publish();
-    this.#outboxChanged();
+    if (this.#localClosed.delete(tabId)) this.#publish();
   }
 
   /**
@@ -575,6 +454,7 @@ export class TabStore implements TabsReadModel {
     if (this.#receiver.state === "committed" || this.#receiver.state === "assembling") return false;
     this.#ahead = null;
     this.#syncedRows.clear();
+    this.#home = 3;
     this.#receiver.seed(bootstrap.tabs as Tab[], { layout: bootstrap.layout as TabLayout });
     this.#complete = bootstrap.complete;
     this.#syncing = !bootstrap.complete;
@@ -583,8 +463,9 @@ export class TabStore implements TabsReadModel {
   }
 
   replaceCurrent(snapshot: TabBootstrap): boolean {
-    if (snapshot.layout.revision < this.#layout.revision) return false;
+    if (this.#home & 2 && snapshot.layout.revision < this.#layout.revision) return false;
     this.#syncedRows.clear();
+    this.#home = 3;
     this.#receiver.seed(snapshot.tabs as Tab[], { layout: snapshot.layout as TabLayout });
     this.#complete = snapshot.complete;
     this.#syncing = !snapshot.complete;
@@ -599,7 +480,8 @@ export class TabStore implements TabsReadModel {
    */
   replaceRows(tabs: readonly Tab[], complete: boolean): void {
     this.#syncedRows.clear();
-    this.#receiver.seed(tabs as Tab[], this.#receiver.meta ?? {});
+    this.#home |= 1;
+    this.#receiver.seed(tabs as Tab[], { layout: this.#receiver.meta?.layout ?? emptyLayout });
     this.#complete = complete;
     this.#syncing = !complete;
     this.#publish();
@@ -610,9 +492,10 @@ export class TabStore implements TabsReadModel {
    * authoritative ones shown, never provisional local-only entries.
    */
   replaceLayout(layout: TabLayout): boolean {
-    const held = this.#receiver.meta?.layout ?? emptyLayout;
-    if (layout.revision < held.revision) return false;
-    this.#receiver.seed([...this.#receiver.rows.values()], { layout });
+    if (this.#home & 2 && layout.revision < (this.#receiver.meta?.layout ?? emptyLayout).revision)
+      return false;
+    this.#home |= 2;
+    this.#receiver.seed([...this.#authoritativeRows.values()], { layout });
     this.#publish();
     return true;
   }
@@ -628,6 +511,7 @@ export class TabStore implements TabsReadModel {
     const result = this.#receiver.apply(message as KeyedStreamMessage<Tab, Meta, "tabId">);
     if (result === "applied") {
       if (message.op === "end") this.#syncedRows.clear();
+      this.#home = 3;
       this.#complete = true;
       this.#syncing = false;
     } else if (result === "resync") this.#syncing = true;
@@ -649,7 +533,8 @@ export class TabStore implements TabsReadModel {
    * this answer is still current after notifying subscribers.
    */
   applyCommand(effect: TabCommandEffect): boolean {
-    if (effect.layout.revision <= this.#layout.revision) return false;
+    if (this.#home & 2 && effect.layout.revision <= this.#layout.revision) return false;
+    this.#home |= 2;
     const rows = new Map(this.#ahead?.rows);
     for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
     this.#ahead = { layout: effect.layout, rows };
@@ -662,61 +547,47 @@ export class TabStore implements TabsReadModel {
     this.#localTabs.clear();
     this.#localPatches.clear();
     this.#localClosed.clear();
-    this.#outbox.clear();
-    this.#whole = undefined;
-    this.#restored = false;
-    this.deviceId = null;
     this.#syncedRows.clear();
+    this.deviceTabs?.clear();
+    this.#home = 0;
     this.#authoritativeRows = new Map();
-    this.#receiver.seed([], {});
+    this.#receiver.seed([], { layout: emptyLayout });
     this.#complete = false;
     this.#syncing = true;
     this.#publish();
   }
 
   #publish(): void {
-    // Independent row and layout reads only replace a saved list once they agree.
-    const layoutRead = this.#receiver.meta?.layout;
-    const rowsRead = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
-    const whole = this.#complete && layoutRead && matchesLayout(rowsRead, layoutRead);
-    const saved = !whole && (this.#restored || this.#outbox.size) ? this.#whole : undefined;
-    const base = saved?.rows ?? rowsRead;
-    const streamLayout = saved?.layout ?? layoutRead ?? emptyLayout;
-    if (!saved && this.#ahead && this.#ahead.layout.revision <= streamLayout.revision)
-      this.#ahead = null;
+    const base = this.#receiver.rows as ReadonlyMap<TabId, Tab>;
+    const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
+    if (this.#ahead && this.#ahead.layout.revision <= streamLayout.revision) this.#ahead = null;
     const authoritativeLayout = this.#ahead?.layout ?? streamLayout;
     const authoritativeRows = new Map(base);
     if (this.#ahead) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const id of tabLayoutIds(streamLayout))
         if (!members.has(id)) authoritativeRows.delete(id);
-      for (const [id, tab] of this.#ahead.rows)
-        if (
-          members.has(id) &&
-          (!base.has(id) || (base.get(id)?.generation ?? 1) < (tab.generation ?? 1) || saved)
-        )
+      for (const [id, tab] of this.#ahead.rows) {
+        const prev = base.get(id);
+        if (members.has(id) && (!prev || (prev.generation ?? 1) < (tab.generation ?? 1)))
           authoritativeRows.set(id, tab);
+      }
     }
     if (this.#syncedRows.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const [id, synced] of this.#syncedRows) {
-        if (rowsRead.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
+        if (base.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
         else authoritativeRows.set(id, synced.tab);
       }
     }
-    // A prefix cannot take a running page away while its layout still lists it.
-    if (!this.#complete) {
+    // A reconnect can send only a prefix. Losing a known row here tells the native
+    // browser to destroy the page, even though the layout still contains it.
+    if (!this.#complete && this.#authoritativeRows.size) {
       for (const id of tabLayoutIds(authoritativeLayout)) {
         const previous = this.#authoritativeRows.get(id);
         if (previous && !authoritativeRows.has(id)) authoritativeRows.set(id, previous);
       }
     }
-    const previousWhole = this.#whole;
-    if (
-      (whole || this.#ahead || (saved && this.#syncedRows.size)) &&
-      matchesLayout(authoritativeRows, authoritativeLayout)
-    )
-      this.#whole = { rows: authoritativeRows, layout: authoritativeLayout };
     this.#authoritativeRows = authoritativeRows;
 
     // Reconcile local provisional overlay against authoritative Host state.
@@ -735,37 +606,11 @@ export class TabStore implements TabsReadModel {
           this.#localClosed.delete(tabId);
       }
     }
-    // The outbox is drawn as the rest of the overlay is, less what the Host's list has settled.
-    const localTabs = new Map<TabId, LocalTabEntry>(this.#localTabs);
-    const localClosed = new Set(this.#localClosed.keys());
-    const patches = new Map<TabId, LocalTabPatch>();
-    for (const [tabId, entry] of this.#outbox) {
-      const row = authoritativeRows.get(tabId);
-      if (
-        entry.acceptedAt !== undefined &&
-        this.#whole &&
-        this.#whole.layout.revision >= entry.acceptedAt
-      ) {
-        this.#outbox.delete(tabId);
-        continue;
-      }
-      if (
-        (row && (row.generation ?? 1) > entry.tab.generation) ||
-        (!row &&
-          whole &&
-          !this.#ahead &&
-          (entry.kind === "moved" || previousWhole?.rows.has(tabId)))
-      ) {
-        this.#outbox.delete(tabId);
-        this.#localPatches.delete(tabId);
-      } else if (entry.kind === "closed") localClosed.add(tabId);
-      else if (!row) localTabs.set(tabId, entry);
-      else patches.set(tabId, { title: entry.tab.title, url: entry.tab.url });
-    }
     for (const [tabId, patch] of this.#localPatches) {
       const authRow = authoritativeRows.get(tabId);
       if (!authRow) {
-        if (!localTabs.has(tabId)) this.#localPatches.delete(tabId);
+        if (!this.#localTabs.has(tabId) && !this.deviceTabs?.hasOpen(tabId))
+          this.#localPatches.delete(tabId);
         continue;
       }
       const remaining: Record<string, unknown> = {};
@@ -783,34 +628,32 @@ export class TabStore implements TabsReadModel {
     const previous = this.#rows;
     let rows: ReadonlyMap<TabId, Tab> = authoritativeRows;
     let layout: TabLayout = authoritativeLayout;
-    // What a page here shows now goes before what was last noted of it.
-    for (const [tabId, patch] of this.#localPatches)
-      patches.set(tabId, { ...patches.get(tabId), ...patch });
-    const hasLocalClosed = localClosed.size > 0;
-    const hasLocalTabs = localTabs.size > 0;
-    const hasLocalPatches = patches.size > 0;
+    const hasLocalClosed = this.#localClosed.size > 0;
+    const hasLocalTabs = this.#localTabs.size > 0;
+    const hasLocalPatches = this.#localPatches.size > 0;
 
     if (hasLocalClosed || hasLocalTabs || hasLocalPatches) {
       const projectedRows = new Map(authoritativeRows);
-      for (const closedId of localClosed) projectedRows.delete(closedId);
+      for (const closedId of this.#localClosed.keys()) projectedRows.delete(closedId);
 
       const needsLayoutOverlay =
         hasLocalTabs ||
-        (hasLocalClosed && tabLayoutIds(authoritativeLayout).some((id) => localClosed.has(id)));
+        (hasLocalClosed &&
+          tabLayoutIds(authoritativeLayout).some((id) => this.#localClosed.has(id)));
       const provisionalGroups = new Map<TabId, Tab["groupId"]>();
       if (needsLayoutOverlay) {
         let items: TabLayout["items"][number][] = [];
         for (const item of authoritativeLayout.items) {
           if (item.kind === "tab") {
-            if (!localClosed.has(item.tabId)) items.push(item);
+            if (!this.#localClosed.has(item.tabId)) items.push(item);
           } else {
-            const tabIds = item.group.tabIds.filter((id) => !localClosed.has(id));
+            const tabIds = item.group.tabIds.filter((id) => !this.#localClosed.has(id));
             if (tabIds.length) items.push({ kind: "group", group: { ...item.group, tabIds } });
           }
         }
         const present = new Set(tabLayoutIds({ items }));
-        for (const [tabId, entry] of localTabs) {
-          if (localClosed.has(tabId)) continue;
+        for (const [tabId, entry] of this.#localTabs) {
+          if (this.#localClosed.has(tabId)) continue;
           if (present.has(tabId)) {
             if (entry.restoreRevision === undefined) continue;
             items = withoutTabs(items, new Set([tabId]));
@@ -827,8 +670,8 @@ export class TabStore implements TabsReadModel {
         layout = { revision: authoritativeLayout.revision, items };
       }
 
-      for (const [tabId, entry] of localTabs) {
-        if (localClosed.has(tabId)) continue;
+      for (const [tabId, entry] of this.#localTabs) {
+        if (this.#localClosed.has(tabId)) continue;
         const groupId = provisionalGroups.has(tabId)
           ? provisionalGroups.get(tabId)!
           : entry.tab.groupId;
@@ -837,7 +680,7 @@ export class TabStore implements TabsReadModel {
         projectedRows.set(tabId, prev && sameTabFields(prev, baseLocal) ? prev : baseLocal);
       }
 
-      for (const [tabId, patch] of patches) {
+      for (const [tabId, patch] of this.#localPatches) {
         const current = projectedRows.get(tabId);
         if (!current) continue;
         const candidate: Tab = { ...current, ...patch };
@@ -847,6 +690,16 @@ export class TabStore implements TabsReadModel {
 
       rows = projectedRows;
     }
+
+    if (this.deviceTabs)
+      ({ rows, layout } = this.deviceTabs.overlay(
+        rows,
+        layout,
+        authoritativeRows,
+        this.#home & 2 ? authoritativeLayout : undefined,
+        previous,
+        this.#localClosed,
+      ));
 
     const touched: TabId[] = [];
     for (const [id, tab] of rows) if (previous.get(id) !== tab) touched.push(id);
@@ -864,15 +717,15 @@ export class TabStore implements TabsReadModel {
         if (this.#rows.has(from) || !this.#rows.has(to)) this.#replacements.delete(from);
       this.#structureVersion++;
     }
-    const known = { complete: this.#complete, listed: this.listed, syncing: this.#syncing };
-    const status = !sameValue(known, this.#status);
-    this.#status = known;
+    const status =
+      this.#complete !== this.#status.complete || this.#syncing !== this.#status.syncing;
+    this.#status = { complete: this.#complete, syncing: this.#syncing };
     if (structural || touched.length || status) this.#revision++;
     for (const id of touched) for (const listener of this.#tabs.get(id) ?? []) listener();
     if (structural) for (const listener of this.#structure) listener();
     if (structural || touched.length || status) for (const listener of this.#listeners) listener();
   }
-  #status = { complete: false, listed: false, syncing: true };
+  #status = { complete: false, syncing: true };
   #revision = 0;
   /** Counts every published change, for views that derive from many rows at once. */
   get revision(): number {

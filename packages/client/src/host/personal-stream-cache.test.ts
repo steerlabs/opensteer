@@ -342,3 +342,33 @@ test("refuses a prepared payload after its writer's fence was cleared", async ()
   expect(await cache.load(old.scope)).toBeNull();
   expect(storage.values.size).toBe(0);
 });
+
+test("fence() returns -1 while a purge fails or races in flight (Finding 14)", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const clear = storage.clear;
+  storage.clear = async () => {
+    throw new Error("Protected files unavailable.");
+  };
+  await expect(cache.removeDeployment(deploymentId)).rejects.toThrow("unavailable");
+  expect(await cache.fence(identity)).toBe(-1);
+
+  storage.clear = clear;
+  await cache.removeDeployment(deploymentId);
+  const fences = storage.fences;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  storage.fences = async () => {
+    entered.resolve();
+    await release.promise;
+    return fences();
+  };
+  const pendingFence = cache.fence(identity);
+  await entered.promise;
+  const purging = cache.removeDeployment(deploymentId);
+  release.resolve();
+  expect(await pendingFence).toBe(-1);
+  await purging;
+  storage.fences = fences;
+  expect(await cache.fence(identity)).toBeGreaterThanOrEqual(2);
+});

@@ -28,7 +28,7 @@ import {
   type PersonalStreamCache,
   type PersonalStreamCheckpoint,
 } from "./personal-stream-cache.js";
-import { SavedDeviceTabsSchema, type SavedDeviceTabs } from "./tab-store.js";
+import { SavedDeviceTabsSchema, type SavedDeviceTabs } from "./device-tabs.js";
 import {
   finalizedItemText,
   ThreadTranscriptStore,
@@ -198,7 +198,7 @@ export class ScopedPersonalStream {
    * newer than a sign-out.
    */
   #fence: Promise<number> | undefined;
-  #failedFenceOn = -1;
+  #fenced = false;
   readonly #tabs: PersonalTabsPort | undefined;
   /** Set once this viewer's saved tabs were taken in, and none are written before: the last save. */
   #savedTabs: { value: string | undefined } | undefined;
@@ -317,9 +317,11 @@ export class ScopedPersonalStream {
     let candidate = validShellCheckpoint(shell);
     if (!candidate) return;
     if (this.#startup) {
-      candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
-      if (this.#tabs && (await this.cache.fence(candidate.identity)) !== shell.fence) return;
-      if (this.#authority !== authority || this.#identity) return;
+      if (this.#tabs) {
+        candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
+        if ((await this.cache.fence(candidate.identity)) !== shell.fence) return;
+        if (this.#authority !== authority || this.#identity) return;
+      }
       this.#fence = Promise.resolve(shell.fence);
       if (this.#send) {
         this.#lateShell = { ...candidate, fence: shell.fence };
@@ -371,6 +373,7 @@ export class ScopedPersonalStream {
     this.disconnect();
     this.#send = send;
     this.#attachment++;
+    this.#fenced = false;
     const generation = ++this.#generation;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
@@ -433,7 +436,12 @@ export class ScopedPersonalStream {
     if (late)
       void this.cache!.fence(late.identity)
         .then((fence) => {
-          if (late !== this.#lateShell || this.#send || fence !== late.fence) return;
+          if (late !== this.#lateShell) return;
+          if (fence !== late.fence) {
+            this.#lateShell = undefined;
+            return;
+          }
+          if (this.#send) return;
           this.#candidate = late;
           this.#lateShell = undefined;
           this.#installShell(late);
@@ -494,6 +502,7 @@ export class ScopedPersonalStream {
   #purge(identity: ScopedPersonalIdentity | undefined) {
     if (!this.cache) return;
     this.#fence = undefined;
+    this.#fenced = false;
     const cleared = identity
       ? this.cache.removeViewer(identity)
       : this.#cacheDeploymentId !== undefined
@@ -505,14 +514,8 @@ export class ScopedPersonalStream {
   /** This viewer is the socket's: its writes from now on carry the cache's current fence. */
   #confirm(identity: ScopedPersonalIdentity) {
     this.#lateShell = undefined;
-    const changed =
-      !this.#identity ||
-      this.#identity.deploymentId !== identity.deploymentId ||
-      this.#identity.viewerId !== identity.viewerId ||
-      this.#identity.epoch !== identity.epoch;
     this.#identity = identity;
-    if (changed) this.#fence = undefined;
-    void this.#takeFence(identity);
+    this.#takeFence(identity);
     if (this.#tabs && !this.#savedTabs) {
       const authority = this.#authority;
       void this.#readTabs(identity).then((read) => {
@@ -568,38 +571,27 @@ export class ScopedPersonalStream {
     const state = this.#tabs.saved();
     const value = JSON.stringify(state);
     if (!current() || !state || value === this.#savedTabs?.value) return;
-    const written =
-      this.#savedTabs !== undefined &&
-      (await this.cache
-        .commit(
-          {
-            scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
-            kind: "tabs",
-            state,
-          },
-          current,
-          (await this.#fence) ?? -1,
-          this.#sessionId,
-        )
-        .catch(() => false));
+    const written = await this.cache
+      .commit(
+        {
+          scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
+          kind: "tabs",
+          state,
+        },
+        current,
+        (await this.#fence) ?? -1,
+        this.#sessionId,
+      )
+      .catch(() => false);
     if (!current()) return;
     if (written) this.#savedTabs = { value };
     // Left for the next flush, without asking for one.
     else this.#dirty.set("tabs", undefined);
   }
 
-  #takeFence(identity: ScopedPersonalIdentity): Promise<number> | undefined {
-    if (!this.cache) return;
-    // Only a confirmed connection can retry. A later flush could already be past sign-out.
-    if (this.#failedFenceOn !== -1 && this.#failedFenceOn !== this.#attachment) {
-      this.#fence = undefined;
-      this.#failedFenceOn = -1;
-    }
-    const attachment = this.#attachment;
-    return (this.#fence ??= this.cache.fence(identity).catch(() => {
-      this.#failedFenceOn = attachment;
-      return -1;
-    }));
+  #takeFence(identity: ScopedPersonalIdentity) {
+    this.#fenced = true;
+    this.#fence = this.cache?.fence(identity).catch(() => -1);
   }
 
   setBackground(background: boolean) {
@@ -618,6 +610,7 @@ export class ScopedPersonalStream {
     const identity = this.#identity ?? this.#candidate?.identity;
     this.#identity = undefined;
     this.#fence = undefined;
+    this.#fenced = false;
     this.#sessionId = undefined;
     this.#candidate = undefined;
     this.#dirty.clear();
@@ -770,7 +763,7 @@ export class ScopedPersonalStream {
       frame.throughSequence === previous.through;
     if (firstCut) {
       this.#shellReady = true;
-      if (this.#identity) void this.#takeFence(this.#identity);
+      if (this.#identity && !this.#fenced) this.#takeFence(this.#identity);
     }
     // A frame that does not follow this cut breaks the Host's ordering; start the scope over.
     if (!this.shell.apply(frame)) {

@@ -9,7 +9,7 @@ import type { PhoneBrowserManager } from "./manager.js";
 let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
-let signedOutDeployment: string | null = null;
+const signedOutDeployments = new Set<string>();
 /** Who was last signed in to each deployment: this phone's pages were opened by them. */
 const readers = new Map<string, string>();
 /** This phone's browser could not start. It tries again the next time the app opens. */
@@ -18,9 +18,8 @@ let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
 
 export function clearPhoneBrowser(deploymentId: string) {
-  if (deploymentId !== enrolledDeployment) return;
-  signedOutDeployment = deploymentId;
-  reconcileEnrollment?.();
+  signedOutDeployments.add(deploymentId);
+  if (deploymentId === enrolledDeployment) reconcileEnrollment?.();
 }
 
 /** Keep sync alive across route changes, scoped to the enrolled deployment and reader. */
@@ -37,7 +36,10 @@ export function attachPhoneBrowserHost(
     const snapshot = hostClient.getSnapshot();
     // Session expiry clears the snapshot's deployment along with the viewer.
     if (snapshot.deploymentId === deploymentId || snapshot.deploymentId === null) {
-      if (snapshot.session === "authentication-required" && signedOutDeployment !== deploymentId) {
+      if (
+        snapshot.session === "authentication-required" &&
+        !signedOutDeployments.has(deploymentId)
+      ) {
         clearPhoneBrowser(deploymentId);
       } else if (
         snapshot.deploymentId === deploymentId &&
@@ -49,8 +51,7 @@ export function attachPhoneBrowserHost(
         readers.set(deploymentId, id);
         // The pages are not the next person's: as at a sign-out, their browser starts with none.
         if (before !== id) clearPhoneBrowser(deploymentId);
-        if (signedOutDeployment === deploymentId) {
-          signedOutDeployment = null;
+        if (signedOutDeployments.delete(deploymentId)) {
           reconcileEnrollment?.();
         }
       }
@@ -100,7 +101,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   const reconcile = () => {
     const current = platform.getEnrollment();
     const next =
-      current && current.deploymentId !== signedOutDeployment && !sameEnrollment(current, erased)
+      current && !signedOutDeployments.has(current.deploymentId) && !sameEnrollment(current, erased)
         ? current
         : null;
     if (!sameEnrollment(next, enrollment)) {

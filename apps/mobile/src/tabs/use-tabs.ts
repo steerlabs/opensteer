@@ -71,8 +71,18 @@ export function useTaskTabs(
 /** Whether this phone holds a list of tabs, even one with none, re-rendering when that changes. */
 export function useTabsHeld(hostClient: HostClient): boolean {
   const tabs = hostClient.getSnapshot().tabs;
-  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
-  const read = useCallback(() => tabs.rows.size > 0 || tabs.listed, [tabs]);
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const a = tabs.subscribe(fn);
+      const b = tabs.deviceTabs?.subscribe(fn);
+      return () => (a(), b?.());
+    },
+    [tabs],
+  );
+  const read = useCallback(
+    () => tabs.rows.size > 0 || tabs.complete || tabs.deviceTabs?.hasHomeList === true,
+    [tabs],
+  );
   return useSyncExternalStore(subscribe, read, read);
 }
 

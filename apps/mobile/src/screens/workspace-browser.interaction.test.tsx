@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   BrowserEditingStore,
   BrowserPreferences,
+  DeviceTabs,
   hostedTabId,
   workspaceBrowsers,
   TabStore,
@@ -5430,7 +5431,7 @@ describe("a page this phone draws itself", () => {
     press(menu(), "Close tab");
     expect(tabs.get(tabId)).toBeUndefined();
     expect(manager.getTabPresentation(tabId)).toBeNull();
-    expect(tabs.outbox.get(tabId)?.kind).toBe("closed");
+    expect(tabs.deviceTabs?.records.get(tabId)?.closed).toBe(true);
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(host.closeTabs).not.toHaveBeenCalled();
     expect(host.activateTab).not.toHaveBeenCalled();
@@ -6350,6 +6351,23 @@ describe("opening a tab while its device is away", () => {
     await render();
     await settle();
     expect(state.hostClient.activateTab).toHaveBeenCalled();
+  });
+
+  it("recognizes this phone's own tab from saved deviceTabs.deviceId while its browser is starting", async () => {
+    state.phoneStarting = true;
+    state.hereId = null;
+    state.activate = async () => {
+      throw runnerOffline();
+    };
+    const deviceTabs = tabs.attachDeviceTabs(new DeviceTabs());
+    deviceTabs.deviceId = studio.computerId;
+    const { container } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    expect(container.textContent).not.toMatch(/could not open|Waiting for|Reconnecting|Try again/u);
   });
 
   it("says it waits for this phone when the tab is this phone's own", async () => {

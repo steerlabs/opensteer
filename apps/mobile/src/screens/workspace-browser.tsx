@@ -587,9 +587,14 @@ function ViewedTab(
   const phoneManager = usePhoneBrowserManager();
   const own = useOwnPage(hostClient, tab, props.presence.shown);
   const here = useHereDeviceId(props.route.deploymentId);
+  const savedDeviceId = hostClient.getSnapshot().tabs.deviceTabs?.deviceId ?? null;
+  const onThisPhone =
+    tab.kind === "page" &&
+    ((here !== null && tab.computer.computerId === here) ||
+      (savedDeviceId !== null && tab.computer.computerId === savedDeviceId) ||
+      (phoneManager !== null && tab.computer.computerId === phoneManager.runnerId));
   // The Home can only ask this phone for a page it keeps, so it waits for its browser instead.
-  const waking =
-    usePhoneBrowserStarting() && tab.kind === "page" && tab.computer.computerId === here;
+  const waking = usePhoneBrowserStarting() && onThisPhone;
   const starting = own || waking || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
@@ -606,7 +611,6 @@ function ViewedTab(
     last.current = null;
     retry();
   }, [retry]);
-  const onThisPhone = tab.kind === "page" && tab.computer.computerId === phoneManager?.runnerId;
   // Retain a remote viewer only while reactivating that exact page. On a
   // switch detach its input immediately and let the new tab own the toolbar.
   if (local || last.current?.surfaceId !== tab.tabId || state.status === "failed")

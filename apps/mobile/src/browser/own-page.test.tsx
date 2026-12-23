@@ -155,7 +155,7 @@ it("never opens again a tab the person closed", async () => {
     });
     await vi.waitFor(() => expect(f.native.tabs.has(f.row.tabId)).toBe(false));
     expect(f.tabs.get(f.row.tabId)).toBeUndefined();
-    expect(f.tabs.outbox.get(f.row.tabId)?.kind).toBe("closed");
+    expect(f.tabs.deviceTabs?.records.get(f.row.tabId)?.closed).toBe(true);
   } finally {
     f.end();
   }

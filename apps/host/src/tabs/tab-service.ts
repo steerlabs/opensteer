@@ -2172,9 +2172,10 @@ export class TabService implements TabServicePort {
       for (const tabId of result.closedTabIds) this.#localTabMeta.delete(tabId);
       for (const tabId of result.closeTabIds) this.#localTabMeta.delete(tabId);
       const syncedSet = new Set(result.tabIds);
+      const staleSet = result.staleTabIds?.length ? new Set(result.staleTabIds) : null;
       const localMetaChangedIds: TabId[] = [];
       for (const entry of input.tabs) {
-        if (!syncedSet.has(entry.tabId)) continue;
+        if (!syncedSet.has(entry.tabId) || staleSet?.has(entry.tabId)) continue;
         const nextMeta = buildLocalTabMeta(entry) ?? undefined;
         const prevMeta = this.#localTabMeta.get(entry.tabId);
         if (sameLocalTabMeta(prevMeta, nextMeta)) continue;
