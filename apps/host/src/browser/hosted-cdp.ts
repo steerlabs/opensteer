@@ -1,5 +1,7 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { isPageCloseCommand } from "@opensteer/browser-runtime-core";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -56,6 +58,10 @@ const downloads = z.object({
   files: z.array(z.looseObject({ id: z.string(), tabId: z.string().nullable() })),
 });
 const lost = () => new Error("Browser connection lost. Reattach to the page before continuing.");
+const unconfirmed = () =>
+  new OperationOutcomeUnknown(
+    "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
+  );
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
@@ -72,7 +78,7 @@ export class HostedCdp {
   #queued = Promise.resolve();
 
   readonly #options: Options;
-  readonly #pending = new Map<number, PromiseWithResolvers<unknown>>();
+  readonly #pending = new Map<number, PromiseWithResolvers<unknown> & { mayHaveEffect: boolean }>();
   readonly #events = new Map<string, Listener>();
   readonly #staged = new Set<string>();
   readonly #scriptId = randomUUID();
@@ -102,7 +108,9 @@ export class HostedCdp {
     if (this.#context) this.#abandoned.add(this.#context);
     this.#context = undefined;
     this.#opening = undefined;
-    for (const pending of this.#pending.values()) pending.reject(lost());
+    for (const pending of this.#pending.values()) {
+      pending.reject(pending.mayHaveEffect ? unconfirmed() : lost());
+    }
     this.#pending.clear();
     this.#staged.clear();
     this.#events.clear();
@@ -133,7 +141,7 @@ export class HostedCdp {
         });
     } else this.#disconnect(socket);
   }
-  async #wire(method: string, params?: CdpParameters, sessionId?: string) {
+  async #wire(method: string, params?: CdpParameters, sessionId?: string, mayHaveEffect = false) {
     const socket = this.#socket;
     if (
       !socket ||
@@ -146,7 +154,8 @@ export class HostedCdp {
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
       throw lost();
     const pending = Promise.withResolvers<unknown>();
-    this.#pending.set(id, pending);
+    // Only a submitted command can be uncertain. Setup and inventory requests stay ordinary failures.
+    this.#pending.set(id, { ...pending, mayHaveEffect });
     try {
       socket.send(frame, (error) => {
         if (error) this.#disconnect(socket);
@@ -240,16 +249,31 @@ export class HostedCdp {
     if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
     if (this.#context && (method === "Target.createTarget" || contextScopedCdpMethods.has(method)))
       params = { ...params, browserContextId: this.#context };
-    const reply = this.#wire(method, params, sessionId);
+    const reply = this.#wire(
+      method,
+      params,
+      sessionId,
+      !!command && !readsBrowserCommand(method, params),
+    );
     command?.written();
     const value = await reply;
-    if (this.#socket !== socket) throw lost();
+    // A page reply stands even if the socket closed in the same turn. A channel
+    // belongs to its socket, and opening a Home tab still needs the catalog.
+    if (method === "Target.attachToTarget" && this.#socket !== socket) throw lost();
     if (method === "Target.createTarget" && !this.#context) {
-      const { targetId } = asTarget.parse(value);
-      if (this.#options.openedBy) this.#owners.set(targetId, this.#options.openedBy);
-      await this.#refresh();
+      const target = asTarget.safeParse(value);
+      if (!target.success || this.#socket !== socket) throw unconfirmed();
+      if (this.#options.openedBy) this.#owners.set(target.data.targetId, this.#options.openedBy);
+      await this.#confirmTabChange();
     }
     return value;
+  }
+  async #confirmTabChange() {
+    try {
+      await this.#refresh();
+    } catch {
+      throw unconfirmed();
+    }
   }
   async #disposeAbandoned() {
     const abandoned = [...this.#abandoned];
@@ -519,7 +543,7 @@ export class HostedCdp {
         await this.#options.authorize();
         if (this.#closed || router !== this.#router) throw lost();
       }
-      const pending = this.#wire(method, parameters);
+      const pending = this.#wire(method, parameters, undefined, method === "Opensteer.stageFile");
       written();
       const result = await pending;
       if (method === "Opensteer.stageFile") {
@@ -550,16 +574,19 @@ export class HostedCdp {
       await this.request({ method: "Target.createTarget", parameters: { url } }),
     );
     const tab = this.#inventory.find((t) => t.targetId === targetId);
-    if (!tab) throw lost();
+    if (!tab) throw unconfirmed();
     return tab.id;
   }
   async closeTab(id: TabId) {
     await this.#ready();
     const targetId = await this.#target(id);
     const answer = await this.request({ method: "Target.closeTarget", parameters: { targetId } });
-    if (!z.object({ success: z.literal(true) }).safeParse(answer).success) throw lost();
-    await this.#refresh();
-    if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id)) throw lost();
+    const closed = z.object({ success: z.boolean() }).safeParse(answer);
+    if (!closed.success) throw unconfirmed();
+    if (!closed.data.success) throw lost();
+    await this.#confirmTabChange();
+    if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id))
+      throw unconfirmed();
   }
 }
 

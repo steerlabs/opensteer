@@ -812,7 +812,7 @@ export function personQuestionContinuation(request: Request): string {
   if (request.callId.startsWith("script:")) {
     if (request.status !== "fulfilled")
       return "The person declined the script. It did not run. Continue without it.";
-    return `The person allowed the ${request.callId.split(":")[1]} change once. To finish it, repeat the exact script and target with operationKey "${request.id}". If the approval was already used, check the current state before continuing.`;
+    return `The person allowed the ${request.callId.split(":")[1]} change once. The approval applies only to the matching script and target with operationKey "${request.id}". If the approval was already used, check the current state before continuing.`;
   }
   const { presentation, response, settlement } = request;
   if (settlement?.subjectKind === "device-needs") {

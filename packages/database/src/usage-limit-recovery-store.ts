@@ -18,6 +18,7 @@ import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/proto
 import type { Kysely, Transaction } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
+import { readMainComputer } from "./main-computer-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishTranscriptRun } from "./execution-changes.js";
 import {
@@ -461,6 +462,7 @@ export async function admitUsageLimitResume(
   },
 ): Promise<boolean> {
   return commitPersonalMutation(database, async (tx) => {
+    if ((await readMainComputer(tx))?.restoreId) return false;
     await lockCommandIdempotency(tx, input.requestedBy, usageLimitResumeKey(input.runId));
     const policy = await readUsageLimitRecoveryPolicy(tx, { lock: "share" });
     const limited = await lockLimitedThread(tx, input);

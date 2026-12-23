@@ -1,7 +1,7 @@
 /** SHA-256 of each file the PluginEngine app publishes as a skill, keyed by `<skill>/<file>`. */
 export const pluginEngineSkillDigests: Readonly<Record<string, string>> = {
   "app-authoring/SKILL.md": "f3edd0ec82a03b91d88d47e63881f6f39024ceff43851fdbe0ebc71f5a5b5b42",
-  "app-authoring/accounts.md": "ce8d1b1299c383f9f3221713f99e93399f453fee8856126f41fb19482b1a56a9",
+  "app-authoring/accounts.md": "edc33e875558462b92a20dfb2c6eb7bdc0ffc0ca89c65f90a335c6cead6d3790",
   "app-authoring/deploy.md": "749c5cde34ee3ef01a9907a1f853077d16ba71c003af4159522712a7015f891b",
   "app-authoring/events.md": "73f226371ccfffde049c948d64cbab52c629fe1decafe9158c61a24420441b9b",
   "app-authoring/integrations.md":

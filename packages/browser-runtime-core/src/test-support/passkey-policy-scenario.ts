@@ -9,8 +9,10 @@ import type { BrowserLauncher } from "../browser/backend.js";
 /**
  * One page-policy scenario shared by every real engine: the Playwright
  * integration test and the Electron smoke load the same documents and must
- * show each of them a browser without WebAuthn whose passkey requests fail at
- * once. The documents cover the ways a page reaches `navigator.credentials`:
+ * show each of them a browser without WebAuthn, so a site offers another way to
+ * sign in. A passkey request a page makes anyway never succeeds, and fails at
+ * once wherever the engine's refusal reaches (`PasskeyRefusal`). The documents
+ * cover the ways a page reaches `navigator.credentials`:
  * frames of every origin and source, windows it opens and touches before they
  * load, writes into or sends to another site, pages a service worker serves
  * and pages whose own Permissions-Policy is malformed, with the frames they
@@ -35,7 +37,12 @@ export interface PasskeyPolicyDocumentReport {
   readonly publicKeyCredential: string;
 }
 
-export type PasskeyPolicyMode = "disabled-blink-feature" | "native-permissions-policy";
+/**
+ * What refuses a passkey request a page makes anyway: a script in every
+ * document, or the Permissions-Policy header, which leaves the page's own
+ * functions native but reaches only documents that have response headers.
+ */
+export type PasskeyRefusal = "page-script" | "permissions-policy";
 
 export interface PasskeyPolicyScenarioReport {
   readonly agentTabCreatedMs: number;
@@ -187,7 +194,7 @@ window.tabReport = (async () => {
 export async function runPasskeyPolicyScenario(options: {
   readonly engine: string;
   readonly launcher: BrowserLauncher;
-  readonly mode?: PasskeyPolicyMode;
+  readonly refusal: PasskeyRefusal;
 }): Promise<PasskeyPolicyScenarioReport> {
   return withTimeout(runScenario(options), 120_000, {
     timeoutError: () => new Error(`Passkey page policy scenario timed out in ${options.engine}.`),
@@ -197,7 +204,7 @@ export async function runPasskeyPolicyScenario(options: {
 async function runScenario(options: {
   readonly engine: string;
   readonly launcher: BrowserLauncher;
-  readonly mode?: PasskeyPolicyMode;
+  readonly refusal: PasskeyRefusal;
 }): Promise<PasskeyPolicyScenarioReport> {
   const nonce = randomUUID();
   const crossSite = await listen((request, response) => {
@@ -327,12 +334,7 @@ async function runScenario(options: {
         await tab.close();
       }
     }
-    assertPolicy(
-      options.engine,
-      documents,
-      agentTabCreatedMs,
-      options.mode ?? "disabled-blink-feature",
-    );
+    assertPolicy(options.engine, documents, agentTabCreatedMs, options.refusal);
     return { agentTabCreatedMs, documents, engine: options.engine };
   } finally {
     await browser.close().catch(() => undefined);
@@ -344,31 +346,27 @@ function assertPolicy(
   engine: string,
   documents: Readonly<Record<string, PasskeyPolicyDocumentReport>>,
   agentTabCreatedMs: number,
-  mode: PasskeyPolicyMode,
+  refusal: PasskeyRefusal,
 ): void {
   const failures: string[] = [];
   // An agent's tab opens at once even when its site is slow to answer.
   if (agentTabCreatedMs > 1_000) {
     failures.push(`agent tabs: Target.createTarget took ${agentTabCreatedMs} ms`);
   }
-  const nativePolicy = mode === "native-permissions-policy";
+  const byHeader = refusal === "permissions-policy";
   for (const label of expectedDocuments) {
     const report = documents[label];
     if (!report) {
       failures.push(`${label}: never reported`);
       continue;
     }
-    if (nativePolicy) {
-      if (report.publicKeyCredential !== "function") {
-        failures.push(`${label}: PublicKeyCredential is ${report.publicKeyCredential}`);
-      }
-      if (report.credentialsNative !== true) {
-        failures.push(`${label}: CredentialsContainer.prototype methods are not native`);
-      }
-    } else if (report.publicKeyCredential !== "undefined") {
+    if (report.publicKeyCredential !== "undefined") {
       failures.push(`${label}: PublicKeyCredential is ${report.publicKeyCredential}`);
     }
-    const headerless = nativePolicy && headerlessSyntheticDocuments.has(label);
+    if (byHeader && report.credentialsNative !== true) {
+      failures.push(`${label}: CredentialsContainer.prototype methods are not native`);
+    }
+    const headerless = byHeader && headerlessSyntheticDocuments.has(label);
     for (const kind of ["get", "create", "conditional", "callable"] as const) {
       const attempt = report[kind];
       if (headerless) {

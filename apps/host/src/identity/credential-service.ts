@@ -14,20 +14,18 @@ import {
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
-import { isNodeError } from "@opensteer/shared/nodeError";
+import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import {
   personalCredentialKeySecret,
   personalCredentialKeySource,
   readProcessSecrets,
 } from "@opensteer/shared/processSecrets";
 import {
-  noFollowFlag,
-  setPrivateDirectoryMode,
-  setPrivateFileMode,
+  openPrivateFileForRead,
+  setPrivateHandleMode,
+  tightenPrivateDirectory,
 } from "@opensteer/shared/privateFiles";
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 /** The Home's existing credential key; never makes one. */
@@ -72,30 +70,41 @@ async function loadOrCreateHostEncryptionKey(options: {
 }): Promise<Buffer> {
   const generated = options.create && options.keyPath === undefined;
   const path = resolve(options.keyPath ?? join(options.dataDirectory, "keys", options.fileName));
-  if (generated) {
-    await mkdir(dirname(path), { mode: 0o700, recursive: true });
-    await setPrivateDirectoryMode(dirname(path));
-    try {
-      await writeFile(path, `${randomBytes(32).toString("base64url")}\n`, {
-        flag: "wx",
-        mode: 0o600,
-      });
-    } catch (error) {
-      if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
-    }
-    await setPrivateFileMode(path);
+  const existing = await readHostEncryptionKey(path, options.label, {
+    allowMissing: generated,
+    tightenMode: generated,
+  });
+  if (existing !== undefined) {
+    if (generated) await tightenPrivateDirectory(dirname(path));
+    return existing;
   }
+  await createPrivateFileAtomically(path, `${randomBytes(32).toString("base64url")}\n`);
+  return (await readHostEncryptionKey(path, options.label, {
+    allowMissing: false,
+    tightenMode: true,
+  }))!;
+}
+
+async function readHostEncryptionKey(
+  path: string,
+  label: string,
+  options: { readonly allowMissing: boolean; readonly tightenMode: boolean },
+): Promise<Buffer | undefined> {
   let encoded: string;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let handle: Awaited<ReturnType<typeof openPrivateFileForRead>>;
   try {
-    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+    handle = await openPrivateFileForRead(path, { allowMissing: options.allowMissing });
+    if (!handle) return undefined;
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.size < 1 || metadata.size > 4_096) {
-      throw new Error(`${options.label} encryption key file is invalid`);
+      throw new Error(`${label} encryption key file is invalid`);
+    }
+    if (options.tightenMode && process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
+      await setPrivateHandleMode(handle, 0o600);
     }
     encoded = (await handle.readFile("utf8")).trim();
   } catch (error) {
-    throw new Error(`Unable to read ${options.label.toLowerCase()} encryption key at ${path}`, {
+    throw new Error(`Unable to read ${label.toLowerCase()} encryption key at ${path}`, {
       cause: error,
     });
   } finally {
@@ -103,7 +112,7 @@ async function loadOrCreateHostEncryptionKey(options: {
   }
   const key = Buffer.from(encoded, "base64url");
   if (key.byteLength !== 32)
-    throw new Error(`${options.label} encryption key must be 32 bytes in base64url form`);
+    throw new Error(`${label} encryption key must be 32 bytes in base64url form`);
   return key;
 }
 

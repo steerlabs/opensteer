@@ -69,6 +69,7 @@ import {
   type TabRecord,
   type TabWrite,
 } from "@opensteer/database";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { keptPins, pinnedTabRefusal } from "./pinned-tabs.js";
 import type {
@@ -1347,7 +1348,12 @@ export class TabService implements TabServicePort {
     const { closed, failed } = await this.#close(actor, tabIds, key, expectedGeneration);
     return { closed, failed };
   }
-  async #confirmedCloses(actor: TabActor, ids: readonly TabId[], expectedGeneration?: number) {
+  async #confirmedCloses(
+    actor: TabActor,
+    ids: readonly TabId[],
+    uncertain: Map<TabId, OperationOutcomeUnknown>,
+    expectedGeneration?: number,
+  ) {
     const confirmed = new Set<TabId>();
     const { database } = this.options.store;
     for (const id of ids) {
@@ -1369,6 +1375,8 @@ export class TabService implements TabServicePort {
         confirmed.add(id);
       } catch (error) {
         if (expectedGeneration !== undefined) throw error;
+        // Finish the other closes and commit only confirmed pages before reporting uncertainty.
+        if (error instanceof OperationOutcomeUnknown) uncertain.set(id, error);
       }
     }
     return confirmed;
@@ -1384,7 +1392,8 @@ export class TabService implements TabServicePort {
     const failed: TabCloseResult["failed"] = [],
       permitted = new Set<TabId>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
-    const confirmed = await this.#confirmedCloses(actor, tabIds, expectedGeneration);
+    const uncertain = new Map<TabId, OperationOutcomeUnknown>();
+    const confirmed = await this.#confirmedCloses(actor, tabIds, uncertain, expectedGeneration);
     const result = await this.options.store.close(
       ownerId,
       tabIds,
@@ -1393,6 +1402,7 @@ export class TabService implements TabServicePort {
         const denied = (await this.options.deniedRows?.(actor, rows, tx)) ?? new Set<TabId>();
         const kept = keptPins(actor, layout);
         for (const tabId of tabIds) {
+          if (uncertain.has(tabId)) continue;
           try {
             const row = rows.find((row) => row.id === tabId);
             if (!row && replayedTabIds?.includes(tabId)) {
@@ -1457,6 +1467,7 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
+    if (uncertain.size) throw uncertain.values().next().value;
     return {
       closed: result.tabIds.filter((id) => permitted.has(id)),
       failed,
@@ -1479,9 +1490,10 @@ export class TabService implements TabServicePort {
   ): Promise<TabCloseResult & { groupClosed: boolean; layout: TabLayout }> {
     const permitted = new Map<TabId, number>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
+    const uncertain = new Map<TabId, OperationOutcomeUnknown>();
     const confirmHosted =
       actor.kind !== "person" && this.options.pages.hasHostedPages?.()
-        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids)
+        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids, uncertain)
         : undefined;
     const result = await this.options.store.closeGroup(
       owner(actor),
@@ -1512,17 +1524,6 @@ export class TabService implements TabServicePort {
       only,
       confirmHosted,
     );
-    // A later arrival keeps the group, but was never asked to close.
-    const failed: TabCloseResult["failed"] = result.keptTabIds
-      .filter((id) => !only || only.includes(id))
-      .map((tabId) => ({
-        tabId,
-        error: normalizeToolError({
-          code: "not_found",
-          message: "This tab is no longer in the list.",
-          next: null,
-        }),
-      }));
     // As a close of each member finishes: viewers end and the catalog moves, once.
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {
@@ -1543,6 +1544,18 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
+    if (uncertain.size) throw uncertain.values().next().value;
+    // A later arrival keeps the group, but was never asked to close.
+    const failed: TabCloseResult["failed"] = result.keptTabIds
+      .filter((id) => !only || only.includes(id))
+      .map((tabId) => ({
+        tabId,
+        error: normalizeToolError({
+          code: "not_found",
+          message: "This tab is no longer in the list.",
+          next: null,
+        }),
+      }));
     return {
       // The store's answer, a replay's included: exactly the members this close took.
       closed: result.tabIds,
