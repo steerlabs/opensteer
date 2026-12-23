@@ -2986,7 +2986,7 @@ describe("the page's bar", () => {
   it("asks in Home's new task with the page on its one draft, this reader's alone", async () => {
     await openPage([]);
     const page = {
-      sessionId,
+      sessionId: noBrowserSessionId,
       tabId: "page-1",
       title: "Page",
       type: "browser-page",
