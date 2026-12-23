@@ -2826,20 +2826,23 @@ export class PhoneBrowserManager {
     if (session.closing) return;
     session.closing = true;
     // Its pages are gone from here at once, however long the rest takes and even if it fails.
-    await Promise.all([
-      this.#broadcast(session, { type: "browser.status", state: "closing" }),
-      ...[...session.tabs.values()].map((tab) => this.#closeTab(session, tab)),
-    ]);
-    await this.#broadcast(session, { type: "browser.status", state: "closed" });
-    for (const id of session.channels) {
-      const channel = this.#channels.get(id);
-      if (channel) await this.#closeChannel(channel);
+    try {
+      await Promise.all([
+        this.#broadcast(session, { type: "browser.status", state: "closing" }),
+        ...[...session.tabs.values()].map((tab) => this.#closeTab(session, tab)),
+      ]);
+      await this.#broadcast(session, { type: "browser.status", state: "closed" });
+      for (const id of session.channels) {
+        const channel = this.#channels.get(id);
+        if (channel) await this.#closeChannel(channel);
+      }
+    } finally {
+      this.#sessions.delete(session.id);
+      await this.#native.finishSessionFiles({
+        epoch: this.#epoch,
+        sessionId: session.id,
+      });
     }
-    await this.#native.finishSessionFiles({
-      epoch: this.#epoch,
-      sessionId: session.id,
-    });
-    this.#sessions.delete(session.id);
   }
 
   #acceptMetadata(tab: PhoneTab, metadata: NativeTabMetadata): boolean {

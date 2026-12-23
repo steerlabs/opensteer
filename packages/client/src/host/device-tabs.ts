@@ -91,6 +91,8 @@ export class DeviceTabs {
   #list: Pick<HomeTabs, "rows" | "layout"> | undefined;
   /** Ended before the disk was read, which may still have them open. Null once it was. */
   #endedUnread: Set<TabId> | null = new Set();
+  /** The Home's rows of the history before this one: what was then only heard, not done here. */
+  #before = noTabs.rows;
   /** Whether there ever was anything to save. An emptied list is saved too. */
   #used = false;
   #changed = false;
@@ -236,7 +238,6 @@ export class DeviceTabs {
   /** Lays this phone's tabs over the Home's list. `shown` are the rows drawn until now. */
   overlay(home: HomeTabs, shown: ReadonlyMap<TabId, Tab>): Pick<HomeTabs, "rows" | "layout"> {
     this.#hear(home);
-    if (!this.records.size) return home;
     const listed = new Set(tabLayoutIds(home.layout));
     const records = [...this.records.values()];
     const closed = records.flatMap((record) => (record.closed ? [record.tab.tabId] : []));
@@ -250,13 +251,16 @@ export class DeviceTabs {
 
     const rows = new Map(home.rows);
     for (const tabId of closed) rows.delete(tabId);
+    // One with no record, as a Guest's whose page does not run, is where the Home has it.
+    const unkept = [...home.rows.values()].filter(
+      (row) => row.kind === "page" && this.owns(row) && !this.records.has(row.tabId),
+    );
     let groups: Map<TabId, Tab["groupId"]> | undefined;
-    for (const { tab } of open) {
+    for (const tab of [...open.map((record) => record.tab), ...unkept]) {
       const { tabId } = tab;
       const row = home.rows.get(tabId);
-      const next = row
-        ? asHere(row, tab)
-        : { ...tab, groupId: (groups ??= groupsOf(items)).get(tabId) ?? null };
+      const placed = row ?? { ...tab, groupId: (groups ??= groupsOf(items)).get(tabId) ?? null };
+      const next = asHere(placed, tab);
       if (next === row) continue;
       const was = shown.get(tabId);
       rows.set(tabId, was && sameTabFields(was, next) ? was : next);
@@ -270,13 +274,12 @@ export class DeviceTabs {
     for (const record of saved.records) {
       const { tabId, generation } = record.tab;
       const held = this.records.get(tabId);
-      const row = this.#home.rows.get(tabId);
       const onlyHeard =
-        row !== undefined &&
         held?.closed === false &&
         held.tab.generation <= generation &&
-        held.tab.url === row.url &&
-        held.tab.title === row.title;
+        [this.#home.rows.get(tabId), this.#before.get(tabId)].some(
+          (row) => row && row.url === held.tab.url && row.title === held.tab.title,
+        );
       if (held ? !onlyHeard : this.#endedUnread?.has(tabId)) continue;
       this.records.set(tabId, record);
       if (record.closed) this.#ended.push(tabId);
@@ -323,6 +326,7 @@ export class DeviceTabs {
    */
   forgetHome(): void {
     for (const [tabId, record] of this.records) this.records.set(tabId, unheard(record));
+    this.#before = this.#home.rows;
     this.#home = noTabs;
     this.#list = undefined;
     this.#changed = true;
@@ -334,12 +338,13 @@ export class DeviceTabs {
     this.#endedUnread = new Set();
     this.#used = false;
     this.deviceId = null;
+    this.#home = noTabs;
     this.forgetHome();
   }
 }
 
-/** The Home's row of a tab of this phone, with what the phone knows better. */
-function asHere(row: Tab, { url, title, generation }: OpenRecord["tab"]): Tab {
+/** A tab of this phone as the Home has it, with what the phone knows better. */
+function asHere(row: Tab, { url, title, generation = 1 }: Tab): Tab {
   const away = row.state === "unavailable";
   const same = row.url === url && row.title === title && (row.generation ?? 1) === generation;
   if (same && !away) return row;

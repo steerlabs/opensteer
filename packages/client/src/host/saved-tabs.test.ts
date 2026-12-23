@@ -359,6 +359,51 @@ test.each(["before the app starts", "while it runs"] as const)(
   },
 );
 
+test("a kill just as the Home begins another history leaves what was done with no Home", async () => {
+  const f = phone();
+  const away = await changedAway(f);
+  away.client.dispose();
+  const { client, tabs } = f.launch(true);
+  await client.load();
+  await vi.waitFor(() => expect(tabs.complete).toBe(true));
+  const { write } = f.storage;
+  f.storage.write = () => new Promise<never>(() => {});
+  for (const socket of f.home.sockets) socket.close();
+  await renewHistory(f);
+  await vi.waitFor(() =>
+    expect([...tabs.rows.values()].map(({ url }) => url)).toContain("https://more.example/"),
+  );
+  expect(states(f.record())).toEqual(["closed", "open"]);
+  client.dispose();
+  f.storage.write = write;
+  const again = f.launch(true);
+  await again.client.load();
+  await vi.waitFor(() => expect(again.tabs.get(away.added.tabId)?.url).toBe(away.added.url));
+  await vi.waitFor(() => expect(again.tabs.complete).toBe(true));
+  expect(again.tabs.get(away.closed)).toBeUndefined();
+});
+
+test("what could not be read before the Home began another history is there once it can be", async () => {
+  const f = phone();
+  const away = await changedAway(f);
+  away.client.dispose();
+  await renewHistory(f);
+  const { read } = f.storage;
+  f.storage.read = async (key) => {
+    if (key.includes('"tabs"')) throw new Error("The phone is locked.");
+    return read(key);
+  };
+  const { client, tabs } = f.launch(true);
+  await client.load();
+  await vi.waitFor(() => expect(tabs.complete).toBe(true));
+  await settle();
+  expect(states(f.record())).toEqual(["closed", "open"]);
+  f.storage.read = read;
+  client.flushSavedState();
+  await vi.waitFor(() => expect(tabs.get(away.added.tabId)?.url).toBe(away.added.url));
+  expect(tabs.get(away.closed)).toBeUndefined();
+});
+
 test("takes in tabs saved under an earlier history without that history's list and count", async () => {
   const f = phone();
   const away = await changedAway(f);

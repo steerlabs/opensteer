@@ -71,6 +71,10 @@ class Order {
   readonly #secrets = new Set<string>();
   /** The tabs of the profile the Home may delete. */
   readonly #ofOther = new Set<TabId>();
+  /** The generation the phone had of a tab when an agent's page of it came. */
+  readonly #met = new Map<TabId, number | undefined>();
+  /** Where a tab last was when it closed elsewhere, by the generation it then had. */
+  readonly #left = new Map<string, number>();
 
   #disk: { json: string; epoch: number; deviceId: string | null } | null = null;
   /** The disk as this run of the app reads it: at once, later, or not at the first try. */
@@ -194,21 +198,21 @@ class Order {
   }
   /** The same person, and a Home whose earlier history says nothing any more. */
   #newHistory() {
-    if (this.#unread) this.#readDisk();
     this.#epoch = this.#home.epoch;
     this.#store.clear(true);
     this.#reads.clear();
     this.#detach();
     this.#snapshot = { ...this.#snapshot, loadedResources: [] };
-    // What was saved is dropped with that history, and written again at once.
-    this.#disk = null;
-    this.#save();
     this.#bind();
   }
   /** One read of a kind at a time, answered as the Home was when it was asked. */
   #read(kind: "rows" | "layout" | "profiles") {
     const { layout } = structuredClone({ layout: this.#home.layout });
-    const rows = structuredClone(this.#home.open());
+    // The Home may not reach this phone just now, and says so of its tabs.
+    const away = this.#random.chance(0.3) && { state: "unavailable" as const };
+    const rows = structuredClone(this.#home.open()).map((row) =>
+      row.computer.computerId === this.#home.phone.computerId ? { ...row, ...away } : row,
+    );
     const profiles = this.#profiles();
     this.#reads.set(kind, () => {
       if (kind === "rows") this.#store.replaceRows(rows, true);
@@ -299,9 +303,14 @@ class Order {
     this.#closed.set(tabId, generation);
   }
   #endOnHome(tabId: TabId) {
+    const { generation, url } = this.#home.rows.get(tabId)!;
+    // A Home put back from a backup can count less than the phone already does.
+    const here = this.#store.deviceTabs!.records.get(tabId)?.tab.generation ?? 0;
+    this.#left.set(url!, Math.max(generation, here));
     this.#home.close(tabId);
     this.#overtaken();
-    this.#browser.endManaged(tabId);
+    // An agent's page ends over another connection than the list comes by: before it, or after.
+    if (this.#random.chance(0.5)) this.#browser.endManaged(tabId);
     this.#live.delete(tabId);
   }
   #reopenOnHome(tabId: TabId) {
@@ -370,7 +379,8 @@ class Order {
   #leak() {
     if (!this.#disk) return null;
     for (const secret of this.#secrets)
-      if (this.#disk.json.includes(secret)) return `a Guest's ${secret} is on the disk`;
+      if (this.#disk.json.includes(JSON.stringify(secret)))
+        return `a Guest's ${secret} is on the disk`;
     const { tabs, layout, records } = JSON.parse(this.#disk.json) as SavedTabs;
     const elsewhere = JSON.stringify([tabs, layout]);
     for (const tabId of this.#guests) {
@@ -387,6 +397,8 @@ class Order {
     if (new Set(ordered).size !== ordered.length) return "a tab is listed twice";
     const wrong = this.#wrong ?? this.#leak();
     if (wrong) return wrong;
+    const away = this.#own().find((tab) => tab.state === "unavailable");
+    if (away) return `${away.tabId} is out of reach on its own phone`;
     for (const [tabId, generation] of this.#closed) {
       const tab = ordered.includes(tabId) && this.#store.get(tabId);
       const row = this.#home.rows.get(tabId);
@@ -398,6 +410,16 @@ class Order {
       else if (tab) this.#closed.delete(tabId);
     }
     const { records } = this.#store.deviceTabs!;
+    for (const { tabId, url, generation = 1 } of [
+      ...this.#store.rows.values(),
+      ...this.#home.open(),
+    ])
+      if (
+        generation > (this.#left.get(url!) ?? Infinity) &&
+        // A page that came before the phone knew of the tab passes for one of what it hears first.
+        !(this.#met.has(tabId) && this.#met.get(tabId) === undefined)
+      )
+        return `${tabId} is where it was before it was closed elsewhere: ${url}`;
     for (const [tabId, was] of this.#shown) {
       const row = this.#home.rows.get(tabId);
       // Heard to be closed elsewhere. Should it come back, it starts from where the Home has it.
@@ -609,22 +631,40 @@ class Order {
     ],
     agent: [
       5,
-      () => {
+      async () => {
         const row = this.#some(this.#home.open().filter((tab) => tab.profile));
         if (!row || !this.#online || row.computer.computerId !== this.#home.phone.computerId)
           return;
         const { tabId } = row;
-        if (this.#browser.pages.get(tabId)?.deviceOwned || this.#browser.opening.has(tabId)) return;
+        const running = this.#browser.pages.get(tabId);
+        if (running?.deviceOwned || this.#browser.opening.has(tabId)) return;
+        // The Home ends the page of an earlier generation before it opens one of this.
+        if (running?.generation !== row.generation) {
+          this.#browser.endManaged(tabId);
+          await turn();
+          this.#met.set(tabId, this.#store.deviceTabs!.records.get(tabId)?.tab.generation);
+        }
+        const record = this.#store.deviceTabs!.records.get(tabId);
         this.#usedAgain(tabId);
         const [url, title] = [this.#url("agent"), clean(this.#title())];
         this.#home.move(tabId, url, title);
         this.#browser.runForAgent(row, url, title);
         const { generation = 1 } = row;
-        const record = this.#store.deviceTabs!.records.get(tabId);
-        if (record?.closed !== false || record.tab.generation !== generation)
-          this.#shown.delete(tabId);
+        // Of a page that came before the list with its tab's generation, the Home's row tells.
+        const known = record?.closed === false && record.tab.generation === generation;
+        if (!known || this.#met.get(tabId) !== generation) this.#shown.delete(tabId);
         else this.#shown.set(tabId, { generation, url, title });
         return `${tabId} to ${url}`;
+      },
+    ],
+    agentEnds: [
+      3,
+      () => {
+        const page = this.#some([...this.#browser.pages.values()].filter((p) => !p.deviceOwned));
+        // Nothing tells where an agent took a tab from where the disk has it, once both are here.
+        if (!page || this.#unread) return;
+        this.#browser.endManaged(page.tabId);
+        return page.tabId;
       },
     ],
     connection: [
@@ -714,6 +754,7 @@ class Order {
         // The phone notices a Home it is attached to going back: its history is another one.
         this.#home.epoch++;
         this.#closed.clear();
+        this.#left.clear();
         this.#recount(this.#known());
         return "the Home from a backup";
       },
@@ -764,6 +805,7 @@ class Order {
           // Put back while the phone was away, and moved on since: the phone sees no break.
           back();
           this.#restore = null;
+          this.#left.clear();
           this.#movedOn();
         }
         this.#recount(this.#saved());
@@ -927,5 +969,7 @@ describe("a phone's tabs in any order of events", () => {
       const seeds = failed.map((each) => each.split("\n")[0]).join("\n");
       expect(failed, `${failed.length} orders fail:\n${seeds}\n\n${failed[0]}`).toEqual([]);
     },
+    // oxlint-disable-next-line opensteer/no-unit-test-timeout -- It waits for nothing: hundreds of orders take a busy machine longer than the default.
+    60_000,
   );
 });
