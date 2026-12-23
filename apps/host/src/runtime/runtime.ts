@@ -1041,8 +1041,7 @@ export async function createHostRuntime(
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database, {
-      skipQuietLightSchedules: config.managedHome !== undefined,
-      deferQuietMemoryRetries: config.managedHome?.personalLinux === true,
+      computerSleeps: config.managedHome !== undefined,
     });
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
