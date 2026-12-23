@@ -138,9 +138,8 @@ const refreshSchema = z.strictObject({
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** What an offered method says about the apps a person may sign in with there. */
 const ownAppSetup = z.object({
-  issuer: z.url(),
   clients: z
-    .array(z.object({ id: z.string(), clientId: z.string(), source: z.string() }))
+    .array(z.object({ id: z.string(), source: z.string(), createdAt: z.coerce.date() }))
     .default([]),
 });
 /** Why the engine could not finish a sign-in, as the attempt records it. */
@@ -268,6 +267,7 @@ export class PluginOAuthService {
   }
   async prepare(target: z.infer<typeof PluginOAuthTargetSchema>, owner: UserId, key?: string) {
     await this.assertOwner(owner);
+    await this.#oneAddressSince(owner);
     const prepared = await this.options.plugins.prepareOAuth(
       { ...target, ...(key ? { key } : {}) },
       ownerCaller,
@@ -349,24 +349,20 @@ export class PluginOAuthService {
   }
 
   /**
-   * Where an app of the person's own comes back to: one address, whichever plugin it signs in for.
-   * One saved before that was so keeps the address of the plugin it was registered for.
+   * Since when an app of the person's own comes back to one address, whichever plugin it signs in
+   * for: from the first time this Home was asked. One saved before was registered with the address
+   * of the plugin it was entered for.
    */
-  #ownAppKey(issuer: string, clientId: string) {
-    const digest = createHash("sha256")
-      .update(JSON.stringify([issuer, clientId]))
-      .digest("hex");
-    return `own-app:${digest}`;
+  async #oneAddressSince(owner: UserId): Promise<Date> {
+    const key = "own-app-address";
+    const since = await this.options.store.read(key, owner, z.coerce.date());
+    if (since) return since;
+    await this.options.store.save(key, owner, new Date(), null, true);
+    return this.#oneAddressSince(owner);
   }
-  async saveOwnApp(
-    input: Parameters<PluginService["saveOAuthApp"]>[0] & {
-      readonly issuer: string;
-      readonly clientId: string;
-    },
-    owner: UserId,
-  ) {
+  async saveOwnApp(input: Parameters<PluginService["saveOAuthApp"]>[0], owner: UserId) {
     await this.assertOwner(owner);
-    await this.options.store.save(this.#ownAppKey(input.issuer, input.clientId), owner, "plugin");
+    await this.#oneAddressSince(owner);
     return this.options.plugins.saveOAuthApp(input, ownerCaller);
   }
   async #ownAppCallback(
@@ -375,20 +371,11 @@ export class PluginOAuthService {
     owner: UserId,
   ): Promise<Session["callbackProvider"] | null> {
     if (!client || "automatic" in client) return null;
-    const { clients, issuer } = ownAppSetup.parse(setup);
-    if (!("id" in client)) {
-      const { clientId, save } = client;
-      if (save) await this.options.store.save(this.#ownAppKey(issuer, clientId), owner, "plugin");
-      return "plugin";
-    }
-    const app = clients.find(({ id, source }) => id === client.id && source === "manual");
-    return app
-      ? this.options.store.read(
-          this.#ownAppKey(issuer, app.clientId),
-          owner,
-          sessionSchema.shape.callbackProvider,
-        )
-      : null;
+    if (!("id" in client)) return "plugin";
+    const app = ownAppSetup
+      .parse(setup)
+      .clients.find(({ id, source }) => id === client.id && source === "manual");
+    return app && app.createdAt >= (await this.#oneAddressSince(owner)) ? "plugin" : null;
   }
 
   /**

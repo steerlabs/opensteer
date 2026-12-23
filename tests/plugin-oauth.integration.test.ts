@@ -1275,12 +1275,23 @@ test("an app of the person's own is kept once it works, comes back to one addres
   );
   await service.removeOAuthApp({ client: third!.id }, ownerContext);
 
-  // One registered before its address was the same everywhere keeps the one it was given.
-  await service.saveOAuthApp({ issuer: providerOrigin, clientId: "own-earlier" }, ownerContext);
+  // One saved before every app came back to one address keeps the address it was registered with,
+  // whatever becomes of an attempt at new codes for it.
+  await save("own-earlier");
   const [earlier] = await own();
+  const since = (at: Date) => oauth.options.store.save("own-app-address", personal.userId, at);
+  await since(new Date(Date.now() + 60_000));
+  const again = await start(await install("mcp"), "app", {
+    clientId: "own-earlier",
+    clientSecret: "new-secret",
+    save: true,
+  });
+  expect(await redirect(again)).toBe(ownCallback);
+  await oauth.cancel(again.attemptId, personal.userId);
   expect(await redirect(await start(await install("mcp"), "app", { id: earlier!.id }))).toBe(
     mcpCallback,
   );
+  await since(new Date(0));
   await service.removeOAuthApp({ client: earlier!.id }, ownerContext);
   expect(await own()).toEqual([]);
   // A method held to Opensteer's app takes no other.

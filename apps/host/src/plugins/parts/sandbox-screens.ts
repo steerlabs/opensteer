@@ -13,7 +13,6 @@ import {
   type InstalledPluginView,
   type PluginCatalogEntryView,
   type PluginRequirementView,
-  type PluginSignInServiceSchema,
   type PluginSignInViewSchema,
   type PluginSummaryView,
   type PluginToolView,
@@ -304,7 +303,7 @@ function ownSignInApps(
   saved: Awaited<ReturnType<PluginService["oauthApps"]>>,
 ) {
   const services = new Map<string, z.input<typeof PluginSignInViewSchema>>();
-  const known = new Map<string, z.input<typeof PluginSignInServiceSchema>>();
+  const known = new Map<string, z.input<typeof PluginSignInViewSchema>>();
   for (const { plugin } of installed)
     for (const [name, requirement] of requirements(plugin)) {
       const method = browserSignIns(requirement).find((entry) => !entry.managedProvider);
@@ -312,8 +311,10 @@ function ownSignInApps(
       if (!method || !address) continue;
       const { service, takesOwnApp } = pluginSignIn(method, requirement.definition.name);
       if (!takesOwnApp) continue;
-      const issuer = method.issuer ?? method.tokenUrl ?? address;
-      known.set(new URL(issuer).href, service);
+      // A discovered service issues its own clients, so its app is found by where it is.
+      const issuer = method.discover
+        ? new URL(address).origin
+        : (method.issuer ?? method.tokenUrl ?? address);
       const key = method.discover ? address : issuer;
       const entry = services.get(key) ?? {
         service,
@@ -321,6 +322,7 @@ function ownSignInApps(
         target: { pluginId: plugin.id, requirement: name, scope: requirement.scope },
       };
       services.set(key, entry);
+      known.set(new URL(issuer).href, entry);
       if (!entry.plugins.some(({ pluginId }) => pluginId === plugin.id))
         entry.plugins.push({ pluginId: plugin.id, pluginName: plugin.name.slice(0, 240) });
     }
@@ -331,7 +333,8 @@ function ownSignInApps(
       .map(({ id, issuer, clientId }) => ({
         id,
         clientId: clientId.slice(0, 2_048),
-        service: known.get(new URL(issuer).href) ?? signInService(issuer),
+        service: known.get(new URL(issuer).href)?.service ?? signInService(issuer),
+        target: known.get(new URL(issuer).href)?.target,
       }))
       .sort(byName)
       .slice(0, 100),

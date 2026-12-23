@@ -51,7 +51,7 @@ export function OwnApps({
           {apps.map((app) => {
             // The codes are pasted through a plugin that signs in there; with none left, only
             // removing the app makes sense.
-            const through = signIns.find(({ service }) => service.name === app.service.name);
+            const { target } = app;
             return (
               <div className="card__row plugin-account" key={app.id} role="listitem">
                 <IntegrationIcon id={serviceId(app.service.name)} name={app.service.name} />
@@ -59,11 +59,11 @@ export function OwnApps({
                   <span className="card__row-title">{app.service.name}</span>
                   <span className="card__row-detail own-apps__id">{app.clientId}</span>
                 </span>
-                {through ? (
+                {target ? (
                   <button
                     aria-label={`Replace the codes of your ${app.service.name} app`}
                     className="btn btn--small btn--ghost"
-                    onClick={() => setUp(through.target)}
+                    onClick={() => setUp(target)}
                     type="button"
                   >
                     Replace codes
@@ -88,7 +88,7 @@ export function OwnApps({
       </button>
       {adding ? (
         <ChooseService
-          added={new Set(apps.map(({ service }) => service.name))}
+          apps={apps}
           onChoose={setUp}
           onClose={() => setAdding(false)}
           signIns={signIns}
@@ -108,14 +108,17 @@ export function OwnApps({
   );
 }
 
+const isSameTarget = (a: PluginRequirementTarget, b: PluginRequirementTarget) =>
+  a.pluginId === b.pluginId && a.requirement === b.requirement && a.scope === b.scope;
+
 /** Which service to add an app for: those of the plugins installed, then any in the catalog. */
 function ChooseService({
-  added,
+  apps,
   onChoose,
   onClose,
   signIns,
 }: {
-  readonly added: ReadonlySet<string>;
+  readonly apps: readonly PluginOwnAppView[];
   readonly onChoose: (target: PluginRequirementTarget) => void;
   readonly onClose: () => void;
   readonly signIns: readonly PluginSignInView[];
@@ -149,7 +152,7 @@ function ChooseService({
                     <span className="card__row-detail">{signInPluginsText(signIn)}</span>
                   ) : null}
                 </span>
-                {added.has(signIn.service.name) ? (
+                {apps.some(({ target }) => target && isSameTarget(target, signIn.target)) ? (
                   <span className="chip chip--ok">Added</span>
                 ) : null}
                 <Icon name="chevron-right" />

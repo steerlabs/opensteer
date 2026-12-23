@@ -1623,6 +1623,7 @@ export class MockPlugins {
           name: new URL(issuer).hostname,
           appsUrl: null,
         },
+        target: services.get(issuer)?.target,
       })),
       signIns: [...services.values()].sort((a, b) => a.service.name.localeCompare(b.service.name)),
     };

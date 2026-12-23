@@ -174,7 +174,7 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
               onConfirm: () => void removeApp.run(app.id),
             });
           // Its codes are pasted through a plugin that signs in there.
-          const through = signIns.find(({ service }) => service.name === app.service.name);
+          const { target } = app;
           return {
             key: app.id,
             kind: "button",
@@ -182,12 +182,10 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
             detail: app.clientId,
             mark: { definitionId: app.service.name.toLocaleLowerCase(), name: app.service.name },
             disabled: removeApp.running,
-            onPress: through ? () => setUp(through.target) : remove,
-            opens: !!through,
+            onPress: target ? () => setUp(target) : remove,
+            opens: target !== undefined,
             actions: [
-              ...(through
-                ? [{ label: "Replace codes", onPress: () => setUp(through.target) }]
-                : []),
+              ...(target ? [{ label: "Replace codes", onPress: () => setUp(target) }] : []),
               { label: "Remove", destructive: true, onPress: remove },
             ],
           };

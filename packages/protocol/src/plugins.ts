@@ -293,11 +293,18 @@ export const PluginAccountViewSchema = ConnectedAccountViewSchema.extend({
 });
 export type PluginAccountView = z.infer<typeof PluginAccountViewSchema>;
 
+const signInTarget = z.object({
+  pluginId: PluginIdSchema,
+  requirement: name,
+  scope: PluginScopeSchema,
+});
 /** An app the person registered at a service themselves, used there instead of Opensteer's. */
 export const PluginOwnAppViewSchema = z.object({
   id: name,
   service: PluginSignInServiceSchema,
   clientId: text(2_048),
+  /** An installed plugin that signs in with it, to replace its codes through; absent for none. */
+  target: signInTarget.optional(),
 });
 export type PluginOwnAppView = z.infer<typeof PluginOwnAppViewSchema>;
 /** One service, the installed plugins that sign in to it, and one of them to set it up through. */
@@ -307,7 +314,7 @@ export const PluginSignInViewSchema = z.object({
     .array(z.object({ pluginId: PluginIdSchema, pluginName: name }))
     .min(1)
     .max(100),
-  target: z.object({ pluginId: PluginIdSchema, requirement: name, scope: PluginScopeSchema }),
+  target: signInTarget,
 });
 export type PluginSignInView = z.infer<typeof PluginSignInViewSchema>;
 

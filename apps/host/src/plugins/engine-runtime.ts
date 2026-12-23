@@ -1748,15 +1748,29 @@ export async function startEngine(
               key,
               "oauth-client",
               Effect.gen(function* () {
-                // It takes the place of the one in use, the newest, and of its own earlier secret.
-                const saved = (yield* engine.oauthClients.list({
-                  owner,
-                  issuer: app.issuer,
-                })).filter(({ source }) => source === "manual");
-                for (const { clientId, id } of saved)
-                  if (clientId === app.clientId || id === saved.at(-1)!.id)
+                const own = Effect.map(
+                  engine.oauthClients.list({ owner, issuer: app.issuer }),
+                  (clients) => clients.filter(({ source }) => source === "manual"),
+                );
+                const inUse = (yield* own).at(-1);
+                // Saved before anything goes, so a save that fails leaves the one in use. Codes
+                // kept before are saved again, as the newest, unless they are the ones in use.
+                const saved = yield* engine.oauthClients
+                  .register(app)
+                  .pipe(
+                    Effect.catchTag("OAuthClientExists", (exists) =>
+                      exists.client === inUse?.id
+                        ? Effect.succeed(inUse)
+                        : engine.oauthClients
+                            .remove({ client: exists.client, owner })
+                            .pipe(Effect.andThen(engine.oauthClients.register(app))),
+                    ),
+                  );
+                // It takes the place of the one in use, and of its own earlier secret.
+                for (const { clientId, id } of yield* own)
+                  if (id !== saved.id && (id === inUse?.id || clientId === saved.clientId))
                     yield* engine.oauthClients.remove({ client: id, owner });
-                return yield* engine.oauthClients.register(app);
+                return saved;
               }),
               (receipt) => Effect.try(() => operations.saveOAuthApp.output.parse(receipt.result)),
             );
