@@ -10,12 +10,13 @@ import {
 } from "@opensteer/client/host";
 import { HostedLaunch } from "./browser/hosted-browser.js";
 import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
+import type { FailureWords } from "@opensteer/client/feedback";
 import {
   CloudComputerSessionProvider,
   useCloudComputerSession,
   useHostSelector,
 } from "@opensteer/client/react";
-import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-removal.js";
+import { isThisPhoneDevice } from "./screens/device-removal.js";
 import { OpenComputerOverlay } from "./screens/open-computer-overlay.js";
 import {
   dropObsoleteCheckpoints,
@@ -71,11 +72,7 @@ import { AppState, Dimensions, Platform, StyleSheet, View } from "react-native";
 import { NavigationContainerRefContext, type InitialState } from "@react-navigation/native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import {
-  initialWindowMetrics,
-  SafeAreaProvider,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { createNetworkHostPort } from "./client/host-port.js";
 import { createMockMobileRuntime } from "./client/mock-host-port.js";
 import { MobileClient, type MobileClientState } from "./client/mobile-client.js";
@@ -86,6 +83,7 @@ import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import { PendingDestination } from "./pending-destination.js";
 import { Navigation, navigationTheme, warmPrimaryRoutes } from "./navigation.js";
 import { homePlace } from "./navigation-places.js";
+import { presentedFrom } from "./navigation-presentations.js";
 import { sideMemory } from "./side-memory.js";
 import { enterSide, navigationRef, reconcileRootSelection, resetRoot } from "./navigation-ref.js";
 import { sidebarRef } from "./sidebar/sidebar-context.js";
@@ -100,6 +98,7 @@ import {
   createExpoPushPermissions,
 } from "./notifications/notification-port.js";
 import { PushRegistration } from "./notifications/push-registration.js";
+import { TaskNews } from "./notifications/task-news.js";
 import { accountBrowser } from "./platform/account-browser.js";
 import {
   createAuthorizationBrowser,
@@ -110,7 +109,7 @@ import { mobileHostFetch } from "./platform/expo-host-fetch.js";
 import { checkpointRoot, createDocumentPrivateFilesystem } from "./platform/private-filesystem.js";
 import { openReactNativeSocket } from "./platform/react-native-socket.js";
 import { createSecureRecordStore } from "./platform/secure-record-store.js";
-import { color, space } from "./theme.js";
+import { color } from "./theme.js";
 import { IphoneAppsProvider, useIphoneAppsState } from "./iphone-apps/context.js";
 import { IphoneAppsController } from "./iphone-apps/controller.js";
 import { createPhoneSetupFile } from "./phone-setup/setup-file.js";
@@ -137,7 +136,7 @@ import {
   useSelectedHostClient,
 } from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
-import { Notice } from "./ui/primitives.js";
+import { PopUpProvider, useReportFailure, useStandingPopUp } from "./ui/pop-up.js";
 import { StartupFailureView } from "./startup-failure.js";
 import { failureWords } from "./ui/client-feedback.js";
 import {
@@ -520,16 +519,12 @@ export function App(): ReactNode {
   }, [client]);
   const [startupFailure, setStartupFailure] = useState<StartupFailure | null>(startupRefusal);
   const [initialNavigationState, setInitialNavigationState] = useState<InitialState | null>(null);
-  const [linkFailure, setLinkFailure] = useState<string | null>(null);
-  const [integrationNotice, setIntegrationNotice] = useState<{
-    readonly detail: string;
-    readonly title: string;
-  } | null>(null);
+  const [linkNotice, setLinkNotice] = useState<LinkNotice | null>(null);
   const destinations = useMemo(
     () =>
       new PendingDestination({
         receive: (url) => {
-          setLinkFailure(null);
+          setLinkNotice(null);
           if (broker.accept(url)) return "callback";
           // Connect intent must exist before initialization's singleton-computer shortcut.
           return routeComputerLink(url, (id, provider) => client.openComputer(id, provider));
@@ -537,16 +532,16 @@ export function App(): ReactNode {
         resolve: async (url, current, release) => {
           if (parseNativeIntegrationAuthorizationCallback(url) !== null) {
             release();
-            setIntegrationNotice(null);
+            setLinkNotice(null);
             const result = await client.handleIntegrationAuthorizationCallback(url);
             if (!current() || result === null) return null;
             const end = pluginSignInEnd(result);
             await client.getSnapshot().selection.hostClient?.refresh();
             if (!current()) return null;
-            setIntegrationNotice(
+            setLinkNotice(
               end.kind === "completed"
-                ? { detail: "The plugin can use it now.", title: "Account connected" }
-                : { detail: end.message, title: "Account wasn't connected" },
+                ? { detail: "The plugin can use it now.", title: "Account connected", tone: "done" }
+                : { detail: end.message, title: "Couldn’t connect the account", tone: "failed" },
             );
             return null;
           }
@@ -562,7 +557,7 @@ export function App(): ReactNode {
           });
           if (!current() || outcome.kind === "ignore") return null;
           if (outcome.kind === "unknown-deployment") {
-            setLinkFailure(outcome.detail);
+            setLinkNotice(linkFailed(outcome.detail));
             return null;
           }
           return applicationLinkState(outcome, {
@@ -571,12 +566,8 @@ export function App(): ReactNode {
               client.select(id).catch((error: unknown) => {
                 if (!current()) return;
                 destinations.selectionFailed();
-                setLinkFailure(
-                  failureWords(
-                    error,
-                    { label: "open that computer", done: "opened" },
-                    "That computer could not be opened. You can try again there.",
-                  ) ?? "",
+                setLinkNotice(
+                  linkFailed(failureWords(error, { label: "open that computer", done: "opened" })),
                 );
                 observeRootSelection();
               }),
@@ -603,12 +594,14 @@ export function App(): ReactNode {
           else resetRoot(state);
         },
         failed: (error) =>
-          setLinkFailure(
-            failureWords(
-              error,
-              { label: "open that link", done: "opened" },
-              "That link could not be opened. Try opening it again.",
-            ) ?? "",
+          setLinkNotice(
+            linkFailed(
+              failureWords(
+                error,
+                { label: "open that link", done: "opened" },
+                "Try opening it again.",
+              ),
+            ),
           ),
         settled: () => observeRootSelection(),
       }),
@@ -859,43 +852,36 @@ export function App(): ReactNode {
                       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
                         <NativeLayoutProvider>
                           <AndroidOverlayLayer>
-                            {Platform.OS === "ios" ? null : <StatusBar style="light" />}
-                            <IphoneAppsNotice controller={iphone} />
-                            <DeviceConnectedNotice controller={iphone} />
-                            {linkFailure === null ? null : (
-                              <LinkFailure
-                                detail={linkFailure}
-                                onDismiss={() => setLinkFailure(null)}
+                            <AppPopUps>
+                              {Platform.OS === "ios" ? null : <StatusBar style="light" />}
+                              <IphoneAppsNotice controller={iphone} />
+                              <LinkNoticePopUp
+                                notice={linkNotice}
+                                onClose={() => setLinkNotice(null)}
                               />
-                            )}
-                            {integrationNotice === null ? null : (
-                              <IntegrationNotice
-                                detail={integrationNotice.detail}
-                                onDismiss={() => setIntegrationNotice(null)}
-                                title={integrationNotice.title}
-                              />
-                            )}
-                            <AppLinksProvider value={appLinks}>
-                              <Navigation
-                                initialState={initialNavigationState}
-                                onReady={() => {
-                                  destinations.ready();
-                                  recordNavigation();
-                                  hideSplash();
-                                  onFirstFrame();
-                                }}
-                                onStateChange={recordNavigation}
-                                ref={navigationRef}
-                                theme={navigationTheme}
-                              />
-                              <ConnectionPill />
-                            </AppLinksProvider>
-                            <OpenComputerOverlay load={loadOpenComputer} />
-                            {/* Outside the navigator: a Request card on the bar still navigates. */}
-                            <NavigationContainerRefContext value={navigationRef}>
-                              <VoiceOverlay />
-                            </NavigationContainerRefContext>
-                            <IphoneAppsPrompt controller={iphone} />
+                              <HomeNotices controller={iphone} notifications={notifications} />
+                              <AppLinksProvider value={appLinks}>
+                                <Navigation
+                                  initialState={initialNavigationState}
+                                  onReady={() => {
+                                    destinations.ready();
+                                    recordNavigation();
+                                    hideSplash();
+                                    onFirstFrame();
+                                  }}
+                                  onStateChange={recordNavigation}
+                                  ref={navigationRef}
+                                  theme={navigationTheme}
+                                />
+                                <ConnectionPill />
+                              </AppLinksProvider>
+                              <OpenComputerOverlay load={loadOpenComputer} />
+                              {/* Outside the navigator: a Request card on the bar still navigates. */}
+                              <NavigationContainerRefContext value={navigationRef}>
+                                <VoiceOverlay />
+                              </NavigationContainerRefContext>
+                              <IphoneAppsPrompt controller={iphone} />
+                            </AppPopUps>
                           </AndroidOverlayLayer>
                         </NativeLayoutProvider>
                       </SafeAreaProvider>
@@ -962,181 +948,125 @@ function IphoneAppsPrompt(props: { readonly controller: IphoneAppsController }):
   return <IphoneApprovalPrompt controller={props.controller} opensteerFor={opensteerFor} />;
 }
 
+const watchNavigation = (listener: () => void) => navigationRef.addListener("state", listener);
+const sheetOver = (): boolean => {
+  const state = navigationRef.isReady() ? navigationRef.getRootState() : undefined;
+  return state !== undefined && presentedFrom(state) >= 0;
+};
+
+function AppPopUps(props: { readonly children: ReactNode }): ReactNode {
+  const covered = useSyncExternalStore(watchNavigation, sheetOver, sheetOver);
+  return <PopUpProvider covered={covered}>{props.children}</PopUpProvider>;
+}
+
 /** The iPhone stopped sharing, but the Host it was added to could not be told. */
 function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
   const notice = useIphoneAppsState(props.controller).notice;
   const name = useDeploymentName(notice?.deploymentId ?? null);
-  if (notice === null) return null;
-  const words = iphoneNotTold(notice, name ?? notice.deploymentName ?? "your computer");
-  return (
-    <IntegrationNotice
-      detail={words.detail}
-      onDismiss={() => props.controller.dismissNotice()}
-      title={words.title}
-    />
+  useStandingPopUp(
+    "iphone-not-told",
+    notice === null
+      ? null
+      : {
+          ...iphoneNotTold(notice, name ?? notice.deploymentName ?? "your computer"),
+          tone: "failed",
+          onClose: () => props.controller.dismissNotice(),
+        },
   );
+  return null;
+}
+
+/** What came of a link this app was handed, when that is not a screen. */
+interface LinkNotice extends FailureWords {
+  readonly tone: "done" | "failed";
+}
+
+const linkFailed = (detail: string | null): LinkNotice | null =>
+  detail === null ? null : { title: "Couldn’t open that link", detail, tone: "failed" };
+
+function LinkNoticePopUp(props: {
+  readonly notice: LinkNotice | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { notice, onClose } = props;
+  useStandingPopUp("link", notice && { ...notice, onClose });
+  return null;
 }
 
 const selectConnectedNotices = (snapshot: HostSnapshot) => snapshot.deviceConnectedNotices;
 const selectConnectedMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectConnectedProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 
-/** Unobtrusive passing notice shown on your other devices when a new device signs in. */
-function DeviceConnectedNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
+/** What the open Home has to say, over whichever screen is in front. */
+function HomeNotices(props: {
+  readonly controller: IphoneAppsController;
+  readonly notifications: MobileNotifications;
+}): ReactNode {
   const deploymentId = useMobileSelector(selectSelectedDeploymentId);
   const hostClient = useSelectedHostClient();
   if (deploymentId === null || hostClient === null) return null;
   return (
     <>
       <HostedLaunch client={hostClient} />
-      <DeploymentDeviceConnectedNotice
+      <DeviceConnected
         controller={props.controller}
         deploymentId={deploymentId}
         hostClient={hostClient}
+      />
+      <TaskNews
+        deploymentId={deploymentId}
+        hostClient={hostClient}
+        notifications={props.notifications}
       />
     </>
   );
 }
 
-function DeploymentDeviceConnectedNotice(props: {
+/** Tells the person, on each of their other devices, that a new device signed in. */
+function DeviceConnected(props: {
   readonly controller: IphoneAppsController;
   readonly deploymentId: string;
   readonly hostClient: HostClient;
 }): ReactNode {
-  const insets = useSafeAreaInsets();
-  const enrollment = useIphoneAppsState(props.controller).snapshot.enrollment;
-  const notices = useHostSelector(props.hostClient, selectConnectedNotices);
-  const machines = useHostSelector(props.hostClient, selectConnectedMachines);
-  const profiles = useHostSelector(props.hostClient, selectConnectedProfiles);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const visible = visibleDeviceConnectedNotices(notices, null).filter(
-    (entry) =>
-      !isThisPhoneDevice(
-        enrollment,
-        props.deploymentId,
-        machines.find(({ id }) => id === entry.deviceId) ?? { id: entry.deviceId },
-      ),
+  const { controller, deploymentId, hostClient } = props;
+  const reportFailure = useReportFailure();
+  const enrollment = useIphoneAppsState(controller).snapshot.enrollment;
+  const notices = useHostSelector(hostClient, selectConnectedNotices);
+  const machines = useHostSelector(hostClient, selectConnectedMachines);
+  const live = (deviceId: string) => machines.find(({ id }) => id === deviceId);
+  const notice =
+    visibleDeviceConnectedNotices(notices, null).find(
+      ({ deviceId }) =>
+        !isThisPhoneDevice(enrollment, deploymentId, live(deviceId) ?? { id: deviceId }),
+    ) ?? null;
+  const seen = (deviceId: string) =>
+    void dismissDeviceConnectedNotice(hostClient, deviceId)
+      .then(() => hostClient.refresh())
+      .catch(reportFailure("close this notice"));
+  useStandingPopUp(
+    "device-connected",
+    notice && {
+      title: `${notice.name} joined`,
+      detail: "It signed in to your Opensteer.",
+      onClose: () => seen(notice.deviceId),
+      ...(live(notice.deviceId)
+        ? {
+            action: {
+              label: "View",
+              run: () => {
+                seen(notice.deviceId);
+                navigationRef.navigate("SettingsDeviceDetail", {
+                  deploymentId,
+                  machineId: notice.deviceId,
+                });
+              },
+            },
+          }
+        : {}),
+    },
   );
-  const notice = visible[0] ?? null;
-  if (notice === null) return null;
-
-  const dismiss = () => {
-    if (busyId === notice.deviceId) return;
-    setBusyId(notice.deviceId);
-    void dismissDeviceConnectedNotice(props.hostClient, notice.deviceId)
-      .then(() => props.hostClient.refresh().catch(() => undefined))
-      .catch(() => undefined)
-      .finally(() => setBusyId((current) => (current === notice.deviceId ? null : current)));
-  };
-
-  const remove = () => {
-    if (busyId === notice.deviceId) return;
-    const live = machines.find((candidate) => candidate.id === notice.deviceId);
-    const target = live ?? {
-      id: notice.deviceId,
-      device: null,
-      kind: "computer" as const,
-      name: notice.name,
-      ownership: "mine" as const,
-      revocable: true,
-      selfRunnerId: null,
-      status: "online" as const,
-    };
-    confirmRemoveOtherDevice({
-      hostClient: props.hostClient,
-      machine: target,
-      profiles,
-      run: (work) => {
-        setBusyId(notice.deviceId);
-        void work()
-          .then(() => props.hostClient.refresh().catch(() => undefined))
-          .catch(() => undefined)
-          .finally(() => setBusyId((current) => (current === notice.deviceId ? null : current)));
-      },
-    });
-  };
-
-  return (
-    <View
-      style={[
-        styles.linkFailure,
-        {
-          paddingLeft: space[16] + insets.left,
-          paddingRight: space[16] + insets.right,
-          paddingTop: insets.top + space[8],
-        },
-      ]}
-    >
-      <Notice
-        action={{ label: "Remove", onPress: remove }}
-        detail="Signed in to your Opensteer."
-        secondaryAction={{ label: "Dismiss", onPress: dismiss }}
-        title={`${notice.name} connected`}
-        tone="neutral"
-      />
-    </View>
-  );
-}
-
-function IntegrationNotice(props: {
-  readonly detail: string;
-  readonly onDismiss: () => void;
-  readonly title: string;
-}): ReactNode {
-  const insets = useSafeAreaInsets();
-  return (
-    <View
-      style={[
-        styles.linkFailure,
-        {
-          paddingLeft: space[16] + insets.left,
-          paddingRight: space[16] + insets.right,
-          paddingTop: insets.top + space[8],
-        },
-      ]}
-    >
-      <Notice
-        action={{ label: "Dismiss", onPress: props.onDismiss }}
-        detail={props.detail}
-        title={props.title}
-        tone="neutral"
-      />
-    </View>
-  );
-}
-
-/**
- * A link this app was handed and could not act on. It sits above the whole
- * navigator, so it takes the safe area itself rather than borrowing a screen's.
- */
-function LinkFailure(props: {
-  readonly detail: string;
-  readonly onDismiss: () => void;
-}): ReactNode {
-  const insets = useSafeAreaInsets();
-  return (
-    <View
-      style={[
-        styles.linkFailure,
-        {
-          paddingLeft: space[16] + insets.left,
-          paddingRight: space[16] + insets.right,
-          paddingTop: insets.top + space[8],
-        },
-      ]}
-    >
-      <Notice
-        action={{ label: "Dismiss", onPress: props.onDismiss }}
-        detail={props.detail}
-        title="That link could not be opened"
-        tone="neutral"
-      />
-    </View>
-  );
+  return null;
 }
 
 const styles = StyleSheet.create({
   root: { backgroundColor: color.background, flex: 1 },
-  linkFailure: { backgroundColor: color.background, paddingBottom: space[8] },
 });

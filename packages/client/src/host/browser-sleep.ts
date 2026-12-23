@@ -369,7 +369,7 @@ export const browserSleepWords = {
     "Its browser was replaced before it answered, and Opensteer can no longer ask it. Nothing more is sent to this page.",
   removeFromList: "Remove from list",
 
-  dismiss: "Dismiss",
+  dismiss: "Close",
 } as const;
 
 /** What a tab that did not come back as it was says, once. */

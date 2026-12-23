@@ -361,7 +361,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     const receipt = await host.store.database
       .selectFrom("commands")
       .select("createdAt")
-      .where("type", "=", "thread.create")
+      .where("type", "=", "thread.start")
       .where("threadId", "=", task!.id)
       .executeTakeFirstOrThrow();
     expect(receipt.createdAt.getTime()).toBeLessThanOrEqual(task!.createdAt.getTime());
@@ -384,6 +384,8 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     const key = `same-${randomUUID()}`;
     const first = (await createTask("Keyed task", key)) as Created;
     const second = (await createTask("Keyed task", key)) as Created;
+    expect(first, JSON.stringify(first)).toHaveProperty("value");
+    expect(second, JSON.stringify(second)).toHaveProperty("value");
     // The receipt is the same task and Run; its status is read again when answered.
     expect(second.value.structuredContent).toMatchObject({
       taskId: first.value.structuredContent.taskId,
@@ -563,7 +565,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       const receipts = await host.store.database
         .selectFrom("commands")
         .select("id")
-        .where("type", "=", "thread.create")
+        .where("type", "=", "thread.start")
         .where("threadId", "=", task!.id)
         .execute();
       expect(receipts).toHaveLength(1);
@@ -707,6 +709,21 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     // The person disconnects the plugin: its connection ends, and so does the interface it chose.
     await connect(null);
     expect(await active()).toEqual([]);
+    expect(
+      await host.store.database
+        .selectFrom("uiBuilds")
+        .select(["buildId", "activatorConnectionId", "revoked", "previous"])
+        .where("buildId", "in", [web, mobile])
+        .orderBy("buildId")
+        .execute(),
+    ).toEqual(
+      [web, mobile].toSorted().map((buildId) => ({
+        buildId,
+        activatorConnectionId: binding!.id,
+        revoked: true,
+        previous: false,
+      })),
+    );
     const ui = (await testRpcData(host.origin, "ui.get", {} as never, owner())) as {
       platforms: Record<"web" | "mobile", { active: unknown; builds: { buildId: string }[] }>;
     };

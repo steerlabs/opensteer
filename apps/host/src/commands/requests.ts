@@ -924,8 +924,8 @@ export class CommandRequestService {
     if (command.type === "ui.activate") {
       const platform = command.platform === "web" ? "desktop and web" : "phones";
       sentence = command.buildId
-        ? `Review a custom interface for ${platform}`
-        : `Review returning to Standard on ${platform}`;
+        ? `Use a custom interface for ${platform}`
+        : `Use Standard on ${platform}`;
     }
     if (command.type === "iphone.screen.attach") {
       const name =

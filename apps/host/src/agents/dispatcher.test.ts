@@ -14,6 +14,11 @@ import { describe, expect, it, vi } from "vitest";
 import { sealRequestResponse } from "../identity/request-response-vault.js";
 import { HostCommandDispatcher } from "./dispatcher.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
+/** The dispatch's read of left-running work that was told to stop, with none. */
+const nothingToStop = {
+  select: () => ({ where: () => ({ $if: () => ({ execute: async () => [] }) }) }),
+};
+
 describe("HostCommandDispatcher Request responses", () => {
   it("decrypts the sealed response only at Runner dispatch", async () => {
     const vault = new AesGcmSecretVault(
@@ -429,7 +434,7 @@ describe("HostCommandDispatcher model selection", () => {
       }),
     );
   });
-  it("fails a Run whose option value the running engine no longer lists", async () => {
+  it("runs a saved option value the engine no longer lists at its default", async () => {
     const { dispatch, run } = dispatchRun({
       models: [
         {
@@ -448,14 +453,11 @@ describe("HostCommandDispatcher model selection", () => {
         providerId: "openai",
       },
     });
-    await expect(run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "Model option effort is not available for GPT-5.5; it takes low, high",
-    });
-    expect(dispatch).not.toHaveBeenCalled();
+    await run();
+    expect(dispatchedSelection(dispatch).options).toEqual({});
   });
   it("rechecks the Home model restriction even when the Runner still offers the model", async () => {
-    const { dispatch, run, inspectHarnesses } = dispatchRun({
+    const { dispatch, run } = dispatchRun({
       models: [
         {
           displayName: "GPT-6",
@@ -472,10 +474,9 @@ describe("HostCommandDispatcher model selection", () => {
       disposition: "failed",
       message: "This model is disabled in AI settings.",
     });
-    expect(inspectHarnesses).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
-  it("fails a Run whose model the running engine no longer lists", async () => {
+  it("passes a model the running engine no longer lists to it as saved", async () => {
     const { dispatch, run } = dispatchRun({
       models: [
         {
@@ -488,15 +489,13 @@ describe("HostCommandDispatcher model selection", () => {
       ],
       modelSelection: {
         modelId: "gpt-5.5",
-        options: {},
+        nativeModelId: "stale-endpoint",
+        options: { effort: "high" },
         providerId: "openai",
       },
     });
-    await expect(run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "The selected model is no longer available in this AI engine.",
-    });
-    expect(dispatch).not.toHaveBeenCalled();
+    await run();
+    expect(dispatchedSelection(dispatch)).toMatchObject({ modelId: "gpt-5.5", options: {} });
   });
   it("fails before dispatch when defaults plus carried legacy options exceed the wire limit", async () => {
     const legacy = Object.fromEntries(
@@ -1019,6 +1018,11 @@ describe("HostCommandDispatcher model selection", () => {
       expect(command.context.plugins.versions).toEqual(largeInventory);
     });
   });
+  function dispatchedSelection(dispatch: ReturnType<typeof dispatchRun>["dispatch"]) {
+    const sent = dispatch.mock.calls[0]?.[0];
+    if (sent?.type !== "run.execute") throw new Error("Expected a Run dispatch");
+    return sent.context.modelSelection;
+  }
   function dispatchRun(input: {
     readonly agentsOffAtSend?: boolean;
     readonly allowedModels?: { providerId: string; modelId?: string }[];
@@ -1127,6 +1131,7 @@ describe("HostCommandDispatcher model selection", () => {
           }),
           selectFrom: () => ({
             selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
+            ...nothingToStop,
           }),
         },
         admitExecution: async () => {
@@ -1300,6 +1305,7 @@ describe("HostCommandDispatcher run planning", () => {
           ],
         } as never,
         store: {
+          database: { selectFrom: () => nothingToStop },
           admitExecution: async () => ({ agentConnection: null, mode: "full-access" }),
           acquireExecutionBinding: async () => ({
             bindingGeneration: 2,
@@ -1429,7 +1435,7 @@ describe("HostCommandDispatcher run planning", () => {
       expect(sent.context).not.toHaveProperty("agentControl");
     },
   );
-  it("reuses a cached ready catalog on dispatch without inspecting and refreshes once on model mismatch", async () => {
+  it("reuses a cached ready catalog on dispatch without inspecting and refreshes once when it says no", async () => {
     for (const scenario of ["cache-hit", "stale-cache-refresh"] as const) {
       const dispatch = vi.fn(async () => undefined);
       const inspectHarnesses = vi.fn(async (..._args: unknown[]) => [
@@ -1464,9 +1470,10 @@ describe("HostCommandDispatcher run planning", () => {
         harnessInstanceId,
         models: [
           {
-            displayName: scenario === "cache-hit" ? "GPT-5" : "Old Model",
+            displayName: "GPT-5",
             isDefault: true,
-            modelId: scenario === "cache-hit" ? "gpt-5" : "old-model",
+            modelId: "gpt-5",
+            ...(scenario === "cache-hit" ? {} : { unavailableReason: "Set its context length" }),
             options: [],
             providerId: "openai",
           },
@@ -1499,6 +1506,7 @@ describe("HostCommandDispatcher run planning", () => {
           inspectHarnesses,
         } as never,
         store: {
+          database: { selectFrom: () => nothingToStop },
           acquireExecutionBinding: async () => ({
             bindingGeneration: 1,
             continuationEvent: null,

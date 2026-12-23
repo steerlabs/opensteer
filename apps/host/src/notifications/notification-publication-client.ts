@@ -12,7 +12,7 @@ import { z } from "zod";
 import {
   buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
-  buildMobileNeedsYouDeepLink,
+  buildMobileAskDeepLink,
 } from "@opensteer/core";
 import type { NotificationPreviewService } from "./notification-preview-service.js";
 import { sealNotificationPreview } from "./notification-preview.js";
@@ -99,7 +99,7 @@ export class NotificationPublicationClient {
       entry.kind === "device-connected"
         ? buildMobileDevicesDeepLink(this.#deploymentId)
         : entry.threadId === null
-          ? buildMobileNeedsYouDeepLink(
+          ? buildMobileAskDeepLink(
               this.#deploymentId,
               entry.kind === "request-opened" ? entry.requestId : null,
             )
@@ -125,8 +125,7 @@ export class NotificationPublicationClient {
         plaintext: {
           version: 1,
           title: plainTextExcerpt(entry.title, notificationTitleMaxCharacters) ?? "Opensteer",
-          body:
-            plainTextExcerpt(entry.body, notificationBodyMaxCharacters) ?? "Opensteer needs you.",
+          body: plainTextExcerpt(entry.body, notificationBodyMaxCharacters) ?? "Input needed",
         },
         context: {
           deploymentId: this.#deploymentId,

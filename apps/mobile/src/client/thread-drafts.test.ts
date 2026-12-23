@@ -1,7 +1,9 @@
 import { clientLoginId, clientScopeKey } from "@opensteer/client/connections";
+import type { StoredMessage } from "@opensteer/client/host";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import {
   BrowserPageContentPartSchema,
+  createId,
   ModelSelectionSchema,
   PlaceContentPartSchema,
 } from "@opensteer/core";
@@ -12,6 +14,7 @@ import {
   sameDraftSummary,
   threadDraftKey,
   threadDraftRevision,
+  type ThreadDraftStore,
 } from "./thread-drafts.js";
 
 const filePath = "/private/drafts.json";
@@ -58,6 +61,54 @@ function open(privateFiles: MemoryPrivateFilesystem = new FlakyFilesystem()) {
   };
 }
 
+const scopeOf = (viewerId: string, login = "login") => ({
+  authorityKey: "host",
+  deploymentId,
+  viewerId,
+  loginId: clientLoginId(login),
+});
+const scope = scopeOf(userId);
+/** What an earlier release had in flight here, as the outbox takes it over. */
+const inFlight = async (drafts: ThreadDraftStore, viewerId = userId) =>
+  (await drafts.legacyMessages.load(scopeOf(viewerId))).map(({ command }) => command);
+/** A new task on its way or refused, as the outbox holds it. */
+const startRow = (
+  revision: { readonly text: string; readonly key?: string },
+  extra: Partial<Extract<StoredMessage["command"], { type: "thread.start" }>> = {},
+): StoredMessage => ({
+  localId: revision.key ?? "start",
+  createdAt: new Date().toISOString(),
+  order: 1,
+  phase: "restoring",
+  attempted: false,
+  command: {
+    type: "thread.start",
+    idempotencyKey: revision.key ?? "start",
+    environmentId,
+    execution,
+    content: [{ type: "text", text: revision.text }],
+    ...extra,
+  } as StoredMessage["command"],
+});
+const environmentId = createId("environment");
+const execution = {
+  accessMode: "approval-required" as const,
+  harnessInstanceId: createId("harnessInstance"),
+  modelSelection: ModelSelectionSchema.parse({
+    modelId: "model-1",
+    options: {},
+    providerId: "provider-1",
+  }),
+};
+const pick = {
+  selection: {
+    environmentId,
+    harnessInstanceId: execution.harnessInstanceId,
+    modelSelection: execution.modelSelection,
+  },
+  accessMode: execution.accessMode,
+};
+
 describe("createThreadDraftStore", () => {
   it("shows the latest edit to a remounted composer while disk writes are waiting", async () => {
     const ready = Promise.withResolvers<void>();
@@ -81,12 +132,6 @@ describe("createThreadDraftStore", () => {
 
   it("keeps the queued message's places beside the draft's own, and refuses only another quote", async () => {
     const { drafts } = open();
-    const scope = {
-      authorityKey: "host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("login"),
-    };
     const firstQuote = "msg_0192f4a1-1111-4000-8000-000000000001";
     const draftQuote = "msg_0192f4a1-2222-4000-8000-000000000002";
     await drafts.writeDraft(deploymentId, userId, threadId, "current draft");
@@ -113,7 +158,7 @@ describe("createThreadDraftStore", () => {
             { type: "text", text: "queued" },
             { ...page, tabId },
           ],
-        },
+        } as StoredMessage["command"],
       });
     await expect(restore(firstQuote, page.tabId)).resolves.toBe("occupied");
     expect(drafts.readDraft(deploymentId, userId, threadId)).toMatchObject({
@@ -130,48 +175,87 @@ describe("createThreadDraftStore", () => {
     });
   });
 
-  it("restores a refused first message atomically and retains a start that has been replayed", async () => {
+  it("puts a refused new task back in Home's draft in one write, its pick and places with it", async () => {
     const privateFiles = new FlakyFilesystem();
     const { drafts } = open(privateFiles);
-    const scope = {
-      authorityKey: "host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("login"),
-    };
     const key = newTaskDraftKey("home");
-    const held = {
-      idempotencyKey: "held-first",
-      ownerScope: clientScopeKey(scope)!,
-      threadId: key,
-      text: referenced,
-      places: [page],
-    };
-    await drafts.claimTaskStart(deploymentId, userId, key, held);
+    const row = startRow({ text: referenced });
+    const content = [...row.command.content, page];
+    const refused = { ...row, command: { ...row.command, content } } as StoredMessage;
     privateFiles.failWrites = true;
-    await expect(
-      drafts.restoreRefusedTaskStart(scope, key, held.idempotencyKey, () => true),
-    ).rejects.toThrow();
+    await expect(drafts.restoreMessage(scope, refused)).rejects.toThrow();
     const reopened = open(privateFiles).drafts;
     await reopened.load();
-    expect(reopened.readTaskStart(deploymentId, userId, key)).toMatchObject(held);
     expect(reopened.readDraft(deploymentId, userId, key)).toBeNull();
     privateFiles.failWrites = false;
-    await expect(
-      reopened.restoreRefusedTaskStart(scope, key, held.idempotencyKey, () => true),
-    ).resolves.toBe(true);
+    await expect(reopened.restoreMessage(scope, refused)).resolves.toBe("restored");
     expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
-      text: referenced,
+      pick,
       places: [page],
+      text: referenced,
     });
-    expect(reopened.readTaskStart(deploymentId, userId, key)).toBeNull();
+    // Told twice, it is there once, and the pick made since is the one that stands.
+    const next = { ...pick, accessMode: "auto" as const };
+    await reopened.writePick(deploymentId, userId, key, next, pick);
+    await expect(reopened.restoreMessage(scope, refused)).resolves.toBe("restored");
+    expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
+      pick: next,
+      text: referenced,
+    });
+  });
 
-    await reopened.claimTaskStart(deploymentId, userId, key, held);
-    await expect(reopened.replayTaskStart(scope, key, held.idempotencyKey)).resolves.toBe(true);
+  it("keeps a pick with its draft over a restart, apart from what the draft says", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    await drafts.writePick(deploymentId, userId, threadId, pick, undefined);
+    // Alone it is kept, but nothing is written yet.
+    expect([...drafts.readDraftSummary(deploymentId, userId).threadIds]).toEqual([]);
+    await drafts.writeDraft(deploymentId, userId, threadId, "Use this one");
+    const revision = threadDraftRevision(drafts.readDraft(deploymentId, userId, threadId))!;
+    const relaunched = open(privateFiles).drafts;
+    await relaunched.load();
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.pick).toEqual(pick);
+
+    // A pick from an older screen changes nothing, and none of them is a new revision.
+    const next = { ...pick, accessMode: "auto" as const };
+    await relaunched.writePick(deploymentId, userId, threadId, next, undefined);
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.pick).toEqual(pick);
+    await relaunched.writePick(deploymentId, userId, threadId, next, pick);
+    expect(threadDraftRevision(relaunched.readDraft(deploymentId, userId, threadId))).toBe(
+      revision,
+    );
+    // Picked again after Send read it, it is the next message's.
+    await expect(relaunched.consume(deploymentId, userId, threadId, revision, pick)).resolves.toBe(
+      true,
+    );
+    expect(relaunched.readDraft(deploymentId, userId, threadId)).toMatchObject({
+      pick: next,
+      text: "",
+    });
+  });
+
+  it("clears only the revision that was sent, only once that is written down", async () => {
+    const privateFiles = new FlakyFilesystem();
+    const { drafts } = open(privateFiles);
+    await drafts.load();
+    await drafts.writeDraft(deploymentId, userId, threadId, "send me");
+    const revision = threadDraftRevision(drafts.readDraft(deploymentId, userId, threadId))!;
+    await drafts.bindSend(scope, threadId, revision);
+    // The outbox may hold it already, so no other sign-in sends the same words again.
+    await expect(drafts.bindSend(scopeOf(userId, "another"), threadId, revision)).rejects.toThrow(
+      /another sign-in/u,
+    );
+    privateFiles.failWrites = true;
     await expect(
-      reopened.restoreRefusedTaskStart(scope, key, held.idempotencyKey, () => true),
-    ).resolves.toBe(false);
-    expect(reopened.readTaskStart(deploymentId, userId, key)).toMatchObject(held);
+      drafts.consume(deploymentId, userId, threadId, revision, undefined),
+    ).rejects.toThrow(/no space/u);
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("send me");
+    privateFiles.failWrites = false;
+    await drafts.writeDraft(deploymentId, userId, threadId, "send me too");
+    await expect(drafts.consume(deploymentId, userId, threadId, revision, undefined)).resolves.toBe(
+      false,
+    );
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("send me too");
   });
 
   it("never exposes one signed-in user's draft or pending work to another", async () => {
@@ -179,14 +263,8 @@ describe("createThreadDraftStore", () => {
     await drafts.load();
     await drafts.writeDraft(deploymentId, userId, otherThreadId, "private draft");
     await drafts.writeDraftPlaces(deploymentId, userId, otherThreadId, [page]);
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:private",
-      text: "private message",
-      threadId,
-    });
 
     expect(drafts.readDraft(deploymentId, otherUserId, otherThreadId)).toBeNull();
-    expect(drafts.readTaskStart(deploymentId, otherUserId, threadId)).toBeNull();
   });
 
   it("keeps the places put on a draft through edits and a restart, until they are removed or sent", async () => {
@@ -212,26 +290,9 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, threadId)).toBeNull();
 
     await relaunched.writeDraftPlaces(deploymentId, userId, threadId, [page]);
-    await relaunched.claimTaskStart(deploymentId, userId, threadId, {
-      places: [page],
-      idempotencyKey: "message:page",
-      text: "Which is cheapest?",
-      threadId,
-    });
+    const revision = threadDraftRevision(relaunched.readDraft(deploymentId, userId, threadId))!;
+    await relaunched.consume(deploymentId, userId, threadId, revision, undefined);
     expect(relaunched.readDraft(deploymentId, userId, threadId)).toBeNull();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.places).toEqual([page]);
-  });
-
-  it("starts a task from its places alone", async () => {
-    const { drafts } = open();
-    await drafts.load();
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:places",
-      places: [phone],
-      text: "",
-      threadId,
-    });
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)?.places).toEqual([phone]);
   });
 
   it("reads a draft's single page and a held message's page, saved by an earlier release, as places", async () => {
@@ -263,9 +324,7 @@ describe("createThreadDraftStore", () => {
     const draft = drafts.readDraft(deploymentId, userId, threadId)!;
     expect(draft).toMatchObject({ places: [page], text: "About this" });
     expect(draft).not.toHaveProperty("page");
-    const held = drafts.readTaskStart(deploymentId, userId, otherThreadId)!;
-    expect(held.places).toEqual([page]);
-    expect(held).not.toHaveProperty("browserPage");
+    expect(await inFlight(drafts)).toMatchObject([{ content: [page] }]);
     // The next write keeps only the new field.
     await drafts.writeDraft(deploymentId, userId, threadId, "About these");
     const saved = new TextDecoder().decode((await privateFiles.readFile(filePath, 1_000_000))!);
@@ -274,89 +333,96 @@ describe("createThreadDraftStore", () => {
     expect(JSON.parse(saved).drafts[draftKey].places).toEqual([page]);
   });
 
-  it("brings back the exact command a killed app was sending, key and all", async () => {
-    const { drafts, privateFiles } = open();
-    await drafts.load();
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:abc",
-      text: referenced,
-      threadId,
-    });
-
-    const relaunched = open(privateFiles).drafts;
-    await relaunched.load();
-
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toEqual({
-      createdAt: "2026-09-14T12:00:00.000Z",
-      delivery: "queue",
-      idempotencyKey: "message:abc",
-      text: referenced,
-      threadId,
-      userId,
-    });
-  });
-
-  it("replays the canonical quote target and rejects a changed quote under the same key", async () => {
-    const { drafts, privateFiles } = open();
-    await drafts.load();
-    const command = {
-      idempotencyKey: "message:quoted",
-      quotedMessageId: "msg_0192f4a1-4444-4000-8000-000000000004",
-      text: "Answer this update",
-      threadId,
+  it("moves what an earlier release had in flight to the outbox, every field as it was sent", async () => {
+    const files = [
+      { type: "artifact", artifactId: "att-first", name: "a.png", mediaType: "image/png" },
+      { type: "artifact", artifactId: "att-second", name: "b.txt", mediaType: "text/plain" },
+    ];
+    const createdAt = "2026-09-14T11:00:00.000Z";
+    const start = {
+      accessMode: "full-access",
+      environmentId,
+      folder: "/Users/person/acme",
+      generateTitle: true,
+      harnessInstanceId: execution.harnessInstanceId,
+      idempotencyKey: "thread:saved",
+      modelSelection: execution.modelSelection,
+      title: "Saved task",
     };
-    await drafts.claimTaskStart(deploymentId, userId, threadId, command);
-
-    const relaunched = open(privateFiles).drafts;
-    await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toMatchObject(command);
-    await expect(relaunched.claimTaskStart(deploymentId, userId, threadId, command)).resolves.toBe(
-      undefined,
-    );
-    await expect(
-      relaunched.claimTaskStart(deploymentId, userId, threadId, {
-        ...command,
-        quotedMessageId: "msg_0192f4a1-5555-4000-8000-000000000005",
+    const home = newTaskDraftKey("home");
+    const saved = (command: object) => ({ createdAt, userId, ...command });
+    const quotedMessageId = "msg_0192f4a1-4444-4000-8000-000000000004";
+    const privateFiles = new MemoryPrivateFilesystem();
+    const write = (pending: Record<string, object>) =>
+      privateFiles.writeFileAtomic(
+        filePath,
+        JSON.stringify({ drafts: {}, pending, schemaVersion: 4 }),
+      );
+    await write({
+      [`${deploymentId}:${userId}:${threadId}`]: saved({
+        attachments: files,
+        compaction: "compactFirst",
+        idempotencyKey: "message:abc",
+        localUris: ["file:///private/drafts/photo.draft", null],
+        quotedMessageId,
+        text: referenced,
+        threadId,
       }),
-    ).rejects.toThrow(/awaiting acknowledgement/u);
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toMatchObject(command);
-  });
-
-  it("replays attachment order with the original send after a restart and rejects a changed retry", async () => {
-    const { drafts, privateFiles } = open();
+      [`${deploymentId}:${userId}:${home}`]: saved({
+        idempotencyKey: "message:unmade",
+        start,
+        text: "Plan the trip",
+        threadId: home,
+      }),
+    });
+    const { drafts } = open(privateFiles);
     await drafts.load();
-    const first = {
-      type: "artifact" as const,
-      artifactId: "att-first",
-      name: "first.png",
-      mediaType: "image/png",
-      sizeBytes: 12,
-    };
-    const second = {
-      type: "artifact" as const,
-      artifactId: "att-second",
-      name: "second.txt",
-      mediaType: "text/plain",
-      sizeBytes: 8,
-    };
-    const command = {
-      attachments: [first, second],
-      idempotencyKey: "message:with-files",
-      localUris: ["file:///private/drafts/photo.draft", null],
-      text: "compare these",
-      threadId,
-    };
-    await drafts.claimTaskStart(deploymentId, userId, threadId, command);
+    const rows = await drafts.legacyMessages.load(scope);
+    expect(rows[0]?.localAttachmentUris).toEqual(["file:///private/drafts/photo.draft", null]);
+    expect(rows.map(({ command }) => command)).toEqual([
+      {
+        type: "thread.sendMessage",
+        compaction: "compactFirst",
+        content: [{ type: "text", text: referenced }, ...files],
+        delivery: "queue",
+        idempotencyKey: "message:abc",
+        quotedMessageId,
+        threadId,
+      },
+      {
+        type: "thread.start",
+        content: [{ type: "text", text: "Plan the trip" }],
+        environmentId,
+        execution: {
+          accessMode: "full-access",
+          harnessInstanceId: execution.harnessInstanceId,
+          modelSelection: execution.modelSelection,
+        },
+        folder: "/Users/person/acme",
+        idempotencyKey: "message:unmade",
+      },
+    ]);
+    expect(await inFlight(drafts, otherUserId)).toEqual([]);
+    await drafts.legacyMessages.remove(scope, "message:abc");
     const relaunched = open(privateFiles).drafts;
     await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toMatchObject(command);
-    await expect(
-      relaunched.claimTaskStart(deploymentId, userId, threadId, {
-        ...command,
-        attachments: [second, first],
+    expect(await inFlight(relaunched)).toHaveLength(1);
+
+    // The Host had made this one's task: only its first message is still owed.
+    await write({
+      [`${deploymentId}:${userId}:${home}`]: saved({
+        idempotencyKey: "message:made",
+        start,
+        startedThreadId: otherThreadId,
+        text: "Plan the trip",
+        threadId: home,
       }),
-    ).rejects.toThrow(/awaiting acknowledgement/);
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toMatchObject(command);
+    });
+    const made = open(privateFiles).drafts;
+    await made.load();
+    expect(await inFlight(made)).toEqual([
+      expect.objectContaining({ type: "thread.sendMessage", threadId: otherThreadId }),
+    ]);
   });
 
   it("does not expose unattributed version two state to either signed-in user", async () => {
@@ -384,105 +450,10 @@ describe("createThreadDraftStore", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
-    expect(drafts.readDraft(deploymentId, otherUserId, threadId)).toBeNull();
-    expect(drafts.readTaskStart(deploymentId, otherUserId, threadId)).toBeNull();
-  });
-
-  it("clears the draft when the command that carries it is claimed", async () => {
-    const { drafts } = open();
-    await drafts.load();
-    await drafts.writeDraft(deploymentId, userId, threadId, "send me");
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:abc",
-      text: "send me",
-      threadId,
-    });
-
-    expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
-  });
-
-  it("keeps typing out of the command in flight", async () => {
-    const { drafts } = open();
-    await drafts.load();
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:abc",
-      text: "send me",
-      threadId,
-    });
-    await drafts.writeDraft(deploymentId, userId, threadId, "and another thing");
-
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)?.text).toBe("send me");
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("and another thing");
-  });
-
-  it("refuses a claim it could not write, so no key is used that the disk never saw", async () => {
-    const privateFiles = new FlakyFilesystem();
-    const { drafts } = open(privateFiles);
-    await drafts.load();
-    await drafts.writeDraft(deploymentId, userId, threadId, "send me");
-    privateFiles.failWrites = true;
-
-    await expect(
-      drafts.claimTaskStart(deploymentId, userId, threadId, {
-        idempotencyKey: "message:abc",
-        text: "send me",
-        threadId,
-      }),
-    ).rejects.toThrow(/no space/u);
-
-    // Nothing was claimed, and the draft the person typed is still theirs.
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("send me");
-  });
-
-  it("retains an unacknowledged command when clearing it cannot reach disk", async () => {
-    const privateFiles = new FlakyFilesystem();
-    const { drafts } = open(privateFiles);
-    await drafts.load();
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:original",
-      text: "keep me",
-      threadId,
-    });
-    privateFiles.failWrites = true;
-    await expect(drafts.clearTaskStart(deploymentId, userId, threadId)).rejects.toThrow(
-      /no space/u,
-    );
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)?.idempotencyKey).toBe(
-      "message:original",
-    );
-    privateFiles.failWrites = false;
-    await drafts.writeDraft(deploymentId, userId, otherThreadId, "later edit");
-    const relaunched = open(privateFiles).drafts;
-    await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.idempotencyKey).toBe(
-      "message:original",
-    );
-  });
-
-  it("serializes competing claims without replacing an unacknowledged key", async () => {
-    const { drafts, privateFiles } = open();
-    await drafts.load();
-    const results = await Promise.allSettled([
-      drafts.claimTaskStart(deploymentId, userId, threadId, {
-        idempotencyKey: "message:first",
-        text: "first",
-        threadId,
-      }),
-      drafts.claimTaskStart(deploymentId, userId, threadId, {
-        idempotencyKey: "message:second",
-        text: "second",
-        threadId,
-      }),
-    ]);
-    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
-    const relaunched = open(privateFiles).drafts;
-    await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.idempotencyKey).toBe(
-      "message:first",
-    );
+    for (const viewer of [userId, otherUserId]) {
+      expect(drafts.readDraft(deploymentId, viewer, threadId)).toBeNull();
+      expect(await inFlight(drafts, viewer)).toEqual([]);
+    }
   });
 
   it("retries a failed draft save, then says it is unsaved and keeps the words until one lands", async () => {
@@ -540,42 +511,6 @@ describe("createThreadDraftStore", () => {
     const relaunched = open(privateFiles).drafts;
     await relaunched.load();
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toBe("two");
-  });
-
-  it("never hands one Thread's command to another", async () => {
-    const { drafts, privateFiles } = open();
-    await drafts.load();
-    await drafts.claimTaskStart(deploymentId, userId, threadId, {
-      idempotencyKey: "message:abc",
-      text: "send me",
-      threadId,
-    });
-
-    expect(drafts.readTaskStart(deploymentId, userId, otherThreadId)).toBeNull();
-    expect(
-      drafts.readTaskStart("dep_0192f4a1-9999-4000-8000-000000000009", userId, threadId),
-    ).toBeNull();
-
-    // A file that files a command under the wrong Thread is not this Thread's
-    // message, whatever it says.
-    privateFiles.put(
-      filePath,
-      JSON.stringify({
-        drafts: {},
-        pending: {
-          [`${deploymentId}:${threadId}`]: {
-            createdAt: "2026-09-14T12:00:00.000Z",
-            idempotencyKey: "message:abc",
-            text: "send me",
-            threadId: otherThreadId,
-          },
-        },
-        schemaVersion: 2,
-      }),
-    );
-    const relaunched = open(privateFiles).drafts;
-    await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)).toBeNull();
   });
 
   it("never loses a draft to a newer one", async () => {
@@ -648,32 +583,14 @@ describe("createThreadDraftStore", () => {
 describe("new-task drafts", () => {
   const first = "0192f4a1-7777-4000-8000-000000000007";
   const second = "0192f4a1-8888-4000-8000-000000000008";
-  const start = {
-    accessMode: "full-access",
-    environmentId: "env-1",
-    harnessInstanceId: "harness-1",
-    idempotencyKey: "thread:saved",
-    modelSelection: ModelSelectionSchema.parse({
-      modelId: "model-1",
-      options: {},
-      providerId: "provider-1",
-    }),
-    title: "Saved task",
-  } as const;
   const summary = (store: ReturnType<typeof open>["drafts"]) =>
     store.readDraftSummary(deploymentId, userId);
 
   it("keeps the Linux target through a relaunch and a refused send, but never another draft", async () => {
     const { drafts, privateFiles } = open();
     await drafts.load();
-    const scope = {
-      authorityKey: "host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("login"),
-    };
     const key = newTaskDraftKey("home");
-    const target = { environmentId: start.environmentId, scope: clientScopeKey(scope)! };
+    const target = { environmentId, scope: clientScopeKey(scope)! };
     await drafts.writeDraft(deploymentId, userId, key, referenced);
     const before = threadDraftRevision(drafts.readDraft(deploymentId, userId, key));
     await drafts.writeWorkspaceTarget(deploymentId, userId, key, target);
@@ -684,30 +601,11 @@ describe("new-task drafts", () => {
     expect(reopened.readDraft(deploymentId, userId, key)?.workspaceTarget).toEqual(target);
     expect(reopened.readDraft(deploymentId, otherUserId, key)).toBeNull();
     expect(reopened.readDraft("other", userId, key)).toBeNull();
-    const command = {
-      start,
-      ownerScope: target.scope,
-      idempotencyKey: "task:new",
-      text: referenced,
-      threadId: key,
-      places: [page],
-    };
-    for (const other of [
-      { ...command, ownerScope: "different login" },
-      { ...command, start: { ...start, environmentId: "home" } },
-    ]) {
-      await expect(reopened.claimTaskStart(deploymentId, userId, key, other)).rejects.toThrow(
-        "The saved draft changed",
-      );
-    }
-    await reopened.claimTaskStart(deploymentId, userId, key, command);
-    expect(reopened.readDraft(deploymentId, userId, key)).toBeNull();
-    expect(
-      await reopened.restoreRefusedTaskStart(scope, key, command.idempotencyKey, () => true),
-    ).toBe(true);
+    // Edit puts an earlier task's words above these; the computer chosen for the draft stands.
+    await reopened.restoreMessage(scope, startRow({ text: "Refused before" }));
     expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
       workspaceTarget: target,
-      text: referenced,
+      text: `Refused before\n\n${referenced}`,
       places: [page],
     });
     await reopened.discardDraft(deploymentId, userId, key);
@@ -730,24 +628,45 @@ describe("new-task drafts", () => {
         status: "staged",
       },
     ]);
-    await drafts.claimTaskStart(deploymentId, userId, newTaskDraftKey(second), {
-      idempotencyKey: "pending-old",
-      text: "Obsolete pending",
-      threadId: newTaskDraftKey(second),
-      localUris: ["file:///pending-old"],
-      attachments: [
-        { type: "artifact", artifactId: "art_old", mediaType: "image/png", name: "old.png" },
-      ],
-      start,
-    });
-    await drafts.claimTaskStart(deploymentId, userId, newTaskDraftKey("home"), {
-      idempotencyKey: "pending-home",
-      text: "Held home",
-      threadId: newTaskDraftKey("home"),
-      start,
-    });
     await drafts.writeDraft(deploymentId, userId, newTaskDraftKey("home"), "Home words");
     await drafts.writeDraft(deploymentId, userId, threadId, "Task reply");
+    // An earlier release had two new tasks in flight, one from a draft nothing can reach any more.
+    const held = (draftId: string, message: object) => ({
+      [`${deploymentId}:${userId}:${newTaskDraftKey(draftId)}`]: {
+        createdAt: "2026-09-14T11:00:00.000Z",
+        start: {
+          accessMode: "full-access",
+          environmentId,
+          harnessInstanceId: execution.harnessInstanceId,
+          idempotencyKey: "thread:saved",
+          modelSelection: execution.modelSelection,
+          title: "Saved task",
+        },
+        text: "Held",
+        threadId: newTaskDraftKey(draftId),
+        userId,
+        ...message,
+      },
+    });
+    const file = JSON.parse(
+      new TextDecoder().decode((await privateFiles.readFile(filePath, 10 * 1024 * 1024))!),
+    );
+    await privateFiles.writeFileAtomic(
+      filePath,
+      JSON.stringify({
+        ...file,
+        pending: {
+          ...held(second, {
+            attachments: [
+              { type: "artifact", artifactId: "art_old", mediaType: "image/png", name: "old.png" },
+            ],
+            idempotencyKey: "pending-old",
+            localUris: ["file:///pending-old"],
+          }),
+          ...held("home", { idempotencyKey: "pending-home" }),
+        },
+      }),
+    );
     const forgetDraftFiles = vi.fn();
     const relaunched = createThreadDraftStore({
       filePath,
@@ -759,11 +678,10 @@ describe("new-task drafts", () => {
     expect(relaunched.readDraft(deploymentId, userId, newTaskDraftKey("home"))?.text).toBe(
       "Home words",
     );
-    expect(
-      relaunched.readTaskStart(deploymentId, userId, newTaskDraftKey("home"))?.idempotencyKey,
-    ).toBe("pending-home");
+    expect((await inFlight(relaunched)).map(({ idempotencyKey }) => idempotencyKey)).toEqual([
+      "pending-home",
+    ]);
     expect(relaunched.readDraft(deploymentId, userId, newTaskDraftKey(first))).toBeNull();
-    expect(relaunched.readTaskStart(deploymentId, userId, newTaskDraftKey(second))).toBeNull();
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toBe("Task reply");
     expect(forgetDraftFiles.mock.calls).toEqual([
       [{ deploymentId, userId, kind: "new-task", draftId: first }, ["file:///draft-old"]],
@@ -813,21 +731,6 @@ describe("new-task drafts", () => {
     expect(changed).toHaveBeenCalledOnce();
     unsubscribe();
     expect([...drafts.readDraftSummary(deploymentId, userId).threadIds]).toEqual([]);
-  });
-
-  it("leaves a message in flight alone when its draft is discarded", async () => {
-    const { drafts } = open();
-    await drafts.load();
-    const key = newTaskDraftKey(first);
-    await drafts.claimTaskStart(deploymentId, userId, key, {
-      idempotencyKey: "message:held",
-      start,
-      text: "Held",
-      threadId: key,
-    });
-    await drafts.writeDraft(deploymentId, userId, key, "Typed after");
-    await drafts.discardDraft(deploymentId, userId, key);
-    expect(drafts.readTaskStart(deploymentId, userId, key)?.idempotencyKey).toBe("message:held");
   });
 
   it("shows the sidebar nothing new for a keystroke or another reader", async () => {
@@ -895,27 +798,7 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    const pending = drafts.readTaskStart(deploymentId, userId, threadId);
-    expect(pending).toEqual({
-      createdAt: heldSteer.createdAt,
-      delivery: "queue",
-      idempotencyKey: heldSteer.messageIdempotencyKey,
-      text: heldSteer.text,
-      threadId,
-      userId,
-    });
-    // The words are the message now; showing them in the field too would
-    // invite sending them twice.
-    expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
-
-    if (pending === null) throw new Error("The held message was not carried over.");
-    const recovered = await drafts.legacyMessages.load({
-      authorityKey: "old-host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("reviewing-login"),
-    });
-    expect(recovered.map((entry) => entry.command)).toEqual([
+    expect(await inFlight(drafts)).toEqual([
       {
         content: [{ text: heldSteer.text, type: "text" }],
         delivery: "queue",
@@ -924,6 +807,9 @@ describe("a draft file from the release that steered approvals", () => {
         type: "thread.sendMessage",
       },
     ]);
+    // The words are the message now; showing them in the field too would
+    // invite sending them twice.
+    expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
   });
 
   it("never keeps the approval decision, on disk or anywhere it could be replayed", async () => {
@@ -939,14 +825,12 @@ describe("a draft file from the release that steered approvals", () => {
     expect(saved).not.toContain(heldSteer.idempotencyKey);
     expect(saved).not.toContain(requestId);
     expect(saved).not.toContain(heldSteer.optionId);
-    expect(drafts).not.toHaveProperty("readTaskStartSteer");
-    expect(drafts).not.toHaveProperty("claimTaskStartSteer");
 
     const relaunched = open(privateFiles).drafts;
     await relaunched.load();
-    expect(relaunched.readTaskStart(deploymentId, userId, threadId)?.idempotencyKey).toBe(
-      heldSteer.messageIdempotencyKey,
-    );
+    expect(await inFlight(relaunched)).toMatchObject([
+      { idempotencyKey: heldSteer.messageIdempotencyKey },
+    ]);
   });
 
   it("brings the same message back if the app is closed before the upgrade is saved", async () => {
@@ -956,9 +840,8 @@ describe("a draft file from the release that steered approvals", () => {
     const second = open(privateFiles).drafts;
     await second.load();
 
-    expect(second.readTaskStart(deploymentId, userId, threadId)).toEqual(
-      first.readTaskStart(deploymentId, userId, threadId),
-    );
+    expect(await inFlight(second)).toHaveLength(1);
+    expect(await inFlight(second)).toEqual(await inFlight(first));
   });
 
   it("keeps words typed after the held message in the draft", async () => {
@@ -969,7 +852,7 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)?.text).toBe(heldSteer.text);
+    expect(await inFlight(drafts)).toMatchObject([{ content: [{ text: heldSteer.text }] }]);
     expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("newer draft");
   });
 
@@ -1002,7 +885,7 @@ describe("a draft file from the release that steered approvals", () => {
 
     // Sent alone they would lose what they were meant to go with, so nothing
     // is owed and the draft stays as it was.
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
+    expect(await inFlight(drafts)).toEqual([]);
     expect(drafts.readDraft(deploymentId, userId, threadId)).toEqual({
       attachments,
       quote,
@@ -1024,7 +907,7 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await expect(drafts.load()).resolves.toBeUndefined();
 
-    expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
+    expect(await inFlight(drafts)).toEqual([]);
     expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
   });
 
@@ -1033,7 +916,7 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    expect(drafts.readTaskStart(deploymentId, otherUserId, threadId)).toBeNull();
+    expect(await inFlight(drafts, otherUserId)).toEqual([]);
     expect(drafts.readDraft(deploymentId, otherUserId, threadId)).toBeNull();
   });
 
@@ -1063,23 +946,16 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    const pending = drafts.readTaskStart(deploymentId, userId, threadId);
-    expect(pending).toEqual({ ...owed, delivery: "queue" });
-    if (pending === null) throw new Error("The owed message was not loaded.");
-    const recovered = await drafts.legacyMessages.load({
-      authorityKey: "old-host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("reviewing-login"),
-    });
-    expect(recovered[0]?.command).toEqual({
-      content: [{ text: "compare these", type: "text" }, ...owed.attachments],
-      delivery: "queue",
-      idempotencyKey: "message:owed",
-      quotedMessageId: owed.quotedMessageId,
-      threadId,
-      type: "thread.sendMessage",
-    });
+    expect(await inFlight(drafts)).toEqual([
+      {
+        content: [{ text: "compare these", type: "text" }, ...owed.attachments],
+        delivery: "queue",
+        idempotencyKey: "message:owed",
+        quotedMessageId: owed.quotedMessageId,
+        threadId,
+        type: "thread.sendMessage",
+      },
+    ]);
   });
 
   it("keeps a stored steering delivery unchanged for review", async () => {
@@ -1095,43 +971,17 @@ describe("a draft file from the release that steered approvals", () => {
     const { drafts } = open(privateFiles);
     await drafts.load();
 
-    const pending = drafts.readTaskStart(deploymentId, userId, threadId);
-    expect(pending).toEqual(owed);
-    if (pending === null) throw new Error("The owed message was not loaded.");
-    const recovered = await drafts.legacyMessages.load({
-      authorityKey: "old-host",
-      deploymentId,
-      viewerId: userId,
-      loginId: clientLoginId("reviewing-login"),
-    });
-    expect(recovered[0]?.command).toEqual({
-      content: [{ text: "change course", type: "text" }],
-      delivery: "steer",
-      idempotencyKey: "message:steer",
-      threadId,
-      type: "thread.sendMessage",
-    });
+    expect(await inFlight(drafts)).toEqual([
+      {
+        content: [{ text: "change course", type: "text" }],
+        delivery: "steer",
+        idempotencyKey: "message:steer",
+        threadId,
+        type: "thread.sendMessage",
+      },
+    ]);
   });
 });
-
-it.each(["compactFirst", "keepFullHistory"] as const)(
-  "preserves %s through a device restart and refuses changing it under the same key",
-  async (compaction) => {
-    const { drafts, privateFiles } = open();
-    await drafts.load();
-    const command = { text: "Continue", threadId, idempotencyKey: "compaction-choice", compaction };
-    await drafts.claimTaskStart(deploymentId, userId, threadId, command);
-    const restored = open(privateFiles).drafts;
-    await restored.load();
-    expect(restored.readTaskStart(deploymentId, userId, threadId)).toMatchObject(command);
-    await expect(
-      restored.claimTaskStart(deploymentId, userId, threadId, {
-        ...command,
-        compaction: compaction === "compactFirst" ? "keepFullHistory" : "compactFirst",
-      }),
-    ).rejects.toThrow(/awaiting acknowledgement/);
-  },
-);
 
 it("keeps the original flush pending until a mid-write edit is on disk", async () => {
   const files = new MemoryPrivateFilesystem();
@@ -1307,7 +1157,7 @@ it("rejects the original flush when a mid-write edit cannot be saved", async () 
   await Promise.all([firstEdit, flush, laterEdit]);
 });
 
-it("folds debounced words into the claim and leaves later edits beyond the claim", async () => {
+it("folds debounced words into the send and leaves later edits beyond it", async () => {
   const { drafts, privateFiles } = open();
   await drafts.load();
   const writes = vi.spyOn(privateFiles, "writeFileAtomic");
@@ -1315,23 +1165,13 @@ it("folds debounced words into the claim and leaves later edits beyond the claim
     debounce: true,
   });
   const revision = threadDraftRevision(drafts.readDraft(deploymentId, userId, threadId));
-  const claim = drafts.claimTaskStart(
-    deploymentId,
-    userId,
-    threadId,
-    {
-      text: "send the latest words",
-      threadId,
-      idempotencyKey: "message:latest",
-    },
-    revision,
-  );
+  const sent = drafts.consume(deploymentId, userId, threadId, revision!, undefined);
   const later = drafts.writeDraft(deploymentId, userId, threadId, "next message", {
     debounce: true,
   });
-  await Promise.all([edit, claim, later]);
+  await Promise.all([edit, sent, later]);
   expect(writes).toHaveBeenCalledTimes(2);
-  expect(drafts.readTaskStart(deploymentId, userId, threadId)?.text).toBe("send the latest words");
+  await expect(sent).resolves.toBe(true);
   expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("next message");
 });
 
@@ -1381,21 +1221,6 @@ it("limits text batching to a one-second wait and only notifies relevant subscri
   } finally {
     vi.useRealTimers();
   }
-});
-
-it("refuses a first-message claim with older text and keeps the newer draft", async () => {
-  const { drafts } = open();
-  const edit = drafts.writeDraft(deploymentId, userId, threadId, "latest words");
-  await expect(
-    drafts.claimTaskStart(deploymentId, userId, threadId, {
-      text: "previous words",
-      threadId,
-      idempotencyKey: "message:old",
-    }),
-  ).rejects.toMatchObject({ failure: { reason: "draft-changed" } });
-  await edit;
-  expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
-  expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("latest words");
 });
 
 it("re-materializes edits accepted during the retry delay", async () => {

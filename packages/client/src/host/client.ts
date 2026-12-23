@@ -63,6 +63,7 @@ import type {
   ComputerViewTarget,
   DeviceConnectedNotice,
   DurableWindow,
+  FileSearchAnswer,
   HarnessAuthenticationState,
   HarnessInstanceCatalogView,
   HarnessModelSettingsMap,
@@ -71,6 +72,7 @@ import type {
   HostApiCommandOutput,
   HostEnvironmentStatus,
   MachineSummary,
+  TaskList,
   OwnerWindowInfo,
   RemovedDeviceSummary,
   ShellSessionHistoryEntry,
@@ -187,6 +189,8 @@ export type HarnessDriverSummary =
 export interface HarnessSummary {
   accentColor?: HarnessAccentColor | null | undefined;
   modelSettings?: HarnessModelSettingsMap | undefined;
+  /** Models the person says it runs that its engine does not list, as the engine spells them. */
+  extraModelIds?: readonly string[] | undefined;
   driverKind: string;
   enabled: boolean;
   environmentId: string;
@@ -240,6 +244,8 @@ export interface ThreadSummary {
   returnHint?: import("@opensteer/core").CompactionReturnHint | null | undefined;
   lastVisitedAt: string | null;
   latestRunCompletedAt: string | null;
+  markedUnreadAt?: string | null | undefined;
+  snoozedUntil?: string | null | undefined;
   latestDirectMessageAt?: string | null | undefined;
   /** When a person last asked for work. */
   askedAt: string;
@@ -267,6 +273,8 @@ export interface ThreadSummary {
   createdAt: string;
   environmentId: string;
   harnessInstanceId: string;
+  /** What a message sent without a pick runs on, when that is not the task's own choice. */
+  nextExecution?: import("./execution-preferences.js").SentExecution | null | undefined;
   harnessLabel: string;
   /** A Run waits to start and none is executing, as the shell's task row says. */
   runQueued?: boolean;
@@ -286,6 +294,20 @@ export interface ThreadSummary {
   originConnectionId?: string;
   /** The chat or connected agent that started this task ended, so it takes no new messages. */
   endedOrigin?: "chat" | "agent" | null | undefined;
+  /** What the task left running after its replies; null when nothing runs. */
+  forkedFrom?: { threadId: string; title: string } | undefined;
+  backgroundWork?: {
+    readonly items: readonly {
+      readonly id: string;
+      readonly kind: "command" | "scheduled" | "monitor";
+      readonly label: string;
+    }[];
+    readonly stopping?: boolean | undefined;
+  } | null;
+  /** The agent's own to-do list as it stands; null when it wrote none. */
+  taskList?: TaskList | null;
+  /** How full the conversation is, as its engine last said; null until it does. */
+  context?: { readonly usedTokens: number; readonly windowTokens?: number | undefined } | null;
   /** Active provider retry on the task's executing Run, when retrying. */
   retry?: import("@opensteer/core").RunRetry | null;
   id: string;
@@ -421,6 +443,8 @@ export interface MessageEntry {
    * or steer is work for it. Absent on the agent's own replies.
    */
   policy?: ThreadInputPolicy;
+  /** The AI picked for this message, while it waits. */
+  readonly execution?: import("./execution-preferences.js").SentExecution | undefined;
   runId: string | null;
   /** True while the body is being assembled from streamed deltas. */
   streaming?: boolean;
@@ -967,7 +991,7 @@ export interface HostSnapshot {
   /**
    * Whether `waitingRequests` is the list the Home states now: read at the pending count and
    * Requests revision its shell gives. False until the first read after attach lands, and while
-   * a change waits to be read. What is answered where (`attentionTarget`) waits for it.
+   * a change waits to be read. What is answered where (`askTarget`) waits for it.
    */
   waitingRequestsCurrent: boolean;
   /**
@@ -1013,12 +1037,8 @@ export interface HostSnapshot {
     readonly manageComputers: boolean;
     readonly managePrivateResources: boolean;
   } | null;
-  needsYou: import("@opensteer/protocol").NeedsYouPage | null;
-  attentionSummaries?: readonly import("zod").infer<
-    typeof import("@opensteer/protocol/personal-sync").PersonalShellSnapshotSchema
-  >["attention"][number][];
+  /** How many Requests wait on the person, as the shell states it: the app's own icon shows it. */
   pendingRequestCount?: number;
-  needsYouCount?: number;
   /**
    * The main computer as the Home publishes it: a move, or paused. Absent until the shell
    * arrives, and from a Home the Opensteer account does not manage.
@@ -1074,6 +1094,11 @@ export interface HostSnapshot {
   threadRenameAvailable: boolean;
   /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
   taskMarksAvailable: boolean;
+  /**
+   * The Home serves `message-execution-v1`: a message carries the AI picked for it, and a task can
+   * be forked, edited from an earlier message, marked unread, put off and searched.
+   */
+  messageExecutionAvailable: boolean;
   integrationAppFinishAvailable?: boolean;
   /** The Host accepts a desktop app's return port on integration sign-in. */
   integrationAppReturnPortAvailable?: boolean;
@@ -1137,40 +1162,19 @@ export interface HostSnapshot {
   sessionId?: AuthSessionId;
 }
 
+/** A fixture's waiting messages, with what the Home says of each one's own pick. */
+export type FixtureInputQueue = Omit<ThreadInputQueue, "items"> & {
+  readonly items: readonly (ThreadInputQueue["items"][number] &
+    Pick<import("@opensteer/protocol").WaitingInputView["input"], "waitsFor"> & {
+      readonly execution?: import("./execution-preferences.js").SentExecution;
+    })[];
+};
+
 export interface TranscriptFixtureSnapshot extends HostSnapshot {
   requests: Record<string, Request[]>;
-  inputQueues: Record<string, ThreadInputQueue>;
+  inputQueues: Record<string, FixtureInputQueue>;
   transcriptWindows: Record<string, TranscriptWindow>;
   transcripts: Record<string, TranscriptEntry[]>;
-}
-
-/**
- * Everything a new Thread needs, named outright. The caller resolved where it
- * runs, on which account, with which model and access mode, and shows that
- * to the person before this is sent — the client fills nothing in on their
- * behalf.
- */
-export interface CreateThreadInput {
-  accessMode: ThreadAccessMode;
-  environmentId: string;
-  folder?: string;
-  /** The group of the person's it starts in. */
-  groupId?: string;
-  harnessInstanceId: string;
-  /**
-   * The key a caller holds across attempts, so a creation whose answer was
-   * lost is repeated as the same command and the Host returns the Thread it
-   * already made. Each call makes a fresh key when this is absent.
-   */
-  idempotencyKey?: string;
-  modelSelection: ModelSelection;
-  parentThreadId?: string;
-  title?: string;
-  /**
-   * `title` is the first line of the message that will start the Thread, for
-   * background naming to replace. Dropped for a Host without `thread-titles-v1`.
-   */
-  generateTitle?: true;
 }
 
 export interface CreateHarnessInstanceInput {
@@ -1181,6 +1185,8 @@ export interface CreateHarnessInstanceInput {
 }
 
 export interface SendMessageInput {
+  delivery?: "auto" | "queue" | "steer";
+  execution?: import("./execution-preferences.js").SentExecution;
   compaction?: import("@opensteer/core").CompactionSendChoice;
   body: string;
   content?: readonly ContentPart[];
@@ -1189,6 +1195,7 @@ export interface SendMessageInput {
 }
 
 export interface UpdateThreadExecutionInput {
+  accessMode?: ThreadAccessMode | undefined;
   harnessInstanceId: string;
   modelSelection: ModelSelection;
   threadId: string;
@@ -1277,6 +1284,10 @@ export interface WaitingMessageEditor {
   save(content: readonly ContentPart[], expectedRevision: number): Promise<MessageEdit>;
   cancel(): Promise<void>;
 }
+
+/** The task whose folder `@` finds files in, or where a task not started yet would work. */
+export type FileSearchPlace =
+  { readonly threadId: string } | { readonly environmentId: string; readonly folder?: string };
 
 export interface HostClient extends TabsClient {
   /** Settles after an immediate local shell read, including a cache miss. */
@@ -1420,8 +1431,6 @@ export interface HostClient extends TabsClient {
   /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
   warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
-  /** Starts a Thread and remembers its selection and access mode as the person's latest choice. */
-  createThread(input: CreateThreadInput, expectedLogin?: ClientScope): Promise<ThreadSummary>;
   /**
    * Names a Thread for good; its engine never renames it afterwards. Only
    * while `threadRenameAvailable`.
@@ -1491,7 +1500,6 @@ export interface HostClient extends TabsClient {
   agentResume(connectionId: AgentConnectionId): Promise<boolean>;
 
   loadEarlierTasks(): Promise<void>;
-  loadEarlierNeedsYou(): Promise<void>;
   /**
    * One Request of a task by id, settled or not; null once the Host has none.
    * Asks for device Requests as the rest of this client's Request reads do.
@@ -1522,7 +1530,7 @@ export interface HostClient extends TabsClient {
     command: ClientCommandInput,
     options?: { readonly preserveOrigin?: boolean; readonly expectedLogin?: ClientScope },
   ): Promise<HostApiCommandOutput>;
-  /** Where a message sent now comes from; `dispatch` adds it to `thread.sendMessage`. */
+  /** Where a message sent now comes from; `dispatch` adds it to a message or a new task. */
   messageOrigin?(): import("@opensteer/core").MessageOrigin | undefined;
   dispose(): void;
   getSnapshot(): HostSnapshot;
@@ -1696,15 +1704,33 @@ export interface HostClient extends TabsClient {
     readonly resources?: readonly import("@opensteer/protocol/resources").PersonalResourceKind[];
   }): Promise<void>;
   /**
-   * Records a choice the person just made as what their next Thread starts
-   * from, and updates the snapshot with the Host's merged answer. The
-   * composer calls this when a control is used before any Thread exists;
-   * the Thread mutations below call it themselves once the Host accepts.
+   * Records a choice the person made in setup or settings as what their next Thread starts
+   * from, and updates the snapshot with the Host's merged answer. A pick made for a message or a
+   * task is remembered by the Host with that command.
    */
   rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences>;
-  /** Lets a queue a Stop paused admit work again. Idempotent on the Host. */
-  resumeThreadInputQueue(threadId: string): Promise<void>;
+  /**
+   * Goes on after a stop: releases a held queue or, with `runId`, continues the task's latest
+   * Run. Idempotent on the Host.
+   */
+  resumeThreadInputQueue(threadId: string, runId?: string): Promise<void>;
+  /** Puts a waiting message in front of another, or at the back for null. */
+  moveThreadInput(
+    threadId: string,
+    messageId: string,
+    beforeMessageId: string | null,
+  ): Promise<void>;
   recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }>;
+  /** Ends what a task left running after its replies. Its computer hears it now, or once it is back. */
+  stopBackgroundWork(threadId: string): Promise<void>;
+  /** The latest output of what a task left running, by item id. */
+  readBackgroundWork(threadId: string, signal: AbortSignal): Promise<ReadonlyMap<string, string>>;
+  /** Files of a task's folder by name, on the computer that folder is on. */
+  searchFiles(
+    place: FileSearchPlace,
+    query: string,
+    signal: AbortSignal,
+  ): Promise<FileSearchAnswer>;
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void;
   stopMachineAccessSession(sessionId: string): Promise<boolean>;
   /**
@@ -1719,17 +1745,11 @@ export interface HostClient extends TabsClient {
   stopTask(threadId: string): Promise<void>;
   stopNode(threadId: string, nodeId: string): Promise<void>;
   subscribe(listener: () => void): () => void;
-  /** Moves a Thread to another access mode; remembered once the Host accepts. */
   updateThreadAccess(threadId: string, accessMode: ThreadAccessMode): Promise<ThreadSummary>;
-  /**
-   * Moves a Thread to another account and model on its own work location;
-   * remembered once the Host accepts. An incompatible choice requires explicit
-   * continuation against the session the person reviewed.
-   */
+  /** Changes a Thread's own account and model without a message. */
   updateThreadExecution(
     threadId: string,
     selection: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">,
-    continuation?: { expectedProviderSessionId: string | null },
   ): Promise<ThreadSummary>;
   bindDeviceSession(input: {
     readonly machineId: string;

@@ -53,7 +53,6 @@ type OptimisticCommandPatch =
     }
   | { readonly sessionId: string; readonly type: Extract<CommandType, "browser.session.close"> }
   | { readonly sessionId: string; readonly type: Extract<CommandType, "browser.session.dismiss"> }
-  | { readonly thread: ThreadSummary; readonly type: Extract<CommandType, "thread.create"> }
   | {
       readonly acceptedRunCreatedAt: string | null;
       readonly message: MessageEntry | null;
@@ -198,16 +197,6 @@ export const optimisticCommandPatches = {
   "thread.rename": replaceThread,
   "thread.icon.set": replaceThread,
   "thread.access.update": replaceThread,
-  "thread.create": (snapshot, { thread }) => {
-    if (snapshot.threads.some((candidate) => candidate.id === thread.id)) {
-      return replaceThread(snapshot, { thread });
-    }
-    return {
-      ...snapshot,
-      threads: [thread, ...snapshot.threads],
-      transcripts: { ...snapshot.transcripts, [thread.id]: snapshot.transcripts[thread.id] ?? [] },
-    };
-  },
   "thread.execution.update": replaceThread,
   "thread.input.cancel": withdrawQueuedInput,
   "thread.input.edit": (snapshot, { edit, leaseId, message, threadId }) =>
@@ -261,8 +250,6 @@ export function applyOptimisticCommandPatch(
     case "thread.rename":
       return optimisticCommandPatches[patch.type](snapshot, patch);
     case "thread.access.update":
-      return optimisticCommandPatches[patch.type](snapshot, patch);
-    case "thread.create":
       return optimisticCommandPatches[patch.type](snapshot, patch);
     case "thread.execution.update":
       return optimisticCommandPatches[patch.type](snapshot, patch);

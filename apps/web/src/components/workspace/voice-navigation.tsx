@@ -36,7 +36,6 @@ import { settingsSections } from "../settings/copy.js";
 import { useVoiceRuntime } from "../voice.js";
 import { useVoiceCursor } from "../voice-cursor.js";
 import { agentViewPath, isSetupPath, SettingsAddressContext, workOwnerAt } from "./navigation.js";
-import { needsYouSearchParam } from "./paths.js";
 import { taskViews } from "./task-views.js";
 import { useWorkspace } from "./workspace-context.js";
 import { PageViewContext, type PageView } from "./workspace-view.js";
@@ -107,10 +106,12 @@ function visibleIds(...surfaces: string[]): string[] {
 }
 
 function activeRequest() {
-  // A list containing a question is not the question's detail view.
+  // A list containing a question is not the question's detail view, and one on an automation's
+  // page is part of that page.
+  const card = document.activeElement?.closest<HTMLElement>("[data-request-id]");
   const focused =
     document.querySelector<HTMLElement>("[data-focused-request-id]")?.dataset.focusedRequestId ??
-    document.activeElement?.closest<HTMLElement>("[data-request-id]")?.dataset.requestId;
+    (card?.closest("[data-page-asks]") ? undefined : card?.dataset.requestId);
   return focused ? RequestIdSchema.safeParse(focused).data : undefined;
 }
 
@@ -271,8 +272,6 @@ export function WorkspaceVoice({
     );
     actions.set("settings", () => void navigate("/settings/general"));
     actions.set("new-tab", () => nav.showLauncher());
-    if (hostClient.getSnapshot().waitingRequests.length)
-      actions.set("needs-you", () => void navigate("/?" + needsYouSearchParam));
     if (!settings) {
       if (work && !phone) {
         if (dock.open) actions.set("hide-conversation", dock.close);

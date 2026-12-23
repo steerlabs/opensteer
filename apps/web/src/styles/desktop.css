@@ -59,7 +59,7 @@ html.electron-shell.electron-shell--fullscreen {
    - The bars along the window's top edge drag, and every control in them is
      a hole. A screen or scrim with no bar of its own keeps a band where the
      titlebar would be.
-   - Layers over the window (dialogs, menus, toasts, the theater) are drawn
+   - Layers over the window (dialogs, menus, pop-ups, the theater) are drawn
      after the app (window-layer.tsx), and everything in them is a hole, so a
      press on an open layer never moves the window.
    - A layer drawn inside a pane (a page's menu, an autofill list, a password
@@ -161,14 +161,14 @@ html.electron-shell body > :where(:not(#root)) *::after {
 
 /* A layer the pointer passes through is no region, so it never cuts the
    titlebar it lies over; only what in it takes the pointer is a hole. */
-html.electron-shell :is(.toast-layer, .row-tip, .piece-peek),
-html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *,
-html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *::before,
-html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *::after {
+html.electron-shell :is(.pop-ups, .row-tip, .piece-peek),
+html.electron-shell :is(.pop-ups, .row-tip, .piece-peek) *,
+html.electron-shell :is(.pop-ups, .row-tip, .piece-peek) *::before,
+html.electron-shell :is(.pop-ups, .row-tip, .piece-peek) *::after {
   app-region: initial;
 }
 
-html.electron-shell .toast {
+html.electron-shell .pop-up {
   app-region: no-drag;
 }
 

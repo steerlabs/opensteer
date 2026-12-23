@@ -50,7 +50,7 @@ export function AgentsMenu({
   // What the Home says the agents do now: the badge needs no read of the connections list.
   const now = useConnectedAgentsNow(client);
   const working = now.filter(({ state }) => state === "working").length;
-  const asking = now.filter(({ state }) => state === "needs-you").length;
+  const asking = now.filter(({ state }) => state === "asking").length;
   const waiting = signIns?.length ?? 0;
   const said = [
     working > 0 ? `${working} working` : null,
@@ -133,9 +133,6 @@ function AgentsPanel({
   const { error, readFailed } = useConnectedAgents(client);
   const now = useMinuteClock(true);
   const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn, new Date(now)));
-  const active = roster?.filter((line) => line.state !== "quiet") ?? [];
-  const quiet = roster?.filter((line) => line.state === "quiet") ?? [];
-  const leading = waiting.length + active.length;
   // The panel opens before the list is read, with focus on what it holds then (Connect). When the
   // rows arrive and the person has not moved yet, focus goes to the first of them.
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -211,13 +208,7 @@ function AgentsPanel({
               </Link>
             </li>
           ))}
-          {active.map((line) => (
-            <RosterItem key={line.connectionId} line={line} now={now} onOpen={onNavigate} />
-          ))}
-          {leading > 0 && quiet.length > 0 ? (
-            <li aria-hidden className="agents-menu__rule" role="presentation" />
-          ) : null}
-          {quiet.map((line) => (
+          {roster.map((line) => (
             <RosterItem key={line.connectionId} line={line} now={now} onOpen={onNavigate} />
           ))}
         </ul>

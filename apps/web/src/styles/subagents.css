@@ -420,6 +420,20 @@ button.running-now__open:hover .agent-step__l2 {
   min-height: 27px;
 }
 
+.running-now__row--command {
+  flex-wrap: wrap;
+}
+
+.running-now__output {
+  flex: 1 0 100%;
+  max-height: 160px;
+  margin: 0 0 var(--space-6);
+}
+
+.running-now__stop-left {
+  margin: var(--space-4) 0 var(--space-6);
+}
+
 @media (pointer: coarse) {
   .running-now__bar,
   .running-now__open {
@@ -430,6 +444,66 @@ button.running-now__open:hover .agent-step__l2 {
     width: var(--touch-target);
     min-height: var(--touch-target);
   }
+}
+
+/* ---- The agent's to-do list ----
+   Above what runs now, in the same card. */
+
+.task-list__count {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-list__step {
+  display: flex;
+  gap: var(--space-10);
+  padding: var(--space-4) 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.task-list__step--running {
+  color: var(--text);
+}
+
+.task-list__step--completed {
+  color: var(--muted-dim);
+}
+
+.task-list__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 17px;
+  color: var(--muted-dim);
+}
+
+.task-list__mark svg {
+  width: 13px;
+  height: 13px;
+}
+
+.task-list__mark i {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentcolor;
+  border-radius: 50%;
+}
+
+.task-list__mark--running {
+  color: var(--ember);
+}
+
+.task-list__mark--running i {
+  background: radial-gradient(circle, currentcolor 35%, transparent 40%);
+}
+
+.task-list__mark--completed {
+  color: var(--green);
 }
 
 /* ---- A subagent, opened ----
@@ -622,7 +696,7 @@ button.running-now__open:hover .agent-step__l2 {
   font-weight: var(--weight-strong);
 }
 
-.subagent-pane__word[data-tone="needs-you"] {
+.subagent-pane__word[data-tone="asking"] {
   color: var(--amber-text);
 }
 

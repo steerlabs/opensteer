@@ -56,6 +56,8 @@
     "./productIcons": "./src/productIcons.ts",
     "./proof": "./src/proof.ts",
     "./resizeObserver": "./src/resizeObserver.ts",
+    "./searchScore": "./src/searchScore.ts",
+    "./lineDiff": "./src/lineDiff.ts",
     "./tailFollow": "./src/tailFollow.ts",
     "./responseStream": "./src/responseStream.ts",
     "./restartPolicy": "./src/restartPolicy.ts",

@@ -25,7 +25,7 @@ interface Thread {
   readonly id: string;
   readonly title: string;
   readonly subtitle: string;
-  readonly status: "needs-you" | "working" | "done";
+  readonly status: "asking" | "working" | "done";
   readonly badge?: string;
   readonly minutes: number;
 }
@@ -35,7 +35,7 @@ const threads: readonly Thread[] = [
     id: "launch",
     title: "Launch checklist",
     subtitle: "Slack · #launch",
-    status: "needs-you",
+    status: "asking",
     badge: "3",
     minutes: 4,
   },
@@ -104,7 +104,6 @@ export function mockElsewhereTree(
   return {
     tree: [
       { type: "Tabs" },
-      { type: "NeedsYou" },
       {
         type: "Section",
         title: "Threads from elsewhere",
@@ -272,6 +271,7 @@ export class MockPhoneInterface {
       fileCount: screens ? 2 : 1,
       sizeBytes: JSON.stringify(layout).length,
       author: { kind: "run", label: "Phone interface" },
+      used: true,
     };
     this.#builds.unshift({ build, layout, screens });
     this.#active = build.buildId;

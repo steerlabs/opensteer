@@ -18,10 +18,11 @@ import { useComputerAppData } from "../computer-apps/computer-apps-section.js";
 import type { SetupStageProps } from "../computers/setup-stage.js";
 import { Icon } from "../icon.js";
 import { OptionRow } from "../option-row.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { act, failureWords } from "../use-action.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { deviceRoute } from "./device-routes.js";
+import { InlineFailure } from "../notice.js";
 
 /**
  * Where setting up a phone's screen ends, the same for an iPhone and an Android phone: what
@@ -64,10 +65,10 @@ export function PhoneScreenFinishFooter({
   readonly machine: MachineSummary;
   readonly onClose: () => void;
 }) {
-  const toast = useToast();
-  // The dialog is gone by the time a tab fails to open, so a toast says so.
+  const popUps = usePopUps();
+  // The dialog is gone by the time a tab fails to open, so a pop-up says so.
   const openScreen = useOpenPhoneScreen(client, machine, (message) => {
-    if (message) toast.error(message);
+    if (message) popUps.failed(message);
   });
   const usable = phoneScreenAccess(machine) !== null;
   return (
@@ -199,11 +200,7 @@ function AccessRadios({
           value={choice.value}
         />
       ))}
-      {error ? (
-        <p className="notice notice--error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </fieldset>
   );
 }

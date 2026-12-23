@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AgentConnectionIdSchema,
   createId,
+  requestOrigin,
   type AgentConnectionId,
   type RequestId,
 } from "@opensteer/core";
@@ -26,7 +27,6 @@ import {
   type AgentOperationRow,
   type OpenedAgentWork,
 } from "./agent-work-store.js";
-import { needsYouPage } from "./needs-you-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { NotificationStore } from "./notification-store.js";
 import { configurePluginSchedule, admitPluginSchedule } from "./plugin-schedule-store.js";
@@ -103,11 +103,10 @@ async function setup(storeFixture: StoreFixture) {
       requestedBy: f.userId,
       requiredActor: "requester",
     } as Parameters<typeof store.requests.create>[0]);
-  const needsYou = async () =>
-    (await needsYouPage(database, { userId: f.userId })).entries.map((entry) => ({
-      requestId: entry.request.id,
-      navigation: entry.navigation,
-    }));
+  const waiting = async () =>
+    (await store.requests.waitingOnUserPage({ userId: f.userId, limit: 100 })).requests.map(
+      ({ request }) => ({ requestId: request.id, origin: requestOrigin(request) }),
+    );
   /** The person's Request for an operation, as the Home opens one for its review. */
   const askFor = (work: OpenedAgentWork, operation: AgentOperationRow) =>
     askForAgentOperation(database, store.requests, {
@@ -125,7 +124,7 @@ async function setup(storeFixture: StoreFixture) {
     (
       await database
         .selectFrom("clientSyncState")
-        .select(["pendingRequestCount", "needsYouCount"])
+        .select(["pendingRequestCount"])
         .executeTakeFirstOrThrow()
     ).pendingRequestCount;
   return {
@@ -138,7 +137,7 @@ async function setup(storeFixture: StoreFixture) {
     askFor,
     operationState,
     ask,
-    needsYou,
+    waiting,
     pendingCount,
   };
 }
@@ -536,7 +535,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
   it("lists, notifies, answers and cancels a connected agent's ask under the agent", async ({
     storeFixture,
   }) => {
-    const { f, database, store, connect, ask, needsYou, pendingCount } = await setup(storeFixture);
+    const { f, database, store, connect, ask, waiting, pendingCount } = await setup(storeFixture);
     const connectionId = await connect("Laptop agent");
     const owner = { userId: f.userId, connectionId };
     await openAgentWork(database, owner);
@@ -546,8 +545,8 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       originatingThreadId: null,
       originatingConnectionId: connectionId,
     });
-    expect(await needsYou()).toEqual([
-      { requestId: created.request.id, navigation: { kind: "agent", connectionId } },
+    expect(await waiting()).toEqual([
+      { requestId: created.request.id, origin: { kind: "agent", connectionId } },
     ]);
     expect(await pendingCount()).toBe(1);
     expect(
@@ -564,7 +563,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       ).map(({ view }) => ({ kind: view.kind, threadId: view.threadId, title: view.title })),
     ).toEqual([{ kind: "request-opened", threadId: null, title: "Laptop agent" }]);
 
-    // Answered: it leaves Needs you, and nothing else held it.
+    // Answered: it no longer waits, and nothing else held it.
     await store.requests.answerPersonQuestion({
       requestId: created.request.id,
       expectedRevision: (await store.requests.revision(created.request.id))!,
@@ -572,7 +571,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       response: { kind: "form", answers: { a: ["The early one"] } },
     });
     expect(await store.requests.get(created.request.id)).toMatchObject({ status: "fulfilled" });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
     expect(await pendingCount()).toBe(0);
 
     // An ask holds quiet work open for a day; past that the work closes and the ask expires.
@@ -597,7 +596,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       status: "cancelled",
       cancellationReason: "run-ended",
     });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
     expect(await pendingCount()).toBe(0);
   });
 
@@ -683,7 +682,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
   });
 
   it("closes an agent's asks when its access ends", async ({ storeFixture }) => {
-    const { f, database, store, connect, ask, needsYou, pendingCount } = await setup(storeFixture);
+    const { f, database, store, connect, ask, waiting, pendingCount } = await setup(storeFixture);
     const connectionId = await connect();
     await openAgentWork(database, { userId: f.userId, connectionId });
     const asked = await ask({ originatingConnectionId: connectionId }, "Which hotel?");
@@ -692,19 +691,17 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       status: "cancelled",
       cancellationReason: "authority-revoked",
     });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
     expect(await pendingCount()).toBe(0);
   });
 
   it("lists, notifies, answers and cancels the Home's own ask with no task", async ({
     storeFixture,
   }) => {
-    const { f, database, store, ask, needsYou, pendingCount } = await setup(storeFixture);
+    const { f, database, store, ask, waiting, pendingCount } = await setup(storeFixture);
     const created = await ask({ originatingHomeKey: `home-${randomUUID()}` }, "Allow the backup?");
     expect(created.request).toMatchObject({ status: "pending", originatingThreadId: null });
-    expect(await needsYou()).toEqual([
-      { requestId: created.request.id, navigation: { kind: "home" } },
-    ]);
+    expect(await waiting()).toEqual([{ requestId: created.request.id, origin: { kind: "home" } }]);
     expect(await pendingCount()).toBe(1);
     expect(
       (
@@ -725,7 +722,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       resolvedBy: f.userId,
       response: { kind: "external", value: { decision: "declined" } },
     });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
 
     const cancelled = await ask({ originatingHomeKey: `home-${randomUUID()}` }, "Allow again?");
     expect(
@@ -741,14 +738,14 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       status: "cancelled",
       originatingThreadId: null,
     });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
     expect(await pendingCount()).toBe(0);
   });
 
   it("asks the Home's owner, with no task, when a schedule they enabled needs approval", async ({
     storeFixture,
   }) => {
-    const { f, database, store, needsYou, pendingCount } = await setup(storeFixture);
+    const { f, database, store, waiting, pendingCount } = await setup(storeFixture);
     const deploymentId = `dep-${randomUUID()}`;
     const { pluginId } = await publishTestPlugin(database, {
       ownerId: f.userId,
@@ -795,7 +792,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
       originatingThreadId: null,
       originatingHomeKey: "schedule:run-1",
     });
-    expect(await needsYou()).toEqual([{ requestId, navigation: { kind: "home" } }]);
+    expect(await waiting()).toEqual([{ requestId, origin: { kind: "home" } }]);
     expect(await admitPluginSchedule(database, f.userId, firing("run-1"))).toBe("wait");
 
     await store.requests.settlePluginRequest({
@@ -811,7 +808,7 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
         .where("id", "=", "schedule:run-1")
         .executeTakeFirstOrThrow(),
     ).toEqual({ threadId: null, state: "running" });
-    expect(await needsYou()).toEqual([]);
+    expect(await waiting()).toEqual([]);
     expect(await pendingCount()).toBe(0);
   });
 });

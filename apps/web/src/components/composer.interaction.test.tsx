@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Composer } from "./composer.js";
+import { Composer, type ComposerSubmission } from "./composer.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -54,24 +54,24 @@ describe("composer connection transitions", () => {
     expect(stop).not.toHaveBeenCalled();
     render(false);
     expect(field.value).toBe("Keep this draft");
-    // Typed against a running turn, the draft is queued: the send arrow says so
-    // and sits beside Stop rather than replacing it.
-    const sendButton = node.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')!;
+    // Typed against a running turn, the send arrow sits beside Stop rather than replacing it.
+    const sendButton = node.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
     expect(sendButton.disabled).toBe(false);
     expect(node.querySelector('[aria-label="Stop the run"]')).not.toBeNull();
     await act(async () => sendButton.click());
     expect(send).toHaveBeenCalledExactlyOnceWith("Keep this draft", {
       attachments: [],
+      delivery: "auto",
       idempotencyKey: expect.any(String),
       places: [],
       scope: connection.getSnapshot().scope,
     });
     expect(field.value).toBe("");
-    expect(node.querySelector('[aria-label="Queue message"]')).toBeNull();
+    expect(node.querySelector('[aria-label="Send message"]')).toBeNull();
     expect(node.textContent).not.toContain("Reconnect");
   });
 
-  it("turns Stop off while the main computer is asleep, says why, and still queues a message", async () => {
+  it("turns Stop off while the main computer is asleep, says why, and still takes a message", async () => {
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
@@ -102,38 +102,129 @@ describe("composer connection transitions", () => {
     expect(stop).not.toHaveBeenCalled();
     const field = textareaView(composerField(node));
     act(() => rewrite(field.element, "Later is fine"));
-    expect(node.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')?.disabled).toBe(
+    expect(node.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled).toBe(
       false,
     );
   });
 
-  // In Chat a message sent while Opensteer replies joins that reply; nothing
-  // waits in a queue, so the arrow never says it queues.
-  it("calls Send what it is in Chat while a reply runs, and keeps Queue message for work", async () => {
+  it("reaches the working agent on Enter, and queues by the second shortcut or the button's menu", async () => {
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
-    const draw = (variant: "conversation" | "work") =>
+    const send = vi.fn(async (_body: string, _submission: ComposerSubmission) => undefined);
+    const draw = (props: Partial<ComponentProps<typeof Composer>>) =>
       act(() =>
         root.render(
-          <Composer
-            onSend={vi.fn(async () => undefined)}
-            onStop={vi.fn(async () => undefined)}
-            placeholder="Ask anything…"
-            restore={{ key: 1, text: "Keep it short" }}
-            running
-            stopLabel={variant === "conversation" ? "Stop the reply" : "Stop the run"}
-            variant={variant}
-          />,
+          <Composer onSend={send} onStop={vi.fn()} placeholder="Reply…" running {...props} />,
         ),
       );
-    draw("conversation");
-    const send = node.querySelector<HTMLButtonElement>(".composer__send");
-    expect(send?.getAttribute("aria-label")).toBe("Send message");
-    expect(send?.title).toBe("Send message");
-    expect(node.querySelector('[aria-label="Stop the reply"]')).not.toBeNull();
-    draw("work");
-    expect(node.querySelector(".composer__send")?.getAttribute("aria-label")).toBe("Queue message");
+    draw({});
+    let field = textareaView(composerField(node));
+    const enter = (init: KeyboardEventInit = {}) =>
+      act(async () =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...init })),
+      );
+    const more = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="More ways to send"]');
+    expect(more()).toBeNull();
+    act(() => rewrite(field.element, "Use the blue one"));
+    await enter();
+    act(() => rewrite(field.element, "Then deploy it"));
+    await enter({ metaKey: true });
+    act(() => rewrite(field.element, "Then tell the team"));
+    await enter({ ctrlKey: true });
+    act(() => rewrite(field.element, "And archive this"));
+    await act(async () => more()!.click());
+    const choice = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) =>
+        item.textContent!.startsWith(label),
+      )!;
+    expect(choice("Send now")).toBeDefined();
+    await act(async () => choice("Queue").click());
+    expect(send.mock.calls.map(([body, { delivery }]) => [body, delivery])).toEqual([
+      ["Use the blue one", "auto"],
+      ["Then deploy it", "queue"],
+      ["Then tell the team", "queue"],
+      ["And archive this", "queue"],
+    ]);
+
+    // Nothing to wait for, or a call's own thread, where every message joins the reply.
+    draw({ running: false });
+    act(() => rewrite(field.element, "Next"));
+    expect(more()).toBeNull();
+    await enter({ metaKey: true });
+    expect(send.mock.calls.at(-1)).toMatchObject(["Next", { delivery: "auto" }]);
+    draw({ variant: "conversation" });
+    field = textareaView(composerField(node));
+    act(() => rewrite(field.element, "And then?"));
+    expect(more()).toBeNull();
+  });
+
+  it("stops the reply on Escape, and only while one runs", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const stop = vi.fn(async () => undefined);
+    const draw = (running: boolean) =>
+      act(() =>
+        root.render(
+          <Composer onSend={vi.fn()} onStop={stop} placeholder="Reply…" running={running} />,
+        ),
+      );
+    draw(false);
+    const field = textareaView(composerField(node));
+    const escape = () =>
+      act(async () =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+      );
+    await escape();
+    expect(stop).not.toHaveBeenCalled();
+    draw(true);
+    act(() => rewrite(field.element, "Half a thought"));
+    await escape();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(field.value).toBe("Half a thought");
+  });
+
+  it("lets a double click on Send go by as Stop takes its place", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const stop = vi.fn(async () => undefined);
+    act(() =>
+      root.render(<Composer onSend={vi.fn()} onStop={stop} placeholder="Reply…" running />),
+    );
+    const click = (detail: number) =>
+      act(async () =>
+        node
+          .querySelector(".composer__stop")!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true, detail })),
+      );
+    await click(2);
+    expect(stop).not.toHaveBeenCalled();
+    await click(1);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("brings the last message back with Up in an empty field only", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    act(() =>
+      root.render(
+        <Composer lastMessage={() => "Book the table"} onSend={vi.fn()} placeholder="Reply…" />,
+      ),
+    );
+    const field = textareaView(composerField(node));
+    const up = () =>
+      act(async () =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })),
+      );
+    await up();
+    expect(field.value).toBe("Book the table");
+    act(() => rewrite(field.element, "Something else"));
+    await up();
+    expect(field.value).toBe("Something else");
   });
 
   // After a Stop that held messages, Send's place offers Resume, as t3code's

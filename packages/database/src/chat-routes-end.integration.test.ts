@@ -576,6 +576,11 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
         },
       ],
     };
+    // Before 0252 the Home counted this question twice. The current store writes
+    // only pending_request_count, which the historical counter must cover.
+    await sql`update client_sync_state set needs_you_count = pending_request_count + 1`.execute(
+      database,
+    );
     const { request: pendingQuestion } = await store.requests.create({
       callId: "routes-end-question",
       kind: "person.question",

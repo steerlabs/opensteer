@@ -209,7 +209,7 @@ describe("the computer Settings → AI opens on", () => {
           : value,
     });
     expect(page.chosen()[0]).toMatch(/Main/);
-    expect(page.chosen()[0]).toMatch(/Offline/);
+    expect(page.chosen()[0]).toMatch(/Not responding/);
     expect(page.container.textContent).toContain("Cloud Computer is offline");
   });
 
@@ -247,7 +247,7 @@ describe("choosing between computers", () => {
     expect(page.note()).toBe(note);
 
     await page.choose("Studio iMac");
-    expect(page.chosen()).toEqual(["Studio iMac · Offline"]);
+    expect(page.chosen()).toEqual(["Studio iMac · Asleep"]);
     expect(page.note()).toBe(note);
     // The computer says it once, and each of its accounts doesn't say it again.
     expect(page.container.querySelector(".ai-list .ai-status")).toBeNull();

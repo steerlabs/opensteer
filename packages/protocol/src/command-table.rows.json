@@ -8,7 +8,7 @@
   },
   "rows": [
     {
-      "type": "thread.create",
+      "type": "thread.start",
       "family": "tasks",
       "governs": "new task; parent = caller's task (lineage) ← `input`",
       "faces": [
@@ -23,12 +23,35 @@
           }
         }
       ],
-      "note": "`tsvc:74`",
+      "note": "Create and send in one transaction",
       "effect": {
         "where": "database",
         "why": "server.ts:1809 → thread-service.ts:141 → command-service.ts:83: one store write; what follows from it leaves after the commit, from the committed rows",
         "ongoing": true,
         "lineageWhy": "a task a connection creates is its own lineage's (thread-inbox.ts:1494)"
+      }
+    },
+    {
+      "type": "thread.create",
+      "family": "tasks",
+      "governs": "new task; parent = `input`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "released apps only: they open a task, then send its first message; an agent uses `thread.start`",
+      "effect": {
+        "where": "database",
+        "why": "thread-service.ts:321 → command-service.ts createThread: one store write",
+        "ongoing": false
       }
     },
     {
@@ -240,6 +263,29 @@
       }
     },
     {
+      "type": "thread.backgroundWork.stop",
+      "family": "tasks",
+      "governs": "what the task left running ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person-only Stop on work left running; an agent stops a whole task with `thread.stop`",
+      "effect": {
+        "where": "database",
+        "why": "background-work-store.ts:102: one mark on the task; its computer is told after the commit",
+        "ongoing": false
+      }
+    },
+    {
       "type": "thread.input.lease.take",
       "family": "tasks",
       "governs": "the person's editor lease ← `messageId` + session",
@@ -315,19 +361,111 @@
       "faces": [
         {
           "when": null,
-          "class": "identity",
+          "class": "person-view",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "refused today: \"Only the owner can edit waiting inputs.\" (`tsvc:344-347`); needs a lease-less edit",
+      "note": "Written as the person's own words, with files of theirs: only they edit it",
       "effect": {
         "where": "database",
         "why": "thread-service.ts:359 → command-service.ts:171: one store write",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "thread.fork",
+      "family": "tasks",
+      "governs": "the person's task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "Fork a task is the person's own action",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2919 → task-history.ts:40: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "thread.rewind",
+      "family": "tasks",
+      "governs": "the person's task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "Edit from here is the person's own action",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2920 → task-history.ts:40: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "thread.reminder",
+      "family": "tasks",
+      "governs": "the person's task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "Set a task reminder is the person's own action",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2921 → task-history.ts:40: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "thread.markUnread",
+      "family": "tasks",
+      "governs": "the person's task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "Mark a task unread is the person's own action",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2922 → task-history.ts:40: one personal mutation",
         "ongoing": false
       }
     },
@@ -1111,6 +1249,29 @@
       "effect": {
         "where": "database",
         "why": "administration-service.ts:455: one store write, then an in-memory schedule",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "harness.extraModels.set",
+      "family": "engines",
+      "governs": "extra models ← `harnessInstanceId`,`modelIds`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "naming a model grants nothing: the account runs it on the sign-in it already has, and allowed models still apply",
+      "effect": {
+        "where": "database",
+        "why": "administration-service.ts:561: one store write",
         "ongoing": false
       }
     },
@@ -1986,7 +2147,7 @@
           }
         }
       ],
-      "note": "Agents can stage a preview. Applying it requires a separate owner action.",
+      "note": "Agents publish builds. The owner chooses one in a separate action.",
       "effect": {
         "where": "outside",
         "why": "ui-build-service.ts:427 reads the build through the hosting Runner and stores its blobs before the build row commits",
@@ -2009,7 +2170,7 @@
           }
         }
       ],
-      "note": "Only the owner can switch interfaces. Any agent eligible to publish may request review of an exact replacement.",
+      "note": "Only the owner can switch interfaces. Any agent eligible to publish may request an exact replacement.",
       "effect": {
         "where": "database",
         "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
@@ -2023,7 +2184,7 @@
       "faces": [
         {
           "when": null,
-          "class": "preference",
+          "class": "person-view",
           "answers": {
             "a": "not_found",
             "b": "not_found",
@@ -2032,12 +2193,11 @@
           }
         }
       ],
-      "note": "Only the owner can start an update task. It prepares a preview.",
+      "note": "the button of an interface from before `message-execution-v1`: starts the person's own update task",
       "effect": {
         "where": "database",
-        "why": "ui-build-service.ts:492 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
-        "ongoing": true,
-        "lineageWhy": "the task is the person’s own, publishing as they do; the build it publishes keeps every connection behind the build it replaces, read as it publishes, so each of those Disconnects still reverts it (ui-build-service.ts:314)"
+        "why": "server.ts:2998 → thread-service.ts:133: creates the task and queues its first message in the Home’s database",
+        "ongoing": false
       }
     },
     {
@@ -4445,7 +4605,7 @@
   ],
   "inputs": {
     "ui.activate platform": "Selects the interface to switch.",
-    "ui.update platform": "Names the web interface, the only one with updates.",
+    "ui.publish fromBuildId": "Identifies the source build whose agents this build keeps.",
     "ui.publish activate": "Only a direct owner action can activate. Agents may omit this field or send false.",
     "ui.publish platform": "Selects the interface: a web build, or a phone interface folder.",
     "channel.chat.create grant.files": "same class (widen-other): what the chat's work may reach",
@@ -4607,18 +4767,12 @@
     "iphone.screen.attach screen": "same class (asks: needs the person's session); omitted: the attach leaves access as it is",
     "iphone.screen.attach screen.access": "same class for raising and lowering access",
     "iphone.screen.detach driverRunnerId": "same class; omitted: detaches all attached screen drivers for the device",
-    "thread.create accessMode": "ownWork: a mode above the caller's asks; omitted: the parent's or the caller's mode (apps/host/src/threads/thread-service.ts:94-120)",
-    "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
-    "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
-    "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
-    "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
-    "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.icon.set icon": "same class",
     "thread.sendMessage content.[].auto": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage content.[].documentId": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
-    "thread.sendMessage delivery": "same class: steer or queue its own task's input; omitted: queue (host-api.ts thread.sendMessage default)",
-    "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored; a waiting message runs on its task's choice when it starts (thread-inbox.ts startRunOnTaskChoice).",
+    "thread.inputQueue.resume runId": "same class; omitted: release waiting work only, without continuing a stopped Run",
+    "thread.sendMessage delivery": "same class; omitted: auto, decided by the Home under the task lock",
     "thread.sendMessage compaction": "same class; omitted: the engine's default (schema only)",
     "thread.sendMessage freshContext": "same class; omitted: the task's context is kept (schema only)",
     "thread.sendMessage origin": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
@@ -4639,11 +4793,12 @@
     "thread.place groupId": "person-view: not an agent's; omitted: the task keeps its group",
     "settings.idleCompaction.set policy.mode": "same class",
     "viewer.quietTasks.update quietTaskDays": "same class",
-    "thread.execution.update continuation": "same class; omitted: no continuation change (schema only)",
     "thread.execution.update modelSelection.nativeModelId": "same class; omitted: the engine's default model",
     "thread.access.update accessMode": "stored face: at or below the stored mode narrow, above approve",
     "execution.preferences.remember allowedModels": "Omitted keeps allowed models. Adding access, including clearing a restriction, requires approval.",
     "execution.preferences.remember allowedModels.[].modelId": "Omitted includes every model from this provider. The store compares provider and model coverage.",
+    "execution.preferences.remember defaultModel": "same class (preference); null goes back to the model used last, omitted leaves the default unchanged",
+    "execution.preferences.remember defaultModel.modelSelection.nativeModelId": "same class; never used: a new task takes the native id from its account's catalog",
     "execution.preferences.remember accessMode": "face: omitted or approval-required preference; any other mode the store decides: above the stored default approve (packages/database/src/harness-store.ts:1119-1127)",
     "execution.preferences.remember favorite": "same class (preference); omitted leaves pinned models unchanged",
     "execution.preferences.remember favorite.pinned": "same class (preference); pins or unpins one model in the picker",
@@ -4827,13 +4982,40 @@
     "phone.screen.attach proof": "same class (asks); a proof names the phone and must match the target",
     "phone.screen.attach target.kind": "same class (asks): a new phone or one this Home has",
     "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)",
-    "ui.update request": "Instructions for the update task, supplied by the owner.",
-    "ui.update expectedActiveBuildId": "Reject a stale update request.",
     "ui.activate expectedActiveBuildId": "Reject a stale switch.",
     "settings.usageLimitRecovery.set policy.autoResume": "same class (preference)",
     "thread.limitRecovery.set autoResume": "same class (widen-self): both scheduling and cancelling operate on the task's usage-limit recovery schedule",
     "browser.exit.set applyNow": "same class (always asks the person). Only explicit approval of a restart permits losing unsaved page changes.",
     "browser.exit.set setting.kind": "same class (asks for every exit)",
-    "browser.exit.set setting.source": "same class (asks for every exit)"
+    "browser.exit.set setting.source": "same class (asks for every exit)",
+    "thread.sendMessage execution": "same class; omitted: keep the task choice (thread-inbox.ts)",
+    "thread.sendMessage execution.accessMode": "same class; omitted: keep the task choice (thread-inbox.ts)",
+    "thread.sendMessage execution.modelSelection.nativeModelId": "same class; omitted: keep the task choice (thread-inbox.ts)",
+    "thread.start content.[].auto": "same class; omitted: as the content says (schema only)",
+    "thread.start content.[].documentId": "same class; omitted: as the content says (schema only)",
+    "thread.start content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
+    "thread.start origin": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
+    "thread.start origin.app": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
+    "thread.start origin.device": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
+    "thread.start origin.timeZone": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
+    "thread.start execution": "same class; omitted: use newTaskSelection (thread-service.ts)",
+    "thread.start execution.accessMode": "same class; omitted: use newTaskSelection (thread-service.ts)",
+    "thread.start execution.modelSelection.nativeModelId": "same class; omitted: use newTaskSelection (thread-service.ts)",
+    "thread.start environmentId": "same class; omitted: Home chooses (thread-service.ts)",
+    "thread.start title": "same class; omitted: Home chooses (thread-service.ts)",
+    "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
+    "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
+    "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",
+    "ui.update platform": "Names the web interface, the only one with updates.",
+    "thread.create accessMode": "person only; omitted: the parent's mode or the default (thread-service.ts create)",
+    "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
+    "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
+    "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
+    "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
+    "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
+    "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored.",
+    "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)",
+    "ui.update request": "Instructions for the update task, supplied by the owner.",
+    "ui.update expectedActiveBuildId": "Accepted and left out: the task reads what is in use."
   }
 }

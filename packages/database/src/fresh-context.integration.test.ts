@@ -288,9 +288,7 @@ describeStore("fresh model context", (it) => {
         name: "Claude",
         stateKind: "isolated",
       });
-      const current = await f.store.getThreadForOwner(prior.thread.id, prior.userId);
       await f.store.updateThreadExecutionSelection({
-        continuation: { expectedProviderSessionId: current!.providerSessionId },
         continuationIdentity: {
           ...testContinuationIdentity,
           driverKind: HarnessIdSchema.parse("claude"),

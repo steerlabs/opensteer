@@ -927,22 +927,28 @@ describe("mutation session fencing", () => {
       const seed = host.client.getSnapshot();
       const harness = seed.harnesses[0]!;
       const modelSelection = seed.threads[0]!.modelSelection;
-      const thread = await client.createThread(
+      const thread = await client.dispatch(
         {
-          accessMode: seed.executionPreferences.accessMode,
+          type: "thread.start" as const,
+          content: [{ type: "text" as const, text: "Start task" }],
+          idempotencyKey: crypto.randomUUID(),
           environmentId: harness.environmentId,
-          harnessInstanceId: harness.id,
-          modelSelection,
+          execution: {
+            accessMode: seed.executionPreferences.accessMode,
+            harnessInstanceId: harness.id,
+            modelSelection,
+          },
           title: "Mobile task",
         },
-        scope!,
+        { expectedLogin: scope! },
       );
-      expect(thread.title).toBe("Mobile task");
+      if (thread.type !== "thread.start") throw new Error("Expected task");
+      expect(thread.thread.title).toBe("Mobile task");
 
       await client.dispatch(
         {
           type: "thread.sendMessage",
-          threadId: thread.id,
+          threadId: thread.thread.id,
           content: [{ type: "text", text: "Hello from iPhone" }],
           idempotencyKey: "msg_mobile_1",
         },
@@ -950,25 +956,30 @@ describe("mutation session fencing", () => {
       );
       expect(
         sentDispatches.filter(
-          ({ type }) => type === "thread.create" || type === "thread.sendMessage",
+          ({ type }) => type === "thread.start" || type === "thread.sendMessage",
         ),
       ).toEqual([
-        { type: "thread.create", session: hostSessionId },
+        { type: "thread.start", session: hostSessionId },
         { type: "thread.sendMessage", session: hostSessionId },
       ]);
       const dispatchedBeforeStale = sentDispatches.length;
 
       // A stale scope is rejected locally without touching the Host or expiring the active login.
       await expect(
-        client.createThread(
+        client.dispatch(
           {
-            accessMode: seed.executionPreferences.accessMode,
+            type: "thread.start" as const,
+            content: [{ type: "text" as const, text: "Start task" }],
+            idempotencyKey: crypto.randomUUID(),
             environmentId: harness.environmentId,
-            harnessInstanceId: harness.id,
-            modelSelection,
+            execution: {
+              accessMode: seed.executionPreferences.accessMode,
+              harnessInstanceId: harness.id,
+              modelSelection,
+            },
             title: "Stale task",
           },
-          { ...scope!, loginId: clientLoginId(crypto.randomUUID()) },
+          { expectedLogin: { ...scope!, loginId: clientLoginId(crypto.randomUUID()) } },
         ),
       ).rejects.toMatchObject({ failure: { reason: "session-changed" } });
       expect(sentDispatches).toHaveLength(dispatchedBeforeStale);
@@ -1024,15 +1035,20 @@ describe("mutation session fencing", () => {
       const harness = seed.harnesses[0]!;
       const modelSelection = seed.threads[0]!.modelSelection;
       await expect(
-        client.createThread(
+        client.dispatch(
           {
-            accessMode: seed.executionPreferences.accessMode,
+            type: "thread.start" as const,
+            content: [{ type: "text" as const, text: "Start task" }],
+            idempotencyKey: crypto.randomUUID(),
             environmentId: harness.environmentId,
-            harnessInstanceId: harness.id,
-            modelSelection,
+            execution: {
+              accessMode: seed.executionPreferences.accessMode,
+              harnessInstanceId: harness.id,
+              modelSelection,
+            },
             title: "Rotated session task",
           },
-          scope,
+          { expectedLogin: scope },
         ),
       ).rejects.toMatchObject({ reason: "session-changed" });
       expect(client.getSnapshot().session).toBe("authentication-required");
@@ -1160,15 +1176,20 @@ describe("mutation session fencing", () => {
       const seed = host.client.getSnapshot();
       const harness = seed.harnesses[0]!;
       await expect(
-        client.createThread(
+        client.dispatch(
           {
-            accessMode: seed.executionPreferences.accessMode,
+            type: "thread.start" as const,
+            content: [{ type: "text" as const, text: "Start task" }],
+            idempotencyKey: crypto.randomUUID(),
             environmentId: harness.environmentId,
-            harnessInstanceId: harness.id,
-            modelSelection: seed.threads[0]!.modelSelection,
+            execution: {
+              accessMode: seed.executionPreferences.accessMode,
+              harnessInstanceId: harness.id,
+              modelSelection: seed.threads[0]!.modelSelection,
+            },
             title: "Cross-session task",
           },
-          scopeA,
+          { expectedLogin: scopeA },
         ),
       ).rejects.toMatchObject({ failure: { reason: "session-changed" } });
       expect(dispatched).toEqual([]);
@@ -1259,7 +1280,7 @@ describe("mutation session fencing", () => {
     }
   });
 
-  it("does not send createThread's follow-up preference write after the session changes", async () => {
+  it("sends no follow-up write when the session changes during a task start", async () => {
     const host = new MockPersonalHost();
     const sessionB = createId("authSession");
     let rewriteSession: typeof sessionB | null = null;
@@ -1270,13 +1291,13 @@ describe("mutation session fencing", () => {
       if (url.pathname.endsWith("/commands.dispatch") && typeof init?.body === "string") {
         const command = JSON.parse(init.body) as { type: string };
         commandTypes.push(command.type);
-        if (command.type === "thread.create") await holdCreate.promise;
+        if (command.type === "thread.start") await holdCreate.promise;
       }
       return host.fetch(input, init);
     };
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: [],
+      capabilities: ["message-execution-v1"],
       fetch,
       reconnectBaseDelayMs: 0,
       webSocketFactory: () => {
@@ -1322,17 +1343,22 @@ describe("mutation session fencing", () => {
       const scopeA = client.connection.getSnapshot().scope!;
       const seed = host.client.getSnapshot();
       const harness = seed.harnesses[0]!;
-      const creating = client.createThread(
+      const creating = client.dispatch(
         {
-          accessMode: seed.executionPreferences.accessMode,
+          type: "thread.start" as const,
+          content: [{ type: "text" as const, text: "Start task" }],
+          idempotencyKey: crypto.randomUUID(),
           environmentId: harness.environmentId,
-          harnessInstanceId: harness.id,
-          modelSelection: seed.threads[0]!.modelSelection,
+          execution: {
+            accessMode: seed.executionPreferences.accessMode,
+            harnessInstanceId: harness.id,
+            modelSelection: seed.threads[0]!.modelSelection,
+          },
           title: "In-flight create",
         },
-        scopeA,
+        { expectedLogin: scopeA },
       );
-      await vi.waitFor(() => expect(commandTypes).toContain("thread.create"));
+      await vi.waitFor(() => expect(commandTypes).toContain("thread.start"));
 
       rewriteSession = sessionB;
       host.repairShell();
@@ -1341,7 +1367,7 @@ describe("mutation session fencing", () => {
       holdCreate.resolve();
       await creating;
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(commandTypes).toEqual(["thread.create"]);
+      expect(commandTypes).toEqual(["thread.start"]);
     } finally {
       holdCreate.resolve();
       client.dispose();
@@ -1412,7 +1438,7 @@ describe("mutation session fencing", () => {
     };
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: [],
+      capabilities: ["message-execution-v1"],
       fetch,
       webSocketFactory: () => {
         const socket = host.connect();
@@ -1450,19 +1476,24 @@ describe("mutation session fencing", () => {
 
       const seed = host.client.getSnapshot();
       const harness = seed.harnesses[0]!;
-      const created = await client.createThread(
+      const created = await client.dispatch(
         {
-          accessMode: seed.executionPreferences.accessMode,
+          type: "thread.start" as const,
+          content: [{ type: "text" as const, text: "Start task" }],
+          idempotencyKey: crypto.randomUUID(),
           environmentId: harness.environmentId,
-          harnessInstanceId: harness.id,
-          modelSelection: seed.threads[0]!.modelSelection,
+          execution: {
+            accessMode: seed.executionPreferences.accessMode,
+            harnessInstanceId: harness.id,
+            modelSelection: seed.threads[0]!.modelSelection,
+          },
           title: "Post-repair task",
         },
-        scope,
+        { expectedLogin: scope },
       );
-      expect(created.title).toBe("Post-repair task");
-      expect(sent.find(({ type }) => type === "thread.create")).toEqual({
-        type: "thread.create",
+      expect(created).toMatchObject({ thread: { title: "Post-repair task" } });
+      expect(sent.find(({ type }) => type === "thread.start")).toEqual({
+        type: "thread.start",
         session: hostSessionId,
       });
     } finally {
@@ -1547,47 +1578,6 @@ describe("mutation session fencing", () => {
       host.dispose();
     }
   });
-
-  it.each([true, false])(
-    "sends a saved message's model only to a Host that accepts it (accepted %s)",
-    async (supported) => {
-      const host = new MockPersonalHost();
-      const sends: Record<string, unknown>[] = [];
-      const client = new HttpHostClient({
-        baseUrl: "http://scoped-host",
-        capabilities: supported ? ["task-message-model-v1"] : [],
-        webSocketFactory: host.connect,
-        fetch: async (input, init) => {
-          if (typeof init?.body === "string") {
-            const command = JSON.parse(init.body);
-            if (command.type === "thread.sendMessage") sends.push(command);
-          }
-          return host.fetch(input, init);
-        },
-      });
-      try {
-        await client.load();
-        const thread = host.client.getSnapshot().threads.find((row) => row.purpose === "task")!;
-        const { modelId, providerId, options } = thread.modelSelection;
-        const taskModel = {
-          harnessInstanceId: thread.harnessInstanceId,
-          modelSelection: { modelId, providerId, options },
-        };
-        await client.dispatch({
-          type: "thread.sendMessage",
-          idempotencyKey: crypto.randomUUID(),
-          threadId: thread.id,
-          content: [{ type: "text", text: "Next question" }],
-          taskModel,
-        });
-        expect(sends).toHaveLength(1);
-        expect(sends[0]?.taskModel).toEqual(supported ? taskModel : undefined);
-      } finally {
-        client.dispose();
-        host.dispose();
-      }
-    },
-  );
 
   it("strips multi-Mac command fields against an older Host and preserves them when multi-mac-screen-drivers-v1 is advertised", async () => {
     const deviceId = createId("device");

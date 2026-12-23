@@ -33,6 +33,8 @@ import { Icon } from "./icon.js";
 import { useSettingsOpen } from "./workspace/navigation.js";
 import { useOptionalWorkspace, useWorkspace } from "./workspace/workspace-context.js";
 import { useWorkspaceView } from "./workspace/workspace-view.js";
+import { ComposerNotice } from "./composer-notices.js";
+import { useStandingPopUp, type PopUpAction } from "./pop-up.js";
 
 /**
  * The runtime's one voice controller for this Host. What is on screen is read
@@ -412,6 +414,7 @@ function Island({ controller, docked }: { controller: VoiceControls; docked: boo
   return <Pill controller={controller} docked={docked} />;
 }
 
+/** Why a call ended or never began: above the message box it is docked at, else a pop-up. */
 function Notice({
   controller,
   docked,
@@ -422,46 +425,44 @@ function Notice({
   notice: VoiceNotice;
 }) {
   const workspace = useOptionalWorkspace();
-  return (
-    <section
-      aria-label="Voice"
-      className={`voice-notice${docked ? " voice-notice--docked" : ""}`}
-      role="alert"
-    >
-      <Icon name="alert-circle" />
-      <span className="voice-notice__text">{notice.message}</span>
-      {notice.action === "open-settings" && controller.openMicrophoneSettings ? (
-        <button
-          className="btn btn--small"
-          onClick={() => controller.openMicrophoneSettings?.()}
-          type="button"
-        >
-          Open Settings
-        </button>
-      ) : null}
-      {(notice.kind === "computer-removed" || notice.kind === "check-history") && workspace ? (
-        <button
-          className="btn btn--small"
-          onClick={() => {
-            controller.dismissNotice();
-            workspace.dock.show();
-            workspace.nav.openConversation("/voice");
-          }}
-          type="button"
-        >
-          Voice history
-        </button>
-      ) : null}
-      <button
-        aria-label="Dismiss"
-        className="voice-island__button"
-        onClick={() => controller.dismissNotice()}
-        type="button"
-      >
-        <Icon name="close" />
-      </button>
-    </section>
+  const close = () => controller.dismissNotice();
+  const action =
+    notice.action === "open-settings" && controller.openMicrophoneSettings
+      ? { label: "Open Settings", run: () => controller.openMicrophoneSettings?.() }
+      : (notice.kind === "computer-removed" || notice.kind === "check-history") && workspace
+        ? {
+            label: "Voice history",
+            run: () => {
+              close();
+              workspace.dock.show();
+              workspace.nav.openConversation("/voice");
+            },
+          }
+        : null;
+  return docked ? (
+    <ComposerNotice
+      about="voice"
+      action={action}
+      onClose={close}
+      title={notice.message}
+      tone="failed"
+    />
+  ) : (
+    <VoicePopUp action={action} message={notice.message} onClose={close} />
   );
+}
+
+function VoicePopUp({
+  action,
+  message,
+  onClose,
+}: {
+  readonly action: PopUpAction | null;
+  readonly message: string;
+  readonly onClose: () => void;
+}) {
+  useStandingPopUp("voice", { action, onClose, title: message, tone: "failed" });
+  return null;
 }
 
 /**

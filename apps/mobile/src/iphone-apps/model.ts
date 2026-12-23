@@ -1,3 +1,4 @@
+import { deviceWords } from "@opensteer/client/computers";
 import { mainComputerAwayWords, presentClientIssue } from "@opensteer/client/feedback";
 import {
   computerAppAccessLabel,
@@ -281,8 +282,11 @@ export function iphoneStatusLine(
   switch (snapshot.connection) {
     case "online":
       return sharesApps
-        ? { text: "Online · Agents can use its apps while Opensteer is open", tone: "green" }
-        : { text: "Online", tone: "green" };
+        ? {
+            text: `${deviceWords("devices.status.awake")} · Agents can use its apps while Opensteer is open`,
+            tone: "green",
+          }
+        : { text: deviceWords("devices.status.awake"), tone: "green" };
     case "connecting":
       return { text: `Connecting to ${opensteer}…`, tone: "amber" };
     case "retrying":

@@ -1,5 +1,6 @@
 import type { ModelSelection } from "./models.js";
 import type { SelectionModelDescriptor as HarnessModelDescriptor } from "./model-candidates.js";
+import { modelAccessReason, type AllowedModels } from "./execution-preferences.js";
 
 /** Compare the person's choice, independent of the endpoint's catalog-owned native id. */
 export function sameModelSelection(left: ModelSelection, right: ModelSelection): boolean {
@@ -11,9 +12,29 @@ export function sameModelSelection(left: ModelSelection, right: ModelSelection):
   );
 }
 
+/** The listed model a choice names: by its id, else by an alias the list gives it. */
+export function findModel<T extends Pick<HarnessModelDescriptor, "modelId" | "providerId">>(
+  models: readonly (T & { readonly aliases?: readonly string[] | undefined })[],
+  wanted: { readonly modelId: string; readonly providerId: string },
+): T | undefined {
+  const lab = models.filter((model) => model.providerId === wanted.providerId);
+  const alias = wanted.modelId.toLowerCase();
+  return (
+    lab.find((model) => model.modelId === wanted.modelId) ??
+    lab.find((model) => model.aliases?.some((name) => name.toLowerCase() === alias))
+  );
+}
+
+/**
+ * What a catalog says about a choice. `offered` and `unlisted` both run: store or run their
+ * `selection`, never the one passed in, which may name the model by an old alias.
+ */
 export type ModelSelectionMatch<T extends HarnessModelDescriptor = HarnessModelDescriptor> =
-  | { readonly kind: "offered"; readonly model: T }
-  | { readonly kind: "model-unavailable"; readonly reason?: string }
+  | { readonly kind: "offered"; readonly model: T; readonly selection: ModelSelection }
+  /** Nobody lists this id. The engine gets it as it is and says no in its own words. */
+  | { readonly kind: "unlisted"; readonly model?: undefined; readonly selection: ModelSelection }
+  /** The person turned this model off, it needs setting up, or the account has none of its lab. */
+  | { readonly kind: "model-unavailable"; readonly reason: string }
   | {
       readonly kind: "option-unavailable";
       readonly model: T;
@@ -21,45 +42,59 @@ export type ModelSelectionMatch<T extends HarnessModelDescriptor = HarnessModelD
     };
 
 /**
- * Whether a ready catalog offers this selection: its canonical pair, and for
- * every option the model lists, a value from that option's own list. A
- * selection names only what someone chose; an option it leaves out runs at the
- * engine's default.
+ * Finds the model a choice names in an account's catalog. The list is advice and the engine
+ * decides, so an id nobody lists is passed on. The person's own limits always apply.
  *
- * `unlisted` decides an option id the model does not list at all. Creating a
- * Thread or changing its execution `refuse`s one: the choice was just made
- * against this catalog. Delegating and dispatching `carry` it to the driver,
- * which owns what it meant — an engine release or an account's plan can stop
- * listing an option a Thread saved, and Cursor still reads the option tuples
- * its older catalogs listed.
+ * A `new` choice was just made against this catalog, so an option or value the model does not have
+ * is refused, as is a lab the account has no models of. A `saved` choice was right when it was made:
+ * a value the model no longer offers falls back to its default, and an option id it no longer lists
+ * goes to the driver, which owns what it meant (Cursor reads the option tuples of older catalogs).
  */
 export function matchModelSelection<T extends HarnessModelDescriptor>(
   models: readonly T[],
   selection: ModelSelection,
-  unlisted: "carry" | "refuse",
+  choice: "saved",
+  allowed: AllowedModels | undefined,
+): Exclude<ModelSelectionMatch<T>, { readonly kind: "option-unavailable" }>;
+export function matchModelSelection<T extends HarnessModelDescriptor>(
+  models: readonly T[],
+  selection: ModelSelection,
+  choice: "new" | "saved",
+  allowed: AllowedModels | undefined,
+): ModelSelectionMatch<T>;
+export function matchModelSelection<T extends HarnessModelDescriptor>(
+  models: readonly T[],
+  selection: ModelSelection,
+  choice: "new" | "saved",
+  allowed: AllowedModels | undefined,
 ): ModelSelectionMatch<T> {
-  const model = models.find(
-    (candidate) =>
-      candidate.providerId === selection.providerId && candidate.modelId === selection.modelId,
-  );
-  if (!model) return { kind: "model-unavailable" };
+  const model = findModel(models, selection);
+  const refusal = modelAccessReason(allowed, model ?? selection);
+  if (refusal) return { kind: "model-unavailable", reason: refusal };
+  if (!model) {
+    if (
+      choice === "new" &&
+      !models.some((candidate) => candidate.providerId === selection.providerId)
+    )
+      return {
+        kind: "model-unavailable",
+        reason: `This account has no ${selection.providerId} models`,
+      };
+    return { kind: "unlisted", selection };
+  }
   if (model.unavailableReason)
     return { kind: "model-unavailable", reason: model.unavailableReason };
-  const descriptors = new Map(model.options.map((option) => [option.id, option]));
+  const options: ModelSelection["options"] = {};
   for (const [optionId, value] of Object.entries(selection.options)) {
-    const descriptor = descriptors.get(optionId);
-    if (!descriptor) {
-      if (unlisted === "refuse") return { kind: "option-unavailable", model, optionId };
-      continue;
-    }
+    const descriptor = model.options.find(({ id }) => id === optionId);
     const listed =
-      descriptor.type === "toggle"
+      descriptor?.type === "toggle"
         ? typeof value === "boolean"
-        : typeof value === "string" &&
-          descriptor.values.some((candidate) => candidate.value === value);
-    if (!listed) return { kind: "option-unavailable", model, optionId };
+        : descriptor?.values.some((candidate) => candidate.value === value);
+    if (choice === "new" && !listed) return { kind: "option-unavailable", model, optionId };
+    if (listed !== false) options[optionId] = value;
   }
-  return { kind: "offered", model };
+  return { kind: "offered", model, selection: { ...selection, modelId: model.modelId, options } };
 }
 
 export function modelOptionUnavailableMessage(
@@ -81,16 +116,17 @@ export function modelOptionUnavailableMessage(
  * report of what its endpoint answers to, and a client that could set it could
  * point a Run at another model. The same rule applies when a selection travels
  * between accounts (a delegation): the parent's native id belongs to the
- * parent's endpoint, so the target's descriptor decides again.
+ * parent's endpoint, so the target's descriptor decides again. An unlisted
+ * model has no descriptor, so it is stored without one.
  */
 export function storedModelSelection(
   selection: ModelSelection,
-  model: HarnessModelDescriptor,
+  model: HarnessModelDescriptor | undefined,
 ): ModelSelection {
   const { nativeModelId: _supplied, ...requested } = selection;
   return {
     ...requested,
-    ...(model.nativeModelId === undefined ? {} : { nativeModelId: model.nativeModelId }),
+    ...(model?.nativeModelId === undefined ? {} : { nativeModelId: model.nativeModelId }),
   };
 }
 
@@ -100,12 +136,14 @@ export function storedModelSelection(
  * stated at that model's default. A driver then always receives a complete
  * choice, so an engine that keeps the last value it was given (Codex keeps a
  * thread's reasoning level and speed) is told the default rather than left on
- * an earlier Run's choice.
+ * an earlier Run's choice. A model no longer listed keeps the native id the
+ * Host stored while it was.
  */
 export function runModelSelection(
   selection: ModelSelection,
-  model: HarnessModelDescriptor,
+  model: HarnessModelDescriptor | undefined,
 ): ModelSelection {
+  if (!model) return selection;
   const stored = storedModelSelection(selection, model);
   const defaults = model.options.flatMap((option) =>
     option.defaultValue === undefined ? [] : [[option.id, option.defaultValue] as const],

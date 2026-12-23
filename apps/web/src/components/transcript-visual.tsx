@@ -222,7 +222,7 @@ export function TranscriptVisual({
                       <Icon name="external-link" />
                     </ExternalLink>
                     <button
-                      aria-label="Dismiss"
+                      aria-label="Close"
                       className="icon-btn icon-btn--small"
                       onClick={() => setLink(null)}
                       type="button"

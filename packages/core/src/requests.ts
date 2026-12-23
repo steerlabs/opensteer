@@ -893,7 +893,7 @@ export function commandAgentStatus(request: {
 }
 export type CommandRequestOutcome = z.infer<typeof commandRequestOutcomeSchema>;
 
-// A publish receipt can identify the build without disclosing review, task or author details.
+// The proposer needs the published build and the selection it replaces to ask for a switch.
 const sharedBuild = z.object({
   buildId: z
     .string()
@@ -905,7 +905,7 @@ const sharedBuild = z.object({
 const sharedCommandResults = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("ui.publish"),
-    build: z.union([sharedBuild.extend({ draft: z.boolean() }), sharedBuild]),
+    build: sharedBuild.extend({ replaces: sharedBuild.shape.buildId.nullable() }),
   }),
   z.object({
     type: z.literal("plugins.install"),

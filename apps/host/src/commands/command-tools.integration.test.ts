@@ -1,13 +1,14 @@
 import { agentToolHostRoutePath } from "@opensteer/protocol/agent-tool-relay";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { newTaskSelection } from "../agents/new-task-selection.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
 } from "../threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
-import { writeStamp, writePreview } from "../ui/ui-builds.test-support.js";
+import { writeStamp } from "../ui/ui-builds.test-support.js";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
 import pg from "pg";
@@ -16,7 +17,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { createId, RequestIdSchema, type AgentGrant, type ThreadId } from "@opensteer/core";
+import {
+  createId,
+  HarnessInstanceIdSchema,
+  RequestIdSchema,
+  type AgentGrant,
+  type ThreadId,
+} from "@opensteer/core";
 import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
@@ -130,7 +137,6 @@ it("keeps the connection lineage when the owner asks a task to apply its preview
     const path = "preview";
     const folder = join(host.agentHome.path, path);
     await writeStamp(folder);
-    await writePreview(folder);
     await writeFile(join(folder, "index.html"), "<!doctype html><title>Preview</title>");
     const connection = await connect({ scope: "everything" });
     const threadId = await task("Interface review", "full-access");
@@ -148,7 +154,7 @@ it("keeps the connection lineage when the owner asks a task to apply its preview
     const client = await mcp(new URL(hostInternalRoutePaths.mcp, host.origin), run.toolsToken);
     const send = (command: object) =>
       call(client, "opensteer_command", { command, onPending: "return" });
-    const catalog = await call(client, "opensteer_commands", { query: "apply preview" });
+    const catalog = await call(client, "opensteer_commands", { query: "custom interface" });
     expect(catalog.structuredContent?.commands).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "ui.activate", answer: "person action" }),
@@ -158,7 +164,7 @@ it("keeps the connection lineage when the owner asks a task to apply its preview
     const staged = await send({ type: "ui.publish", platform: "web", path, activate: false });
     expect(staged.structuredContent, JSON.stringify(staged.content)).toMatchObject({
       status: "done",
-      next: expect.stringContaining("Preview interface"),
+      next: expect.stringContaining("ui.activate"),
     });
     const { build } = staged.structuredContent!.result as { build: { buildId: string } };
     const choice = {
@@ -398,7 +404,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         type: string;
         answer: string;
       }[];
-    for (const query of ["APPLY preview", "custom interface", "theme", "switch"]) {
+    for (const query of ["custom interface", "theme", "switch"]) {
       const found = await search(full, query);
       expect(found.map(({ type }) => type)).toEqual(
         expect.arrayContaining(["ui.activate", "ui.publish"]),
@@ -418,7 +424,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await search(full, "notifications")).toEqual([]);
     expect(await search(full, "time zone")).toEqual([]);
     expect(await search(full, "plugins")).toHaveLength(15);
-    for (const type of ["ui.update", "viewer.timeZone.update"]) {
+    for (const type of ["viewer.timeZone.update"]) {
       const lookup = await call(full, "opensteer_commands", { type });
       expect(lookup.structuredContent).toMatchObject({
         error: { code: "access_denied", message: "Only the person can do this, in Opensteer." },
@@ -820,6 +826,44 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect((await call(full, "opensteer_state", { area: "devices", modelPage })).isError).toBe(
       true,
     );
+    // A model the engine does not list: named for the account, then set for new tasks.
+    const setModels = (modelIds: string[]) =>
+      call(full, "opensteer_command", {
+        command: {
+          type: "harness.extraModels.set",
+          environmentId: machine.environmentId,
+          harnessInstanceId: machine.harnessInstanceId,
+          modelIds,
+        },
+      });
+    expect((await setModels(["openai/gpt-9-sol", "house-model"])).structuredContent).toMatchObject({
+      status: "done",
+      result: { harness: { extraModelIds: ["openai/gpt-9-sol", "house-model"] } },
+    });
+    const accountId = HarnessInstanceIdSchema.parse(machine.harnessInstanceId);
+    const withExtra = await host.store.getHarnessCatalog(machine.environmentId, accountId);
+    expect(withExtra?.models.slice(-2)).toMatchObject([
+      { modelId: "gpt-9-sol", nativeModelId: "openai/gpt-9-sol", providerId: "openai" },
+      { modelId: "house-model", options: [] },
+    ]);
+    const { driverKind } = (await host.store.getHarnessInstance(accountId))!;
+    const setDefault = (defaultModel: object | null) =>
+      call(full, "opensteer_command", {
+        command: { type: "execution.preferences.remember", defaultModel },
+      });
+    await setDefault({
+      driverKind,
+      modelSelection: { modelId: "gpt-9-sol", options: {}, providerId: "openai" },
+    });
+    const starts = () => newTaskSelection(host.store, host.ownerId, machine.environmentId);
+    expect(await starts()).toMatchObject({
+      harnessInstanceId: machine.harnessInstanceId,
+      modelSelection: { modelId: "gpt-9-sol" },
+    });
+    // Without the model the account goes back to what it ran before, and nothing fails.
+    await setModels([]);
+    expect((await starts())?.modelSelection.modelId).not.toBe("gpt-9-sol");
+    await setDefault(null);
     const addEngine = await call(full, "opensteer_commands", { type: "harness.create" });
     expect(addEngine.structuredContent).toMatchObject({
       sources: {
@@ -1134,7 +1178,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       expect(lookup.structuredContent).not.toHaveProperty("input");
       expect(JSON.stringify(lookup)).not.toContain("expectedActiveBuildId");
     }
-    expect(await search(selected.client, "apply preview")).toEqual([]);
+    expect(await search(selected.client, "Use this interface")).toEqual([]);
     // A selected grant with Tasks can rename in its lineage. All other targets look absent.
     const lineageTask = await task("Started by the selected agent", "full-access");
     await host.store.database
@@ -1484,6 +1528,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         },
       ],
       ["file.open", { threadId: readTask, source: { kind: "path", path: "/tmp/none.txt" } }],
+      ["file.search", { place: { threadId: readTask }, query: "notes" }],
       ["harness.modelServers.discover", { environmentId: machine.environmentId }],
       ["integration.computer.apps.installed", { runnerId: machine.runnerId }],
       ["integration.computer.setup.review", { setupRequestId: randomUUID() }],
@@ -1632,6 +1677,10 @@ const doorRoutes = new Map<string, DoorRoute>([
       kind: "not a Home command",
       why: "syncs the owner’s catalog with observed hosted tabs and visits without issuing actions to the browser",
     },
+  ],
+  [
+    "POST /v1/rpc/needsYou.get",
+    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
     "POST /v1/rpc/machines.wakeWorkspace",
@@ -1968,6 +2017,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
+    "POST /v1/rpc/file.search",
+    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
+  ],
+  [
     "POST /v1/rpc/harness.modelServers.discover",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
@@ -1977,10 +2030,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   ],
   [
     "POST /v1/rpc/integration.computer.setup.review",
-    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
-    "POST /v1/rpc/needsYou.get",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [

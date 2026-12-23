@@ -1,4 +1,4 @@
-import { isPhoneMachine, phoneNoun } from "@opensteer/client/computers";
+import { isPhoneMachine, phoneNoun, deviceWords } from "@opensteer/client/computers";
 import {
   iphoneScreenKeepAwakeTip,
   phonePlatform,
@@ -105,7 +105,7 @@ function onStatus(
           ? "Agents can see this screen"
           : access === "read-write"
             ? "Agents can see and control this screen"
-            : "Ready",
+            : deviceWords("devices.status.awake"),
       detail: ios
         ? `Through ${names(phoneScreenAttachedMacs(machine).map(({ runnerName }) => runnerName))}`
         : null,

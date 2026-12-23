@@ -54,10 +54,7 @@ export const PinTile = memo(function PinTile(props: {
       {props.selected === true ? <View style={styles.ring} /> : null}
       {standing === null ? null : (
         <View
-          style={[
-            styles.mark,
-            { backgroundColor: standing === "needs-you" ? color.amber : color.green },
-          ]}
+          style={[styles.mark, { backgroundColor: color.green }]}
           testID={`pin-mark-${standing}`}
         />
       )}
@@ -75,7 +72,7 @@ export function pinWords(
     tabTitle(place.tab),
     showProfile ? place.identity?.name : null,
     place.tab.state === "unavailable" ? (place.tab.unavailableReason ?? "Unavailable") : null,
-    standing === "needs-you" ? "Waiting for you" : standing === "acting" ? agentWorkingLabel : null,
+    standing === "acting" ? agentWorkingLabel : null,
   ]
     .filter(Boolean)
     .join(", ");

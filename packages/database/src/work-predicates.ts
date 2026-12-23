@@ -9,7 +9,7 @@ import { sql, type RawBuilder } from "kysely";
  */
 export function outstandingDelegation(alias = "delegations"): RawBuilder<boolean> {
   const a = sql.raw(alias);
-  return sql<boolean>`(${a}.status = 'open' or (${a}.status in ('completed','failed') and ${a}.result_status = 'pending'))`;
+  return sql<boolean>`(${a}.status = 'open' or ((${a}.status in ('completed','failed') or ${a}.result_run_id is not null) and ${a}.result_status = 'pending'))`;
 }
 
 const activeStatuses = sql.raw(nonTerminalRunStatuses.map((status) => `'${status}'`).join(","));

@@ -18,7 +18,7 @@ vi.mock("../app-shell.js", () => ({
     openMobileNavigation: () => {},
   }),
 }));
-vi.mock("../toast.js", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
+vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ success: vi.fn(), error: vi.fn() }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient;

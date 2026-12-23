@@ -1,6 +1,7 @@
 import {
   OpensteerError,
   HarnessInstanceIdSchema,
+  type AllowedModels,
   type DelegationModelChoice,
   type EnvironmentId,
   type HarnessId,
@@ -26,6 +27,7 @@ import {
   matchModelSelection,
   modelOptionUnavailableMessage,
   storedModelSelection,
+  type ModelSelectionMatch,
 } from "./model-selection.js";
 
 export interface DelegationPlacement {
@@ -47,7 +49,7 @@ export interface DelegationPlacementRequest {
 
 type PlacementStore = Pick<
   OpensteerStore,
-  "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"
+  "getAllowedModels" | "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"
 >;
 
 /** Enough of a catalog to choose from, without handing an agent thousands of names. */
@@ -60,8 +62,8 @@ const offeredModelsShown = 40;
  * names an engine profile or a model. A named choice is admitted exactly as a
  * person's own choice is, against the live catalog of the account that will
  * run it, and a refusal lists what that account offers. Nothing is switched
- * silently: an engine that does not offer the carried or named model fails
- * the delegation by name.
+ * silently. An account that lists the model comes before one that does not;
+ * an id no account lists is still passed to the engine, which decides.
  *
  * Without a named engine profile, the delegating Thread's engine and source
  * are a requirement: an account of the same engine on another source is
@@ -91,15 +93,15 @@ export async function delegationPlacement(
     const harness = await store.getHarnessInstance(request.harnessInstanceId);
     if (!harness?.enabled || harness.environmentId !== environment.id)
       throw badRequest("Selected AI account is disabled or unavailable");
-    const wanted: Wanted = { selection: request.model, unlisted: "refuse" };
+    const wanted: Wanted = {
+      allowed: await store.getAllowedModels(),
+      choice: "new",
+      selection: request.model,
+    };
     const catalog = await store.getHarnessCatalog(environment.id, harness.id);
-    const match =
-      catalog?.status === "ready"
-        ? matchModelSelection(catalog.models, wanted.selection, "refuse")
-        : undefined;
-    if (match?.kind !== "offered")
-      throw placementFailure(environment, wanted, harness.name, catalog);
-    return placement(wanted, { harness, model: match.model });
+    const match = runnableMatch(catalog, wanted);
+    if (!match) throw placementFailure(environment, wanted, harness.name, catalog);
+    return placement(harness, match);
   }
   if (
     request.harnessInstanceId === undefined &&
@@ -112,9 +114,12 @@ export async function delegationPlacement(
   if (!parentHarness) throw badRequest("This task's AI account no longer exists");
   // A named model is admitted as the caller wrote it. The delegating Thread's
   // own selection may carry options its engine has since stopped listing.
-  const wanted: Wanted = request.model
-    ? { selection: { ...request.model }, unlisted: "refuse" }
-    : { selection: parent.modelSelection, unlisted: "carry" };
+  const wanted: Wanted = {
+    allowed: await store.getAllowedModels(),
+    ...(request.model
+      ? { choice: "new", selection: { ...request.model } }
+      : { choice: "saved", selection: parent.modelSelection }),
+  };
   const enabled = (await store.listHarnessInstances({ environmentIds: [environment.id] })).filter(
     (candidate) => candidate.enabled,
   );
@@ -139,17 +144,14 @@ export async function delegationPlacement(
     })),
   );
   const matching = inspected.flatMap(({ catalog, harness }) => {
-    const match =
-      catalog?.status === "ready"
-        ? matchModelSelection(catalog.models, wanted.selection, wanted.unlisted)
-        : undefined;
-    return match?.kind === "offered" ? [{ catalog, harness, model: match.model }] : [];
+    const match = runnableMatch(catalog, wanted);
+    return match ? [{ catalog, harness, match }] : [];
   });
   if (request.harnessInstanceId) {
     const named = inspected[0]!;
     const admitted = matching[0];
     if (!admitted) throw placementFailure(environment, wanted, named.harness.name, named.catalog);
-    return placement(wanted, admitted);
+    return placement(admitted.harness, admitted.match);
   }
   // A person can explicitly retry a refused account. An automatic choice
   // must not treat its still-ready local catalog as proof of sign-in.
@@ -169,13 +171,17 @@ export async function delegationPlacement(
       `Choose the model server account on ${environment.name} explicitly with aiAccountId: ${choices}.`,
     );
   }
-  const nonLimited = eligible.filter(({ catalog, model }) => !catalogUsageLimited(catalog, model));
-  const pool = nonLimited.length > 0 ? nonLimited : eligible;
+  const listed = eligible.filter(({ match }) => match.kind === "offered");
+  const candidatePool = listed.length > 0 ? listed : eligible;
+  const nonLimited = candidatePool.filter(
+    ({ catalog, match }) => !catalogUsageLimited(catalog, match.selection),
+  );
+  const pool = nonLimited.length > 0 ? nonLimited : candidatePool;
   const preferred =
     pool.find(({ harness }) => harness.id === parentHarness.id) ??
     pool.find(({ harness }) => harness.isDefault);
-  if (preferred) return placement(wanted, preferred);
-  if (pool.length === 1) return placement(wanted, pool[0]!);
+  if (preferred) return placement(preferred.harness, preferred.match);
+  if (pool.length === 1) return placement(pool[0]!.harness, pool[0]!.match);
   if (pool.length > 1) {
     const choices = pool.map(({ harness }) => `${harness.name} (${harness.id})`).join(", ");
     throw badRequest(
@@ -376,8 +382,27 @@ function modelPageStart(
 }
 
 interface Wanted {
+  readonly allowed: AllowedModels | undefined;
+  readonly choice: "new" | "saved";
   readonly selection: ModelSelection;
-  readonly unlisted: "carry" | "refuse";
+}
+type RunnableMatch = Extract<
+  ModelSelectionMatch<HarnessModelDescriptor>,
+  { readonly kind: "offered" | "unlisted" }
+>;
+
+function runnableMatch(
+  catalog: HarnessInstanceCatalog | null,
+  wanted: Wanted,
+): RunnableMatch | undefined {
+  if (catalog?.status !== "ready") return undefined;
+  const match = matchModelSelection(
+    catalog.models,
+    wanted.selection,
+    wanted.choice,
+    wanted.allowed,
+  );
+  return match.kind === "offered" || match.kind === "unlisted" ? match : undefined;
 }
 
 function placementFailure(
@@ -398,14 +423,20 @@ function placementFailure(
       isRetryableHarnessCatalogStatus(catalog.status),
     );
   }
-  const match = matchModelSelection(catalog.models, wanted.selection, wanted.unlisted);
+  const match = matchModelSelection(
+    catalog.models,
+    wanted.selection,
+    wanted.choice,
+    wanted.allowed,
+  );
   if (match.kind === "option-unavailable") {
     return badRequest(
       `${harnessName} on ${environment.name}: ${modelOptionUnavailableMessage(match)}`,
     );
   }
+  const reason = match.kind === "model-unavailable" ? ` (${match.reason})` : "";
   return badRequest(
-    `${harnessName} on ${environment.name} does not offer ${modelName(wanted)}; it offers ${offeredModels(catalog.models)}. Name one of those with model.`,
+    `${harnessName} on ${environment.name} does not offer ${modelName(wanted)}${reason}; it offers ${offeredModels(catalog.models)}. Name one of those with model.`,
   );
 }
 
@@ -415,15 +446,12 @@ function placementFailure(
  * what its own endpoint answers to.
  */
 function placement(
-  wanted: Wanted,
-  target: {
-    readonly harness: { readonly id: HarnessInstanceId };
-    readonly model: HarnessModelDescriptor;
-  },
+  harness: { readonly id: HarnessInstanceId },
+  match: RunnableMatch,
 ): DelegationPlacement {
   return {
-    harnessInstanceId: target.harness.id,
-    modelSelection: storedModelSelection(wanted.selection, target.model),
+    harnessInstanceId: harness.id,
+    modelSelection: storedModelSelection(match.selection, match.model),
   };
 }
 
@@ -445,7 +473,12 @@ function offeredModels(models: readonly HarnessModelDescriptor[]): string {
 function catalogDescription(catalog: HarnessInstanceCatalog | null, wanted: Wanted): string {
   if (!catalog) return "models not reported";
   if (catalog.status !== "ready") return `${catalog.status} (${catalog.detail})`;
-  const match = matchModelSelection(catalog.models, wanted.selection, wanted.unlisted);
+  const match = matchModelSelection(
+    catalog.models,
+    wanted.selection,
+    wanted.choice,
+    wanted.allowed,
+  );
   if (match.kind === "option-unavailable") return modelOptionUnavailableMessage(match);
   return offeredModels(catalog.models);
 }

@@ -194,8 +194,9 @@ describe("refused WebSocket upgrades close their connection", () => {
       if (scenario.message) expect(reply.body).toContain(scenario.message);
       // Even if a proxy attempts to keep or reuse the socket, the server ends it immediately.
       reply.write(`GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+      // It may have closed first, and then this write is answered with a reset rather than an end.
       await deadline(
-        reply.ended,
+        Promise.race([reply.ended, reply.closed]),
         `Server left socket open after ${scenario.status} refusal`,
         1_500,
       );

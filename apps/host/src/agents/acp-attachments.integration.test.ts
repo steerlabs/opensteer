@@ -201,7 +201,6 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
         const changeEngine = () =>
           active.updateThreadExecution(threadId, model, {
             harnessInstanceId: account,
-            expectedProviderSessionId: previous.sessionId,
           });
         if (account === fx) {
           // This version of fx offers only "ask". A rejected switch must leave

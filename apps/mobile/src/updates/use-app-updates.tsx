@@ -1,4 +1,4 @@
-import { clientIssueActions } from "@opensteer/client/feedback";
+import { feedbackActions } from "@opensteer/client/feedback";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Alert } from "react-native";
 import { useAppForeground } from "../ui/foreground.js";
@@ -29,7 +29,7 @@ export function useUpdateAction() {
   return useMemo(
     () => ({
       busy,
-      label: busy ? "Updating…" : clientIssueActions.update,
+      label: busy ? "Updating…" : feedbackActions.update,
       onPress: () => {
         if (busy) return;
         setBusy(true);

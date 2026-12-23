@@ -20,8 +20,8 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
-import { useToast } from "../toast.js";
-import { runAction, toastOutcome } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { runAction, popUpOutcome } from "../use-action.js";
 import { revealInList } from "./scroll-edges.js";
 import { TaskState } from "./task-mark.js";
 import { useRowHold } from "./use-row-hold.js";
@@ -157,14 +157,14 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   const hold = useRowHold(setMenuAt);
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups) ?? noGroups;
-  const toast = useToast();
+  const popUps = usePopUps();
   const change = (label: string, done: string, execute: () => Promise<unknown>) =>
     void runAction(hostClient, {
       label: `${label} this group`,
       done,
       happened: `this group was ${done}`,
       execute,
-    }).then(toastOutcome(toast));
+    }).then(popUpOutcome(popUps));
   const { count, label } = taskGroupWords(name, held, hasMore, { asking, unread, working });
   const place = (label: string, done: string, placement: TaskGroupPlacement) =>
     change(label, done, () => hostClient.moveTaskGroup(groupId, placement));
@@ -335,7 +335,7 @@ const noGroups: readonly TaskGroupView[] = [];
 
 /** What a collapsed group hides that the person would want to know, the most pressing thing first. */
 function HiddenState({ asking, unread, working }: TaskGroupState) {
-  if (asking > 0) return <TaskState state="needs-you" />;
+  if (asking > 0) return <TaskState state="asking" />;
   return working || unread ? (
     <TaskState state={working ? "working" : "finished"} unread={unread} />
   ) : null;

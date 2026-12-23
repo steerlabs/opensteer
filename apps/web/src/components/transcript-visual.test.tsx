@@ -324,7 +324,7 @@ it("asks before opening a link, and only for one the reader pressed", async () =
     expect(link()?.rel).toBe("noreferrer");
     expect(container.textContent).toContain(url);
     expect(boxOf(container).style.height).toBe("450px");
-    act(() => button(container, "Dismiss").click());
+    act(() => button(container, "Close").click());
     expect(link()).toBeNull();
   } finally {
     Reflect.deleteProperty(navigator, "userActivation");

@@ -313,7 +313,7 @@ export function CommandRequestCard(props: {
               <SidebarAction key={identity} hostClient={hostClient} goal={action} disabled={busy} />
             ) : (
               <AppText role="caption" tone="muted">
-                Open this request on a computer to review the desktop and web interface.
+                Open this request on a computer to choose the desktop and web interface.
               </AppText>
             )
           ) : null}
@@ -467,7 +467,7 @@ export function CommandRequestCard(props: {
             <SidebarAction key={identity} hostClient={hostClient} goal={action} disabled={busy} />
           ) : (
             <AppText role="caption" tone="muted">
-              Open this request on a computer to review the desktop and web interface.
+              Open this request on a computer to choose the desktop and web interface.
             </AppText>
           )
         ) : null}

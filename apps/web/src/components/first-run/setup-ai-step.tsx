@@ -390,8 +390,9 @@ function ReadyChoice({
   const engine = plan ? leadEngines[plan.id] : undefined;
   // A plan Opensteer adds an account for signs in with the plan; Claude's only through the
   // person's own Claude Code, on the computer it runs on.
-  const detail =
+  const signedIn =
     plan && engine ? (plan.addable ? `Signed in with ${plan.name}` : signedInThere) : row.detail;
+  const detail = row.account ?? signedIn;
   return (
     <OptionRow
       as="radio"

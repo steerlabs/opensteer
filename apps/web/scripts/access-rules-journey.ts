@@ -66,7 +66,7 @@ try {
         }
         try {
           const task = "tasks/thr_00000000-0000-4000-8000-000000000008?mock-access";
-          const agent = "?mock-access&needs-you=req_00000000-0000-4000-8000-000000000082";
+          const agent = "?mock-access&ask=req_00000000-0000-4000-8000-000000000082";
           await open(task + "&requestId=req_00000000-0000-4000-8000-000000000081");
           await text("Let this task use Keynote on MacBook Air?").first().waitFor();
           await page.getByRole("link", { name: "Open Messages" }).waitFor();

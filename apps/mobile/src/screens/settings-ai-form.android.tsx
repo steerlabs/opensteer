@@ -64,6 +64,7 @@ import type {
 export function AiSettingsForm(
   props: Pick<
     SettingsFormProps,
+    | "defaultModel"
     | "idleCompaction"
     | "modelAccess"
     | "usageLimitRecovery"
@@ -87,6 +88,7 @@ export function AiSettingsForm(
           notUsedForBackground={props.backgroundModels?.view?.excludedAccounts ?? []}
         />
       ) : null}
+      {props.defaultModel ? <DefaultModel setting={props.defaultModel} /> : null}
       {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
       {props.idleCompaction ? (
@@ -449,6 +451,21 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
         <PlaceholderRow label="Not loaded yet" />
       )}
       <ErrorText detail={fileError} />
+    </Section>
+  );
+}
+
+function DefaultModel({ setting }: { setting: NonNullable<SettingsFormProps["defaultModel"]> }) {
+  return (
+    <Section footer={setting.note}>
+      <ChoiceRow
+        choices={setting.choices}
+        disabled={setting.saving}
+        onChange={setting.choose}
+        title={setting.title}
+        value={setting.value}
+      />
+      <ErrorText detail={setting.error} />
     </Section>
   );
 }

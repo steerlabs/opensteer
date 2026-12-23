@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "./icon.js";
 import { SidebarRestoreButton } from "./sidebar-chrome.js";
-import { useWorkspaceAttention } from "./workspace/workspace-context.js";
 
 /**
  * Routed pages own their titlebar so desktop drag regions never overlay page
@@ -22,27 +21,16 @@ export function PageTopbar({
   readonly title: ReactNode;
   readonly trailing?: ReactNode;
 }) {
-  const attention = useWorkspaceAttention();
   return (
     <header className={mobileOnly ? "topbar topbar--mobile-only" : "topbar"}>
       <SidebarRestoreButton />
       <button
-        aria-label={
-          attention > 0
-            ? `Open navigation, ${attention} waiting for your answer`
-            : "Open navigation"
-        }
+        aria-label="Open navigation"
         className="icon-btn topbar__navigation"
         onClick={onOpenNavigation}
         type="button"
       >
         <Icon name="panel" />
-        {attention > 0 ? (
-          <span aria-hidden className="side-needs side-needs--inline">
-            <span className="side-needs__bang">!</span>
-            {attention}
-          </span>
-        ) : null}
       </button>
       <span className="topbar__title">{title}</span>
       {trailing ?? <span aria-hidden className="icon-btn" />}

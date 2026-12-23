@@ -89,7 +89,6 @@ function useLeadSaid(ranked: RankedPlaceAgents): string | null {
 const dotTone: Readonly<Record<PlaceStanding, "green" | "amber" | "muted">> = {
   acting: "green",
   holding: "muted",
-  "needs-you": "amber",
 };
 
 /** The lead agent in one line: its dot, its task, and how many others hold the tab. */

@@ -745,7 +745,6 @@ async function deriveAttentionAsks(_tx: Tx, cursor: UpgradeCursor) {
 async function deriveAttentionLinks(tx: Tx, source: Source, cursor: UpgradeCursor) {
   await sql`update client_sync_state set
       pending_request_count=(select count(*) from personal_attention where kind='request'),
-      needs_you_count=(select count(*) from personal_attention where kind='request'),
       unread_task_count=(select count(*) from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
         where ${sidebarTaskSql("t")} and t.status<>'archived' and t.removed_at is null
           and greatest(t.latest_run_completed_at,t.latest_direct_message_at) is not null

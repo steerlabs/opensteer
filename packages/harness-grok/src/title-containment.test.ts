@@ -270,6 +270,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.method === "session/new") result = { sessionId: "root", configOptions: [] };
   if (message.method === "session/prompt") {
     update("foreign", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "UNOWNED" } });
+    update("root",{sessionUpdate:"tool_call",toolCallId:"command",kind:"execute",rawInput:{command:"check"}});
+    update("root",{sessionUpdate:"tool_call_update",toolCallId:"command",status:"in_progress",rawOutput:{result:{output:"working"}}});
+    update("root",{sessionUpdate:"tool_call_update",toolCallId:"command",status:"completed",rawOutput:{result:{output:"done",exit_code:2}}});
     update("root", { sessionUpdate: "subagent_spawned", subagent_id: "worker", child_session_id: child, subagent_type: "research", description: "Review" });
     update("root", { sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawn_subagent", rawInput: { description: "Review", model: "grok-4.6" } });
     update("root", { sessionUpdate: "tool_call_update", toolCallId: "spawn", status: "completed", rawOutput: "Subagent started in background.\\nsubagent_id: " + child + "\\nget_command_or_subagent_output" });
@@ -282,6 +285,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     update("root", { sessionUpdate: "subagent_spawned", subagent_id: "cancelled", description: "Cancelled" });
     update("root", { sessionUpdate: "subagent_finished", subagent_id: "cancelled", status: "cancelled" });
     update("root", { sessionUpdate: "subagent_spawned", subagent_id: "killed", description: "Still running" });
+    update("root", { sessionUpdate: "subagent_finished", subagent_id: "killed", status: "cancelled" });
     result = { stopReason: "end_turn" };
   }
   send({ jsonrpc: "2.0", id: message.id, result });
@@ -320,6 +324,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       await session.stop();
       await observing;
+      expect(events).toContainEqual({
+        type: "tool.delta",
+        data: { callId: "command", text: "working" },
+      });
+      expect(
+        events.find((event) => event.type === "tool.completed" && event.data.callId === "command"),
+      ).toMatchObject({ data: { isError: true, output: { exitCode: 2 } } });
       const nodes = events.filter((event) => event.type === "node.started");
       expect(
         nodes.map((event) => [

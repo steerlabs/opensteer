@@ -248,14 +248,9 @@ body.point-window {
   animation: point-sheet-in var(--duration-fast) var(--ease-out);
 }
 
-.point-card .point-sheet.popover--execution,
-.point-card .point-sheet.popover--review {
+.point-card .point-sheet.popover--execution {
   padding: 0;
   overflow: hidden;
-}
-
-.point-card .point-sheet.popover--review {
-  overflow-y: auto;
 }
 
 /* The AI menu at its desktop shape in any window: the AIs down the side. */
@@ -377,12 +372,6 @@ body.point-window {
 .point-destination .exec-pill__chevron {
   width: 10px;
   height: 10px;
-}
-
-.point-queue {
-  margin-left: auto;
-  padding: 0 var(--space-6);
-  white-space: nowrap;
 }
 
 .point-card .composer__send .spinner {

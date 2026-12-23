@@ -12,7 +12,6 @@ type ShellSnapshot = Extract<
 type Task = ShellSnapshot["tasks"][number];
 type TaskChange = Task | { readonly id: string; readonly removed: true };
 type Visit = ShellSnapshot["visits"][number];
-type Attention = ShellSnapshot["attention"][number];
 
 /**
  * The shell is the latest snapshot's rows plus every upsert since. Lists are sorted locally from
@@ -27,7 +26,6 @@ interface ShellState {
   readonly tasks: ReadonlyMap<string, Task>;
   readonly taskChanges: readonly TaskChange[];
   readonly visits: ReadonlyMap<string, Visit>;
-  readonly attention: ReadonlyMap<string, Attention>;
 }
 
 const emptyShell: ShellState = {
@@ -39,7 +37,6 @@ const emptyShell: ShellState = {
   tasks: new Map(),
   taskChanges: [],
   visits: new Map(),
-  attention: new Map(),
 };
 
 function newer(prior: { readonly revision: string } | undefined, revision: string) {
@@ -116,7 +113,6 @@ export class PersonalShellStore {
           tasks,
           taskChanges: emptyShell.taskChanges,
           visits: new Map(snapshot.visits.map((visit) => [visit.threadId, visit])),
-          attention: new Map(snapshot.attention.map((item) => [item.id, item])),
         });
         return true;
       }
@@ -129,7 +125,6 @@ export class PersonalShellStore {
         let tasks: Map<string, Task> | undefined;
         const taskChanges: TaskChange[] = [];
         let visits: Map<string, Visit> | undefined;
-        let attention: Map<string, Attention> | undefined;
         let snapshot =
           old.snapshot && frame.shellProgress
             ? { ...old.snapshot, ...frame.shellProgress }
@@ -165,14 +160,6 @@ export class PersonalShellStore {
                 (visits ??= new Map(old.visits)).set(id, change.value);
               break;
             }
-            case "attention": {
-              const prior = (attention ?? old.attention).get(id);
-              if (change.operation === "remove") {
-                if (prior) (attention ??= new Map(old.attention)).delete(id);
-              } else if (newer(prior, change.value.revision))
-                (attention ??= new Map(old.attention)).set(id, change.value);
-              break;
-            }
             case "main-computer":
               if (snapshot)
                 snapshot = {
@@ -189,7 +176,6 @@ export class PersonalShellStore {
           tasks: tasks ?? old.tasks,
           taskChanges: taskChanges.length ? taskChanges : emptyShell.taskChanges,
           visits: visits ?? old.visits,
-          attention: attention ?? old.attention,
         });
         return true;
       }
@@ -198,8 +184,7 @@ export class PersonalShellStore {
 
   removeTask(threadId: string) {
     const old = this.#state;
-    const attention = new Map([...old.attention].filter(([, row]) => row.threadId !== threadId));
-    if (!old.tasks.has(threadId) && attention.size === old.attention.size) return;
+    if (!old.tasks.has(threadId)) return;
     const tasks = new Map(old.tasks);
     const visits = new Map(old.visits);
     tasks.delete(threadId);
@@ -208,13 +193,12 @@ export class PersonalShellStore {
       ...old,
       tasks,
       visits,
-      attention,
       taskChanges: [{ id: threadId, removed: true }],
     });
   }
 
   checkpoint(state = this.#state): ShellSnapshot | undefined {
-    const { snapshot, tasks, visits, attention } = state;
+    const { snapshot, tasks, visits } = state;
     // Live changes can grow the shell past the snapshot limit. A resume only replays changes
     // after its cursor, so keep the last complete checkpoint until all the rows fit again.
     if (!snapshot || tasks.size > personalShellMaxTasks) return;
@@ -224,7 +208,6 @@ export class PersonalShellStore {
       activeTaskIds: snapshot.activeTaskIds.filter((id) => tasks.has(id)),
       recentTaskIds: snapshot.recentTaskIds.filter((id) => tasks.has(id)),
       visits: [...visits.values()].slice(-256),
-      attention: [...attention.values()].slice(0, 200),
     };
   }
 

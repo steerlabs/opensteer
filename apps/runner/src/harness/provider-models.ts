@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { harnessDriverLabel, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
-import { claudeModelDescriptor } from "@opensteer/harness-claude";
 import {
   meetsMinimumVersion,
   type HarnessInstanceDefinition,
@@ -12,7 +11,8 @@ import {
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
 import {
-  modelMetadataPath,
+  modelDataBranch,
+  modelDataFile,
   modelMetadataSchema,
   type MetadataProvider,
   type ModelMetadata,
@@ -20,7 +20,7 @@ import {
 } from "./model-metadata.js";
 import bundled from "./provider-models.json" with { type: "json" };
 
-const url = `https://raw.githubusercontent.com/steerlabs/opensteer/main/${modelMetadataPath}`;
+const url = `https://raw.githubusercontent.com/steerlabs/opensteer/${modelDataBranch}/${modelDataFile}`;
 const hour = 60 * 60_000;
 const minimumInterval = 5 * 60_000;
 const maxUpdateRequiredModels = 64;
@@ -41,29 +41,50 @@ function metadataProviderFor(kind: string): MetadataProvider | undefined {
     : undefined;
 }
 
-export interface AnnotatedCatalogModels {
+export interface CatalogModels {
   readonly models: readonly HarnessModelDescriptor[];
   readonly updateRequiredModels: readonly HarnessUpdateRequiredModel[];
 }
 
-function mergeAliases(
-  existing: readonly string[] | undefined,
-  fromManifest: readonly string[] | undefined,
-): readonly string[] | undefined {
-  if (!existing?.length && !fromManifest?.length) return undefined;
-  const merged = [...new Set([...(existing ?? []), ...(fromManifest ?? [])])].slice(0, 24);
-  return merged.length > 0 ? merged : undefined;
+function supports(row: ModelMetadataRow, version: string | undefined): boolean {
+  if (!row.minVersion && !row.maxVersionExclusive) return true;
+  return (
+    version !== undefined &&
+    (!row.minVersion || meetsMinimumVersion(version, row.minVersion)) &&
+    (!row.maxVersionExclusive || !meetsMinimumVersion(version, row.maxVersionExclusive))
+  );
 }
 
-/** A model with no stated minimum runs on every version Opensteer supports. */
-function runsOn(row: ModelMetadataRow, version: string | undefined): boolean {
-  return !row.minVersion || (!!version && meetsMinimumVersion(version, row.minVersion));
+/** An id without what an engine adds to it: "[1m]" for a context size, or a release date. */
+const bareId = (id: string) => id.replace(/\[[^\]]*\]$/u, "").replace(/-\d{8}$/u, "");
+
+/** Claude Code opens a description with the model's own name, which is said right above it. */
+function withoutModelName(description: string, name: string): string {
+  const [first, ...rest] = description.split(" · ");
+  return rest.length && name.toLowerCase().endsWith(first!.trim().toLowerCase())
+    ? rest.join(" · ")
+    : description;
 }
+
+function rowFor(rows: readonly ModelMetadataRow[], modelId: string) {
+  return (
+    rows.find((row) => row.id === modelId) ??
+    rows.find((row) => row.aliases?.includes(modelId)) ??
+    rows.find((row) => row.id === bareId(modelId))
+  );
+}
+
+/** What the file says of a model beyond its name. */
+const facts = ({ shortName, legacy, releasedAt, aliases }: ModelMetadataRow) => ({
+  ...(shortName ? { shortName } : {}),
+  ...(legacy ? { isLegacy: true } : {}),
+  ...(releasedAt ? { releasedAt } : {}),
+  ...(aliases ? { aliases } : {}),
+});
 
 /**
- * The reviewed model list: names, version requirements, and the Claude models
- * Claude Code runs without listing. Never blocks provider discovery on a
- * network request and never alters what an engine reports it can do.
+ * The models each engine's maker offers (`provider-models.json`): bundled, and refreshed from the
+ * `model-data` branch. Never makes a catalog wait on the network.
  */
 export class ProviderModels {
   #data: ModelMetadata = modelMetadataSchema.parse(bundled);
@@ -99,7 +120,7 @@ export class ProviderModels {
   }
 
   #rowsFor(provider: MetadataProvider): readonly ModelMetadataRow[] {
-    return this.#data.providers[provider] ?? [];
+    return this.#data.providers[provider]?.models ?? [];
   }
 
   refresh(signal: AbortSignal, onDemand = false): Promise<boolean> {
@@ -154,107 +175,121 @@ export class ProviderModels {
   }
 
   /**
-   * Adds names, ages and aliases to the models an engine reports, then the
-   * listed models it runs without reporting. A model this engine version is
-   * too old for goes to `updateRequiredModels` instead, never into `models[]`.
+   * The catalog of an account. An account signed in to Anthropic lists every model this version of
+   * Claude Code can run, because its own list follows its release and not Anthropic's; what Claude
+   * Code reports beyond that is added. Any other account keeps what its engine lists, described
+   * from the file. Models that need a newer engine come back separately and are never listed.
    */
-  annotate(
+  catalog(
     definition: Pick<HarnessInstanceDefinition, "driverKind" | "sourceId">,
-    models: readonly HarnessModelDescriptor[],
+    result: {
+      readonly models: readonly HarnessModelDescriptor[];
+      readonly firstParty?: boolean;
+      readonly updateRequiredModels?: readonly HarnessUpdateRequiredModel[];
+    },
     version: string | undefined,
     bundledRuntime: boolean,
-    existingUpdateRequired: readonly HarnessUpdateRequiredModel[] = [],
-  ): AnnotatedCatalogModels {
+  ): CatalogModels {
+    const existing = result.updateRequiredModels ?? [];
     const kind = metadataProviderFor(definition.driverKind);
     const rows = kind ? this.#rowsFor(kind) : [];
-    const firstParty =
+    const described =
       kind === "codex"
         ? definition.sourceId === "openai"
         : kind === "claude"
-          ? definition.sourceId === "anthropic"
+          ? result.firstParty === true
           : true;
+    if (!kind || rows.length === 0 || !described)
+      return { models: result.models, updateRequiredModels: existing };
 
-    if (!kind || rows.length === 0 || !firstParty) {
-      return { models, updateRequiredModels: existingUpdateRequired };
-    }
-
-    const matchedIds = new Set<string>();
-    const describe = (
-      model: HarnessModelDescriptor,
-      row: ModelMetadataRow,
-    ): HarnessModelDescriptor => {
-      // A listed model is named here: Claude Code calls each one by its family alone.
-      const displayName =
-        row.traits || model.displayName === model.modelId ? row.name : model.displayName;
-      const shortName = model.shortName ?? row.shortName;
-      const isLegacy = model.isLegacy ?? (row.legacy ? true : undefined);
-      const releasedAt = model.releasedAt ?? row.releasedAt;
-      const aliases = mergeAliases(model.aliases, row.aliases);
-      return {
-        ...model,
-        displayName,
-        ...(shortName !== undefined ? { shortName } : {}),
-        ...(isLegacy !== undefined ? { isLegacy } : {}),
-        ...(releasedAt !== undefined ? { releasedAt } : {}),
-        ...(aliases !== undefined ? { aliases } : {}),
-      };
+    const models =
+      kind === "claude"
+        ? this.#anthropicModels(result.models, version)
+        : result.models.map((model): HarnessModelDescriptor => {
+            const row = rowFor(rows, model.modelId);
+            if (!row) return model;
+            const displayName = model.displayName === model.modelId ? row.name : model.displayName;
+            return { ...facts(row), ...model, displayName };
+          });
+    return {
+      models,
+      updateRequiredModels: [
+        ...existing,
+        ...(kind === "antigravity" || models.length === 0
+          ? []
+          : this.#updateRequired(kind, definition.sourceId, models, version, bundledRuntime)),
+      ].slice(0, maxUpdateRequiredModels),
     };
-    const reported = models.map((model): HarnessModelDescriptor => {
-      const row =
-        rows.find((candidate) => model.modelId === candidate.id) ??
-        // A Claude alias moves to each new version, so only an ID says which one it is.
-        rows.find((candidate) => !candidate.traits && candidate.aliases?.includes(model.modelId));
-      if (!row) return model;
-      matchedIds.add(row.id);
-      return describe(model, row);
-    });
-    const annotatedModels = [
-      ...reported,
-      ...rows.flatMap((row) =>
-        row.traits && !matchedIds.has(row.id) && runsOn(row, version)
-          ? [
-              describe(
-                claudeModelDescriptor({ ...row.traits, displayName: row.name, id: row.id }),
-                row,
-              ),
-            ]
-          : [],
-      ),
-    ];
+  }
 
-    const updateRequiredModels: HarnessUpdateRequiredModel[] = [...existingUpdateRequired];
-    if (!version || kind === "antigravity" || annotatedModels.length === 0) {
-      return { models: annotatedModels, updateRequiredModels };
-    }
-
-    const providerId = ModelProviderIdSchema.parse(definition.sourceId);
-    const engineLabel = harnessDriverLabel(kind);
-    const seenUpdateIds = new Set(
-      updateRequiredModels.map((entry) => `${entry.providerId}/${entry.modelId}`),
+  #anthropicModels(
+    reported: readonly HarnessModelDescriptor[],
+    version: string | undefined,
+  ): readonly HarnessModelDescriptor[] {
+    const { defaultModel, models: rows } = this.#data.providers.claude;
+    const reportedRows = new Map(
+      reported.map((model) => [rowFor(rows, model.modelId)?.id, model] as const),
     );
+    const listed = rows.flatMap((row): HarnessModelDescriptor[] => {
+      const own = reportedRows.get(row.id);
+      if (!own && !supports(row, version)) return [];
+      return [
+        {
+          ...facts(row),
+          // Every Claude model reads images.
+          acceptsImages: true,
+          ...(row.contextWindow ? { contextWindow: row.contextWindow } : {}),
+          ...(own?.description ? { description: withoutModelName(own.description, row.name) } : {}),
+          displayName: row.name,
+          isDefault: false,
+          modelId: ModelIdSchema.parse(row.id),
+          options: (row.options ?? []) as HarnessModelDescriptor["options"],
+          providerId: ModelProviderIdSchema.parse("anthropic"),
+        },
+      ];
+    });
+    // An older Claude Code names its recommendation only "default", which is no model.
+    const models = [
+      ...listed,
+      ...reported.filter(({ modelId }) => modelId !== "default" && !rowFor(rows, modelId)),
+    ];
+    const engineDefault = reported.find((model) => model.isDefault)?.modelId;
+    const chosen =
+      models.find((model) => model.modelId === defaultModel) ??
+      models.find(
+        (model) =>
+          engineDefault && model.modelId === (rowFor(rows, engineDefault)?.id ?? engineDefault),
+      ) ??
+      models[0];
+    return models.map((model) => ({ ...model, isDefault: model === chosen }));
+  }
 
-    for (const row of rows) {
-      if (
-        matchedIds.has(row.id) ||
-        row.legacy ||
-        !row.minVersion ||
-        meetsMinimumVersion(version, row.minVersion) ||
-        updateRequiredModels.length >= maxUpdateRequiredModels
-      ) {
-        continue;
-      }
-      const key = `${providerId}/${row.id}`;
-      if (seenUpdateIds.has(key)) continue;
-      seenUpdateIds.add(key);
-      updateRequiredModels.push({
-        displayName: row.name,
-        minVersion: row.minVersion,
-        modelId: ModelIdSchema.parse(row.id),
-        providerId,
-        reason: `Requires ${engineLabel} ${row.minVersion} or later. Update ${bundledRuntime ? "Opensteer" : engineLabel} on this computer.`,
-      });
-    }
-
-    return { models: annotatedModels, updateRequiredModels };
+  #updateRequired(
+    kind: MetadataProvider,
+    sourceId: string,
+    models: readonly HarnessModelDescriptor[],
+    version: string | undefined,
+    bundledRuntime: boolean,
+  ): HarnessUpdateRequiredModel[] {
+    if (!version) return [];
+    const rows = this.#rowsFor(kind);
+    const listed = new Set(models.map((model) => rowFor(rows, model.modelId)?.id));
+    const engine = harnessDriverLabel(kind);
+    return rows.flatMap((row) =>
+      listed.has(row.id) ||
+      row.legacy ||
+      !row.minVersion ||
+      meetsMinimumVersion(version, row.minVersion)
+        ? []
+        : [
+            {
+              displayName: row.name,
+              minVersion: row.minVersion,
+              modelId: ModelIdSchema.parse(row.id),
+              providerId: ModelProviderIdSchema.parse(sourceId),
+              reason: `Requires ${engine} ${row.minVersion} or later. Update ${bundledRuntime ? "Opensteer" : engine} on this computer.`,
+            },
+          ],
+    );
   }
 }

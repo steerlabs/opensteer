@@ -435,13 +435,11 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "" },
     },
-    // A Needs you link: stands until the Home is read, then gives way to where the ask is
+    // A link to one ask: stands until the Home is read, then gives way to where the ask is
     // answered (a task, an agent's view, or the Home's own ask in its sheet).
-    NeedsYou: {
+    Ask: {
       screen: lazyScreen(
-        () =>
-          (require("./screens/needs-you.js") as typeof import("./screens/needs-you.js"))
-            .NeedsYouScreen,
+        () => (require("./screens/ask.js") as typeof import("./screens/ask.js")).AskScreen,
       ),
       options: { title: "" },
     },
@@ -1049,11 +1047,11 @@ type OpensteerRootParamList = {
   readonly AgentView: {
     readonly deploymentId: string;
     readonly connectionId: string;
-    /** The ask a notification or Needs you opened the view for. */
+    /** The ask a notification or a pop-up opened the view for. */
     readonly requestId?: string;
   };
-  /** Where whatever waits on the person is answered, found once the Home has been read. */
-  readonly NeedsYou: { readonly deploymentId: string; readonly requestId?: string };
+  /** Where one ask is answered, found once the Home has been read. */
+  readonly Ask: { readonly deploymentId: string; readonly requestId: string };
   readonly CloudComputer: undefined;
   readonly SettingsAI: { readonly deploymentId: string };
   readonly SettingsPlugins: { readonly deploymentId: string };

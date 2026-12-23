@@ -74,15 +74,14 @@ interface ShownRead extends HomeRead {
  * desktop main itself holds, so the popover is right with every Home out of
  * reach and never waits for one. Reads of a Home only add to it, each
  * published as it answers: this Mac's switches in the Home the window shows,
- * the tasks this Mac's own Home is running, shells on this Mac, and each
- * Home's count of questions waiting for the person. It informs the person; quitting and updating read activity
- * for themselves.
+ * the tasks this Mac's own Home is running, shells on this Mac, and the name
+ * each Home goes by. It informs the person; quitting and updating read
+ * activity for themselves.
  */
 export class DesktopMenuBarService {
   readonly #options: DesktopMenuBarServiceOptions;
   readonly #listeners = new Set<() => void>();
-  readonly #needsYou = new Map<string, number | null>();
-  readonly #liveNeedsYou = new Map<string, number>();
+  readonly #answered = new Set<string>();
   #hostedHome: MenuBarHostedHome | null = null;
   #deviceHomes: readonly MenuBarDeviceHome[] = [];
   /**
@@ -111,14 +110,6 @@ export class DesktopMenuBarService {
   /** Something desktop main holds changed; the popover and the status item redraw. */
   changed(): void {
     for (const listener of this.#listeners) listener();
-  }
-
-  /** The window's own live count for the Home it came from, as it badges the app. */
-  noteNeedsYou(deploymentId: string, count: number): void {
-    this.#liveNeedsYou.set(deploymentId, (this.#liveNeedsYou.get(deploymentId) ?? 0) + 1);
-    if (this.#needsYou.get(deploymentId) === count) return;
-    this.#needsYou.set(deploymentId, count);
-    this.changed();
   }
 
   async status(platform: NodeJS.Platform = "darwin"): Promise<MenuBarStatus> {
@@ -170,7 +161,7 @@ export class DesktopMenuBarService {
             devicesAvailable: read.devicesAvailable,
           }
         : null,
-      needsYou: new Map(this.#needsYou),
+      answered: new Set(this.#answered),
       local,
       homeWork: reads.length
         ? {
@@ -186,12 +177,11 @@ export class DesktopMenuBarService {
 
   /**
    * The status item's glyph from what main already holds, without reading a
-   * Home or anything that could wait: the person's Stop as it is now, the
-   * counts of questions waiting last heard, and reachability as last worked out.
+   * Home or anything that could wait: the person's Stop as it is now, and
+   * reachability as last worked out.
    */
   icon(): MenuBarStatus["icon"] {
     return {
-      attention: [...this.#needsYou.values()].some((count) => count === null || count > 0),
       unreachable: this.#unreachable,
       stopped: this.#options.stop().phase !== "running",
     };
@@ -276,11 +266,8 @@ export class DesktopMenuBarService {
       ...(hostedHome ? [hostedHome.deploymentId] : []),
       ...deviceHomes.map((home) => home.deploymentId),
     ]);
-    for (const departure of this.#needsYou.keys())
-      if (!homes.has(departure)) {
-        this.#needsYou.delete(departure);
-        this.#liveNeedsYou.delete(departure);
-      }
+    for (const departure of this.#answered)
+      if (!homes.has(departure)) this.#answered.delete(departure);
     const published = <T>(work: Promise<T>) =>
       work.finally(() => {
         this.#syncUnreachable();
@@ -295,7 +282,7 @@ export class DesktopMenuBarService {
     await Promise.allSettled([
       published(this.#readShown(hostedHome, deviceHomes, selected, sharedHostedMachines)),
       published(this.#readHosted(hostedHome, sharedHostedMachines)),
-      ...[...homes].map((deploymentId) => published(this.#readNeedsYou(deploymentId))),
+      ...[...homes].map((deploymentId) => published(this.#readName(deploymentId))),
     ]);
   }
 
@@ -323,7 +310,7 @@ export class DesktopMenuBarService {
       deviceHomes: this.#namedDeviceHomes(),
       stop: this.#options.stop(),
       thisMac: null,
-      needsYou: new Map(this.#needsYou),
+      answered: new Set(this.#answered),
       local: this.#options.local(),
       homeWork: null,
       openAtLogin: this.#openAtLogin,
@@ -342,21 +329,19 @@ export class DesktopMenuBarService {
     }));
   }
 
-  async #readNeedsYou(deploymentId: string): Promise<void> {
-    const revision = this.#liveNeedsYou.get(deploymentId);
-    let count: number | null;
+  /** Whether a Home answers, and the computer it says its agents run on. */
+  async #readName(deploymentId: string): Promise<void> {
     try {
-      const attention = hostApiData(
+      const { homeName } = hostApiData(
         await this.#options
           .host(deploymentId)
           ["attention.get"]({}, { signal: AbortSignal.timeout(homeReadTimeoutMs) }),
       );
-      count = attention.needsYou;
-      if (attention.homeName) this.#computerNames.set(deploymentId, attention.homeName);
+      this.#answered.add(deploymentId);
+      if (homeName) this.#computerNames.set(deploymentId, homeName);
     } catch {
-      count = null;
+      this.#answered.delete(deploymentId);
     }
-    if (this.#liveNeedsYou.get(deploymentId) === revision) this.#needsYou.set(deploymentId, count);
   }
 
   /** This Mac's own Home: the tasks running here, whichever Home the window shows. */

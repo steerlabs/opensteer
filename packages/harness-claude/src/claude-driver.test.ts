@@ -568,14 +568,62 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options).toMatchObject({
       effort: "xhigh",
       model: "claude-opus-5[1m]",
-      settings: { fastMode: true, precomputeCompactionEnabled: false, showThinkingSummaries: true },
+      settings: { fastMode: true, showThinkingSummaries: true },
       thinking: { type: "adaptive", display: "summarized" },
     });
     expect(sdk.calls[1]?.options.effort).toBeUndefined();
     expect(sdk.calls[1]?.options.settings).toEqual({
-      precomputeCompactionEnabled: false,
       showThinkingSummaries: true,
     });
+  });
+
+  it("sends every option a model lists, on a new process and on a live one", async () => {
+    const setModel = vi.fn(async (_model: string) => {});
+    const applyFlagSettings = vi.fn(async (_settings: unknown) => {});
+    const sdk = new FakeSdk((parameters) => ({
+      ...generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for await (const input of streamingPrompt(parameters))
+          if (input.shouldQuery !== false) yield successMessage(id, "Done");
+      }),
+      setModel,
+      applyFlagSettings,
+    }));
+    const chosen = (options: Record<string, string | boolean>) =>
+      ModelSelectionSchema.parse({ modelId: "claude-opus-4-6", options, providerId: "anthropic" });
+    const first = { context: "200k", effort: "low", fast: false, thinking: true, ultracode: false };
+    const { adapter, session, context } = await openSession(sdk, {
+      modelSelection: chosen({ ...first, context: "1m", ultracode: true }),
+    });
+    const observer = observe(session.events);
+    await send(session, "First");
+    expect(sdk.calls[0]?.options).toMatchObject({
+      effort: "low",
+      model: "claude-opus-4-6[1m]",
+      settings: { ultracode: true },
+      thinking: { type: "adaptive" },
+    });
+    session.rebind!({ ...context, modelSelection: chosen({ ...first, effort: "high" }) });
+    await send(session, "Second");
+    expect(setModel).toHaveBeenLastCalledWith("claude-opus-4-6");
+    expect(applyFlagSettings).toHaveBeenLastCalledWith({
+      effortLevel: "high",
+      fastMode: null,
+      ultracode: null,
+    });
+    expect(sdk.calls).toHaveLength(1);
+    // Claude Code reads the thinking switch only as it starts.
+    session.rebind!({ ...context, modelSelection: chosen({ ...first, thinking: false }) });
+    await send(session, "Third");
+    expect(sdk.calls).toHaveLength(2);
+    expect(sdk.calls[1]?.options).toMatchObject({
+      model: "claude-opus-4-6",
+      thinking: { type: "disabled" },
+    });
+    await session.stop();
+    await observer.done;
+    await adapter.close();
   });
 
   it("leaves runtime resolution to the SDK and enables no Claude sandbox for a private profile", async () => {
@@ -790,7 +838,8 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[1]?.options.sessionId).toBeUndefined();
     expect(sdk.calls[0]?.options.env?.MCP_CONNECTION_NONBLOCKING).toBeUndefined();
     expect(sdk.calls[1]?.options.env?.MCP_CONNECTION_NONBLOCKING).toBe("0");
-    expect(sdk.calls[0]?.options.title).toBe("Opensteer");
+    // No task title was given, so Claude names the conversation itself.
+    expect(sdk.calls[0]?.options.title).toBeUndefined();
     expect(sdk.calls[0]?.options.promptSuggestions).toBe(false);
     expect(sdk.calls[0]?.options.env?.ENABLE_TOOL_SEARCH).toBe("true");
     expect(sdk.calls[1]?.options.env?.ENABLE_TOOL_SEARCH).toBe("true");
@@ -1626,7 +1675,10 @@ describe("Claude Agent SDK harness", () => {
     await session.stop();
     await observer.done;
 
-    expect(replies(observer.events)).toEqual(["Here is the answer."]);
+    expect(replies(observer.events)).toEqual([
+      "Switched to the fallback model",
+      "Here is the answer.",
+    ]);
     await adapter.close();
   });
 
@@ -1860,10 +1912,10 @@ describe("Claude Agent SDK harness", () => {
         }[accessMode],
       );
       expect(options?.canUseTool).toBeTypeOf("function");
-      // The person's own allow rules and hooks decide alongside the access mode.
-      expect(options?.hooks).toBeUndefined();
+      // The person's own allow rules and hooks decide alongside the access mode;
+      // Opensteer's only wait for a Run and read what Claude has scheduled.
+      expect(Object.keys(options?.hooks ?? {})).toEqual(["PreToolUse", "Stop"]);
       expect(options?.settings).toEqual({
-        precomputeCompactionEnabled: false,
         showThinkingSummaries: true,
       });
       await session.stop();
@@ -2631,92 +2683,81 @@ describe("Claude Agent SDK harness", () => {
   it.each([
     "task-notification-between-turns",
     "background-tasks-changed-after-terminal",
-    "late-assistant-output",
     "non-completed-lifecycle-state",
     "unknown-command-uuid",
-    "duplicate-completed-receipt",
-    "mismatched-session-id",
-  ] as const)(
-    "still retires the query when an unexpected frame arrives after a terminal turn (%s)",
-    async (kind) => {
-      const releaseFrame = new Gate();
-      const sdk = new FakeSdk((parameters) => {
-        const sessionId = providerSessionId(parameters.options);
-        return generatedQuery(async function* () {
-          const prompt = streamingPrompt(parameters)[Symbol.asyncIterator]();
-          const first = (await prompt.next()).value as SDKUserMessage;
-          const lifecycle = (commandUuid: string | undefined, state: string, sid = sessionId) =>
-            message({
-              command_uuid: commandUuid,
-              session_id: sid,
-              state,
-              type: "command_lifecycle",
+    "late-assistant-output",
+  ] as const)("keeps the engine past a frame that belongs to no Run (%s)", async (kind) => {
+    const releaseFrame = new Gate();
+    const frameRead = new Gate();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return generatedQuery(async function* () {
+        const prompt = streamingPrompt(parameters)[Symbol.asyncIterator]();
+        const first = (await prompt.next()).value as SDKUserMessage;
+        const lifecycle = (commandUuid: string | undefined, state: string) =>
+          message({
+            command_uuid: commandUuid,
+            session_id: sessionId,
+            state,
+            type: "command_lifecycle",
+            uuid: randomProviderUuid(),
+          });
+        yield lifecycle(first.uuid, "queued");
+        yield lifecycle(first.uuid, "started");
+        yield initMessage(sessionId);
+        yield turnResult(sessionId, "Done.", { consumed: [first], queued: 0 });
+        await releaseFrame.reached;
+        switch (kind) {
+          case "task-notification-between-turns":
+            yield message({
+              type: "system",
+              subtype: "task_notification",
+              task_id: "bg-task-1",
+              status: "completed",
+              summary: "Finished while idle",
+              session_id: sessionId,
               uuid: randomProviderUuid(),
             });
-          yield lifecycle(first.uuid, "queued");
-          yield lifecycle(first.uuid, "started");
-          yield initMessage(sessionId);
-          yield turnResult(sessionId, "Done.", { consumed: [first], queued: 0 });
-          await releaseFrame.reached;
-          switch (kind) {
-            case "task-notification-between-turns":
-              yield lifecycle(first.uuid, "completed");
-              yield message({
-                type: "system",
-                subtype: "task_notification",
-                task_id: "bg-task-1",
-                status: "completed",
-                summary: "Finished while idle",
-                session_id: sessionId,
-                uuid: randomProviderUuid(),
-              });
-              break;
-            case "background-tasks-changed-after-terminal":
-              yield message({
-                type: "system",
-                subtype: "background_tasks_changed",
-                tasks: [],
-                session_id: sessionId,
-                uuid: randomProviderUuid(),
-              });
-              break;
-            case "late-assistant-output":
-              yield assistantMessage(sessionId, [{ type: "text", text: "Stray output" }]);
-              break;
-            case "non-completed-lifecycle-state":
-              yield lifecycle(first.uuid, "started");
-              break;
-            case "unknown-command-uuid":
-              yield lifecycle(randomProviderUuid(), "completed");
-              break;
-            case "duplicate-completed-receipt":
-              yield lifecycle(first.uuid, "completed");
-              yield lifecycle(first.uuid, "completed");
-              break;
-            case "mismatched-session-id":
-              yield lifecycle(first.uuid, "completed", randomProviderUuid());
-              break;
-          }
-          // Keep the query generator open until closed so retirement comes from `#reusable = false`.
-          await prompt.next();
-        });
+            break;
+          case "background-tasks-changed-after-terminal":
+            yield message({
+              type: "system",
+              subtype: "background_tasks_changed",
+              tasks: [],
+              session_id: sessionId,
+              uuid: randomProviderUuid(),
+            });
+            break;
+          case "late-assistant-output":
+            yield assistantMessage(sessionId, [{ type: "text", text: "Stray output" }]);
+            break;
+          case "non-completed-lifecycle-state":
+            yield lifecycle(first.uuid, "started");
+            break;
+          case "unknown-command-uuid":
+            yield lifecycle(randomProviderUuid(), "completed");
+            break;
+        }
+        frameRead.open();
+        await prompt.next();
       });
-      const { adapter, session } = await openSession(sdk);
-      const observer = observe(session.events);
-      try {
-        await send(session, "First");
-        expect(await session.releaseForReuse?.()).toBe(true);
-        releaseFrame.open();
-        await vi.waitFor(() => expect(session.usable).toBe(false));
-        expect(await session.releaseForReuse?.()).toBe(false);
-      } finally {
-        releaseFrame.open();
-        await session.stop();
-        await observer.done;
-        await adapter.close();
-      }
-    },
-  );
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    try {
+      await send(session, "First");
+      expect(await session.releaseForReuse?.()).toBe(true);
+      releaseFrame.open();
+      await frameRead.reached;
+      // This Runner cannot take a turn Claude starts by itself, so such an engine is replaced.
+      expect(session.usable).toBe(kind !== "late-assistant-output");
+    } finally {
+      releaseFrame.open();
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
 
   it("answers a several-message opening once, past Claude's empty result for its context", async () => {
     // Recorded from Claude Code 2.1.295: a message sent without querying is
@@ -3634,7 +3675,11 @@ describe("Claude Agent SDK harness", () => {
       expect(sdk.calls).toHaveLength(mode === "compatible" ? 1 : 2);
       if (mode !== "clear-effort") {
         expect(setModel).toHaveBeenCalledWith("opus");
-        expect(applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low", fastMode: true });
+        expect(applyFlagSettings).toHaveBeenCalledWith({
+          effortLevel: "low",
+          fastMode: true,
+          ultracode: null,
+        });
       }
       if (mode !== "compatible")
         expect(sdk.calls[1]?.options.resume).toBe(session.providerSessionReference);
@@ -3643,52 +3688,6 @@ describe("Claude Agent SDK harness", () => {
       await adapter.close();
     },
   );
-
-  it("switches context size in place and restarts to turn thinking off", async () => {
-    const setModel = vi.fn(async (_model: string) => {});
-    const sdk = new FakeSdk((parameters) => ({
-      ...generatedQuery(async function* () {
-        const id = providerSessionId(parameters.options);
-        yield initMessage(id);
-        for await (const input of streamingPrompt(parameters)) {
-          if (input.shouldQuery !== false) yield successMessage(id, "Done");
-        }
-      }),
-      setModel,
-      applyFlagSettings: vi.fn(async () => {}),
-    }));
-    const { adapter, session, context: binding } = await openSession(sdk);
-    const observer = observe(session.events);
-    const choose = (options: Record<string, string | boolean>) =>
-      session.rebind!({
-        ...binding,
-        modelSelection: ModelSelectionSchema.parse({
-          ...binding.modelSelection,
-          modelId: "claude-opus-4-6",
-          options,
-        }),
-      });
-    choose({ context: "1m" });
-    await send(session, "First");
-    choose({ context: "200k" });
-    await send(session, "Second");
-    expect(sdk.calls).toHaveLength(1);
-    expect(sdk.calls[0]?.options).toMatchObject({
-      model: "claude-opus-4-6[1m]",
-      thinking: { type: "adaptive" },
-    });
-    expect(setModel.mock.calls).toEqual([["claude-opus-4-6"]]);
-    choose({ context: "200k", thinking: false });
-    await send(session, "Third");
-    expect(sdk.calls).toHaveLength(2);
-    expect(sdk.calls[1]?.options).toMatchObject({
-      model: "claude-opus-4-6",
-      thinking: { type: "disabled" },
-    });
-    await session.stop();
-    await observer.done;
-    await adapter.close();
-  });
 
   it("refuses reuse when a terminal result leaves a native subagent running", async () => {
     const sdk = new FakeSdk((parameters) =>
@@ -4824,6 +4823,7 @@ describe("Claude Agent SDK harness", () => {
       modelId: "claude-haiku-4-5",
       options: {},
     });
+    expect(catalog.firstParty).toBe(true);
     // Every Claude model reads images, so every descriptor declares it.
     expect(catalog.models.every((model) => model.acceptsImages === true)).toBe(true);
     expect(catalog.models).toEqual([
@@ -4889,17 +4889,18 @@ describe("Claude Agent SDK harness", () => {
     ]);
     expect(sdk.inspections[0]?.pathToClaudeCodeExecutable).toBe(fakeClaudeExecutable);
     expect(sdk.inspections[0]?.model).toBeUndefined();
-    // Inspection is Opensteer's own question, not the person's agent at work.
+    // Inspection is Opensteer's own question, not the person's agent at work: no hook,
+    // server or connector of theirs starts for it.
     expect(sdk.inspections[0]).toMatchObject({
       env: {
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-        CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
-        CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       },
       managedSettings: { disableAllHooks: true, disableClaudeAiConnectors: true },
       settings: { disableAllHooks: true },
-      settingSources: [],
+      // The settings a Run reads, so a router, a model or a command of theirs is what the list
+      // shows.
+      settingSources: ["user", "project", "local"],
       strictMcpConfig: true,
       tools: [],
     });
@@ -4915,6 +4916,39 @@ describe("Claude Code sources", () => {
       value: "sonnet",
     },
   ];
+
+  it("is Anthropic's own only while the account and the person's settings both say so", async () => {
+    const directory = await temporaryDirectory();
+    const firstParty = async (sourceId: string, account: AccountInfo, listed = models) => {
+      const sdk = new FakeSdk(() => scriptedQuery([]), listed, account);
+      const inspected = await new ClaudeHarnessDriver({
+        executable: fakeClaudeExecutable,
+        sdk,
+      }).inspect({
+        config: {},
+        environment: {},
+        providerState: testProviderState(directory, "ambient"),
+        signal: new AbortController().signal,
+        sourceId,
+        workingDirectory: directory,
+      });
+      return inspected.status === "ready" ? inspected.firstParty : inspected.status;
+    };
+    expect(await firstParty("anthropic", { email: "a@example.test" })).toBe(true);
+    expect(await firstParty("anthropic", { apiProvider: "firstParty", email: "a" })).toBe(true);
+    // CLAUDE_CODE_USE_BEDROCK in the person's settings.
+    expect(await firstParty("anthropic", { apiProvider: "bedrock" })).toBe(false);
+    expect(await firstParty("anthropic", { apiProvider: "gateway" })).toBe(false);
+    expect(await firstParty("bedrock", { apiProvider: "bedrock" })).toBe(false);
+    // ANTHROPIC_DEFAULT_OPUS_MODEL for a router: what Claude Code recommends is not Anthropic's.
+    const recommended = (resolvedModel: string) => [
+      { description: "", displayName: "Default", resolvedModel, value: "default" },
+      ...models,
+    ];
+    const account = { email: "a@example.test" };
+    expect(await firstParty("anthropic", account, recommended("glm-5[1m]"))).toBe(false);
+    expect(await firstParty("anthropic", account, recommended("claude-opus-5-5"))).toBe(true);
+  });
 
   it("reads each connection's authorisation from the account rather than its label", async () => {
     const directory = await temporaryDirectory();
@@ -6278,6 +6312,26 @@ class Gate {
   }
 }
 
+it("uses the native fork boundary without resuming the original Claude session", async () => {
+  const reference = crypto.randomUUID();
+  const turnId = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const forkSession = vi.fn(async () => ({ sessionId }));
+  const sdk = Object.assign(new FakeSdk(() => scriptedQuery([])), { forkSession });
+  const { adapter, context, session } = await openSession(sdk);
+  try {
+    const fork = await adapter.startSession({ ...context, nativeFork: { reference, turnId } });
+    expect(fork.providerSessionReference).toBe(sessionId);
+    expect(forkSession).toHaveBeenCalledWith(reference, {
+      dir: context.workspacePath,
+      upToMessageId: turnId,
+    });
+    await fork.stop();
+    await session.stop();
+  } finally {
+    await adapter.close();
+  }
+});
 async function openSession(
   sdk: ClaudeAgentSdk,
   overrides: {
@@ -7166,7 +7220,6 @@ describe("whose configuration Claude Code starts with", () => {
       await send(f.session, "Hello");
       expect(sdk.calls[0]?.options.settings).toEqual({
         disableAllHooks: true,
-        precomputeCompactionEnabled: false,
         showThinkingSummaries: true,
       });
       expect(sdk.calls[0]?.options.settingSources).toEqual(["user", "project", "local"]);
@@ -7214,7 +7267,6 @@ describe("whose configuration Claude Code starts with", () => {
       });
       expect(sdk.calls).toHaveLength(1);
       expect(sdk.calls[0]?.options.settings).toEqual({
-        precomputeCompactionEnabled: false,
         showThinkingSummaries: true,
       });
       expect(received.at(-1)).toEqual(userInput("/compact"));
@@ -7282,9 +7334,7 @@ describe("whose configuration Claude Code starts with", () => {
       expect(options.tools).toBeUndefined();
       expect(options.skills).toBeUndefined();
       expect(options.projectConfigRoot).toBeUndefined();
-      expect(options.hooks).toBeUndefined();
       expect(options.settings).toEqual({
-        precomputeCompactionEnabled: false,
         showThinkingSummaries: true,
       });
       expect(options.thinking).toEqual({ type: "adaptive", display: "summarized" });

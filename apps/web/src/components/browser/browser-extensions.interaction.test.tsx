@@ -12,6 +12,7 @@ import {
 } from "@opensteer/protocol/desktop";
 import { nativeBrowserPresented } from "../native-browser-overlays.js";
 import { BrowserExtensions, chromeWebStoreUrl, sameExtensions } from "./browser-extensions.js";
+import { type ReportFailure } from "../use-action.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -155,7 +156,7 @@ function render(
   props: {
     readonly appZoomFactor?: number;
     readonly onOpenTab?: (url: string) => void;
-    readonly onReportError?: (error: unknown) => void;
+    readonly reportFailure?: ReportFailure;
   } = {},
 ) {
   act(() => {
@@ -164,7 +165,7 @@ function render(
         appZoomFactor={props.appZoomFactor ?? 1}
         bridge={fake.bridge}
         onOpenTab={props.onOpenTab ?? vi.fn()}
-        onReportError={props.onReportError}
+        reportFailure={props.reportFailure}
         target={target}
       />,
     );
@@ -325,16 +326,17 @@ describe("BrowserExtensions", () => {
   });
 
   it("reports a failed activation", async () => {
-    const onReportError = vi.fn();
+    const report = vi.fn();
+    const reportFailure = vi.fn(() => report);
     const fake = createFakeBridge({ extensions: [extension(ids.a, "Alpha")] });
     const failure = new Error("no popup");
     fake.activateExtension.mockRejectedValueOnce(failure);
-    render(fake, makeTarget(), { onReportError });
+    render(fake, makeTarget(), { reportFailure });
     await flush();
     openMenu();
     act(() => rows()[0]!.querySelector<HTMLButtonElement>(".browser-extension-row__main")!.click());
     await flush();
-    expect(onReportError).toHaveBeenCalledWith(failure);
+    expect(report).toHaveBeenCalledWith(failure);
   });
 
   it("lists every extension, marks unpacked ones quietly, and activates from the puzzle", async () => {

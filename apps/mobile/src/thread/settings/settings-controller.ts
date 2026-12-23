@@ -1,17 +1,17 @@
 import {
   executionMenu,
   executionAccounts,
-  canContinueThreadOnPlacement,
+  accessModeLabel,
   placementForSelection,
   type ExecutionMenu,
   type ExecutionMenuModel,
   type ExecutionSelection,
   type ExecutionRoute,
+  type PlanLimit,
   type ThreadPlacementOption,
   type ThreadSummary,
 } from "@opensteer/client/host";
-import type { ExecutionPreferences } from "@opensteer/core";
-import type { ThreadMutationOwner } from "../thread-mutation-gate.js";
+import type { ExecutionPreferences, ThreadAccessMode } from "@opensteer/core";
 
 /** One account of an AI, as every client names it. */
 export interface AccountRef {
@@ -27,33 +27,9 @@ export type PickerStep =
       readonly account?: AccountRef;
     }
   | { readonly kind: "conversation" };
-export type SettingsGuardInput =
-  | { readonly canRespond: boolean; readonly kind: "draft" }
-  | {
-      readonly canRespond: boolean;
-      readonly kind: "thread";
-      readonly mutationOwner: ThreadMutationOwner | null;
-      readonly thread: ThreadSummary;
-    };
-
-export function settingsDisabledReason(input: SettingsGuardInput): string | null {
-  if (input.kind === "draft") {
-    return input.canRespond ? null : "Reconnect to choose thread settings.";
-  }
-  if (input.thread.status === "archived") return "This thread is archived.";
-  if (!input.canRespond) return "Reconnect to change thread settings.";
-  switch (input.mutationOwner) {
-    case "message":
-      return "Wait for your pending message to send before changing thread settings.";
-    case "request":
-      return "Wait for your response to send before changing thread settings.";
-    case "settings":
-      return "Updating thread settings…";
-    case null:
-      break;
-  }
-  // A reply in progress keeps its settings; a change applies from the next one.
-  return null;
+/** Why the AI of this task's next message cannot be picked; a reply under way never stops that. */
+export function settingsDisabledReason(thread: Pick<ThreadSummary, "status">): string | null {
+  return thread.status === "archived" ? "This thread is archived." : null;
 }
 
 export interface ModelRow {
@@ -63,7 +39,8 @@ export interface ModelRow {
   readonly title: string;
   readonly detail: string | null;
   readonly selected: boolean;
-  readonly blockedReason: string | null;
+  /** Why it cannot be picked now: drawn greyed out, saying so. */
+  readonly unavailable: string | null;
   readonly favorite: boolean;
   readonly isNew: boolean;
   /** The engine's own "Default", which follows whatever that is. It cannot be starred. */
@@ -97,6 +74,7 @@ export interface AccountRow {
   readonly detail: string | null;
   readonly selected: boolean;
   readonly exhausted: boolean;
+  readonly limits: readonly PlanLimit[];
   readonly action: {
     readonly kind: "choose-model" | "sign-in" | "refresh" | "blocked";
     readonly reason: string;
@@ -140,7 +118,7 @@ function browsedRecovery(menu: ExecutionMenu): AccountRecovery | null {
       ? null
       : account.setupAvailable
         ? { kind: "sign-in", label: "Sign in" }
-        : { kind: "refresh", label: "Check again" },
+        : { kind: "refresh", label: "Try again" },
     detail: "Sign in required",
     placement: account,
     title: account.whereLabel,
@@ -160,7 +138,14 @@ export interface ThreadModelPickerInput {
   readonly olderShown?: ReadonlySet<string>;
   readonly subject:
     | { readonly kind: "draft"; readonly selection: ExecutionSelection | null }
-    | { readonly kind: "thread"; readonly thread: ThreadSummary };
+    | {
+        readonly kind: "thread";
+        /** What the next message runs on: the pick, else the task's own choice. */
+        readonly selection: ExecutionSelection;
+        readonly thread: ThreadSummary;
+      };
+  /** How much the work may do, which every AI is measured against. */
+  readonly accessMode: ThreadAccessMode;
   readonly now?: number;
 }
 
@@ -169,19 +154,13 @@ const ungroupedSection = "models";
 
 export function buildThreadModelPicker(input: ThreadModelPickerInput) {
   const { subject, placements } = input;
-  const selection =
-    subject.kind === "draft"
-      ? subject.selection
-      : {
-          environmentId: subject.thread.environmentId,
-          harnessInstanceId: subject.thread.harnessInstanceId,
-          modelSelection: subject.thread.modelSelection,
-        };
+  const { selection } = subject;
   const browsing = input.step.kind === "engines" ? input.step : null;
   const olderShown = input.olderShown ?? new Set<string>();
   const menu = executionMenu({
     placements,
     selection,
+    accessMode: input.accessMode,
     history: input.preferences.history,
     // A Home from before favorites sends neither list.
     favorites: input.preferences.favorites ?? [],
@@ -197,22 +176,14 @@ export function buildThreadModelPicker(input: ThreadModelPickerInput) {
     kind: "model",
     key: row.key,
     route: row.route,
-    title: row.name,
+    // The mode stands beside the name where its engine cannot keep the one in force.
+    title: row.accessMode ? `${row.name} · ${accessModeLabel(row.accessMode)}` : row.name,
     selected: row.checked,
-    blockedReason: row.route.model.unavailableReason ?? null,
+    unavailable: row.unavailable,
     favorite: row.isFavorite,
     isNew: row.isNew,
     alias: row.isDefaultAlias,
-    detail:
-      [
-        row.description,
-        subject.kind === "thread" &&
-        !canContinueThreadOnPlacement(subject.thread, row.route.placement)
-          ? "Transfers context"
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · ") || null,
+    detail: row.description,
   });
   const section = (
     key: string,
@@ -261,6 +232,7 @@ export function buildThreadModelPicker(input: ThreadModelPickerInput) {
                 legacyModels,
               ),
           ),
+          section("unavailable", null, true, menu.unavailableModels, []),
         ].filter(
           ({ provider, rows, older }) => provider !== null || rows.length + older.length > 0,
         );
@@ -295,7 +267,9 @@ export function buildThreadModelPicker(input: ThreadModelPickerInput) {
       selection && !menu.current
         ? {
             title:
-              subject.kind === "thread"
+              subject.kind === "thread" &&
+              selection.harnessInstanceId === subject.thread.harnessInstanceId &&
+              selection.modelSelection.modelId === subject.thread.modelSelection.modelId
                 ? subject.thread.modelLabel
                 : selection.modelSelection.modelId,
             detail: !anchor

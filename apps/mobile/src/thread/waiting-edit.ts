@@ -1,6 +1,7 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
+  addWaitingDraftFiles,
   followWaitingDraft,
   hydrateWaitingDraft,
   openWaitingDraft,
@@ -21,6 +22,7 @@ import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { failureWords } from "../ui/client-feedback.js";
+import { useEditFiles, type AnswerFiles } from "./answer-files.js";
 
 const editWords = {
   label: "save your edit",
@@ -52,6 +54,8 @@ export interface WaitingEdit {
 
 export interface WaitingEditController {
   readonly edit: WaitingEdit | null;
+  /** The files added in this edit; Save waits for every one of them. */
+  readonly files: AnswerFiles;
   /** The open editor's field; Save reads its last keystroke from it before saving. */
   readonly field: RefObject<ComposerEditorHandle | null>;
   open(item: WaitingInput): void;
@@ -75,6 +79,10 @@ export interface WaitingEditController {
     }) => Promise<boolean>,
   ): Promise<void>;
 }
+
+/** An edit adds to one message, so its files stand under one name. */
+export const editField = "message";
+const addedParts = (files: AnswerFiles) => files.parts.get(editField) ?? [];
 
 /** One hold on the message: from its take until saved, cancelled or let go. */
 interface Lease {
@@ -128,6 +136,9 @@ export function useWaitingEdit(
   if (edit !== kept) setKept(edit);
   const editRef = useRef(edit);
   editRef.current = edit;
+  const files = useEditFiles(hostClient, edit?.messageId ?? null);
+  const filesRef = useRef(files);
+  filesRef.current = files;
 
   const letGo = useCallback((): void => {
     const held = lease.current;
@@ -228,6 +239,7 @@ export function useWaitingEdit(
     // to the composer, which keeps the keyboard up as if a message were still
     // being written.
     if (editRef.current !== null) void dismissKeyboard();
+    filesRef.current.discard();
     setKept(null);
   }, [letGo]);
 
@@ -313,7 +325,8 @@ export function useWaitingEdit(
       held.saving ||
       opened === null ||
       opened.phase !== "open" ||
-      opened.gone
+      opened.gone ||
+      filesRef.current.refresh()
     )
       return null;
     const editor = held.editor;
@@ -342,7 +355,8 @@ export function useWaitingEdit(
       flushed === null || flushed.text === shown.draft.text
         ? shown.draft
         : setWaitingDraftText(shown.draft, flushed.text);
-    const plan = waitingDraftSave(draft);
+    // The files stay apart from the draft until the Host has them, so a save that fails keeps them.
+    const plan = waitingDraftSave(addWaitingDraftFiles(draft, addedParts(filesRef.current)));
     if (plan === null || plan.kind === "unchanged") {
       held.saving = false;
       if (plan === null) return null;
@@ -358,6 +372,7 @@ export function useWaitingEdit(
       if (lease.current === held) {
         lease.current = null;
         void dismissKeyboard();
+        filesRef.current.release();
         setKept(null);
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -402,12 +417,16 @@ export function useWaitingEdit(
         if (flushed?.composing || shown?.messageId !== opened.messageId) return;
         const draft = flushed ? setWaitingDraftText(shown.draft, flushed.text) : shown.draft;
         // Only words built on the full body leave: never the queue's clipped preview.
-        const outgoing = waitingDraftOutgoing(draft);
+        const outgoing = waitingDraftOutgoing(
+          addWaitingDraftFiles(draft, addedParts(filesRef.current)),
+        );
         if (outgoing === null) return;
         setKept({ ...shown, draft, failure: null, phase: "saving", replyFull: false });
         let issue = null;
         try {
           if (await keep({ parts: outgoing.parts, text: outgoing.text })) {
+            // The new message carries what was uploaded; only this phone's copies go.
+            filesRef.current.release();
             if (editRef.current?.messageId === shown.messageId) close();
             return;
           }
@@ -434,6 +453,7 @@ export function useWaitingEdit(
       change,
       edit,
       field,
+      files,
       open,
       reload,
       removePart,
@@ -441,6 +461,6 @@ export function useWaitingEdit(
       save,
       moveToDraft,
     }),
-    [change, close, edit, open, reload, removePart, retry, save, moveToDraft],
+    [change, close, edit, files, open, reload, removePart, retry, save, moveToDraft],
   );
 }

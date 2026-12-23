@@ -9,7 +9,7 @@ import {
 import { chatScreenHost, unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { failureWords } from "../use-action.js";
 
 /**
@@ -25,7 +25,7 @@ export function OnThisMacSection({
   readonly machine: MachineSummary;
 }) {
   const { desktopBridge, hostClient } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   const [chrome, setChrome] = useState<OnThisMacInput["chrome"]>(null);
   const [imessage, setImessage] = useState<OnThisMacInput["imessage"]>(null);
   const title = onThisComputerTitle(machine);
@@ -75,7 +75,7 @@ export function OnThisMacSection({
                     void desktopBridge
                       .passwordsOpen()
                       .catch((reason: unknown) =>
-                        toast.error(failureWords(reason) ?? "Passwords didn’t open. Try again."),
+                        popUps.failed(failureWords(reason) ?? "Passwords didn’t open. Try again."),
                       )
                   }
                   type="button"

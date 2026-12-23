@@ -78,8 +78,8 @@ export async function automaticTaskDefault(
 /**
  * What a new task of the person's on a computer starts with when nothing names it: the access
  * mode their new tasks start in, and the account and model the person's composer picks there
- * (`selectionForExecutionComputer`): the one they chose last while it can still run, else the
- * computer's default account, else any account a default may use. A new task waits for its
+ * (`selectionForExecutionComputer`): the model they set for new tasks, else the one they chose last
+ * while it can still run, else the computer's default account, else any account a default may use. A new task waits for its
  * computer like any other, so whether an account can run is its own: turned on, not removed, and
  * with a model to run. Null when that computer has no account to run it.
  */
@@ -105,6 +105,7 @@ export async function newTaskSelection(
     return [
       {
         environmentId: harness.environmentId,
+        driverKind: harness.driverKind,
         harnessInstanceId: harness.id,
         available: true,
         automaticEligible: automaticallyEligible(harness, excluded),
@@ -116,6 +117,7 @@ export async function newTaskSelection(
   });
   const selection = selectionForExecutionComputer({
     environmentId,
+    defaultModel: preferences.defaultModel,
     history: preferences.history,
     placements,
   });

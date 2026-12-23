@@ -31,7 +31,7 @@ import { startHostOidcSignIn } from "./account/host-oidc.js";
 export { startHostOidcSignIn } from "./account/host-oidc.js";
 import { SetupOpening } from "./components/first-run/setup-opening.js";
 import { setupPath } from "./components/workspace/navigation.js";
-import { ToastProvider } from "./components/toast.js";
+import { PopUpProvider } from "./components/pop-up.js";
 import { outcomeWords, runAction } from "./components/use-action.js";
 import { sessionEndedHere, shouldAutoStartOidc } from "./account/auto-oidc.js";
 import {
@@ -192,6 +192,22 @@ function AppScreens({
   const recoveryRoute = window.location.pathname === "/recover";
   // Whether this page has been signed in: a session the Home ends under it stays signed out.
   const wasSignedIn = useRef(false);
+  const login = useRef(false);
+  useEffect(() => {
+    if (desktopBridge) return;
+    if (snapshot.session === "authentication-required") {
+      login.current = true;
+      if (document.documentElement.dataset.customInterface) window.location.reload();
+    } else if (
+      login.current &&
+      snapshot.session === "authenticated" &&
+      !nativeOAuthQuery &&
+      !recoveryRoute
+    ) {
+      login.current = false;
+      window.location.reload();
+    }
+  }, [snapshot.session, desktopBridge, nativeOAuthQuery, recoveryRoute]);
   if (snapshot.session === "authenticated") wasSignedIn.current = true;
   const endedHere = sessionEndedHere(wasSignedIn.current, snapshot.session);
   useEffect(() => {
@@ -516,7 +532,7 @@ function AppScreens({
   }
 
   return (
-    <ToastProvider>
+    <PopUpProvider>
       <BrowserRouter>
         <AppRoutes
           deploymentAccess={deploymentAccess}
@@ -527,7 +543,7 @@ function AppScreens({
           notificationTarget={notificationTarget}
         />
       </BrowserRouter>
-    </ToastProvider>
+    </PopUpProvider>
   );
 }
 

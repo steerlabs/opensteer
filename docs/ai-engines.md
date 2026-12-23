@@ -7,7 +7,7 @@ copy with your existing sign-in. Settings shows which copy is in use.
 
 ## When an agent asks you to sign in
 
-Open the request in **Needs you**. It names the account and computer.
+Open the request in its task. It names the account and computer.
 For Muse Code, choose **Sign in**, then **Copy code and open browser** and
 finish signing in with Meta. The code and verification page stay in the
 sign-in screen. You can also start from **Settings → AI** for that account.
@@ -30,26 +30,29 @@ features. See `pnpm engines --help` for versions and model checks.
 [Voice](voice.md) explains which engines can take calls and how the agent
 can use other engines for delegated work.
 
-You can change a task's AI account, model, or thinking level at any time, even
-while it is replying. The reply in progress finishes with the settings it
-started with. Your next reply, including any message that is still waiting,
-uses the task's settings when it starts.
+Pick an AI in the composer and send. The message runs on what you picked, and
+the task stays on it. Nothing asks you to confirm, and picking alone changes
+nothing for messages that are already waiting on another account. A reply in
+progress finishes on the AI it started with. A waiting message says which AI it
+switches to when that differs.
 
-If the account you choose needs a new session, the composer shows where
-context will go. **Undo** keeps the original account. **Send** applies the
-change to the task, including any messages still waiting, then queues your
-message. If the new account needs a different access mode, you choose and
-confirm that change separately. **Start fresh** begins a new session on the
-current account with recent messages; a task never needs it to keep working.
-**Clear context for the next message** leaves earlier messages out and keeps
-the transcript.
+If the engine you pick cannot run in the task's access mode, its row and the
+button name the mode it will use, such as **Muse · Supervised**. It is the
+strictest mode that engine has, never a wider one than the task's. An account or
+model that cannot run now is greyed out with the reason.
 
 If a message fails, send another: the task continues in the same session, or in
 a new one that carries over earlier messages when the engine cannot resume it.
 
-A new session can carry over earlier messages. When space is limited,
-Opensteer keeps recent requests and replies and the opening request in the
-available history when they fit. The thread shows the handoff when it happens.
+When a message changes the engine, a new session starts with the earlier
+messages. When space is limited, Opensteer keeps recent requests and replies and
+the opening request in the available history when they fit. The conversation
+marks the place in one line. **Clear context for the next message** leaves
+earlier messages out and keeps the transcript.
+
+A message sent during a reply joins it when the engine allows that, and is
+queued otherwise. Command-Return (Control-Enter on Windows and Linux) or the
+menu beside Send queues it. On a phone, hold Send or use the **+** menu.
 
 ## Your AI accounts
 
@@ -134,11 +137,7 @@ that use it when it detects the version change. To check sooner, refresh the
 account in **Settings → AI**. For bundled engines, a new model may require
 an Opensteer update. Access also depends on your provider and plan.
 
-Claude Code reports only the current model of each family. Opensteer lists every
-Claude version separately, so a task keeps the version you chose when a newer one
-comes out. Older versions are behind **Show more**.
-
-Model names, version hints and the Claude versions come from a reviewed subset of
+Model names and version hints come from a reviewed subset of
 [T3 Code’s model data](https://github.com/pingdotgg/t3code). Opensteer keeps a
 local copy so an offline check never prevents model discovery.
 

@@ -6,12 +6,12 @@ import type { HostSnapshot, WaitingRequestView } from "./client.js";
 import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /**
- * Where a connected agent stands now, as far as the Home can prove it: `needs-you` while an ask
+ * Where a connected agent stands now, as far as the Home can prove it: `asking` while an ask
  * of its waits on the person, `working` while the Home says it acts, `quiet` while its work is
  * open but nothing of it runs. Its own thinking between calls is never seen, so quiet is never
  * called working.
  */
-export type ConnectedAgentNowState = "working" | "needs-you" | "quiet";
+export type ConnectedAgentNowState = "working" | "asking" | "quiet";
 
 export interface ConnectedAgentNow {
   readonly connectionId: string;
@@ -31,8 +31,8 @@ export interface ConnectedAgentNow {
 
 /**
  * Every agent the Home tells something of now: each with a live record (open work) or a pending
- * ask, the one asking first, then those at work, then the quiet ones. Read from the snapshot
- * alone (`agentLive`, `waitingRequests`); no read of its own.
+ * ask, in an order that stays as they work and ask. Read from the snapshot alone (`agentLive`,
+ * `waitingRequests`); no read of its own.
  */
 export function connectedAgentsNow(input: {
   readonly agentLive: HostSnapshot["agentLive"];
@@ -53,20 +53,18 @@ export function connectedAgentsNow(input: {
     target.grant.kind !== "browser-profile" ||
     !input.profileIds ||
     input.profileIds.has(target.grant.profileId);
-  const needsYou: ConnectedAgentNow[] = [];
-  const working: ConnectedAgentNow[] = [];
-  const quiet: ConnectedAgentNow[] = [];
+  const agents: ConnectedAgentNow[] = [];
   for (const connectionId of [...ids].sort()) {
     const live: AgentLive | null = input.agentLive?.[connectionId] ?? null;
     const waiting = asks.get(connectionId) ?? null;
     const state: ConnectedAgentNowState = waiting
-      ? "needs-you"
+      ? "asking"
       : agentActing(live)
         ? "working"
         : "quiet";
     const asked = waiting?.request.agentOperation?.target;
     const wanted: readonly AgentOperationTarget[] =
-      state === "needs-you" ? (asked ? [asked] : []) : liveTargets(live);
+      state === "asking" ? (asked ? [asked] : []) : liveTargets(live);
     const places = distinctAgentPlaces(wanted.filter(exists));
     const watchUnavailable = state === "working" && wanted.length > 0 && places.length === 0;
     // Running work includes each raw browser connection held open, by the target it controls.
@@ -86,9 +84,9 @@ export function connectedAgentsNow(input: {
       lastActivityAt: live?.lastActivityAt ?? null,
       ...(watchUnavailable ? { watchUnavailable } : {}),
     };
-    (state === "needs-you" ? needsYou : state === "working" ? working : quiet).push(entry);
+    agents.push(entry);
   }
-  return [...needsYou, ...working, ...quiet];
+  return agents;
 }
 
 /** Whether two answers say the same thing, so a surface redraws only when an agent's state moves. */

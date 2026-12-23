@@ -12,11 +12,11 @@ import {
   type RefObject,
 } from "react";
 import { Link, useInRouterContext } from "react-router";
-import { act, toastFailure } from "../use-action.js";
+import { act, popUpFailure } from "../use-action.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
 import { Icon } from "../icon.js";
 import { pluginPath } from "../plugins/plugin-paths.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "./app-frame.js";
@@ -82,7 +82,7 @@ function AppTabRow({
   readonly title: string;
   readonly workspace: WorkspaceState;
 }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const { nav, selection } = workspace;
   const destination = { kind: "tab", tabId } as const;
   const showing =
@@ -115,7 +115,7 @@ function AppTabRow({
             client,
             { label: "close this tab", done: "closed", happened: "this tab closed" },
             () => client.closeTabs([tabId]),
-          ).catch((error: unknown) => toastFailure(toast)(error));
+          ).catch((error: unknown) => popUpFailure(popUps)(error));
           onClosed();
         }}
         title="Close tab"
@@ -142,7 +142,7 @@ function LiveApp({
   readonly plugin: InstalledPluginView | null;
   readonly workspace: WorkspaceState | null;
 }) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const inRouter = useInRouterContext();
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   const theme = useAppTheme();
@@ -193,7 +193,7 @@ function LiveApp({
                       show({ kind: "tab", tabId: tab.tabId });
                       onOpened();
                     })
-                    .catch((error: unknown) => toastFailure(toast)(error));
+                    .catch((error: unknown) => popUpFailure(popUps)(error));
                 }}
               >
                 Open

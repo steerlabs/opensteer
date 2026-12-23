@@ -170,7 +170,7 @@ it("respects presenter retry authority on the gate and details while keeping sec
     const popover = document.querySelector(".connection-details");
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain("offline");
-    expect(popover?.textContent).not.toContain("Try now");
+    expect(popover?.textContent).not.toContain("Try again");
 
     // Observed same-computer unreachable offers Try again (busy while trying) alongside Sign out….
     const localUnreachable = makeConnection({

@@ -18,6 +18,7 @@ import {
 import { useChromeInspection } from "../browser/chrome-sign-in-parts.js";
 import { navigationRef, pushSubagent } from "../navigation-ref.js";
 import { color, space, touchTarget, type } from "../theme.js";
+import { useArrivalGuard } from "../ui/arrival-guard.js";
 import { AppText, monoFontFamily, StatusDot } from "../ui/primitives.js";
 import { AddressSentence } from "../ui/address-text.js";
 import { ActionLine } from "../ui/action-line.js";
@@ -55,13 +56,6 @@ import {
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse } from "./use-request-response.js";
 import { askRoute } from "../screens/open-ask.js";
-
-/**
- * A card that has just arrived ignores taps for this long. It appears directly
- * above the composer, under a thumb on its way to something else, and an answer
- * sent by accident cannot be taken back.
- */
-export const arrivalGuardMs = 450;
 
 /** A title and three lines of detail at the default size: more isn't read at a glance. */
 const inlineBodyHeight = trayTitle.lineHeight * 2 + type.secondary.lineHeight * 3;
@@ -201,8 +195,8 @@ function AnswerCard(props: RequestCardProps): ReactNode {
     );
   }, [request.id, presentation]);
 
-  const arrivedAt = useRef(Date.now());
-  const settled = (): boolean => Date.now() - arrivedAt.current >= arrivalGuardMs;
+  // An answer sent by accident cannot be taken back.
+  const settled = useArrivalGuard();
 
   const signIn = request.payload.kind === "browser.sign-in" ? request.payload : null;
   const live = useChromeInspection(

@@ -21,6 +21,7 @@ import { PageHeader, PageTopbar } from "../page-header.js";
 import { automationPath } from "../../ui-utils.js";
 import { describeRepeating } from "@opensteer/client/host";
 import { AreaLink, useAreaNavigate } from "../workspace/area-link.js";
+import { InlineFailure, Notice } from "../notice.js";
 
 interface Draft {
   anchorThreadId: string;
@@ -63,8 +64,7 @@ export function AutomationEditorPage() {
       <div className="page__inner">
         <PageHeader back={back} description="Changes apply from its next run." title="Edit code" />
         {loadError ? (
-          <p aria-live="assertive" className="notice notice--error" role="alert">
-            <Icon name="alert-circle" />
+          <InlineFailure>
             <span>{loadError}</span>
             <button
               className="btn btn--small"
@@ -73,7 +73,7 @@ export function AutomationEditorPage() {
             >
               Try again
             </button>
-          </p>
+          </InlineFailure>
         ) : null}
         {!editing && !loadError ? (
           <div className="automations-list">
@@ -231,7 +231,7 @@ function EditorForm({ editing }: { readonly editing: TriggerDetail }) {
           </fieldset>
           {editing.revision.script === null ? (
             <div className="field">
-              <p className="notice">{TRIGGER_SCRIPT_UPDATE_REASON}</p>
+              <Notice>{TRIGGER_SCRIPT_UPDATE_REASON}</Notice>
               {editing.revision.legacySource ? (
                 <>
                   <span className="field__label">Previous code (read-only)</span>
@@ -253,10 +253,9 @@ function EditorForm({ editing }: { readonly editing: TriggerDetail }) {
         </div>
       </div>
       {error ? (
-        <p aria-live="assertive" className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{error}</span>
-        </p>
+        </InlineFailure>
       ) : null}
       <div className="form-actions">
         <AreaLink className="btn" to={automationPath(editing.trigger.id)}>

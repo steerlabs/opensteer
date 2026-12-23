@@ -49,7 +49,7 @@ describe("ThreadIntegrationAction computer access", () => {
     };
     shellState.current = {
       hostClient,
-      reportActionError: vi.fn(),
+      reportFailure: vi.fn(),
       snapshot: shellSnapshot(),
     };
     const container = await mountThreadAction(computerRequestRecord());

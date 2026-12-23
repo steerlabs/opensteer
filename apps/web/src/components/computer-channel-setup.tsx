@@ -8,6 +8,7 @@ import {
 } from "@opensteer/client/host";
 import type { MachineSummary } from "@opensteer/protocol";
 import { act, failureWords } from "./use-action.js";
+import { InlineFailure, Notice } from "./notice.js";
 
 type Created = Extract<
   Awaited<ReturnType<ChatScreenHost["dispatch"]>>,
@@ -76,9 +77,7 @@ export function ComputerChannelSetup({
         account with a code, then add a chat.
       </p>
       {eligible.length === 0 ? (
-        <p className="notice" role="status">
-          {agentWords("messaging.computer.none")}
-        </p>
+        <Notice live>{agentWords("messaging.computer.none")}</Notice>
       ) : (
         <>
           <label className="field">
@@ -94,11 +93,7 @@ export function ComputerChannelSetup({
         </>
       )}
       <div className="form-actions">
-        {error ? (
-          <span aria-live="assertive" className="form-actions__error" role="alert">
-            {error}
-          </span>
-        ) : null}
+        {error ? <InlineFailure>{error}</InlineFailure> : null}
         <button className="btn" disabled={pending} onClick={onCancel} type="button">
           Back
         </button>

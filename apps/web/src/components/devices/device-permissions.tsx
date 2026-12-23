@@ -5,8 +5,8 @@ import { devicePermissionsOf, turnOnLabel } from "@opensteer/client/host";
 import type { DesktopDevicePermissions, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useShell } from "../app-shell.js";
 import { useHereId } from "../computers/here.js";
-import { useToast } from "../toast.js";
-import { act, toastFailure } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { act, popUpFailure } from "../use-action.js";
 
 interface PermissionStore {
   readonly get: () => DesktopDevicePermissions | null;
@@ -114,7 +114,7 @@ export function usePermissionsOf(): (deviceId: string) => DevicePermissionsMap |
 /** Takes the person through these on this computer. Nothing opens until it is called. */
 export function useTurnOn(): (permissions: readonly DevicePermissionKey[]) => void {
   const { desktopBridge } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   return useCallback(
     (permissions) => {
       if (!desktopBridge) return;
@@ -122,9 +122,9 @@ export function useTurnOn(): (permissions: readonly DevicePermissionKey[]) => vo
         null,
         { label: "open System Settings", done: "opened", happened: "System Settings opened" },
         () => desktopBridge.turnOnPermissions({ permissions: [...permissions] }),
-      ).catch(toastFailure(toast));
+      ).catch(popUpFailure(popUps));
     },
-    [desktopBridge, toast],
+    [desktopBridge, popUps],
   );
 }
 

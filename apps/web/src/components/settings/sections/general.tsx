@@ -33,7 +33,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
   return (
     <>
       <SectionHeader title="General" />
-      <SettingsGroup plain heading="Behavior" headingId="settings-general-behavior">
+      <SettingsGroup heading="Behavior" headingId="settings-general-behavior">
         <QuietTasksRow />
         <SearchSuggestionsRow />
         <NotificationsRow />

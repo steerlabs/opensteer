@@ -15,6 +15,7 @@ import {
 } from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
+  HarnessCommand,
   HarnessDefaultModelAlias,
   HarnessModelDescriptor,
   HarnessObservedConnection,
@@ -57,6 +58,8 @@ export interface ThreadPlacementOption {
   /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
   readonly capturedAt?: string | null | undefined;
   /** Whether the engine reported a full catalog or a partial subset (e.g. one backend failed). */
+  /** What `/` runs in a message here: the engine's own commands and skills. */
+  readonly commands?: readonly HarnessCommand[] | undefined;
   readonly completeness?: HarnessCatalogCompleteness | undefined;
   readonly continuationIdentity: ProviderContinuationIdentity | null;
   /** Optional dynamic "Default (<model>)" alias declared by the engine (e.g. fx, kiro). */
@@ -77,6 +80,8 @@ export interface ThreadPlacementOption {
   /** ISO timestamp when this account last produced a ready catalog, if ever. */
   readonly lastReadyAt?: string | null | undefined;
   readonly models: readonly HarnessModelDescriptor[];
+  /** Models the account lists but cannot run now; each `unavailableReason` says why. */
+  readonly unavailableModels?: readonly HarnessModelDescriptor[] | undefined;
   readonly observedConnections: readonly HarnessObservedConnection[];
   readonly modelSelection: ModelSelection;
   /** True when the listed models are retained from the last good catalog during a transient error. */
@@ -298,6 +303,7 @@ function placementOption(
       ? {}
       : { automaticEligible: harness.automaticEligible }),
     capturedAt: catalog?.capturedAt ?? null,
+    commands: catalog?.status === "ready" ? catalog.commands : undefined,
     completeness:
       catalog?.status === "ready" ? (catalog.completeness ?? "complete") : ("complete" as const),
     continuationIdentity: null,
@@ -459,6 +465,7 @@ function placementOption(
       advertised?.note ??
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,
+    unavailableModels: catalog.models.filter((model) => model.unavailableReason),
     modelSelection: defaultSelection ?? unavailableSelection,
     observedConnections: catalog.connections,
     ...setup(catalog.setupMethods),

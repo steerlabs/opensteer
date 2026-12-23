@@ -191,12 +191,10 @@ describe("a Home's own UI origin", () => {
     const homeUi = vi.fn((deploymentId: DeploymentId) =>
       deploymentId === homeId ? { file: (name: string) => files[name] ?? null } : null,
     );
-    const onHomeUiBooted = vi.fn();
     const handle = createDesktopAppProtocolHandler(root, undefined, {
       host,
       media,
       homeUi,
-      onHomeUiBooted,
     });
     const stock = await handle(new Request(desktopAppEntryUrl));
 
@@ -221,13 +219,9 @@ describe("a Home's own UI origin", () => {
     expect(
       await (await handle(initiated(`${home}/media/${homeId}/token/a.png`, home))).text(),
     ).toBe("media");
-    expect(onHomeUiBooted).not.toHaveBeenCalled();
     expect(await (await handle(initiated(`${home}/host/${homeId}/v1/rpc/x`, home))).text()).toBe(
       "host",
     );
-    expect(onHomeUiBooted).toHaveBeenCalledExactlyOnceWith(home);
-    // Aborted or keepalive (unload beacon) /host/ requests do not count as a freshly booted document.
-    onHomeUiBooted.mockClear();
     const aborted = new AbortController();
     aborted.abort();
     await handle(
@@ -240,7 +234,6 @@ describe("a Home's own UI origin", () => {
         initiatorOrigin: home,
       }),
     );
-    expect(onHomeUiBooted).not.toHaveBeenCalled();
     expect(
       await (
         await handle(initiated(`${home}/host/error/00000000-0000-4000-8000-000000000001`, home))

@@ -1,6 +1,7 @@
 import { ToolIdentitySchema, type ToolIdentity } from "@opensteer/core";
 import { opensteerToolIdentity } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { unifiedDiff } from "@opensteer/shared/lineDiff";
 import type { AcpToolCall } from "./types.js";
 
 /** The ACP tool statuses after which a call takes no further frames. */
@@ -145,4 +146,27 @@ export function validToolIdentity(identity: ToolIdentity): ToolIdentity | undefi
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * What an edit changed, as unified diff text, from the file blocks ACP reports beside a call whose
+ * input may name only the file. A failed call keeps its error.
+ */
+export function acpFileChanges(call: AcpToolCall): string | undefined {
+  if (call.status !== "completed") return undefined;
+  const changes = (call.content ?? []).flatMap((block) =>
+    isRecord(block) &&
+    block.type === "diff" &&
+    typeof block.path === "string" &&
+    typeof block.newText === "string"
+      ? [
+          unifiedDiff(
+            block.path,
+            typeof block.oldText === "string" ? block.oldText : null,
+            block.newText,
+          ),
+        ]
+      : [],
+  );
+  return changes.length > 0 ? changes.join("\n") : undefined;
 }

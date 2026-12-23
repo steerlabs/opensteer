@@ -1,4 +1,4 @@
-import { historicalPluginParts } from "./migration-replay.test-support.js";
+import { historicalPluginParts, resultsThrough } from "./migration-replay.test-support.js";
 import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -345,7 +345,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
       },
     ])
     .execute();
-  expect(upgrade.results).toEqual([
+  expect(resultsThrough(runStartProofMigrationName, upgrade.results)).toEqual([
     { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
     { migrationName: defaultPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiUpdatesMigrationName, direction: "Up", status: "Success" },
@@ -427,7 +427,9 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
   await sql`update plugin_agent_settings set access = 'read-only' where plugin_id = ${composite}`.execute(
     database,
   );
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect(
+    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+  ).toEqual([
     { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },

@@ -10,11 +10,11 @@ import {
 import { workspaceBrowsers } from "@opensteer/client/host";
 import type { HostClient, PlaceItem, PlaceOccupant } from "@opensteer/client/host";
 import { usePlaces } from "@opensteer/client/react";
-import { act, toastFailure } from "../use-action.js";
+import { act, popUpFailure } from "../use-action.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SurfaceMenuRow } from "../surface-menu.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { OccupantMarks } from "./occupant-marks.js";
 import type { TaskDirectory } from "./task-directory.js";
 import type { RowSortHandle } from "./use-row-sort.js";
@@ -50,7 +50,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
   readonly sort: RowSortHandle;
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const toast = useToast();
+  const popUps = usePopUps();
   const [at, setAt] = useState<{ x: number; y: number } | undefined>();
   // Collapsed, it wears its members' marks: only then does it read them live.
   const keys = useMemo(() => (group.collapsed ? tabIds : []), [group.collapsed, tabIds]);
@@ -94,7 +94,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
             { label: "change this group", done: "changed", happened: "this group changed" },
             () =>
               hostClient.updateTabGroup({ groupId: group.groupId, collapsed: !group.collapsed }),
-          ).catch(toastFailure(toast))
+          ).catch(popUpFailure(popUps))
         }
         onKeyDown={(event) => {
           if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
@@ -165,8 +165,8 @@ export function TabGroupEditor({
 }) {
   const [title, setTitle] = useState(group.name);
   const saved = useRef(group.name);
-  const toast = useToast();
-  const failed = toastFailure(toast);
+  const popUps = usePopUps();
+  const failed = popUpFailure(popUps);
   const save = () => {
     const trimmed = title.trim();
     // A group always has a name; clearing it keeps the one it had.
@@ -262,7 +262,7 @@ export function TabGroupEditor({
               { label: "close this group", done: "closed", happened: "this group closed" },
               () => workspaceBrowsers(hostClient).closeTabGroup(group.groupId),
             ).then((result) => {
-              if (!result.groupClosed) toast.error("Some tabs in this group stayed open.");
+              if (!result.groupClosed) popUps.failed("Some tabs in this group stayed open.");
             }, failed);
           }}
         />

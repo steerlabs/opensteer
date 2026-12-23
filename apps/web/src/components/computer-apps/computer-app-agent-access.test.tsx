@@ -163,11 +163,11 @@ describe("ComputerAppAgentAccess", () => {
     );
 
     host.list.mockRejectedValueOnce(new Error("Grants are unavailable."));
-    await click(button(mounted.container, "Retry"));
+    await click(button(mounted.container, "Try again"));
     expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain(
       "Couldn't load app access.",
     );
-    await click(button(mounted.container, "Retry"));
+    await click(button(mounted.container, "Try again"));
     expect(mounted.container.querySelector('[role="alert"]')).toBeNull();
     expect(select(mounted.container, "Agent access to Messages").value).toBe("read");
   });

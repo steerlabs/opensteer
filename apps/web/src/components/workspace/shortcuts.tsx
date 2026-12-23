@@ -11,8 +11,8 @@ import {
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { fromLivePage, typingTarget } from "../../ui-utils.js";
 import { Dialog } from "../dialog.js";
-import { useToast } from "../toast.js";
-import { act, toastFailure } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { act, popUpFailure } from "../use-action.js";
 import { copyLink } from "./copy-link.js";
 import { destinationPlaceKey, isSetupPath, taskAt, useSettingsOpen } from "./navigation.js";
 import { useTabKeyCloser } from "./tab-closer.js";
@@ -254,7 +254,7 @@ export function useWorkspaceShortcuts({
 }) {
   const { nav, selection, sidebar, startPage } = useWorkspace();
   const requestClose = useTabKeyCloser();
-  const toast = useToast();
+  const popUps = usePopUps();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const settingsOpen = useSettingsOpen();
@@ -305,7 +305,7 @@ export function useWorkspaceShortcuts({
             hostClient,
             { label: "reopen the tab", done: "reopened", happened: "the tab reopened" },
             () => workspaceBrowsers(hostClient).reopenTab(),
-          ).then((tab) => show({ kind: "tab", tabId: tab.tabId }), toastFailure(toast));
+          ).then((tab) => show({ kind: "tab", tabId: tab.tabId }), popUpFailure(popUps));
           return;
         }
         case "close-tab":
@@ -363,14 +363,14 @@ export function useWorkspaceShortcuts({
               .tabs.find((tab) => tab.id === controller.hosted?.guest(tabId));
             const url = page?.committedUrl || page?.url;
             if (!url || !/^https?:\/\//iu.test(url)) return false;
-            void copyLink(url, toast);
+            void copyLink(url, popUps);
             return true;
           }
           const viewer = controller.tabViewer(tabId);
           if (viewer?.kind !== "page") return false;
           const url = controller.getSnapshot(viewer.sessionId, tabId)?.url;
           if (!url || !/^https?:\/\//iu.test(url)) return false;
-          void copyLink(url, toast);
+          void copyLink(url, popUps);
           break;
         }
         case "new-task":
@@ -421,7 +421,7 @@ export function useWorkspaceShortcuts({
       nativeKeys?.();
       window.removeEventListener("keydown", handle, true);
     };
-  }, [desktop, hostClient, toast]);
+  }, [desktop, hostClient, popUps]);
 }
 
 function hasSelectedText(): boolean {

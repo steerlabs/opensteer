@@ -17,6 +17,7 @@ import type {
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SurfaceMenuRow } from "../surface-menu.js";
+import { type ReportFailure } from "../use-action.js";
 
 export const chromeWebStoreUrl = "https://chromewebstore.google.com/";
 
@@ -117,13 +118,13 @@ export function BrowserExtensions({
   appZoomFactor,
   bridge,
   onOpenTab,
-  onReportError,
+  reportFailure,
   target,
 }: {
   readonly appZoomFactor: number;
   readonly bridge: DesktopBrowserPresentationBridge;
   readonly onOpenTab: (url: string) => void;
-  readonly onReportError?: ((error: unknown) => void) | undefined;
+  readonly reportFailure?: ReportFailure | undefined;
   readonly target: DesktopBrowserPresentationTarget | null;
 }) {
   const presentationId = target?.presentationId ?? null;
@@ -182,6 +183,7 @@ export function BrowserExtensions({
   const data = loaded && loaded.presentationId === presentationId ? loaded.data : null;
   if (!data || !presentationId || revision === null) return null;
 
+  const failed = (action: string) => (error: unknown) => reportFailure?.(action)(error);
   const activateExtension = bridge.activateExtension?.bind(bridge);
   const removeExtension = bridge.removeExtension?.bind(bridge);
 
@@ -193,7 +195,7 @@ export function BrowserExtensions({
       extensionId,
       eventType,
       anchorRect: anchorRect(anchor, appZoomFactor),
-    }).catch((error: unknown) => onReportError?.(error));
+    }).catch(failed("open this extension"));
   };
 
   const openTab = (url: string) => {
@@ -203,8 +205,8 @@ export function BrowserExtensions({
 
   const remove = (extensionId: string) => {
     closeMenu();
-    removeExtension?.({ presentationId, revision, extensionId }).catch((error: unknown) =>
-      onReportError?.(error),
+    removeExtension?.({ presentationId, revision, extensionId }).catch(
+      failed("remove this extension"),
     );
   };
 
@@ -278,7 +280,7 @@ export function BrowserExtensions({
                   closeMenu();
                   bridge
                     .openExtensionStore({ presentationId, revision })
-                    .catch((error: unknown) => onReportError?.(error));
+                    .catch(failed("open the Chrome Web Store"));
                 } else {
                   openTab(chromeWebStoreUrl);
                 }

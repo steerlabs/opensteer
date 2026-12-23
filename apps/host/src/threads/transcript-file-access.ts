@@ -16,6 +16,8 @@ import {
 } from "@opensteer/core";
 import {
   type FileResource,
+  type FileSearchInput,
+  type FileSearchResult,
   type HomeFileRootKind,
   type FileSource,
   transcriptFileContentMaxBytes,
@@ -117,6 +119,38 @@ export async function transcriptTaskRoot(
     };
   return placement;
 }
+
+/** The folder a task works in, or one not started yet would, from what the Home stores. */
+export async function taskFolderRoot(
+  database: Kysely<DatabaseSchema>,
+  userId: UserId,
+  place: FileSearchInput["place"],
+): Promise<TaskPlacement | null> {
+  const work =
+    "environmentId" in place
+      ? place
+      : await database
+          .selectFrom("threads")
+          .select(["environmentId", "folder"])
+          .where("id", "=", place.threadId)
+          .executeTakeFirst();
+  if (!work) return null;
+  const computer = await database
+    .selectFrom("executionEnvironments")
+    .innerJoin("personalSettings", (join) => join.on("personalSettings.ownerId", "=", userId))
+    .select(["executionEnvironments.runnerId", "personalSettings.agentHomeComputerId"])
+    .where("executionEnvironments.id", "=", work.environmentId)
+    .where(executionEnvironmentAdmitted(sql.ref("executionEnvironments.id"), userId))
+    .executeTakeFirst();
+  if (!computer?.runnerId) return null;
+  const home = computer.runnerId === computer.agentHomeComputerId;
+  const root = {
+    kind: "task" as const,
+    workspace: home ? ("home" as const) : ("away" as const),
+    ...(work.folder ? { folder: work.folder } : {}),
+  };
+  return { computerId: computer.runnerId, ...(home && !work.folder ? {} : { root }) };
+}
 type OutputImage = Pick<ToolOutputImage, "path" | "mediaType"> & {
   id: string;
   runnerId?: RunnerId | null;
@@ -193,6 +227,7 @@ export class TranscriptFileAccess {
   readonly options: {
     home: AgentHomeFiles;
     taskRoot?: (context: FileContext, runId: RunId) => Promise<TaskPlacement | null>;
+    taskFolder?: (userId: UserId, place: FileSearchInput["place"]) => Promise<TaskPlacement | null>;
     attachments: AttachmentService;
     outputImageStore: HostOutputImageStore;
     admit: (context: FileContext) => Promise<boolean>;
@@ -471,6 +506,17 @@ export class TranscriptFileAccess {
       },
       mediaType: image.mediaType,
     };
+  }
+
+  /** Null when the folder is not this person's to search. */
+  async search(
+    { place, query }: FileSearchInput,
+    userId: UserId,
+    signal: AbortSignal,
+  ): Promise<FileSearchResult | null> {
+    await this.admit({ userId, threadId: "threadId" in place ? place.threadId : null });
+    const folder = await this.options.taskFolder?.(userId, place);
+    return folder ? await this.options.home.search(folder, query, signal) : null;
   }
 
   async read(

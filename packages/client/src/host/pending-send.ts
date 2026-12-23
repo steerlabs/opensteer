@@ -6,12 +6,29 @@ import {
   type ContentPart,
   type BrowserPageContentPart,
 } from "@opensteer/core";
-import { type HostApiCommandInput } from "@opensteer/protocol";
+import type { HostApiCommand, HostApiCommandInput } from "@opensteer/protocol";
 
 export type PendingSendCommand = Extract<
   HostApiCommandInput,
   { readonly type: "thread.sendMessage" }
 >;
+export type PendingStartCommand = Extract<HostApiCommandInput, { readonly type: "thread.start" }>;
+/** What a device keeps until the Home has it: a message, or a new task with its first one. */
+export type OutboxCommand = PendingSendCommand | PendingStartCommand;
+/** The same, as the contract parsed it: frozen, and what every replay sends. */
+export type StoredCommand = Extract<
+  HostApiCommand,
+  { readonly type: "thread.sendMessage" | "thread.start" }
+>;
+
+export function isOutboxCommand(command: HostApiCommand): command is StoredCommand {
+  return command.type === "thread.sendMessage" || command.type === "thread.start";
+}
+
+/** Messages to one task go in order. A new task waits for nothing, so it is a line of its own. */
+export function outboxLane(command: OutboxCommand): string {
+  return command.type === "thread.start" ? `start:${command.idempotencyKey}` : command.threadId;
+}
 
 /** The longest page address a message keeps whole; a longer one keeps only its site. */
 const browserPageAddressLimit = 2048;
