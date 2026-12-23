@@ -914,7 +914,11 @@ export async function startEngine(
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
                 scheduleDispatch,
-              ).pipe(Effect.provideService(Scope.Scope, backgroundScope));
+              ).pipe(
+                Effect.provideService(Scope.Scope, backgroundScope),
+                // The person's request may resume this. What it does from then on is not theirs.
+                Effect.provideService(CurrentPluginRequest, undefined),
+              );
             }
             return true;
           });

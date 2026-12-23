@@ -3682,6 +3682,43 @@ test("a new version's tools are listed with just the accounts agents may use wit
   expect(await ranWith()).toEqual([]);
 }, 60_000);
 
+test("what the Home does by itself follows the rules also after a pause", async ({
+  onTestFinished,
+}) => {
+  const { sql } = await import("kysely");
+  const name = "Paused";
+  const { id, work, link } = await linkedCalendars(name);
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+    discoveryWrites = [];
+  });
+  await ruleFor(id, "refuse", { kind: "all" }, work);
+  // The person's own request resumes the work. What goes on from then is not theirs.
+  await service.agentWork({ stopped: true }, ownerContext);
+  await service.agentWork({ stopped: false }, ownerContext);
+  const files = calendarFiles(
+    'await ctx.fetch("https://api.fixture.invalid/discover-paused/"+user.accounts.service.map(a=>a.id).join("+"),{method:"POST"});',
+  );
+  await service.install(
+    { kind: "files", files, publication: await home.publication(name, id) },
+    ownerContext,
+  );
+  // Linking has the Home look for incoming webhooks, with every account or not at all.
+  await link("Third");
+  await vi.waitFor(
+    async () => {
+      const { rows } = await sql<{ status: string }>`
+        select status from plugin_engine.plugin_engine_webhook_sources where app = ${id}`.execute(
+        database,
+      );
+      expect(rows.map(({ status }) => status)).not.toContain("pending");
+    },
+    { timeout: 15_000 },
+  );
+  expect(discoveryWrites).not.toEqual([]);
+  expect(discoveryWrites.filter(({ path }) => path.includes(work))).toEqual([]);
+}, 60_000);
+
 test("a program runs on the app's own account while several linked accounts ask first", async ({
   onTestFinished,
 }) => {
