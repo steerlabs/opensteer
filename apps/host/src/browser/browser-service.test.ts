@@ -6675,12 +6675,12 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
   }
 
   /** Pages named by their tab alone are the tab store's own test. */
-  async findIncludedPage(
-    page: { readonly sessionId: BrowserSessionId },
-    ownerId: UserId,
-  ): Promise<{ readonly session: BrowserSessionRecord } | null> {
-    const session = await this.getBrowserSessionForOwner(page.sessionId, ownerId);
-    return session && { session };
+  async includedPageSession(page: { readonly sessionId: BrowserSessionId }, ownerId: UserId) {
+    return this.getBrowserSessionForOwner(page.sessionId, ownerId);
+  }
+
+  async ownedPageTabs(): Promise<ReadonlySet<string>> {
+    return new Set();
   }
 
   /** Fresh sessions belong to the personal owner; archived profiles' sessions are excluded as in Postgres. */

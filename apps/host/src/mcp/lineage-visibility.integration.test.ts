@@ -3,6 +3,7 @@ import { opensteer_task_list, opensteer_task_wait } from "@opensteer/agent-tools
 import {
   createId,
   DeviceIdSchema,
+  noBrowserSessionId,
   TabIdSchema,
   TaskWorkSchema,
   WindowIdSchema,
@@ -289,6 +290,35 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     });
     for (const id of [f.threadId, foreign])
       expect(JSON.stringify(await call("discover", { id }))).toBe(JSON.stringify(unknownParent));
+
+    // A page the person included from a browser the grant does not reach is left out of the
+    // conversation as it is read, as it is of what the agent's Runs are sent.
+    const message = await storeFixture.database
+      .selectFrom("messages")
+      .select(["id", "content"])
+      .where("threadId", "=", own)
+      .executeTakeFirstOrThrow();
+    const setContent = (content: unknown) =>
+      storeFixture.database
+        .updateTable("messages")
+        .set({ content: JSON.stringify(content) as never })
+        .where("id", "=", message.id)
+        .execute();
+    await setContent([
+      {
+        type: "browser-page",
+        sessionId: noBrowserSessionId,
+        tabId: "tab_private",
+        title: "Private statement",
+        url: "https://bank.example/statement",
+      },
+      { type: "text", text: "Look at this" },
+    ]);
+    const withPage = JSON.stringify(await call("opensteer_task_read", { taskId: own }));
+    expect(withPage).toContain("Look at this");
+    expect(withPage).not.toContain("Private statement");
+    expect(withPage).not.toContain("bank.example");
+    await setContent(message.content);
 
     // Delegations: a delegation whose child is in the lineage but whose parent is the person's.
     const delegated = await storeFixture.store.delegateThread({

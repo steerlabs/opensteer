@@ -1,4 +1,4 @@
-import { runLiveAssignment } from "@opensteer/database";
+import { grantedContent, runLiveAssignment } from "@opensteer/database";
 import { sql } from "kysely";
 import {
   agentGrantAccess,
@@ -408,8 +408,23 @@ export class ProductToolHandlers {
 
   async #readableMessages(
     caller: AgentCaller,
-    messages: readonly Message[],
+    kept: readonly Message[],
   ): Promise<readonly Message[]> {
+    // A selected grant reads in every message only the places it reaches, as its Runs are sent them.
+    const grant = callerLineage(caller)?.grant;
+    const messages =
+      grant?.scope === "selected"
+        ? await Promise.all(
+            kept.map(async (message) => ({
+              ...message,
+              content: (await grantedContent(
+                this.#store.database,
+                grant,
+                message.content,
+              )) as Message["content"],
+            })),
+          )
+        : kept;
     const parts = messages.flatMap((message) =>
       message.content
         .filter(isPlaceContentPart)

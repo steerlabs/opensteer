@@ -6711,7 +6711,6 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
       tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
-      pageByTabAvailable: available.has("page-by-tab-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
@@ -6722,7 +6721,10 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       // keeps it when its app leaves, and must not act as if it doesn't.
       ...(capabilities === null
         ? {}
-        : { unifiedPhonesAvailable: available.has("unified-phones-v1") }),
+        : {
+            unifiedPhonesAvailable: available.has("unified-phones-v1"),
+            pageByTabAvailable: available.has("page-by-tab-v1"),
+          }),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },

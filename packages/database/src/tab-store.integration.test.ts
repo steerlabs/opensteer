@@ -1906,7 +1906,7 @@ integration("workspace tabs", () => {
     expect(JSON.stringify(allCommands)).not.toContain(secretGuestTitle);
   });
 
-  it("knows an included page by the session it was seen in, else by its tab, and only for its owner", async () => {
+  it("finds the session of an included page by its tab alone, and only for its owner", async () => {
     const { tabs, write, ownerId, computerId, database, legacy } = await fixture();
     const store = new OpensteerStore(legacy);
     const profileId = createId("browserProfile");
@@ -1944,27 +1944,31 @@ integration("workspace tabs", () => {
       }),
       "streamed",
     );
-    const find = (tabId: string, seenIn: string = noBrowserSessionId, owner = ownerId) =>
-      store.findIncludedPage(
-        BrowserPageContentPartSchema.parse({
-          type: "browser-page",
-          sessionId: seenIn,
-          tabId,
-          title: "Cart",
-          url: page.url,
-        }),
-        owner,
-      );
-    // A page a phone shows by itself: its tab, and no session.
-    expect(await find(own.id)).toEqual({ session: null });
-    // A streamed one named only by its tab is still the session it is in.
-    expect(await find(streamed)).toMatchObject({ session: { id: sessionId } });
-    // Named by its session, as apps before this do, whatever became of the tab.
-    expect(await find("tab-gone", sessionId)).toMatchObject({ session: { id: sessionId } });
-    expect(await find("tab-gone")).toBeNull();
-    expect(await find(own.id, noBrowserSessionId, createId("user"))).toBeNull();
-    await tabs.close(ownerId, [own.id], "close-own");
+    const find = async (tabId: string, seenIn: string = noBrowserSessionId, owner = ownerId) =>
+      (
+        await store.includedPageSession(
+          BrowserPageContentPartSchema.parse({
+            type: "browser-page",
+            sessionId: seenIn,
+            tabId,
+            title: "Cart",
+            url: page.url,
+          }),
+          owner,
+        )
+      )?.id ?? null;
+    // Named by its tab: a page a phone shows by itself is in no session, a streamed one in its own.
     expect(await find(own.id)).toBeNull();
+    expect(await find(streamed)).toBe(sessionId);
+    expect(await find(streamed, noBrowserSessionId, createId("user"))).toBeNull();
+    // Named by its session, as apps before this do, whatever became of the tab, and never by both.
+    expect(await find("tab-gone", sessionId)).toBe(sessionId);
+    expect(await find(streamed, createBrowserSessionId())).toBeNull();
+    await tabs.close(ownerId, [own.id], "close-own");
+    expect(await store.ownedPageTabs(ownerId, [own.id, streamed, "tab-gone"])).toEqual(
+      new Set([own.id, streamed]),
+    );
+    expect(await store.ownedPageTabs(createId("user"), [streamed])).toEqual(new Set());
 
     // A connected agent reads the page only when its grant names the profile the tab is in.
     const part = { type: "browser-page", sessionId: noBrowserSessionId, tabId: streamed };

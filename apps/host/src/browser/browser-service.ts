@@ -153,6 +153,7 @@ import {
   BrowserRequestOutcomeSchema,
   isExtensionUrl,
   normalizePageOpenUrl,
+  noBrowserSessionId,
   OpensteerError,
   raisedBeforeEffect,
   agentGrantAllows,
@@ -610,7 +611,10 @@ type BrowserAdmissionRepository = Pick<
 
 export interface BrowserSessionRepository extends Pick<
   OpensteerStore,
-  "ensureEngineSignInProfile" | "findIncludedPage" | "seedPersonalBrowserProfile"
+  | "ensureEngineSignInProfile"
+  | "includedPageSession"
+  | "ownedPageTabs"
+  | "seedPersonalBrowserProfile"
 > {
   readonly database?: TabDatabase;
   recordRunTabPlace(input: {
@@ -2757,24 +2761,29 @@ export class BrowserService {
 
   /**
    * What forwarding a page to a task must prove: the task may use the browser it is open in. One no
-   * browser at the Home holds, such as a page only the person's phone shows, has nothing to use.
+   * browser at the Home holds, such as a page only the person's phone shows, has nothing to use. A
+   * refusal never tells whether there is such a tab.
    */
   async assertPagesUsable(input: {
     readonly ownerId: UserId;
     readonly threadId: ThreadId;
     readonly pages: readonly BrowserPageContentPart[];
   }): Promise<void> {
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
     for (const page of input.pages) {
-      const known = await this.#repository.findIncludedPage(page, input.ownerId);
-      if (!known?.session)
+      const session = await this.#repository.includedPageSession(page, input.ownerId);
+      const usable =
+        session !== null &&
+        (await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
+          if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
+            return false;
+          throw error;
+        }));
+      if (!usable)
         throw new OpensteerError({
           code: "forbidden",
           message: `The page "${page.title || browserPageSite(page.url) || "this page"}" is not open in a browser this task can use. Put its address in the message instead.`,
         });
-      await this.agentMayAccessSession(
-        { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId },
-        known.session,
-      );
     }
   }
 
@@ -4650,26 +4659,28 @@ export class BrowserService {
     references: readonly T[],
   ): Promise<T[]> {
     if (references.length === 0) return [];
-    const [threads, pages, owners] = await Promise.all([
+    const pages = references.flatMap(({ part }) => (part.type === "browser-page" ? [part] : []));
+    const [threads, sessions, tabs, owners] = await Promise.all([
       this.#repository.authorizedPlaceThreadIds?.(
         ownerId,
         references.map(({ threadId }) => threadId),
       ) ?? [],
-      Promise.all(
-        references.map(({ part }) =>
-          part.type === "browser-page" ? this.#repository.findIncludedPage(part, ownerId) : null,
-        ),
+      pages.length ? this.#repository.listBrowserSessions(ownerId) : [],
+      this.#repository.ownedPageTabs(
+        ownerId,
+        pages.flatMap((page) => (page.sessionId === noBrowserSessionId ? [page.tabId] : [])),
       ),
       this.#repository.effectiveDeviceOwners?.(
         references.flatMap(({ part }) => (part.type === "browser-page" ? [] : [part.machineId])),
       ) ?? new Map<DeviceId, { readonly effectiveOwner: UserId | null }>(),
     ]);
     const visibleThreads = new Set(threads);
+    const visibleSessions = new Set(sessions.map(({ id }) => id));
     return references.filter(
-      ({ threadId, part }, index) =>
+      ({ threadId, part }) =>
         visibleThreads.has(threadId) &&
         (part.type === "browser-page"
-          ? pages[index] !== null
+          ? visibleSessions.has(part.sessionId) || tabs.has(part.tabId)
           : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
   }

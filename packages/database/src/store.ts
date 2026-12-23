@@ -87,6 +87,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type ThreadExecutionBinding,
+  type TabId,
   type ThreadId,
   type TriggerId,
   type UserId,
@@ -989,11 +990,23 @@ export class OpensteerStore {
       options,
     );
   }
-  findIncludedPage(
-    page: Parameters<typeof browserSessionStore.findIncludedPage>[1],
+  includedPageSession(
+    page: Parameters<typeof browserSessionStore.includedPageSession>[1],
     ownerId: UserId,
-  ): Promise<browserSessionStore.IncludedPageRecord | null> {
-    return browserSessionStore.findIncludedPage(this.#database, page, ownerId);
+  ): Promise<BrowserSessionRecord | null> {
+    return browserSessionStore.includedPageSession(this.#database, page, ownerId);
+  }
+  /** Which of these are the owner's page tabs, open or closed. */
+  async ownedPageTabs(ownerId: UserId, tabIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (tabIds.length === 0) return new Set();
+    const rows = await this.#database
+      .selectFrom("personalTabs")
+      .select("id")
+      .where("ownerId", "=", ownerId)
+      .where("kind", "=", "page")
+      .where("id", "in", [...new Set(tabIds)] as TabId[])
+      .execute();
+    return new Set(rows.map(({ id }) => id));
   }
   async listBrowserSessions(
     ownerId: UserId,

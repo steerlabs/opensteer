@@ -1111,7 +1111,10 @@ export interface HostSnapshot {
   /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
   tabPinsAvailable?: boolean;
   tabCloseGenerationAvailable?: boolean;
-  /** The Host serves `page-by-tab-v1`: a message can include a page by its tab alone. */
+  /**
+   * The Host serves `page-by-tab-v1`: a message can include a page by its tab alone. Absent until
+   * the Host's capabilities are read.
+   */
   pageByTabAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;

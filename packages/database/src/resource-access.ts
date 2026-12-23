@@ -3627,6 +3627,7 @@ async function commandReach(
             .on("browserProfiles.purpose", "=", "person"),
         )
         .select([
+          "browserSessions.opener",
           "browserSessions.profileId",
           "browserProfiles.ownerId as profileOwnerId",
           "browserProfiles.archivedAt as profileArchivedAt",
@@ -3645,13 +3646,22 @@ async function commandReach(
           !granted({ kind: "browser-profile", profileId: session.profileId }))
       )
         return outOfReach;
+      const { opener } = session;
+      if (
+        (ownTask !== null && opener?.kind === "task" && opener.threadId === ownTask) ||
+        (ownAgent !== null && opener?.kind === "agent" && opener.connectionId === ownAgent)
+      )
+        return { reach: true, ownWork: true };
+      // A use a Run made, never one the person made by including a page in a message.
       const used =
         (ownTask !== null || ownAgent !== null) &&
         (await database
           .selectFrom("browserSessionUses")
           .select("id")
           .where("sessionId", "=", resource.id as never)
-          .$if(ownTask !== null, (query) => query.where("threadId", "=", ownTask!))
+          .$if(ownTask !== null, (query) =>
+            query.where("threadId", "=", ownTask!).where("runId", "is not", null),
+          )
           .$if(ownTask === null, (query) => query.where("connectionId", "=", ownAgent!))
           .executeTakeFirst()) !== undefined;
       return { reach: true, ownWork: used };
