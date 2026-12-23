@@ -412,14 +412,6 @@ a.trace-line__head:hover .trace-line__detail {
   user-select: none;
 }
 
-.trace-detail__error {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  color: var(--amber-text);
-  font-size: var(--text-md);
-}
-
 .trace-detail__empty {
   color: var(--muted-dim);
   font-size: var(--text-md);

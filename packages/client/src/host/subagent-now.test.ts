@@ -286,7 +286,7 @@ describe("running now", () => {
     expect(sameRunningNow(after, null)).toBe(false);
   });
 
-  it("puts whoever needs the person first, nested ones under their parent", () => {
+  it("keeps the order they started in, nested ones under their parent", () => {
     const { snapshot, threadId } = scene("needs");
     const now = runningNow(snapshot, threadId)!;
     expect(now.rows.map((row) => [row.card.title.slice(0, 22), row.depth, row.within])).toEqual([
@@ -295,8 +295,7 @@ describe("running now", () => {
       ["Audit mobile CSS for e", 0, null],
     ]);
     expect(now.count).toBe("3 subagents");
-    expect(words(now.detail)).toBe("2 asking · 1 working");
-    expect(now.lead?.tone).toBe("needs-you");
+    expect(words(now.detail)).toBe("1 working");
   });
 
   it("lists a background command as a command, never as a subagent", () => {
@@ -335,7 +334,7 @@ describe("running now", () => {
   });
   // A list made elsewhere, such as the phone's with every open task it handed out, is said in
   // the same words, and a task the person paused is never counted as working.
-  it("says a list with a paused task as paused, beside who works and who needs the person", () => {
+  it("says a list with a paused task as paused, beside who works", () => {
     const { snapshot, threadId } = scene("needs");
     const rows = runningNow(snapshot, threadId)!.rows;
     const pause = (row: (typeof rows)[number]) =>
@@ -344,8 +343,8 @@ describe("running now", () => {
         : row;
     const now = summarizeRunningNow(rows.map(pause), [])!;
     expect(now.count).toBe("3 subagents");
-    expect(words(now.detail)).toBe("2 asking · 1 paused");
-    expect(now.name).toBe("Running now: 3 subagents, 2 asking, 1 paused");
+    expect(words(now.detail)).toBe("1 paused");
+    expect(now.name).toBe("Running now: 3 subagents, 1 paused");
     expect(
       summarizeRunningNow(
         rows.map(pause).filter((row) => row.card.tone === "stopped"),
@@ -425,5 +424,63 @@ describe("an opened subagent", () => {
     const live = subagentTurnModel(stoppable.turns.at(-1)!, stoppable.threadId, stoppable.snapshot)
       .groups[0]!.cards[0]!;
     expect(subagentFooter(live, "Fix checkout on mobile", "Codex").noStop).toBeNull();
+  });
+});
+
+describe("what outlived a reply", () => {
+  const left = (...items: { id: string; kind: "command" | "scheduled" | "monitor" }[]) => {
+    const { snapshot } = scene("one");
+    const [thread, ...others] = snapshot.threads;
+    const reader: Parameters<typeof runningNow>[0] = {
+      ...snapshot,
+      connection: "connected" as const,
+      threads: [
+        {
+          ...thread!,
+          backgroundWork: { items: items.map((item) => ({ ...item, label: item.id })) },
+        },
+        ...others,
+      ],
+      transcripts: {},
+      assignments: {},
+    };
+    return { reader, threadId: thread!.id };
+  };
+
+  it("counts commands and wake-ups, and is gone with them", () => {
+    const { reader, threadId } = left(
+      { id: "serve", kind: "command" },
+      { id: "tail", kind: "monitor" },
+      { id: "alarm", kind: "scheduled" },
+    );
+    expect(runningNow(reader, threadId)).toMatchObject({
+      count: "2 commands, 1 wake-up",
+      detail: [{ text: "running" }],
+      commands: [{ command: "serve", startedAt: null }, {}, { left: { kind: "scheduled" } }],
+    });
+    expect(runningNow({ ...reader, connection: "offline" }, threadId)?.detail).toEqual([
+      { text: "last known", tone: "quiet" },
+    ]);
+    const alarm = left({ id: "alarm", kind: "scheduled" });
+    expect(runningNow(alarm.reader, alarm.threadId)?.name).toBe(
+      "Running now: 1 wake-up, scheduled",
+    );
+    const none = left();
+    expect(runningNow(none.reader, none.threadId)).toBeNull();
+  });
+
+  it("is another model once it is being stopped", () => {
+    const { reader, threadId } = left({ id: "serve", kind: "command" });
+    const [thread, ...others] = reader.threads;
+    const stopping = {
+      ...reader,
+      threads: [
+        { ...thread!, backgroundWork: { items: thread!.backgroundWork!.items, stopping: true } },
+        ...others,
+      ],
+    };
+    const before = runningNow(reader, threadId);
+    expect(sameRunningNow(before, runningNow(reader, threadId))).toBe(true);
+    expect(sameRunningNow(before, runningNow(stopping, threadId))).toBe(false);
   });
 });

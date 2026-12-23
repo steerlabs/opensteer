@@ -9,6 +9,7 @@ import {
 import { outcomeWords, runAction } from "../../use-action.js";
 import { useOptionalShell } from "../../app-shell.js";
 import { Dialog } from "../../dialog.js";
+import { InlineFailure, Notice } from "../../notice.js";
 
 /** The largest limit the Host accepts, so a typo is refused here rather than there. */
 const maxTokens = 10_000_000;
@@ -357,13 +358,11 @@ function ModelRow({
         </span>
       )}
       {error ? (
-        <span className="model-settings__error" id={`${inputId}-error`} role="alert">
-          {error}
-        </span>
+        <InlineFailure>{error}</InlineFailure>
       ) : editing && text.trim() !== "" && value === null ? (
-        <span className="model-settings__error">
+        <InlineFailure>
           Enter a size from {minContextTokens.toLocaleString("en-US")} tokens, like 32768 or 32k.
-        </span>
+        </InlineFailure>
       ) : null}
     </li>
   );
@@ -388,14 +387,14 @@ function CatalogNotice({
 }) {
   if (!connected) {
     return (
-      <div className="notice notice--warn" role="status">
+      <Notice live tone="caution">
         This computer is offline. Its models can’t be changed until it reconnects.
-      </div>
+      </Notice>
     );
   }
   if (catalog?.status === "error" || catalog?.status === "unavailable") {
     return (
-      <div className="notice notice--error" role="alert">
+      <InlineFailure>
         <div>
           {catalog.detail}
           {refreshError ? ` ${refreshError}` : null}
@@ -403,14 +402,14 @@ function CatalogNotice({
         <button className="btn btn--small" disabled={refreshing} onClick={onRefresh} type="button">
           {refreshing ? "Trying…" : "Try again"}
         </button>
-      </div>
+      </InlineFailure>
     );
   }
   return (
-    <div className="notice" role="status">
+    <Notice live>
       {catalog?.status === "authentication-required"
         ? catalog.detail
         : "Checking the server’s models…"}
-    </div>
+    </Notice>
   );
 }

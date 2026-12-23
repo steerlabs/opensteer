@@ -1,5 +1,6 @@
 import { BrandMark } from "./brand.js";
 import { Icon, type IconName } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 /**
  * The desktop app found data an earlier Opensteer left, which this one can't
@@ -81,10 +82,9 @@ export function StartFreshScreen({
           </Fact>
         </ul>
         {error ? (
-          <p className="notice notice--error" role="alert">
-            <Icon name="alert-circle" />
+          <InlineFailure>
             <span>{error} Your earlier data is still where it was.</span>
-          </p>
+          </InlineFailure>
         ) : null}
         <div className="start-fresh__actions">
           {conversion ? (

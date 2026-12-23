@@ -20,7 +20,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  */
 
 const harness = vi.hoisted(() => ({
-  attention: 0,
   options: {} as Record<string, unknown>,
   open: vi.fn(),
   routeKey: "home",
@@ -88,7 +87,7 @@ vi.mock("@react-navigation/native", () => {
   };
 });
 vi.mock("./ui/mobile-client-context.js", () => ({
-  useHostValue: () => harness.attention,
+  useHostValue: () => false,
   useSelectedHostClient: () => null,
 }));
 vi.mock("./ui/primitives.js", () => ({
@@ -107,7 +106,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
-  harness.attention = 0;
   harness.options = {};
   harness.open.mockReset();
   harness.routeKey = "home";
@@ -182,12 +180,10 @@ describe("the Menu in a root's bar", () => {
     },
   );
 
-  it("is a native bar item that opens the drawer, and says the questions waiting with no badge", () => {
-    harness.attention = 2;
+  it("is a native bar item that opens the drawer, and says no more than that", () => {
     mount(false);
     expect(leadingItems()).toEqual([
       expect.objectContaining({
-        accessibilityLabel: "Menu, 2 waiting for your answer",
         icon: { name: "line.3.horizontal", type: "sfSymbol" },
         label: "Menu",
         type: "button",

@@ -93,7 +93,6 @@ describe("Antigravity ACP policy", () => {
         auto: "auto",
         "full-access": "default",
       },
-      cancel: { behavior: "wait-for-prompt", timeoutMs: 15_000 },
       clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
       clientInfo: { name: "opensteer", version: "0.0.0" },
       eagerAuthentication: true,
@@ -685,7 +684,6 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
           auto: "default",
           "full-access": "yolo",
         },
-        cancel: { behavior: "wait-for-prompt" },
         clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
         clientInfo: { name: "zed", version: "0.0.0" },
         eagerAuthentication: false,
@@ -1123,6 +1121,7 @@ describe("Antigravity ACP native questions end-to-end", () => {
       });
 
       await running;
+      await expectTerminal(observer.events, "run.completed");
       const turnIndex = observer.events.findIndex(
         (event, idx) => idx > bgIndex && event.type === "run.phase" && event.data.phase === "turn",
       );
@@ -1144,7 +1143,6 @@ describe("Antigravity ACP native questions end-to-end", () => {
         "Media wave is running; watching on a 15m timer.",
         "Media wave finished cleanly.",
       ]);
-      expect(observer.events.some((event) => event.type === "run.completed")).toBe(true);
     } finally {
       await session.stop();
       await observer.done;

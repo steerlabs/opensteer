@@ -382,9 +382,13 @@ export function cursorSdkModelSelection(
   const descriptor = descriptors.find(
     (item) => item.nativeModelId === requestedId || item.modelId === selection.modelId,
   );
-  const explicitEntries = Object.entries(selection.options).filter(
-    ([, value]) => value !== undefined && value !== null,
-  );
+  const explicitEntries = Object.entries(selection.options).filter(([id, value]) => {
+    if (!descriptor) return value !== undefined && value !== null;
+    const option = descriptor.options.find((item) => item.id === id);
+    return option?.type === "toggle"
+      ? typeof value === "boolean"
+      : option?.type === "select" && option.values.some((item) => item.value === value);
+  });
   const sdkModel = sdkModels.find(
     (item) => item.id === requestedId || item.aliases?.includes(requestedId),
   );

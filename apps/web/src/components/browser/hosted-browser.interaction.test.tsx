@@ -386,7 +386,7 @@ it("keeps the group and tells the person when a cloud page refuses Close group",
     }),
   );
   await until("missing partial close notice", () =>
-    expect(element(".toast--error .toast__message").textContent).toBe(
+    expect(element(".pop-up--failed .pop-up__title").textContent).toBe(
       "Some tabs in this group stayed open.",
     ),
   );

@@ -43,22 +43,9 @@ import {
   touchTarget,
   deploymentPaint,
 } from "../theme.js";
-import {
-  sameTaskListSource,
-  taskList,
-  type HostClient,
-  type HostSnapshot,
-} from "@opensteer/client/host";
+import { type HostClient, type HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { UnreadDot } from "../threads/task-row.js";
-import {
-  attentionReads,
-  computerBadge,
-  homeLine,
-  sameAttention,
-  type AttentionBadge,
-  type ComputerAttention,
-} from "./computer-signals.js";
+import { homeLine, homeNameReads } from "./computer-signals.js";
 import type { MobileClientState } from "../client/mobile-client.js";
 import {
   useMobileClient,
@@ -96,7 +83,6 @@ import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
 import { headerActions } from "../navigation-header.js";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
-import { attentionPhrase } from "../ui/attention-phrase.js";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 
 const signedInStatuses: ReadonlySet<DeploymentStatus> = new Set<DeploymentStatus>([
@@ -108,8 +94,8 @@ const signedInStatuses: ReadonlySet<DeploymentStatus> = new Set<DeploymentStatus
 ]);
 
 export const DeploymentListRow = memo(function DeploymentListRow(props: {
-  /** This computer's one read when the chooser opened; undefined until it answers. */
-  readonly attention: ComputerAttention | null | undefined;
+  /** The Mac it says it lives on, from one read when the chooser opened. */
+  readonly home: string | null | undefined;
   readonly current: boolean;
   readonly onDetails: (row: DeploymentRow) => void;
   readonly onOpen: (row: DeploymentRow) => void;
@@ -169,7 +155,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
             current={props.current}
             kindLabel={row.kindLabel}
             name={row.name}
-            read={props.attention}
+            home={props.home}
           />
         )}
       </View>
@@ -178,11 +164,6 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
           {detail}
         </AppText>
       )}
-      <ComputerSignals
-        computerId={row.deploymentId}
-        current={props.current}
-        read={props.attention}
-      />
     </View>
   );
   const opens = {
@@ -270,41 +251,15 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   );
 });
 
-/**
- * What a computer has waiting: how many questions wait on the person, or its unread dot. The shown computer
- * speaks from its live snapshot; another from the one read made when the chooser opened.
- */
-function ComputerSignals(props: {
-  readonly computerId: string;
-  readonly current: boolean;
-  readonly read: ComputerAttention | null | undefined;
-}): ReactNode {
-  const host = useSelectedHostClient();
-  const shown = props.current && host !== null;
-  const read = computerBadge({ current: false, shown: null, read: props.read });
-  if (!shown && read === null) return null;
-  return (
-    <View style={styles.signals}>
-      {shown ? <ShownBadge host={host} /> : <Badge badge={read} />}
-    </View>
-  );
-}
-
-/** The shown computer's own attention, from the list it already holds: no request. */
-function ShownBadge(props: { readonly host: HostClient }): ReactNode {
-  const shown = useHostSelector(props.host, shownAttention, sameAttention);
-  return <Badge badge={computerBadge({ current: true, shown, read: undefined })} />;
-}
-
 function RowKind(props: {
   readonly current: boolean;
   readonly kindLabel: string;
   readonly name: string;
-  readonly read: ComputerAttention | null | undefined;
+  readonly home: string | null | undefined;
 }): ReactNode {
   const host = useSelectedHostClient();
   if (props.current && host !== null) return <ShownKind {...props} host={host} />;
-  return <KindText text={homeLine(props.read, props.name) ?? props.kindLabel} />;
+  return <KindText text={homeLine(props.home, props.name) ?? props.kindLabel} />;
 }
 
 function ShownKind(props: {
@@ -312,7 +267,7 @@ function ShownKind(props: {
   readonly kindLabel: string;
   readonly name: string;
 }): ReactNode {
-  const shown = useHostSelector(props.host, shownAttention, sameAttention);
+  const shown = useHostSelector(props.host, selectHomeName);
   return <KindText text={homeLine(shown, props.name) ?? props.kindLabel} />;
 }
 
@@ -325,69 +280,26 @@ function KindText(props: { readonly text: string }): ReactNode {
   );
 }
 
-let shownHeld: { readonly source: HostSnapshot; readonly value: ComputerAttention } | null = null;
-function shownAttention(snapshot: HostSnapshot): ComputerAttention {
-  const needsYou = snapshot.needsYou?.count ?? 0;
-  const homeName = snapshot.machines.find(hostsDeployment)?.name ?? null;
-  if (
-    shownHeld !== null &&
-    sameTaskListSource(shownHeld.source, snapshot) &&
-    needsYou === shownHeld.value.needsYou &&
-    homeName === shownHeld.value.homeName
-  )
-    return shownHeld.value;
-  const list = taskList(snapshot);
-  const value = {
-    homeName,
-    needsYou,
-    unread: list.open.some((row) => row.unread),
-  };
-  shownHeld = { source: snapshot, value };
-  return value;
-}
-
-function Badge(props: { readonly badge: AttentionBadge }): ReactNode {
-  const { badge } = props;
-  if (badge === null) return null;
-  if (badge.kind === "unread")
-    return (
-      <View accessibilityLabel="Unread results" style={styles.unreadMark}>
-        <UnreadDot />
-      </View>
-    );
-  return (
-    <View accessibilityLabel={attentionPhrase(badge.count)} style={styles.needsYou}>
-      <Symbol name="exclamationmark.circle" size={11} tint={color.inkOnAmber} weight="bold" />
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        role="caption"
-        style={styles.needsYouCount}
-      >
-        {String(badge.count)}
-      </AppText>
-    </View>
-  );
-}
+const selectHomeName = (snapshot: HostSnapshot): string | null =>
+  snapshot.machines.find(hostsDeployment)?.name ?? null;
 
 /**
- * Each other computer's attention, asked once when the chooser opens (and again
+ * The Mac each other computer says it lives on, asked once when the chooser opens (and again
  * only if the set of computers changes): one request each, in parallel, with a
  * short deadline and no retry.
  */
-function useOtherComputersAttention(
+function useOtherHomeNames(
   rows: readonly DeploymentRow[],
   shown: string | null,
-): ReadonlyMap<string, ComputerAttention | null> {
+): ReadonlyMap<string, string | null> {
   const client = useMobileClient();
-  const [reads, setReads] = useState<ReadonlyMap<string, ComputerAttention | null>>(
-    () => new Map(),
-  );
-  const asked = attentionReads(rows, shown).join(" ");
+  const [reads, setReads] = useState<ReadonlyMap<string, string | null>>(() => new Map());
+  const asked = homeNameReads(rows, shown).join(" ");
   useEffect(() => {
     let current = true;
     for (const id of asked === "" ? [] : asked.split(" "))
-      void client.readAttention(id).then((attention) => {
-        if (current) setReads((held) => new Map(held).set(id, attention));
+      void client.readHomeName(id).then((name) => {
+        if (current) setReads((held) => new Map(held).set(id, name));
       });
     return () => {
       current = false;
@@ -477,7 +389,7 @@ export function DeploymentsScreen(): ReactNode {
     [everyRow, selectedDeploymentId],
   );
   const enrollment = useIphoneAppsState(useIphoneApps()).snapshot.enrollment;
-  const attention = useOtherComputersAttention(rows, selectedDeploymentId);
+  const homes = useOtherHomeNames(rows, selectedDeploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
@@ -928,7 +840,7 @@ export function DeploymentsScreen(): ReactNode {
         <RowGroup>
           {rows.map((row) => (
             <DeploymentListRow
-              attention={attention.get(row.deploymentId)}
+              home={homes.get(row.deploymentId)}
               current={selectedDeploymentId === row.deploymentId}
               key={row.deploymentId}
               onDetails={showDetails}
@@ -1064,24 +976,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     minWidth: 0,
-  },
-  needsYou: {
-    alignItems: "center",
-    backgroundColor: color.amber,
-    borderRadius: radius.full,
-    flexDirection: "row",
-    gap: space[2],
-    paddingHorizontal: space[6],
-    paddingVertical: 1,
-  },
-  needsYouCount: { color: color.inkOnAmber, fontVariant: ["tabular-nums"], fontWeight: "700" },
-  unreadMark: { alignItems: "center", height: 16, justifyContent: "center" },
-  signals: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space[8],
-    marginTop: space[2],
   },
   unavailable: {
     backgroundColor: color.surface,

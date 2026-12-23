@@ -276,21 +276,20 @@ export async function createTask(
     },
     { timeout: 20_000 },
   );
-  const created = await host.api["commands.dispatch"]({
-    environmentId,
-    harnessInstanceId,
-    idempotencyKey: `task-${title}`,
-    modelSelection: {
-      modelId: ModelIdSchema.parse("test-model"),
-      options: {},
-      providerId: ModelProviderIdSchema.parse("native"),
-    },
-    title,
-    type: "thread.create",
-  });
-  if (!created.ok || created.data.type !== "thread.create")
-    throw new Error(`Task creation failed: ${JSON.stringify(created)}`);
-  return created.data.thread.id;
+  return (
+    await host.store.createThread({
+      createdBy: host.ownerId,
+      environmentId,
+      harnessInstanceId,
+      idempotencyKey: `task-${title}`,
+      modelSelection: {
+        modelId: ModelIdSchema.parse("test-model"),
+        options: {},
+        providerId: ModelProviderIdSchema.parse("native"),
+      },
+      title,
+    })
+  ).thread.id;
 }
 
 /** Sends one message; returns its Run. */

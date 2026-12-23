@@ -12,7 +12,7 @@ import { Dialog, DialogFacts } from "../dialog.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
 import { Icon } from "../icon.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { WindowLayer } from "../window-layer.js";
+import { useStandingPopUp } from "../pop-up.js";
 import { SignInScreen } from "./sign-in-screens.js";
 import { addThisMacWish, rememberAddThisMac } from "./add-this-mac.js";
 
@@ -623,21 +623,15 @@ export function mainComputerNoticeWords(
 export function MainComputerNotice({ places }: { readonly places: DesktopPlaces }) {
   const { bridge, snapshot } = places;
   const notice = snapshot.mainComputer?.notice;
-  if (!notice || !bridge.dismissMainComputerNotice) return null;
-  return (
-    <WindowLayer>
-      <div className="toast-layer">
-        <div className="toast" role="status">
-          <span className="toast__message">{mainComputerNoticeWords(notice)}</span>
-          <button
-            className="toast__action"
-            onClick={() => void bridge.dismissMainComputerNotice?.().catch(() => undefined)}
-            type="button"
-          >
-            OK
-          </button>
-        </div>
-      </div>
-    </WindowLayer>
+  useStandingPopUp(
+    "main-computer",
+    notice && bridge.dismissMainComputerNotice
+      ? {
+          title: mainComputerNoticeWords(notice),
+          icon: "laptop",
+          onClose: () => void bridge.dismissMainComputerNotice?.().catch(() => undefined),
+        }
+      : null,
   );
+  return null;
 }

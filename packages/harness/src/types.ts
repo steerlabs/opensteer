@@ -280,7 +280,43 @@ export type HarnessAgentTools = RunAgentToolsPlan & {
   readonly url: string;
 };
 
+/** Session-scoped work. An id names one item until it ends, across rebinds. */
+export type HarnessBackgroundEvent =
+  | {
+      readonly type: "running";
+      readonly id: string;
+      readonly kind: "command" | "scheduled" | "monitor";
+      readonly label: string;
+      /** Latest output tail, replacing any previous text. */
+      readonly output?: string;
+      readonly callId?: string;
+    }
+  | {
+      readonly type: "ended";
+      readonly id: string;
+      readonly outcome: "completed" | "failed" | "cancelled";
+      readonly output?: string;
+      /** A new input for the Home to enqueue once. Omit when already handled or stopped. */
+      readonly wake?: string;
+      /** A UUID the engine can match to an already started native turn. */
+      readonly wakeId?: string;
+    };
+
 export interface HarnessSessionContext {
+  readonly nativeFork?: { readonly reference: string; readonly turnId: string };
+  /**
+   * Present when the Runner can retain the session between Runs. Report live
+   * items before the terminal event, then changes and completions even while
+   * idle. Never publish these through a completed Run's event stream.
+   */
+  readonly onBackgroundWork?: (event: HarnessBackgroundEvent) => void;
+  /**
+   * The engine moved this conversation to another model by itself, in its own
+   * ids, and stays on it. The task's choice follows, as the person was told.
+   */
+  readonly onModelChanged?: (change: { readonly from: string; readonly to: string }) => void;
+  /** The task's title, for the engine's own list of conversations. */
+  readonly title?: string;
   /** Optional Runner timing of engine startup. Step names only, never request data. */
   readonly onStartupStep?: (step: string) => void;
   /** Optional Runner directory for per-session rotating redacted protocol event logs. */
@@ -527,7 +563,7 @@ export interface HarnessSession {
   rebind?(context: HarnessSessionContext): void;
   /**
    * Present when the adapter advertises `warmReuse`. Ends whatever of the last
-   * Run is still held — leftover work, its approvals — and says whether the
+   * Run is still held except reported task work, and says whether the
    * session can serve another Run. False keeps nothing: the Runner stops it.
    */
   releaseForReuse?(): Promise<boolean>;
@@ -538,8 +574,8 @@ export interface HarnessSession {
   readonly usable?: boolean;
   /**
    * `shared` when the session runs on an engine process other sessions use:
-   * then no process of its Run's execution scope is the engine, and a Run
-   * leaves none behind. Absent means the session owns its process.
+   * then only the task's own processes belong to its execution scope.
+   * Absent means the session owns its process.
    */
   readonly engineProcess?: "own" | "shared";
   /**
@@ -916,12 +952,15 @@ export type HarnessInspectionResult =
       readonly status: "preparing";
     }
   | {
+      readonly commands?: readonly import("@opensteer/protocol").HarnessCommand[];
       readonly completeness?: HarnessCatalogCompleteness;
       readonly defaultAlias?: HarnessDefaultModelAlias;
       readonly detail?: string;
       readonly connections?: readonly HarnessObservedConnection[];
       readonly workerEligibility?: HarnessWorkerEligibility;
       readonly models: readonly HarnessModelDescriptor[];
+      /** The account uses its maker's own service, so everything that maker offers can run on it. */
+      readonly firstParty?: boolean;
       readonly lightModel?: DelegationModelChoice | undefined;
       readonly setupMethods?: readonly HarnessSetupMethod[];
       readonly status: "ready";

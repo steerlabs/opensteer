@@ -984,7 +984,12 @@ const toolKinds = new Map<string, ToolStepKind>(
       [
         "plan",
         [
+          "codex/update_plan",
           "codex.dynamic/update_plan",
+          "acp/update_plan",
+          "muse/update_plan",
+          "cursor/updateTodos",
+          "cursor/readTodos",
           "claude/TodoWrite",
           "claude/TaskCreate",
           "claude/TaskUpdate",

@@ -64,7 +64,10 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
-import { historicalPluginReaders } from "@opensteer/database/test-support/migrations";
+import {
+  historicalPluginReaders,
+  resultsThrough,
+} from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { emptyPublicSchema } from "@opensteer/database/test-support/released-home";
 import { makePluginEngineStorage } from "@opensteer/plugin-engine-sdk";
@@ -377,7 +380,9 @@ it("migrates engine tables that predate the product tables, then installs the re
     (${ownerId},${damaged},'all','catalog','[{"accountId":"acc_valid","access":"read-write"},{"accountId":"acc_b","access":"invalid"}]')`.execute(
     database,
   );
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect(
+    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+  ).toEqual([
     { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },

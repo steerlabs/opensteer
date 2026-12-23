@@ -3,7 +3,6 @@ import {
   listedRowThreadId,
   listItemRows,
   sameTaskListSource,
-  taskAttention,
   taskList,
   threadMark,
   type HostClient,
@@ -13,7 +12,7 @@ import {
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { Icon } from "../icon.js";
-import { TaskBadge, TaskMark, WorkingRing, taskStateWords } from "./task-mark.js";
+import { TaskMark, TaskState, WorkingRing, taskStateWords } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -68,7 +67,7 @@ export function TaskSwitcher({
   return (
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
-        {/* In the list's own order: a task asking the person shows its badge, not a new place. */}
+        {/* In the list's own order: a task asking the person shows its dot, not a new place. */}
         {section("Pinned", listItemRows(list.pinned))}
         {section("Recent", listItemRows(list.items))}
       </div>
@@ -118,9 +117,10 @@ function TaskSwitcherRow({
     >
       <span aria-hidden className="task-switcher__mark">
         <TaskMark mark={mark} size={16} />
-        {row.tone === "working" ? <WorkingRing mark={mark} /> : <TaskBadge state={state} />}
+        {row.tone === "working" ? <WorkingRing mark={mark} /> : null}
       </span>
       <span className="picker__label">{row.title}</span>
+      {row.tone === "working" ? null : <TaskState state={state} unread={row.unread} />}
     </button>
   );
 }
@@ -137,38 +137,4 @@ function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "pinned" | "i
     }
     return list;
   };
-}
-
-/**
- * Whether a task other than the one open now needs the person: one quiet dot
- * on the way to the switcher says so, never a count repeated elsewhere.
- */
-export function useOtherTaskNeedsYou(hostClient: HostClient, threadId: string | null): boolean {
-  const select = useCallback(
-    (snapshot: HostSnapshot) => {
-      const current = threadId ? listedRowThreadId(snapshot, threadId) : null;
-      return taskAttention(snapshot).some((ask) => ask.threadId !== current);
-    },
-    [threadId],
-  );
-  return useHostSelector(hostClient, select);
-}
-
-/** The single quiet dot that says another task needs the person. */
-export function AttentionDot() {
-  return <span aria-hidden className="attention-dot" />;
-}
-
-/**
- * The dot alone reads whether another task needs the person, so another task's
- * question coming or going redraws only it, never the bar it stands in.
- */
-export function OtherTaskDot({
-  hostClient,
-  threadId,
-}: {
-  readonly hostClient: HostClient;
-  readonly threadId: string | null;
-}) {
-  return useOtherTaskNeedsYou(hostClient, threadId) ? <AttentionDot /> : null;
 }

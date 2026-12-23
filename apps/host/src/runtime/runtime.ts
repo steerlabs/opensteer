@@ -35,16 +35,21 @@ import {
   type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
 import {
+  wakeTaskReminders,
   createRunFinishDrain,
   grantedDeviceApprovals,
   parseAgentWorkBinding,
   recoverCommandAttempts,
   republishThreads,
   withDatabaseOperationSignal,
+  endLostBackgroundWork,
+  followEngineModel,
+  recordBackgroundWork,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
+import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -121,6 +126,7 @@ import { AgentWorkService, connectionCleanupEnding } from "../agent-work/agent-w
 import { createTranscriptFileServices } from "../threads/transcript-files.js";
 import {
   TranscriptFileAccess,
+  taskFolderRoot,
   transcriptTaskRoot,
   transcriptRelativeToAgentHome,
 } from "../threads/transcript-file-access.js";
@@ -378,8 +384,6 @@ import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
 import { CommandTools, type OwnerStateReads } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
 import { UiBuildService } from "../ui/ui-build-service.js";
-import { uiUpdateCause, type StartUiUpdateTask } from "../ui/ui-updates.js";
-import { newTaskSelection } from "../agents/new-task-selection.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
 import { machineAccessNotifier, notifyComputerPresence } from "../shell/machine-access-events.js";
 import { DeviceNeedAsk } from "../devices/device-need-ask.js";
@@ -707,7 +711,6 @@ export async function createHostRuntime(
   let assignmentReturns: DeadlineDrain | undefined;
   let memoryProvisioning: MemoryPassService | undefined;
   /** Starts an interface update's task, once tasks can be created. */
-  let startUiUpdateTask: StartUiUpdateTask | undefined;
   let wakeTriggerSchedules: (() => void) | undefined;
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
@@ -2386,10 +2389,32 @@ export async function createHostRuntime(
         },
       },
       appAddresses: hostAppRealOrigins(config),
-      startTask: (task) => {
-        if (!startUiUpdateTask)
-          throw new OpensteerError({ code: "conflict", message: "Tasks are not ready yet." });
-        return startUiUpdateTask(task);
+      rebuild: async (custom, release, signal) => {
+        const { computerId } = await files.options.agentHome();
+        if (!runnerRegistry?.isAgentHomeReady(computerId)) return null;
+        const reply = await runnerRegistry
+          .requestHomeFile(
+            computerId,
+            { type: "host.home-files.interface", custom, release },
+            signal,
+          )
+          .catch((error: unknown) => {
+            signal.throwIfAborted();
+            if (
+              error instanceof OpensteerError &&
+              (error.code === "runner_offline" || error.code === "folder_unavailable")
+            )
+              return null;
+            return { ok: false } as const;
+          });
+        if (
+          !reply ||
+          !runnerRegistry.isAgentHomeReady(computerId) ||
+          (await files.options.agentHome()).computerId !== computerId
+        )
+          return null;
+        if (reply.ok && reply.data?.kind === "interface") return reply.data;
+        return { kind: "interface", reason: "The main computer couldn’t rebuild the interface." };
       },
       ...(options.uiRelease ? { release: options.uiRelease } : {}),
     });
@@ -2613,6 +2638,10 @@ export async function createHostRuntime(
         case "usageLimitRecoveryChanged":
           void usageLimitRecoveryService?.reconcile();
           break;
+        case "backgroundWorkStopped":
+          if (runnerRegistry)
+            void sendBackgroundWorkStops(database, runnerRegistry).catch(reportMutationFailure);
+          break;
         case "deadlinesChanged":
           deadlines?.wake();
           break;
@@ -2653,6 +2682,9 @@ export async function createHostRuntime(
           temporaryComputers.forget(reaction.runnerId);
           savedLogins.forgetVault(reaction.runnerId);
           void runnerRegistry?.revoke(reaction.runnerId).catch(reportMutationFailure);
+          void endLostBackgroundWork(database, reaction.runnerId, null).catch(
+            reportMutationFailure,
+          );
           break;
         case "deviceConnected":
           notificationDispatcher?.dispatch(reaction);
@@ -3426,6 +3458,19 @@ export async function createHostRuntime(
             runnerId: identity.runnerId,
           });
         },
+        onBackgroundWork: (identity, list) =>
+          recordBackgroundWork(
+            database,
+            { environmentIds: identity.environmentIds, runnerBootId: identity.bootId },
+            list,
+          ),
+        onModelChanged: (identity, change) =>
+          followEngineModel(database, identity.environmentIds, change),
+        onBackgroundReport: async (identity, report) => {
+          const kept = await keepBackgroundReport(database, identity, report);
+          if (report.wakes) wakeExecutionCoordinator();
+          return kept;
+        },
         onSkillReport: async (identity, report) => {
           if (!identity.environmentIds.includes(report.environmentId)) return;
           const changed = await reportAgentHomeSkills(
@@ -3457,6 +3502,9 @@ export async function createHostRuntime(
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
+        onAgentHomeReady: () => {
+          void ui.wake();
+        },
         onAgentHomeReport: async (identity, report, signal) => {
           if (report.environmentId !== personalConfig.environmentId) return false;
           const hosting = await database
@@ -3748,6 +3796,7 @@ export async function createHostRuntime(
             : { browserCdp: null, mcp: null, reason: "Token renewal is unavailable." },
         onAttached: runnerAttachedReaction(
           (identity) => {
+            void sendBackgroundWorkStops(database, runners).catch(reportMutationFailure);
             wakeExecutionCoordinator();
             reconcileNamingWhenReady(identity);
           },
@@ -3808,6 +3857,9 @@ export async function createHostRuntime(
             // A computer is online the moment it registers, whatever its
             // inventory reconciliation goes on to do.
             runnerChanged();
+            void endLostBackgroundWork(database, identity.runnerId, identity.bootId).catch(
+              reportMutationFailure,
+            );
             tabs?.changed();
             void servers
               .reconcile(identity.runnerId)
@@ -4761,58 +4813,13 @@ export async function createHostRuntime(
 
     const threadService = new ThreadService({
       store,
+      requestResponseVault: integrationVault,
       commands,
       runners,
       placeContext,
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
     });
-    // An interface update is an ordinary task of the person's: on the Home's computer, in Agent
-    // home, with the mode and model their new tasks get. Its first message is the Home's own.
-    startUiUpdateTask = async ({ ownerId, updateId, title, message }) => {
-      const environmentId = await execution.homeEnvironmentFor(ownerId);
-      const creation = `ui-update:${updateId}`;
-      // A start that stopped after creating the task finds it again, whatever the defaults are now.
-      const created = await database
-        .selectFrom("commands")
-        .select("threadId")
-        .where("requestedBy", "=", ownerId)
-        .where("idempotencyKey", "=", creation)
-        .where("type", "=", "thread.create")
-        .executeTakeFirst();
-      let threadId = created?.threadId ?? null;
-      if (!threadId) {
-        const selection = await newTaskSelection(store, ownerId, environmentId);
-        if (!selection)
-          throw new OpensteerError({
-            code: "conflict",
-            message: "No AI account can run a task on the Home's computer yet.",
-          });
-        ({
-          thread: { id: threadId },
-        } = await threadService.create(
-          { kind: "person", userId: ownerId },
-          {
-            type: "thread.create",
-            idempotencyKey: creation,
-            environmentId,
-            harnessInstanceId: selection.harnessInstanceId,
-            modelSelection: selection.modelSelection,
-            accessMode: selection.accessMode,
-            title,
-          },
-        ));
-      }
-      await commands.enqueueThreadInput({
-        threadId,
-        requestedBy: ownerId,
-        content: [{ type: "text", text: message }],
-        policy: "queue",
-        idempotencyKey: `ui-update:${updateId}:start`,
-        source: { kind: "platform", cause: uiUpdateCause, referenceId: updateId },
-      });
-      return threadId;
-    };
     const memoryPasses = new MemoryPassService({
       store,
       runners,
@@ -5241,6 +5248,7 @@ export async function createHostRuntime(
         admit: ({ userId, threadId }) =>
           admitTranscriptFiles(database, { ownerId: userId, threadId }),
         taskRoot: (context, runId) => transcriptTaskRoot(database, context, runId),
+        taskFolder: (userId, place) => taskFolderRoot(database, userId, place),
         relativeToAgentHome: (context) => transcriptRelativeToAgentHome(database, context),
         outputImages: (input) => resolveThreadOutputImages(database, input),
         outputImage: (input) => readThreadOutputImage(database, input),
@@ -5822,6 +5830,7 @@ export async function createHostRuntime(
         })
       : undefined;
     memoryProvisioning = memoryPasses;
+    void ui.wake();
     memoryPasses.wake();
     await memoryPasses.idle();
     void naming.reconcile().catch(reportThreadNamingError);
@@ -6161,6 +6170,7 @@ export async function createHostRuntime(
       // Progress is what these sweeps settled, never another writer's commit.
       settle: (now) =>
         settleEach([
+          () => wakeTaskReminders(database, now),
           () => passwordSignIns.settleDeadlines(),
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
@@ -6276,8 +6286,8 @@ export async function createHostRuntime(
         await step("admission", () => admission.close());
         await step("Run finishes", () => finishLoop?.close());
         await step("task result returns", () => assignmentReturns?.close());
-        await step("memory passes", () => memoryPasses.close());
         await step("interface updates", () => ui.close());
+        await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("default plugins", () => defaultPluginsSeeder?.close());
         await step("Request deadlines", () => deadlines?.close());

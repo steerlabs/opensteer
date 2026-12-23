@@ -9,7 +9,7 @@ export const removeChromeTabsMigrationName = "0153_remove_chrome_tabs_contract";
 
 export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
   const transaction = database as Transaction<DatabaseSchema>;
-  await repairPersonalStateInMigration(transaction, async (projectionsReady) => {
+  await repairPersonalStateInMigration(transaction, "released", async (projectionsReady) => {
     // Work the old extension may already have received becomes uncertain. Preserve the person’s
     // acknowledgement and any newer uncertainty. The normal worker settles Disconnect after checking
     // all surviving attempts, so retiring the extension cannot confirm unrelated work.

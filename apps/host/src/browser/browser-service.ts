@@ -1828,21 +1828,22 @@ export class BrowserService {
    * meets, so a page is never credited to a conversation whose agent is
    * refused it. The page itself is never read: a reference may outlive it.
    */
-  async assertPagesUsable(input: {
-    readonly ownerId: UserId;
-    readonly threadId?: ThreadId;
-    readonly pages: readonly {
-      readonly sessionId: BrowserSessionId;
-      readonly title: string;
-      readonly url: string;
-    }[];
-  }): Promise<void> {
+  async assertPagesUsable(
+    input: {
+      readonly ownerId: UserId;
+      readonly threadId?: ThreadId;
+      readonly pages: readonly {
+        readonly sessionId: BrowserSessionId;
+        readonly title: string;
+        readonly url: string;
+      }[];
+    },
+    transaction?: TabTransaction,
+  ): Promise<void> {
+    const repository = transaction ? new OpensteerStore(transaction) : this.#repository;
     for (const page of input.pages) {
       const label = page.title || browserPageSite(page.url) || "this page";
-      const record = await this.#repository.getBrowserSessionForOwner(
-        page.sessionId,
-        input.ownerId,
-      );
+      const record = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
       if (!record) {
         throw new OpensteerError({
           code: "forbidden",
@@ -1854,6 +1855,7 @@ export class BrowserService {
         !(await this.agentMayAccessSession(
           { ...input, ...(input.threadId ? { agentBindingId: `thread:${input.threadId}` } : {}) },
           record,
+          repository,
         ))
       ) {
         throw new OpensteerError({

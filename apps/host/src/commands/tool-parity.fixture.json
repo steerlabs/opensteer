@@ -167,7 +167,7 @@
     "selected-covering": "allowed",
     "selected-not": "refused:not_offered"
   },
-  "thread.create": {
+  "thread.start": {
     "own-full": "allowed",
     "own-supervised": "allowed",
     "everything": "allowed",

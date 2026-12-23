@@ -447,10 +447,9 @@ export interface ComputerStatus {
 }
 
 /**
- * How a computer is, in the one set of words every app shows for it — Devices, the footer,
- * Change…, the chooser and the menu bar: a person's own computer is Awake, or Asleep with when it
- * was last seen; a Cloud Computer or a server never sleeps, so it is On or Not responding. A phone
- * keeps its own words.
+ * How a device is, in the one set of words every app shows for it — Devices, the footer,
+ * Change…, the chooser and the menu bar: a person's own computer or phone is Awake, or Asleep with
+ * when it was last seen; a Cloud Computer or a server never sleeps, so it is On or Not responding.
  */
 export function computerPresence(input: {
   readonly awake: boolean;
@@ -468,6 +467,11 @@ export function computerPresence(input: {
         time: formatRelativeTime(input.seenAt, input.now ?? new Date()),
       })
     : deviceWords("devices.status.asleepNow");
+}
+
+/** A server, which is never asleep. */
+export function isServerMachine(machine: Pick<MachineSummary, "kind">): boolean {
+  return machine.kind === "server";
 }
 
 /** A computer or a server, which `computerPresence` describes, rather than a phone. */
@@ -498,7 +502,7 @@ export function computerStatus(
     return {
       label:
         availability.state === "ready"
-          ? "Ready"
+          ? computerPresence({ awake: true })
           : availability.reason
             ? deviceReasonLabel(availability.reason)
             : "Unavailable",
@@ -523,15 +527,9 @@ export function computerStatus(
   // The person's Stop on the computer itself says more than online or offline.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { label: stopped, tone: "waiting" };
-  const computer = isComputerMachine(machine);
-  const alwaysOn = options.alwaysOn === true || machine.kind === "server";
+  const alwaysOn = options.alwaysOn === true || isServerMachine(machine);
   if (machine.status === "online")
-    return {
-      label: computer
-        ? computerPresence({ awake: true, alwaysOn })
-        : deviceWords("devices.status.online"),
-      tone: "online",
-    };
+    return { label: computerPresence({ awake: true, alwaysOn }), tone: "online" };
   if (machine.status === "pending") {
     const minutes = machine.expiresAt
       ? Math.max(0, Math.ceil((new Date(machine.expiresAt).getTime() - now.getTime()) / 60_000))
@@ -544,30 +542,20 @@ export function computerStatus(
   // An iPhone is away whenever Opensteer is closed on it, which is not news.
   if (isDataPhone(machine)) {
     return {
-      label: `Offline · Available while Opensteer is open on ${machine.name}`,
+      label: `${computerPresence({ awake: false })} · Available while Opensteer is open on ${machine.name}`,
       tone: "offline",
     };
   }
-  // A computer that doesn't answer is asleep, as the screen that says so calls it; only how
+  // A device that doesn't answer is asleep, as the screen that says so calls it; only how
   // recently it was seen tells the two dots apart.
-  if (computer || isDeviceAsleep(machine)) {
-    return {
-      label: computerPresence({
-        awake: false,
-        alwaysOn,
-        seenAt: machine.lastSeenAt ?? machine.asleepSince,
-        now,
-      }),
-      tone: isDeviceAsleep(machine) ? "waiting" : "offline",
-    };
-  }
   return {
-    label: machine.lastSeenAt
-      ? deviceWords("devices.status.offline", {
-          time: formatRelativeTime(machine.lastSeenAt, now),
-        })
-      : deviceWords("devices.status.offlineNow"),
-    tone: "offline",
+    label: computerPresence({
+      awake: false,
+      alwaysOn,
+      seenAt: machine.lastSeenAt ?? machine.asleepSince,
+      now,
+    }),
+    tone: isDeviceAsleep(machine) ? "waiting" : "offline",
   };
 }
 

@@ -31,7 +31,7 @@ const executionOutput = z.object({
   truncated: z.literal(true).optional(),
 });
 const pending =
-  "If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
+  "If the plugin returns a pending executionId, wait for the person to answer in the task, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
 const discoveryCallers = ["run", "program", "connection"] as const;
 const executionCallers = ["run", "program", "connection"] as const;
 const directExecutionOutput = z
@@ -147,7 +147,7 @@ export const plugin_resume = defineAgentTool({
   access: "write",
   callers: executionCallers,
   description:
-    "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "Collect or continue an execution by executionId after the person answers in the task. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
   advertisedInputSchema: z.toJSONSchema(z.strictObject({ executionId: id }), { io: "input" }),
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,

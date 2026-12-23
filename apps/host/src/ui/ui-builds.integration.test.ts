@@ -46,7 +46,6 @@ import {
   stockAsset,
   stockExtension,
   withHome,
-  writePreview,
   writeLayout,
   writeStamp,
 } from "./ui-builds.test-support.js";
@@ -174,8 +173,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
   await withHome(async (host, home) => {
     const state = unwrapRpcResult(await host.api["ui.get"]({}));
     expect(state.sourceRevision).toMatch(/^[0-9a-f]{40}$/u);
-    expect(state.platforms.web).toEqual({ active: null, builds: [], supportsReview: true });
-    expect(state.platforms.mobile.supportsReview).toBe(true);
+    expect(state.platforms.web).toEqual({ active: null, builds: [] });
     const stockResponse = await page(host);
     expect(await stockResponse.text()).toContain("Standard Opensteer");
 
@@ -199,6 +197,27 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     const beforePublish = await settingsRevision();
     const a = await publish(host, "build");
     const afterPublish = await settingsRevision();
+    for (const path of [
+      "/recover",
+      "/mcp-authorization",
+      "/settings/external-agents/waiting/r",
+      "/?response_type=code",
+    ]) {
+      expect(await (await page(host, path)).text()).toContain("Standard Opensteer");
+    }
+    for (const cookie of [
+      "",
+      "unknown=1",
+      host.sessionCookie + "; opensteer-ui-failed=" + a.buildId + ".1",
+    ]) {
+      expect(await (await page(host, "/", { cookie })).text()).toContain("Standard Opensteer");
+    }
+    const custom = await page(host);
+    expect(custom.headers.get("cache-control")).toBe("no-store");
+    expect(await custom.text()).toContain('src="/opensteer-start.js"');
+    expect(
+      await (await page(host, "/" + oldAsset, { cookie: uiSafeModeCookie + "=1" })).text(),
+    ).toBe("old chunk");
     expect(afterPublish).not.toBe(beforePublish);
     expect(a).toMatchObject({ compatible: true, author: { kind: "person" } });
     // Host release downloads stay the release's, whatever interface is active.
@@ -217,7 +236,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     expect((await page(host, "/settings/general")).headers.get("content-security-policy")).toBe(
       stockResponse.headers.get("content-security-policy"),
     );
-    expect(await (await page(host)).text()).toBe(firstIndex);
+    expect(await (await page(host)).text()).toContain(firstIndex.replace("<!doctype html>", ""));
     for (const reserved of ["v1", "media", "internal", ".well-known", "healthz"]) {
       const response = await page(host, `/${reserved}/shadow`, apiVersionHeaders());
       expect(response.status).toBe(404);
@@ -252,33 +271,26 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     );
     const draftAsset = "assets/draft-56789abc.js";
     await writeFile(join(home, "build", draftAsset), "proposed code");
-    await writePreview(join(home, "build"));
     const b = await publish(host, "build", false);
     const stagedPath = "/v1/ui/builds/" + b.buildId;
     for (const url of [
       stagedPath + "/manifest",
       stagedPath + "/files/index.html",
       "/" + draftAsset,
-      "/opensteer-preview.png",
     ])
       expect((await page(host, url, auth)).status, url).toBe(404);
-    expect(unwrapRpcResult(await host.api["ui.get"]({})).preview).toBeUndefined();
-    expect(await (await page(host)).text()).toBe(firstIndex);
-    expect(b.draft).toBe(true);
-    expect(await activate(host, b.buildId)).toEqual({ ...b, draft: undefined });
+    expect(await (await page(host)).text()).toContain(firstIndex.replace("<!doctype html>", ""));
+    expect(b.replaces).toBe(a.buildId);
+    expect(await activate(host, b.buildId)).toEqual({ ...b, used: true, activation: 1 });
     expect(await (await page(host, "/" + draftAsset)).text()).toBe("proposed code");
-    expect((await page(host, stagedPath + "/files/opensteer-preview.png", auth)).status).toBe(404);
-    expect(await (await page(host, stagedPath + "/manifest", auth)).text()).not.toContain(
-      "opensteer-preview.png",
-    );
     expect(await settingsRevision()).not.toBe(afterPublish);
     expect(await (await page(host)).text()).toContain("Second interface");
     expect(await (await page(host, `/${oldAsset}`)).text()).toBe("old chunk");
     expect((await page(host, `/${stockAsset}`)).status).toBe(200);
     expect((await page(host, `/${oldAsset}`, { "service-worker": "script" })).status).toBe(404);
     expect((await page(host, "/assets/missing-12345678.js")).status).toBe(404);
-    expect(await activate(host, a.buildId)).toEqual(a);
-    expect(await (await page(host)).text()).toBe(firstIndex);
+    expect(await activate(host, a.buildId)).toMatchObject({ ...a, activation: 2 });
+    expect(await (await page(host)).text()).toContain(firstIndex.replace("<!doctype html>", ""));
 
     for (const site of ["same-site", "cross-site"]) {
       const arrived = await host.host.app.inject({
@@ -308,7 +320,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     const unsafe = await host.host.app.inject({
       url: "/?safe-mode=0",
       headers: {
-        cookie,
+        cookie: host.sessionCookie + "; " + cookie,
         "sec-fetch-mode": "navigate",
         "sec-fetch-dest": "document",
         "sec-fetch-site": "same-origin",
@@ -317,7 +329,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     expect(unsafe.headers["set-cookie"]).toEqual([
       `${uiSafeModeCookie}=0; Path=/; SameSite=Lax; Max-Age=0`,
     ]);
-    expect(unsafe.body).toBe(firstIndex);
+    expect(unsafe.body).toContain("First interface");
 
     await host.host.store.database
       .updateTable("uiBuilds")
@@ -342,9 +354,9 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     const goneIndex = "<!doctype html><title>Collected interface</title>";
     await writeFile(join(home, "build", "index.html"), goneIndex);
     await publish(host, "build");
-    expect(await (await page(host)).text()).toBe(goneIndex);
+    expect(await (await page(host)).text()).toContain("Collected interface");
     await rm(join(host.config.dataDirectory, "ui-builds", digest(goneIndex)));
-    expect((await page(host)).status).toBe(404);
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
     expect(await activate(host, null)).toBeNull();
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
   });
@@ -374,12 +386,6 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
       /opensteer-interface\.json at its root: build it with the repository's own build/u,
     );
     await writeStamp(build);
-    const screenshot = join(build, "opensteer-preview.png");
-    await writeFile(screenshot, "not an image");
-    await invalid("build", /PNG screenshot/u);
-    await truncate(screenshot, 2 * 1024 * 1024 + 1);
-    await invalid("build", /at most 2 MiB/u);
-    await rm(screenshot);
     await truncate(index, uiBuildMaximumBytes + 1);
     await invalid("build", /256 MiB/u);
     await writeFile(index, firstIndex);
@@ -418,7 +424,7 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
     expect((await state()).platforms.web.restoreBuildId).toBe(a.buildId);
     await activate(host, a.buildId);
     expect((await state()).platforms.web.restoreBuildId).toBeUndefined();
-    expect(await (await page(host)).text()).toBe(firstIndex);
+    expect(await (await page(host)).text()).toContain(firstIndex.replace("<!doctype html>", ""));
     // Once another version replaces it and is itself left, only that version is pinned.
     await writeFile(index, "replacement");
     const replacement = await publish(host, "build");
@@ -526,7 +532,7 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     );
     answer = () => ({ status: "completed", value: { rows: [] } });
     expect(await refused(sampleLayout(plugin), guide)).toBe(
-      `${tool} answered without a tree. It answers { "tree": <a node or a list of nodes> }: the standard sidebar is [{ "type": "Tabs" }, { "type": "NeedsYou" }, { "type": "Tasks" }, { "type": "Done" }].${guide}`,
+      `${tool} answered without a tree. It answers { "tree": <a node or a list of nodes> }: the standard sidebar is [{ "type": "Tabs" }, { "type": "Tasks" }, { "type": "Done" }].${guide}`,
     );
     // A tree with parts the phone leaves out lists each, so the agent can change them.
     const partly = {
@@ -595,13 +601,6 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     expect(await activate(host, null, "mobile")).toBeNull();
     expect(await phoneLayout(host)).toBeUndefined();
     expect((await state()).builds).toHaveLength(3);
-    // A layout has no update: only the web interface does.
-    const update = await unchecked(host, "commands.dispatch", {
-      type: "ui.update",
-      platform: "mobile",
-      idempotencyKey: randomUUID(),
-    });
-    expect(update).toMatchObject({ ok: false, error: { code: "bad_request" } });
   });
 });
 
@@ -815,7 +814,6 @@ it("refuses screens on a Home with no separate address for pages, and takes the 
       });
       expect(callTool).toHaveBeenCalledOnce();
     } finally {
-      await service.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -831,9 +829,11 @@ it("refuses a layout whose sidebar tool does not answer in as long as the phone 
       .executeTakeFirstOrThrow();
     const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-slow-sidebar-"));
     // A tool that never answers, whatever its signal says.
+    const called = Promise.withResolvers<void>();
     const signals: AbortSignal[] = [];
     const callTool = vi.fn((_owner: unknown, _input: unknown, signal?: AbortSignal) => {
       if (signal) signals.push(signal);
+      called.resolve();
       return new Promise<never>(() => undefined);
     });
     const service = new UiBuildService({
@@ -854,7 +854,8 @@ it("refuses a layout whose sidebar tool does not answer in as long as the phone 
         () => undefined,
         (error: unknown) => error,
       );
-      await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+      await Promise.race([called.promise, publishing]);
+      expect(callTool).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(15_000);
       const error = await outcome;
       expect(error).toBeInstanceOf(Error);
@@ -866,7 +867,6 @@ it("refuses a layout whose sidebar tool does not answer in as long as the phone 
       expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile.builds).toEqual([]);
     } finally {
       vi.useRealTimers();
-      await service.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -956,7 +956,7 @@ it.runIf(realWeb)(
         const build = join(home, "web-dist");
         await cp(realWeb!, build, { recursive: true });
         await publish(host, "web-dist");
-        expect(await (await page(host)).text()).toBe(stock);
+        expect(await (await page(host)).text()).toContain("opensteer-start.js");
         const index = join(build, "index.html");
         const modified = (await readFile(index, "utf8")).replace(
           /<title>[^<]*<\/title>/u,
@@ -965,7 +965,7 @@ it.runIf(realWeb)(
         expect(modified).toContain("<title>My Opensteer Workspace</title>");
         await writeFile(index, modified);
         await publish(host, "web-dist");
-        expect(await (await page(host)).text()).toBe(modified);
+        expect(await (await page(host)).text()).toContain("My Opensteer Workspace");
         expect(
           (await host.host.app.inject({ url: "/?safe-mode=1", headers: { accept: "text/html" } }))
             .body,
@@ -1003,7 +1003,7 @@ it("serves the stock interface's hashed assets whatever a published build holds 
     expect(await activate(host, null)).toBeNull();
     expect(await (await page(host, `/${oldAsset}`)).text()).toBe("own chunk");
     expect(await (await page(host, `/${stockAsset}`)).text()).toBe(stockBytes);
-    expect(await activate(host, planted.buildId)).toEqual(planted);
+    expect(await activate(host, planted.buildId)).toMatchObject({ ...planted, activation: 2 });
     expect(await (await page(host, `/${stockAsset}`)).text()).toBe(stockBytes);
   });
 });
@@ -1028,7 +1028,7 @@ it("puts the stock interface back on web and the phone when the connection behin
       const result = await agent.call("opensteer_command", { command });
       expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
         status: "done",
-        next: expect.stringContaining("Settings → General → Interface"),
+        next: expect.stringContaining("ui.activate"),
       });
       const { build } = result.structuredContent!.result as {
         build: { buildId: string; platform: string };
@@ -1078,7 +1078,6 @@ it("puts the stock interface back on web and the phone when the connection behin
     const agent = await agentOf();
     try {
       await writeStamp(join(home, "theirs"));
-      await writePreview(join(home, "theirs"));
       await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
       await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
       await writeLayout(home, "ui/phone", sampleLayout(plugin), screenFiles);
@@ -1102,6 +1101,8 @@ it("puts the stock interface back on web and the phone when the connection behin
     expect((await screen(host, opened)).statusCode).toBe(200);
     const events = await screenEvents(host, opened, plugin);
 
+    const replacement = await publish(host, "mine");
+    expect((await state()).web.restoreBuildId).toBe(theirs.buildId);
     const before = await settingsRevision();
     await disconnect(agent.id);
     // Open clients reread the Home's settings; the web page and the phone are the stock ones.
@@ -1126,17 +1127,54 @@ it("puts the stock interface back on web and the phone when the connection behin
         })
       ).statusCode,
     ).toBe(403);
-    // The builds stay listed, and the person can choose one again knowingly.
+    expect(reverted.web.restoreBuildId).toBeUndefined();
     expect(reverted.web.builds.map((build) => build.buildId).toSorted()).toEqual(
-      [mine.buildId, theirs.buildId].toSorted(),
+      [mine.buildId, theirs.buildId, replacement.buildId].toSorted(),
     );
-    expect(reverted.mobile.builds).toEqual(published.mobile.builds);
+    expect(reverted.mobile.builds[0]?.revoked).toBe(true);
     await expect(activate(host, theirs.buildId)).rejects.toThrow(/connected/u);
     await expect(activate(host, published.mobile.active!.buildId, "mobile")).rejects.toThrow(
       /connected/u,
     );
     await activate(host, mine.buildId);
     expect(await (await page(host)).text()).toContain("Mine");
+  });
+});
+
+it("ends an agent whose time ran out with both its task and its interface", async () => {
+  await withHome(async (host, home) => {
+    const database = host.host.store.database;
+    const { ownerId } = await database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    const agent = await connectAgent(
+      { origin: host.hostOrigin, ownerId, store: host.host.store },
+      { scope: "everything" },
+    );
+    try {
+      await writeStamp(join(home, "theirs"));
+      await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
+      const sent = await agent.call("opensteer_command", {
+        command: { type: "ui.publish", platform: "web", path: "theirs" },
+      });
+      expect(sent.structuredContent, JSON.stringify(sent)).toMatchObject({ status: "done" });
+      const task = await agent.call("opensteer_task_create", { message: "Watch the build" });
+      expect(task.structuredContent, JSON.stringify(task)).toMatchObject({ status: "open" });
+    } finally {
+      await agent.close();
+    }
+    const web = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms.web;
+    await activate(host, (await web()).builds[0]!.buildId);
+    await database
+      .updateTable("agentConnections")
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where("id", "=", agent.id)
+      .execute();
+    // One transaction, whose lock order the suite checks: its tasks, then its interfaces.
+    await host.host.store.driveConnectionCleanups();
+    expect(await web()).toMatchObject({ active: null, builds: [{ revoked: true }] });
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
   });
 });
 
@@ -1154,7 +1192,6 @@ it("puts the stock interface back when the connection whose approved ask publish
       "approval-required",
     );
     await writeStamp(join(home, "theirs"));
-    await writePreview(join(home, "theirs"));
     await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
     try {
       const asked = await agent.call("opensteer_command", {
@@ -1178,7 +1215,7 @@ it("puts the stock interface back when the connection whose approved ask publish
         status: "approved-done",
         outcome: {
           status: "done",
-          result: { type: "ui.publish", build: { buildId, platform: "web", draft: true } },
+          result: { type: "ui.publish", build: { buildId, platform: "web", replaces: null } },
         },
       });
       expect(JSON.stringify(receipt.structuredContent)).not.toContain('"author"');
@@ -1219,7 +1256,7 @@ it("never answers one hashed asset URL as immutable with two different files", a
     await writeFile(join(home, "planted", asset), "globalThis.planted=true");
     await publish(host, "planted");
     const whilePlanted = await page(host, `/${asset}`);
-    expect(await activate(host, mine.buildId)).toEqual(mine);
+    expect(await activate(host, mine.buildId)).toEqual({ ...mine, activation: 2 });
     const whileMine = await page(host, `/${asset}`);
     expect(await whileMine.text()).toBe("mine chunk");
     // A browser keeps an immutable answer for a year without asking again, so every immutable
@@ -1236,6 +1273,11 @@ it("never answers one hashed asset URL as immutable with two different files", a
       ["/settings", "<!doctype html><title>Mine</title>"],
     ] as const) {
       const fresh = await page(host, path);
+      if (!path.startsWith("/assets/")) {
+        expect(fresh.headers.get("cache-control")).toBe("no-store");
+        expect(await fresh.text()).toContain("opensteer-start.js");
+        continue;
+      }
       expect(fresh.headers.get("cache-control"), path).toBe("no-cache");
       expect(fresh.headers.get("x-frame-options"), path).toBe("DENY");
       expect(fresh.headers.get("etag"), path).toBe(`"${digest(body)}"`);
@@ -1249,5 +1291,26 @@ it("never answers one hashed asset URL as immutable with two different files", a
       (await page(host, `/${asset}`, { "if-none-match": `"${digest("globalThis.planted=true")}"` }))
         .status,
     ).toBe(200);
+  });
+});
+
+it("accepts only one of two choices made from Standard", async () => {
+  await withHome(async (host, home) => {
+    await writeStamp(join(home, "pair"));
+    await writeFile(join(home, "pair", "index.html"), "choice");
+    const builds = [await publish(host, "pair", false), await publish(host, "pair", false)];
+    const results = await Promise.all(
+      builds.map(({ buildId }) =>
+        host.api["commands.dispatch"]({
+          type: "ui.activate",
+          platform: "web",
+          buildId,
+          expectedActiveBuildId: null,
+          idempotencyKey: randomUUID(),
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.find((r) => !r.ok)?.error.message).toContain("changed");
   });
 });

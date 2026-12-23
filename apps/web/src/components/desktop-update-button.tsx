@@ -13,7 +13,7 @@ import { useDesktopUpdatesBridge } from "./app-update.js";
 import { useOptionalShell } from "./app-shell.js";
 import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icon.js";
-import { useToast } from "./toast.js";
+import { usePopUps } from "./pop-up.js";
 
 /** What the place row offers for an update, or null while there is nothing to do. */
 export function desktopUpdateButton(state: DesktopUpdateState): {
@@ -92,7 +92,7 @@ export function DesktopUpdateFeedback({
 }: {
   readonly bridge?: DesktopUpdatesBridge | null | undefined;
 } = {}) {
-  const toast = useToast();
+  const popUps = usePopUps();
   const resolved = bridge !== undefined ? bridge : (desktopBridge()?.updates ?? null);
   // Followers install in the background. Only a manual update needs a restart prompt.
   const follows = Boolean(useDesktopUpdateActivity(resolved).state?.follows);
@@ -100,11 +100,11 @@ export function DesktopUpdateFeedback({
     () =>
       resolved && !follows
         ? subscribeUpdateDownloaded(
-            () => toast.success("Update downloaded. Restart to install it."),
+            () => popUps.done("Update downloaded. Restart to install it."),
             resolved,
           )
         : undefined,
-    [resolved, follows, toast],
+    [resolved, follows, popUps],
   );
   return null;
 }

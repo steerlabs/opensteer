@@ -573,7 +573,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     }
   });
 
-  it("keeps model configuration unavailable while enforcing the connection ceiling for interrupt", async ({
+  it("lets a Run choose an unlisted model but keeps configuration and stronger interrupts out of reach for connections", async ({
     storeFixture,
   }) => {
     const f = await storeFixture.createRunFixture("configure-connection");
@@ -589,13 +589,28 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       userId: f.userId,
       accessMode: "full-access",
     });
-    const unavailableModel = { providerId: "openai", modelId: "not-offered", options: {} };
+    const unlistedModel = { providerId: "openai", modelId: "not-offered", options: {} };
     await expectUnknownTool(agent.client, "opensteer_task_configure", {
       taskId: f.thread.id,
-      modelSelection: unavailableModel,
+      modelSelection: unlistedModel,
     });
-    expect(errorText(await configure(unavailableModel))).toBe(
-      "The selected model is not available in this AI engine on this Runner",
+    const unlisted = await configure(unlistedModel);
+    expect(unlisted.isError, JSON.stringify(unlisted.content)).not.toBe(true);
+    expect(unlisted.structuredContent).toMatchObject({
+      taskId: f.threadId,
+      aiAccountId: f.harnessInstance.id,
+      modelSelection: unlistedModel,
+    });
+    expect(errorText(await configure({ ...unlistedModel, providerId: "anthropic" }))).toBe(
+      "This account has no anthropic models",
+    );
+    await storeFixture.store.rememberExecutionChoice(f.userId, {
+      allowedModels: [
+        { providerId: testModelSelection.providerId, modelId: testModelSelection.modelId },
+      ],
+    });
+    expect(errorText(await configure(unlistedModel))).toBe(
+      "This model is disabled in AI settings.",
     );
     const configured = await configure(testModelSelection);
     expect(configured.isError, JSON.stringify(configured.content)).not.toBe(true);

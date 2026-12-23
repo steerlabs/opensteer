@@ -1,3 +1,4 @@
+import { deviceWords } from "@opensteer/client/computers";
 import { Link, useParams } from "react-router";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
@@ -10,6 +11,7 @@ import { useSettingsRead } from "../settings/use-settings-read.js";
 import { useThreadPath } from "../start-task.js";
 import { DevicesBackLink } from "./device-page.js";
 import { deviceRoute } from "./device-routes.js";
+import { Notice } from "../notice.js";
 
 /** One device that runs no Opensteer, reached through a local server on one of the computers. */
 export function OtherDevicePage() {
@@ -34,9 +36,9 @@ export function OtherDevicePage() {
           <>
             <PageHeader title={device.name} />
             {device.issue ? (
-              <p className="notice notice--warn" role="status">
+              <Notice live tone="caution">
                 {device.issue}
-              </p>
+              </Notice>
             ) : null}
             <section className="settings-group">
               <div className="card">
@@ -46,7 +48,7 @@ export function OtherDevicePage() {
                       <span className="card__row-title">{`Through ${device.computer.name}`}</span>
                       <span className="card__row-detail">
                         {device.computer.status === "online"
-                          ? "Online"
+                          ? deviceWords("devices.status.awake")
                           : `Waiting for ${device.computer.name}`}
                       </span>
                     </span>

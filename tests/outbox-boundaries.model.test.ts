@@ -8,11 +8,13 @@ import {
   createMessageOutbox,
   createMessageOutboxStorage,
   HttpHostClient,
-  enqueueDraftReply,
+  enqueueDraft,
   initializeMessageOutbox,
   type ConsumedDraftRevision,
   type MessageRecordStorage,
   type PendingSendCommand,
+  type PendingStartCommand,
+  type OutboxCommand,
   type WebSocketClient,
 } from "../packages/client/src/host/index.js";
 import {
@@ -37,29 +39,30 @@ import {
 import {
   composerDraftKey,
   createComposerDraftStore,
-  reserveComposerTaskStart,
   transactionalComposerDrafts,
 } from "../apps/web/src/components/composer-drafts.js";
 import { restoreComposerDraft } from "../apps/web/src/host/message-outbox.js";
 import { browserDraftHandoffKey } from "../apps/web/src/host/message-outbox-records.js";
-import { draftTaskStart, startTask } from "../apps/web/src/components/home/task-start.js";
 
 const original = controlledClientSession().connection.getSnapshot().scope!;
 const replacement = { ...original, loginId: clientLoginId("replacement") };
 const draftScope = { deploymentId: "deployment", userId: "viewer" };
 const draftKey = composerDraftKey(draftScope, { kind: "task", draftId: "home" });
-const creation = {
-  accessMode: "auto" as const,
-  environmentId: "env",
-  generateTitle: true as const,
-  harnessInstanceId: "harness",
-  modelSelection: ModelSelectionSchema.parse({
-    modelId: "claude",
-    options: {},
-    providerId: "anthropic",
-  }),
-  title: "Task",
-};
+const taskStart = (text: string): PendingStartCommand => ({
+  type: "thread.start",
+  idempotencyKey: "replaced",
+  environmentId: createId("environment"),
+  execution: {
+    accessMode: "auto",
+    harnessInstanceId: createId("harnessInstance"),
+    modelSelection: ModelSelectionSchema.parse({
+      modelId: "claude",
+      options: {},
+      providerId: "anthropic",
+    }),
+  },
+  content: [{ type: "text", text }],
+});
 const message = (key: string, text = "The saved words"): PendingSendCommand => ({
   type: "thread.sendMessage",
   idempotencyKey: key,
@@ -123,66 +126,36 @@ function webDrafts(database: ReturnType<typeof disk>) {
 const interrupted = new Error("renderer crashed");
 type Drafts = ReturnType<ReturnType<typeof webDrafts>>;
 
-function home(
-  database: ReturnType<typeof disk>,
-  tasks = new Map<string, { id: string; payload: string }>(),
-  created?: () => void,
-) {
+function home(database: ReturnType<typeof disk>, started = new Set<string>()) {
   const scope = clientScopeKey(original)!;
   const session = controlledClientSession();
   session.change({ phase: "recovering" });
   const outbox = createMessageOutbox({
     session,
     storage: createMessageOutboxStorage(database.port),
-    dispatch: async () => ({ messageId: "unexpected" }),
+    dispatch: async () => ({ messageId: "unexpected", threadId: "unexpected" }),
     drafts: { restore: async () => "restored" },
   });
   return {
-    tasks,
+    /** Every new task this draft was sent as, by its key. */
+    started,
     outbox,
     async start(
       drafts: Drafts,
-      editor: NonNullable<ReturnType<Drafts["read"]>>,
+      { pick, revision, text }: NonNullable<ReturnType<Drafts["read"]>>,
       beforeEnqueue?: () => void,
-      key = draftKey,
     ) {
-      assert(editor.revision);
-      const { generation, assertCurrent, beginCreation } = await reserveComposerTaskStart(
-        drafts,
-        key,
-        scope,
-        editor.revision,
-        () => {},
-      );
-      const result = await startTask({
-        records: draftTaskStart(JSON.stringify([scope, key]), generation, database.port.mutate),
-        creation,
-        creationKey: () => "creation-" + globalThis.crypto.randomUUID(),
-        createThread: (input) =>
-          beginCreation(async () => {
-            const previous = tasks.get(input.idempotencyKey!);
-            const payload = JSON.stringify(input);
-            if (previous) assert.equal(previous.payload, payload);
-            const task = previous ?? { id: createId("thread"), payload };
-            tasks.set(input.idempotencyKey!, task);
-            created?.();
-            return task;
-          }),
-        messageKey: "message-" + globalThis.crypto.randomUUID(),
-        message: { content: [{ type: "text", text: editor.text }] },
-        enqueue: (command) => {
-          beforeEnqueue?.();
-          return outbox.enqueue(command, {
-            handoff: true,
-            expectedLogin: original,
-            assertCurrent,
-            consumedDraft: { key, revision: editor.revision! },
-          });
-        },
-        assertCurrent,
+      assert(revision);
+      beforeEnqueue?.();
+      const key = await enqueueDraft(outbox, original, taskStart(text), {
+        target: draftKey,
+        draftKey,
+        revision,
+        assertCurrent: () => drafts.bindSend(draftKey, scope, revision),
       });
-      await drafts.finishTaskStart(key, generation, editor, result.preserveDraft);
-      return result;
+      started.add(key);
+      await drafts.consume(draftKey, revision, () => {}, pick);
+      return key;
     },
   };
 }
@@ -284,9 +257,9 @@ it("P1.1 admits queued work only for the shared credential that owns it", async 
                       viewerId: userId,
                       epoch: crypto.randomUUID(),
                       tasks: [],
-                      visits: [],
                       attention: [],
                       attentionHasMore: false,
+                      visits: [],
                       counts: {
                         pendingRequestCount: 0,
                         pendingRequestsRevision: "0",
@@ -415,14 +388,9 @@ it("P1.1 admits queued work only for the shared credential that owns it", async 
             session.change({ phase: "ready", readyRevision: 2 });
             if (session.connection.getSnapshot().scope?.loginId === originalScope.loginId) {
               create = host
-                .createThread(
-                  {
-                    ...creation,
-                    environmentId: createId("environment"),
-                    harnessInstanceId: createId("harnessInstance"),
-                    idempotencyKey: "create-1",
-                  },
-                  originalScope,
+                .dispatch(
+                  { ...taskStart("Start"), idempotencyKey: "create-1" },
+                  { expectedLogin: originalScope },
                 )
                 .catch(() => {});
             }
@@ -522,7 +490,7 @@ it("a reply's originating login cannot be replaced between tap and enqueue", asy
     const outbox = createMessageOutbox({
       session,
       storage,
-      dispatch: async () => ({ messageId: "unexpected" }),
+      dispatch: async () => ({ messageId: "unexpected", threadId: "unexpected" }),
       drafts: { restore: async () => "restored" },
     });
     let tapped = original;
@@ -533,7 +501,8 @@ it("a reply's originating login cannot be replaced between tap and enqueue", asy
         else if (event === "replace-login") session.change({ scope: replacement });
         else {
           if (session.connection.getSnapshot().scope?.loginId === tapped.loginId) keptFor = tapped;
-          await enqueueDraftReply(outbox, tapped, message("reply"), {
+          await enqueueDraft(outbox, tapped, message("reply"), {
+            target: "reply",
             revision: "saved-reply",
             assertCurrent: () => {},
           }).catch(() => {});
@@ -576,10 +545,10 @@ it("P1.3 refuses a dormant editor after the same draft has started", async () =>
               )
               .catch(() => {});
         }
-        assert.equal(controller.tasks.size, 1, "the same editor revision must produce one task");
+        assert.equal(controller.started.size, 1, "the same editor revision must produce one task");
         await b.update(draftKey, { text: "A fresh draft" });
         await controller.start(b, b.read(draftKey)!);
-        assert.equal(controller.tasks.size, 2);
+        assert.equal(controller.started.size, 2);
         assert.equal(b.read(draftKey), null);
       } finally {
         controller.outbox.dispose();
@@ -776,24 +745,18 @@ it("P1.4 preserves the newer mobile draft when an old submission reaches the cla
         const revision = threadDraftRevision(captured);
         claimed = threadDraftRevision(current) === revision;
         if (!claimed) remaining = current;
-        await drafts
-          .claimTaskStart(
-            ...input,
-            {
-              text: captured.text,
-              threadId: key,
-              idempotencyKey: "first",
-            },
-            revision,
-          )
-          .catch(() => {});
+        assert(revision);
+        const cleared = await drafts
+          .bindSend(original, key, revision)
+          .then(() => drafts.consume(...input, revision, undefined))
+          .catch(() => false);
+        assert.equal(cleared, claimed);
       }
     }
     const reopened = mobile(files).drafts;
     await reopened.load();
     if (remaining !== undefined)
       assert.equal(JSON.stringify(reopened.readDraft(...input)), JSON.stringify(remaining));
-    assert.equal(reopened.readTaskStart(...input)?.idempotencyKey, claimed ? "first" : undefined);
   });
 });
 
@@ -828,7 +791,7 @@ it.each(["web", "mobile"] as const)(
       };
       const session = controlledClientSession();
       session.change({ phase: "recovering" });
-      const accepted = new Map<string, { id: string; command: PendingSendCommand }>();
+      const accepted = new Map<string, { id: string; command: OutboxCommand }>();
       const open = () =>
         createMessageOutbox({
           session,
@@ -839,14 +802,16 @@ it.each(["web", "mobile"] as const)(
             if (previous) assert.deepEqual(previous.command, command);
             const admitted = previous ?? { id: createId("message"), command };
             accepted.set(key, admitted);
-            return { messageId: admitted.id };
+            return { messageId: admitted.id, threadId };
           },
           drafts: {
             restore: (scope, entry, isCurrent) =>
               platform === "mobile"
                 ? native.restoreMessage(scope, entry, isCurrent)
                 : browser.transaction((store) =>
-                    isCurrent() ? restoreComposerDraft(store, scope, entry) : "occupied",
+                    isCurrent()
+                      ? restoreComposerDraft(store, scope, entry, () => undefined)
+                      : "occupied",
                   ),
           },
         });
@@ -866,7 +831,7 @@ it.each(["web", "mobile"] as const)(
           database.afterEdit(() => {
             throw interrupted;
           });
-        const id = await enqueueDraftReply(
+        const id = await enqueueDraft(
           owner,
           scope,
           {
@@ -875,15 +840,16 @@ it.each(["web", "mobile"] as const)(
             compaction: key === "reply-a" ? "compactFirst" : "keepFullHistory",
           },
           {
+            target: threadId,
             revision: saved,
             ...(platform === "web" ? { draftKey: keyForReply } : {}),
             assertCurrent: () => {
-              if (platform === "web") browser.bindReply(keyForReply, clientScopeKey(scope)!, saved);
+              if (platform === "web") browser.bindSend(keyForReply, clientScopeKey(scope)!, saved);
             },
             ...(platform === "mobile"
               ? {
                   async bindDraft() {
-                    await native.bindReply(scope, threadId, saved);
+                    await native.bindSend(scope, threadId, saved);
                     if (cutAfterBinding) throw interrupted;
                   },
                 }
@@ -898,8 +864,10 @@ it.each(["web", "mobile"] as const)(
         if (!saved) return false;
         const cleared =
           platform === "mobile"
-            ? await native.consumeReply(deploymentId, viewerId, threadId, saved).catch(() => false)
-            : await browser.consumeReply(keyForReply, saved, () => {});
+            ? await native
+                .consume(deploymentId, viewerId, threadId, saved, undefined)
+                .catch(() => false)
+            : await browser.consume(keyForReply, saved, () => {}, undefined);
         if (cleared) await owner.forgetHandoff(original, sendKey);
         return cleared;
       };
@@ -953,7 +921,9 @@ it.each(["web", "mobile"] as const)(
         assert.equal(keys.size, 1);
         assert.deepEqual([...accepted.keys()], [...keys]);
         if (firstKey && keys.has(firstKey))
-          assert.equal(accepted.get(firstKey)?.command.compaction, "compactFirst");
+          assert.partialDeepStrictEqual(accepted.get(firstKey)?.command, {
+            compaction: "compactFirst",
+          });
         assert.deepEqual(await storage.load(original), []);
         assert.equal(revision(), null);
       } finally {
@@ -963,96 +933,40 @@ it.each(["web", "mobile"] as const)(
   },
 );
 
-it("recovers the Home handoff at each committed step, including the Host's creation", async () => {
-  // Count both the local commit notifications and the Host's independently
-  // durable creation. Each cut kills the renderer before its next transition.
-  for (let cut = 1; cut <= 7; cut++) {
+it("recovers a new task sent from Home at each committed step", async () => {
+  // Each cut kills the renderer right after one durable write: the outbox's, then the draft's.
+  for (const cut of [1, 2]) {
     const database = disk();
     const open = webDrafts(database);
     const first = open();
     await first.update(draftKey, { text: "Survives the cut" });
     let commits = 0;
-    let crashed = false;
-    const checkpoint = () => {
+    const firstOwner = home(database);
+    database.afterCommit(() => {
       commits++;
-      if (commits === cut) {
-        crashed = true;
-        throw interrupted;
-      }
-    };
-    const firstOwner = home(database, undefined, checkpoint);
-    database.afterCommit(checkpoint);
+      if (commits === cut) throw interrupted;
+    });
     try {
-      await firstOwner.start(first, first.read(draftKey)!).catch((error) => {
-        if (!crashed) throw error;
-      });
-      assert(crashed, `no renderer crash at durable step ${cut}`);
+      await firstOwner.start(first, first.read(draftKey)!).catch(() => {});
+      assert(commits >= cut, `no renderer crash at durable step ${cut}`);
     } finally {
       firstOwner.outbox.dispose();
       database.afterCommit(undefined);
     }
     const second = open();
-    const reopened = home(database, firstOwner.tasks);
+    const reopened = home(database);
     try {
       const draft = second.read(draftKey);
+      assert.equal(draft === null, cut === 2);
       if (draft) await reopened.start(second, draft);
-      assert.equal(firstOwner.tasks.size, 1, `duplicate or missing task at cut ${cut}`);
       const queue = await createMessageOutboxStorage(database.port).load(original);
-      assert.equal(queue.length, 1, `duplicate or missing first message at cut ${cut}`);
-      assert.equal(queue[0]?.phase, "waiting", `first message held after resuming at cut ${cut}`);
+      assert.equal(queue.length, 1, `duplicate or missing new task at cut ${cut}`);
+      assert.equal(queue[0]?.phase, "waiting");
       assert.deepEqual(queue[0]?.command.content, [{ type: "text", text: "Survives the cut" }]);
       assert.equal(second.read(draftKey), null);
     } finally {
       reopened.outbox.dispose();
     }
-  }
-});
-
-it.each(["created", "enqueued"] as const)("resumes a v1 Home start after it %s", async (step) => {
-  const database = disk();
-  const open = webDrafts(database);
-  const writer = open();
-  const shippedKey = "opensteer:composer-draft:v1:deployment:viewer:task:home";
-  await writer.update(shippedKey, { text: "Resume the original task" });
-  const originalOwner = home(database);
-  try {
-    await assert.rejects(
-      originalOwner.start(
-        writer,
-        writer.read(shippedKey)!,
-        () => {
-          if (step === "created") throw interrupted;
-          database.afterCommit(() => {
-            throw interrupted;
-          });
-        },
-        shippedKey,
-      ),
-    );
-  } finally {
-    database.afterCommit(undefined);
-    originalOwner.outbox.dispose();
-  }
-  const [originalTask] = originalOwner.tasks.values();
-  assert(originalTask);
-  const storage = createMessageOutboxStorage(database.port);
-  const [sent] = await storage.load(original);
-  if (step === "enqueued") {
-    assert(sent);
-    // An acknowledgement can remove the row before the first window clears the draft.
-    await storage.remove(original, sent.localId);
-  }
-  const reader = open();
-  const resumed = home(database, originalOwner.tasks);
-  try {
-    assert.equal((await resumed.start(reader, reader.read(draftKey)!)).id, originalTask.id);
-    assert.equal(resumed.tasks.size, 1);
-    const pending = await storage.load(original);
-    assert.equal(pending.length, step === "created" ? 1 : 0);
-    if (step === "created") assert.equal(pending[0]!.command.threadId, originalTask.id);
-    assert.equal(reader.read(draftKey), null);
-  } finally {
-    resumed.outbox.dispose();
   }
 });
 
@@ -1072,7 +986,7 @@ it("reopens a lease committed just before its owner could dispatch", async () =>
           const key = command.idempotencyKey;
           const id = acknowledgements.get(key) ?? "one-host-message";
           acknowledgements.set(key, id);
-          return { messageId: id };
+          return { messageId: id, threadId: "thread" };
         },
         drafts: { restore: async () => "restored" },
       });
@@ -1157,7 +1071,7 @@ it.each(["web", "mobile"] as const)(
               else {
                 const revision = threadDraftRevision(phone.readDraft(...args));
                 assert(revision);
-                assert(await phone.consumeReply(...args, revision));
+                assert(await phone.consume(...args, revision, undefined));
               }
               epoch++;
               expected = "";

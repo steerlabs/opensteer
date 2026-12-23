@@ -208,7 +208,10 @@ createInterface({input:process.stdin}).on("line",line=>{
     return send({method:"elicitation/create",id:"challenge",params:{mode:"url",message:"Sign in",requestId:id,elicitationId:"login",url:"https://login.example.test/authorize"}});
  }
  if(signIn && method==="session/new")return send({id,error:{code:-32000,message:"Authentication required"}});
- if(method==="session/new") return reply({sessionId,configOptions});
+ if(method==="session/new"){
+   update({sessionUpdate:"available_commands_update",availableCommands:[{name:"compact",description:"Summarize"}]});
+   return reply({sessionId,configOptions});
+ }
  if(native && method==="session/set_config_option" && params.configId==="model"){
    configOptions[0].currentValue=params.value;
    setTimeout(()=>update({sessionUpdate:"config_option_update",configOptions}),25);
@@ -656,6 +659,9 @@ describe("registered ACP agents", () => {
       expect(result.status).toBe("ready");
       if (result.status !== "ready") return;
       expect(result).not.toHaveProperty("workerEligibility");
+      expect(result.commands).toEqual([
+        { name: "compact", description: "Summarize", kind: "command" },
+      ]);
       expect(result.models.map((m) => HarnessModelDescriptorSchema.parse(m).modelId)).toEqual([
         "first",
         "other",
@@ -1142,16 +1148,21 @@ setTimeout(()=>{},10000);
     ]);
     expect(discoverModels({ ...snapshot, configOptions: [] }, "fx")[0]?.modelId).toBe("default");
   });
-  it("makes a persistent approval explicit only if there is no one-time option", () => {
+  it("says when an approval lasts, in the native words", () => {
     expect(
       agentHooks("generic").permissionChoices({
         toolCall: { id: "cmd" },
         options: [
           { id: "1", label: "Yes", kind: "allow_always" },
           { id: "2", label: "No", kind: "reject_once" },
+          { id: "3", label: "Allow for this session", kind: "allow_always" },
         ],
       }),
-    ).toMatchObject([{ optionId: "1", label: "Always allow for this agent" }, { optionId: "2" }]);
+    ).toMatchObject([
+      { optionId: "1", label: "Always: Yes" },
+      { optionId: "2" },
+      { optionId: "3", label: "Allow for this session", hint: "allow-for-run" },
+    ]);
   });
   it.each(["select", "boolean"] as const)(
     "reserves Copilot's %s allow_all setting for thread access",
@@ -1226,13 +1237,13 @@ setTimeout(()=>{},10000);
     },
   );
 
-  it("rejects unadvertised and unrestricted modes in an approval-required run", async () => {
+  it("ignores unadvertised modes and rejects unrestricted modes in an approval-required run", async () => {
     const run = context();
     for (const mode of ["missing", "bypassPermissions"]) {
-      await expect(
+      const configured = expect(
         configureAgent(
           "generic",
-          {} as Parameters<typeof configureAgent>[1],
+          { setModel: async () => undefined } as unknown as Parameters<typeof configureAgent>[1],
           {
             sessionId: "s",
             metadata: {},
@@ -1245,7 +1256,9 @@ setTimeout(()=>{},10000);
           { ...run, modelSelection: { ...run.modelSelection, options: { "agent-mode": mode } } },
           run.signal,
         ),
-      ).rejects.toThrow(/selected agent mode/);
+      );
+      if (mode === "missing") await configured.resolves.toBeUndefined();
+      else await configured.rejects.toThrow(/selected agent mode/);
     }
   });
   it("rechecks explicit settings when a model switch changes its supported values", async () => {
@@ -1275,7 +1288,7 @@ setTimeout(()=>{},10000);
         run,
         run.signal,
       ),
-    ).rejects.toThrow("selected effort setting");
+    ).resolves.toBeUndefined();
   });
   it("waits for the selected Kiro model's delayed effort choices", async () => {
     const run = context();
@@ -1362,7 +1375,7 @@ setTimeout(()=>{},10000);
       });
     },
   );
-  it("only presents one-time approvals and surfaces Copilot subagent calls", () => {
+  it("presents offered approvals and surfaces Copilot subagent calls", () => {
     const hooks = agentHooks("github-copilot-cli");
     expect(
       hooks.permissionChoices({
@@ -1372,7 +1385,10 @@ setTimeout(()=>{},10000);
           { id: "2", label: "Always", kind: "allow_always" },
         ],
       }),
-    ).toEqual([{ label: "Once", optionId: "1", hint: "allow-once" }]);
+    ).toEqual([
+      { label: "Once", optionId: "1", hint: "allow-once" },
+      { label: "Always", optionId: "2", hint: "other" },
+    ]);
     expect(
       hooks.toolUpdates?.({ id: "task", rawInput: { agent_type: "worker", prompt: "inspect" } }),
     ).toMatchObject([{ kind: "subagent", state: "started", title: "worker" }]);

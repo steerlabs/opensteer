@@ -11,6 +11,7 @@ import {
   machineAccessSessionBytes,
   machineAccessSessionLabel,
 } from "./machine-access-editor.js";
+import { InlineFailure } from "../notice.js";
 
 const historyPageSize = 20;
 
@@ -127,11 +128,7 @@ export function MachineAccessHistory({
               </button>
             </div>
           ) : null}
-          {error ? (
-            <p className="notice notice--error" role="alert">
-              {error}
-            </p>
-          ) : null}
+          {error ? <InlineFailure>{error}</InlineFailure> : null}
         </div>
       ) : null}
     </div>

@@ -11,7 +11,7 @@ import {
 import { sql } from "kysely";
 import { usageResetGraceMs, type HarnessObservedUsage } from "@opensteer/protocol";
 import { expect } from "vitest";
-import { initializePluginHistory } from "./migration-replay.test-support.js";
+import { initializePluginHistory, resultsThrough } from "./migration-replay.test-support.js";
 import {
   interruptedRunsNotNewsMigrationName,
   builtinPluginToolsMigrationName,
@@ -238,18 +238,11 @@ describeStore("a Run that fails on a usage limit", (it) => {
       key: string,
       modelSelection = testModelSelection,
     ) => {
-      const session = await target.database
-        .selectFrom("providerSessions")
-        .select("id")
-        .where("threadId", "=", target.thread.id)
-        .where("active", "=", true)
-        .executeTakeFirst();
       return target.store.updateThreadExecutionSelection({
         threadId: target.thread.id,
         requestedBy: target.userId,
         harnessInstanceId,
         continuationIdentity: testContinuationIdentity,
-        continuation: { expectedProviderSessionId: session?.id ?? null },
         modelSelection,
         idempotencyKey: key,
       });
@@ -801,11 +794,24 @@ describeStore("the schedule after a usage limit", (it) => {
         { label: "5h", resetsAt: iso(Date.now() + hour), usedPercent: 100 },
       ]),
     ).toEqual([]);
+    // The task still names its model by a name the catalog now gives another id.
+    const renamed = "renamed-model" as typeof modelId;
+    const ready = testReadyHarnessCatalog(task.harnessInstance.id);
+    await task.store.recordHarnessCatalogs({
+      environmentId: task.environmentId,
+      catalogs: [
+        {
+          ...ready,
+          models: [{ ...ready.models[0]!, providerId, modelId: renamed, aliases: [modelId] }],
+        },
+      ],
+      expectedRevisions: new Map([[task.harnessInstance.id, task.harnessInstance.runtimeRevision]]),
+    });
     const weekly = Date.now() + 3 * hour;
     expect(
       await learn([
         { label: "5h", resetsAt: iso(Date.now() + hour), usedPercent: 100 },
-        scoped(modelId, weekly),
+        scoped(renamed, weekly),
         scoped(other.modelId, Date.now() + 9 * hour),
       ]),
     ).toEqual([task.thread.id]);
@@ -855,7 +861,9 @@ describeStore(
         database,
       );
 
-      expect((await migrateToLatest(database)).results).toEqual([
+      expect(
+        resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+      ).toEqual([
         { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
         { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
         {
@@ -895,9 +903,9 @@ describeStore(
       ]);
       const afterSync = await database
         .selectFrom("clientSyncState")
-        .select(["pendingRequestCount", "needsYouCount", "epoch"])
+        .select(["pendingRequestCount", "epoch"])
         .executeTakeFirstOrThrow();
-      expect(afterSync).toMatchObject({ pendingRequestCount: 1, needsYouCount: 1 });
+      expect(afterSync).toMatchObject({ pendingRequestCount: 1 });
       expect(afterSync.epoch).not.toBe(beforeSync.epoch);
       expect(
         await database

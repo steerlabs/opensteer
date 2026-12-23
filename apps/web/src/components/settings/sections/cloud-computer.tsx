@@ -36,6 +36,7 @@ import { Icon } from "../../icon.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { useHomeKind } from "../../devices/home-facts.js";
 import { devicesRoute } from "../../devices/device-routes.js";
+import { Notice, InlineFailure } from "../../notice.js";
 
 export const cloudComputerPath = "/settings/account/cloud-computer";
 
@@ -187,21 +188,16 @@ export function CloudComputerPage() {
       ) : null}
       {screen.kind === "offer" ? (
         <>
-          {screen.deleted ? (
-            <p className="notice" role="status">
-              {cloudWords("cloud.deleted")}
-            </p>
-          ) : null}
+          {screen.deleted ? <Notice live>{cloudWords("cloud.deleted")}</Notice> : null}
           {screen.waiting ? (
-            <div className="notice" role="status">
-              <Icon name="external-link" />
+            <Notice live>
               <div>
                 <strong className="connected-agent__status-label">
                   {cloudWords("cloud.checkoutWaiting.title")}
                 </strong>
                 {cloudWords("cloud.checkoutWaiting.detail")}
               </div>
-            </div>
+            </Notice>
           ) : null}
           <WhatItIs personalLinux={personalLinux} />
           <SettingsGroup heading={null} headingId="cloud-computer-price">
@@ -222,10 +218,10 @@ export function CloudComputerPage() {
             />
           </SettingsGroup>
           {elsewhere ? (
-            <p className="notice" role="status">
+            <Notice live>
               {cloudComputerReasonSentence("account-opensteer-exists")}{" "}
               {cloudComputerReasonNext("account-opensteer-exists")}
-            </p>
+            </Notice>
           ) : null}
           <div className="form-actions">
             <Link className="btn" to="/settings/account" onClick={cloud.stopFollowingCheckout}>
@@ -246,7 +242,7 @@ export function CloudComputerPage() {
       ) : null}
       {screen.kind === "preparing" ? (
         <>
-          <div className="notice connected-agent__status" role="status">
+          <Notice live>
             <span aria-hidden className="status-dot status-dot--idle" />
             <div>
               <strong className="connected-agent__status-label">
@@ -267,7 +263,7 @@ export function CloudComputerPage() {
                 </ol>
               )}
             </div>
-          </div>
+          </Notice>
           <p className="settings-footnote">
             {cloudWords("cloud.step.machineDetail")} {cloudWords("cloud.preparing.footer")}
           </p>
@@ -351,8 +347,7 @@ function AccountFailure({
   readonly onRetry: () => void;
 }) {
   return (
-    <div className={kind === "unavailable" ? "notice" : "notice notice--error"} role="alert">
-      <Icon name="alert-circle" />
+    <InlineFailure>
       <div>{message}</div>
       {kind === "signed-out" ? (
         <Link className="btn btn--small" to="/settings/account">
@@ -363,7 +358,7 @@ function AccountFailure({
           {cloudWords("cloud.tryAgain")}
         </button>
       )}
-    </div>
+    </InlineFailure>
   );
 }
 

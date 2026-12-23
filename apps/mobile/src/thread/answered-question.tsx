@@ -65,7 +65,7 @@ export function AnsweredQuestionView(props: AnsweredQuestionViewProps): ReactNod
         {content.retry ? (
           <Pressable accessibilityRole="button" onPress={content.retry} style={styles.retry}>
             <AppText role="secondaryMedium" tone="ember">
-              Retry
+              Try again
             </AppText>
           </Pressable>
         ) : null}

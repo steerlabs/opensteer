@@ -1,6 +1,14 @@
-import type { IconName, MarkColor, TaskWork, ThreadId, UserId } from "@opensteer/core";
+import { nextExecution } from "./thread-inbox.js";
+import type {
+  IconName,
+  MarkColor,
+  ProviderContextSnapshot,
+  TaskWork,
+  ThreadId,
+  UserId,
+} from "@opensteer/core";
 import type { DurablePersonalResourceKind } from "@opensteer/protocol/resources";
-import { AgentConnectionIdSchema, taskWorkIsIdle, utf8Prefix } from "@opensteer/core";
+import { AgentConnectionIdSchema, taskWorkIsIdle } from "@opensteer/core";
 import {
   PersonalDetailSnapshotSchema,
   PersonalShellSnapshotSchema,
@@ -12,7 +20,7 @@ import { threadQueueView } from "./personal-queue-view.js";
 import { nodeSubjectView } from "./execution-nodes.js";
 import { clientSendKeyWireReserve } from "@opensteer/protocol/transcript";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
-import { readAttentionKeys } from "./personal-attention-store.js";
+import type { ThreadRow } from "./schema.js";
 import { readConnectionRowStanding } from "./resource-access.js";
 import {
   type authorizedSyncState,
@@ -29,6 +37,7 @@ import {
   threadRunQueued,
 } from "./personal-task-store.js";
 
+import { shownTaskList } from "./task-list-store.js";
 import { readTaskWork } from "./task-work.js";
 
 type Tx = PersonalMutationTransaction;
@@ -69,12 +78,28 @@ export function taskView(
     usageLimitResetAt: task.usageLimitResetAt?.toISOString() ?? null,
     limitRecovery: task.limitRecovery ?? null,
     latestRunCompletedAt: task.latestRunCompletedAt?.toISOString() ?? null,
+    markedUnreadAt: task.markedUnreadAt?.toISOString() ?? null,
+    snoozedUntil: task.snoozedUntil?.toISOString() ?? null,
     latestDirectMessageAt: task.latestDirectMessageAt?.toISOString() ?? null,
     environmentId: task.environmentId,
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,
     ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
     retry: task.retry ?? null,
+  };
+}
+
+/** The shell's counts, as every shell frame carries them. */
+export function personalCounts({
+  pendingRequestCount,
+  pendingRequestsRevision,
+  unreadTaskCount,
+}: Pick<SyncState, "pendingRequestCount" | "pendingRequestsRevision" | "unreadTaskCount">) {
+  return {
+    pendingRequestCount,
+    pendingRequestsRevision,
+    needsYouCount: pendingRequestCount,
+    unreadTaskCount,
   };
 }
 
@@ -88,9 +113,7 @@ export async function buildPersonalShellSnapshot(
     viewerId,
     ...(selectedThreadId ? { selectedThreadId } : {}),
   });
-  const attention = await readPendingAttention(tx);
   const mainComputer = mainComputerStatus(await readMainComputer(tx));
-  const { pendingRequestCount, pendingRequestsRevision, needsYouCount, unreadTaskCount } = state;
   return PersonalShellSnapshotSchema.parse({
     deploymentId: state.deploymentId,
     viewerId,
@@ -106,9 +129,9 @@ export async function buildPersonalShellSnapshot(
       lastVisitedAt: visit.lastVisitedAt.toISOString(),
       revision: state.sequence,
     })),
-    attention: attention.items,
-    attentionHasMore: attention.hasMore,
-    counts: { pendingRequestCount, pendingRequestsRevision, needsYouCount, unreadTaskCount },
+    attention: [],
+    attentionHasMore: false,
+    counts: personalCounts(state),
     ...(mainComputer ? { mainComputer } : {}),
   });
 }
@@ -159,6 +182,14 @@ export async function detailThreadValue(
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
     .select(threadProviderRetry.as("retry"))
+    .select((eb) =>
+      eb
+        .selectFrom("providerSessions")
+        .select("contextSnapshot")
+        .whereRef("providerSessions.threadId", "=", "threads.id")
+        .where("providerSessions.active", "=", true)
+        .as("contextSnapshot"),
+    )
     .where("threads.id", "=", threadId)
     .where("threads.createdBy", "=", viewerId)
     .where("threads.removedAt", "is", null)
@@ -168,7 +199,43 @@ export async function detailThreadValue(
     row && view ? await endedOriginForThread(tx, viewerId, row.originConnectionId) : null;
   if (!row || !view) return undefined;
   const currentWork = work ?? (await readTaskWork(tx, [threadId])).get(threadId);
-  return { ...taskView(row, currentWork), thread: view, endedOrigin };
+  const next = await nextExecution(tx, row);
+  return {
+    ...taskView(row, currentWork),
+    thread: view,
+    endedOrigin,
+    ...(next ? { nextExecution: next } : {}),
+    ...(row.forkedFrom ? { forkedFrom: row.forkedFrom } : {}),
+    ...openTaskView(row),
+  };
+}
+
+/** What only a task that is open shows: what it left running, its to-do list, how full it is. */
+export function openTaskView(
+  row: Pick<ThreadRow, "backgroundWork" | "status" | "taskList"> & {
+    readonly contextSnapshot: ProviderContextSnapshot | null;
+  },
+) {
+  const { backgroundWork, contextSnapshot } = row;
+  return {
+    ...(backgroundWork?.items.length
+      ? {
+          backgroundWork: {
+            items: [...backgroundWork.items],
+            ...(backgroundWork.stopping ? { stopping: true } : {}),
+          },
+        }
+      : {}),
+    ...shownTaskList(row.taskList, row.status === "running" || row.status === "waiting"),
+    ...(contextSnapshot
+      ? {
+          context: {
+            usedTokens: contextSnapshot.usedTokens,
+            ...(contextSnapshot.windowTokens ? { windowTokens: contextSnapshot.windowTokens } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -275,40 +342,4 @@ export async function buildPersonalDetailSnapshot(
     nextAfter: page.nextAfter,
     anchorItemId: "anchorItemId" in page ? page.anchorItemId : null,
   });
-}
-
-const attentionSnapshotBytes = 16 * 1024;
-const attentionSnapshotRows = 200;
-
-/** Every pending attention row while it fits the shell frame. */
-async function readPendingAttention(tx: Tx) {
-  const items: {
-    id: string;
-    kind: "request";
-    threadId: ThreadId | null;
-    revision: string;
-    title: string;
-  }[] = [];
-  let bytes = 2;
-  let before: { at: string; id: string } | undefined;
-  for (;;) {
-    const page = await readAttentionKeys(tx, { limit: 50, ...(before ? { before } : {}) });
-    for (const entry of page.slice(0, 50)) {
-      const row = {
-        id: entry.id,
-        kind: entry.kind,
-        threadId: entry.threadId,
-        revision: entry.revision,
-        title: utf8Prefix(entry.title || "Request", 240),
-      };
-      const size = Buffer.byteLength(JSON.stringify(row)) + 1;
-      if (bytes + size > attentionSnapshotBytes || items.length === attentionSnapshotRows)
-        return { items, hasMore: true };
-      bytes += size;
-      items.push(row);
-    }
-    if (page.length <= 50) return { items, hasMore: false };
-    const last = page[49]!;
-    before = { at: last.at, id: last.id };
-  }
 }

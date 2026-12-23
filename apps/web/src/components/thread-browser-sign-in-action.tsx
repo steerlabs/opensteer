@@ -33,6 +33,7 @@ import { useChromeInspection } from "./chrome/use-chrome-inspection.js";
 import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
 import { Icon } from "./icon.js";
 import { SiteMark } from "./site-mark.js";
+import { InlineFailure } from "./notice.js";
 
 export type BrowserSignInRequestClient = Pick<HostClient, "connection" | "dispatch" | "rpc">;
 
@@ -449,10 +450,9 @@ export function BrowserSignInRequestBody({
         {state}
       </div>
       {error ? (
-        <p className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{error}</span>
-        </p>
+        </InlineFailure>
       ) : null}
       {reconnecting ? (
         <div className="sign-in-card__tray">

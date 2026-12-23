@@ -11,8 +11,8 @@ import { constants } from "node:zlib";
 export const compressedReads = new Set<keyof typeof hostApi>([
   "personal.shell.get",
   "tasks.page",
-  "needsYou.get",
   "attention.get",
+  "needsYou.get",
   "thread.snapshot.get",
   "thread.items.page",
   "node.items.page",

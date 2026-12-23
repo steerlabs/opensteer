@@ -12,13 +12,13 @@ import {
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { outcomeWords, runAction } from "./use-action.js";
 import { useShell } from "./app-shell.js";
-import { Icon } from "./icon.js";
+import { ComposerNotice, type ComposerNoticeProps } from "./composer-notices.js";
 import { useHomeComputer } from "./devices/use-home-computer.js";
 import { useDesktopPasswordsStatus } from "./use-desktop-passwords-status.js";
 import { browserNoticeDismissals } from "./usage-notice.js";
 
 /**
- * The quiet offer of Opensteer Passwords after a sign-in found it lacking.
+ * The offer of Opensteer Passwords after a sign-in found it lacking, above the message box.
  * Passwords lives on the Mac, so only the desktop app there has a button;
  * everywhere else names the Mac. The Host wakes the agent once the login
  * exists, so nothing here asks the person to go back and tell it.
@@ -75,28 +75,23 @@ function OnThisMac({
   const card = offer.credential === "card";
   return (
     <SuggestionLine
-      action={
-        <button
-          className="btn btn--small btn--primary"
-          disabled={opening}
-          onClick={() => {
-            setOpening(true);
-            setError(null);
-            void runAction(null, {
-              label: "open Passwords",
-              done: "opened",
-              happened: "Passwords opened",
-              execute: () => bridge.passwordsOpen(),
-            }).then((outcome) => {
-              setError(outcomeWords(outcome));
-              setOpening(false);
-            });
-          }}
-          type="button"
-        >
-          {need === "not-set-up" && !card ? passwordsSuggestionAction : passwordsOpenAction}
-        </button>
-      }
+      action={{
+        disabled: opening,
+        label: need === "not-set-up" && !card ? passwordsSuggestionAction : passwordsOpenAction,
+        run: () => {
+          setOpening(true);
+          setError(null);
+          void runAction(null, {
+            label: "open Passwords",
+            done: "opened",
+            happened: "Passwords opened",
+            execute: () => bridge.passwordsOpen(),
+          }).then((outcome) => {
+            setError(outcomeWords(outcome));
+            setOpening(false);
+          });
+        },
+      }}
       onDismiss={onDismiss}
     >
       {error ?? (
@@ -121,28 +116,17 @@ function SuggestionLine({
   children,
   onDismiss,
 }: {
-  readonly action?: ReactNode;
+  readonly action?: ComposerNoticeProps["action"];
   readonly children: ReactNode;
   readonly onDismiss: () => void;
 }) {
   return (
-    <div className="transcript__row">
-      <div className="passwords-suggestion" role="status">
-        <Icon name="key" />
-        <span className="passwords-suggestion__text">
-          <span>{children}</span>
-        </span>
-        {action}
-        <button
-          aria-label="Dismiss"
-          className="usage-notice__dismiss"
-          onClick={onDismiss}
-          title="Dismiss"
-          type="button"
-        >
-          <Icon name="close" />
-        </button>
-      </div>
-    </div>
+    <ComposerNotice
+      about="passwords"
+      action={action}
+      icon="key"
+      onClose={onDismiss}
+      title={children}
+    />
   );
 }

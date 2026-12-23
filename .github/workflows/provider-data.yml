@@ -1,31 +1,25 @@
 name: Refresh provider data
 on:
   schedule:
-    - cron: "37 7 * * *"
+    - cron: "37 * * * *"
+    - cron: "17 7 * * *"
   workflow_dispatch:
 permissions:
-  contents: write
-  pull-requests: write
-concurrency:
-  group: provider-data
-  cancel-in-progress: false
+  contents: read
 jobs:
-  refresh:
-    if: github.repository == 'steerlabs/opensteer' && github.ref == 'refs/heads/main'
+  # Runners read this file from its own branch within the hour, so a new model needs no review and
+  # no release. The copy in the repository is what a computer uses before it has read the branch.
+  provider-models:
+    if: github.repository == 'steerlabs/opensteer' && github.ref == 'refs/heads/main' && github.event.schedule != '17 7 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: provider-models
-            file: apps/runner/src/harness/provider-models.json
-            title: Refresh AI model metadata
-            description: Imports labels, aliases, release dates, legacy status and CLI version hints from T3 Code. Provider access and installation policies remain local.
-          - name: container-claude
-            file: deploy/container/claude-code.json
-            title: Update Claude Code in Runner images
-            description: Updates both Linux checksums. Verify both Runner image builds and Claude Code before merging. The desktop minimum stays unchanged.
+    permissions:
+      contents: write
+    concurrency:
+      group: provider-models
+      cancel-in-progress: false
+    env:
+      FILE: apps/runner/src/harness/provider-models.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,30 +27,61 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
-      - name: Import display metadata and verify compatibility with the reader
-        if: matrix.name == 'provider-models'
+      - name: Import the models and verify them with the reader
         run: |
           pnpm exec tsx scripts/provider-models.ts
           pnpm exec vitest run tests/provider-models-script.test.ts apps/runner/src/harness/provider-models.test.ts
+      - name: Publish to the model-data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          # The branch holds this one file and nothing of the repository.
+          tree=$(printf '100644 blob %s\tprovider-models.json\n' "$(git hash-object -w "$FILE")" | git mktree)
+          parent=()
+          if git ls-remote --exit-code --heads origin model-data > /dev/null; then
+            git fetch --depth 1 origin model-data
+            [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$tree" ] && exit 0
+            parent=(-p FETCH_HEAD)
+          fi
+          commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$tree" "${parent[@]}" -m "Refresh AI models")
+          git push origin "$commit:refs/heads/model-data"
+  container-claude:
+    if: github.repository == 'steerlabs/opensteer' && github.ref == 'refs/heads/main' && github.event.schedule != '37 * * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: container-claude
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          go: "false"
       - name: Check both Claude Code Linux packages
-        if: matrix.name == 'container-claude'
         run: |
           pnpm exec tsx scripts/container-claude.ts
           pnpm exec vitest run tests/container-claude.test.ts
       - name: Propose changes for review
         env:
           GH_TOKEN: ${{ github.token }}
-          FILE: ${{ matrix.file }}
-          NAME: ${{ matrix.name }}
-          TITLE: ${{ matrix.title }}
-          DESCRIPTION: ${{ matrix.description }}
+          FILE: deploy/container/claude-code.json
+          TITLE: Update Claude Code in Runner images
+          DESCRIPTION: Updates both Linux checksums. Verify both Runner image builds and Claude Code before merging. The desktop minimum stays unchanged.
         run: |
           set -euo pipefail
           git diff --quiet -- "$FILE" && exit 0
-          branch="automation/$NAME-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          branch="automation/container-claude-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           pending=$(gh pr list --state open --limit 500 --json headRefName --jq '.[].headRefName')
-          if grep -q "^automation/$NAME-" <<< "$pending"; then
-            echo "$NAME already has an open review."
+          if grep -q "^automation/container-claude-" <<< "$pending"; then
+            echo "container-claude already has an open review."
             exit 0
           fi
           git switch -c "$branch"

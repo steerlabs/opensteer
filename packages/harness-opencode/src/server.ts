@@ -56,6 +56,7 @@ export interface OpencodeTransportSettings {
 }
 
 export interface OpencodeServerOptions {
+  readonly ambient?: boolean;
   readonly args?: readonly string[];
   readonly transport?: OpencodeTransportSettings | undefined;
   readonly disableModelsFetch?: boolean;
@@ -239,7 +240,7 @@ export class OpencodeServer {
     options.signal?.throwIfAborted();
     const password = randomBytes(24).toString("base64url");
     const isolatedHome = join(options.configHome, "home");
-    await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
+    if (!options.ambient) await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
     const mode = options.mode ?? (options.runConfiguration === undefined ? "inspect" : "run");
     const launch = {
       args: [...(options.args ?? []), "serve", "--hostname", "127.0.0.1", "--port", "0"],
@@ -255,11 +256,15 @@ export class OpencodeServer {
         OPENCODE_DISABLE_AUTOUPDATE: "1",
         ...(options.disableModelsFetch ? { OPENCODE_DISABLE_MODELS_FETCH: "1" } : {}),
         OPENCODE_PASSWORD: password,
-        OPENCODE_TEST_HOME: isolatedHome,
-        XDG_CACHE_HOME: options.cacheHome,
-        XDG_CONFIG_HOME: options.configHome,
-        XDG_DATA_HOME: options.dataHome,
-        XDG_STATE_HOME: options.stateHome,
+        ...(options.ambient
+          ? {}
+          : {
+              OPENCODE_TEST_HOME: isolatedHome,
+              XDG_CACHE_HOME: options.cacheHome,
+              XDG_CONFIG_HOME: options.configHome,
+              XDG_DATA_HOME: options.dataHome,
+              XDG_STATE_HOME: options.stateHome,
+            }),
       },
     };
     const wrapped = options.wrapProcessLaunch?.(launch) ?? launch;

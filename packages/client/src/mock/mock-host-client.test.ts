@@ -26,8 +26,8 @@ import {
   type ThreadAccessMode,
   type PlaceContentPart,
 } from "@opensteer/core";
-import { hostApi } from "@opensteer/protocol";
-import type { ThreadSummary, CreateThreadInput } from "../host/client.js";
+import { hostApi, type HostApiCommandInput } from "@opensteer/protocol";
+import type { ThreadSummary } from "../host/client.js";
 import { threadStopTarget } from "../host/thread-activity.js";
 import { isThreadUnread } from "../host/thread-unread.js";
 import { defaultThreadPlacement, threadPlacementOptions } from "../host/thread-placement.js";
@@ -174,10 +174,6 @@ it("implements installed-engine update commands in the mock", async () => {
   }
 });
 
-/**
- * The tuple a composer resolves before starting a Thread. `createThread` fills
- * nothing in, so every test names where work runs, on which account and model.
- */
 function threadInput(
   client: MockHostClient,
   options: {
@@ -185,7 +181,7 @@ function threadInput(
     readonly environmentId?: string;
     readonly harnessInstanceId?: string;
   } = {},
-): CreateThreadInput {
+): Parameters<MockHostClient["seedTask"]>[0] {
   const { environments, harnesses } = client.getSnapshot();
   const placement =
     options.environmentId && options.harnessInstanceId
@@ -208,6 +204,7 @@ async function sendMessage(client: MockHostClient, threadId: string, body: strin
   if (!body.trim()) return;
   return client.dispatch({
     content: [{ text: body, type: "text" }],
+    delivery: "queue",
     idempotencyKey: `mock-message:${crypto.randomUUID()}`,
     threadId,
     type: "thread.sendMessage",
@@ -248,7 +245,7 @@ describe("MockHostClient", () => {
     const client = createClient();
     try {
       const parent = client.getSnapshot().threads.find(({ listed }) => listed)!;
-      await client.createThread({ ...threadInput(client), parentThreadId: parent.id });
+      await client.seedTask({ ...threadInput(client), parentThreadId: parent.id });
       const snapshot = client.getSnapshot();
       const threads = [
         ...snapshot.threads,
@@ -270,7 +267,7 @@ describe("MockHostClient", () => {
     async (choice) => {
       const client = createClient();
       try {
-        const thread = await client.createThread({
+        const thread = await client.seedTask({
           ...threadInput(client),
           title: "Chosen task title",
           ...(choice !== "chosen title" ? { generateTitle: true } : {}),
@@ -320,7 +317,7 @@ describe("MockHostClient", () => {
       const threads: ThreadSummary[] = [];
       for (let index = 0; index < 7; index += 1)
         threads.push(
-          await client.createThread({
+          await client.seedTask({
             ...threadInput(client),
             title: `Task ${index}`,
           }),
@@ -366,7 +363,7 @@ describe("MockHostClient", () => {
                   display: "main",
                   name: "My phone",
                 };
-        const thread = await client.createThread({
+        const thread = await client.seedTask({
           ...threadInput(client),
           title: "Keep this seed",
           generateTitle: true,
@@ -447,7 +444,7 @@ describe("MockHostClient", () => {
   it("rebinds a withdrawn queued attachment to a resend in the same Thread", async () => {
     const client = createClient();
 
-    const thread = await client.createThread(threadInput(client));
+    const thread = await client.seedTask(threadInput(client));
     const first = sendMessage(client, thread.id, "Keep the Run busy");
     const source = new Blob(["photo bytes"], { type: "image/jpeg" });
     const attachment = await client.createAttachment({
@@ -468,6 +465,7 @@ describe("MockHostClient", () => {
     ];
     const queued = await client.dispatch({
       content,
+      delivery: "queue",
       idempotencyKey: `mock-message:${crypto.randomUUID()}`,
       threadId: thread.id,
       type: "thread.sendMessage",
@@ -478,6 +476,7 @@ describe("MockHostClient", () => {
 
     const resent = await client.dispatch({
       content,
+      delivery: "queue",
       idempotencyKey: `mock-message:${crypto.randomUUID()}`,
       threadId: thread.id,
       type: "thread.sendMessage",
@@ -486,10 +485,11 @@ describe("MockHostClient", () => {
     expect(resent.input.state).toBe("pending");
     expect((await client.getAttachment(attachment.id)).messageId).toBe(resent.message.id);
 
-    const otherThread = await client.createThread(threadInput(client));
+    const otherThread = await client.seedTask(threadInput(client));
     await expect(
       client.dispatch({
         content,
+        delivery: "queue",
         idempotencyKey: `mock-message:${crypto.randomUUID()}`,
         threadId: otherThread.id,
         type: "thread.sendMessage",
@@ -500,7 +500,7 @@ describe("MockHostClient", () => {
 
   it("edits a person's queued message in place under its lease, keeping every version", async () => {
     const client = createClient();
-    const thread = await client.createThread(threadInput(client));
+    const thread = await client.seedTask(threadInput(client));
     const first = sendMessage(client, thread.id, "First turn");
     const queued = unwrapSend(await sendMessage(client, thread.id, "Draft the reply"));
     const editor = await client.editWaitingMessage(thread.id, queued.message.id);
@@ -532,7 +532,7 @@ describe("MockHostClient", () => {
   it("holds the queue at a message another device is editing until its lease ends", async () => {
     const client = createClient();
     try {
-      const thread = await client.createThread(threadInput(client));
+      const thread = await client.seedTask(threadInput(client));
       vi.useFakeTimers();
       const first = sendMessage(client, thread.id, "First turn");
       const queued = unwrapSend(await sendMessage(client, thread.id, "Then this"));
@@ -551,7 +551,7 @@ describe("MockHostClient", () => {
 
   it("dispatches thread.input.steer and thread.input.cancel with typed results and refusals", async () => {
     const client = createClient();
-    const thread = await client.createThread(threadInput(client));
+    const thread = await client.seedTask(threadInput(client));
     const first = sendMessage(client, thread.id, "First turn");
     const steered = unwrapSend(await sendMessage(client, thread.id, "Steer this"));
     const withdrawn = unwrapSend(await sendMessage(client, thread.id, "Withdraw this"));
@@ -736,31 +736,199 @@ describe("MockHostClient", () => {
     }
   });
 
-  it("changes a task's session only when its next Run starts, as the Host does", async () => {
-    const client = createClient();
-    try {
-      const thread = await client.createThread(threadInput(client));
-      const session = () =>
-        client.getSnapshot().threads.find(({ id }) => id === thread.id)!.providerSessionId;
-      const before = session();
-      // Start fresh on the same AI is the task's choice until its next reply starts.
-      await client.updateThreadExecution(
-        thread.id,
-        { harnessInstanceId: thread.harnessInstanceId, modelSelection: thread.modelSelection },
-        { expectedProviderSessionId: before },
+  describe("a message's own AI", () => {
+    /** An idle task, and a runnable choice on another engine of its computer. */
+    async function taskAndOther(client: MockHostClient) {
+      const thread = await client.seedTask(threadInput(client));
+      const { environments, harnesses } = client.getSnapshot();
+      const placements = threadPlacementOptions(environments, harnesses).filter(
+        (option) => option.available && option.environmentId === thread.environmentId,
       );
-      expect(session()).toBe(before);
-      const sent = unwrapSend(
-        await client.dispatch({
-          content: [{ type: "text", text: "Start over" }],
+      const own = placements.find(
+        (option) => option.harnessInstanceId === thread.harnessInstanceId,
+      )!;
+      const other = placements.find((option) => option.driverKind !== own.driverKind)!;
+      const now = () => client.getSnapshot().threads.find(({ id }) => id === thread.id)!;
+      const send = (key: string, more: object = {}) =>
+        client.dispatch({
+          content: [{ type: "text", text: key }],
           delivery: "queue",
-          idempotencyKey: "after-fresh-start",
+          idempotencyKey: key,
           threadId: thread.id,
           type: "thread.sendMessage",
-        }),
-      );
-      expect(session()).not.toBe(before);
-      expect(sent.run?.providerSessionId).toBe(session());
+          ...more,
+        });
+      return {
+        now,
+        own,
+        pick: {
+          harnessInstanceId: other.harnessInstanceId,
+          modelSelection: ModelSelectionSchema.parse(other.modelSelection),
+        },
+        send,
+        thread,
+      };
+    }
+
+    it("becomes the task's choice when its Run starts, with the engines named", async () => {
+      const client = createClient();
+      try {
+        const { now, own, pick, send, thread } = await taskAndOther(client);
+        await send("first");
+        const before = now();
+        await send("second", { execution: pick });
+        expect(now().harnessInstanceId).toBe(pick.harnessInstanceId);
+        expect(now().providerSessionId).not.toBe(before.providerSessionId);
+        const run = client
+          .getSnapshot()
+          .transcripts[thread.id]!.findLast((entry) => entry.kind === "run");
+        expect(run).toMatchObject({ executionChange: { kind: "handoff", from: own.driverKind } });
+        expect(client.getSnapshot().executionPreferences.history[0]).toMatchObject(pick);
+      } finally {
+        client.dispose();
+      }
+    });
+
+    it("reaches a reply on the same AI, takes over from another, and waits only when asked", async () => {
+      const client = createClient();
+      vi.useFakeTimers();
+      try {
+        const { now, pick, send, thread } = await taskAndOther(client);
+        const waiting = () =>
+          (client.getSnapshot().inputQueues[thread.id]?.items ?? []).map(
+            ({ message }) => message.clientSendKey ?? message.id,
+          );
+        const first = send("first");
+        await vi.advanceTimersByTimeAsync(0);
+        const joined = await send("joins", { delivery: "auto" });
+        expect(joined).toMatchObject({ input: { state: "claimed" }, run: { status: "running" } });
+        await send("waits");
+        expect(waiting()).toHaveLength(1);
+        await send("takes over", { delivery: "auto", execution: pick });
+        expect(now().harnessInstanceId).toBe(pick.harnessInstanceId);
+        // What waited still waits, now for the reply that took over.
+        expect(waiting()).toHaveLength(1);
+        await vi.runAllTimersAsync();
+        await first;
+      } finally {
+        client.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("carries to the messages behind it until the next pick: A, B, none, C runs A, B, B, C", async () => {
+      const client = createClient();
+      vi.useFakeTimers();
+      try {
+        const { now, own, pick, send, thread } = await taskAndOther(client);
+        const back = {
+          harnessInstanceId: own.harnessInstanceId,
+          modelSelection: thread.modelSelection,
+        };
+        const all = [send("A"), send("B", { execution: pick }), send("none")];
+        await vi.advanceTimersByTimeAsync(0);
+        expect(now().harnessInstanceId).toBe(own.harnessInstanceId);
+        expect(now().nextExecution).toMatchObject({ harnessInstanceId: pick.harnessInstanceId });
+        all.push(send("C", { execution: back }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(now().nextExecution).toBeNull();
+        expect(
+          client
+            .getSnapshot()
+            .inputQueues[thread.id]!.items.map(
+              ({ execution }) => execution?.harnessInstanceId ?? null,
+            ),
+        ).toEqual([pick.harnessInstanceId, null, own.harnessInstanceId]);
+        await vi.runAllTimersAsync();
+        await Promise.all(all);
+        const changes = client
+          .getSnapshot()
+          .transcripts[thread.id]!.flatMap((entry) =>
+            entry.kind === "run" ? [entry.executionChange?.kind ?? null] : [],
+          );
+        expect(changes).toEqual([null, "handoff", null, "handoff"]);
+      } finally {
+        client.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("is refused before anything is stored when the engine cannot keep the mode", async () => {
+      const client = createClient();
+      try {
+        const { now, pick, send, thread } = await taskAndOther(client);
+        const limited = threadPlacementOptions(
+          client.getSnapshot().environments,
+          client.getSnapshot().harnesses,
+        ).find((option) => option.available && option.accessModes?.length === 1);
+        if (!limited) return;
+        await expect(
+          send("refused", {
+            execution: {
+              ...pick,
+              harnessInstanceId: limited.harnessInstanceId,
+              modelSelection: limited.modelSelection,
+              accessMode: (["full-access", "auto"] as const).find(
+                (mode) => !limited.accessModes?.includes(mode),
+              ),
+            },
+          }),
+        ).rejects.toThrow();
+        expect(now().harnessInstanceId).toBe(thread.harnessInstanceId);
+        expect(client.getSnapshot().transcripts[thread.id]).toEqual([]);
+      } finally {
+        client.dispose();
+      }
+    });
+
+    it("starts one task for one key, with its first message", async () => {
+      const client = createClient();
+      try {
+        const { pick } = await taskAndOther(client);
+        const start = () =>
+          client.dispatch({
+            content: [{ type: "text", text: "Fix the login bug" }],
+            execution: pick,
+            idempotencyKey: "one-start",
+            type: "thread.start",
+          });
+        const made = await start();
+        const again = await start();
+        if (made.type !== "thread.start" || again.type !== "thread.start") throw new Error();
+        expect(again).toMatchObject({ thread: { id: made.thread.id }, wasDuplicate: true });
+        expect(made.thread).toMatchObject({
+          harnessInstanceId: pick.harnessInstanceId,
+          title: "Fix the login bug",
+        });
+        const said = client
+          .getSnapshot()
+          .transcripts[made.thread.id]!.filter(
+            (entry) => entry.kind === "message" && entry.messageKind === "input",
+          );
+        expect(said).toHaveLength(1);
+      } finally {
+        client.dispose();
+      }
+    });
+  });
+
+  it("goes on with a stopped reply, and not with one already passed", async () => {
+    const client = createClient();
+    try {
+      const working = client.getSnapshot().runQueue.find((run) => run.status === "running")!;
+      await client.stopRun(working.threadId);
+      const ended = client
+        .getSnapshot()
+        .transcripts[working.threadId]!.findLast((entry) => entry.kind === "run")!;
+      await client.resumeThreadInputQueue(working.threadId, ended.runId!);
+      const next = () =>
+        client
+          .getSnapshot()
+          .transcripts[working.threadId]!.findLast((entry) => entry.kind === "run")!;
+      await vi.waitFor(() => expect(next().runId).not.toBe(ended.runId));
+      await expect(
+        client.resumeThreadInputQueue(working.threadId, ended.runId!),
+      ).rejects.toMatchObject({ code: "conflict" });
     } finally {
       client.dispose();
     }
@@ -769,7 +937,7 @@ describe("MockHostClient", () => {
   it("records a fresh-context session rotation as the Host's selection marker", async () => {
     const client = createClient();
     try {
-      const thread = await client.createThread(threadInput(client));
+      const thread = await client.seedTask(threadInput(client));
       const sent = unwrapSend(
         await client.dispatch({
           content: [{ type: "text", text: "Check again with fresh context" }],
@@ -849,7 +1017,7 @@ describe("MockHostClient task input queue", () => {
   it("keeps a work Thread's queue, Steer and the pause a Stop leaves until Resume", async () => {
     const client = createClient();
     try {
-      const thread = await client.createThread(threadInput(client));
+      const thread = await client.seedTask(threadInput(client));
       expect(thread.purpose).toBe("task");
       vi.useFakeTimers();
       const first = sendMessage(client, thread.id, "First turn");
@@ -883,7 +1051,7 @@ describe("MockHostClient task input queue", () => {
   it("lets the person's next message lift what a Stop held: the held message runs first, then theirs", async () => {
     const client = createClient();
     try {
-      const thread = await client.createThread(threadInput(client));
+      const thread = await client.seedTask(threadInput(client));
       vi.useFakeTimers();
       const first = sendMessage(client, thread.id, "First turn");
       const held = unwrapSend(await sendMessage(client, thread.id, "Held by the stop"));
@@ -913,7 +1081,7 @@ describe("MockHostClient task input queue", () => {
   it("starts the person's next message at once after a Stop that held nothing", async () => {
     const client = createClient();
     try {
-      const thread = await client.createThread(threadInput(client));
+      const thread = await client.seedTask(threadInput(client));
       vi.useFakeTimers();
       const first = sendMessage(client, thread.id, "First turn");
       await client.stopRun(thread.id);
@@ -1098,7 +1266,7 @@ describe("shared task Done", () => {
     async (quietTasksAvailable) => {
       const client = new MockHostClient({ latencyMs: 0, now: () => fixedNow, quietTasksAvailable });
       try {
-        const task = await client.createThread(threadInput(client));
+        const task = await client.seedTask(threadInput(client));
         await client.setTaskDone(task.id, true);
         const done = client.getSnapshot().threads.find(({ id }) => id === task.id)!;
         expect(done.doneAt).toBe(fixedNow.toISOString());
@@ -1325,7 +1493,7 @@ it("shares the compaction policy through the personal settings snapshot", async 
 it("shows a Host return hint and compacts once before the mock human message", async () => {
   const client = createClient();
   try {
-    const thread = await client.createThread(threadInput(client));
+    const thread = await client.seedTask(threadInput(client));
     const hint = {
       eligible: true,
       eligibleAt: 0,
@@ -1473,4 +1641,142 @@ it("preserves failureCode on task entries through mockScopedShell", () => {
   } finally {
     client.dispose();
   }
+});
+
+describe("sending with a pick", () => {
+  type Send = Extract<HostApiCommandInput, { type: "thread.sendMessage" }>;
+  const open = async () => {
+    const client = createClient();
+    const { environments, harnesses } = client.getSnapshot();
+    const own = defaultThreadPlacement(environments, harnesses)!;
+    const other = threadPlacementOptions(environments, harnesses).find(
+      (option) =>
+        option.available &&
+        option.environmentId === own.environmentId &&
+        option.driverKind !== own.driverKind,
+    )!;
+    const execution = {
+      harnessInstanceId: HarnessInstanceIdSchema.parse(other.harnessInstanceId),
+      modelSelection: other.modelSelection,
+    };
+    const { id } = await client.seedTask(threadInput(client));
+    const send = (text: string, extra: Partial<Send> = {}) =>
+      client.dispatch({
+        type: "thread.sendMessage",
+        delivery: "auto",
+        threadId: id,
+        content: [{ type: "text", text }],
+        idempotencyKey: text,
+        ...extra,
+      });
+    return {
+      client,
+      execution,
+      other,
+      own,
+      send,
+      runs: () =>
+        (client.getSnapshot().transcripts[id] ?? []).filter((entry) => entry.kind === "run"),
+      thread: () => client.getSnapshot().threads.find((candidate) => candidate.id === id)!,
+      waiting: () =>
+        client
+          .getSnapshot()
+          .inputQueues[id]?.items.map(({ message }) =>
+            message.content.flatMap((part) => (part.type === "text" ? part.text : [])).join(),
+          ) ?? [],
+    };
+  };
+
+  it("starts a task and its first message as one, and the same task for the same key", async () => {
+    const { client, execution, other } = await open();
+    const start = {
+      type: "thread.start" as const,
+      content: [{ type: "text" as const, text: "Book the table" }],
+      environmentId: EnvironmentIdSchema.parse(other.environmentId),
+      execution,
+      idempotencyKey: "one-start",
+    };
+    const first = await client.dispatch(start);
+    if (first.type !== "thread.start") throw new Error("Command mismatch.");
+    const again = await client.dispatch(start);
+    expect(again).toMatchObject({ message: { id: first.message.id } });
+    const { threads, transcripts, executionPreferences } = client.getSnapshot();
+    expect(threads.find(({ id }) => id === first.message.threadId)).toMatchObject({
+      harnessInstanceId: other.harnessInstanceId,
+    });
+    expect(
+      transcripts[first.message.threadId]?.filter(
+        (entry) => entry.kind === "message" && entry.body === "Book the table",
+      ),
+    ).toHaveLength(1);
+    // A person's own pick is what their next task starts from.
+    expect(executionPreferences.history[0]?.harnessInstanceId).toBe(other.harnessInstanceId);
+  });
+
+  it("takes over from the reply when the message picks another engine, and says the change", async () => {
+    const { own, other, execution, runs, send, thread } = await open();
+    vi.useFakeTimers();
+    try {
+      void send("Start on it");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thread().harnessInstanceId).toBe(own.harnessInstanceId);
+      void send("Let the other one do it", { execution });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thread().harnessInstanceId).toBe(other.harnessInstanceId);
+      expect(runs().at(-1)).toMatchObject({
+        executionChange: {
+          kind: "handoff",
+          from: own.driverKind,
+          to: other.driverKind,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a queued pick with its message, reorders the line, and leaves the task's own choice", async () => {
+    const { client, execution, other, own, send, thread, waiting } = await open();
+    vi.useFakeTimers();
+    try {
+      void send("Start on it");
+      await vi.advanceTimersByTimeAsync(0);
+      await send("Then this", { delivery: "queue" });
+      await send("Then that", { delivery: "queue", execution });
+      expect(waiting()).toEqual(["Then this", "Then that"]);
+      expect(thread()).toMatchObject({
+        harnessInstanceId: own.harnessInstanceId,
+        nextExecution: { harnessInstanceId: other.harnessInstanceId },
+      });
+      const queue = await client.loadThreadInputQueue(thread().id);
+      const [first, second] = queue.items.map(({ message }) => message.id);
+      await client.moveThreadInput(thread().id, second!, first!);
+      expect(waiting()).toEqual(["Then that", "Then this"]);
+      await client.moveThreadInput(thread().id, second!, null);
+      expect(waiting()).toEqual(["Then this", "Then that"]);
+      // Taken back, it chooses nothing any more.
+      await client.cancelThreadInput(thread().id, second!);
+      expect(thread().nextExecution ?? null).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("continues a stopped reply on Resume with nothing waiting", async () => {
+    const { client, runs, send, thread } = await open();
+    vi.useFakeTimers();
+    try {
+      void send("Start on it");
+      await vi.advanceTimersByTimeAsync(0);
+      await client.stopRun(thread().id);
+      await vi.advanceTimersByTimeAsync(0);
+      const stopped = runs().at(-1)!;
+      await client.resumeThreadInputQueue(thread().id, stopped.runId ?? undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runs().at(-1)!.id).not.toBe(stopped.id);
+      expect(client.getSnapshot().runQueue.some((run) => run.threadId === thread().id)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

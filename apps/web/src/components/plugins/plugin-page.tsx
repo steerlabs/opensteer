@@ -75,6 +75,8 @@ import { RenamePlugin } from "./rename-plugin.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 import { AccountEditButton } from "./plugin-accounts.js";
 import { EngineNotice, pluginAccountsPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
+import { InlineFailure, Notice } from "../notice.js";
+import { feedbackActions } from "@opensteer/client/feedback";
 
 /** Runs a person's action once at a time, with its failure shown where they acted. */
 function usePluginAction() {
@@ -192,29 +194,29 @@ function PluginContent({
         />
       </div>
       {plugin.status === "not-built" ? (
-        <p className="notice notice--error" role="status">
+        <InlineFailure>
           This plugin has no working version. Its last build failed, so agents can't use it. Ask
           your agent to fix it, or roll back to an earlier version below.
-        </p>
+        </InlineFailure>
       ) : status.tone === "attention" ? (
-        <p className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           Connect an account below before agents can use {plugin.name}.
-        </p>
+        </Notice>
       ) : null}
       {pluginBackgroundNotice(data) ? (
-        <p className="notice notice--warn" role="status">
+        <Notice live tone="caution">
           {pluginBackgroundNotice(data)}
-        </p>
+        </Notice>
       ) : null}
       {data.importWarnings?.length ? (
-        <section className="notice notice--warn" aria-label="Operations left out">
+        <Notice tone="caution">
           <p>Some operations were left out of this import.</p>
           <ul>
             {data.importWarnings.map((warning, index) => (
               <li key={index}>{warning}</li>
             ))}
           </ul>
-        </section>
+        </Notice>
       ) : null}
       {data.page ? (
         <div className="plugin-page__open">
@@ -714,12 +716,9 @@ function RunsReadFailure({
   readonly what: string;
 }) {
   return (
-    <div className="plugin-runs-failure" role="alert">
-      <p className="settings-footnote">{readWords({ ...error, resource: what })}</p>
-      <button className="btn btn--small" onClick={retry} type="button">
-        Try again
-      </button>
-    </div>
+    <InlineFailure action={{ label: feedbackActions.tryAgain, run: retry }}>
+      {readWords({ ...error, resource: what })}
+    </InlineFailure>
   );
 }
 
@@ -1068,9 +1067,9 @@ export function WebhookSetup({
         {data && form ? (
           <>
             {data.unavailable ? (
-              <p className="notice notice--warn" role="status">
+              <Notice live tone="caution">
                 {data.unavailable}
-              </p>
+              </Notice>
             ) : null}
             {data.step === "done" ? (
               <p>This webhook is set up. {pluginWebhookStatusText(data.webhook)}.</p>

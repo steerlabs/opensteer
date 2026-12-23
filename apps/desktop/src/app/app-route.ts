@@ -1,8 +1,5 @@
-/**
- * Where the menu bar opens the app: the first task asking the person something,
- * at its question (the shell's `needsYouSearchParam`), or Settings.
- */
-export const appRoutes = { needsYou: "/?needs-you", settings: "/settings" } as const;
+/** Where the menu bar opens the app, besides a task. */
+export const appRoutes = { settings: "/settings" } as const;
 
 /**
  * Moves the app window's page to one of its own routes without reloading it,

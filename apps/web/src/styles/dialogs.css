@@ -226,13 +226,6 @@ button.agent-row:hover,
   position: relative;
 }
 
-/* Between the agents doing or asking something and the quiet ones. */
-.agents-menu__rule {
-  height: 1px;
-  margin: var(--space-4) var(--space-8);
-  background: var(--line);
-}
-
 /* A working agent's Stop takes the place of its dot while its row is hovered or focused. */
 .agents-menu__stop {
   position: absolute;
@@ -324,18 +317,6 @@ button.agent-row:hover,
 .agents-menu__connect svg {
   width: 13px;
   height: 13px;
-}
-
-/* The review a session-ending or access-changing choice opens, in the place
-   the picker was. It scrolls as a whole rather than clipping its choices. */
-.popover.popover--review {
-  width: min(380px, calc(100vw - 20px));
-  max-height: min(560px, 80dvh, calc(100dvh - 20px));
-  padding: 0;
-}
-
-.popover--review .switch-review {
-  max-width: none;
 }
 
 .dialog-layer {
@@ -605,10 +586,6 @@ button.agent-row:hover,
   }
 }
 
-.dialog__footer .form-actions__error {
-  text-align: left;
-}
-
 /* Allowing agents an app, plugin server or automatic approval: the thing
    approved and why up top, what agents may then do, the technical facts folded. */
 .app-approval__head {
@@ -694,18 +671,6 @@ button.agent-row:hover,
 .app-approval__abilities .app-approval__ability--denied,
 .app-approval__abilities .app-approval__ability--denied svg {
   color: var(--muted);
-}
-
-.notice.app-approval__warning {
-  margin: 0;
-  padding: var(--space-8) var(--space-10);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-md);
-}
-
-.notice.app-approval__warning > svg {
-  width: 14px;
-  height: 14px;
 }
 
 .app-approval__details > summary {
@@ -798,12 +763,6 @@ button.agent-row:hover,
   color: var(--green);
 }
 
-.account-sign-in__warning {
-  margin: 0;
-  color: var(--amber-text);
-  font-size: var(--text-md);
-}
-
 .account-sign-in__status {
   display: flex;
   align-items: center;
@@ -830,14 +789,6 @@ button.agent-row:hover,
   margin-left: calc(var(--space-8) * -1);
   color: var(--muted);
   font-size: var(--text-md);
-}
-
-.account-sign-in-aside {
-  margin: var(--space-8) var(--space-12) 0;
-}
-
-.account-sign-in-aside > .btn + .btn {
-  margin-left: 0;
 }
 
 /* The ways in, each one press from the other. */
@@ -1003,123 +954,3 @@ button.agent-row:hover,
 }
 
 /* ---- The stage: the pages and apps beside a conversation ---- */
-
-/* ---- Toast ----
-   Transient feedback: it confirms and then leaves. Anything a reader must act
-   on stays on the page as a .notice instead. The layer sits above every other
-   surface so a confirmation is never hidden behind the dialog that caused it. */
-
-.toast-layer {
-  position: fixed;
-  z-index: var(--layer-toast);
-  /* A floating voice pill keeps its controls clear of what passes through here. */
-  inset: auto env(safe-area-inset-right, 0px)
-    calc(max(var(--space-24), var(--voice-reserve, 0px)) + env(safe-area-inset-bottom, 0px))
-    env(safe-area-inset-left, 0px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-8);
-  padding: 0 var(--space-16);
-  pointer-events: none;
-}
-
-.toast {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-10);
-  max-width: min(30rem, 100%);
-  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-14);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-glass);
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
-  box-shadow: var(--edge-plate), var(--lift-float);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  line-height: 1.45;
-  pointer-events: auto;
-  animation: toast-in var(--duration-med) var(--ease-out);
-}
-
-.toast > svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  margin-top: var(--space-4);
-  color: var(--ember);
-}
-
-.toast__message {
-  flex: 1;
-  min-width: 0;
-  padding: var(--space-4) 0;
-}
-
-.toast__action {
-  flex: none;
-  align-self: center;
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-xs);
-  color: var(--ember);
-  font-weight: var(--weight-strong);
-}
-
-.toast__action:hover {
-  color: var(--ember-bright);
-}
-
-.toast__dismiss {
-  flex: none;
-  width: var(--control-height-sm);
-  height: var(--control-height-sm);
-}
-
-.toast__dismiss svg {
-  width: 14px;
-  height: 14px;
-}
-
-.toast--error {
-  border-color: var(--red-line);
-  background: var(--sheen) var(--surface-elevated);
-  color: var(--red-text);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-.toast--error > svg {
-  color: var(--red);
-}
-
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(var(--space-10));
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.toast-layer--toolbar {
-  justify-content: center;
-  height: var(--toast-row-height);
-  padding: 0 8px;
-  overflow: hidden;
-}
-.toast-layer--toolbar > .toast {
-  max-height: 32px;
-  align-items: center;
-  padding-block: 3px;
-}
-.toast-layer--toolbar > .toast:not(:last-child) {
-  display: none;
-}
-.toast-layer--toolbar .toast__message {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}

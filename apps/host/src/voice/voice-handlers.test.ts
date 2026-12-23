@@ -291,9 +291,6 @@ describe("Host voice Run relay", () => {
         userId,
       },
       expect.objectContaining({
-        continuation: {
-          expectedProviderSessionId: f.thread.providerSessionId,
-        },
         harnessInstanceId,
         threadId: f.call.threadId,
         type: "thread.execution.update",

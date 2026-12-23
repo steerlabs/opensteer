@@ -19,6 +19,7 @@ import { useState, type ReactNode } from "react";
 import { act as owned, failureWords } from "../use-action.js";
 import { Icon } from "../icon.js";
 import { SegmentedControl } from "../segmented-control.js";
+import { InlineFailure } from "../notice.js";
 
 /**
  * A phone's screen control, on its page, for every phone: how to set it up when it has none,
@@ -279,11 +280,7 @@ export function PhoneSection({
           </div>
         ) : null}
       </div>
-      {error ? (
-        <p className="notice notice--error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
       {ios && !detached ? <p className="settings-footnote">{iphoneScreenKeepAwakeTip}</p> : null}
     </section>
   );

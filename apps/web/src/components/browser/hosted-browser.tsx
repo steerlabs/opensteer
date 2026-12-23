@@ -15,6 +15,7 @@ import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
 import { Frame } from "./hosted-frame.js";
 import { Icon } from "../icon.js";
+import { type ReportFailure } from "../use-action.js";
 
 export function HostedWatch({
   person,
@@ -84,7 +85,7 @@ export function HostedBrowserView({
   visible,
   compact,
   onLeavePage,
-  onReportError,
+  reportFailure,
 }: {
   browser: HostedBrowser;
   client: HostClient;
@@ -95,7 +96,7 @@ export function HostedBrowserView({
   visible: boolean;
   compact: boolean;
   onLeavePage: () => void;
-  onReportError: (error: unknown) => void;
+  reportFailure: ReportFailure;
 }) {
   const { nav } = useWorkspace();
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
@@ -162,7 +163,7 @@ export function HostedBrowserView({
     send: (command) => {
       browser.navigate(command);
     },
-    onReportError,
+    reportFailure,
   });
   useEffect(() => {
     if (!id || !live || !visible || !browser.frame.visible) return;

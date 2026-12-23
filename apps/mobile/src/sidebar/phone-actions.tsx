@@ -127,7 +127,7 @@ export function TreeActionsHost(props: {
               : result.status === "unknown"
                 ? { line: said(`It may have happened. ${result.reason}`, "muted"), refresh: true }
                 : result.status === "pending"
-                  ? // Needs you carries what waits on the person; the plugin's notice reads again.
+                  ? // The task carries what waits on the person; the plugin's notice reads again.
                     { line: null, refresh: false }
                   : { line: said(result.reason, "danger"), refresh: false };
         }

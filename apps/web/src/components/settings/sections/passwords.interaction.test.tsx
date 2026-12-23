@@ -302,7 +302,6 @@ function page(
   const snapshot: HostSnapshot = hostClient.getSnapshot();
   const origin = "http://127.0.0.1:43110";
   const context: ShellContext = {
-    createThreadAndSend: () => Promise.reject(new Error("Not in this test.")),
     defaultPlacement: undefined,
     deploymentAccess: null,
     desktopBridge: input.bridge ?? null,
@@ -327,11 +326,9 @@ function page(
     refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
-    openInterfaceReview: noOp,
     openPluginConnect: noOp,
     placements: [],
-    rememberExecution: noOp,
-    reportActionError: noOp,
+    reportFailure: () => noOp,
     setTaskDone: noOp,
     snapshot: { ...snapshot, connection: "connected" },
   };

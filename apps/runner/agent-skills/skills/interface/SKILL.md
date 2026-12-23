@@ -5,11 +5,11 @@ description: Change how Opensteer itself looks or is arranged on the web, deskto
 
 # Custom interfaces (Beta)
 
-Redesigning Opensteer means changing the app itself; a plugin page alone leaves the shell unchanged. New behavior or persistent data behind the design is a plugin (opensteer:plugins).
+Change the app itself to redesign Opensteer. For a new page, behavior or persistent data, use opensteer:plugins.
 
 - [Web and desktop](references/web.md) share one build of `apps/web` for the Home, from its public source.
-- [Phone](references/phone.md) keeps a native frame: a plugin read tool draws the sidebar body, and you can add web screens. The header, account footer, Home, tasks, composer, live browser, Needs you and Settings stay native.
+- [Phone](references/phone.md) keeps a native frame. A plugin read tool draws the sidebar body, and you can add web screens. The header, account footer, Home, tasks, composer, live browser and Settings stay native.
 
-`opensteer_state` with `area: "ui"` shows the current selections and drafts. Custom interfaces are a beta: before the first customization, the person learns which devices will change and chooses, through one `ask_person` in this task, between trying a beta preview and keeping Standard. Skip the question if they already opted into a preview or started an update.
+`opensteer_state` with `area: "ui"` shows both selections. Publish with `ui.publish`, `activate: false`, and `fromBuildId` if you started from another build. Describe the change and which devices it affects.
 
-Every build is staged with `ui.publish` and `activate: false`, then appears in that platform's `builds`. The person reviews it here or in Settings → General → Interface. Only the person can apply a preview, restore a build or start an update. To ask them to switch now, run `opensteer_command` with `ui.activate` (`platform`, `buildId`, and `expectedActiveBuildId`, null for Standard); they confirm that exact switch in Opensteer.
+Ask the person to confirm by calling `opensteer_command` with `type: "ui.activate"`, the returned `platform` and `buildId`, and `expectedActiveBuildId` equal to the build’s `replaces` (null for Standard). **Use this interface** in the task switches that exact selection. If the request closes, check the current selection before doing anything else.

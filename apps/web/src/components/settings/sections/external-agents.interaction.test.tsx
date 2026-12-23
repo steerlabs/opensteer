@@ -494,7 +494,7 @@ describe("Connected agents: connecting one", () => {
     await act(async () => buttonIn(dialog()!.querySelector(".connect-status")!, "Review").click());
     await vi.waitFor(() => expect(dialog()!.querySelector("#agent-consent-code")).not.toBeNull());
     // One nobody started here says so before anything is allowed.
-    expect(dialog()!.querySelector(".agent-consent__warning")).not.toBeNull();
+    expect(dialog()!.querySelector(".notice--caution")).not.toBeNull();
     expect(path).toBe(base);
   });
 

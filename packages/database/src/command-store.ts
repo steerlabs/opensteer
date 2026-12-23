@@ -552,6 +552,7 @@ async function claimObservedCommand(
   }
   if (run && observed.type === "run.execute") {
     await lockRunProjectionRows(transaction, {
+      everySession: true,
       runIds: [run.id],
       threadIds: [run.threadId],
     });
@@ -1081,6 +1082,15 @@ export async function enqueueRunnerControlInTransaction(
       wasDuplicate: true,
     };
   }
+  return applyRunnerControl(transaction, links, input);
+}
+
+/** The owning message has the receipt. Each answer is private to its newly allocated message id. */
+export function declineForMessage(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  input: Extract<RunnerControlInput, { type: "request.respond" }>,
+) {
   return applyRunnerControl(transaction, links, input);
 }
 

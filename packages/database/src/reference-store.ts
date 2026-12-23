@@ -12,7 +12,6 @@ import { ReferenceResolveInputSchema, type ReferenceResolution } from "@openstee
 import { plainTextExcerpt } from "@opensteer/shared/plainTextExcerpt";
 import type { Kysely } from "kysely";
 import { attachmentUserAdmission } from "./attachment-store.js";
-import { publishedMessagePredicate } from "./message-visibility.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { executionDate, withPersonalReadTransaction } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -98,17 +97,12 @@ export async function resolvePersonalReferences(
             .onRef("input.messageId", "=", "messages.id")
             .onRef("input.threadId", "=", "messages.threadId"),
         )
-        .select([
-          "messages.id",
-          "messages.threadId",
-          "threads.title",
-          publishedMessagePredicate("input").as("published"),
-        ])
+        .select(["messages.id", "messages.threadId", "threads.title", "messages.published"])
         .where("messages.id", "in", messages)
         .where("threads.createdBy", "=", input.ownerId)
         .where((eb) =>
           eb.or([
-            publishedMessagePredicate("input"),
+            eb("messages.published", "=", true),
             eb("input.state", "in", ["pending", "claimed", "unknown"]),
           ]),
         )

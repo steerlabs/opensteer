@@ -32,7 +32,7 @@ import {
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated from "react-native-reanimated";
 import { useAppForeground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
@@ -44,7 +44,7 @@ import {
 } from "../browser/place-bar.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
-import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
+import { PlaceVoiceDock } from "../browser/place-foot.js";
 import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
@@ -96,7 +96,7 @@ export interface ComputerBar {
   readonly menu: NativeMenuSection;
   /** The keyboard is up for the display, and its pane should make room. */
   readonly onTyping: (typing: boolean) => void;
-  /** The tab shown, whose agents the bar names and whose questions its banner says. */
+  /** The tab shown, whose agents the bar names. */
   readonly tabId: string;
   readonly title: string;
 }
@@ -143,9 +143,6 @@ export function ComputerDisplay({
     | undefined;
 }) {
   useNativeBarAway(bar !== undefined);
-  // The picture and its touch layer ease into the room the banner leaves; the
-  // stage keeps its size, so the picture it asks for does not change.
-  const banner = usePlaceBanner(hostClient, bar?.tabId ?? null, false);
   const foot = useStandsAtFoot(bar?.tabId ?? null);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
   const { keyboardInBar, keyboardInMore, sharedWidth } = displayBarRoom({
@@ -155,8 +152,6 @@ export function ComputerDisplay({
   });
   const voice = useVoiceAction();
   const tabsInMore = useTabsInMore(sharedWidth);
-  const { reserve } = banner;
-  const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
   const selectPhoneDisplay = useCallback(
     (snapshot: HostSnapshot) => {
       const machine = snapshot.machines.find(({ id }) => id === machineId);
@@ -628,7 +623,7 @@ export function ComputerDisplay({
       : null;
   const stage = (
     <View accessibilityLabel={label} style={styles.stage}>
-      <Animated.View style={[StyleSheet.absoluteFill, lift]}>
+      <View style={StyleSheet.absoluteFill}>
         {phone ? (
           <NativeDisplay
             ref={decoder}
@@ -736,7 +731,7 @@ export function ComputerDisplay({
             </AppText>
             {!phone && mediaView.retry ? (
               <SecondaryButton
-                label="Retry"
+                label="Try again"
                 onPress={() => setMediaAttempt((attempt) => attempt + 1)}
               />
             ) : null}
@@ -754,8 +749,7 @@ export function ComputerDisplay({
             ) : null}
           </View>
         ) : null}
-      </Animated.View>
-      {banner.row}
+      </View>
     </View>
   );
   if (bar === undefined) return stage;

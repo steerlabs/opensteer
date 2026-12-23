@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { SubagentCache } from "../host/subagent-model.js";
 import { runningNow, sameRunningNow, type RunningNow } from "../host/subagent-now.js";
@@ -51,4 +51,33 @@ export function useRunningNow(
     };
   }, [entries, reachable, requests, threadId, workers]);
   return useHostSelector(hostClient, select, sameRunningNow);
+}
+
+const outputEveryMs = 2_000;
+
+/** The latest output of what `threadId` left running, read while someone looks; null stops. */
+export function useBackgroundOutput(
+  hostClient: Pick<HostClient, "readBackgroundWork">,
+  threadId: string | null,
+): ReadonlyMap<string, string> | null {
+  const [output, setOutput] = useState<ReadonlyMap<string, string> | null>(null);
+  useEffect(() => {
+    if (threadId === null) return;
+    const lifetime = new AbortController();
+    const read = async (): Promise<void> => {
+      // A read that fails says nothing new; the next one may.
+      await hostClient
+        .readBackgroundWork(threadId, lifetime.signal)
+        .then(setOutput, () => undefined);
+      if (!lifetime.signal.aborted) timer = setTimeout(read, outputEveryMs);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void read();
+    return () => {
+      lifetime.abort();
+      clearTimeout(timer);
+      setOutput(null);
+    };
+  }, [hostClient, threadId]);
+  return output;
 }

@@ -90,7 +90,6 @@ export interface ClientSyncStateTable {
   lastCommitAt: Timestamp;
   resourceRevisions: Generated<DurablePersonalResourceRevisions>;
   pendingRequestCount: Generated<number>;
-  needsYouCount: Generated<number>;
   unreadTaskCount: Generated<number>;
   /** The commit that last changed the pending Requests or what their list shows. */
   pendingRequestsRevision: Generated<string>;

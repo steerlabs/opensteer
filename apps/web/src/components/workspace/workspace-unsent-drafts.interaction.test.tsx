@@ -17,6 +17,7 @@ import {
   root,
   setRoot,
   until,
+  watchStarts,
   write,
 } from "./workspace.interaction.test-support.js";
 import { composerText } from "../composer-editor.test-support.js";
@@ -88,7 +89,7 @@ async function discardFromRow(threadId: string) {
   );
   if (!discard) throw new Error("The row offers no Discard draft.");
   await click(discard);
-  await until("The discard never offered to take it back", () => element(".toast__action"));
+  await until("The discard never offered to take it back", () => element(".pop-up__action"));
 }
 
 async function remount(path: string, sameHost = false) {
@@ -145,22 +146,35 @@ describe("what a person has written and not sent", () => {
     expect(composerText(field())).toBe("Plan the workshop");
   });
 
-  it("shows the safe refusal in the composer when the Host refuses a new task", async () => {
-    await mounted("/");
-    vi.spyOn(client, "createThread").mockRejectedValue(
-      new HostClientRequestError({
+  it("keeps a refused new task on Home with its reason, and Edit brings all of it back", async () => {
+    await mounted("/?folder=/Users/person/Clients/acme");
+    const create = watchStarts(async () => {
+      throw new HostClientRequestError({
         code: "forbidden",
         message: "This folder is on another computer.",
         status: 403,
-      }),
-    );
+      });
+    });
     await write(field(), "Start over there");
     await click(element(".composer__send"));
 
-    await until("The refusal was never shown in the composer", () =>
-      expect(element(".composer__error").textContent).toBe("Not started. You don't have access."),
-    );
-    expect(composerText(field())).toBe("Start over there");
+    const held = await until("The refused task never stood on Home", () => {
+      const starts = element(".tasks-home__starts");
+      expect(starts.textContent).toContain("Start over there");
+      expect(starts.textContent).toContain("You don't have access.");
+      return starts;
+    });
+    // The composer is free for the next one, and nothing asks twice.
+    expect(composerText(field())).toBe("");
+    expect(create).toHaveBeenCalledOnce();
+
+    await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
+    await until("Edit never brought the words back", () => {
+      expect(composerText(field())).toBe("Start over there");
+      // The row goes once the draft that took its words is saved.
+      expect(document.querySelector(".tasks-home__starts")).toBeNull();
+    });
+    expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
   });
 
   it("removes the draft once it starts a task", async () => {
@@ -202,46 +216,16 @@ describe("what a person has written and not sent", () => {
       element(`.side-task[data-thread-id="${first}"]`).querySelector(".side-unsent"),
     ).toBeNull();
 
-    await click(element(".toast__action"));
+    await click(element(".pop-up__action"));
     await saved("Maybe not");
     await openTask(first);
     expect(composerText(field())).toBe("Maybe not");
   });
 
-  it("returns a task refused after leaving to its own draft, and says why there", async () => {
+  it("shows a task refused after leaving on the next visit to Home, beside newer words", async () => {
     await mounted("/");
     const refused = deferred<void>();
-    vi.spyOn(client, "createThread").mockImplementation(async () => {
-      await refused.promise;
-      throw new HostClientRequestError({
-        code: "forbidden",
-        message: "That is not allowed here.",
-        status: 403,
-      });
-    });
-    await write(field(), "Do the thing");
-    await click(element(".composer__send"));
-    await openTask(firstTaskId());
-
-    await act(async () => {
-      refused.resolve();
-    });
-    // Away from it, the refusal is kept with the draft it came from.
-    await until("The refusal was never handed back to its draft", () =>
-      expect(savedDrafts().some((key) => composerDrafts.read(key)?.refusal !== undefined)).toBe(
-        true,
-      ),
-    );
-
-    await back();
-    expect(composerText(field())).toBe("Do the thing");
-    expect(element(".composer__error").textContent).toBe("Not started. You don't have access.");
-  });
-
-  it("hands a refused task to the draft reopened before the answer came", async () => {
-    await mounted("/");
-    const refused = deferred<void>();
-    const create = vi.spyOn(client, "createThread").mockImplementation(async () => {
+    watchStarts(async () => {
       await refused.promise;
       throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
     });
@@ -249,22 +233,20 @@ describe("what a person has written and not sent", () => {
     await click(element(".composer__send"));
     await openTask(firstTaskId());
     await back();
-    expect(composerText(field())).toBe("Do the thing");
-
-    await act(async () => {
-      refused.resolve();
-      await create.mock.results[0]!.value.catch(() => undefined);
-    });
-    // The open draft takes the refusal: it says so, with its words as they were.
-    await until("The reopened draft never took the refusal", () =>
-      expect(element(".composer__error").textContent).toBe("Not started. You don't have access."),
+    await write(field(), "Something else");
+    await act(async () => refused.resolve());
+    await until("The refusal was never said", () =>
+      expect(element(".tasks-home__starts").textContent).toMatch(/Do the thing.*access/u),
     );
-    expect(composerText(field())).toBe("Do the thing");
-    await saved("Do the thing");
+    expect(composerText(field())).toBe("Something else");
 
+    await saved("Something else");
     const { path, search } = place();
     await remount(`${path}${search}`, true);
-    expect(composerText(field())).toBe("Do the thing");
+    await until("The refused task was gone after a reload", () =>
+      expect(element(".tasks-home__starts").textContent).toContain("Do the thing"),
+    );
+    expect(composerText(field())).toBe("Something else");
   });
 
   it("finishes an upload after leaving, and the file is there on return", async () => {

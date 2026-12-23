@@ -5,7 +5,12 @@ import {
   StreamableHTTPClientTransport,
   type Transport,
 } from "../apps/host/src/mcp/mcp-sdk-client.test-support.js";
-import { hiddenTargetMessage, type AgentGrant } from "../packages/core/src/index.js";
+import {
+  hiddenTargetMessage,
+  ModelSelectionSchema,
+  type AgentGrant,
+  type ThreadId,
+} from "../packages/core/src/index.js";
 import { AgentConnectionStore } from "../packages/database/src/index.js";
 import {
   connectionCredentialPrefix,
@@ -21,7 +26,7 @@ import {
   type PrivateMachineHost,
   waitForExecute,
 } from "../apps/host/src/runtime/private-machine-host.test-support.js";
-import { testRpcData, testRpcRequest } from "../apps/host/src/server/test-host-api-request.js";
+import { testRpcRequest } from "../apps/host/src/server/test-host-api-request.js";
 
 /**
  * The refusals on the task path, on a real Home: its own runtime, store and HTTP mapping, and
@@ -31,13 +36,17 @@ import { testRpcData, testRpcRequest } from "../apps/host/src/server/test-host-a
  */
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
 const missingTask = () => `thr_${randomUUID()}`;
-const model = { modelId: "gpt-5.6-sol", options: { effort: "low" }, providerId: "openai" };
+const model = ModelSelectionSchema.parse({
+  modelId: "gpt-5.6-sol",
+  options: { effort: "low" },
+  providerId: "openai",
+});
 
 integration("the task path's refusals on a real Home", () => {
   let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
   let host: PrivateMachineHost;
   let caller: CallerMachine;
-  let ownerTask: string;
+  let ownerTask: ThreadId;
   const clients: Client[] = [];
 
   beforeAll(async () => {
@@ -47,20 +56,14 @@ integration("the task path's refusals on a real Home", () => {
       name: "Studio Mac",
       token: host.hostingRunnerEnrollmentToken,
     });
-    const created = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        environmentId: caller.environmentId,
-        harnessInstanceId: caller.harnessInstanceId,
-        idempotencyKey: "owner-task",
-        modelSelection: model,
-        title: "The person's own task",
-        type: "thread.create",
-      },
-      { headers: host.ownerHeaders },
-    );
-    if (created.type !== "thread.create") throw new Error("Thread command mismatch.");
+    const created = await host.store.createThread({
+      createdBy: host.ownerId,
+      environmentId: caller.environmentId,
+      harnessInstanceId: caller.harnessInstanceId,
+      idempotencyKey: "owner-task",
+      modelSelection: model,
+      title: "The person's own task",
+    });
     ownerTask = created.thread.id;
   }, 60_000);
   afterAll(async () => {
@@ -161,14 +164,14 @@ integration("the task path's refusals on a real Home", () => {
     {
       what: "start a task under a parent that does not exist",
       command: () => ({
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId: caller.harnessInstanceId, modelSelection: model },
         environmentId: caller.environmentId,
-        harnessInstanceId: caller.harnessInstanceId,
-        modelSelection: model,
         parentThreadId: missingTask(),
         title: "A child",
       }),
-      answer: refused(404, "not_found", "Parent task not found"),
+      answer: refused(404, "not_found", "Task not found"),
     },
     {
       what: "send a browser page to a task that does not exist",
@@ -294,22 +297,49 @@ integration("the task path's refusals on a real Home", () => {
   });
 
   // Last: it needs the task's computer gone.
-  it("you: change a task's AI engine, keeping its conversation, while its computer is away", async () => {
+  it("you: choose another AI account while the computer is away without starting a session", async () => {
+    const catalog = await host.store.getHarnessCatalog(
+      caller.environmentId,
+      caller.harnessInstanceId,
+    );
+    if (catalog?.status !== "ready") throw new Error("Expected the caller's saved catalog");
     await caller.close();
+    const account = await host.store.createHarnessInstance({
+      config: {},
+      driverKind: catalog.driverKind,
+      enabled: true,
+      environmentId: caller.environmentId,
+      name: "Second account",
+      stateKind: "isolated",
+    });
+    await host.store.recordHarnessCatalogs({
+      catalogs: [{ ...catalog, harnessInstanceId: account.id }],
+      environmentId: caller.environmentId,
+      expectedRevisions: new Map([[account.id, account.runtimeRevision]]),
+    });
+    const sessions = () =>
+      host.store.database
+        .selectFrom("providerSessions")
+        .select(["id", "harnessInstanceId", "active"])
+        .where("threadId", "=", ownerTask)
+        .execute();
+    const before = await sessions();
+    expect(before).toEqual([
+      { id: expect.any(String), harnessInstanceId: caller.harnessInstanceId, active: true },
+    ]);
+    const nextModel = { ...model, options: { effort: "medium" } };
     expect(
       await person({
         type: "thread.execution.update",
         threadId: ownerTask,
-        harnessInstanceId: caller.harnessInstanceId,
-        modelSelection: model,
-        continuation: { expectedProviderSessionId: null },
+        harnessInstanceId: account.id,
+        modelSelection: nextModel,
       }),
-    ).toEqual(
-      refused(
-        409,
-        "conflict",
-        "Update Opensteer on that computer before changing this conversation’s AI engine",
-      ),
-    );
+    ).toMatchObject({ status: 200, body: { ok: true } });
+    expect(await host.store.getThreadForOwner(ownerTask, host.ownerId)).toMatchObject({
+      harnessInstanceId: account.id,
+      modelSelection: nextModel,
+    });
+    expect(await sessions()).toEqual(before);
   });
 });

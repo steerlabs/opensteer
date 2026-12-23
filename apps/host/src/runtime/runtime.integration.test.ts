@@ -283,20 +283,14 @@ integration("Host vertical slice", () => {
     );
     const harnessInstanceId = harness.id;
 
-    const threadResult = await testRpcData(
-      origin,
-      "commands.dispatch",
-      {
-        environmentId,
-        harnessInstanceId,
-        idempotencyKey: "thread-1",
-        modelSelection: testModelSelection,
-        title: "Do the work",
-        type: "thread.create",
-      },
-      { headers: authorization(accessToken) },
-    );
-    if (threadResult.type !== "thread.create") throw new Error("Thread command mismatch.");
+    const threadResult = await runtime.store.createThread({
+      createdBy: bootstrap.session.user.id,
+      environmentId,
+      harnessInstanceId,
+      idempotencyKey: "thread-1",
+      modelSelection: testModelSelection,
+      title: "Do the work",
+    });
     const threadId = threadResult.thread.id;
     expect(threadResult.thread.accessMode).toBe("full-access");
     const accessModeUpdate = await testRpcData(
@@ -1237,11 +1231,11 @@ integration("Host vertical slice", () => {
       "commands.dispatch",
       {
         environmentId,
-        harnessInstanceId: codexHarness.id,
         idempotencyKey: "placement-codex-unavailable",
-        modelSelection: testModelSelection,
         title: "Must not be created",
-        type: "thread.create",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        execution: { harnessInstanceId: codexHarness.id, modelSelection: testModelSelection },
       },
       { headers: authorization(accessToken) },
     );
@@ -1263,25 +1257,12 @@ integration("Host vertical slice", () => {
     const hiddenBrowserId = createBrowserSessionId();
     const createBody = {
       environmentId,
-      harnessInstanceId: claudeHarness.id,
-      modelSelection: { modelId: "sonnet", options: {}, providerId: "anthropic" },
+      execution: {
+        harnessInstanceId: claudeHarness.id,
+        modelSelection: { modelId: "sonnet", options: {}, providerId: "anthropic" },
+      },
       title: "Pinned to Claude on Main",
     };
-    const created = await testRpcData(
-      origin,
-      "commands.dispatch",
-      {
-        ...createBody,
-        idempotencyKey: "placement-claude",
-        type: "thread.create",
-      },
-      { headers: authorization(accessToken) },
-    );
-    if (created.type !== "thread.create") throw new Error("Thread command mismatch.");
-    expect(created).toMatchObject({
-      thread: { environmentId, harnessInstanceId: claudeHarness.id },
-      wasDuplicate: false,
-    });
     const page = (sessionId: string) => ({
       sessionId,
       tabId: "page-chosen",
@@ -1289,38 +1270,36 @@ integration("Host vertical slice", () => {
       type: "browser-page" as const,
       url: "https://shop.example/cart?item=42",
     });
-    // A page names only a browser its sender can see; otherwise nothing is sent.
+    const startCommand = (sessionId: string) => ({
+      ...createBody,
+      type: "thread.start" as const,
+      idempotencyKey: "placement-claude",
+      content: [page(sessionId), { text: "Compare with this", type: "text" as const }],
+    });
+    // A page names only a browser its sender can see; otherwise the whole start rolls back.
     const hiddenPage = await testRpcRequest(
       origin,
       "commands.dispatch",
-      {
-        content: [page(hiddenBrowserId), { text: "Compare with this", type: "text" }],
-        idempotencyKey: "first-message-hidden-page",
-        threadId: created.thread.id,
-        type: "thread.sendMessage",
-      },
+      startCommand(hiddenBrowserId),
       { headers: authorization(accessToken) },
     );
     expect(hiddenPage.status).toBe(403);
     await expect(hiddenPage.json()).resolves.toMatchObject({
       error: { message: expect.stringContaining("which you can no longer see") },
     });
-    expect(
-      (await runtime.store.readThreadForOwner(created.thread.id, ownerId, 10))?.messages,
-    ).toEqual([]);
-    const sent = await testRpcData(
+    expect(await runtime.store.hasAcceptedThreadInput(ownerId, "placement-claude")).toBe(false);
+    const created = await testRpcData(
       origin,
       "commands.dispatch",
-      {
-        content: [page(selectedBrowserId), { text: "Compare with this", type: "text" }],
-        idempotencyKey: "first-message-page",
-        threadId: created.thread.id,
-        type: "thread.sendMessage",
-      },
+      startCommand(selectedBrowserId),
       { headers: authorization(accessToken) },
     );
-    if (sent.type !== "thread.sendMessage") throw new Error("Send command mismatch.");
-    expect(sent.message.content[0]).toEqual(page(selectedBrowserId));
+    if (created.type !== "thread.start") throw new Error("Thread command mismatch.");
+    expect(created).toMatchObject({
+      thread: { environmentId, harnessInstanceId: claudeHarness.id },
+      wasDuplicate: false,
+    });
+    expect(created.message.content[0]).toEqual(page(selectedBrowserId));
     const associated = await testRpcData(
       origin,
       "thread.browserUsage.get",
@@ -1361,11 +1340,7 @@ integration("Host vertical slice", () => {
     const exactRetry = await testRpcRequest(
       origin,
       "commands.dispatch",
-      {
-        ...createBody,
-        idempotencyKey: "placement-claude",
-        type: "thread.create",
-      },
+      startCommand(selectedBrowserId),
       { headers: authorization(accessToken) },
     );
     expect(exactRetry.status).toBe(200);
@@ -1385,7 +1360,7 @@ integration("Host vertical slice", () => {
             hiddenPageSentNoMessage: true,
             selectedBrowserId,
             hiddenBrowserId,
-            firstMessageContent: sent.message.content,
+            firstMessageContent: created.message.content,
             exactReplayAfterRunnerDisconnectStatus: exactRetry.status,
             conversation: associated,
           },

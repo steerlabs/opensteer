@@ -38,6 +38,7 @@ import { outcomeWords, runAction } from "./use-action.js";
 import { ActionNote } from "./action-rows.js";
 import { useOptionalShell, useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 export type PasswordSignInRequestClient = Pick<HostClient, "connection" | "dispatch" | "rpc">;
 
@@ -323,19 +324,17 @@ export function PasswordSignInRequestBody({
         </p>
       ) : null}
       {signIn.readError ? (
-        <div className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{signIn.readError}</span>
           <button className="btn btn--small" onClick={signIn.retry} type="button">
             Try again
           </button>
-        </div>
+        </InlineFailure>
       ) : null}
       {error ? (
-        <p className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{error}</span>
-        </p>
+        </InlineFailure>
       ) : null}
       <div className="action-buttons">
         {authorized || stage === "gone" ? null : (

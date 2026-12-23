@@ -1,4 +1,4 @@
-import { parseMobileNeedsYouDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
+import { parseMobileAskDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
 import { z } from "zod";
 
 /**
@@ -25,6 +25,15 @@ export function notificationThread(payload: NotificationData) {
   return deepLink === null ? null : parseMobileThreadDeepLink(deepLink);
 }
 
+/** The Home a notification is from; null when its link cannot be read. */
+function notificationDeploymentId(payload: NotificationData): string | null {
+  const deepLink = notificationDeepLink(payload);
+  if (deepLink === null) return null;
+  return (
+    (parseMobileThreadDeepLink(deepLink) ?? parseMobileAskDeepLink(deepLink))?.deploymentId ?? null
+  );
+}
+
 /** What the person is looking at right now: a task, or a connected agent's view. */
 export type VisibleView =
   | { readonly kind: "task"; readonly deploymentId: string; readonly threadId: string }
@@ -34,7 +43,7 @@ export type VisibleView =
       readonly connectionId: string;
       /**
        * Which agent asked a Request, as the phone holds it now (null when it holds no such ask):
-       * an agent's alert comes with Needs you's link, which names its Request and not who asked.
+       * an agent's alert comes with a link that names its Request and not who asked.
        */
       readonly askedBy: (requestId: string) => string | null;
     };
@@ -58,7 +67,7 @@ export function sameView(left: VisibleView, right: VisibleView): boolean {
 
 /**
  * Whether a notification is news of `view`. A task's names the task in its link. A connected
- * agent's ask comes with Needs you's link naming its Request, which the view says is its own or
+ * agent's ask comes with a link naming its Request, which the view says is its own or
  * not (`askedBy`); an ask the phone does not hold yet is news of no view.
  */
 export function notificationAbout(payload: NotificationData, view: VisibleView): boolean {
@@ -73,11 +82,11 @@ export function notificationAbout(payload: NotificationData, view: VisibleView):
     }
     case "agent": {
       const deepLink = notificationDeepLink(payload);
-      const needsYou = deepLink === null ? null : parseMobileNeedsYouDeepLink(deepLink);
+      const ask = deepLink === null ? null : parseMobileAskDeepLink(deepLink);
       return (
-        needsYou?.requestId !== undefined &&
-        needsYou.deploymentId === view.deploymentId &&
-        view.askedBy(needsYou.requestId) === view.connectionId
+        ask?.requestId !== undefined &&
+        ask.deploymentId === view.deploymentId &&
+        view.askedBy(ask.requestId) === view.connectionId
       );
     }
   }
@@ -89,7 +98,8 @@ export function notificationAbout(payload: NotificationData, view: VisibleView):
  * Telling somebody about the thing they are watching arrive is noise, so it is
  * delivered silently and left in the list. That takes both facts: the view is
  * on screen *and* the screen is showing its latest activity — somebody reading
- * back through older messages did not see this one. Anything the destination
+ * back through older messages did not see this one. News of the Home whose own
+ * pop-ups are on screen (`toldBy`) is said there. Anything the destination
  * cannot be read from is presented, because suppressing a notification this app
  * failed to understand would hide it for no reason anybody could discover.
  */
@@ -97,7 +107,9 @@ export function shouldPresentNotification(
   payload: NotificationData,
   visible: VisibleView | null,
   atLatest: boolean,
+  toldBy: string | null = null,
 ): boolean {
+  if (toldBy !== null && notificationDeploymentId(payload) === toldBy) return false;
   return visible === null || !atLatest || !notificationAbout(payload, visible);
 }
 

@@ -6,7 +6,7 @@ import {
 } from "@opensteer/client/connections";
 import {
   clientDisplayName,
-  clientIssueActions,
+  feedbackActions,
   mainComputerAwayFor,
   presentClientIssue,
   presentConnectionDetail,
@@ -112,19 +112,17 @@ function pillAction(
     case "retry":
       return where === "pill"
         ? {
-            label: clientIssueActions.retry,
+            label: feedbackActions.tryAgain,
             accessibilityLabel: "Try connecting now",
             onPress: () => source.connection.retry(),
           }
-        : { label: clientIssueActions.tryNow, onPress: () => source.connection.retry() };
+        : { label: feedbackActions.tryAgain, onPress: () => source.connection.retry() };
     case "sign-in":
-      return source.onSignIn
-        ? { label: clientIssueActions.signIn, onPress: source.onSignIn }
-        : null;
+      return source.onSignIn ? { label: feedbackActions.signIn, onPress: source.onSignIn } : null;
     case "update":
       return appUpdate.primary;
     case "reload":
-      return { label: clientIssueActions.reload, onPress: () => window.location.reload() };
+      return { label: feedbackActions.reload, onPress: () => window.location.reload() };
     default:
       return null;
   }
@@ -494,7 +492,7 @@ function GateFor({
     return (
       <ConnectionGate
         detail=""
-        primary={{ label: clientIssueActions.tryAgain, onPress: options.failed.onRetry }}
+        primary={{ label: feedbackActions.tryAgain, onPress: options.failed.onRetry }}
         scope={options.scope}
         secondary={back}
         stateKey="read-failed"
@@ -517,16 +515,16 @@ function GateFor({
   const primary: ConnectionGateButton | null =
     said.action === "retry"
       ? {
-          label: clientIssueActions.tryAgain,
+          label: feedbackActions.tryAgain,
           onPress: () => connection.retry(),
           busy: state.trying,
         }
       : said.action === "sign-in" && options.onSignIn
-        ? { label: clientIssueActions.signIn, onPress: options.onSignIn }
+        ? { label: feedbackActions.signIn, onPress: options.onSignIn }
         : said.action === "update"
           ? appUpdate.primary
           : said.action === "reload"
-            ? { label: clientIssueActions.reload, onPress: () => window.location.reload() }
+            ? { label: feedbackActions.reload, onPress: () => window.location.reload() }
             : null;
   const asleep =
     state.issue?.code === "connection" &&

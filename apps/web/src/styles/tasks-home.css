@@ -128,6 +128,13 @@
   }
 }
 
+/* New tasks still on this device, over the composer that wrote them. */
+.tasks-home__starts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
 .tasks-home__hero {
   display: flex;
   flex-direction: column;
@@ -153,15 +160,6 @@
   .tasks-home__hero :is(.hero__title, .hero__subtitle) {
     text-align: start;
   }
-}
-
-.task-wake {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-8);
-  margin-bottom: var(--space-8);
-  font-size: var(--text-sm);
 }
 
 /* ---- Where a new task goes ----

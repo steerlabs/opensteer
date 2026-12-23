@@ -51,8 +51,9 @@ export const AutomaticModelRankSchema = z.discriminatedUnion("kind", [
     modelId: ModelSelectionSchema.shape.modelId,
     effort: ModelEffortSchema,
   }),
+  // The account's own small model, or the one it recommends: no id here to go out of date.
   z.strictObject({
-    kind: z.literal("catalog-light"),
+    kind: z.enum(["catalog-light", "catalog-default"]),
     driverKind: HarnessIdSchema,
     effort: ModelEffortSchema,
   }),
@@ -88,7 +89,7 @@ export const automaticModelDefaults: Readonly<
   // The light pass decides what interrupts the person, so it reasons harder than naming.
   light: recommendedLight("high"),
   deep: [
-    ...fixed("claude", "anthropic", ["claude-opus-5-5"], "high"),
+    { kind: "catalog-default", driverKind: HarnessIdSchema.parse("claude"), effort: "high" },
     ...fixed("codex", "openai", ["gpt-6.1-sol", "gpt-6-sol"], "high"),
     ...fixed("cursor", "xai", ["composer-2.5", "composer-2"], "high"),
   ],

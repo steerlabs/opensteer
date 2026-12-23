@@ -372,10 +372,10 @@ describe("computerStatus", () => {
     expect(
       computerStatus(machine({ lastSeenAt: "2026-09-13T09:00:00.000Z", status: "offline" }), now),
     ).toEqual({
-      label: "Offline · seen 3h",
+      label: "Asleep · seen 3h",
       tone: "offline",
     });
-    expect(computerStatus(machine(), now)).toEqual({ label: "Online", tone: "online" });
+    expect(computerStatus(machine(), now)).toEqual({ label: "Awake", tone: "online" });
   });
 });
 

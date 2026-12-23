@@ -542,10 +542,9 @@ describe("approving a sign-in", () => {
     expect(container.querySelector(".agent-consent__expected")?.textContent).toBe(
       "You started connecting Claude a moment ago.",
     );
-    expect(container.querySelector(".agent-consent__warning")).toBeNull();
     // Expected or not, it still needs the code.
     expect(container.querySelector("#agent-consent-code")).not.toBeNull();
-    expect(container.querySelector(".notice--warn")).toBeNull();
+    expect(container.querySelector(".notice--caution")).toBeNull();
   });
 
   it("warns when two sign-ins say they are the same agent, and goes by the code", async () => {
@@ -558,16 +557,16 @@ describe("approving a sign-in", () => {
     host.arriveSignIn({ consent: claudeSignIn(signIn), code: "482913" });
     host.arriveSignIn({ consent: claudeSignIn("p".repeat(43)), code: "137904" });
     const container = await render(<McpAuthorization client={host} requestId={signIn} />, (page) =>
-      Boolean(page.querySelector(".notice--warn")),
-    );
-    expect(container.querySelector(".notice--warn")?.textContent).toBe(
-      "2 sign-ins for Claude are waiting. Enter the code shown where you started.",
+      Boolean(page.querySelector(".notice--caution")),
     );
     // Neither is the one the person chose: with two, a card that looks right proves nothing.
     expect(container.querySelector(".agent-consent__expected")).toBeNull();
-    expect(container.querySelector(".agent-consent__warning")?.textContent).toBe(
+    expect(
+      [...container.querySelectorAll(".notice--caution")].map((notice) => notice.textContent),
+    ).toEqual([
       "You didn’t start connecting Claude from Opensteer. Only allow it if you started it yourself.",
-    );
+      "2 sign-ins for Claude are waiting. Enter the code shown where you started.",
+    ]);
   });
 });
 

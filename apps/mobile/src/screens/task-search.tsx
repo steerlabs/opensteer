@@ -36,10 +36,16 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
     [deploymentId, navigation],
   );
   const openTask = useCallback(
-    (threadId: string): void => {
+    (threadId: string, messageId?: string): void => {
       // Otherwise iOS restores the first responder over the results when we come back.
       Keyboard.dismiss();
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
+      navigation.dispatch(
+        StackActions.push("Thread", {
+          deploymentId,
+          threadId,
+          ...(messageId ? { messageId } : {}),
+        }),
+      );
     },
     [deploymentId, navigation],
   );

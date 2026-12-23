@@ -57,16 +57,15 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     if (catalog.status !== "ready") throw new Error("The test engine is unavailable.");
     const model = catalog.models[0];
     if (!model) throw new Error("The test engine has no model.");
-    const task = await stack.api["commands.dispatch"]({
-      type: "thread.create",
+    const task = await stack.host.store.createThread({
+      createdBy: (await stack.host.store.firstUser())!.id,
       environmentId: stack.environmentId,
       harnessInstanceId: stack.harnessInstanceId,
       modelSelection: { modelId: model.modelId, providerId: model.providerId, options: {} },
       idempotencyKey: randomUUID(),
       title: "CDP renewal",
     });
-    if (!task.ok || task.data.type !== "thread.create") throw new Error(JSON.stringify(task));
-    const threadId = task.data.thread.id;
+    const threadId = task.thread.id;
     const started = await stack.api["commands.dispatch"]({
       type: "thread.sendMessage",
       threadId,
@@ -233,16 +232,15 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           accessHash: randomBytes(32).toString("hex"),
         }),
       ).toBe(true);
-      const task = await stack.api["commands.dispatch"]({
-        type: "thread.create",
+      const task = await stack.host.store.createThread({
+        createdBy: (await stack.host.store.firstUser())!.id,
         environmentId: stack.environmentId,
         harnessInstanceId: stack.harnessInstanceId,
         modelSelection: { modelId, providerId, options: {} },
         idempotencyKey: randomUUID(),
         title: scope,
       });
-      if (!task.ok || task.data.type !== "thread.create") throw new Error(JSON.stringify(task));
-      const threadId = task.data.thread.id;
+      const threadId = task.thread.id;
       await store.database
         .updateTable("threads")
         .set({ originConnectionId: connection.id, accessMode: "full-access" })
@@ -820,16 +818,15 @@ async function createTask(stack: PersonalRuntime, title: string) {
   const catalog = stack.initialCatalog;
   if (catalog.status !== "ready" || !catalog.models[0]) throw new Error("No fixture model.");
   const { modelId, providerId } = catalog.models[0];
-  const task = await stack.api["commands.dispatch"]({
-    type: "thread.create",
+  const task = await stack.host.store.createThread({
+    createdBy: (await stack.host.store.firstUser())!.id,
     environmentId: stack.environmentId,
     harnessInstanceId: stack.harnessInstanceId,
     modelSelection: { modelId, providerId, options: {} },
     idempotencyKey: randomUUID(),
     title,
   });
-  if (!task.ok || task.data.type !== "thread.create") throw new Error(JSON.stringify(task));
-  return task.data.thread.id;
+  return task.thread.id;
 }
 
 async function startBrowserHome() {

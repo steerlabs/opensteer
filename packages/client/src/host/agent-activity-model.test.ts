@@ -598,6 +598,38 @@ describe("a reply that a message joined", () => {
     );
     expect(composing).toEqual([false, true]);
   });
+
+  // The agent is told, in words meant for it, that its Run was cut off: never its own words.
+  it("keeps Opensteer's note to the agent out of the reply it carries on", () => {
+    const ask = input({ runId: "run-a" });
+    const before = command("sleep", { state: "stopped" });
+    const note = message({
+      author: { cause: "run-recovery", kind: "platform" },
+      messageKind: "continuation",
+    });
+    const reply = message();
+    const recovered = run({ replyMessageId: reply.id, status: "completed" });
+    const groups = groupTranscriptEntries([ask, recovered, before, note, reply]);
+    expect(shape(groups)).toEqual([
+      `message:${ask.id}`,
+      { key: "turn:run:run-a", reply: null, run: null, work: [before.id] },
+      `message:${note.id}`,
+      { key: `turn:${reply.id}`, reply: reply.id, run: "completed", work: [reply.id] },
+    ]);
+  });
+
+  it("starts a Run on Opensteer's note when that is what woke it", () => {
+    const note = message({
+      author: { cause: "usage-limit-recovery", kind: "platform" },
+      messageKind: "continuation",
+    });
+    const reply = message();
+    const woken = run({ replyMessageId: reply.id, status: "completed" });
+    const [first, turn] = groupTranscriptEntries([note, woken, reply]);
+    expect(first).toMatchObject({ entry: { id: note.id }, kind: "message" });
+    expect(first).not.toHaveProperty("joinedRun");
+    expect(turn).toMatchObject({ kind: "turn", turn: { reply: { id: reply.id } } });
+  });
 });
 
 /*
@@ -1981,8 +2013,10 @@ describe("toolPresentation", () => {
       label: "Edited report.py",
       paths: ["src/report.py"],
     });
-    expect(toolBody(write).argumentsText.length).toBeLessThanOrEqual(20_001);
-    expect(toolBody(write).argumentsText).toContain('"file_path": "src/report.py"');
+    expect(toolBody(write)).toMatchObject({
+      argumentsText: "",
+      files: [{ path: "src/report.py", removed: 0 }],
+    });
 
     const integration = tool({
       arguments: createToolArguments({
@@ -2565,6 +2599,7 @@ describe("integration gateway steps", () => {
             running: "Output so far",
             stopped: "Output before it stopped",
           }[state],
+          files: [],
           summary: "",
         });
       }
@@ -2929,14 +2964,10 @@ describe("task replies", () => {
       const [progress] = readTurns([...launch, returnRun, update]);
       expect(turnWords(progress!)).toEqual([update]);
     }
-    const [newWork] = readTurns([...launch, command("build"), returnRun, answer]);
+    const [newWork] = readTurns([...launch, command("build"), command("test"), returnRun, answer]);
     expect(turnWords(newWork!)).toEqual([answer]);
-    const [ordinary] = readTurns([
-      ...launch,
-      returnRun,
-      { ...answer, body: "What should I do next?" },
-    ]);
-    expect(turnWords(ordinary!)).toEqual([{ ...answer, body: "What should I do next?" }]);
+    const question = { ...answer, body: "What should I do next?" };
+    expect(turnWords(readTurns([...launch, returnRun, question])[0]!)).toEqual([report, question]);
   });
 
   it("pins file, page and place messages when opening long work, with the recorded reply last", () => {
@@ -3092,8 +3123,11 @@ describe("task replies", () => {
     ]);
     expect(turnWords(turn!)).toEqual([report, done]);
     expect(turn!.answerId).toBe(done.id);
-    const [newWork] = readTurns([run({ replyMessageId: done.id }), report, command("build"), done]);
-    expect(turnWords(newWork!)).toEqual([done]);
+    const after = (...work: ReturnType<typeof command>[]) =>
+      turnWords(readTurns([run({ replyMessageId: done.id }), report, ...work, done])[0]!);
+    expect(after(command("build"))).toEqual([report, done]);
+    expect(after(command("build"), command("test"))).toEqual([done]);
+    expect(after({ ...command("build"), deferredWork: { itemCount: 13 } })).toEqual([done]);
   });
 
   it("opens the latest interrupted run, respects manual choices and folds it when another run starts", () => {
@@ -3309,7 +3343,7 @@ describe("threadWatch", () => {
         thread: { ...thread, status: "idle" },
         waitingRequests: [asked],
       }),
-    ).toEqual({ kind: "needs-you", runId: null, stopping: false });
+    ).toEqual({ kind: "asking", runId: null, stopping: false });
   });
 
   it("keeps the Run a question waits in, so the row can stop it as well as answer", () => {
@@ -3320,7 +3354,7 @@ describe("threadWatch", () => {
         thread: { ...thread, status: "waiting" },
         waitingRequests: [asked],
       }),
-    ).toEqual({ kind: "needs-you", runId: "run-a", stopping: false });
+    ).toEqual({ kind: "asking", runId: "run-a", stopping: false });
   });
 
   it("says nothing for an idle Thread or another Thread's question", () => {
@@ -3837,7 +3871,7 @@ describe("multi-answer retention on settled turns", () => {
     }
   });
 
-  it("limits thin-sign-off heuristic to completed runs and ignores previewTruncated", () => {
+  it("keeps the answer before a sign-off however the run ended or was joined, and ignores previewTruncated", () => {
     const longFirst = message({ id: "m1", body: longAnswer });
     const tabClose = tool({ tool: { name: "tab_close", namespace: "opensteer" } });
     const thinTail = message({ id: "m2", body: "Closed the tab." });
@@ -3856,7 +3890,19 @@ describe("multi-answer retention on settled turns", () => {
       tabClose,
       thinTail,
     ]);
-    expect(interrupted?.kind === "turn" && (interrupted.turn.answers ?? [])).toEqual([]);
+    expect(interrupted?.kind === "turn" && interrupted.turn.answers).toEqual([longFirst]);
+
+    // A message that joined the run splits it: what stood above it still shows its answer.
+    const reply = message({ id: "m4", body: "Checked mobile too." });
+    const [beforeSteer] = groupTranscriptEntries([
+      run({ status: "completed", replyMessageId: reply.id }),
+      longFirst,
+      tabClose,
+      thinTail,
+      input({ id: "u2", body: "Also check mobile." }),
+      reply,
+    ]);
+    expect(beforeSteer?.kind === "turn" && beforeSteer.turn.answers).toEqual([longFirst]);
 
     // previewTruncated alone never promotes a tiny reply like "See this page."
     const tinyTruncated = message({

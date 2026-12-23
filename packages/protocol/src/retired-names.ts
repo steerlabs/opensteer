@@ -45,7 +45,7 @@ export const retiredCommandNames = {
   "plugins.schedule.answer": {
     now: "a Request",
     heldWith: ["plugins.schedule.configure", "plugins.schedule.run"],
-    how: "The person answers a schedule's ask in Needs you; see it with opensteer_state, area requests.",
+    how: "The person answers a schedule's ask in its task; see it with opensteer_state, area requests.",
   },
 } as const satisfies Readonly<Record<string, RetiredCommandName>>;
 

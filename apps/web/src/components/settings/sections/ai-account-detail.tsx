@@ -3,6 +3,7 @@ import type { ExecutionPreferences, HarnessAccentColor } from "@opensteer/core";
 import type { HarnessAuthKind, HarnessObservedConnection } from "@opensteer/protocol";
 import {
   signInExpired,
+  updateRequiredWords,
   type AiEngineAccountRow,
   type AiEngineAction,
   type EngineGroup,
@@ -15,7 +16,7 @@ import {
 import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
 import { AccentColorPicker } from "./accent-color-picker.js";
-import { AccountModels, ModelsCard } from "./ai-account-models.js";
+import { AccountModels, ExtraModels, ModelsCard } from "./ai-account-models.js";
 import { engineNeedsNotice, EngineVersion, type EngineStepKind } from "./ai-engine-version.js";
 import { EngineMark } from "./ai-row.js";
 import { UsageWindows } from "./ai-usage.js";
@@ -433,6 +434,9 @@ export function AccountDetail({
       ) : sizes ? (
         <ModelsCard actions={sizes} />
       ) : null}
+      {changeable && client.getSnapshot().messageExecutionAvailable ? (
+        <ExtraModels account={profile} client={client} />
+      ) : null}
     </div>
   );
 }
@@ -646,17 +650,6 @@ function ConfirmStrip({
       </div>
     </div>
   );
-}
-
-/** Which newer models wait on a newer engine, in one sentence. */
-function updateRequiredWords(
-  engineName: string,
-  models: Extract<HarnessCatalog, { status: "ready" }>["updateRequiredModels"],
-): string {
-  const [first] = models;
-  if (models.length === 1 && first)
-    return `${first.displayName} needs ${engineName} ${first.minVersion} or later.`;
-  return `${models.map((model) => model.displayName).join(", ")} need a newer ${engineName}.`;
 }
 
 interface AccountMenuItem {

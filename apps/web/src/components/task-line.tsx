@@ -169,7 +169,7 @@ export function TaskMenu({
   onClose: () => void;
   presentation: AssignmentPresentation;
 }) {
-  const { hostClient, reportActionError, snapshot } = useShell();
+  const { hostClient, reportFailure, snapshot } = useShell();
   const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
   const { review, ask } = useActionReview(hostClient);
@@ -180,7 +180,7 @@ export function TaskMenu({
     try {
       await result;
     } catch (error) {
-      reportActionError(error);
+      reportFailure("stop this task")(error);
     }
   };
   if (review) {

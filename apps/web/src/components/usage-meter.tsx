@@ -1,34 +1,39 @@
-import { currentConnectionUsage, type UsageModelScope } from "@opensteer/client/host";
-import type { HarnessObservedConnection } from "@opensteer/protocol";
+import type { FillTone, PlanLimit } from "@opensteer/client/host";
 
-/**
- * How much of an account's plan is spent, as a bar a glance can read before
- * the words are. Drawn from the window closest to running out, and only while
- * that reading still stands — an elapsed window draws nothing rather than an
- * empty bar that would read as "plenty left".
- */
+/** How full something is, as a bar a glance can read before the words beside it are. */
 export function UsageMeter({
-  connection,
-  model,
-  now = Date.now(),
+  percent,
+  tone,
 }: {
-  readonly connection: HarnessObservedConnection;
-  /** The model this bar is about, when the reader is looking at a route. */
-  readonly model?: UsageModelScope;
-  readonly now?: number;
+  readonly percent: number;
+  readonly tone: FillTone;
 }) {
-  const usage = currentConnectionUsage(connection, now, model);
-  const window = usage?.constrainingWindow;
-  if (!window) return null;
-  const percent = usage.limitReached ? 100 : Math.round(window.usedPercent);
-  const tone = percent >= 95 ? "usage-meter--out" : percent >= 75 ? "usage-meter--low" : "";
   return (
     <span
-      aria-label={`${percent}% of the ${window.label} limit used`}
-      className={tone ? `usage-meter ${tone}` : "usage-meter"}
-      role="img"
+      aria-hidden
+      className={tone === "ok" ? "usage-meter" : `usage-meter usage-meter--${tone}`}
     >
       <span className="usage-meter__fill" style={{ width: `${percent}%` }} />
     </span>
+  );
+}
+
+/** Every limit of an account's plan: how full, and until when. */
+export function PlanLimits({ limits }: { readonly limits: readonly PlanLimit[] }) {
+  return (
+    <dl className="ai-usage">
+      {limits.map(({ label, percent, resets, tone }, index) => (
+        <div className="ai-usage__window" key={`${label}:${index}`}>
+          <dt>{label}</dt>
+          <dd>
+            <UsageMeter percent={percent} tone={tone} />
+            <span className="ai-usage__words">
+              {percent}%<span className="visually-hidden"> used</span>
+              {resets ? ` · resets ${resets}` : null}
+            </span>
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }

@@ -143,7 +143,9 @@ export async function activate(
 }
 
 export function page(host: PersonalRuntime, path = "/", headers?: Record<string, string>) {
-  return fetch(new URL(path, host.hostOrigin), headers ? { headers } : undefined);
+  return fetch(new URL(path, host.hostOrigin), {
+    headers: headers ?? { cookie: host.sessionCookie },
+  });
 }
 
 /** Publishes a phone interface from its folder in Agent home, as the person does. */
@@ -213,12 +215,7 @@ export const sampleLayout = (plugin: string, tool = sidebarTool) => ({
 /** The sidebar tool `answerSidebar` answers for. */
 export const sidebarTool = "sidebar";
 /** The standard sidebar, as a tree. */
-export const standardTree = [
-  { type: "Tabs" },
-  { type: "NeedsYou" },
-  { type: "Tasks" },
-  { type: "Done" },
-];
+export const standardTree = [{ type: "Tabs" }, { type: "Tasks" }, { type: "Done" }];
 
 /**
  * Answers the person's calls of any plugin's `sidebar` tool with `answer`, as a sidebar tool of
@@ -263,15 +260,5 @@ export async function writeStamp(
       hostApiVersion: from.hostApiVersion,
       sourceRevision: from.sourceRevision,
     }),
-  );
-}
-
-export async function writePreview(folder: string) {
-  await writeFile(
-    join(folder, "opensteer-preview.png"),
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    ),
   );
 }

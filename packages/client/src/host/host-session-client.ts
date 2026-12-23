@@ -38,7 +38,6 @@ import { nameConnectionFromHost } from "./host-connection.js";
 import type { TranscriptItem } from "@opensteer/protocol/transcript";
 import { MessageIdSchema, utf8ByteLength, type AuthSessionId } from "@opensteer/core";
 import type { PersonalStreamCache } from "./personal-stream-cache.js";
-import { needsYouEntryKey } from "./needs-you.js";
 import { withThreadState } from "./optimistic-command-patches.js";
 import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
@@ -58,7 +57,7 @@ import {
   type SavedStartPolicy,
 } from "./scoped-personal-stream.js";
 import type { ClientCommandInput } from "./device-commands.js";
-import type { HostClient } from "./client.js";
+import type { FileSearchPlace, HostClient } from "./client.js";
 import {
   clientCommandSchema,
   deviceAccessCommand,
@@ -149,6 +148,8 @@ import {
   type BrowserTabStillResult,
   type HostApiCommand,
   type HostApiCommandInput,
+  FileSearchInputSchema,
+  fileSearchQueryMax,
   type HostApiCommandOutput,
   type HostToClientMessage,
   type RealtimeFrameDiagnostic,
@@ -158,7 +159,6 @@ import type {
   BrowserCommand,
   BrowserFrameStore,
   BrowserSessionSummary,
-  CreateThreadInput,
   BrowserProfileSummary,
   EnvironmentSummary,
   HarnessSummary,
@@ -186,6 +186,7 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
+import { sendToOlderHome } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -1450,7 +1451,7 @@ export class HttpHostClient {
         admitted.scopeKey === clientScopeKey(currentScope)
         ? admitted.sessionId
         : undefined
-      : parsedCommand.type === "thread.create" || parsedCommand.type === "thread.sendMessage"
+      : parsedCommand.type === "thread.start" || parsedCommand.type === "thread.sendMessage"
         ? this.#snapshot.sessionId
         : undefined;
     if (login) assertMessageLogin(login, expectedSessionId ? currentScope : null);
@@ -1459,6 +1460,23 @@ export class HttpHostClient {
         if (!this.#snapshot.taskMarksAvailable)
           throw new Error("This Host does not support task marks.");
         return await this.#setThreadIcon(parsedCommand, expectedSessionId);
+      }
+      if (sendsMessages.has(parsedCommand.type)) {
+        // What a message is sent as depends on the Home, so an unread answer is waited for.
+        if (this.#capabilities === null) await this.#refreshCapabilities();
+        if (this.#capabilities && !this.#flags.snapshot.messageExecutionAvailable)
+          return await sendToOlderHome(
+            {
+              send: (step) => this.#dispatchCommand(step, expectedSessionId) as Promise<never>,
+              thread: async (threadId) =>
+                unwrapRpcResult(
+                  await this.rpc["thread.snapshot.get"]({
+                    threadId: ThreadIdSchema.parse(threadId),
+                  }),
+                ).thread.thread,
+            },
+            parsedCommand,
+          );
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);
     } catch (error) {
@@ -1482,23 +1500,18 @@ export class HttpHostClient {
   }
 
   #withOrigin(command: HostApiCommandInput): HostApiCommandInput {
-    if (command.type !== "thread.sendMessage" || command.origin) return command;
+    if (
+      (command.type !== "thread.sendMessage" && command.type !== "thread.start") ||
+      command.origin
+    )
+      return command;
     const origin = this.messageOrigin();
     return origin ? { ...command, origin } : command;
   }
 
   #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
-    // Only a message a 0.1.942 app saved carries it: a Host from before it would refuse it.
     if (
-      command.type === "thread.sendMessage" &&
-      command.taskModel &&
-      !this.#capabilities?.includes("task-message-model-v1")
-    ) {
-      const { taskModel: _taskModel, ...rest } = command;
-      return rest;
-    }
-    if (
-      (command.type === "thread.create" || command.type === "thread.place") &&
+      (command.type === "thread.start" || command.type === "thread.place") &&
       command.groupId !== undefined &&
       !this.#flags.snapshot.taskGroupsAvailable
     ) {
@@ -1976,6 +1989,11 @@ export class HttpHostClient {
             revision: row.revision,
             work: row.work ?? idleTaskWork,
             endedOrigin: row.endedOrigin ?? null,
+            forkedFrom: row.forkedFrom,
+            backgroundWork: row.backgroundWork ?? null,
+            taskList: row.taskList ?? null,
+            context: row.context ?? null,
+            nextExecution: row.nextExecution ?? null,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2158,7 +2176,6 @@ export class HttpHostClient {
     this.#clearAttachmentReads();
     this.#threadDeployment.clear();
     this.#clearViewerReads();
-    this.#invalidateAttention();
     this.#waitingRequestReads.stop("waiting-requests");
     this.#waitingRequestWanted = "";
     this.#waitingRequestInstalled = "";
@@ -2467,6 +2484,8 @@ export class HttpHostClient {
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
               doneReason: row.doneReason,
+              markedUnreadAt: row.markedUnreadAt,
+              snoozedUntil: row.snoozedUntil,
               latestRunCompletedAt: row.latestRunCompletedAt,
               ...(row.latestDirectMessageAt === undefined
                 ? {}
@@ -2522,10 +2541,8 @@ export class HttpHostClient {
     }
     const mainComputerChanged =
       JSON.stringify(this.#snapshot.mainComputer) !== JSON.stringify(shell.mainComputer);
-    const attentionChanged =
-      old?.attention !== state.attention ||
-      old.snapshot?.counts.pendingRequestCount !== shell.counts.pendingRequestCount ||
-      old.snapshot?.counts.needsYouCount !== shell.counts.needsYouCount;
+    const pendingChanged =
+      old?.snapshot?.counts.pendingRequestCount !== shell.counts.pendingRequestCount;
     for (const id of removedUsage) {
       if (this.#showsThread(id)) continue;
       this.#scopeReaders.get(id)?.dispose();
@@ -2536,7 +2553,7 @@ export class HttpHostClient {
       tasksChanged ||
       taskChanges ||
       visitsChanged ||
-      attentionChanged ||
+      pendingChanged ||
       mainComputerChanged ||
       browserUsageDrop !== undefined ||
       connection !== this.#snapshot.connection
@@ -2566,13 +2583,7 @@ export class HttpHostClient {
                 ),
               }
             : {}),
-          ...(attentionChanged
-            ? {
-                attentionSummaries: [...state.attention.values()],
-                pendingRequestCount: shell.counts.pendingRequestCount,
-                needsYouCount: shell.counts.needsYouCount,
-              }
-            : {}),
+          ...(pendingChanged ? { pendingRequestCount: shell.counts.pendingRequestCount } : {}),
           ...(mainComputerChanged ? { mainComputer: shell.mainComputer } : {}),
           ...(visitsChanged
             ? {
@@ -2600,16 +2611,9 @@ export class HttpHostClient {
       this.#resources.resume();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
-    if (
-      state.synchronized &&
-      (shell.counts.needsYouCount || this.#snapshot.needsYou) &&
-      (attached || attentionChanged)
-    )
-      this.#invalidateAttention(true);
     if (state.synchronized) this.#syncWaitingRequests(attached ? "resume" : false);
   }
 
-  /** The Host's pending Requests as the shell states them: their count and each row's revision. */
   /**
    * The pending count and the Host's `pendingRequestsRevision`, which moves exactly when the set
    * of pending Requests or what their list shows changes; `requests.list` returns the same
@@ -2809,20 +2813,6 @@ export class HttpHostClient {
         { observed: () => !this.#disposed && this.#visibility !== "background" },
       )
       .catch(() => undefined);
-  }
-
-  #attentionRead: { controller: AbortController; promise: Promise<void> } | undefined;
-  #attentionTarget = 0;
-
-  #invalidateAttention(refresh = false) {
-    this.#attentionRead?.controller.abort();
-    this.#attentionRead = undefined;
-    if (!refresh) {
-      this.#attentionTarget = 0;
-      if (this.#snapshot.needsYou) this.#update({ ...this.#snapshot, needsYou: null });
-      return;
-    }
-    if (this.#attentionTarget) void this.#readAttention(true).catch(() => undefined);
   }
 
   /** A kind's complete inventory, every page of one read, installed as one change. */
@@ -3032,7 +3022,8 @@ export class HttpHostClient {
               ({ harnessInstanceId }) => harnessInstanceId === catalog.harnessInstanceId,
             );
             return previous?.status === "ready" && catalog.status === "ready"
-              ? { ...catalog, models: [...previous.models, ...catalog.models] }
+              ? // The first page alone carries what is not a model, such as the commands.
+                { ...previous, ...catalog, models: [...previous.models, ...catalog.models] }
               : catalog;
           });
           this.#environmentCatalogs.set(
@@ -3988,54 +3979,6 @@ export class HttpHostClient {
     throw new Error("The browser view is not synchronized.");
   }
 
-  async createThread(
-    input: CreateThreadInput,
-    expectedLogin?: ClientScope,
-  ): Promise<ThreadSummary> {
-    const origin = {
-      sessionGeneration: this.#sessionGeneration,
-      sessionId: this.#snapshot.sessionId,
-    };
-    const result = await this.dispatch(
-      {
-        type: "thread.create",
-        accessMode: input.accessMode,
-        environmentId: input.environmentId,
-        ...(input.folder ? { folder: input.folder } : {}),
-        ...(input.groupId ? { groupId: TaskGroupIdSchema.parse(input.groupId) } : {}),
-        harnessInstanceId: input.harnessInstanceId,
-        idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("thread"),
-        modelSelection: input.modelSelection,
-        ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
-        ...(input.generateTitle ? { generateTitle: true } : {}),
-        title: input.title?.trim() || "New task",
-      },
-      expectedLogin ? { expectedLogin } : undefined,
-    );
-    if (result.type !== "thread.create") throw new Error("Thread command mismatch.");
-    // Not waited for: the new Thread is what the person is waiting to see.
-    void this.#rememberQuietly(
-      {
-        accessMode: input.accessMode,
-        selection: {
-          environmentId: input.environmentId,
-          harnessInstanceId: input.harnessInstanceId,
-          modelSelection: input.modelSelection,
-        },
-      },
-      origin,
-    );
-    return (
-      this.#snapshot.threads.find(({ id }) => id === result.thread.id) ??
-      toThreadSummary(
-        result.thread,
-        this.#snapshot.environments,
-        this.#snapshot.harnesses,
-        this.#snapshot.removedDevices,
-      )
-    );
-  }
-
   rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences> {
     return this.#rememberExecution(choice, {
       sessionGeneration: this.#sessionGeneration,
@@ -4047,8 +3990,7 @@ export class HttpHostClient {
     choice: ExecutionChoice,
     origin: { readonly sessionGeneration: number; readonly sessionId: AuthSessionId | undefined },
   ): Promise<ExecutionPreferences> {
-    // One at a time, in the order chosen: a remember nobody waits for, such
-    // as a new Thread's, must not land after a later choice and take it back.
+    // One at a time, in the order chosen, so a slow one never lands after a later choice.
     const remembered = this.#remembering.then(async () => {
       if (
         this.#disposed ||
@@ -4064,6 +4006,7 @@ export class HttpHostClient {
       const command = clientCommandSchema.parse({
         ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
         ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
+        ...(choice.defaultModel === undefined ? {} : { defaultModel: choice.defaultModel }),
         ...(choice.favorite ? { favorite: choice.favorite } : {}),
         ...(choice.hiddenModel ? { hiddenModel: choice.hiddenModel } : {}),
         idempotencyKey: mutationIdempotencyKey("execution-preferences"),
@@ -4153,17 +4096,9 @@ export class HttpHostClient {
   async updateThreadExecution(
     threadId: string,
     selection: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">,
-    continuation?: { expectedProviderSessionId: string | null },
   ): Promise<ThreadSummary> {
-    const thread = this.#snapshot.threads.find((item) => item.id === threadId);
-    if (!thread) throw new Error("Thread not found.");
-    const origin = {
-      sessionGeneration: this.#sessionGeneration,
-      sessionId: this.#snapshot.sessionId,
-    };
     const result = await this.dispatch({
       harnessInstanceId: selection.harnessInstanceId,
-      ...(continuation ? { continuation } : {}),
       idempotencyKey: mutationIdempotencyKey(`thread-execution:${threadId}`),
       modelSelection: selection.modelSelection,
       threadId,
@@ -4176,28 +4111,10 @@ export class HttpHostClient {
       this.#snapshot.harnesses,
       this.#snapshot.removedDevices,
     );
-    {
-      await this.#rememberQuietly(
-        {
-          selection: {
-            environmentId: thread.environmentId,
-            harnessInstanceId: selection.harnessInstanceId,
-            modelSelection: selection.modelSelection,
-          },
-        },
-        origin,
-      );
-    }
     return this.#snapshot.threads.find(({ id }) => id === threadId) ?? updated;
   }
 
   async updateThreadAccess(threadId: string, accessMode: ThreadAccessMode): Promise<ThreadSummary> {
-    const thread = this.#snapshot.threads.find((item) => item.id === threadId);
-    if (!thread) throw new Error("Thread not found.");
-    const origin = {
-      sessionGeneration: this.#sessionGeneration,
-      sessionId: this.#snapshot.sessionId,
-    };
     const result = await this.dispatch({
       accessMode,
       idempotencyKey: mutationIdempotencyKey(`thread-access:${threadId}`),
@@ -4211,20 +4128,7 @@ export class HttpHostClient {
       this.#snapshot.harnesses,
       this.#snapshot.removedDevices,
     );
-    await this.#rememberQuietly({ accessMode }, origin);
     return this.#snapshot.threads.find(({ id }) => id === threadId) ?? updated;
-  }
-
-  /**
-   * The Thread mutation the person asked for already succeeded, so a refused
-   * or unreachable remember is not theirs to see: the Host's next bootstrap
-   * is the authority on what is remembered either way.
-   */
-  async #rememberQuietly(
-    choice: ExecutionChoice,
-    origin: { readonly sessionGeneration: number; readonly sessionId: AuthSessionId | undefined },
-  ): Promise<void> {
-    await this.#rememberExecution(choice, origin).catch(() => undefined);
   }
 
   async stopNode(threadId: string, nodeId: string): Promise<void> {
@@ -4390,10 +4294,31 @@ export class HttpHostClient {
     now: () => Date.now(),
   };
 
-  async resumeThreadInputQueue(threadId: string): Promise<void> {
+  async moveThreadInput(
+    threadId: string,
+    messageId: string,
+    beforeMessageId: string | null,
+  ): Promise<void> {
+    await this.#mutateThreadInput(
+      threadId,
+      "input-move",
+      messageId,
+      `${messageId}:${beforeMessageId}`,
+      (idempotencyKey) => ({
+        beforeMessageId,
+        idempotencyKey,
+        messageId,
+        threadId,
+        type: "thread.input.move",
+      }),
+    );
+  }
+
+  async resumeThreadInputQueue(threadId: string, runId?: string): Promise<void> {
     // Resume is idempotent on the Host, so a lost answer is simply asked again.
     await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("input-queue-resume"),
+      ...(runId ? { runId: RunIdSchema.parse(runId) } : {}),
       threadId,
       type: "thread.inputQueue.resume",
     });
@@ -4436,6 +4361,28 @@ export class HttpHostClient {
     return summary;
   }
 
+  async stopBackgroundWork(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey("background-work-stop"),
+      threadId,
+      type: "thread.backgroundWork.stop",
+    });
+  }
+
+  async readBackgroundWork(threadId: string, signal: AbortSignal) {
+    const { output } = unwrapRpcResult(
+      await this.rpc["thread.backgroundWork.get"]({ threadId }, { signal }),
+    );
+    return new Map(output.map(({ id, text }) => [id, text]));
+  }
+
+  async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
+    const input = FileSearchInputSchema.parse({ place, query: query.slice(0, fileSearchQueryMax) });
+    if (!this.#flags.snapshot.messageExecutionAvailable)
+      return { status: "update-required" as const };
+    return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("thread-stop-recheck"),
@@ -4457,7 +4404,7 @@ export class HttpHostClient {
    */
   async #mutateThreadInput(
     threadId: string,
-    prefix: "input-cancel" | "input-steer",
+    prefix: "input-cancel" | "input-move" | "input-steer",
     messageId: string,
     identity: string,
     command: (idempotencyKey: string) => ClientCommandInput,
@@ -4677,84 +4624,6 @@ export class HttpHostClient {
     this.assetUrls.dispose();
     this.#listeners.clear();
     this.#resources.dispose();
-  }
-
-  loadEarlierNeedsYou(): Promise<void> {
-    return this.#readAttention(false);
-  }
-
-  #readAttention(refresh: boolean): Promise<void> {
-    if (this.#attentionRead) return this.#attentionRead.promise;
-    const held = this.#snapshot.needsYou;
-    const state = this.#stream.shell.getSnapshot();
-    if (
-      !state.synchronized ||
-      this.#visibility === "background" ||
-      (!refresh && held && (!held.window.hasMore || !held.window.nextBefore))
-    )
-      return Promise.resolve();
-    const controller = new AbortController();
-    const current = () => {
-      const latest = this.#stream.shell.getSnapshot();
-      return (
-        !controller.signal.aborted &&
-        latest.synchronized &&
-        latest.generation === state.generation &&
-        latest.attention === state.attention &&
-        latest.snapshot?.counts.needsYouCount === state.snapshot?.counts.needsYouCount &&
-        latest.snapshot?.counts.pendingRequestCount === state.snapshot?.counts.pendingRequestCount
-      );
-    };
-    const read = async (before?: string) =>
-      unwrapRpcResult(
-        await this.rpc["needsYou.get"](
-          { ...(before ? { before } : {}), limit: 50, ...includeDeviceAccessRequests },
-          { signal: controller.signal },
-        ),
-      );
-    const promise = (async () => {
-      let page = await read(refresh ? undefined : (held?.window.nextBefore ?? undefined));
-      if (!current()) return;
-      const entries = new Map(
-        (refresh ? [] : (held?.entries ?? [])).map((entry) => [needsYouEntryKey(entry), entry]),
-      );
-      let byteCount = 0;
-      for (let pages = 0; ; pages++) {
-        byteCount += page.window.byteCount;
-        for (const entry of page.entries) entries.set(needsYouEntryKey(entry), entry);
-        const cursor = page.window.nextBefore;
-        if (
-          !refresh ||
-          pages >= 2 ||
-          entries.size >= this.#attentionTarget ||
-          !page.window.hasMore ||
-          !cursor
-        )
-          break;
-        page = await read(cursor);
-        if (!current()) return;
-        if (page.window.nextBefore === cursor)
-          throw new Error("The Host returned the same Needs you cursor.");
-      }
-      const visible = [...entries.values()].slice(-150);
-      this.#attentionTarget = visible.length || 1;
-      this.#update({
-        ...this.#snapshot,
-        needsYou: {
-          ...page,
-          entries: visible,
-          window: { ...page.window, byteCount, itemCount: visible.length },
-        },
-      });
-    })()
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) throw error;
-      })
-      .finally(() => {
-        if (this.#attentionRead?.controller === controller) this.#attentionRead = undefined;
-      });
-    this.#attentionRead = { controller, promise };
-    return promise;
   }
 
   async readRequest(threadId: string, requestId: string): Promise<RequestView | null> {
@@ -5617,7 +5486,6 @@ export class HttpHostClient {
       this.#abortWorkspaceReads();
       this.#backgroundShellGeneration = this.#stream.shell.getSnapshot().generation;
       this.#stream.setBackground(true);
-      this.#invalidateAttention();
       this.#resources.abort();
     }
     this.#seen(state.visibility === "foreground");
@@ -5755,8 +5623,6 @@ export class HttpHostClient {
         if (this.#visibility === "foreground" && this.#backgroundShellGeneration !== undefined) {
           this.#resumeForeground();
           this.#requestTaskReads();
-          if (this.#snapshot.needsYouCount || this.#snapshot.needsYou)
-            this.#invalidateAttention(true);
           this.#resources.resume();
           // A list read given up in the background, or a change heard there, is read now.
           this.#syncWaitingRequests("resume");
@@ -6170,7 +6036,6 @@ export class HttpHostClient {
     this.#abortWorkspaceReads();
     this.#quietLiveWork();
     this.#stream.disconnect();
-    this.#invalidateAttention();
     this.#resources.abort();
     this.#taskReads.stopAll();
     this.#waitingRequestReads.stop("waiting-requests");
@@ -6614,6 +6479,13 @@ export class HttpHostClient {
   }
 }
 
+/** Sent in other words to a Home from before `message-execution-v1`. */
+const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
+  "thread.start",
+  "thread.sendMessage",
+  "thread.inputQueue.resume",
+]);
+
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
@@ -6621,6 +6493,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
     snapshot: {
       threadRenameAvailable: available.has("thread-titles-v1"),
       taskMarksAvailable: available.has("task-marks-v1"),
+      messageExecutionAvailable: available.has("message-execution-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
 
@@ -6706,9 +6579,9 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     pluginDataVersions: {},
     personalSettings: null,
     can: null,
-    needsYou: null,
     threadRenameAvailable: false,
     taskMarksAvailable: false,
+    messageExecutionAvailable: false,
 
     quietTasksAvailable: false,
     taskArrangementAvailable: false,
@@ -6817,6 +6690,8 @@ function compactThread(
     updatedAt: row.askedAt,
     doneAt: row.doneAt,
     doneReason: row.doneReason,
+    markedUnreadAt: row.markedUnreadAt,
+    snoozedUntil: row.snoozedUntil,
     latestRunCompletedAt: row.latestRunCompletedAt,
     ...(row.latestDirectMessageAt === undefined
       ? {}
@@ -6875,6 +6750,8 @@ function toThreadSummary(
     continuationIdentity: thread.continuationIdentity,
     providerSessionId: thread.providerSessionId,
     lastVisitedAt: thread.lastVisitedAt,
+    markedUnreadAt: thread.markedUnreadAt,
+    snoozedUntil: thread.snoozedUntil,
     latestRunCompletedAt: thread.latestRunCompletedAt,
     ...(thread.latestDirectMessageAt === undefined
       ? {}
