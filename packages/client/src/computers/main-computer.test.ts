@@ -182,13 +182,30 @@ describe("Change main computer", () => {
         from: "Studio Mac",
         fromCloudComputer: false,
         to: "MacBook Air",
+        work: {
+          tasks: 12,
+          automations: 1,
+          staying: { tasks: 2, automations: 0, folders: ["/Users/sam/code", "/Users/sam/site"] },
+        },
       }),
     ).toEqual([
       "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+      "Moving along: 12 tasks and 1 automation. Each task goes on with its messages so far.",
+      "Staying on Studio Mac: 2 tasks, for the files in /Users/sam/code and /Users/sam/site there.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
       "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on MacBook Air.",
-      "Tasks from before the move stay as history.",
     ]);
+  });
+
+  it("says what is true of any move until it is counted, and nothing of what there is none of", () => {
+    const lines = (work: Parameters<typeof mainComputerChangeConsequences>[0]["work"]) =>
+      mainComputerChangeConsequences({ from: "Old", fromCloudComputer: false, to: "New", work });
+    expect(lines(null).slice(1, 3)).toEqual([
+      "Your tasks and automations move along and go on with their messages so far.",
+      "Those that work in a folder of their own on Old stay there.",
+    ]);
+    const none = { tasks: 0, automations: 0 };
+    expect(lines({ ...none, staying: { ...none, folders: [] } })).toHaveLength(3);
   });
 });
 
@@ -239,7 +256,8 @@ describe("what happens to the computer Opensteer leaves", () => {
         from: "Cloud Computer",
         fromCloudComputer: true,
         to: "Studio Mac",
-      })[1],
+        work: null,
+      })[3],
     ).toBe(
       "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
     );

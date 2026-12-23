@@ -19,7 +19,8 @@ const registration = z.strictObject({
   country: z.string().regex(/^[A-Z]{2}$/),
   username: credential.refine((value) => !value.includes(":")),
   password: credential,
-  // The operator's word that the login never travels unencrypted. No other exit is accepted.
+  // The operator's word that the login never travels unencrypted. No other exit is accepted, and
+  // the browser service is asked too, before a login leaves (`encryptedLogins`).
   requiresCleartextAuth: z.literal(false),
 });
 const invalid = () =>

@@ -4050,7 +4050,7 @@ it("leaves one count of what waits, and has each app read its shell once more (0
 it.each(["never", "ready", "previously ready", "history"])(
   "backfills AI setup from %s (0257)",
   async (evidence) => {
-    await startBefore("0257_ai_setup");
+    await startBefore("0259_ai_setup");
     const person = await seedPersonalFixture(database, "/tmp/opensteer-ai-setup");
     if (evidence === "history")
       await sql`update personal_settings set execution_preferences=jsonb_set(execution_preferences,'{history}','[{}]')`.execute(

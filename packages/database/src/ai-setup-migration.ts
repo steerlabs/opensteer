@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const aiSetupMigrationName = "0257_ai_setup";
+export const aiSetupMigrationName = "0259_ai_setup";
 
 /** When AI setup was finished here. A Home where an AI ever worked has finished it. */
 export async function applyAiSetup(database: Kysely<unknown>): Promise<void> {

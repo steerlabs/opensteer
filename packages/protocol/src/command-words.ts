@@ -16,6 +16,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.start": "Start a task with a message",
   "thread.create": "Open a task",
   "thread.rename": "Rename a task",
+  "thread.continueOnMainComputer": "Continue a task on your main computer",
   "thread.icon.set": "Change a task's icon",
   "thread.sendMessage": "Send a message to a task",
   "thread.inputQueue.resume": "Resume a task's waiting messages",
@@ -113,6 +114,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "mainComputer.change.start": "Move Opensteer to another main computer",
   "mainComputer.restore.resume": "Resume after restoring a backup",
   "mainComputer.change.cancel": "Stop moving Opensteer",
+  "mainComputer.change.notNow": "Put off moving Opensteer",
   "session.revoke": "Sign out another device",
   "connection.authorize": "Answer a connected agent's request to connect",
   "connection.update": "Change a connected agent's access",
@@ -256,6 +258,7 @@ const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "mainComputer.change.start": { screen: "account-link" },
   "mainComputer.restore.resume": { screen: "account-link" },
   "mainComputer.change.cancel": { screen: "account-link" },
+  "mainComputer.change.notNow": { screen: "account-link" },
 };
 
 /** Where the person reviews this command, filled in; null where only a plain card can. */
@@ -289,6 +292,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Answer: "answered",
   Approve: "approved",
   Publish: "published",
+  Put: "put",
   Archive: "archived",
   Arrange: "arranged",
   Ask: "asked",
@@ -296,6 +300,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Block: "blocked",
   Cancel: "cancelled",
   Change: "changed",
+  Continue: "continued",
   Check: "checked",
   Clear: "cleared",
   Close: "closed",

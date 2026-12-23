@@ -363,6 +363,8 @@ for (const snapshotCapacity of [3, undefined])
 
       const again = await moveOnto(id, mac);
       expect(again.epoch).toBe(4);
+      expect(await cloud.show(id, person.id)).toMatchObject({ status: "preparing" });
+      await f.heard(deploymentId);
       expect(await cloud.show(id, person.id)).toMatchObject({ status: "ready", deploymentId });
       expect(await cloud.browsers.placement(deploymentId)).toEqual({ browserId: own!.browser });
       expect(await open(deploymentId, randomUUID())).toHaveProperty("url");

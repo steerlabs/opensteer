@@ -44,8 +44,8 @@ WantedBy=multi-user.target
 UNIT
 
 timers=()
-# Every Home has an update timer from install: a managed Home asks its account for its feed at each
-# check, so it follows one given or moved later; a Home with no feed at all checks nothing.
+# Every Home has an update timer from install: a managed Home asks its account for its release at
+# each check; a Home with no feed at all checks nothing.
 # Managed Cloud Computers use provider snapshots, so only self-hosted Homes
 # install the host-level restic backup timer.
 tasks=(update maintain)

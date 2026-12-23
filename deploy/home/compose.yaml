@@ -1,3 +1,6 @@
+# What every Home has. What only some have is in a file of its own, which common.sh's compose() adds
+# for them. A file adds or sets, and never takes away what one before it set: when two files do that,
+# Docker Compose (2.40.3 and 5.8.1) can leave a key in place without a word.
 name: opensteer-home
 
 x-container: &container
@@ -114,7 +117,6 @@ services:
       OPENSTEER_DATABASE_URL_FILE: /run/secrets/database_url
       OPENSTEER_AUTH_SECRET_FILE: /run/secrets/auth_secret
       OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST_FILE: /run/secrets/setup_digest
-      OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE: /run/secrets/main_token
       OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN_FILE: /run/secrets/messaging_token
       OPENSTEER_HOSTING_ENVIRONMENT_ID_FILE: /run/secrets/environment_id
       OPENSTEER_HOST_DATA_DIR: /var/lib/opensteer
@@ -122,16 +124,7 @@ services:
       OPENSTEER_HOST_PUBLIC_KEY_PATH: /var/lib/opensteer/keys/host-public.pem
       OPENSTEER_AGENT_HOME: /workspaces
       OPENSTEER_POSTGRES_BIN_DIR: /usr/lib/postgresql/18/bin
-    secrets:
-      [
-        database_url,
-        auth_secret,
-        setup_digest,
-        main_token,
-        messaging_token,
-        environment_id,
-        oidc_client_secret,
-      ]
+    # The Host's secrets: compose.local-runner.yaml or compose.personal-linux.yaml.
     volumes:
       - host-data:/var/lib/opensteer
       - agent-home:/workspaces
@@ -195,9 +188,6 @@ services:
       OPENSTEER_RUNNER_DATA_DIR: /var/lib/opensteer
       OPENSTEER_RUNNER_READINESS_PATH: /var/lib/opensteer/readiness/connected.json
       OPENSTEER_RUNNER_ENROLLMENT_TOKEN_FILE: /var/lib/opensteer/.secrets/main_token
-      OPENSTEER_BROWSER_RUNTIME_ID: browser-main
-      OPENSTEER_BROWSER_BRIDGE_URL: http://127.0.0.1:4312
-      OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE: /var/lib/opensteer/.secrets/browser_token
     secrets:
       - source: environment_id
         target: /var/lib/opensteer/.secrets/environment_id

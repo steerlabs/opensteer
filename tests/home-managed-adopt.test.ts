@@ -1055,6 +1055,38 @@ export -f env install`;
     expect(said).toContain("mode=700\n");
     expect(existsSync(run)).toBe(false);
 
+    // A restore hands over its fence the same way: one private copy, no network, nothing in the
+    // command line but the epoch. Never while a Host of this Home runs.
+    const credential = join(adoptDir, "host.credential");
+    writeFileSync(credential, "osc_secret\n", { mode: 0o600 });
+    const restored = (host = "") =>
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `${stubs.replace("env() {", `env() { [[ " $* " != *" ps -q host "* ]] || { printf '%s' "${host}"; return; }`)}
+           exec bash "${join(deployHome, "managed-adopt.sh")}" restored 7 "${credential}"`,
+        ],
+        { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
+      );
+    writeFileSync(calls, "");
+    const running = restored("0123abc");
+    expect(running.status).not.toBe(0);
+    expect(running.stderr).toContain("Stop this Home");
+    expect(readFileSync(calls, "utf8")).toBe("");
+    const done = restored();
+    expect(done.status, done.stderr).toBe(0);
+    const fenced = readFileSync(calls, "utf8");
+    const fenceLine = fenced.split("\n").find((line) => line.includes(" run "))!;
+    expect(fenceLine).toContain(
+      "deployment-transfer.js restored --epoch 7 --host-credential-file /run/adopt/host.credential",
+    );
+    expect(fenceLine).toContain(`-f ${join(deployHome, "compose.adopt.yaml")}`);
+    expect(fenced).toContain("run=host.credential \n");
+    expect(fenced).toContain("mode=700\n");
+    expect(fenced).not.toContain("osc_secret");
+    expect(existsSync(run)).toBe(false);
+
     // A reset also takes a one-off adopt container a power loss left, which holds the volumes.
     const reset = spawnSync(
       "bash",
@@ -1107,14 +1139,12 @@ export -f env install`;
           services: {
             host: {
               network_mode?: string;
-              ports?: unknown;
               volumes: { source: string; target: string }[];
             };
           };
         }
       ).services.host;
       expect(host.network_mode).toBe("none");
-      expect(host.ports ?? []).toEqual([]);
       expect(host.volumes.map((volume) => `${volume.source}:${volume.target}`)).toContain(
         "postgres-socket:/var/run/postgresql",
       );
@@ -1359,7 +1389,6 @@ printf '0:%s\\n' "$mode"
       accountOrigin: origin,
       setupCodeDigest: "d".repeat(64),
       release: { version: "0.1.219", images },
-      ipv6Enabled: false,
       managedHome: {
         cloudComputerId: computerId,
         generation: 1,

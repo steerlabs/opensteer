@@ -30,6 +30,7 @@ import {
   requestReceiptsMigrationName,
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
+  workFollowsMainComputerMigrationName,
   providerCatalogV2MigrationName,
   messageExecutionMigrationName,
   aiSetupMigrationName,
@@ -226,6 +227,7 @@ const fixtureSchemaMigrations = new Set<string>([
   backgroundWorkMigrationName,
   taskListMigrationName,
   "0256_task_history",
+  workFollowsMainComputerMigrationName,
   aiSetupMigrationName,
 ]);
 

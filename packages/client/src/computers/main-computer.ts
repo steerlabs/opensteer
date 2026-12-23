@@ -6,7 +6,8 @@ import {
   type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import type { MachineSummary } from "@opensteer/protocol";
-import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import type { FollowingWork, MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import { accessList } from "../access/copy.js";
 import { clientDisplayName } from "../feedback/client-issue.js";
 import { isServiceMachine } from "./computers.js";
 import { isDeviceAsleep } from "./devices.js";
@@ -49,7 +50,23 @@ export const mainComputerCopy = {
     "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
-  "change.history": "Tasks from before the move stay as history.",
+  "change.work.some": "Moving along: {work}. Each task goes on with its messages so far.",
+  "change.work.any": "Your tasks and automations move along and go on with their messages so far.",
+  "change.stays": "Staying on {old}: {work}, for the files in {folders} there.",
+  "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
+  "ready.title": "Your Cloud Computer is ready",
+  "ready.detail":
+    "Nothing runs on it until you move Opensteer there. Your tasks and automations move along.",
+  "ready.move": "Move Opensteer…",
+  "ready.later": "Not now",
+  "continue.action": "Continue on {main}",
+  "continue.detail": "It goes on there with its messages so far.",
+  "continue.detailFolder":
+    "It goes on there with its messages so far. The files in {folder} stay on {old}.",
+  "continue.watch":
+    "Its automation starts there too. If it is still running on {old}, it stops there once {old} is back, so until then it can run on both.",
+  "continue.watchUnknown":
+    "If it has an automation that runs all the time, that starts there too. It may still be running on {old}, and stops there once {old} is back, so until then it can run on both.",
   "change.move": "Move Opensteer",
   "change.moving": "Moving…",
   "change.phone": "Change it from a computer",
@@ -210,6 +227,13 @@ export function mainComputerHold(
   };
 }
 
+/** The Cloud Computer that waits for this Opensteer; null while none does, or it is moving. */
+export function waitingCloudComputer(
+  status: MainComputerStatus | null | undefined,
+): NonNullable<MainComputerStatus["waitingCloudComputer"]> | null {
+  return status?.waitingCloudComputer ?? null;
+}
+
 /** Said once on the computer Opensteer moved away from; null anywhere else. */
 export function mainComputerMovedLine(
   status: MainComputerStatus | null | undefined,
@@ -296,6 +320,8 @@ export function mainComputerChoices(input: {
   /** The Account's Cloud Computers; null when this app can't read them. */
   readonly cloudComputers: readonly CloudComputerView[] | null;
   readonly deploymentId: string | null;
+  /** The one the Home says is ready, for an app that can't read the Account's. */
+  readonly waitingCloudComputerId?: string | null;
 }): readonly MainComputerChoice[] {
   const macs = input.machines
     .filter((machine) => machine.id !== input.mainMachineId && machine.kind !== "home")
@@ -309,48 +335,88 @@ export function mainComputerChoices(input: {
       view.adoptsDeploymentId !== undefined &&
       view.adoptsDeploymentId === input.deploymentId,
   );
-  const cloud: MainComputerChoice = bought
+  const waiting = bought ? null : (input.waitingCloudComputerId ?? null);
+  const cloud: MainComputerChoice = waiting
     ? {
-        key: bought.id,
+        key: waiting,
         kind: "cloud-computer",
         title: mainComputerWords("change.cloud"),
-        detail:
-          bought.status === "waiting-for-opensteer"
-            ? mainComputerWords("change.cloudReady")
-            : mainComputerWords("change.cloudPreparing"),
-        target: { kind: "cloud-computer", computerId: bought.id },
-        available: bought.status === "waiting-for-opensteer",
-        machine: null,
-      }
-    : {
-        key: "get-cloud-computer",
-        kind: "get-cloud-computer",
-        title: mainComputerWords("change.cloudGet"),
-        detail: mainComputerWords("change.cloudGetDetail"),
-        target: null,
+        detail: mainComputerWords("change.cloudReady"),
+        target: { kind: "cloud-computer", computerId: waiting },
         available: true,
         machine: null,
-      };
+      }
+    : bought
+      ? {
+          key: bought.id,
+          kind: "cloud-computer",
+          title: mainComputerWords("change.cloud"),
+          detail:
+            bought.status === "waiting-for-opensteer"
+              ? mainComputerWords("change.cloudReady")
+              : mainComputerWords("change.cloudPreparing"),
+          target: { kind: "cloud-computer", computerId: bought.id },
+          available: bought.status === "waiting-for-opensteer",
+          machine: null,
+        }
+      : {
+          key: "get-cloud-computer",
+          kind: "get-cloud-computer",
+          title: mainComputerWords("change.cloudGet"),
+          detail: mainComputerWords("change.cloudGetDetail"),
+          target: null,
+          available: true,
+          machine: null,
+        };
   return [...macs, cloud];
 }
 
 /**
- * What happens when Opensteer moves, in four short lines. A Cloud Computer it moves away from is
+ * What happens when Opensteer moves, in a few short lines. A Cloud Computer it moves away from is
  * deleted and its subscription cancelled once the move completes; a Mac stays a device.
  */
 export function mainComputerChangeConsequences(input: {
   readonly from: string;
   readonly fromCloudComputer: boolean;
   readonly to: string;
+  /** What the Home counted; null until it did, or when it can't. */
+  readonly work: FollowingWork | null;
 }): readonly string[] {
   return [
     mainComputerWords("change.pause"),
+    ...followingWorkLines(input.from, input.work),
     input.fromCloudComputer
       ? mainComputerWords("change.oldCloud")
       : mainComputerWords("change.oldDevice", { old: input.from }),
     mainComputerWords("change.signIns", { new: input.to }),
-    mainComputerWords("change.history"),
   ];
+}
+
+function followingWorkLines(old: string, work: FollowingWork | null): readonly string[] {
+  if (!work)
+    return [mainComputerWords("change.work.any"), mainComputerWords("change.stays.any", { old })];
+  const moving = countedWork(work);
+  const staying = countedWork(work.staying);
+  return [
+    ...(moving ? [mainComputerWords("change.work.some", { work: moving })] : []),
+    ...(staying
+      ? [
+          mainComputerWords("change.stays", {
+            work: staying,
+            old,
+            folders: accessList(work.staying.folders),
+          }),
+        ]
+      : []),
+  ];
+}
+
+/** "12 tasks and 1 automation"; null for none. */
+function countedWork(work: { readonly tasks: number; readonly automations: number }) {
+  const counted = (n: number, word: string) =>
+    n === 0 ? [] : [`${n} ${word}${n === 1 ? "" : "s"}`];
+  const parts = [...counted(work.tasks, "task"), ...counted(work.automations, "automation")];
+  return parts.length > 0 ? parts.join(" and ") : null;
 }
 
 /** The name a choice is moved to, as the consequences say it. */

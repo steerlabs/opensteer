@@ -1679,6 +1679,13 @@ it(
         await authority.close();
       }
       expect(await readMainComputer(fixture.database)).toBeUndefined();
+      // A fence is a Cloud Computer's, whole, and never given to a server of the person's own.
+      const credential = join(source.config.dataDirectory, "../host.credential");
+      await writeFile(credential, `osc_${"c".repeat(43)}\n`, { mode: 0o600 });
+      const fenced = ["restored", "--epoch", "2", "--host-credential-file", credential];
+      await expect(deploymentTransferMain(fenced, env)).rejects.toThrow(/Account's fence/u);
+      expect(await deploymentTransferMain(fenced.slice(0, 3), env)).toBe(2);
+      expect(await readMainComputer(fixture.database)).toBeUndefined();
       expect(await prepare()).toBe(0);
       expect((await readMainComputer(fixture.database))?.restoreId).toBeTruthy();
     } finally {

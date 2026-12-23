@@ -2648,7 +2648,7 @@ describeStore("PostgreSQL store", (it) => {
       message: expect.stringMatching(/after a Main has enrolled/),
     });
   });
-  it("refuses to remove the hosting computer or replace it while it still hosts the Deployment", async ({
+  it("never removes the hosting computer; a confirmed machine takes its place, key and all", async ({
     storeFixture,
   }) => {
     await personalDeployment(storeFixture);
@@ -2686,33 +2686,82 @@ describeStore("PostgreSQL store", (it) => {
         })
         .toString(),
     });
-    const replacementInput = {
-      allowedModules: ["agents"],
-      createdBy: ownerId,
-      expiresAt: new Date(Date.now() + 60_000),
-      id: `ren_${randomUUID()}`,
-      idempotencyKey: "replacement-main-1",
-      requestFingerprint: "sha256:replacement-main-1",
-      mainEnrollmentPurpose: "replacement",
-      name: "Replacement Main",
-      runnerKind: "main",
-      tokenHash: `sha256:${"n".repeat(43)}`,
-    } as const;
-    await expect(store.createRunnerEnrollment(replacementInput)).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringMatching(/must be revoked/),
-    });
     await expect(
       store.revokeRunner(oldRunnerId, ownerId, { allowDeployment: true }),
     ).rejects.toMatchObject({
       code: "forbidden",
       message: "Your agents run on this computer, so it can’t be removed.",
     });
-    expect(await store.runnerForAuthentication(oldRunnerId)).not.toBeNull();
-    await expect(store.createRunnerEnrollment(replacementInput)).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringMatching(/must be revoked/),
+    const permit = (key: string) => {
+      const tokenHash = `sha256:${key.repeat(43)}`;
+      const input = {
+        allowedModules: ["agents"],
+        createdBy: ownerId,
+        expiresAt: new Date(Date.now() + 60_000),
+        id: `ren_${randomUUID()}`,
+        idempotencyKey: `replacement-main-${key}`,
+        requestFingerprint: `sha256:replacement-main-${key}`,
+        mainEnrollmentPurpose: "replacement",
+        name: "Replacement Main",
+        runnerKind: "main",
+        tokenHash,
+      } as const;
+      const keys = generateKeyPairSync("ed25519");
+      const enroll = (runnerId = oldRunnerId) =>
+        store.enrollRunnerConnection({
+          descriptor: testRunnerDescriptor({
+            environmentId: oldEnvironmentId,
+            name: "Replacement Main",
+            runnerId,
+            runnerKind: "main",
+          }),
+          enrollmentTokenHash: tokenHash,
+          publicKeyFingerprint: fingerprint(keys.publicKey),
+          publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+        });
+      return { enroll, input, keys };
+    };
+    const devices = () =>
+      storeFixture.database
+        .selectFrom("deviceDrivers")
+        .select("deviceId")
+        .where("runnerId", "=", oldRunnerId)
+        .execute();
+    const before = await devices();
+    // As a restore leaves it: its key opens nothing until a machine is confirmed in its place.
+    await storeFixture.database
+      .updateTable("runners")
+      .set({ signInRequiredAt: new Date() })
+      .where("id", "=", oldRunnerId)
+      .execute();
+    const lost = permit("l");
+    expect(await store.createRunnerEnrollment(lost.input)).toMatchObject({
+      replacesRunnerId: oldRunnerId,
     });
+    const next = permit("n");
+    expect(await store.createRunnerEnrollment(next.input)).toMatchObject({
+      replacesRunnerId: oldRunnerId,
+    });
+    // Only the newest one counts, and only under the main computer's own id.
+    await expect(lost.enroll()).rejects.toMatchObject({ message: "Runner enrollment expired" });
+    await expect(next.enroll(createId("runner"))).rejects.toMatchObject({ code: "forbidden" });
+    const connected = await next.enroll();
+    expect(connected).toMatchObject({ runnerId: oldRunnerId, environmentIds: [oldEnvironmentId] });
+    expect(connected.connectionGeneration).toBeGreaterThan(1);
+    const saved = (await store.runnerForAuthentication(oldRunnerId))!;
+    expect(saved.publicKeyFingerprint).toBe(fingerprint(next.keys.publicKey));
+    expect(saved.publicKeyFingerprint).not.toBe(fingerprint(oldKeys.publicKey));
+    // The same computer to everything here: one main Runner, one device, one place to work.
+    expect(await devices()).toEqual(before);
+    expect(
+      await storeFixture.database
+        .selectFrom("runners")
+        .select(["id", "signInRequiredAt"])
+        .where("kind", "=", "main")
+        .execute(),
+    ).toEqual([{ id: oldRunnerId, signInRequiredAt: null }]);
+    // The same request again (its answer was lost) is the same connection; the first token is spent.
+    await expect(next.enroll()).resolves.toMatchObject({ runnerId: oldRunnerId });
   });
 
   it("replays Runner enrollment issuance exactly without persisting the raw token", async ({

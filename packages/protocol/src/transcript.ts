@@ -78,6 +78,8 @@ const RunExecutionChangeSchema = z.discriminatedUnion("kind", [
     from: z.string().nullable(),
     to: z.string().nullable(),
     messageCount: z.int().nonnegative().optional(),
+    /** Because the task went on at the main computer, on another one than before. */
+    toMainComputer: z.literal(true).optional(),
   }),
   z.object({
     kind: z.literal("model"),

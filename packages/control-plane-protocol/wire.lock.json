@@ -1901,10 +1901,6 @@
         ],
         "additionalProperties": false
       },
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
-      },
       "managedHome": {
         "type": "object",
         "properties": {
@@ -1934,6 +1930,10 @@
               "clientSecret"
             ],
             "additionalProperties": false
+          },
+          "personalLinux": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [
@@ -1942,9 +1942,6 @@
           "oidc"
         ],
         "additionalProperties": false
-      },
-      "ipv6Enabled": {
-        "type": "boolean"
       },
       "restoreSnapshot": {
         "type": "string",
@@ -2013,7 +2010,6 @@
       "accountOrigin",
       "setupCodeDigest",
       "release",
-      "ipv6Enabled",
       "backup"
     ],
     "additionalProperties": false
@@ -2072,44 +2068,6 @@
         "properties": {
           "operation": {
             "type": "string",
-            "const": "shared"
-          },
-          "revision": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "generation": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
-          },
-          "volumeId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "operation",
-          "revision",
-          "generation",
-          "volumeId"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string",
             "const": "begin-provider-write"
           },
           "revision": {
@@ -2129,8 +2087,6 @@
                 "type": "string",
                 "enum": [
                   "create",
-                  "dns-a",
-                  "dns-aaaa",
                   "power-on"
                 ]
               },
@@ -2243,6 +2199,394 @@
       }
     ]
   },
+  "CloudComputerClaimReceiptRequestSchema": {
+    "type": "object",
+    "properties": {
+      "authorityEnvelope": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "canonicalOrigin": {
+                "type": "string",
+                "format": "uri"
+              },
+              "deploymentId": {
+                "type": "string",
+                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostInstanceId": {
+                "type": "string",
+                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostKey": {
+                "type": "object",
+                "properties": {
+                  "algorithm": {
+                    "type": "string",
+                    "const": "Ed25519"
+                  }
+                },
+                "required": [
+                  "algorithm"
+                ],
+                "additionalProperties": false
+              },
+              "deploymentShape": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "personal"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "canonicalOrigin",
+              "deploymentId",
+              "hostInstanceId",
+              "hostKey",
+              "deploymentShape"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{40,200}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "receipt": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "purpose": {
+                "type": "string",
+                "const": "opensteer-managed-home-claim-receipt"
+              },
+              "documentVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "account": {
+                "type": "object",
+                "properties": {
+                  "issuer": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "format": "uri"
+                  },
+                  "subject": {
+                    "type": "string",
+                    "pattern": "^acct_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "issuer",
+                  "subject"
+                ],
+                "additionalProperties": false
+              },
+              "authority": {
+                "type": "object",
+                "properties": {
+                  "canonicalOrigin": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "format": "uri"
+                  },
+                  "deploymentId": {
+                    "type": "string",
+                    "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "hostKeyFingerprint": {
+                    "type": "string",
+                    "pattern": "^sha256:[A-Za-z0-9_-]{43}$"
+                  },
+                  "hostInstanceId": {
+                    "type": "string",
+                    "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "canonicalOrigin",
+                  "deploymentId",
+                  "hostKeyFingerprint",
+                  "hostInstanceId"
+                ],
+                "additionalProperties": false
+              },
+              "claim": {
+                "type": "object",
+                "properties": {
+                  "cloudComputerId": {
+                    "type": "string",
+                    "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "cloudComputerId",
+                  "generation"
+                ],
+                "additionalProperties": false
+              },
+              "linkGeneration": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "hostCredentialSha256": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "claimedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              }
+            },
+            "required": [
+              "purpose",
+              "documentVersion",
+              "account",
+              "authority",
+              "claim",
+              "linkGeneration",
+              "hostCredentialSha256",
+              "claimedAt"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{59}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "authorityEnvelope",
+      "receipt"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimReceiptResponseSchema": {
+    "type": "object",
+    "properties": {
+      "recorded": {
+        "type": "boolean",
+        "const": true
+      }
+    },
+    "required": [
+      "recorded"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimRequestSchema": {
+    "type": "object",
+    "properties": {
+      "authorityEnvelope": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "properties": {
+              "canonicalOrigin": {
+                "type": "string",
+                "format": "uri"
+              },
+              "deploymentId": {
+                "type": "string",
+                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostInstanceId": {
+                "type": "string",
+                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "hostKey": {
+                "type": "object",
+                "properties": {
+                  "algorithm": {
+                    "type": "string",
+                    "const": "Ed25519"
+                  }
+                },
+                "required": [
+                  "algorithm"
+                ],
+                "additionalProperties": false
+              },
+              "deploymentShape": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "personal"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "canonicalOrigin",
+              "deploymentId",
+              "hostInstanceId",
+              "hostKey",
+              "deploymentShape"
+            ],
+            "additionalProperties": false
+          },
+          "publicKey": {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "spki": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{40,200}$"
+              }
+            },
+            "required": [
+              "algorithm",
+              "spki"
+            ],
+            "additionalProperties": false
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$"
+          }
+        },
+        "required": [
+          "document",
+          "publicKey",
+          "signature"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "authorityEnvelope"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerClaimResponseSchema": {
+    "type": "object",
+    "properties": {
+      "claim": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "setupCode": {
+                "type": "string",
+                "minLength": 32,
+                "maxLength": 4096
+              },
+              "assertion": {
+                "type": "string",
+                "minLength": 64,
+                "maxLength": 16384,
+                "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+              },
+              "hostCredential": {
+                "type": "string",
+                "pattern": "^osc_[A-Za-z0-9_-]{43}$"
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "setupCode",
+              "assertion",
+              "hostCredential"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "claim"
+    ],
+    "additionalProperties": false
+  },
   "CloudComputerDeleteRequestSchema": {
     "type": "object",
     "properties": {
@@ -2270,16 +2614,8 @@
         "maximum": 500
       },
       "provider": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "google"
-          },
-          {
-            "type": "string",
-            "const": "shared-v1"
-          }
-        ]
+        "type": "string",
+        "const": "google"
       }
     }
   },
@@ -2321,11 +2657,6 @@
             "hostname": {
               "type": "string",
               "maxLength": 253,
-              "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-            },
-            "appHostSuffix": {
-              "type": "string",
-              "maxLength": 226,
               "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
             },
             "region": {
@@ -2378,91 +2709,6 @@
               "maxLength": 64,
               "pattern": "^(?:UTC|[A-Za-z][A-Za-z0-9_+-]*(?:\\/[A-Za-z0-9_+-]+)+)(?![\\s\\S])"
             },
-            "shared": {
-              "type": "object",
-              "properties": {
-                "volumeId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "release": {
-                  "type": "object",
-                  "properties": {
-                    "version": {
-                      "type": "string",
-                      "maxLength": 79,
-                      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"
-                    },
-                    "images": {
-                      "type": "object",
-                      "properties": {
-                        "host": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        },
-                        "runner": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        },
-                        "browser-runtime": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        },
-                        "browser-egress": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        },
-                        "channel-runtime": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        },
-                        "gateway": {
-                          "type": "string",
-                          "maxLength": 512,
-                          "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                        }
-                      },
-                      "required": [
-                        "host",
-                        "runner",
-                        "browser-runtime",
-                        "browser-egress",
-                        "channel-runtime",
-                        "gateway"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "required": [
-                    "version",
-                    "images"
-                  ],
-                  "additionalProperties": false
-                },
-                "adoptsDeploymentId": {
-                  "type": "string",
-                  "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-                }
-              },
-              "required": [
-                "volumeId",
-                "release"
-              ],
-              "additionalProperties": false
-            },
             "bootstrapToken": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_.-]{1,2048}$"
@@ -2496,9 +2742,6 @@
                 }
               ]
             },
-            "ipv6Enabled": {
-              "type": "boolean"
-            },
             "restoreSnapshot": {
               "type": "string",
               "pattern": "^[0-9a-f]{8,64}$"
@@ -2513,9 +2756,6 @@
               "type": "boolean"
             },
             "replacementVerified": {
-              "type": "boolean"
-            },
-            "dnsQuarantined": {
               "type": "boolean"
             },
             "pendingProviderWrites": {
@@ -2533,8 +2773,6 @@
                     "type": "string",
                     "enum": [
                       "create",
-                      "dns-a",
-                      "dns-aaaa",
                       "power-on"
                     ]
                   },
@@ -2613,93 +2851,6 @@
   "CloudComputerLeaseSchema": {
     "type": "object",
     "properties": {
-      "sharedReady": {
-        "type": "object",
-        "properties": {
-          "domain": {
-            "type": "string",
-            "maxLength": 253,
-            "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-          },
-          "appsDomain": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 253,
-                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "release": {
-            "type": "object",
-            "properties": {
-              "version": {
-                "type": "string",
-                "maxLength": 79,
-                "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"
-              },
-              "images": {
-                "type": "object",
-                "properties": {
-                  "host": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  },
-                  "runner": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  },
-                  "browser-runtime": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  },
-                  "browser-egress": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  },
-                  "channel-runtime": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  },
-                  "gateway": {
-                    "type": "string",
-                    "maxLength": 512,
-                    "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
-                  }
-                },
-                "required": [
-                  "host",
-                  "runner",
-                  "browser-runtime",
-                  "browser-egress",
-                  "channel-runtime",
-                  "gateway"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "version",
-              "images"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "domain",
-          "appsDomain",
-          "release"
-        ],
-        "additionalProperties": false
-      },
       "holder": {
         "type": "string",
         "format": "uuid",
@@ -3220,6 +3371,10 @@
                   "type": "string",
                   "maxLength": 2048,
                   "format": "uri"
+                },
+                "silent": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "workspace": {
                   "type": "object",
@@ -4134,9 +4289,64 @@
   "CloudComputerReleaseFeedResponseSchema": {
     "type": "object",
     "properties": {
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
+      "release": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "maxLength": 79,
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"
+          },
+          "images": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "runner": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "browser-runtime": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "browser-egress": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "channel-runtime": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "gateway": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\\s\\S])"
+              }
+            },
+            "required": [
+              "host",
+              "runner",
+              "browser-runtime",
+              "browser-egress",
+              "channel-runtime",
+              "gateway"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "version",
+          "images"
+        ],
+        "additionalProperties": false
       },
       "portalOrigin": {
         "type": "string",
@@ -4176,7 +4386,8 @@
       }
     },
     "required": [
-      "releaseManifestUrl"
+      "release",
+      "recipe"
     ],
     "additionalProperties": false
   },
@@ -4239,27 +4450,6 @@
       "bootDiskRef": {
         "type": "string",
         "pattern": "^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\\/[1-9][0-9]{0,19}$"
-      },
-      "shared": {
-        "type": "object",
-        "properties": {
-          "volumeId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "volumeId"
-        ],
-        "additionalProperties": false
       },
       "ipv4": {
         "anyOf": [
@@ -4441,10 +4631,6 @@
         ],
         "additionalProperties": false
       },
-      "releaseManifestUrl": {
-        "type": "string",
-        "pattern": "^https:\\/\\/[a-zA-Z0-9.:/_=%+-]+$"
-      },
       "managedHome": {
         "type": "object",
         "properties": {
@@ -4474,6 +4660,10 @@
               "clientSecret"
             ],
             "additionalProperties": false
+          },
+          "personalLinux": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [
@@ -4482,9 +4672,6 @@
           "oidc"
         ],
         "additionalProperties": false
-      },
-      "ipv6Enabled": {
-        "type": "boolean"
       },
       "adoptsDeploymentId": {
         "type": "string",
@@ -4501,7 +4688,6 @@
       "setupCodeDigest",
       "release",
       "managedHome",
-      "ipv6Enabled",
       "storage"
     ],
     "additionalProperties": false
@@ -8388,6 +8574,10 @@
         "minLength": 16,
         "maxLength": 64
       },
+      "workReady": {
+        "type": "boolean",
+        "const": true
+      },
       "mainComputer": {
         "type": "object",
         "properties": {
@@ -11778,6 +11968,10 @@
                   "maxLength": 2048,
                   "format": "uri"
                 },
+                "silent": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "workspace": {
                   "type": "object",
                   "properties": {
@@ -13325,174 +13519,6 @@
       "claim",
       "owner",
       "link"
-    ],
-    "additionalProperties": false
-  },
-  "ManagedHomeClaimReceiptSchema": {
-    "type": "object",
-    "properties": {
-      "document": {
-        "type": "object",
-        "properties": {
-          "purpose": {
-            "type": "string",
-            "const": "opensteer-managed-home-claim-receipt"
-          },
-          "documentVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "account": {
-            "type": "object",
-            "properties": {
-              "issuer": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "subject": {
-                "type": "string",
-                "pattern": "^acct_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              }
-            },
-            "required": [
-              "issuer",
-              "subject"
-            ],
-            "additionalProperties": false
-          },
-          "authority": {
-            "type": "object",
-            "properties": {
-              "canonicalOrigin": {
-                "type": "string",
-                "maxLength": 2048,
-                "format": "uri"
-              },
-              "deploymentId": {
-                "type": "string",
-                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              },
-              "hostKeyFingerprint": {
-                "type": "string",
-                "pattern": "^sha256:[A-Za-z0-9_-]{43}$"
-              },
-              "hostInstanceId": {
-                "type": "string",
-                "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              }
-            },
-            "required": [
-              "canonicalOrigin",
-              "deploymentId",
-              "hostKeyFingerprint",
-              "hostInstanceId"
-            ],
-            "additionalProperties": false
-          },
-          "claim": {
-            "type": "object",
-            "properties": {
-              "cloudComputerId": {
-                "type": "string",
-                "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-              },
-              "generation": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "cloudComputerId",
-              "generation"
-            ],
-            "additionalProperties": false
-          },
-          "linkGeneration": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
-          },
-          "hostCredentialSha256": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
-          },
-          "claimedAt": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          }
-        },
-        "required": [
-          "purpose",
-          "documentVersion",
-          "account",
-          "authority",
-          "claim",
-          "linkGeneration",
-          "hostCredentialSha256",
-          "claimedAt"
-        ],
-        "additionalProperties": false
-      },
-      "publicKey": {
-        "type": "object",
-        "properties": {
-          "algorithm": {
-            "type": "string",
-            "const": "Ed25519"
-          },
-          "spki": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{59}$"
-          }
-        },
-        "required": [
-          "algorithm",
-          "spki"
-        ],
-        "additionalProperties": false
-      },
-      "signature": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9_-]{86}$"
-      }
-    },
-    "required": [
-      "document",
-      "publicKey",
-      "signature"
-    ],
-    "additionalProperties": false
-  },
-  "ManagedHomeClaimRequestSchema": {
-    "type": "object",
-    "properties": {
-      "schemaVersion": {
-        "type": "number",
-        "const": 1
-      },
-      "setupCode": {
-        "type": "string",
-        "minLength": 32,
-        "maxLength": 4096
-      },
-      "assertion": {
-        "type": "string",
-        "minLength": 64,
-        "maxLength": 16384,
-        "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
-      },
-      "hostCredential": {
-        "type": "string",
-        "pattern": "^osc_[A-Za-z0-9_-]{43}$"
-      }
-    },
-    "required": [
-      "schemaVersion",
-      "setupCode",
-      "assertion",
-      "hostCredential"
     ],
     "additionalProperties": false
   },

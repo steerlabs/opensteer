@@ -3266,8 +3266,9 @@ export class HttpHostClient {
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
       const automations = familyAutomations(response.triggers, threadId);
-      const held = this.#snapshot.threadAutomations[threadId] ?? [];
-      if (JSON.stringify(held) === JSON.stringify(automations)) return;
+      // None is an answer too: until it is held, nobody knows whether the task has one.
+      const held = this.#snapshot.threadAutomations[threadId];
+      if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
       this.#update({
         ...this.#snapshot,
         threadAutomations: { ...this.#snapshot.threadAutomations, [threadId]: automations },
@@ -4401,6 +4402,14 @@ export class HttpHostClient {
     if (!this.#flags.snapshot.messageExecutionAvailable)
       return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
+  }
+
+  async continueOnMainComputer(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey("thread-continue-on-main"),
+      threadId: ThreadIdSchema.parse(threadId),
+      type: "thread.continueOnMainComputer",
+    });
   }
 
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
@@ -6568,6 +6577,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
     taskFamily: available.has("task-family-v1"),
     snapshot: {
       threadRenameAvailable: available.has("thread-titles-v1"),
+      workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
       taskMarksAvailable: available.has("task-marks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),

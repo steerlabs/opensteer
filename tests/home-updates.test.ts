@@ -1,5 +1,5 @@
-// A managed Home follows the feed address its account gives it now, has an update timer from
-// install, reads its feed line in either form, and says which kind of update a release is
+// A managed Home runs the release its account names, has an update timer from install, a
+// self-hosted one reads its feed line in either form, and both say which kind of update a release is
 // (deploy/home/common.sh, update.sh, install-scheduler.sh).
 import { spawnSync } from "node:child_process";
 import {
@@ -22,7 +22,6 @@ const id = "cc_00000000-0000-4000-8000-000000000001";
 const clientId = "occ_00000000-0000-4000-8000-000000000002";
 const secret = `ocs_${"A".repeat(43)}`;
 const configured = "https://releases.example.test/managed/stable.json";
-const moved = "https://feed.example.test/opensteer/stable.json";
 let work: string;
 let home: string;
 
@@ -66,43 +65,55 @@ ${answer === null ? "exit 7" : `printf '%s' '${JSON.stringify(answer)}' > "$out"
   chmodSync(join(work, "curl"), 0o755);
 }
 
-/** Runs `script` with common.sh sourced; public-address checks pass unless named as failing. */
-function run(script: string, failingAddresses: readonly string[] = []) {
-  return spawnSync(
-    "bash",
-    [
-      "-c",
-      `source "$1"; managed_feed_resolution() { case "$1" in ${failingAddresses.map((a) => `'${a}'`).join("|") || "''"}) return 1 ;; esac; echo ok; }; ${script}`,
-      "updates",
-      join(recipe, "common.sh"),
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, OPENSTEER_HOME_DIR: home, PATH: `${work}:${process.env.PATH}` },
-    },
-  );
+/** Runs `script` with common.sh sourced. */
+function run(script: string) {
+  return spawnSync("bash", ["-c", `source "$1"; ${script}`, "updates", join(recipe, "common.sh")], {
+    encoding: "utf8",
+    env: { ...process.env, OPENSTEER_HOME_DIR: home, PATH: `${work}:${process.env.PATH}` },
+  });
 }
 
-const feedLine = () =>
-  readFileSync(join(home, "config.env"), "utf8")
-    .split("\n")
-    .filter((line) => line.startsWith("OPENSTEER_HOME_RELEASE_MANIFEST_URL"));
+/** What the account's answer made of the two files a managed update reads. */
+const readRelease = () => {
+  for (const file of ["release", "recipe"]) rmSync(join(work, file), { force: true });
+  const result = run(`managed_release "${work}/release" "${work}/recipe"`);
+  const saved = (file: string) => {
+    const text = existsSync(join(work, file)) ? readFileSync(join(work, file), "utf8") : "";
+    return text === "" ? undefined : (JSON.parse(text) as unknown);
+  };
+  return { ...result, release: saved("release"), recipe: saved("recipe") };
+};
+const named = {
+  release: { version: "1.2.4", images: { host: `example.test/host@sha256:${"b".repeat(64)}` } },
+  recipe: { url: "https://releases.example.test/home.sh", sha256: "c".repeat(64) },
+};
 
-it("follows the feed address the account gives now, and rewrites its own line", () => {
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
-  account({ releaseManifestUrl: moved });
-  const result = run("managed_feed");
-  expect(result.status).toBe(0);
-  expect(result.stdout).toBe(`${moved}\n`);
-  expect(result.stderr).toContain("now follows");
-  expect(feedLine()).toEqual([`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${moved}'`]);
+it("takes its release whole from its account: version, digests and installer", () => {
+  config();
+  account({ ...named, other: "ignored" });
+  expect(readRelease()).toMatchObject({ status: 0, ...named });
   expect(readFileSync(join(work, "asked"), "utf8")).toBe(
     `https://account.example.test/v1/cloud-computers/${id}/release-feed\n`,
   );
-  // A Home that was born without a feed gets one the same way.
-  config();
-  expect(run("managed_feed").stdout).toBe(`${moved}\n`);
-  expect(feedLine()).toEqual([`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${moved}'`]);
+});
+
+it("names no release when the account is silent or its answer is not whole", () => {
+  // A feed line left from an earlier release of the recipe is not read.
+  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
+  const { release, recipe } = named;
+  for (const answer of [
+    null,
+    {},
+    { release },
+    { recipe },
+    { release: "1.2.4", recipe },
+    { release, recipe: { url: recipe.url } },
+    { release, recipe: { ...recipe, sha256: "C".repeat(64) } },
+    { releaseManifestUrl: configured, recipe },
+  ]) {
+    account(answer);
+    expect(readRelease().status, JSON.stringify(answer)).not.toBe(0);
+  }
 });
 
 const portalLines = () =>
@@ -111,7 +122,7 @@ const portalLines = () =>
     .filter((line) => line.startsWith("OPENSTEER_HOME_PORTAL_ORIGIN"));
 
 it("takes the account's portal into config.env at each check, and only an https origin", () => {
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
+  config();
   const before = readFileSync(join(home, "config.env"), "utf8");
   for (const portalOrigin of [
     undefined,
@@ -122,59 +133,23 @@ it("takes the account's portal into config.env at each check, and only an https 
     "https://portal.example.test\nhttps://other.example.test",
     7,
   ]) {
-    account({ releaseManifestUrl: configured, portalOrigin });
-    const result = run("managed_feed");
+    account({ ...named, portalOrigin });
+    const result = readRelease();
     expect(result.status, String(portalOrigin)).toBe(0);
     expect(readFileSync(join(home, "config.env"), "utf8"), String(portalOrigin)).toBe(before);
   }
-  account({ releaseManifestUrl: configured, portalOrigin: "https://portal.example.test" });
-  const result = run("managed_feed");
+  account({ ...named, portalOrigin: "https://portal.example.test" });
+  const result = readRelease();
   expect(result.status).toBe(0);
-  expect(result.stdout).toBe(`${configured}\n`);
   expect(result.stderr).toContain("portal");
   expect(portalLines()).toEqual(["OPENSTEER_HOME_PORTAL_ORIGIN='https://portal.example.test'"]);
   // The same answer again writes nothing; a moved portal replaces the line.
-  expect(run("managed_feed").stderr).not.toContain("portal");
-  account({ releaseManifestUrl: moved, portalOrigin: "https://portal.example.test:8443" });
-  expect(run("managed_feed").stdout).toBe(`${moved}\n`);
+  expect(readRelease().stderr).not.toContain("portal");
+  account({ ...named, portalOrigin: "https://portal.example.test:8443" });
+  expect(readRelease().status).toBe(0);
   expect(portalLines()).toEqual([
     "OPENSTEER_HOME_PORTAL_ORIGIN='https://portal.example.test:8443'",
   ]);
-  expect(feedLine()).toEqual([`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${moved}'`]);
-});
-
-it("keeps its own address, and says so, when the account does not answer", () => {
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
-  account(null);
-  const result = run("managed_feed");
-  expect(result.status).toBe(0);
-  expect(result.stdout).toBe(`${configured}\n`);
-  expect(result.stderr).toContain("did not answer");
-  expect(feedLine()).toEqual([`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`]);
-});
-
-it("never takes an address that fails the boot checks", () => {
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
-  for (const [answer, failing] of [
-    [{ releaseManifestUrl: "http://feed.example.test/stable.json" }, []],
-    [{ releaseManifestUrl: "https://user:pw@feed.example.test/x" }, []],
-    [{ releaseManifestUrl: "https://feed.example.test/x?y=1" }, []],
-    [{ releaseManifestUrl: moved }, [moved]], // resolves to a private address
-    [{ releaseManifestUrl: 7 }, []],
-    [{}, []],
-  ] as const) {
-    account(answer);
-    const result = run("managed_feed", failing);
-    expect(result.stdout, JSON.stringify(answer)).toBe(`${configured}\n`);
-    expect(result.stderr, JSON.stringify(answer)).toContain("failed the checks");
-    expect(feedLine()).toEqual([`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`]);
-  }
-  // Its own address is checked too: one that fails is never used.
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
-  account(null);
-  const own = run("managed_feed", [configured]);
-  expect(own.status).not.toBe(0);
-  expect(own.stdout).toBe("");
 });
 
 it("reads its feed line quoted or bare, and says so when the line is there but unreadable", () => {
@@ -238,8 +213,8 @@ it("gives every managed Home an hourly update timer from install, feed or not", 
   );
 });
 
-it("runs a scheduled update from the account's feed and decides by the release's identity", () => {
-  config(`OPENSTEER_HOME_RELEASE_MANIFEST_URL='${configured}'`);
+it("runs a scheduled update to the release its account names and decides by the release's identity", () => {
+  config();
   // A managed Home's release is its images and its account's pinned recipe, which it runs already.
   const pin = {
     url: "https://releases.example.test/opensteer-home-installer.sh",
@@ -266,22 +241,15 @@ it("runs a scheduled update from the account's feed and decides by the release's
       "",
     ].join("\n");
   const update = (running: string, feedRelease: { version: string; digit: string }) => {
-    // The account's pin names the release the feed offers, and the feed's manifest names the
-    // same installer: the two halves agree.
-    account({ releaseManifestUrl: moved, recipe: pin });
+    account({
+      release: { version: feedRelease.version, images: images(feedRelease.digit) },
+      recipe: pin,
+    });
     writeFileSync(join(home, "releases", "running", "images.env"), running);
-    writeFileSync(
-      join(work, "release.json"),
-      JSON.stringify({
-        version: feedRelease.version,
-        images: images(feedRelease.digit),
-        recipe: pin,
-      }),
-    );
-    // The fetch records which address it used; going any further than the decision stops here.
+    // No manifest is read; going any further than the decision stops here.
     return run(
       `source "${join(recipe, "update.sh")}"
-       fetch_manifest() { printf '%s\\n' "$1" > "${work}/fetched"; cp "${work}/release.json" "$2"; }
+       fetch_manifest() { echo "$1" > "${work}/fetched"; }
        pod_state() { echo down; }
        room_for_release() { echo "went on to update" >&2; exit 42; }
        ${asOpensteerHomeCallsUpdate("scheduled-update")}`,
@@ -290,7 +258,7 @@ it("runs a scheduled update from the account's feed and decides by the release's
   const same = update(selection("1.2.3", "a"), { version: "1.2.3", digit: "a" });
   expect(same.status).toBe(0);
   expect(same.stdout).toContain("Already on this release (1.2.3).");
-  expect(readFileSync(join(work, "fetched"), "utf8")).toBe(`${moved}\n`);
+  expect(existsSync(join(work, "fetched"))).toBe(false);
   const rebuild = update(selection("1.2.3", "a"), { version: "1.2.3", digit: "b" });
   expect(rebuild.stdout).toContain("Same version, different build: updating 1.2.3.");
   expect(rebuild.stderr).toContain("went on to update");

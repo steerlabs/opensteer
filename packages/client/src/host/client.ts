@@ -1087,6 +1087,11 @@ export interface HostSnapshot {
    * Thread started from a message is named by background work.
    */
   threadRenameAvailable: boolean;
+  /**
+   * The Host serves `work-follows-main-computer-v1`: it counts what moves along with the main
+   * computer, and a task that stayed can go on there.
+   */
+  workFollowsMainComputerAvailable?: boolean;
   /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
   taskMarksAvailable: boolean;
   /**
@@ -1421,6 +1426,8 @@ export interface HostClient extends TabsClient {
    * while `threadRenameAvailable`.
    */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
+  /** Has a task that waits for another computer go on at the main one. */
+  continueOnMainComputer(threadId: string): Promise<void>;
   /** The exact assignment; a 403 or 404 also drops whatever this client held for it. */
   getAssignment(assignmentId: string): Promise<AssignmentView>;
   cancelAssignment(assignmentId: string): Promise<AssignmentSummary>;

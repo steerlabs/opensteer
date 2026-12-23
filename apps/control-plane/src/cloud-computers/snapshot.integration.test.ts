@@ -24,7 +24,7 @@ integration("enabling provider snapshots on an existing Account", () => {
     expect((await f.complete(current)).statusCode).toBe(200);
     expect((await f.report((await f.getDesired(existing.id))!)).json()).toEqual({ recorded: true });
     const home = f.fakeHome({ hostname: current.hostname, boot: installed });
-    expect(await f.claimer(home.fetch).runOnce()).toBe(1);
+    expect(await home.claim()).toBe(true);
 
     const buyer = await f.createAccount();
     const pending = f.purchase(buyer.id);

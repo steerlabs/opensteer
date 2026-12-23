@@ -45,6 +45,8 @@ import {
   uiSelectionMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
+  workFollowsMainComputerMigrationName,
+  waitingCloudComputerMigrationName,
   aiSetupMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
@@ -436,6 +438,8 @@ test("carries a person's work from a database the released Home last migrated th
       backgroundWorkMigrationName,
       taskListMigrationName,
       "0256_task_history",
+      workFollowsMainComputerMigrationName,
+      waitingCloudComputerMigrationName,
       aiSetupMigrationName,
     ]);
     await migrateToLatest(database, {

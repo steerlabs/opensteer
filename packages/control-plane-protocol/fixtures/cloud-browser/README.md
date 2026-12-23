@@ -28,6 +28,10 @@ Use the WSS URL once. Native clients may omit Origin. If sent it must be the exa
 
 Before revoking a grant, stop issuing it, discard late responses and record the end job. Retry `/end` with the same `who` and `order` until confirmed. The order closes that grant's sockets and invalidates its tickets issued through the cutoff. It does not prevent a subsequent new grant. `who:"agent"` covers all agents including unscoped ones, a sign-in covers its person and watches, and explicit `null` covers everyone.
 
+## Exit logins
+
+`/endpoint/read {endpointId}` says how a registered proxy takes its login, never the login or the address. Account asks before every `/first`, `/open` and `/agent` that carries one, and sends it only on `requiresCleartextAuth: false`. `null` means the fleet does not know the exit. `allowCleartextAuth` is the fleet operator's own permission and changes nothing for Account.
+
 ## Exit selection and application
 
 Account owns the authorization check. Reserve one device for one browser through cutover. Use a fresh opaque fleet device ID and deliver the public key on enrolment. An exact retry keeps the same key and last heartbeat. An owner or key change requires a fresh ID. Only a beat starts the 90 s online window. Removal retires the ID permanently, stops any bound holder and clears its selection. Retry removal until acknowledged, including a 409 if a new binding raced the request. Later opens wait with `no exit: device removed` until a new selection.

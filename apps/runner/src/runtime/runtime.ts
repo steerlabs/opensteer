@@ -337,6 +337,8 @@ export interface RunnerRuntimeOptions {
   readonly nodeExecutable?: string;
   readonly privateStateDirectory: string;
   readonly projectContinuationIdentity: ProviderContinuationIdentityProjector;
+  /** This computer can get a new key and keep its engines' stores, as a restored one does. */
+  readonly storesOutliveKey?: boolean;
   readonly scriptExecutor?: Pick<AutomationScriptExecutor, "execute">;
   readonly agentHome: AgentHomeAccess;
   readonly watchSupervisor?: Pick<
@@ -728,6 +730,7 @@ export class RunnerRuntime {
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
   readonly #projectContinuationIdentity: ProviderContinuationIdentityProjector;
+  readonly #storesOutliveKey: boolean;
   readonly #scriptExecutor: Pick<AutomationScriptExecutor, "execute">;
   readonly #runs = new Map<RunId, ActiveRun>();
   readonly #containment: ExecutionContainment;
@@ -1025,6 +1028,7 @@ export class RunnerRuntime {
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
+    this.#storesOutliveKey = options.storesOutliveKey === true;
     // Scripts reach Opensteer through this Runner's own `opensteer` command.
     const cli = installOpensteerCli(join(this.#privateStateDirectory, "opensteer-cli"));
     this.#scriptExecutor =
@@ -1813,10 +1817,16 @@ export class RunnerRuntime {
         try {
           if (preparationFailure !== undefined) throw preparationFailure;
           const options = await this.#providerStateOptions(definition.driverKind);
-          const { providerState, supersededContinuationKeys } = await prepareHarnessProviderState(
-            definition,
-            options,
-          );
+          const publishAs = (continuationKey: string) =>
+            this.#projectContinuationIdentity({
+              continuationKey,
+              driverKind: definition.driverKind,
+            }).continuationKey;
+          const { providerState, supersededContinuationKeys, formerNames } =
+            await prepareHarnessProviderState(definition, {
+              ...options,
+              ...(this.#storesOutliveKey ? { publishAs } : {}),
+            });
           const previousSteering = this.#harnesses.driverCapabilities(
             definition.driverKind,
           )?.steering;
@@ -1908,10 +1918,10 @@ export class RunnerRuntime {
             // native session store rather than the profile or the account
             // signed into it: switching accounts is a visible catalog fact, not
             // a reason to fence a Thread off from its own provider history.
-            continuationIdentity: this.#projectContinuationIdentity({
-              continuationKey: providerState.continuationKey,
+            continuationIdentity: {
+              continuationKey: publishAs(providerState.continuationKey),
               driverKind: definition.driverKind,
-            }),
+            },
             ...(normalized.defaultAlias ? { defaultAlias: normalized.defaultAlias } : {}),
             ...(result.detail ? { detail: redactDetail(result.detail) } : {}),
             driverKind: definition.driverKind,
@@ -1922,13 +1932,10 @@ export class RunnerRuntime {
             status: "ready",
             steering: this.#harnesses.driverCapabilities(definition.driverKind)?.steering ?? false,
             subProviders: normalized.subProviders,
-            supersededContinuationIdentities: supersededContinuationKeys.map(
-              (continuationKey) =>
-                this.#projectContinuationIdentity({
-                  continuationKey,
-                  driverKind: definition.driverKind,
-                }).continuationKey,
-            ),
+            supersededContinuationIdentities: [
+              ...supersededContinuationKeys.map(publishAs),
+              ...formerNames,
+            ].slice(-256),
             updateRequiredModels: normalized.updateRequiredModels,
           });
         } catch (error) {

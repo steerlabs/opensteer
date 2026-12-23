@@ -4,10 +4,11 @@ import {
   mainComputerChoiceName,
   mainComputerChoices,
   mainComputerWords,
+  waitingCloudComputer,
   type MainComputerChoice,
 } from "@opensteer/client/computers";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
-import { useCloudComputer } from "@opensteer/client/react";
+import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
@@ -37,7 +38,10 @@ export function ChangeMainComputer(props: {
 }): ReactNode {
   const snapshot = props.host.getSnapshot();
   const views = useCloudComputer(useMobileClient().cloudComputers ?? null).views;
-  const [chosen, setChosen] = useState<string | null>(null);
+  const work = useFollowingWork(props.host);
+  const waiting = waitingCloudComputer(snapshot.mainComputer)?.computerId ?? null;
+  // The one that is ready is what this was opened for, unless they put it off before.
+  const [chosen, setChosen] = useState<string | null>(waiting);
   const move = useScreenAction(props.host, "main-computer-change", {
     label: "move Opensteer",
     done: "moved",
@@ -58,6 +62,7 @@ export function ChangeMainComputer(props: {
     onCloudComputer: props.onCloudComputer,
     cloudComputers: views?.computers ?? null,
     deploymentId: snapshot.deploymentId,
+    waitingCloudComputerId: waiting,
   }).filter((candidate) => phoneOffersCloudComputer || candidate.kind !== "get-cloud-computer");
   const choice = choices.find((candidate) => candidate.key === chosen && candidate.available);
   const start = (): void => {
@@ -96,6 +101,7 @@ export function ChangeMainComputer(props: {
             from: props.from,
             fromCloudComputer: props.onCloudComputer,
             to: mainComputerChoiceName(choice),
+            work,
           }).map((line) => (
             <AppText key={line} role="secondary" tone="soft">
               {`• ${line}`}

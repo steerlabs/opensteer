@@ -45,7 +45,10 @@ import {
   deploymentAdoptionUnfinished,
   deploymentPredecessorVerificationKeys,
   findPersonalSettings,
+  clearRestoredMainComputer,
   holdAfterRestore,
+  installRestoreFence,
+  type RestoreFence,
   settleRestoredWork,
   withDatabaseTransaction,
   migrateToLatest,
@@ -112,8 +115,16 @@ function openDatabase(config: HostConfig) {
   });
 }
 
-/** Run only against an isolated restored database, before starting its Host. */
-export async function prepareRestoredDeployment(config: HostConfig): Promise<void> {
+/**
+ * Run only against an isolated restored database, before starting its Host. A Cloud Computer's
+ * comes with the fence its Account gave this machine alone.
+ */
+export async function prepareRestoredDeployment(
+  config: HostConfig,
+  fence?: RestoreFence,
+): Promise<void> {
+  if (Boolean(config.managedHome) !== Boolean(fence))
+    throw new Error("A Cloud Computer's restore needs its Account's fence, and only that one.");
   const database = openDatabase(config);
   let authority: DeploymentAuthorityLease | undefined;
   try {
@@ -122,10 +133,16 @@ export async function prepareRestoredDeployment(config: HostConfig): Promise<voi
       throw new Error("Expected a restored Home database.");
     await migrateToLatest(database);
     const now = new Date();
+    if (fence) await clearRestoredMainComputer(database, now);
     await settleRestoredWork(database, now);
     await withDatabaseTransaction(database, settleRestoredPluginWork);
     await withDatabaseTransaction(database, (tx) =>
-      holdAfterRestore(tx, now, undefined, config.managedHome?.personalLinux === true),
+      holdAfterRestore(
+        tx,
+        now,
+        fence && ((held) => installRestoreFence(held, fence, now)),
+        config.managedHome?.personalLinux === true,
+      ),
     );
   } finally {
     await authority?.close().catch(() => undefined);

@@ -11,7 +11,9 @@ const linuxErasure =
 const linuxDeletionWarning = `${linuxErasure} Save any work you need to another computer first.`;
 const deletionBilling =
   "The Cloud Computer’s subscription is cancelled, normally within a minute, and won’t renew. The rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.";
-const deletionDetails = `${deletionBilling} Opensteer destroys the computer and disk, including its browser profiles and tasks, makes its backups unreadable and removes the stored backup data, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.`;
+/** The machines' provider can bring a deleted disk snapshot back for that long. */
+const copiesGone = "Copies are gone for good within three days.";
+const deletionDetails = `${deletionBilling} Opensteer deletes the computer, its disk, including its browser profiles and tasks, and its backups. ${copiesGone} It also deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.`;
 
 /**
  * Every word the Opensteer Cloud Computer screens show, by stable id. Web, desktop, phone
@@ -28,9 +30,7 @@ export const cloudComputerCopy = {
   "cloud.personal.installDetail":
     "Your projects, apps and AI sign-ins stay on this computer when it sleeps.",
   "cloud.personal.changes":
-    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
-  "cloud.personal.changes.app":
-    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when. Your tasks and automations move along. Those that work in a folder of their own on that computer stay there, and it stays connected. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.consent":
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
@@ -73,6 +73,8 @@ export const cloudComputerCopy = {
   "cloud.plan.restart": "Restart subscription",
   "cloud.plan.restartDetail":
     "Restart billing for your existing Cloud Computer. Your computer and saved files stay in place.",
+  "cloud.plan.restartReturns":
+    "Restart billing for your existing Cloud Computer. When it’s ready, you choose when Opensteer moves back to it with your tasks and automations.",
   "cloud.personal.awake.ssh":
     "An SSH connection is keeping your computer awake. Close any SSH sessions you’re done using.",
   "cloud.personal.awake.program":
@@ -100,7 +102,7 @@ export const cloudComputerCopy = {
   "cloud.lead": "Your Opensteer, always on in the cloud.",
   "cloud.point.awake.title": "Works while your computer sleeps",
   "cloud.point.awake.detail":
-    "Cloud tasks keep running. Tasks and automations assigned to your computer still need it awake.",
+    "Tasks and automations keep running. Only those that work with files on your computer need it awake.",
   "cloud.point.ip.title": "A browser with a steady address",
   "cloud.point.ip.detail": "Sites see the same IP address every day.",
   "cloud.point.backup.title": "A snapshot every day",
@@ -115,9 +117,7 @@ export const cloudComputerCopy = {
   "cloud.notForSaleDetail": "Opensteer isn’t setting up new Cloud Computers right now.",
   "cloud.changes.title": "What changes",
   "cloud.changes.detail":
-    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
-  "cloud.changes.detail.app":
-    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+    "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
   "cloud.checkout": "Continue to checkout",
   "cloud.checkoutWeb": "Set up on the web",
   "cloud.checkoutWebDetail":
@@ -149,7 +149,12 @@ export const cloudComputerCopy = {
   "cloud.setup.opensteerCancelled":
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.move.waiting":
-    "Keep the computer Opensteer runs on awake. The move starts automatically when work finishes. To move now, open Devices on that computer, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer. Moving now can stop running tasks.",
+    "It’s ready, and nothing runs on it until you move Opensteer there. Until then, Opensteer goes on running where it is. To move, open Devices, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer.",
+  /** On the Account's own pages: a released app still promises a move by itself. */
+  "cloud.move.update":
+    "If Opensteer on that computer says that the move starts automatically, it’s an earlier version. Move from Devices, or update it.",
+  /** Beside it wherever payment may be named. */
+  "cloud.move.paying": "Your subscription has started, so you pay for it meanwhile.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
@@ -164,6 +169,7 @@ export const cloudComputerCopy = {
   "cloud.status.preparing": "Setting up",
   "cloud.status.suspended": "Suspended",
   "cloud.status.attention": "Needs attention",
+  "cloud.status.not-responding": "Not responding",
   "cloud.address": "Address",
   "cloud.copy": "Copy",
   "cloud.copied": "Copied",
@@ -194,12 +200,11 @@ export const cloudComputerCopy = {
   "cloud.delete.details": deletionDetails,
   "cloud.delete.billing": deletionBilling,
   // The phone's, while it offers no Cloud Computer: what is destroyed, with nothing about payment.
-  "cloud.delete.app":
-    "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
+  "cloud.delete.app": `Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. ${copiesGone} This can’t be undone.`,
   "cloud.delete.typeToConfirm": "Type delete to confirm",
   "cloud.delete.word": "delete",
   "cloud.delete.confirm": "Delete",
-  "cloud.deleted": "Your Cloud Computer was deleted.",
+  "cloud.deleted": `Your Cloud Computer was deleted. ${copiesGone}`,
   "cloud.deleted.linux": "This includes any Linux workspace, its files and its workers.",
   "cloud.account.signedOut": "Sign in to your Opensteer account to set up a Cloud Computer.",
   "cloud.account.signIn": "Sign in",
@@ -225,7 +230,8 @@ export const cloudComputerCopy = {
   "cloud.web.preparing.refresh": "This page checks again by itself every few seconds.",
   "cloud.web.deleted.detail": "You can set up a new Cloud Computer.",
   "cloud.web.checkout.paid": "Payment confirmed.",
-  "cloud.deletion.computer": "Computer and disk destroyed",
+  "cloud.deletion.copies": copiesGone,
+  "cloud.deletion.computer": "Computer and disk deleted",
   "cloud.deletion.backups": "Backups made unreadable",
   "cloud.deletion.storage": "Stored backup data removed",
   "cloud.deletion.done": "{fact} — Done {date}",
@@ -270,7 +276,9 @@ export const cloudComputerCopy = {
   "cloud.reason.not-found": "This Cloud Computer isn’t on your account.",
   "cloud.reason.deleted": "This Cloud Computer was deleted.",
   "cloud.reason.owner-suspended": "You suspended this Cloud Computer.",
-  "cloud.reason.deletion-pending": "Deleting. Waiting for Stripe to end the subscription.",
+  "cloud.reason.deletion-pending": "Deleting. This can take a few minutes.",
+  "cloud.reason.not-responding":
+    "Your Cloud Computer can’t be reached right now. It may be restarting.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
   "cloud.next.account-opensteer-exists":

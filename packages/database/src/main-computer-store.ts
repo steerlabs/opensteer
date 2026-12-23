@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   OpensteerError,
-  createId,
   type DeviceId,
   type RunId,
   type ThreadId,
@@ -97,6 +96,14 @@ export function mainComputerStatus(
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(state === "ok" && !change?.step && row.waitingCloudComputerId
+      ? {
+          waitingCloudComputer: {
+            computerId: row.waitingCloudComputerId,
+            notNow: row.declinedCloudComputerIds.includes(row.waitingCloudComputerId),
+          },
+        }
+      : {}),
   };
 }
 
@@ -431,10 +438,23 @@ export async function writeMainComputerChange(
   );
 }
 
-/**
- * Remembers that an automatic move onto `computerId` was cancelled or failed, so the lease keeper
- * will not auto-start a move for it again. Idempotent.
- */
+/** The Account's answer: which Cloud Computer is ready for this Opensteer, if any. */
+export async function recordWaitingCloudComputer(
+  database: Kysely<DatabaseSchema>,
+  computerId: string | null,
+): Promise<void> {
+  const row = await readMainComputer(database);
+  if (!row || row.waitingCloudComputerId === computerId) return;
+  await writeMainComputer(database, (transaction) =>
+    transaction
+      .updateTable("mainComputer")
+      .set({ waitingCloudComputerId: computerId, updatedAt: new Date() })
+      .where("singletonKey", "=", "primary")
+      .execute(),
+  );
+}
+
+/** The person said "Not now" to moving onto `computerId`, or stopped it. Idempotent. */
 export async function recordDeclinedCloudComputer(
   database: Kysely<DatabaseSchema>,
   computerId: string,
@@ -455,30 +475,6 @@ export async function recordDeclinedCloudComputer(
       .where("singletonKey", "=", "primary")
       .execute(),
   );
-}
-
-/** Records in the Home's audit log that Opensteer started moving to a newly bought Cloud Computer. */
-export async function recordCloudComputerAutoMoveAudit(
-  database: Kysely<DatabaseSchema>,
-  target: { readonly computerId: string; readonly name: string },
-): Promise<void> {
-  await database
-    .insertInto("securityAudit")
-    .values({
-      id: createId("securityAudit"),
-      action: "main-computer.cloud-computer-auto-move.started",
-      actorUserId: null,
-      actorSessionId: null,
-      requestId: null,
-      targetType: "cloud-computer",
-      targetId: target.computerId,
-      metadata: jsonValue({
-        reason: "cloud-computer-purchased",
-        computerId: target.computerId,
-        name: target.name,
-      }),
-    })
-    .execute();
 }
 
 /**

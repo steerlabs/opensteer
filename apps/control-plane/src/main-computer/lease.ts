@@ -1,4 +1,4 @@
-import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -92,6 +92,31 @@ export function presentedHostCredentialHash(authorization: string | undefined): 
   return hashCredential(raw);
 }
 
+/**
+ * Whether the Home of this Cloud Computer may start work now, and no other copy of it: at its
+ * present epoch it said that nothing holds its work, with the lease it still has. False after a
+ * fence (`fenceRestoredHome`) until the owner has resumed work on the restored machine. A read
+ * without a lock, for whoever lets in or wakes the owner's separate Linux computer.
+ */
+export async function homeMayStartWork(
+  db: Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>,
+  input: { readonly computerId: CloudComputerId; readonly now: Date },
+): Promise<boolean> {
+  const ready = await db
+    .selectFrom("cloudComputers")
+    .innerJoin("deployments", "deployments.id", "cloudComputers.deploymentId")
+    .select("deployments.id")
+    .where("cloudComputers.id", "=", input.computerId)
+    .where("cloudComputers.state", "=", "active")
+    .where("cloudComputers.bootstrapReceiptAt", "is not", null)
+    .where("deployments.lifecycle", "=", "active")
+    .where("deployments.leaseExpiresAt", ">", input.now)
+    .where("deployments.mainComputerSignedOutAt", "is", null)
+    .whereRef("deployments.mainComputerWorkReadyEpoch", "=", "deployments.epoch")
+    .executeTakeFirst();
+  return ready !== undefined;
+}
+
 /** What the lease tells the current main computer about a transfer from its epoch. */
 export type LeaseTransferLookup = (
   transaction: Transaction<ControlPlaneDatabaseSchema>,
@@ -125,6 +150,8 @@ export class MainComputerLeaseStore {
   async renew(
     authorization: string | undefined,
     requestInput: HostLeaseRequest,
+    /** What the Home said beside its request (`hostOffersCloudComputerHeader`). */
+    said: { readonly offersCloudComputer: boolean } = { offersCloudComputer: false },
   ): Promise<HostLeaseResponse> {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
@@ -220,6 +247,7 @@ export class MainComputerLeaseStore {
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
           mainComputerSignedOutAt: null,
+          mainComputerWorkReadyEpoch: request.workReady ? deployment.epoch : null,
           ...(request.leaseGeneration === undefined && !sameStart
             ? {
                 mainComputerLeaseGeneration: sql<number>`coalesce(main_computer_lease_generation, 0) + 1`,
@@ -260,9 +288,10 @@ export class MainComputerLeaseStore {
           .execute();
       const transferOpen =
         transfer !== null && (transfer.state === "preparing" || transfer.state === "ready");
-      const waitingCloudComputer = !transferOpen
-        ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
-        : undefined;
+      const waitingCloudComputer =
+        said.offersCloudComputer && !transferOpen
+          ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
+          : undefined;
       return HostLeaseResponseSchema.parse({
         status: "current",
         epoch: deployment.epoch,
@@ -395,7 +424,8 @@ export function flippedLease(now: Date) {
 }
 
 /**
- * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any.
+ * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any. For a
+ * Home that offers it to the person; only they start a move.
  * `oidcClientId` is set once the VM finishes its boot registration and can poll `transfer/claim`.
  */
 async function waitingCloudComputerFor(

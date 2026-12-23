@@ -79,6 +79,8 @@ import {
   uiSelectionMigrationName,
   aiSetupMigrationName,
   extraModelsMigrationName,
+  workFollowsMainComputerMigrationName,
+  waitingCloudComputerMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
@@ -297,6 +299,8 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     backgroundWorkMigrationName,
     taskListMigrationName,
     "0256_task_history",
+    workFollowsMainComputerMigrationName,
+    waitingCloudComputerMigrationName,
     aiSetupMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
