@@ -1062,7 +1062,9 @@ export function createThreadDraftStore(options: {
               mediaType: part.mediaType,
               name: part.name,
               sizeBytes: part.sizeBytes ?? 0,
-              status: "ready" as const,
+              // The Home may have refused it because it no longer has them: it keeps a file sent
+              // with nothing for a day. Each is checked again, and goes up again if it has gone.
+              status: entry.rejection ? ("staged" as const) : ("ready" as const),
             }))
             .filter((part) => !kept.some((item) => item.attachmentId === part.attachmentId)),
         ];

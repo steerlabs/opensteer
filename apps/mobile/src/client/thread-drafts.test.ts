@@ -175,6 +175,35 @@ describe("createThreadDraftStore", () => {
     });
   });
 
+  it("has a refused message's files checked again, and trusts those of one that never went", async () => {
+    const { drafts } = open();
+    const file = {
+      type: "artifact",
+      artifactId: "att_0192f4a1-1111-4000-8000-000000000001",
+      mediaType: "text/plain",
+      name: "hours.txt",
+      sizeBytes: 4,
+    };
+    const row = startRow({ text: "Plan a day" });
+    const held = {
+      ...row,
+      command: { ...row.command, content: [...row.command.content, file] },
+      localAttachmentUris: ["file:///hours.draft"],
+    } as StoredMessage;
+    const key = newTaskDraftKey("home");
+    const restored = async (entry: StoredMessage) => {
+      await drafts.discardDraft(deploymentId, userId, key);
+      await drafts.restoreMessage(scope, entry);
+      return drafts.readDraft(deploymentId, userId, key)?.attachments;
+    };
+    expect(await restored(held)).toMatchObject([
+      { attachmentId: file.artifactId, localUri: "file:///hours.draft", status: "ready" },
+    ]);
+    expect(await restored({ ...held, rejection: { code: "rejected" } })).toMatchObject([
+      { attachmentId: file.artifactId, localUri: "file:///hours.draft", status: "staged" },
+    ]);
+  });
+
   it("puts a refused new task back in Home's draft in one write, its pick and places with it", async () => {
     const privateFiles = new FlakyFilesystem();
     const { drafts } = open(privateFiles);

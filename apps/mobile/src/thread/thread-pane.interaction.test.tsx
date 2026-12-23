@@ -2291,9 +2291,7 @@ describe("a conversation with a page", () => {
     expect(outbox.getSnapshot().messages).toEqual([]);
     const draft = drafts.readDraft(deploymentId, userId, workId);
     expect(draft).toMatchObject({
-      attachments: [
-        { attachmentId: file.artifactId, localUri: "file:///private/agenda.pdf", status: "ready" },
-      ],
+      attachments: [{ attachmentId: file.artifactId, localUri: "file:///private/agenda.pdf" }],
       quote: { messageId: quotedMessageId },
       text: "Refused words\n\nNewer draft",
     });

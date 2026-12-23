@@ -14,7 +14,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import Animated, { LayoutAnimationConfig, useReducedMotion } from "react-native-reanimated";
 import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
 import { appear, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
@@ -44,7 +44,8 @@ export function ComposerShelf(props: {
   // With less movement asked for, nothing arrives: Android can leave a view whose arrival takes no
   // time unseen.
   const reduceMotion = useReducedMotion();
-  const motion = reduceMotion ? {} : { entering: appear, exiting: exit };
+  const arrives = reduceMotion ? {} : { entering: appear };
+  const moves = reduceMotion ? {} : { ...arrives, exiting: exit, layout: move };
   const row = useRowScroll(
     model.pieces.map((piece) => piece.key),
     !reduceMotion,
@@ -54,105 +55,113 @@ export function ComposerShelf(props: {
     (piece): piece is ShelfImagePiece<unknown> =>
       piece.kind === "image" && piece.key === previewing,
   );
+  // What it held goes at once with the last of it: the bar closes over that room, and anything
+  // still fading there would lie over the words and the `+`.
   return (
-    <Animated.View {...motion}>
-      {model.reply === null ? null : (
-        <View accessibilityLabel={model.reply.label} style={styles.reply}>
-          <Symbol name="arrowshape.turn.up.left" size={13} tint={color.emberDim} weight="medium" />
-          <View style={styles.replyWords}>
-            <AppText
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              numberOfLines={1}
-              role="caption"
-              style={styles.replyAttribution}
-            >
-              {model.reply.attribution}
-            </AppText>
-            {model.reply.excerpt === "" ? null : (
+    <LayoutAnimationConfig skipExiting>
+      <Animated.View {...arrives}>
+        {model.reply === null ? null : (
+          <View accessibilityLabel={model.reply.label} style={styles.reply}>
+            <Symbol
+              name="arrowshape.turn.up.left"
+              size={13}
+              tint={color.emberDim}
+              weight="medium"
+            />
+            <View style={styles.replyWords}>
               <AppText
                 maxFontSizeMultiplier={controlFontScaleLimit}
                 numberOfLines={1}
                 role="caption"
-                style={styles.replyExcerpt}
-                tone="muted"
+                style={styles.replyAttribution}
               >
-                {model.reply.excerpt}
+                {model.reply.attribution}
               </AppText>
-            )}
+              {model.reply.excerpt === "" ? null : (
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.replyExcerpt}
+                  tone="muted"
+                >
+                  {model.reply.excerpt}
+                </AppText>
+              )}
+            </View>
+            <Pressable
+              accessibilityLabel="Remove quote"
+              accessibilityRole="button"
+              hitSlop={(touchTarget - 28) / 2}
+              onPress={props.onRemoveReply}
+              style={styles.replyRemove}
+            >
+              <Symbol name="xmark" size={11} tint={color.muted} weight="semibold" />
+            </Pressable>
           </View>
-          <Pressable
-            accessibilityLabel="Remove quote"
-            accessibilityRole="button"
-            hitSlop={(touchTarget - 28) / 2}
-            onPress={props.onRemoveReply}
-            style={styles.replyRemove}
-          >
-            <Symbol name="xmark" size={11} tint={color.muted} weight="semibold" />
-          </Pressable>
-        </View>
-      )}
-      {model.pieces.length === 0 ? null : (
-        <View style={styles.rowFrame}>
-          <ScrollView
-            accessibilityLabel="Included with your message"
-            contentContainerStyle={styles.row}
-            horizontal
-            keyboardShouldPersistTaps="handled"
-            onContentSizeChange={row.onContentSizeChange}
-            onLayout={row.onLayout}
-            onScroll={row.onScroll}
-            ref={row.ref}
-            scrollEventThrottle={32}
-            showsHorizontalScrollIndicator={false}
-            style={mirrored?.row}
-          >
-            {model.pieces.map((piece) => (
-              <Animated.View
-                {...motion}
-                {...(reduceMotion ? {} : { layout: move })}
-                key={piece.key}
-                onLayout={(event) => row.onPieceLayout(piece.key, event)}
-              >
-                <View style={mirrored?.piece}>
-                  {piece.kind === "place" ? (
-                    <PlacePiece
-                      hostClient={props.hostClient}
-                      onRemove={props.onRemovePlace}
-                      piece={piece}
-                    />
-                  ) : piece.kind === "image" ? (
-                    <ImagePiece
-                      onPreview={setPreviewing}
-                      onRemove={props.onRemoveFile}
-                      onRetry={props.onRetry}
-                      piece={piece}
-                    />
-                  ) : (
-                    <FilePiece
-                      onRemove={props.onRemoveFile}
-                      onRetry={props.onRetry}
-                      piece={piece}
-                    />
-                  )}
-                </View>
-              </Animated.View>
-            ))}
-          </ScrollView>
-          {row.faded ? <View pointerEvents="none" style={styles.fade} /> : null}
-        </View>
-      )}
-      {model.status === null ? null : (
-        <StatusLine
-          disabled={props.disabled}
-          onDismiss={props.onDismissNotice}
-          onRetry={props.onRetry}
-          status={model.status}
-        />
-      )}
-      {shown === undefined ? null : (
-        <ShelfPreview onClose={() => setPreviewing(null)} piece={shown} />
-      )}
-    </Animated.View>
+        )}
+        {model.pieces.length === 0 ? null : (
+          <View style={styles.rowFrame}>
+            <ScrollView
+              accessibilityLabel="Included with your message"
+              contentContainerStyle={styles.row}
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              onContentSizeChange={row.onContentSizeChange}
+              onLayout={row.onLayout}
+              onScroll={row.onScroll}
+              ref={row.ref}
+              scrollEventThrottle={32}
+              showsHorizontalScrollIndicator={false}
+              style={mirrored?.row}
+            >
+              {model.pieces.map((piece) => (
+                <Animated.View
+                  {...moves}
+                  key={piece.key}
+                  onLayout={(event) => row.onPieceLayout(piece.key, event)}
+                >
+                  <View style={mirrored?.piece}>
+                    {piece.kind === "place" ? (
+                      <PlacePiece
+                        hostClient={props.hostClient}
+                        onRemove={props.onRemovePlace}
+                        piece={piece}
+                      />
+                    ) : piece.kind === "image" ? (
+                      <ImagePiece
+                        onPreview={setPreviewing}
+                        onRemove={props.onRemoveFile}
+                        onRetry={props.onRetry}
+                        piece={piece}
+                      />
+                    ) : (
+                      <FilePiece
+                        onRemove={props.onRemoveFile}
+                        onRetry={props.onRetry}
+                        piece={piece}
+                      />
+                    )}
+                  </View>
+                </Animated.View>
+              ))}
+            </ScrollView>
+            {row.faded ? <View pointerEvents="none" style={styles.fade} /> : null}
+          </View>
+        )}
+        {model.status === null ? null : (
+          <StatusLine
+            disabled={props.disabled}
+            onDismiss={props.onDismissNotice}
+            onRetry={props.onRetry}
+            status={model.status}
+          />
+        )}
+        {shown === undefined ? null : (
+          <ShelfPreview onClose={() => setPreviewing(null)} piece={shown} />
+        )}
+      </Animated.View>
+    </LayoutAnimationConfig>
   );
 }
 
