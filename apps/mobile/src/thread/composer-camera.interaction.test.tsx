@@ -45,6 +45,7 @@ vi.mock("react-native", async () => {
       },
     },
     Linking: { openSettings: vi.fn() },
+    Modal: () => null,
     Pressable: ({
       ref,
       ...props
@@ -120,6 +121,7 @@ vi.mock("../ui/glass.js", () => ({
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 
 const { ComposerCameraLayer, useComposerCamera } = await import("./composer-camera.js");
+const { Modal } = await import("../ui/modal.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
@@ -128,6 +130,7 @@ const onPhoto = vi.fn();
 /** Whether the panel was still there as the control was told it had closed. */
 const onClosed = vi.fn(() => lens() !== null);
 let removePlus: () => void;
+let showSheet: (shown: boolean) => void;
 
 function Plus() {
   const open = useComposerCamera();
@@ -135,10 +138,13 @@ function Plus() {
 }
 function Pane() {
   const [plus, setPlus] = useState(true);
+  const [sheet, setSheet] = useState(false);
   removePlus = () => setPlus(false);
+  showSheet = setSheet;
   return (
     <ComposerCameraLayer place={(panel) => panel} tabDock={false}>
       {plus ? <Plus /> : null}
+      <Modal visible={sheet} />
     </ComposerCameraLayer>
   );
 }
@@ -197,7 +203,7 @@ it("drops a photo that lands after the panel was closed", async () => {
   );
 });
 
-it("goes with Back, the app leaving the screen, another screen, the task list over it and the control that opened it", async () => {
+it("goes with Back, the app leaving the screen, another screen, a sheet or the task list over it and the control that opened it", async () => {
   const ways: readonly (() => Promise<unknown>)[] = [
     () => act(async () => void [...world.back].at(-1)!()),
     () => act(async () => world.appState.forEach((listener) => listener("background"))),
@@ -212,6 +218,12 @@ it("goes with Back, the app leaving the screen, another screen, the task list ov
       await draw();
       world.covered = false;
       await draw();
+    },
+    // A task's own sheets, such as Rename, take no focus from its screen.
+    async () => {
+      await act(async () => showSheet(true));
+      expect(lens()).toBeNull();
+      await act(async () => showSheet(false));
     },
     () => act(async () => removePlus()),
   ];

@@ -7,12 +7,13 @@ import {
 import { useHostSnapshot } from "@opensteer/client/react";
 import type { IconName } from "@opensteer/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
 import { ActionLineSlot, type ActionLineValue } from "./action-line.js";
 import { notDone, useScreenAction } from "./client-feedback.js";
 import { IconChoices } from "./mark-choices.js";
 import { AppText, SecondaryButton } from "./primitives.js";
+import { Modal } from "./modal.js";
 
 function PickerSheet(props: {
   readonly children: ReactNode;

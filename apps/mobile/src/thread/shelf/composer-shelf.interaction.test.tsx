@@ -58,7 +58,9 @@ vi.mock("react-native-gesture-handler", () => ({
     swipes.held = props.gesture;
     return props.children;
   },
-  useNativeGesture: (config: unknown) => config,
+  useNativeGesture: () => "scroll",
+  usePanGesture: (config: unknown) => config,
+  useSimultaneousGestures: (...gestures: unknown[]) => gestures,
 }));
 vi.mock("react-native-safe-area-context", async () => {
   const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
@@ -499,10 +501,12 @@ describe("the shelf on a phone", () => {
       <Shelf hostClient={client} places={null} staged={stagedFiles([attachment("roadmap.pdf")])} />
     );
     mount(<SidebarSwipeContext value={swipes.drawer as never}>{shelf}</SidebarSwipeContext>);
-    expect(swipes.held).toEqual({ block: swipes.drawer });
+    // Beside the scroll view's own, and sooner than the drawer's.
+    const either = [-8, 8];
+    expect(swipes.held).toEqual(["scroll", { activeOffsetX: either, block: swipes.drawer }]);
     // Where there is no drawer, there is nothing to hold.
     mount(shelf);
-    expect(swipes.held).toEqual({});
+    expect(swipes.held).toEqual(["scroll", { activeOffsetX: either }]);
   });
 
   it("draws nothing for a draft that carries nothing", async () => {

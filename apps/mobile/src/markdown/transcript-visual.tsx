@@ -8,15 +8,7 @@ import {
   visualMediaType,
 } from "@opensteer/shared/transcriptMedia";
 import { lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  Linking,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from "react-native";
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import { AddressSentence } from "../ui/address-text.js";
@@ -25,6 +17,7 @@ import { SheetBar } from "../ui/sheet-bar.js";
 import { SheetChromeContext } from "../ui/sheet-chrome-context.js";
 import { Symbol } from "../ui/symbol.js";
 import { ReferenceVisibility } from "./reference-context.js";
+import { Modal } from "../ui/modal.js";
 
 const WebView = lazy(async () => ({ default: (await import("react-native-webview")).WebView }));
 

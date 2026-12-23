@@ -251,6 +251,7 @@ export const layoutGestures = {
   GestureDetector: (props: { readonly children?: ReactNode }) => props.children,
   useNativeGesture: () => ({}),
   usePanGesture: () => ({}),
+  useSimultaneousGestures: () => ({}),
 };
 
 /* ------------------------------------------------------------------------- *

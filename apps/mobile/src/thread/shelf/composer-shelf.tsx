@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   I18nManager,
   Image,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,7 +16,12 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
+import {
+  GestureDetector,
+  useNativeGesture,
+  usePanGesture,
+  useSimultaneousGestures,
+} from "react-native-gesture-handler";
 import Animated, {
   LayoutAnimationConfig,
   useAnimatedStyle,
@@ -33,6 +37,7 @@ import { Symbol } from "../../ui/symbol.js";
 import { fitRow, revealAt, type RowPiece } from "./row-fit.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
 import type { MobileComposerShelf } from "./use-composer-shelf.js";
+import { Modal } from "../../ui/modal.js";
 
 /**
  * Everything a message carries beside its words, inside the bar's glass and
@@ -57,7 +62,13 @@ export function ComposerShelf(props: {
   const reduceMotion = useReducedMotion();
   const moves = reduceMotion ? {} : { exiting: exit, layout: move };
   const drawer = useSidebarSwipe();
-  const swipe = useNativeGesture(drawer === null ? {} : { block: drawer });
+  // The scroll view's own touches cannot hold the drawer back: they can be let go at the row's
+  // start, or as the finger drifts off it. A swipe of the row's own, sooner than the drawer's, does.
+  const held = usePanGesture({
+    activeOffsetX: rowSwipe,
+    ...(drawer === null ? {} : { block: drawer }),
+  });
+  const swipe = useSimultaneousGestures(useNativeGesture({}), held);
   const row = useRowScroll(
     model.pieces.map((piece) => piece.key),
     !reduceMotion,
@@ -187,6 +198,9 @@ export function ComposerShelf(props: {
     </LayoutAnimationConfig>
   );
 }
+
+/** How far a finger goes before a swipe is the row's, either way: less than opens the drawer. */
+const rowSwipe: [number, number] = [-8, 8];
 
 /**
  * Fades in what the row gains, by a value of its own. An arrival on the view that also moves can be

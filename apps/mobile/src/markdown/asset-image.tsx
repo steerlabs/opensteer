@@ -1,12 +1,13 @@
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { useContext, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { TranscriptImageContext, useAssetImage, useTranscriptRun } from "@opensteer/client/react";
 import { ImageHold, personalImageSource } from "../images/image-actions.js";
 import { color, radius, type } from "../theme.js";
 import { ReferenceVisibility, useReferenceNavigation } from "./reference-context.js";
+import { Modal } from "../ui/modal.js";
 
 /**
  * An image an agent embedded. Nothing is asked of the Host until it can be

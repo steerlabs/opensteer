@@ -14,7 +14,7 @@ import {
 } from "@opensteer/client/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
-import { Button, Image, Modal, StyleSheet, View, TextInput } from "react-native";
+import { Button, Image, StyleSheet, View, TextInput } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -23,6 +23,7 @@ import { AppText } from "../ui/primitives.js";
 import { color } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
 import { BrowserPage } from "./browser-page.js";
+import { Modal } from "../ui/modal.js";
 
 // A delayed release must never cancel another frame, voice, or a later playback.
 let nextVideo = 0;

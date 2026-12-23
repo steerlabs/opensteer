@@ -12,6 +12,7 @@ import { KeyboardController } from "react-native-keyboard-controller";
 import type { AttachmentSource } from "../platform/attachment-draft-files.js";
 import { useTabDockYield } from "../shell/tab-dock-room.js";
 import { useInFront } from "../ui/in-front.js";
+import { useModalOver } from "../ui/modal.js";
 import { loadCameraPanel } from "./load-camera-panel.js";
 
 /** What the camera was opened for. */
@@ -63,7 +64,9 @@ export function ComposerCameraLayer(props: {
   readonly place: (panel: ReactNode) => ReactNode;
   readonly tabDock: boolean;
 }): ReactNode {
-  const active = useInFront();
+  const inFront = useInFront();
+  const covered = useModalOver();
+  const active = inFront && !covered;
   const [shown, setShown] = useState<CameraShot | null>(null);
   // Set from the tap until the panel is gone. The permission's answer can come after the person has
   // left, or after another tap.
