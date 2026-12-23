@@ -25,6 +25,7 @@ import {
   HarnessIdSchema,
   ModelSelectionSchema,
   createId,
+  noBrowserSessionId,
   type EnvironmentId,
   type ThreadId,
 } from "@opensteer/core";
@@ -1276,37 +1277,25 @@ integration("Host vertical slice", () => {
       thread: { environmentId, harnessInstanceId: claudeHarness.id },
       wasDuplicate: false,
     });
-    const page = (sessionId: string) => ({
+    const page = (sessionId: string, tabId = "page-chosen") => ({
       sessionId,
-      tabId: "page-chosen",
+      tabId,
       title: "Chosen page",
       type: "browser-page" as const,
       url: "https://shop.example/cart?item=42",
     });
-    // A page names only a browser its sender can see; otherwise nothing is sent.
-    const hiddenPage = await testRpcRequest(
-      origin,
-      "commands.dispatch",
-      {
-        content: [page(hiddenBrowserId), { text: "Compare with this", type: "text" }],
-        idempotencyKey: "first-message-hidden-page",
-        threadId: created.thread.id,
-        type: "thread.sendMessage",
-      },
-      { headers: authorization(accessToken) },
-    );
-    expect(hiddenPage.status).toBe(403);
-    await expect(hiddenPage.json()).resolves.toMatchObject({
-      error: { message: expect.stringContaining("which you can no longer see") },
-    });
-    expect(
-      (await runtime.store.readThreadForOwner(created.thread.id, ownerId, 10))?.messages,
-    ).toEqual([]);
+    // A page is only named, so one whose browser its sender no longer sees, or one a phone shows
+    // by itself, never costs them the message; it credits nothing.
+    const named = [
+      page(selectedBrowserId),
+      page(hiddenBrowserId, "page-gone"),
+      page(noBrowserSessionId, "page-on-phone"),
+    ];
     const sent = await testRpcData(
       origin,
       "commands.dispatch",
       {
-        content: [page(selectedBrowserId), { text: "Compare with this", type: "text" }],
+        content: [...named, { text: "Compare with this", type: "text" }],
         idempotencyKey: "first-message-page",
         threadId: created.thread.id,
         type: "thread.sendMessage",
@@ -1314,7 +1303,7 @@ integration("Host vertical slice", () => {
       { headers: authorization(accessToken) },
     );
     if (sent.type !== "thread.sendMessage") throw new Error("Send command mismatch.");
-    expect(sent.message.content[0]).toEqual(page(selectedBrowserId));
+    expect(sent.message.content.slice(0, named.length)).toEqual(named);
     const associated = await testRpcData(
       origin,
       "thread.browserUsage.get",
@@ -1375,8 +1364,6 @@ integration("Host vertical slice", () => {
         join(artifactDirectory, "browser-first-send-association.json"),
         JSON.stringify(
           {
-            hiddenPageStatus: hiddenPage.status,
-            hiddenPageSentNoMessage: true,
             selectedBrowserId,
             hiddenBrowserId,
             firstMessageContent: sent.message.content,

@@ -181,6 +181,8 @@ export const HostCapabilitySchema = z.enum([
   /** The person can pin tabs: `tab.organize` takes `pinned`, and the layout marks them. */
   "tab-pins-v1",
   "tab-close-generation-v1",
+  /** A message can include a page by its tab alone (`noBrowserSessionId`). */
+  "page-by-tab-v1",
   "iphone-apps-v1",
   "ownerViewWindows",
   /** Browser viewers can observe a target without requesting pictures. */

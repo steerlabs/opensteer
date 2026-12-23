@@ -282,7 +282,6 @@ export class ThreadService {
           await this.options.placeContext.assertIncludable({
             ownerId: actor.userId,
             parts: command.content,
-            threadId: thread.id,
           });
         }
         const result = await this.sendInput(

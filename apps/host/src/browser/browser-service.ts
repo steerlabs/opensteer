@@ -73,7 +73,13 @@ import {
   type TabTransaction,
   type TabWrite,
 } from "@opensteer/database";
-import type { PageBinding, TabOpenedBy, TabTarget } from "@opensteer/core";
+import type {
+  BrowserPageContentPart,
+  PageBinding,
+  PlaceContentPart,
+  TabOpenedBy,
+  TabTarget,
+} from "@opensteer/core";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   keyedStreamHardCapBytes,
@@ -604,7 +610,7 @@ type BrowserAdmissionRepository = Pick<
 
 export interface BrowserSessionRepository extends Pick<
   OpensteerStore,
-  "ensureEngineSignInProfile" | "seedPersonalBrowserProfile"
+  "ensureEngineSignInProfile" | "findIncludedPage" | "seedPersonalBrowserProfile"
 > {
   readonly database?: TabDatabase;
   recordRunTabPlace(input: {
@@ -2750,45 +2756,33 @@ export class BrowserService {
   }
 
   /**
-   * Refuses, before a message exists, a page its sender may not bring into the
-   * conversation: one of a browser they can no longer see, or one the
-   * conversation's agent could not use — the same rule its CDP connection
-   * meets, so a page is never credited to a conversation whose agent is
-   * refused it. The page itself is never read: a reference may outlive it.
+   * What forwarding a page to a task must prove: its owner still has the page, and the task may use
+   * the browser it is in. A page no session holds now is checked by its profile; opening it is
+   * checked again there.
    */
   async assertPagesUsable(input: {
     readonly ownerId: UserId;
-    readonly threadId?: ThreadId;
-    readonly pages: readonly {
-      readonly sessionId: BrowserSessionId;
-      readonly title: string;
-      readonly url: string;
-    }[];
+    readonly threadId: ThreadId;
+    readonly pages: readonly Pick<
+      BrowserPageContentPart,
+      "sessionId" | "tabId" | "title" | "url"
+    >[];
   }): Promise<void> {
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
     for (const page of input.pages) {
-      const label = page.title || browserPageSite(page.url) || "this page";
-      const record = await this.#repository.getBrowserSessionForOwner(
-        page.sessionId,
-        input.ownerId,
-      );
-      if (!record) {
+      const known = await this.#repository.findIncludedPage(page, input.ownerId);
+      if (!known) {
+        const label = page.title || browserPageSite(page.url) || "this page";
         throw new OpensteerError({
           code: "forbidden",
           message: `This message includes the browser page "${label}", which you can no longer see. Remove the page and send the message again.`,
         });
       }
-      if (
-        input.threadId &&
-        !(await this.agentMayAccessSession(
-          { ...input, ...(input.threadId ? { agentBindingId: `thread:${input.threadId}` } : {}) },
-          record,
-        ))
-      ) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: `This message includes the browser page "${label}" from a browser this person can't use. Remove the page, or send it from a conversation in that person's tasks.`,
+      if (known.session) await this.agentMayAccessSession(agent, known.session);
+      else
+        await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
+          profileId: known.profileId,
         });
-      }
     }
   }
 
@@ -4658,31 +4652,33 @@ export class BrowserService {
       throw new OpensteerError({ code: "not_found", message: "Self runtime unavailable" });
     return this.#repository.requireDeviceSelfRunnerId(deviceId);
   }
-  async readablePlaces<
-    T extends {
-      readonly threadId: ThreadId;
-      readonly place: import("@opensteer/core").PlaceIdentity;
-    },
-  >(ownerId: UserId, references: readonly T[]): Promise<T[]> {
+  /** The places in messages this person may be shown: in their tasks, and still theirs. */
+  async readablePlaces<T extends { readonly threadId: ThreadId; readonly part: PlaceContentPart }>(
+    ownerId: UserId,
+    references: readonly T[],
+  ): Promise<T[]> {
     if (references.length === 0) return [];
-    const [threads, sessions, owners] = await Promise.all([
+    const [threads, pages, owners] = await Promise.all([
       this.#repository.authorizedPlaceThreadIds?.(
         ownerId,
         references.map(({ threadId }) => threadId),
       ) ?? [],
-      this.#repository.listBrowserSessions(ownerId),
+      Promise.all(
+        references.map(({ part }) =>
+          part.type === "browser-page" ? this.#repository.findIncludedPage(part, ownerId) : null,
+        ),
+      ),
       this.#repository.effectiveDeviceOwners?.(
-        references.flatMap(({ place }) => (place.kind === "browser" ? [] : [place.machineId])),
+        references.flatMap(({ part }) => (part.type === "browser-page" ? [] : [part.machineId])),
       ) ?? new Map<DeviceId, { readonly effectiveOwner: UserId | null }>(),
     ]);
     const visibleThreads = new Set(threads);
-    const visibleSessions = new Set(sessions.map(({ id }) => id));
     return references.filter(
-      ({ threadId, place }) =>
+      ({ threadId, part }, index) =>
         visibleThreads.has(threadId) &&
-        (place.kind === "browser"
-          ? visibleSessions.has(place.sessionId)
-          : owners.get(place.machineId)?.effectiveOwner === ownerId),
+        (part.type === "browser-page"
+          ? pages[index] !== null
+          : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
   }
 

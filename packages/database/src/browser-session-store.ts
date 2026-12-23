@@ -25,6 +25,7 @@ import {
   type AgentConnectionId,
   type BrowserProfileId,
   BrowserProfileIdSchema,
+  type BrowserPageContentPart,
   type TabId,
   type ContentPart,
   OpensteerError,
@@ -1703,11 +1704,45 @@ async function personBrowserThread(
   return thread?.id ?? null;
 }
 
+export interface IncludedPageRecord {
+  /** Null for Guest. */
+  readonly profileId: BrowserProfileId | null;
+  /** Null for a page no session holds now, such as one a phone shows by itself. */
+  readonly session: BrowserSessionRecord | null;
+}
+
 /**
- * Credits a conversation with the pages a person included in a message, in
- * the transaction that keeps the message, so the message never exists without
- * its pages counting as used there. A page of a session the sender can no
- * longer see refuses the message.
+ * What the Home knows of a page a message includes: the session it was seen in, else its tab, with
+ * the session the tab is bound to while it has one. Null when neither is this owner's.
+ */
+export async function findIncludedPage(
+  database: Kysely<DatabaseSchema>,
+  page: Pick<BrowserPageContentPart, "sessionId" | "tabId">,
+  ownerId: UserId,
+): Promise<IncludedPageRecord | null> {
+  const seenIn = await getBrowserSessionForOwner(database, page.sessionId, ownerId);
+  if (seenIn) return { profileId: seenIn.profileId, session: seenIn };
+  const tab = await database
+    .selectFrom("personalTabs")
+    .select(["pageBinding", "profileId"])
+    .where("ownerId", "=", ownerId)
+    .where("id", "=", page.tabId as string as TabId)
+    .where("kind", "=", "page")
+    .where("closedAt", "is", null)
+    .executeTakeFirst(databaseOperationOptions());
+  if (!tab) return null;
+  return {
+    profileId: tab.profileId,
+    session: tab.pageBinding
+      ? await getBrowserSessionForOwner(database, tab.pageBinding.sessionId, ownerId)
+      : null,
+  };
+}
+
+/**
+ * Credits a conversation with the pages a person included in a message, in the transaction that
+ * keeps the message, so the message never exists without its pages counting as used there. A page
+ * is only named here: one with no session, or that has since closed, credits nothing.
  */
 export async function recordIncludedBrowserPages(
   transaction: Transaction<DatabaseSchema>,
@@ -1721,25 +1756,19 @@ export async function recordIncludedBrowserPages(
   if (pages.length === 0) return [];
   const threadId = await personBrowserThread(transaction, input);
   if (!threadId) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+  const uses: BrowserSessionUseWrite[] = [];
   for (const page of pages) {
-    if (await getBrowserSessionForOwner(transaction, page.sessionId, input.ownerId)) continue;
-    throw new OpensteerError({
-      code: "forbidden",
-      message: `This message includes the browser page "${page.title || browserPageSite(page.url)}", which you can no longer see. Remove the page and send the message again.`,
+    const session = (await findIncludedPage(transaction, page, input.ownerId))?.session;
+    if (!session) continue;
+    uses.push({
+      page: { site: browserPageSite(page.url), title: page.title },
+      runId: null,
+      sessionId: session.id,
+      tabId: page.tabId,
+      owner: { kind: "task", threadId: input.threadId },
     });
   }
-  return credits(
-    await writeBrowserSessionUses(
-      transaction,
-      pages.map((page) => ({
-        page: { site: browserPageSite(page.url), title: page.title },
-        runId: null,
-        sessionId: page.sessionId,
-        tabId: page.tabId,
-        owner: { kind: "task", threadId: input.threadId },
-      })),
-    ),
-  );
+  return credits(await writeBrowserSessionUses(transaction, uses));
 }
 
 /**

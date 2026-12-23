@@ -124,12 +124,19 @@ async function placeGranted(
   part: { readonly type: string },
 ): Promise<boolean> {
   if (part.type === "browser-page") {
-    const { sessionId } = part as unknown as { readonly sessionId: string };
-    const row = await database
-      .selectFrom("browserSessions")
-      .select("profileId")
-      .where("id", "=", sessionId as never)
-      .executeTakeFirst();
+    const page = part as unknown as { readonly sessionId: string; readonly tabId: string };
+    const row =
+      (await database
+        .selectFrom("browserSessions")
+        .select("profileId")
+        .where("id", "=", page.sessionId as never)
+        .executeTakeFirst()) ??
+      (await database
+        .selectFrom("personalTabs")
+        .select("profileId")
+        .where("id", "=", page.tabId as never)
+        .where("kind", "=", "page")
+        .executeTakeFirst());
     return Boolean(
       row?.profileId &&
       agentGrantAccess(grant, { kind: "browser-profile", profileId: row.profileId }),

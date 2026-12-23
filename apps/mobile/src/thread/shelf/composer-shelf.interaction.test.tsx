@@ -1,18 +1,17 @@
 // @vitest-environment happy-dom
-import { namedPlacePart, placePartKey } from "@opensteer/client/composer-shelf";
+import { listedPlacePart, namedPlacePart } from "@opensteer/client/composer-shelf";
 import { placeList, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { BrowserPageContentPartSchema, type BrowserPageContentPart } from "@opensteer/core";
-import type { BrowserContextCandidate } from "@opensteer/protocol";
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
  * What a phone's composer carries beside its words, and how it draws it.
- * What can go wrong: a tab picked from a list is sent before its read lands,
- * or after it was taken off; the page in front stays off for the next message,
+ * What can go wrong: a place picked twice is sent twice, or is sent after it was
+ * taken off; the page in front stays off for the next message,
  * or comes back for this one; a refused message loses its places; a photo is
  * drawn as a file row; failures and waits stack up as banners; the sheet adds
  * what was already there or drops what was not touched.
@@ -127,17 +126,6 @@ function pagePart(place: PlaceItem, patch: Partial<BrowserPageContentPart> = {})
   });
 }
 
-/** A read the test answers when it chooses: a phone's read of a picked tab, in flight. */
-function heldReads(client: HostClient) {
-  const reads: PromiseWithResolvers<BrowserContextCandidate>[] = [];
-  vi.spyOn(client, "readBrowserContextCandidate").mockImplementation(() => {
-    const read = Promise.withResolvers<BrowserContextCandidate>();
-    reads.push(read);
-    return read.promise;
-  });
-  return reads;
-}
-
 function mount(element: ReactNode) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -174,69 +162,34 @@ async function places(input: {
   };
 }
 
-const settle = () => act(async () => await Promise.resolve());
-
 describe("a draft's places", () => {
-  it("names apps and phones at once, reads a picked page before Send carries it, and × cancels a read", async () => {
+  it("names every picked place at once, each once, and × takes it off", async () => {
     const { client, notes, pages, phone } = await host();
     const drafts = await draftStore();
-    const reads = heldReads(client);
     const draft = await places({ client, drafts });
-    const [first, second] = pages;
-    await act(async () => draft.current.add([notes, phone, first!, second!]));
-    await vi.waitFor(() => expect(reads).toHaveLength(2));
-    // Named at once and on the draft; the pages are still being read.
-    expect(drafts.readDraft(deploymentId, userId, draftKey)?.places).toEqual([
-      namedPlacePart(notes),
-      namedPlacePart(phone),
-    ]);
-    expect(draft.current).toMatchObject({ chosen: 4, reading: true });
+    const [first, second] = pages.filter((place) => place.site !== null);
+    await act(async () => draft.current.add([notes, phone, first!, second!, first!]));
+    const named = [notes, phone, first!, second!].map((place) => listedPlacePart(place));
+    expect(drafts.readDraft(deploymentId, userId, draftKey)?.places).toEqual(named);
+    expect(draft.current).toMatchObject({ chosen: 4 });
     expect(draft.current.shown.map(({ kind, state }) => `${kind}:${state}`)).toEqual([
       "app:ready",
       "phone:ready",
-      "page:reading",
-      "page:reading",
+      "page:ready",
+      "page:ready",
     ]);
-    expect(draft.current.includes(second!)).toBe(true);
-    // Taken off while it is read, it never lands.
     act(() => draft.current.remove(second!.key));
-    const read = (place: PlaceItem) => ({
-      documentId: `doc:${place.key}`,
-      sessionId,
-      tabId: place.key,
-      title: place.title,
-      url: `https://read.example.com/${place.key}`,
-    });
-    await act(async () => {
-      reads[1]!.resolve(read(second!) as BrowserContextCandidate);
-      reads[0]!.resolve(read(first!) as BrowserContextCandidate);
-    });
-    await settle();
-    expect(draft.current).toMatchObject({ chosen: 3, reading: false });
-    const saved = drafts.readDraft(deploymentId, userId, draftKey)?.places ?? [];
-    expect(saved.map(placePartKey)).toEqual([
-      placePartKey(namedPlacePart(notes)!),
-      placePartKey(namedPlacePart(phone)!),
-      first!.key,
-    ]);
-    expect(saved[2]).toMatchObject({ auto: false, documentId: `doc:${first!.key}` });
-    expect(draft.current.carried()).toEqual(saved);
+    expect(draft.current.includes(second!)).toBe(false);
+    expect(draft.current.carried()).toEqual(named.slice(0, 3));
   });
 
-  it("says why a pick could not be read, and adds nothing", async () => {
-    const { client, pages } = await host();
-    const drafts = await draftStore();
-    const reads = heldReads(client);
-    const draft = await places({ client, drafts });
-    await act(async () => draft.current.add([pages[0]!]));
-    await vi.waitFor(() => expect(reads).toHaveLength(1));
-    await act(async () => reads[0]!.reject(new Error("The page went away.")));
-    await settle();
-    expect(draft.current.reading).toBe(false);
-    expect(draft.current.error).not.toBeNull();
-    expect(drafts.readDraft(deploymentId, userId, draftKey)).toBeNull();
-    act(() => draft.current.dismissError());
-    expect(draft.current.error).toBeNull();
+  it("offers no page to a Home that knows one only by its session", async () => {
+    const { client, notes } = await host();
+    const { pageByTabAvailable: _known, ...older } = client.getSnapshot();
+    vi.spyOn(client, "getSnapshot").mockReturnValue({ ...older, pageByTabAvailable: false });
+    const draft = await places({ client, drafts: await draftStore() });
+    expect(draft.current.listed.some((place) => place.kind === "page")).toBe(false);
+    expect(draft.current.listed).toContainEqual(expect.objectContaining({ key: notes.key }));
   });
 
   it("offers the page in front quietly, takes it off for this page only, and the next message brings it back", async () => {

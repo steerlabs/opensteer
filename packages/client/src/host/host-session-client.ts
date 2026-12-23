@@ -6711,6 +6711,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
       tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
+      pageByTabAvailable: available.has("page-by-tab-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),

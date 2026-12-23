@@ -645,10 +645,18 @@ export function BrowserPage(props: {
   );
   const document = controller.hosted?.document(tabId);
   const hostedDocument = document && pageSite(document.url) ? document.documentId : undefined;
+  // A page of this phone's own has no session a Home knows: its tab names it.
+  const nameable = useHostSelector(
+    hostClient,
+    (snapshot) => !local || snapshot.pageByTabAvailable !== false,
+  );
   const viewed =
-    props.hosted || tab === undefined || sessionId === undefined
+    props.hosted || tab === undefined || sessionId === undefined || !nameable
       ? null
-      : viewedPage({ id: sessionId }, { ...tab, navigationFailed: navigationFailed === true });
+      : viewedPage(local ? null : sessionId, {
+          ...tab,
+          navigationFailed: navigationFailed === true,
+        });
   const viewedKey =
     viewed === null
       ? null
