@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { OAuthBrokerPublicMetadataSchema } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
@@ -14,6 +15,7 @@ const calendarScope = "https://www.googleapis.com/auth/calendar.events";
 const legacyScope = "https://www.googleapis.com/auth/calendar";
 const calendarHost = "calendarmcp.googleapis.com";
 const tokenUrl = "https://oauth2.googleapis.com/token";
+const revocationUrl = "https://oauth2.googleapis.com/revoke";
 
 function template(name: string) {
   return JSON.parse(
@@ -192,16 +194,26 @@ describe("hosted Google Workspace MCP metadata", () => {
 // Google revokes every grant the person gave the project, so revoking for one removed account would
 // also disconnect their other connectors and Homes.
 describe.each([...applications, ...rollout])("hosted $provider revocation", (app) => {
-  it("is neither advertised to Homes nor sent to Google", async () => {
+  it("is never sent to Google", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const scenario = providerScenario(app, fetch, [app.allowedScopes[0]!]);
-    expect(scenario.broker.metadata().pluginProviders[app.provider]).not.toHaveProperty(
-      "revocationUrl",
-    );
     await expect(
       scenario.broker.revoke(scenario.authority, scenario.revocationRequest()),
     ).rejects.toMatchObject({ code: "bad_request" });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+// Homes bind each saved sign-in to its provider's published settings. Changing any of them, even
+// adding a scope, disconnects every linked account until the person signs in again.
+describe.each([
+  { app: legacy, digest: "fcc3c4a6f667a0b1bcb15c3ce8d3f7eb3f656f27886da281648a61ff654f94bb" },
+  { app: calendar, digest: "3c5a8a25015e8c4149f80faac79c2c1003fa18a2c80eb4a99cb224f17cc04f20" },
+])("published $app.provider settings", ({ app, digest }) => {
+  it("stay exactly as existing sign-ins were bound to", () => {
+    const scenario = providerScenario(app, vi.fn(), [app.allowedScopes[0]!]);
+    const published = scenario.broker.metadata().pluginProviders[app.provider];
+    expect(createHash("sha256").update(JSON.stringify(published)).digest("hex")).toBe(digest);
   });
 });
 
@@ -370,6 +382,7 @@ describe("hosted Google Calendar MCP OAuth", () => {
       revision: 1,
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl,
+      revocationUrl,
       allowedScopes: [calendarScope],
       scopeSeparator: " ",
       placement: { hosts: [calendarHost] },
@@ -463,19 +476,7 @@ describe("hosted Google Calendar MCP OAuth", () => {
     { clientId: legacy.clientId },
     { clientSecret: legacy.clientSecret },
     { allowedScopes: [calendarScope, legacyScope] },
-    {
-      oauth: {
-        ...calendar.oauth,
-        revocation: {
-          url: "https://oauth2.googleapis.com/revoke",
-          method: "post-form",
-          clientAuth: "none",
-          tokenField: "token",
-          tokenSource: "refresh-token-preferred",
-        },
-      },
-    },
-  ])("rejects a revoking, broadened or shared client registration (%j)", (change) => {
+  ])("rejects a broadened or shared client registration (%j)", (change) => {
     expect(
       HostedOAuthProviderRegistrySchema.safeParse([{ ...calendar, ...change }, legacy]).success,
     ).toBe(false);

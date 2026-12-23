@@ -114,7 +114,7 @@ describe("plugin provider grants", () => {
     const before = calls.length;
     await expect(s.broker.revoke(s.authority, s.revocationRequest())).rejects.toMatchObject({
       code: "bad_request",
-      message: "Hosted OAuth provider does not declare token revocation",
+      message: "Hosted OAuth provider does not support revoking one account",
     });
     expect(calls).toHaveLength(before);
   });
