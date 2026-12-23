@@ -10,8 +10,11 @@ let manager: PhoneBrowserManager | null = null;
 let started = false;
 let enrolledDeployment: string | null = null;
 let signedOutDeployment: string | null = null;
-/** This phone's browser could not start. It tries again the next time the app opens. */
+/** This phone's browser could not start, as on a launch too slow for it. It keeps trying. */
 let failed = false;
+/** How long it waits before it tries again: twice as long each time. */
+const firstRetryMs = 1_000;
+const longestRetryMs = 30_000;
 let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
 
@@ -83,6 +86,12 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   let starting = false;
   let initializing: PhoneBrowserManager | null = null;
   let stopped = Promise.resolve();
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryMs = firstRetryMs;
+  const startOver = () => {
+    failed = false;
+    retryMs = firstRetryMs;
+  };
 
   const reconcile = () => {
     const current = platform.getEnrollment();
@@ -93,7 +102,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
     if (!sameEnrollment(next, enrollment)) {
       enrollment = next;
       enrolledDeployment = next?.deploymentId ?? null;
-      failed = false;
+      startOver();
       ++generation;
       starting = false;
       const old = manager ?? initializing;
@@ -104,8 +113,8 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
       } else notify();
     }
     if (!active || !next || manager || starting) return;
+    clearTimeout(retry);
     starting = true;
-    failed = false;
     const revision = generation;
     void (async () => {
       await stopped;
@@ -136,13 +145,20 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
         if (revision !== generation) return;
         starting = false;
         failed = manager === null;
-        if (failed) notify();
+        if (!failed) return;
+        notify();
+        retry = setTimeout(reconcile, retryMs);
+        retryMs = Math.min(2 * retryMs, longestRetryMs);
       });
   };
   reconcileEnrollment = reconcile;
   platform.subscribeEnrollment(reconcile);
   AppState.addEventListener("change", (state) => {
     active = state === "active";
+    if (active && failed) {
+      startOver();
+      notify();
+    }
     reconcile();
   });
   platform.subscribeErasure(async (deploymentId) => {
