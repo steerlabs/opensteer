@@ -160,6 +160,7 @@ export class DeviceTabs {
   readonly records = new Map<TabId, DeviceTabRecord>();
   readonly #listeners = new Set<(home?: boolean) => void>();
   readonly #closeSettled = new Set<(tabId: TabId) => void>();
+  /** Tabs closed by command before delayed disk restore; see `recordClosed`. */
   #closedBeforeRestore: Map<TabId, number> | null = new Map();
   #homeList?: { readonly rows: ReadonlyMap<TabId, Tab>; readonly layout: TabLayout } | undefined;
   #livePatches?: Map<TabId, LocalTabPatch>;
@@ -275,13 +276,6 @@ export class DeviceTabs {
     return true;
   }
 
-  clearClosed(tabId: TabId): boolean {
-    if (!this.records.get(tabId)?.closed) return false;
-    this.records.delete(tabId);
-    this.#changed();
-    return true;
-  }
-
   recordAnswer(
     sent: readonly SentRecord[],
     layout: TabLayout,
@@ -306,6 +300,7 @@ export class DeviceTabs {
     if (changed) this.#notify();
   }
 
+  // `tab.close` proves Home had and ended each id at `layout.revision`, even when `at` was still unset.
   recordClosed(tabIds: readonly TabId[], layout: TabLayout): void {
     let changed = false;
     for (const id of tabIds) {

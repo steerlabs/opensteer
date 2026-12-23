@@ -48,7 +48,6 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       // Home returns the previous descriptor. The frame owns the replacement.
       if (result.type === "tab.reopen" && hostedIdentity(tab.tabId))
         return result.reopenAt ? { ...tab, reopenAt: result.reopenAt } : tab;
-      port.store.deviceTabs?.clearClosed(tab.tabId);
       port.store.clearLocalClosed(tab.tabId);
       const current = port.store.applyCommand({ layout: result.layout, tabs: [tab] });
       if (
