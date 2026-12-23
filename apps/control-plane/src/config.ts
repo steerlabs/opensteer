@@ -117,6 +117,8 @@ const applePrivateKeySchema = (label: string) =>
     );
 const ApnsPrivateKeySchema = applePrivateKeySchema("OPENSTEER_APNS_PRIVATE_KEY");
 
+const GcpProjectIdSchema = z.string().regex(/^[a-z][a-z0-9-]{4,29}$/u);
+
 /**
  * The Google service account FCM v1 authenticates with. The project id comes
  * from the document rather than a second variable, so the two can never
@@ -150,7 +152,7 @@ const FcmServiceAccountSchema = z
             "OPENSTEER_FCM_SERVICE_ACCOUNT_JSON private_key",
           ),
         ),
-      project_id: z.string().regex(/^[a-z][a-z0-9-]{4,29}$/u),
+      project_id: GcpProjectIdSchema,
       token_uri: z.url().optional(),
     }),
   );
@@ -238,6 +240,7 @@ const AccountEnvironmentSchema = z
       .string()
       .regex(/^[a-z][a-z0-9]*(?:\.[a-z0-9][a-z0-9-]*)+$/u)
       .optional(),
+    OPENSTEER_FCM_PROJECT_ID: GcpProjectIdSchema.optional(),
     OPENSTEER_FCM_SERVICE_ACCOUNT_JSON: FcmServiceAccountSchema.optional(),
     OPENSTEER_TELEMETRY_POSTHOG_API_KEY: z.string().trim().min(1).max(256).optional(),
     OPENSTEER_TELEMETRY_POSTHOG_HOST: BareOriginSchema.optional(),
@@ -303,12 +306,18 @@ export interface ControlPlaneConfig {
       readonly teamId: string;
       readonly topic: string;
     };
-    readonly fcm?: {
-      readonly clientEmail: string;
-      readonly privateKeyPem: string;
-      readonly projectId: string;
-      readonly tokenUri: string;
-    };
+    readonly fcm?:
+      | {
+          readonly auth?: "service-account";
+          readonly clientEmail: string;
+          readonly privateKeyPem: string;
+          readonly projectId: string;
+          readonly tokenUri: string;
+        }
+      | {
+          readonly auth: "metadata";
+          readonly projectId: string;
+        };
   };
   readonly cloudComputers?: CloudComputerConfig;
   /** Thin bridge to the standalone hosted-apps service (Ed25519 JWT minting, its public key, and the account deletion hook). */
@@ -494,7 +503,13 @@ function pushConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
   ];
   const hasApns = values.some((value) => value !== undefined);
   const serviceAccount = parsed.OPENSTEER_FCM_SERVICE_ACCOUNT_JSON;
-  if (!hasApns && !serviceAccount) return undefined;
+  const fcmProjectId = parsed.OPENSTEER_FCM_PROJECT_ID;
+  if (serviceAccount && fcmProjectId) {
+    throw new Error(
+      "Configure either OPENSTEER_FCM_SERVICE_ACCOUNT_JSON or OPENSTEER_FCM_PROJECT_ID, not both",
+    );
+  }
+  if (!hasApns && !serviceAccount && !fcmProjectId) return undefined;
   if (hasApns && values.some((value) => value === undefined)) {
     throw new Error(
       "Push delivery requires the APNs key ID, team ID, private key and topic together",
@@ -520,7 +535,14 @@ function pushConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
             tokenUri: serviceAccount.token_uri ?? "https://oauth2.googleapis.com/token",
           },
         }
-      : {}),
+      : fcmProjectId
+        ? {
+            fcm: {
+              auth: "metadata" as const,
+              projectId: fcmProjectId,
+            },
+          }
+        : {}),
   };
 }
 

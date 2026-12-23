@@ -127,7 +127,7 @@ function requireSha(sha?: string): string {
 
 type Plan =
   | { kind: "skip"; reason: string }
-  | { kind: "build-aab"; sha: string; version: string }
+  | { kind: "build-aab" | "build-stable-aab"; sha: string; version: string }
   | { kind: "beta"; sha: string; version: string; forceBuild: boolean }
   | {
       kind: "stable";
@@ -177,8 +177,8 @@ export function planRelease(
       needsBinary: !!input.storeBuild || !hasBinary(tags, "stable", chosen.fingerprint),
     };
   }
-  if (input.mode === "build-aab")
-    return { kind: "build-aab", sha: head, version: git.version(head) };
+  if (input.mode === "build-aab" || input.mode === "build-stable-aab")
+    return { kind: input.mode, sha: head, version: git.version(head) };
   if (input.mode === "build-beta")
     return { kind: "beta", sha: head, version: git.version(head), forceBuild: true };
   if (input.mode !== "auto") throw new Error("Unknown Android release mode");
@@ -520,7 +520,8 @@ async function release(track: Track, options: { inspect?: boolean; submit?: bool
     return;
   }
   const group = process.env.GROUP?.trim();
-  if (track === "stable") {
+  // An AAB built without submitting promotes nothing, so it has no beta group to match.
+  if (track === "stable" && submit) {
     if (fingerprint !== parseRuntimeVersion(process.env.FINGERPRINT, "FINGERPRINT"))
       throw new Error("Android fingerprint drift since beta. Publish a fresh beta.");
     if (
@@ -634,10 +635,11 @@ if (import.meta.main) {
   if (command === "plan") plan();
   else if (command === "beta" || command === "stable") await release(command);
   else if (command === "build-aab") await release("beta", { submit: false });
+  else if (command === "build-stable-aab") await release("stable", { submit: false });
   else if (command === "fingerprint") await release("beta", { inspect: true });
   else {
     console.log(
-      "Usage: node scripts/mobile-android-release.ts <plan|beta|stable|build-aab|fingerprint>",
+      "Usage: node scripts/mobile-android-release.ts <plan|beta|stable|build-aab|build-stable-aab|fingerprint>",
     );
     if (command !== "--help" && command !== "-h") process.exitCode = 1;
   }
