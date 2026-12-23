@@ -1928,7 +1928,7 @@ integration("workspace tabs", () => {
       origin: "agent",
       opener: { kind: "person", userId: ownerId },
       placementKey: "test",
-      profileId,
+      profileId: null,
       runtimeId: "test",
     });
     const page = { profileId, profileName: "Work", url: "https://shop.example/cart" };
