@@ -312,6 +312,36 @@ describe("LocalProfileStore", () => {
     },
   );
 
+  it.each(["pending-restart", "deleted"] as const)(
+    "keeps the other profile ready when deletion reaches %s during inventory",
+    async (erasure) => {
+      const { store, binding } = await setup();
+      const other = LocalProfileBindingSchema.parse({
+        ...binding,
+        profileId: "bpr_00000000-0000-4000-8000-000000000002",
+        bindingId: "00000000-0000-4000-8000-000000000002",
+      });
+      const deletionId = "00000000-0000-4000-8000-000000000003";
+      for (const profile of [binding, other])
+        await store.provision(profile, false, async () => {}, new AbortController().signal);
+
+      // Inventory has already scanned tombstones. Publish just before its check,
+      // or erase just after the check, before it reads the native directory.
+      const check = store.assertNotDeleted.bind(store);
+      vi.spyOn(store, "assertNotDeleted").mockImplementation(async (profile) => {
+        if (profile.profileId !== binding.profileId) return check(profile);
+        if (erasure === "pending-restart") await store.tombstone(binding, deletionId);
+        await check(profile);
+        if (erasure === "deleted") await store.erase(binding, deletionId);
+      });
+
+      const claims = await store.inventory();
+      expect(claims).toHaveLength(2);
+      expect(claims).toContainEqual({ phase: "ready", binding: other });
+      expect(claims).toContainEqual({ phase: "deleted", binding, deletionId, erasure });
+    },
+  );
+
   it("notifies change listeners on provision, tombstone, and erase", async () => {
     const { store, binding } = await setup();
     const changes = vi.fn();
