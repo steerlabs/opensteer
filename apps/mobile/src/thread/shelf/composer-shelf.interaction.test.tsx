@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What can go wrong: a place picked twice is sent twice, or is sent after it was
  * taken off; the page in front stays off for the next message,
  * or comes back for this one; a refused message loses its places; a photo is
- * drawn as a file row; failures and waits stack up as banners.
+ * drawn as a file row; failures and waits stack up as banners; with less movement asked for,
+ * Android hides what is about to arrive and never shows it.
  */
 
 vi.mock("react-native", async () => {
@@ -27,10 +28,23 @@ vi.mock("react-native", async () => {
         : React.createElement("div", { "data-modal": "" }, props.children),
   };
 });
-vi.mock(
-  "react-native-reanimated",
-  async () => (await import("../../../test-support/yoga-frames.js")).layoutReanimated,
-);
+const motion = vi.hoisted(() => ({ arrivals: 0, reduced: false }));
+vi.mock("react-native-reanimated", async () => {
+  const { createElement } = await import("react");
+  const { layoutReanimated } = await import("../../../test-support/yoga-frames.js");
+  const { View } = layoutReanimated.default;
+  return {
+    ...layoutReanimated,
+    default: {
+      ...layoutReanimated.default,
+      View: (props: Parameters<typeof View>[0] & { readonly entering?: unknown }) => {
+        if (props.entering !== undefined) motion.arrivals += 1;
+        return createElement(View, props);
+      },
+    },
+    useReducedMotion: () => motion.reduced,
+  };
+});
 vi.mock("react-native-safe-area-context", async () => {
   const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
   return {
@@ -77,6 +91,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  Object.assign(motion, { arrivals: 0, reduced: false });
 });
 
 const deploymentId = "dep_shelf";
@@ -416,6 +431,19 @@ describe("the shelf on a phone", () => {
     expect(labelled(view.container, "Replying to Codex: I drafted three replies")).not.toBeNull();
     act(() => labelled(view.container, "Remove quote")!.click());
     expect(removeReply).toHaveBeenCalledOnce();
+  });
+
+  it("asks for no arrival when the person asked for less movement", async () => {
+    const { client } = await host();
+    const staged = stagedFiles([attachment("roadmap.pdf")]);
+    const shown = mount(<Shelf hostClient={client} places={null} staged={staged} />);
+    expect(labelled(shown.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
+    expect(motion.arrivals).toBeGreaterThan(0);
+
+    Object.assign(motion, { arrivals: 0, reduced: true });
+    const still = mount(<Shelf hostClient={client} places={null} staged={staged} />);
+    expect(labelled(still.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
+    expect(motion.arrivals).toBe(0);
   });
 
   it("draws nothing for a draft that carries nothing", async () => {

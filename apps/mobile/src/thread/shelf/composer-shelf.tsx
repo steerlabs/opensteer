@@ -14,7 +14,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from "react-native";
-import Animated from "react-native-reanimated";
+import Animated, { useReducedMotion } from "react-native-reanimated";
 import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
 import { appear, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
@@ -41,14 +41,21 @@ export function ComposerShelf(props: {
 }): ReactNode {
   const { shelf: model } = props;
   const [previewing, setPreviewing] = useState<string | null>(null);
-  const row = useRowScroll(model.pieces.map((piece) => piece.key));
+  // With less movement asked for, nothing arrives: Android can leave a view whose arrival takes no
+  // time unseen.
+  const reduceMotion = useReducedMotion();
+  const motion = reduceMotion ? {} : { entering: appear, exiting: exit };
+  const row = useRowScroll(
+    model.pieces.map((piece) => piece.key),
+    !reduceMotion,
+  );
   if (model.empty) return null;
   const shown = model.pieces.find(
     (piece): piece is ShelfImagePiece<unknown> =>
       piece.kind === "image" && piece.key === previewing,
   );
   return (
-    <Animated.View entering={appear} exiting={exit}>
+    <Animated.View {...motion}>
       {model.reply === null ? null : (
         <View accessibilityLabel={model.reply.label} style={styles.reply}>
           <Symbol name="arrowshape.turn.up.left" size={13} tint={color.emberDim} weight="medium" />
@@ -97,31 +104,37 @@ export function ComposerShelf(props: {
             ref={row.ref}
             scrollEventThrottle={32}
             showsHorizontalScrollIndicator={false}
+            style={mirrored?.row}
           >
             {model.pieces.map((piece) => (
               <Animated.View
-                entering={appear}
-                exiting={exit}
+                {...motion}
+                {...(reduceMotion ? {} : { layout: move })}
                 key={piece.key}
-                layout={move}
                 onLayout={(event) => row.onPieceLayout(piece.key, event)}
               >
-                {piece.kind === "place" ? (
-                  <PlacePiece
-                    hostClient={props.hostClient}
-                    onRemove={props.onRemovePlace}
-                    piece={piece}
-                  />
-                ) : piece.kind === "image" ? (
-                  <ImagePiece
-                    onPreview={setPreviewing}
-                    onRemove={props.onRemoveFile}
-                    onRetry={props.onRetry}
-                    piece={piece}
-                  />
-                ) : (
-                  <FilePiece onRemove={props.onRemoveFile} onRetry={props.onRetry} piece={piece} />
-                )}
+                <View style={mirrored?.piece}>
+                  {piece.kind === "place" ? (
+                    <PlacePiece
+                      hostClient={props.hostClient}
+                      onRemove={props.onRemovePlace}
+                      piece={piece}
+                    />
+                  ) : piece.kind === "image" ? (
+                    <ImagePiece
+                      onPreview={setPreviewing}
+                      onRemove={props.onRemoveFile}
+                      onRetry={props.onRetry}
+                      piece={piece}
+                    />
+                  ) : (
+                    <FilePiece
+                      onRemove={props.onRemoveFile}
+                      onRetry={props.onRetry}
+                      piece={piece}
+                    />
+                  )}
+                </View>
               </Animated.View>
             ))}
           </ScrollView>
@@ -147,7 +160,7 @@ export function ComposerShelf(props: {
  * The row's scroll: whether it runs past its edge, and a piece added since the
  * last draw brought into view.
  */
-function useRowScroll(keys: readonly string[]) {
+function useRowScroll(keys: readonly string[], animated: boolean) {
   const ref = useRef<ScrollViewInstance | null>(null);
   const width = useRef(0);
   const content = useRef(0);
@@ -179,7 +192,7 @@ function useRowScroll(keys: readonly string[]) {
         : frame.x < offset.current
           ? Math.max(0, frame.x - shelf.inset)
           : null;
-    if (x !== null) ref.current?.scrollTo({ animated: true, x });
+    if (x !== null) ref.current?.scrollTo({ animated, x });
   };
   return {
     faded,
@@ -294,6 +307,18 @@ function ShelfPreview(props: {
     </Modal>
   );
 }
+
+/**
+ * Right to left, the row is laid out from the left and mirrored whole, and each piece mirrored back.
+ * Android keeps a row's distance from the left when the bar changes width or a piece leaves; this
+ * makes that the distance from the row's start, whichever way the app reads.
+ */
+const mirrored = I18nManager.isRTL
+  ? StyleSheet.create({
+      piece: { direction: "rtl", transform: [{ scaleX: -1 }] },
+      row: { direction: "ltr", transform: [{ scaleX: -1 }] },
+    })
+  : null;
 
 const styles = StyleSheet.create({
   caution: { color: amberText },
