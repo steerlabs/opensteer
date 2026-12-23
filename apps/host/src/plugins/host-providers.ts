@@ -18,6 +18,7 @@ import type { Blocked } from "@opensteer/core";
 import { hiddenTarget, isPhoneDisplayDefinitionId, OpensteerError } from "@opensteer/core";
 import { isLocalProviderId, localNamespace, slugify } from "./provider-names.js";
 import { createHash } from "node:crypto";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { ServerToolResult } from "./parts/server-mcp.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { DeviceId, UserId } from "@opensteer/core";
@@ -388,15 +389,19 @@ export class HostProviders {
             id: providerId,
             name: plugin.name,
             slug: component || localNamespace(slugify(plugin.name), providerId),
+            // An approval covers this installation and its tools (in name order) across restarts.
+            // The server generation still fences the handoff to the running process.
             version: `dpl_${createHash("sha256")
-              .update(JSON.stringify([providerId, plugin.version, generation]))
+              .update(
+                canonicalJson([providerId, installationId, computerId, plugin.version, tools]),
+              )
               .digest("hex")
               .slice(0, 32)}`,
             ...(component ? { componentOf: pluginId } : {}),
             ...(blocked ? { blocked } : {}),
             tools,
           };
-          return [{ provider, pluginId, installationId, version: plugin.version }];
+          return [{ provider, pluginId, installationId, version: plugin.version, generation }];
         }),
       )
     ).flat();
@@ -418,7 +423,7 @@ export class HostProviders {
       entry.installationId,
       entry.version,
     );
-    if (!server) throw missing();
+    if (!server || server.generation !== entry.generation) throw missing();
     if (!input.input || typeof input.input !== "object" || Array.isArray(input.input))
       throw failure(`${input.tool} takes an object of arguments.`);
     const direct = this.#options.authority.direct?.(input.caller);
