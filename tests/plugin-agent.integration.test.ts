@@ -3638,6 +3638,29 @@ test("a new version's tools are listed with just the accounts agents may use wit
   await vi.waitFor(finds, { timeout: 10_000 });
   expect(ran()).toEqual([allowed]);
 
+  // A rule saved after the Home chose the accounts, and before it runs the plugin with them.
+  for (const rule of ["refuse", "ask"] as const) {
+    await ruleFor(id, "allow", all, personalId);
+    const original = authority.authorize.bind(authority);
+    let saved = false;
+    const authorize = vi.spyOn(authority, "authorize").mockImplementation(async (input, signal) => {
+      const answer = await original(input, signal);
+      if (!saved && input.plugin === id && input.operation === "background") {
+        saved = true;
+        await ruleFor(id, rule, all, personalId);
+      }
+      return answer;
+    });
+    discoveryWrites = [];
+    try {
+      await service.prepareTools({ plugin: id }, ownerContext);
+    } finally {
+      authorize.mockRestore();
+    }
+    expect(saved).toBe(true);
+    expect(ran()).toEqual([]);
+  }
+
   // While the plugin asks first, only the account allowed on its own is left; while it is off, none.
   await ruleFor(id, "ask", all);
   expect(await ranWith()).toEqual([work]);
