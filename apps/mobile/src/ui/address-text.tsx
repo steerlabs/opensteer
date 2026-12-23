@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import {
   StyleSheet,
   useWindowDimensions,
@@ -117,6 +117,25 @@ type HostLineProps = Omit<
   readonly style?: StyleProp<ViewStyle>;
 };
 
+interface Measured {
+  readonly room: number | null;
+  readonly widths: Readonly<Record<string, number>>;
+}
+const unmeasured: Measured = { room: null, widths: {} };
+
+/**
+ * What an address bar's lines (`centred`) measured, by what they draw. A tab's address slides into
+ * the bar and is then drawn again by the bar of its own page, in the same room: that one is right
+ * from its first frame. Other lines stand in rooms of many widths, and measure their own.
+ */
+const barLines = new Map<string, Measured>();
+const barLinesKept = 32;
+function keepBarLine(drawing: string, measured: Measured): void {
+  barLines.delete(drawing);
+  barLines.set(drawing, measured);
+  if (barLines.size > barLinesKept) barLines.delete(barLines.keys().next().value!);
+}
+
 export function HostLine(props: HostLineProps): ReactNode {
   // What it measured holds for these words at this text size and style only: other ones are a
   // line of their own, measured afresh as it mounts, never planned by widths that were not theirs.
@@ -130,10 +149,10 @@ export function HostLine(props: HostLineProps): ReactNode {
     props.maxFontSizeMultiplier ?? "",
     props.oneLine === true ? "one" : "",
   ].join("\u0000");
-  return <MeasuredHostLine key={drawing} {...props} />;
+  return <MeasuredHostLine drawing={drawing} key={drawing} {...props} />;
 }
 
-function MeasuredHostLine(props: HostLineProps): ReactNode {
+function MeasuredHostLine(props: HostLineProps & { readonly drawing: string }): ReactNode {
   const {
     accessibilityLabel,
     after = "",
@@ -141,6 +160,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
     host,
     centred = false,
     color,
+    drawing,
     oneLine,
     style,
     ...text
@@ -160,9 +180,13 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
       ].filter(([, words]) => words !== "") as [string, string][],
     [after, before, host, parts],
   );
-  const [room, setRoom] = useState<number | null>(null);
-  const [widths, setWidths] = useState<Readonly<Record<string, number>>>({});
+  const [known] = useState(() => (centred && barLines.get(drawing)) || unmeasured);
+  const [room, setRoom] = useState(known.room);
+  const [widths, setWidths] = useState(known.widths);
   const measured = pieces.every(([key]) => widths[key] !== undefined);
+  useEffect(() => {
+    if (centred && measured && room !== null) keepBarLine(drawing, { room, widths });
+  }, [centred, drawing, measured, room, widths]);
   const plan =
     room === null || !measured
       ? null
