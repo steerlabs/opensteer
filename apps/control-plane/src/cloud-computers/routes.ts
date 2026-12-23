@@ -1,3 +1,6 @@
+import type { Kysely } from "kysely";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { registerBrowserAppRoutes } from "./browser-app.js";
 import { browserOpenInput } from "./cloud-browser.js";
 import {
   accountCloudComputerBillingPortalPath,
@@ -68,6 +71,8 @@ export interface CloudComputerRouteOptions {
   readonly stripeWebhookSecret: string;
   /** How a booted Home gets its owner. */
   readonly claims?: CloudComputerClaims;
+  /** Set while the service's owner has native apps that open a person's own cloud browser. */
+  readonly browserApps?: Kysely<ControlPlaneDatabaseSchema>;
   /** Asks the billing pass to run now rather than at its next turn, best effort. */
   readonly kickBilling?: () => void;
   /** The Opensteer website, the one origin allowed to read the public offer from a page. */
@@ -433,6 +438,16 @@ export function registerCloudComputerRoutes(
       await requireHomeHost(request);
       if ("waiting" in answer) void reply.header("retry-after", "1");
       return answer;
+    });
+  }
+
+  if (options.browserApps) {
+    const limit = new BootRateLimit(120);
+    registerBrowserAppRoutes(app, {
+      authenticator,
+      browsers: store.browsers,
+      database: options.browserApps,
+      allow: (accountId, request) => limit.allow(accountId, request),
     });
   }
 

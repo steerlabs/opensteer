@@ -1,0 +1,431 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  opensteerAccountNativeOAuthClients,
+  opensteerDesktopClient,
+  type NativeOAuthClient,
+} from "@opensteer/core";
+import {
+  accountCloudComputersPath,
+  accountProfilePath,
+  controlPlaneOAuthScopes,
+} from "@opensteer/control-plane-protocol";
+import { sql } from "kysely";
+import { beforeEach, expect, it, vi } from "vitest";
+import { ControlPlaneAuthenticator } from "../auth/auth.js";
+import { browserAppScope, browserAppScopes, ensureBrowserApps } from "./browser-app.js";
+import { controllerBodies, issueCloudBrowser, type ControllerRequest } from "./cloud-browser.js";
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+
+const computerApp = {
+  clientId: "example-browser",
+  name: "Example Browser",
+  redirectUri: "com.example.browser:/oauth/callback",
+};
+const phoneApp = {
+  clientId: "example-browser-phone",
+  name: "Example Browser on iPhone",
+  redirectUri: "com.example.browser.phone:/oauth/callback",
+};
+const scope = browserAppScopes.join(" ");
+const page = "https://r1.h1.browsers.example/source/slot-3/?door=example";
+
+integration("The service owner's native browser apps", () => {
+  const controller = vi.fn(async (call: ControllerRequest): Promise<unknown> => {
+    if (call.path === "/exit") return { exit: call.body.exit, applies: "next-start", version: 1 };
+    if (call.path === "/end") return { ended: true };
+    return { url: page };
+  });
+  const f = cloudComputerFixture({
+    browserApps: [computerApp, phoneApp],
+    workspaces: {
+      views: async () => new Map(),
+      change: async () => {},
+      browserController: controller,
+      deviceExit: true,
+    },
+  });
+  const {
+    cloud,
+    database: db,
+    identity: { deploymentId },
+    publicOrigin,
+  } = f;
+  const store = f.directory;
+  const authenticator = new ControlPlaneAuthenticator(f.auth, db, publicOrigin);
+  const calls = (path: ControllerRequest["path"]) =>
+    controller.mock.calls.map(([call]) => call).filter((call) => call.path === path);
+  type Person = Awaited<ReturnType<typeof f.buy>>["account"];
+
+  beforeEach(async () => {
+    controller.mockClear();
+    await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+  });
+
+  /** A person whose Cloud Computer has their Opensteer, and an exit for its browser. */
+  async function owner() {
+    const { id, account } = await f.buy();
+    await db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable("cloudComputers")
+        .set({ deploymentId, bootCompletedAt: f.now, bootstrapReceiptAt: f.now })
+        .where("id", "=", id)
+        .execute();
+      await issueCloudBrowser(tx, id, deploymentId);
+    });
+    await cloud.fleetEgress.import({
+      endpointId: randomUUID(),
+      username: "example",
+      password: "dummy",
+      country: "US",
+      requiresCleartextAuth: false,
+    });
+    return { id, account };
+  }
+
+  async function authorize(account: Person, app: typeof computerApp, asked = scope) {
+    const verifier = randomBytes(32).toString("base64url");
+    const query = new URLSearchParams({
+      client_id: app.clientId,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      redirect_uri: app.redirectUri,
+      resource: publicOrigin.origin,
+      response_type: "code",
+      scope: asked,
+      state: randomUUID(),
+    });
+    const response = await f.http({
+      method: "GET",
+      url: `/api/auth/oauth2/authorize?${query}`,
+      headers: { ...account.headers, accept: "application/json" },
+      redirect: "manual",
+    });
+    const location = response.headers.location ?? response.json().url;
+    return { verifier, location: new URL(location, publicOrigin) };
+  }
+  const token = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+    f.http({
+      method: "POST",
+      url: "/api/auth/oauth2/token",
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+      payload: new URLSearchParams({ resource: publicOrigin.origin, ...fields }).toString(),
+    });
+  async function signIn(account: Person, app = computerApp) {
+    const { verifier, location } = await authorize(account, app);
+    let callback = location;
+    if (location.pathname === "/consent") {
+      const consent = await f.http({
+        method: "POST",
+        url: "/consent",
+        headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({
+          decision: "accept",
+          oauth_query: location.search.slice(1),
+        }).toString(),
+        redirect: "manual",
+      });
+      expect(consent.statusCode, consent.body).toBe(302);
+      callback = new URL(consent.headers.location!);
+    }
+    expect(`${callback.protocol}${callback.pathname}`).toBe(app.redirectUri);
+    const answer = await token({
+      client_id: app.clientId,
+      code: callback.searchParams.get("code")!,
+      code_verifier: verifier,
+      grant_type: "authorization_code",
+      redirect_uri: app.redirectUri,
+    });
+    expect(answer.statusCode, answer.body).toBe(200);
+    return answer.json() as { access_token: string; refresh_token: string; scope: string };
+  }
+  const renew = (refresh: string, app = computerApp, headers = {}) =>
+    token(
+      { client_id: app.clientId, grant_type: "refresh_token", refresh_token: refresh, scope },
+      headers,
+    );
+  async function ask(
+    method: "GET" | "POST",
+    path: "status" | "exit" | "open" | "end",
+    headers: Record<string, string>,
+  ) {
+    const response = await f.http({
+      method,
+      url: `/v1/cloud-browser/${path}`,
+      headers,
+      ...(method === "POST" ? { payload: {} } : {}),
+    });
+    return [response.statusCode, response.body ? response.json() : undefined];
+  }
+  const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
+  const open = (value: string) => ask("POST", "open", bearer(value));
+  const missing = [404, { error: "Not Found", message: "Route was not found", statusCode: 404 }];
+  const out = [401, { signedOut: true }];
+  /** The browser pass, past the moment the database gave the stops. */
+  async function pass() {
+    const { rows } = await sql<{ now: Date }>`select clock_timestamp() as now`.execute(db);
+    f.now = new Date(Math.max(+f.now, +rows[0]!.now) + 2000);
+    await cloud.browsers.drain();
+  }
+
+  it("asks under its own name, opens the person’s own browser and keeps it through renewals", async () => {
+    const { account } = await owner();
+    const { location } = await authorize(account, computerApp);
+    const consent = await f.http({
+      method: "GET",
+      url: location.pathname + location.search,
+      headers: { ...account.headers, accept: "text/html" },
+    });
+    expect(consent.body).toContain("Allow Example Browser?");
+    expect(consent.body).toContain("Open and use your cloud browser");
+    expect(consent.body).not.toContain("Set up and change your Opensteer");
+
+    const first = await signIn(account);
+    expect(first.scope.split(" ").sort()).toEqual([...browserAppScopes].sort());
+    expect(await ask("GET", "status", bearer(first.access_token))).toEqual([
+      200,
+      { entitled: true, hasBrowser: false, closed: false, label: `${account.id}@example.test` },
+    ]);
+    // Asking never makes or wakes anything.
+    expect(controller).not.toHaveBeenCalled();
+    expect(await open(first.access_token)).toEqual([200, { url: page }]);
+    const { who } = controllerBodies["/first"].parse(calls("/first")[0]!.body);
+    expect(await ask("GET", "status", bearer(first.access_token))).toMatchObject([
+      200,
+      { hasBrowser: true },
+    ]);
+    expect(await ask("GET", "exit", bearer(first.access_token))).toEqual([
+      200,
+      { setting: { kind: "proxy", source: "managed" } },
+    ]);
+    const renewed = await renew(first.refresh_token);
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    expect(await open(renewed.json().access_token)).toEqual([200, { url: page }]);
+    // The same sign-in at the browser service, so a renewal ends no page.
+    expect(controllerBodies["/open"].parse(calls("/open")[0]!.body).who).toBe(who);
+    // It still works when the website's sign-in is gone.
+    await db.deleteFrom("authSessions").where("userId", "=", account.id).execute();
+    await pass();
+    expect(calls("/end")).toEqual([]);
+    expect(await open(renewed.json().access_token)).toEqual([200, { url: page }]);
+  });
+
+  it("collects a renewal whose answer was lost, with the same key only", async () => {
+    const { account } = await owner();
+    const { refresh_token: refresh } = await signIn(account);
+    const key = { "x-opensteer-renewal": randomBytes(32).toString("base64url") };
+    const lost = await renew(refresh, computerApp, key);
+    expect(lost.statusCode).toBe(200);
+    const { access_token, refresh_token } = lost.json();
+    expect((await renew(refresh, computerApp, key)).json()).toMatchObject({
+      access_token,
+      refresh_token,
+    });
+    // Another key is somebody else with the old token. The whole sign-in ends.
+    expect((await renew(refresh, computerApp)).statusCode).toBe(400);
+    expect(await open(access_token)).toEqual(out);
+  });
+
+  it("can do nothing else, and nobody else can do this", async () => {
+    const { account } = await owner();
+    const app = await signIn(account);
+    const native = bearer(app.access_token);
+    // Every route asks the same one question, with the scope it needs or none.
+    for (const needed of [undefined, ...controlPlaneOAuthScopes])
+      await expect(
+        authenticator.authenticate(new Headers(native), needed ? { scope: needed } : {}),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    for (const [url, status] of [
+      [accountCloudComputersPath, 403],
+      [accountProfilePath, 403],
+      ["/api/auth/oauth2/userinfo", 401],
+    ] as const)
+      expect((await f.http({ method: "GET", url, headers: native })).statusCode).toBe(status);
+    // It cannot ask for more, and Opensteer's own apps cannot ask for this.
+    for (const [client, asked] of [
+      [computerApp, `${scope} deployments:read`],
+      [computerApp, `${scope} openid`],
+      [
+        {
+          clientId: opensteerDesktopClient.clientId,
+          name: "",
+          redirectUri: opensteerDesktopClient.accountCallback,
+        },
+        `openid ${browserAppScope}`,
+      ],
+    ] as const)
+      expect((await authorize(account, client, asked)).location.searchParams.get("error")).toBe(
+        "invalid_scope",
+      );
+    // A cookie, no token, and Opensteer's own app: there is no such route.
+    const desktop = await signedInDesktop(account);
+    for (const headers of [account.headers, {}, bearer(desktop)])
+      for (const [method, path] of [
+        ["GET", "status"],
+        ["GET", "exit"],
+        ["POST", "open"],
+        ["POST", "end"],
+      ] as const)
+        expect(await ask(method, path, headers)).toEqual(missing);
+    expect(await open("a.b.c")).toEqual(out);
+    expect(await open("osc_example")).toEqual(out);
+    expect(controller).not.toHaveBeenCalled();
+    // Somebody without a Cloud Computer learns only that there is nothing for them.
+    const other = await signIn(await f.createAccount());
+    expect(await open(other.access_token)).toEqual(missing);
+    expect(await ask("GET", "status", bearer(other.access_token))).toEqual(missing);
+  });
+  async function signedInDesktop(account: Person) {
+    const [client] = opensteerAccountNativeOAuthClients as [NativeOAuthClient];
+    const { verifier, location } = await authorize(
+      account,
+      { clientId: client.clientId, name: "", redirectUri: client.redirectUris[0]! },
+      "openid deployments:read offline_access",
+    );
+    const consent = await f.http({
+      method: "POST",
+      url: "/consent",
+      headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({
+        decision: "accept",
+        oauth_query: location.search.slice(1),
+      }).toString(),
+      redirect: "manual",
+    });
+    const code = /[?&;]code=([A-Za-z0-9]+)/u.exec(consent.headers.location ?? consent.body)![1]!;
+    const answer = await token({
+      client_id: client.clientId,
+      code,
+      code_verifier: verifier,
+      grant_type: "authorization_code",
+      redirect_uri: client.redirectUris[0]!,
+    });
+    expect(answer.statusCode, answer.body).toBe(200);
+    return answer.json().access_token as string;
+  }
+
+  it("signs one app out and keeps the other, and ends both when the person signs out everywhere", async () => {
+    const { account } = await owner();
+    const [computer, phone] = [await signIn(account), await signIn(account, phoneApp)];
+    expect(await open(computer.access_token)).toEqual([200, { url: page }]);
+    expect(await open(phone.access_token)).toEqual([200, { url: page }]);
+    const [first] = calls("/first");
+    expect(await ask("POST", "end", bearer(computer.access_token))).toEqual([200, { ended: true }]);
+    expect(await open(computer.access_token)).toEqual(out);
+    expect((await renew(computer.refresh_token)).statusCode).toBe(400);
+    await pass();
+    expect(calls("/end").map((call) => call.body)).toEqual([
+      expect.objectContaining({ who: controllerBodies["/first"].parse(first!.body).who }),
+    ]);
+    expect(await open(phone.access_token)).toEqual([200, { url: page }]);
+
+    const again = await signIn(account);
+    expect(await open(again.access_token)).toEqual([200, { url: page }]);
+    controller.mockClear();
+    await store.revokeAccountSessions(account.id);
+    expect(await open(again.access_token)).toEqual(out);
+    expect(await open(phone.access_token)).toEqual(out);
+    await pass();
+    expect(calls("/end")).toHaveLength(2);
+  });
+
+  it("ends a sign-in whose renewal is under way", async () => {
+    const { account } = await owner();
+    const { access_token: access } = await signIn(account);
+    const row = await db
+      .selectFrom("oauthRefreshToken")
+      .selectAll()
+      .where("clientId", "=", computerApp.clientId)
+      .where("userId", "=", account.id)
+      .executeTakeFirstOrThrow();
+    const locked = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    // As the provider rotates: the successor first, then the token it replaces.
+    const renewal = db.transaction().execute(async (tx) => {
+      await sql`insert into oauth_refresh_token(id,token,user_id,client_id,authorization_code_id,created_at,expires_at,scopes,auth_time)
+        values (${randomUUID()},${randomUUID()},${account.id},${row.clientId},${row.authorizationCodeId},now(),now()+interval '30 days','[]',now())`.execute(
+        tx,
+      );
+      await tx
+        .updateTable("oauthRefreshToken")
+        .set({ revoked: new Date(), rotatedAt: new Date() })
+        .where("id", "=", row.id)
+        .execute();
+      locked.resolve();
+      await finish.promise;
+    });
+    await locked.promise;
+    const ending = ask("POST", "end", bearer(access));
+    // Until the sign-out waits for the renewal's row.
+    await vi.waitFor(async () => {
+      const { rows } = await sql`select 1 from pg_stat_activity
+        where datname=current_database() and wait_event_type='Lock'`.execute(f.other);
+      expect(rows).toHaveLength(1);
+    });
+    finish.resolve();
+    await renewal;
+    expect(await ending).toEqual([200, { ended: true }]);
+    expect(
+      await db
+        .selectFrom("oauthRefreshToken")
+        .select("id")
+        .where("authorizationCodeId", "=", row.authorizationCodeId)
+        .where("revoked", "is", null)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("says why there is no browser to open", async () => {
+    const { id, account } = await owner();
+    const { access_token: access } = await signIn(account);
+    expect(await open(access)).toEqual([200, { url: page }]);
+    const set = (values: object) =>
+      db.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
+    await set({ state: "suspended" });
+    expect(await open(access)).toEqual([200, { notEntitled: true }]);
+    expect(await ask("GET", "status", bearer(access))).toMatchObject([
+      200,
+      { entitled: false, hasBrowser: true, closed: false },
+    ]);
+    await pass();
+    // Back again, the same sign-in goes on.
+    await set({ state: "active" });
+    expect(await open(access)).toEqual([200, { url: page }]);
+    await set({ deletionRequestedAt: f.now });
+    expect(await open(access)).toEqual([200, { closed: true }]);
+    expect(await ask("GET", "exit", bearer(access))).toEqual([200, { closed: true }]);
+    expect(await ask("GET", "status", bearer(access))).toMatchObject([
+      200,
+      { entitled: false, hasBrowser: false, closed: true },
+    ]);
+  });
+
+  it("survives an Account from before it, and ends an app the settings no longer name", async () => {
+    const { account } = await owner();
+    const [computer, phone] = [await signIn(account), await signIn(account, phoneApp)];
+    // An older Account comes back and knows only Opensteer's own apps. Then this one, twice.
+    for (let i = 0; i < 2; i++) {
+      await store.ensureOfficialNativeClients({ clients: opensteerAccountNativeOAuthClients });
+      await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    }
+    expect(await open(computer.access_token)).toEqual([200, { url: page }]);
+    expect(await open(phone.access_token)).toEqual([200, { url: page }]);
+
+    await ensureBrowserApps(db, publicOrigin, [computerApp]);
+    expect(await open(phone.access_token)).toEqual(out);
+    expect((await renew(phone.refresh_token, phoneApp)).statusCode).not.toBe(200);
+    expect(await open(computer.access_token)).toEqual([200, { url: page }]);
+    await ensureBrowserApps(db, publicOrigin, []);
+    expect(await open(computer.access_token)).toEqual(out);
+    // Named again, it needs a new sign-in: nothing of the old one comes back.
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    expect(await open(computer.access_token)).toEqual(out);
+    expect(await open((await signIn(account)).access_token)).toEqual([200, { url: page }]);
+    // It takes no client that is somebody else's.
+    await expect(
+      ensureBrowserApps(db, publicOrigin, [
+        { ...computerApp, clientId: opensteerDesktopClient.clientId },
+      ]),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+});

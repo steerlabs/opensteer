@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brokerProviderFixture } from "./auth/hosted-oauth-broker.test-support.js";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
-import { opensteerAccountNativeOAuthClients } from "@opensteer/core";
+import {
+  opensteerAccountNativeOAuthClients,
+  opensteerDesktopClient,
+  opensteerMobileClient,
+} from "@opensteer/core";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   assertNativeOAuthConfig,
@@ -283,6 +287,31 @@ it("loads optional managed Home settings from the Account runtime directory", ()
         OPENSTEER_APP_REVIEW_PASSWORD: "r".repeat(24),
       }),
     ).toThrow("must not be the App Review account");
+    // Native apps of the service's owner: private settings, and none unless they are there.
+    const app = {
+      clientId: "example-browser",
+      name: "Example Browser",
+      redirectUri: "com.example.browser:/oauth/callback",
+    };
+    const withApps = (apps: unknown) =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_ACCOUNT_BROWSER_APPS: typeof apps === "string" ? apps : JSON.stringify(apps),
+      });
+    expect(loadControlPlaneConfig(environment).browserApps).toBeUndefined();
+    expect(withApps([app]).browserApps).toEqual([app]);
+    for (const wrong of [
+      "private words that are no JSON",
+      [],
+      [{ ...app, redirectUri: "https://example.com/callback" }],
+      [{ ...app, scopes: ["deployments:write"] }],
+      // One of Opensteer's own, by its ID and by its redirect scheme, and two apps sharing one.
+      [{ ...app, clientId: opensteerDesktopClient.clientId }],
+      [{ ...app, redirectUri: opensteerMobileClient.accountCallback }],
+      [app, { ...app, clientId: "example-browser-phone" }],
+    ])
+      expect(() => withApps(wrong)).toThrow("OPENSTEER_ACCOUNT_BROWSER_APPS");
+    expect(() => withApps("private words that are no JSON")).not.toThrow("private words");
   } finally {
     rmSync(directory, { recursive: true });
   }

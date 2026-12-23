@@ -8,6 +8,7 @@ import {
   HostedOAuthProviderRegistrySchema,
   type HostedOAuthProviderApplication,
 } from "./auth/hosted-oauth-provider-registry.js";
+import { BrowserAppsSchema, type BrowserApp } from "./cloud-computers/browser-app.js";
 import type { AppleSignInConfig } from "./auth/apple-sign-in.js";
 import type { AppReviewSignInConfig } from "./auth/app-review-sign-in.js";
 import {
@@ -212,6 +213,24 @@ const AccountEnvironmentSchema = z
       .string()
       .regex(/^[A-Z0-9]{10}$/u)
       .optional(),
+    /**
+     * Native apps of the service's owner that open a person's own cloud browser, as JSON:
+     * `[{"clientId", "name", "redirectUri"}]`. Private: keep it with the runtime secrets.
+     */
+    OPENSTEER_ACCOUNT_BROWSER_APPS: z
+      .string()
+      .max(4_096)
+      .transform((value, context) => {
+        try {
+          return JSON.parse(value) as unknown;
+        } catch {
+          // Without the text itself: this setting is private.
+          context.addIssue({ code: "custom", message: "Expected JSON" });
+          return z.NEVER;
+        }
+      })
+      .pipe(BrowserAppsSchema)
+      .optional(),
     OPENSTEER_HOSTED_OAUTH_STATE_KEY: Base64UrlKeySchema.optional(),
     OPENSTEER_HOSTED_OAUTH_ENCRYPTION_KEY: z.string().min(80).max(512).optional(),
     OPENSTEER_HOSTED_OAUTH_PROVIDERS: z.string().max(262_144).optional(),
@@ -298,6 +317,7 @@ export interface ControlPlaneConfig {
     readonly zoneId: string;
   };
   readonly nativeOAuthClients: readonly NativeOAuthClient[];
+  readonly browserApps?: readonly BrowserApp[];
   /** Each provider can be enabled independently. */
   readonly push?: {
     readonly apns?: {
@@ -453,6 +473,9 @@ export function loadControlPlaneConfig(
       zoneId: parsed.OPENSTEER_CONNECT_CLOUDFLARE_ZONE_ID,
     },
     nativeOAuthClients: opensteerAccountNativeOAuthClients,
+    ...(parsed.OPENSTEER_ACCOUNT_BROWSER_APPS
+      ? { browserApps: parsed.OPENSTEER_ACCOUNT_BROWSER_APPS }
+      : {}),
     ...(pushConfig(parsed) ? { push: pushConfig(parsed)! } : {}),
     ...(telemetryPosthogConfig(parsed)
       ? { telemetryPosthog: telemetryPosthogConfig(parsed)! }

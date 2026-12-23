@@ -21,16 +21,23 @@ import {
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
-import { sql, type Kysely } from "kysely";
+import type { Kysely } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { appleOrigin } from "./apple-sign-in.js";
 import { isOfficialNativeReference } from "../database/store.js";
 import {
+  browserAppScope,
+  browserAppScopes,
+  isBrowserAppReference,
+  type BrowserApp,
+} from "../cloud-computers/browser-app.js";
+import {
   appReviewSignIn,
   appReviewSignInPath,
   type AppReviewSignInConfig,
 } from "./app-review-sign-in.js";
+import { deleteRefreshTokens } from "./refresh-tokens.js";
 import { parseSignInProvider, signInProviderFromAuthContext } from "./sign-in-provider.js";
 
 const RenewalId = z.base64url().length(43);
@@ -63,7 +70,12 @@ interface ControlPlaneAuthConfig {
   readonly syntheticSignIn?: AppReviewSignInConfig;
   /** Minted before this runs; a process that outlives the secret needs a restart. */
   readonly apple?: { readonly clientId: string; readonly clientSecret: string };
+  readonly browserApps?: readonly BrowserApp[];
 }
+
+/** Clients whose grant is their own credential, and outlives the browser session that approved it. */
+const isNativeReference = (referenceId: string | null) =>
+  isOfficialNativeReference(referenceId) || isBrowserAppReference(referenceId);
 
 // Better Auth prefixes this configured name with __Secure- on HTTPS. Keep the
 // configured name stable so existing browser sessions remain readable.
@@ -240,11 +252,13 @@ export function createControlPlaneAuth(
         // original mobile operation can collect it while its successor is still active.
         // Keep the general provider reuse interval at zero, including for old builds.
         refreshOperation: (clientId, headers, scope) => {
-          if (
-            clientId !== opensteerMobileOAuthClientId ||
-            scope !== opensteerAccountOAuthScopes.join(" ")
-          )
-            return;
+          const scopes =
+            clientId === opensteerMobileOAuthClientId
+              ? opensteerAccountOAuthScopes
+              : config.browserApps?.some((app) => app.clientId === clientId)
+                ? browserAppScopes
+                : undefined;
+          if (!scopes || scope !== scopes.join(" ")) return;
           const id = RenewalId.safeParse(headers?.get("x-opensteer-renewal")).data;
           if (!id) return;
           return {
@@ -252,38 +266,17 @@ export function createControlPlaneAuth(
             seconds: 24 * 60 * 60,
           };
         },
-        // A refused renewal can retire several generations. Lock them in the same order
-        // as sign-out, and repeat in separate transactions until a pass finds none so a
-        // successor committed while an earlier pass waited is retired in id order too.
-        deleteRefreshTokens: async (grant) => {
-          const scope =
+        // A refused renewal can retire several generations.
+        deleteRefreshTokens: (grant) =>
+          deleteRefreshTokens(
+            database,
             "authorizationCodeId" in grant
               ? { authorizationCodeId: grant.authorizationCodeId }
               : {
                   clientId: grant.clientId,
                   userId: ControlPlaneAccountIdSchema.parse(grant.userId),
-                };
-          let deleted = 0;
-          do {
-            deleted = await database.transaction().execute(async (tx) => {
-              const tokens = tx.selectFrom("oauthRefreshToken").select("id");
-              const family =
-                "authorizationCodeId" in scope
-                  ? tokens.where("authorizationCodeId", "=", scope.authorizationCodeId)
-                  : tokens
-                      .where("clientId", "=", scope.clientId)
-                      .where("userId", "=", scope.userId);
-              // FOR UPDATE: these rows are about to be deleted.
-              const locked = await family.orderBy("id").forUpdate().execute();
-              if (!locked.length) return 0;
-              await tx
-                .deleteFrom("oauthRefreshToken")
-                .where(sql<boolean>`id = any(${locked.map(({ id }) => id)}::text[])`)
-                .execute();
-              return locked.length;
-            });
-          } while (deleted > 0);
-        },
+                },
+          ),
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
         schema: {
           oauthAccessToken: { modelName: "oauthAccessTokens" },
@@ -293,7 +286,11 @@ export function createControlPlaneAuth(
           },
           oauthConsent: { modelName: "oauthConsents" },
         },
-        scopes: [...controlPlaneOAuthScopes],
+        // What any client could ask for. Each has a list of its own in its registration.
+        scopes: [
+          ...controlPlaneOAuthScopes,
+          ...(config.browserApps?.length ? [browserAppScope] : []),
+        ],
         storeClientSecret: "hashed",
         storeTokens: "hashed",
         // A single browser session can authorize the same app more than once.
@@ -303,8 +300,7 @@ export function createControlPlaneAuth(
           {
             claims: {
               accessToken: ({ authorizationCodeId, client }) =>
-                isOfficialNativeReference(client.referenceId ?? null) &&
-                authorizationCodeId !== undefined
+                isNativeReference(client.referenceId ?? null) && authorizationCodeId !== undefined
                   ? { grant_id: authorizationCodeId }
                   : {},
             },
@@ -546,8 +542,13 @@ export class ControlPlaneAuthenticator {
       if (!session || (clientId && !session.clientId)) {
         throw new ControlPlaneError("unauthorized", "Account token session is invalid");
       }
+      const browserApp = isBrowserAppReference(session.referenceId);
+      // Such an app may open its person's own cloud browser and do nothing else, so a route that
+      // asks for no scope refuses it too; and that right is nobody else's, whatever a token says.
+      if (browserApp !== (options.scope === browserAppScope))
+        throw new ControlPlaneError("forbidden", "Account token scope is insufficient");
       let application: NativeOAuthApplication | null = null;
-      const native = isOfficialNativeReference(session.referenceId);
+      const native = browserApp || isOfficialNativeReference(session.referenceId);
       if (native) {
         const durable = NativeOAuthRegistrationMetadataSchema.safeParse(session.metadata);
         const notBefore = durable.success ? durable.data.credentialsNotBefore : undefined;
@@ -603,6 +604,8 @@ export class ControlPlaneAuthenticator {
       };
     }
 
+    if (options.scope === browserAppScope)
+      throw new ControlPlaneError("unauthorized", "An app's own token is required");
     if (options.mutation && headers.get("origin") !== this.#issuer) {
       throw new ControlPlaneError("forbidden", "Request origin is not allowed");
     }

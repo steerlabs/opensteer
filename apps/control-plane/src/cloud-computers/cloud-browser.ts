@@ -6,7 +6,7 @@ import { DeviceExits } from "./device-exit.js";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { z } from "zod";
-import type { CloudComputerId } from "@opensteer/control-plane-protocol";
+import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 
@@ -367,6 +367,44 @@ export class CloudBrowsers {
       .where("c.bootstrapReceiptAt", "is not", null)
       .where("b.state", "in", ["first", "open"])
       .executeTakeFirst();
+  }
+  /** For an app of the person's own, which comes without their Home: the computer they have now,
+   * or the last one they had, and whether its browser can be opened. */
+  async ofAccount(accountId: ControlPlaneAccountId) {
+    const row = await this.db
+      .selectFrom("cloudComputers as c")
+      .innerJoin("users as u", "u.id", "c.accountId")
+      .leftJoin("cloudComputerBrowsers as b", (join) =>
+        join
+          .onRef("b.computerId", "=", "c.id")
+          .onRef("b.deploymentId", "=", "c.deploymentId")
+          .on("b.state", "in", ["first", "open"]),
+      )
+      .where("c.accountId", "=", accountId)
+      .select(["u.email", "c.deploymentId", "b.state", "b.exitDeviceId", "b.exitRevision"])
+      .select(
+        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null`.as("current"),
+      )
+      .orderBy("current", "desc")
+      .limit(1)
+      .executeTakeFirst();
+    if (!row) return;
+    const { email, deploymentId, current, state, exitDeviceId, exitRevision } = row;
+    const usable =
+      current && deploymentId
+        ? await this.#current(this.db, deploymentId).select("b.browser").executeTakeFirst()
+        : undefined;
+    return {
+      email,
+      deploymentId,
+      current,
+      usable: !!usable,
+      opened: current && state === "open",
+      exitDevice:
+        exitDeviceId && exitRevision !== null
+          ? { deviceId: exitDeviceId, revision: exitRevision }
+          : undefined,
+    };
   }
   async end(deploymentId: string, id: string | null) {
     const who = id === null ? "agent" : this.options.who(id);

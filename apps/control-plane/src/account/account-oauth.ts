@@ -1,4 +1,5 @@
 import type { BrowserPageIcon } from "@opensteer/shared/browserPage";
+import { browserAppScope } from "../cloud-computers/browser-app.js";
 
 export const maximumOAuthQueryLength = 32_768;
 
@@ -19,6 +20,10 @@ interface AccountConsentPresentation {
 /** In the order a person reads them: who you are, then what it may do. */
 const grantByScope: Readonly<Record<string, ConsentGrant>> = {
   offline_access: { icon: "key", text: "Stay signed in until you sign out" },
+  [browserAppScope]: {
+    icon: "cloud",
+    text: "Open and use your cloud browser, signed in to your sites as you left it",
+  },
   "deployments:read": { icon: "stack", text: "See your Opensteer" },
   "deployments:write": { icon: "plus", text: "Set up and change your Opensteer" },
   "account:delete": { danger: true, icon: "trash", text: "Delete your account" },
