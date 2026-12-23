@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
+  createHostSelection,
   DeviceTabs,
+  hostSnapshotStore,
   workspaceBrowsers,
   machineSelfRunnerId,
   openableUrl,
@@ -484,6 +486,15 @@ export function onLocalCloseSynced(client: HostClient, tabId: TabId, listener: (
   };
 }
 
+const selectSyncWatch = (snapshot: HostSnapshot) => {
+  const legacy = !snapshot.tabCloseGenerationAvailable;
+  const profiles =
+    legacy &&
+    snapshot.browserProfiles !== undefined &&
+    snapshot.loadedResources?.includes("browser-profile") === true;
+  return `${snapshot.connection === "connected"}:${profiles}:${snapshot.tabs !== undefined}`;
+};
+
 /** One sender per phone. Each batch is built after the previous answer has been applied. */
 export function bindLocalTabs(
   client: HostClient,
@@ -510,7 +521,6 @@ export function bindLocalTabs(
   const store = client.getSnapshot().tabs;
   const records = ensureDeviceTabs(client, manager);
   let connected = false;
-  let profilesLoaded = client.getSnapshot().loadedResources?.includes("browser-profile") === true;
   let dirty = false;
   let inFlight: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -744,15 +754,7 @@ export function bindLocalTabs(
     if (notify) send();
   }
   function connection() {
-    const snapshot = client.getSnapshot();
-    void snapshot.tabs;
-    if (!snapshot.tabCloseGenerationAvailable) void snapshot.browserProfiles;
-    const next = snapshot.connection === "connected";
-    const nextProfiles = snapshot.loadedResources?.includes("browser-profile") === true;
-    const loadedNow = nextProfiles && !profilesLoaded;
-    profilesLoaded = nextProfiles;
-    if (next === connected && !(connected && loadedNow && !snapshot.tabCloseGenerationAvailable))
-      return;
+    const next = client.getSnapshot().connection === "connected";
     clearTimeout(timer);
     timer = undefined;
     retryMs = 0;
@@ -767,8 +769,9 @@ export function bindLocalTabs(
         reapOutlived();
         update();
       }
-    } else send();
+    } else if (connected) send();
   }
+  const watch = createHostSelection(hostSnapshotStore(client), selectSyncWatch);
   const stops = [
     manager.onLocalSyncNeeded(update),
     manager.onLocalProfilesChanged?.(() => {
@@ -811,7 +814,7 @@ export function bindLocalTabs(
       closeReceipts.delete(tabId);
       receipt?.();
     }),
-    client.subscribe(connection),
+    watch.subscribe(connection),
   ];
   connected = client.getSnapshot().connection === "connected";
   update();
