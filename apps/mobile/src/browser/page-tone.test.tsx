@@ -51,15 +51,20 @@ it("never takes the marks away: they change halfway, on a ground both read on", 
     return null;
   };
   const root = createRoot(document.createElement("div"));
-  const draw = (tone: typeof darkTone) =>
-    act(() =>
+  const draw = (tone: typeof darkTone): void => {
+    act(() => {
       root.render(
         <PageToneProvider tone={tone}>
           <Probe />
         </PageToneProvider>,
-      ),
-    );
-  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+      );
+    });
+  };
+  const wait = (ms: number): void => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
   const light = `${lightTone.mark} on ${lightTone.ground}`;
   const dark = `${darkTone.mark} on ${darkTone.ground}`;
   try {
