@@ -225,13 +225,8 @@ function classify(sql: string): {
       targets.push(target);
   };
   const operation = ts[0]?.text;
-  const modifies = ts.some(
-    (token, index) =>
-      ["update", "delete", "insert"].includes(token.text) &&
-      !["for", "no", "key"].includes(ts[index - 1]?.text ?? ""),
-  );
   // Their row locks would go unseen; refusing them keeps the checker honest.
-  if (operation === "merge" || (operation === "with" && modifies))
+  if (operation === "merge" || (operation === "with" && modifiesRows(ts)))
     throw new Error(`Lock-order checker cannot classify this statement: ${sql.slice(0, 200)}`);
   const mutation =
     operation === "update"
@@ -292,6 +287,23 @@ function classify(sql: string): {
     returning: ts.some((t) => t.text === "returning" && t.depth === 0),
     ts,
   };
+}
+function modifiesRows(ts: readonly Token[]): boolean {
+  return ts.some(
+    (token, index) =>
+      ["update", "delete", "insert"].includes(token.text) &&
+      !["for", "no", "key"].includes(ts[index - 1]?.text ?? ""),
+  );
+}
+// Inserts create new rows. A data-modifying WITH is refused only inside a transaction.
+function locksRows(ts: readonly Token[]): boolean {
+  const op = ts[0]?.text;
+  if (op === "update" || op === "delete") return true;
+  if (op !== "select" && (op !== "with" || modifiesRows(ts))) return false;
+  return ts.some(
+    ({ text }, i) =>
+      text === "for" && ["update", "no", "share", "key"].includes(ts[i + 1]?.text ?? ""),
+  );
 }
 const modeStrength: Record<RowLockMode, number> = {
   "KEY SHARE": 0,
@@ -420,6 +432,11 @@ type Hold = {
   live: boolean;
 };
 const holds = new AsyncLocalStorage<Hold>();
+const productScope = new AsyncLocalStorage<true>();
+/** For the checker's own tests: statements inside count as issued by product code. */
+export function issuedByProduct<T>(run: () => Promise<T>): Promise<T> {
+  return productScope.run(true, run);
+}
 
 export const recordedLockOrderViolations: string[] = [];
 export const recordedTransactionConflicts: {
@@ -899,6 +916,8 @@ async function trackAdvisories(
     }
   }
 }
+const databaseHandle =
+  /packages\/database\/src\/(?:connection|operation-budget-executor|lock-order-checker\.test-support)\.ts$|control-plane\/src\/database\/database\.ts$/u;
 const migrationCaller = /migration\/migrator\.js|packages\/database\/src\/migrations\.ts/u;
 /**
  * The code that issued a statement. Formatting a stack maps every frame through
@@ -932,6 +951,19 @@ class StatementOrigin {
       migrationCaller.test(frame.getFileName() || frame.getScriptNameOrSourceURL() || ""),
     );
     return this.#fromMigration;
+  }
+  /**
+   * Whether product code issued it: the nearest frame of this repository, past the database
+   * handles and their operation budget, is not a test's. A statement with no such frame counts.
+   */
+  get fromProduct(): boolean {
+    for (const frame of this.#frames) {
+      const file = frame.getFileName() || frame.getScriptNameOrSourceURL() || "";
+      if (!/\.[cm]?[jt]sx?$/u.test(file) || /node_modules|node:/u.test(file)) continue;
+      if (databaseHandle.test(file)) continue;
+      return !/\.test\.|\.test-support\.|\/fixtures\//u.test(file);
+    }
+    return true;
   }
   get stack(): string {
     if (this.#stack === undefined) {
@@ -1044,6 +1076,23 @@ async function checked(
   }
   const state = states.get(client);
   if (!state) {
+    const issuer = holds.getStore()?.origin ?? origin;
+    if (
+      locksRows(statementTokens) &&
+      !issuer.fromMigration &&
+      (productScope.getStore() || issuer.fromProduct)
+    ) {
+      // A lone statement is a transaction of its own, and locks its rows like any other.
+      await checked(client, { text: "begin" }, issuer);
+      try {
+        const result = await checked(client, config, issuer);
+        await checked(client, { text: "commit" }, issuer);
+        return result;
+      } catch (error) {
+        await checked(client, { text: "rollback" }, issuer).catch(() => undefined);
+        throw error;
+      }
+    }
     await trackAdvisories(client, config, origin, sessionState(client));
     return raw(client, config);
   }

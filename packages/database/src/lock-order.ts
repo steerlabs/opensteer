@@ -6,9 +6,9 @@
  * Use NO KEY UPDATE for exclusive state fences, SHARE for live-parent checks.
  * FOR UPDATE needs an adjacent deletion/referenced-key reason (source guard enforced).
  * The integration pg-client checker observes actual row identities and this rank list.
- * It checks explicit transactions only; a lone statement outside one still must lock
- * multiple rows in key order. Only a top-level ORDER BY on a locking read counts as
- * ordered, and it refuses MERGE and data-modifying WITH, whose locks it cannot see.
+ * It checks every transaction, and a lone statement of product code as one of its own.
+ * Only a top-level ORDER BY on a locking read counts as ordered. Inside a transaction it
+ * refuses MERGE and data-modifying WITH, whose locks it cannot see; a lone one goes unseen.
  */
 export const databaseLockOrder = [
   "client_sync_state",

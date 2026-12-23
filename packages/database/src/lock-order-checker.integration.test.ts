@@ -515,6 +515,43 @@ integration("PostgreSQL global lock order checker", () => {
       await client.query("rollback");
     }
   });
+  it("checks a lone statement of product code as a transaction of its own", async () => {
+    const product = (text: string) =>
+      // The statement's own frames are this test's, so its origin is given.
+      checker.issuedByProduct(() => client.query(text));
+    const names = async () =>
+      (await client.query("select name from threads order by id")).rows.map(({ name }) => name);
+    const before = await names();
+    await expect(product("update threads set name='lone'")).rejects.toThrow(
+      /unordered multi-row threads/isu,
+    );
+    // Refused, it is undone, and leaves no transaction open behind it.
+    expect(await names()).toEqual(before);
+    expect((await client.query("select pg_current_xact_id_if_assigned() as id")).rows).toEqual([
+      { id: null },
+    ]);
+    await product("update threads set name='lone' where id='a'");
+    expect(await names()).toEqual(["lone", ...before.slice(1)]);
+    await product("select id from threads order by id for no key update");
+    await expect(product("select id from threads for no key update")).rejects.toThrow(
+      /unordered multi-row threads/isu,
+    );
+    // A test arranging its rows is not product code.
+    await client.query("update threads set name=upper(id)");
+  });
+  it("recognizes test cleanup through the Host database operation budget", async () => {
+    const database = createDatabase({
+      connectionString: process.env.OPENSTEER_TEST_DATABASE_URL!,
+      maxConnections: 1,
+    });
+    try {
+      await sql`create temporary table threads (id text primary key)`.execute(database);
+      await sql`insert into threads values ('a'), ('b')`.execute(database);
+      await database.deleteFrom("threads").execute();
+    } finally {
+      await database.destroy();
+    }
+  });
   it("refuses data-modifying statements whose row locks it cannot see", async () => {
     await client.query("begin");
     try {
