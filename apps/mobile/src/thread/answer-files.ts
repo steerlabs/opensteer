@@ -1,24 +1,23 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import { mutationIdempotencyKey, stageAttachment, type HostClient } from "@opensteer/client/host";
-import {
-  attachmentMessageMaxBytes,
-  attachmentMessageMaxCount,
-  type ArtifactContentPart,
-} from "@opensteer/core";
+import type { ArtifactContentPart } from "@opensteer/core";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import {
-  discardPastedImage,
-  importPastedImage,
   openChatDraftFile,
-  pickChatFile,
-  pickChatPhoto,
   removeAnswerDraftFiles,
-  removeChatDraftFile,
   type AnswerAttachmentDraftScope,
+  type AttachmentSource,
   type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
+import {
+  addAttachments,
+  forgetCopy,
+  pasteAttachments,
+  pickAttachments,
+  type AttachmentTarget,
+} from "./attach.js";
 
 /** One file attached to one question's answer. */
 export interface AnswerFile {
@@ -45,7 +44,8 @@ export interface AnswerFiles {
   readonly settled: boolean;
   /** The finished uploads attached to each question, by its id. */
   readonly parts: ReadonlyMap<string, readonly ArtifactContentPart[]>;
-  pick(fieldId: string, kind: "file" | "photo"): Promise<void>;
+  pick(fieldId: string, from: "photos" | "files"): Promise<void>;
+  take(fieldId: string, photo: AttachmentSource): Promise<void>;
   paste(fieldId: string, pasted: PastedImages): Promise<void>;
   remove(key: string): void;
   retry(key: string): void;
@@ -128,23 +128,26 @@ class AnswerFileTray {
     });
   }
 
-  /** The same limits a message keeps, over every question's files together. */
-  #refusal(sizeBytes: number, name: string): string | null {
-    const { items } = this.#state;
-    if (items.length >= attachmentMessageMaxCount)
-      return `An answer holds at most ${attachmentMessageMaxCount} files.`;
-    if (items.reduce((sum, item) => sum + item.sizeBytes, sizeBytes) > attachmentMessageMaxBytes)
-      return `${name} would take this answer past ${attachmentMessageMaxBytes / 1_048_576} MB.`;
-    return null;
+  /** The limits hold over every question's files together, as a message's do. */
+  async #attach(
+    fieldId: string,
+    add: (target: AttachmentTarget) => Promise<string | null>,
+  ): Promise<void> {
+    this.dismissNotice();
+    const notice = await add({
+      held: () => this.#state.items,
+      holder: "answer",
+      keep: async (picked, refuses) => {
+        if (refuses(this.#state.items)) return false;
+        this.#keep(fieldId, picked);
+        return true;
+      },
+      scope: this.#scope,
+    });
+    if (notice !== null) this.#set({ ...this.#state, notice });
   }
 
-  #keep(fieldId: string, picked: PickedAttachmentSource): boolean {
-    const refusal = this.#refusal(picked.sizeBytes, picked.name);
-    if (refusal !== null) {
-      this.#forgetCopy(picked.localUri);
-      this.#set({ ...this.#state, notice: refusal });
-      return false;
-    }
+  #keep(fieldId: string, picked: PickedAttachmentSource): void {
     const key = picked.localUri;
     this.#records.set(key, {
       attachmentId: null,
@@ -153,7 +156,7 @@ class AnswerFileTray {
       reservationKey: mutationIdempotencyKey("attachment:answer"),
     });
     this.#set({
-      notice: null,
+      ...this.#state,
       items: [
         ...this.#state.items,
         {
@@ -170,54 +173,16 @@ class AnswerFileTray {
       ],
     });
     this.#upload(key);
-    return true;
   }
 
-  readonly pick = async (fieldId: string, kind: "file" | "photo"): Promise<void> => {
-    if (this.#state.items.length >= attachmentMessageMaxCount) {
-      this.#set({
-        ...this.#state,
-        notice: `An answer holds at most ${attachmentMessageMaxCount} files.`,
-      });
-      return;
-    }
-    try {
-      const picked =
-        kind === "photo" ? await pickChatPhoto(this.#scope) : await pickChatFile(this.#scope);
-      if (picked !== null) this.#keep(fieldId, picked);
-    } catch (error) {
-      this.#set({
-        ...this.#state,
-        notice: failureWords(error, attachWords, "This file could not be attached.") ?? null,
-      });
-    }
-  };
+  readonly pick = (fieldId: string, from: "photos" | "files"): Promise<void> =>
+    this.#attach(fieldId, (target) => pickAttachments(target, from));
 
-  readonly paste = async (fieldId: string, pasted: PastedImages): Promise<void> => {
-    const waiting = [...pasted.images];
-    let problem: string | null = null;
-    for (let image = waiting.shift(); image !== undefined; image = waiting.shift()) {
-      let picked: PickedAttachmentSource;
-      try {
-        picked = await importPastedImage(this.#scope, image);
-      } catch (error) {
-        problem = failureWords(error, attachWords, "A pasted image could not be attached.");
-        continue;
-      }
-      if (!this.#keep(fieldId, picked)) {
-        for (const rest of waiting) discardPastedImage(rest.uri);
-        return;
-      }
-    }
-    const notice =
-      problem ??
-      (pasted.tooLarge > 0
-        ? "A pasted image is too large to attach."
-        : pasted.failed > 0
-          ? "A pasted image could not be read."
-          : null);
-    if (notice !== null) this.#set({ ...this.#state, notice });
-  };
+  readonly take = (fieldId: string, photo: AttachmentSource): Promise<void> =>
+    this.#attach(fieldId, (target) => addAttachments(target, [photo]));
+
+  readonly paste = (fieldId: string, pasted: PastedImages): Promise<void> =>
+    this.#attach(fieldId, (target) => pasteAttachments(target, pasted));
 
   #upload(key: string): void {
     const record = this.#records.get(key);
@@ -303,7 +268,7 @@ class AnswerFileTray {
     record?.controller?.abort();
     if (record?.attachmentId)
       void this.#client.discardAttachment(record.attachmentId).catch(() => {});
-    this.#forgetCopy(key);
+    forgetCopy(this.#scope, key);
     this.#set({ ...this.#state, items: this.#state.items.filter((item) => item.key !== key) });
   };
 
@@ -314,7 +279,7 @@ class AnswerFileTray {
   readonly release = (): void => {
     for (const [key, record] of this.#records) {
       record.controller?.abort();
-      this.#forgetCopy(key);
+      forgetCopy(this.#scope, key);
     }
     this.#records.clear();
     this.#set(noState);
@@ -324,14 +289,6 @@ class AnswerFileTray {
     for (const key of this.#records.keys()) this.remove(key);
     this.#set(noState);
   };
-
-  #forgetCopy(localUri: string): void {
-    try {
-      removeChatDraftFile(this.#scope, localUri);
-    } catch {
-      // A copy outside this scope was never this tray's to delete.
-    }
-  }
 }
 
 /** Oldest idle tray out first, as Request sessions are kept. */
@@ -384,6 +341,7 @@ const noTray: AnswerFiles = {
   remove: () => undefined,
   retry: () => undefined,
   settled: true,
+  take: async () => undefined,
 };
 const noSubscription = () => () => undefined;
 const noSnapshot = () => noState;
@@ -441,6 +399,7 @@ export function useAnswerFiles(input: {
       remove: tray.remove,
       retry: tray.retry,
       settled: state.items.every((item) => item.status === "ready"),
+      take: tray.take,
     };
   }, [tray, state]);
 }

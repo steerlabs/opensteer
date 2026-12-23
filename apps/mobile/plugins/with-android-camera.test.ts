@@ -20,7 +20,9 @@ it("keeps devices without a camera, and leaves out the barcode model", () => {
       application: [
         {
           "meta-data": [
-            { $: { "android:name": "com.google.mlkit.vision.DEPENDENCIES", "tools:node": "remove" } },
+            {
+              $: { "android:name": "com.google.mlkit.vision.DEPENDENCIES", "tools:node": "remove" },
+            },
           ],
         },
       ],

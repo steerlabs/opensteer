@@ -10,14 +10,14 @@ import { DictationRecovery, useComposerDictation } from "../dictation/composer-d
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import { dictationView } from "@opensteer/client/dictation";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
-import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
+import { AttachMenu } from "./attach-menu.js";
+import { ComposerField, useComposerRoom } from "./composer-field.js";
 import {
   activeReferenceQuery,
   clearReference,
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
-  referenceMenuOption,
 } from "../ui/composer-reference-picker.js";
 import {
   accountGettingReady,
@@ -83,7 +83,7 @@ import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { accountRecovery } from "./settings/settings-controller.js";
 import { UsageNotice } from "./usage-notice.js";
-import { ComposerBar, ComposerGlyph } from "./composer-bar.js";
+import { ComposerBar } from "./composer-bar.js";
 import {
   ComposerDockLayout,
   ComposerDockRow,
@@ -92,11 +92,8 @@ import {
   useComposerMenu,
   useDockKeyboard,
 } from "./composer-dock.js";
-import { NativeMenu, type NativeMenuSection } from "./composer-menu.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
-import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
-import { askAbout, RestMark } from "./shelf/shelf-lane.js";
+import { askAbout, placeReferenceSection } from "./shelf/place-menu.js";
 import { useComposerShelf, type DraftPlaces } from "./shelf/use-composer-shelf.js";
 import {
   attachmentKey,
@@ -432,13 +429,12 @@ interface FirstMessageInvitation {
  * The screen a first message is written on: what to ask, above, scrolling;
  * the composer docked below, where every later message is written too.
  *
- * The bar rests as the one-line capsule whatever the draft holds — `+`, the
- * placeholder or the draft's first line, the microphone — so on a root the tab
- * dock can always stand beside it. It opens into its two rows only while it is
- * in use: the field focused, dictation running, or a menu or sheet of its own
- * up; or while what it carries needs to be seen, a file uploading or a reason
- * Send waits. While it is open on a root the dock steps aside and the bar takes
- * the row's whole width (`useTabDockYield`).
+ * The bar rests on one line whatever the draft holds — `+`, the placeholder or
+ * the draft's first line, the microphone — so on a root the tab dock can always
+ * stand beside it; what the message carries stands over that line. It opens
+ * into its two rows only while it is in use: the field focused, dictation
+ * running, or a menu or sheet of its own up. While it is open on a root the
+ * dock steps aside and the bar takes the row's whole width (`useTabDockYield`).
  *
  * Until it is sent, what scrolls is a stage. The invitation stands at the
  * optical centre of the room above the dock, a little above the middle (the
@@ -472,8 +468,6 @@ export function FirstMessageComposer(props: {
   readonly execution: FirstMessageExecution;
   /** Where the references an `@` offers come from; none before the computer has answered. */
   readonly hostClient: HostClient | null;
-  /** Whether files can be added: not while nothing can upload them. */
-  readonly attach?: boolean;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
   readonly onEditorFocus?: (() => void) | undefined;
@@ -526,7 +520,6 @@ export function FirstMessageComposer(props: {
   const stacked = useStackedLayout();
   const { blocker, held, sending, staged } = props;
   const places = props.places ?? null;
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const speech = useComposerDictation({
     deploymentId: props.usageScope.deploymentId,
@@ -550,9 +543,6 @@ export function FirstMessageComposer(props: {
     ) ?? null;
   const written =
     displayedText.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
-  // What the message carries besides its words, out of sight while the bar rests: its files,
-  // its places and the message it answers.
-  const carried = staged.items.length + (places?.chosen ?? 0) + (props.quote === null ? 0 : 1);
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
@@ -734,29 +724,6 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  const menuSections: readonly NativeMenuSection[] = [
-    props.attach === false
-      ? []
-      : [
-          {
-            disabled: held,
-            icon: "photo",
-            id: "attach-photo",
-            label: "Photo Library…",
-            onPress: () => void staged.pick("photo"),
-          },
-          {
-            disabled: held,
-            icon: "paperclip",
-            id: "attach-file",
-            label: "Choose File…",
-            onPress: () => void staged.pick("file"),
-          },
-          referenceMenuOption(props.inputRef, held || dictating),
-        ],
-    placeMenuOptions(places, () => setSheetOpen(true), held),
-    [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
-  ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
   const firstPlace = places?.shown[0];
   const [caret, setCaret] = useState(props.text.length);
@@ -764,22 +731,12 @@ export function FirstMessageComposer(props: {
   const fieldFocused = field.focused;
   const referenceQuery =
     fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
-  // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
-  // with the draft's first line in it and the `+` counting what else it carries. A page it
-  // picked up by itself is only its mark in the capsule's lane. What it carries opens it, without
-  // the field or the keyboard, only while that has something to say: a file still uploading, or
-  // a reason it cannot go (a failed upload, a file waiting for the connection, a place that could
-  // not be added). Its shelf says so, and the bar rests again once it is settled.
-  // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
+  // The bar opens only while it is in use, never for what it holds: at rest what the message
+  // carries stands over the capsule's one line, which has the draft's first line in it.
+  // Except a written message its AI cannot take as chosen: the bar opens on the choice that
   // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
   const blockedDraft = written && blocker !== null && !blocker.choose && !blocker.checking;
-  const open =
-    fieldFocused ||
-    dictating ||
-    sheetOpen ||
-    menu.held ||
-    shelfNeedsAttention(shelf) ||
-    blockedDraft;
+  const open = fieldFocused || dictating || menu.held || blockedDraft;
   const room = useComposerRoom(props.tabDock === true, focused && open);
   const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
@@ -927,9 +884,6 @@ export function FirstMessageComposer(props: {
               ]}
             />
           )}
-          {sheetOpen && places !== null ? (
-            <PlaceSheet onClose={() => setSheetOpen(false)} places={places} />
-          ) : null}
           {dictationError === null ? null : (
             <AppText role="secondary" style={styles.reason} tone="danger">
               {dictationError}
@@ -980,9 +934,6 @@ export function FirstMessageComposer(props: {
                   shelf={shelf}
                 />
               }
-              {...(auto === null
-                ? {}
-                : { restLeading: <RestMark hostClient={props.hostClient} icon={auto.icon} /> })}
               // An accessory holds the bar open, so the model waits for the bar to open.
               accessory={
                 dictating ? (
@@ -1063,17 +1014,24 @@ export function FirstMessageComposer(props: {
                 />
               }
               leading={
-                <NativeMenu
-                  accessibilityHint="Add attachments or references, or choose an AI"
-                  accessibilityLabel={
-                    !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
-                  }
+                <AttachMenu
+                  blocked={held || sending ? "Your message is on its way." : null}
+                  held={staged.items.length}
+                  holder="message"
+                  onPick={(from) => void staged.pick(from)}
                   onPresent={holdForMenu}
                   onSettle={menu.settle}
-                  options={menuSections}
-                >
-                  <ComposerGlyph count={open ? 0 : carried} icon="plus" />
-                </NativeMenu>
+                  tabs={
+                    places === null || places.listed.length === 0 || props.draft === undefined
+                      ? null
+                      : {
+                          deploymentId: props.usageScope.deploymentId,
+                          draftKey: props.draft.key,
+                          offered: null,
+                        }
+                  }
+                  onTake={(photo) => void staged.take(photo)}
+                />
               }
               shape={open ? "rounded" : "capsule"}
             />

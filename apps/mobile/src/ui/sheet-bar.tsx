@@ -5,15 +5,16 @@ import { SheetChromeContext } from "./sheet-chrome-context.js";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { GlassSurface, useLiquidGlass } from "./glass.js";
 import { useContentInsets } from "./pane.js";
-import { AppText } from "./primitives.js";
+import { AppText, PrimaryButton } from "./primitives.js";
 import { Symbol } from "./symbol.js";
 
 /**
  * A route sheet's bar, the same in every sheet on iOS and Android: the sheet's title at the
  * leading edge, with one line under it when the sheet has one (a count, a status), and one Close
- * at the trailing edge, which closes the sheet and nothing else. A sheet that commits something
- * does it with its own button in its content, never a second control here. A sheet that steps
- * inside itself puts Back to its first step before the title.
+ * at the trailing edge, which closes the sheet and nothing else. A sheet that steps inside itself
+ * puts Back to its first step before the title. A sheet that is one choice to commit, such as Add
+ * tabs, has its button (`action`) at the trailing edge, where no keyboard covers it, and Close
+ * moves to the leading one; any other commits with a button in its content.
  *
  * A sheet that scrolls makes this its list's first child and holds it there
  * (`stickyHeaderIndices={[0]}`), so the list stays the sheet's own child, which iOS sizes to each
@@ -31,6 +32,11 @@ export function SheetBar(props: SheetBarProps): ReactNode {
 
 interface SheetBarProps {
   readonly ref?: Ref<ViewInstance>;
+  readonly action?: {
+    readonly disabled: boolean;
+    readonly label: string;
+    readonly onPress: () => void;
+  };
   readonly back?: { readonly hint: string; readonly onPress: () => void };
   readonly detail?: string | null;
   readonly onClose: () => void;
@@ -52,7 +58,15 @@ function NativeBar(props: SheetBarProps): null {
   const hasBack = props.back !== undefined;
   const backHint = props.back?.hint;
   const detail = props.detail ?? null;
+  const actionLabel = props.action?.label ?? null;
+  const actionDisabled = props.action?.disabled === true;
   useLayoutEffect(() => {
+    const close = nativeHeaderItem({
+      accessibilityHint: "Closes this sheet",
+      icon: "xmark",
+      label: "Close",
+      onPress: () => latest.current.onClose(),
+    });
     setOptions({
       headerTitle:
         detail === null
@@ -77,8 +91,8 @@ function NativeBar(props: SheetBarProps): null {
               </View>
             ),
       title: props.title,
-      unstable_headerLeftItems: () =>
-        hasBack
+      unstable_headerLeftItems: () => [
+        ...(hasBack
           ? [
               nativeHeaderItem({
                 ...(backHint === undefined ? {} : { accessibilityHint: backHint }),
@@ -87,31 +101,40 @@ function NativeBar(props: SheetBarProps): null {
                 onPress: () => latest.current.back?.onPress(),
               }),
             ]
-          : [],
+          : []),
+        ...(actionLabel === null ? [] : [close]),
+      ],
       unstable_headerRightItems: () => [
-        nativeHeaderItem({
-          accessibilityHint: "Closes this sheet",
-          icon: "xmark",
-          label: "Close",
-          onPress: () => latest.current.onClose(),
-        }),
+        actionLabel === null
+          ? close
+          : nativeHeaderItem({
+              disabled: actionDisabled,
+              label: actionLabel,
+              onPress: () => latest.current.action?.onPress(),
+              tintColor: color.ember,
+              variant: "prominent",
+            }),
       ],
     });
-  }, [backHint, detail, hasBack, props.title, setOptions]);
+  }, [actionDisabled, actionLabel, backHint, detail, hasBack, props.title, setOptions]);
   return null;
 }
 
 /** The bar drawn in the sheet's content, where the sheet has no navigation bar of its own. */
 function DrawnBar(props: SheetBarProps): ReactNode {
   const insets = useContentInsets();
+  const close = (
+    <BarButton hint="Closes this sheet" icon="xmark" label="Close" onPress={props.onClose} />
+  );
   return (
     <View
       ref={props.ref}
       style={[
         styles.bar,
         {
-          paddingLeft: insets.left + (props.back === undefined ? space[16] : space[4]),
-          paddingRight: insets.right + space[4],
+          paddingLeft:
+            insets.left + (props.back === undefined && !props.action ? space[16] : space[4]),
+          paddingRight: insets.right + (props.action ? space[12] : space[4]),
         },
       ]}
     >
@@ -123,6 +146,7 @@ function DrawnBar(props: SheetBarProps): ReactNode {
           onPress={props.back.onPress}
         />
       )}
+      {props.action ? close : null}
       <View accessibilityRole="header" style={styles.title}>
         <AppText maxFontSizeMultiplier={controlFontScaleLimit} numberOfLines={1} role="title">
           {props.title}
@@ -138,7 +162,7 @@ function DrawnBar(props: SheetBarProps): ReactNode {
           </AppText>
         )}
       </View>
-      <BarButton hint="Closes this sheet" icon="xmark" label="Close" onPress={props.onClose} />
+      {props.action ? <PrimaryButton compact {...props.action} /> : close}
     </View>
   );
 }

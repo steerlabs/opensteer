@@ -21,7 +21,6 @@ import {
   useTabDeviceChoice,
   useTabFilterMatches,
   useTabLayout,
-  useTabPreviewImage,
   useTabStrip,
   useVoiceOn,
 } from "@opensteer/client/react";
@@ -37,9 +36,7 @@ import {
 import type { TabOrganizeInput } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import {
-  createContext,
   memo,
-  use,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -72,21 +69,10 @@ import { closeOnPhone, onLocalCloseSynced, useBrowsing } from "../browser/local-
 import { ActingDot } from "../browser/acting-dot.js";
 import { AgentMarks } from "../browser/agent-marks.js";
 import { standingWords, useRankedPlaceAgents } from "../browser/place-agents.js";
-import { tabSiteLabel } from "../browser/site-label.js";
-import { TabPicture } from "../screens/tab-picture.js";
-import {
-  color,
-  controlFontScaleLimit,
-  material,
-  plateFill,
-  radius,
-  space,
-  touchTarget,
-} from "../theme.js";
+import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
-import { HostLine } from "../ui/address-text.js";
 import { EdgeFade } from "../ui/edge-fade.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { pressedScale, usePressScale } from "../ui/press-scale.js";
@@ -125,6 +111,7 @@ import {
   type GridCell,
   type GridRow,
 } from "./tab-grid.js";
+import { PreviewVisit, tabCard, TabFace, TabName } from "./tab-face.js";
 import {
   TabHeading,
   tabFilterHeading,
@@ -178,10 +165,6 @@ type Naming =
     };
 
 const everyTab: ScopeFilter = { agents: false, computerId: null };
-
-// Only pictures observe focus changes. Menus, labels and gestures stay mounted and
-// memoized while the page and grid hand off, including on a large tablet.
-const PreviewVisit = createContext<number | null>(null);
 
 /** What just happened to a tab, said over the bar, with its way back. */
 interface Said {
@@ -1415,7 +1398,7 @@ const GroupCard = memo(function GroupCard(props: {
         onPress={() => props.onOpen(group)}
         onPressIn={press.onPressIn}
         onPressOut={press.onPressOut}
-        style={[styles.picture, styles.collage, frame, movingThis && styles.dimmed]}
+        style={[tabCard.picture, styles.collage, frame, movingThis && styles.dimmed]}
         testID="group-card"
       >
         <View style={styles.collageRow}>
@@ -1429,8 +1412,8 @@ const GroupCard = memo(function GroupCard(props: {
           ))}
         </View>
       </Pressable>
-      <View pointerEvents="none" style={styles.edge} />
-      {props.selected ? <View pointerEvents="none" style={styles.ring} /> : null}
+      <View pointerEvents="none" style={tabCard.edge} />
+      {props.selected ? <View pointerEvents="none" style={tabCard.ring} /> : null}
       {line === null ? null : <Outcome line={line} />}
     </Animated.View>
   );
@@ -1494,27 +1477,6 @@ interface TabCardProps {
   readonly size: CardSize;
 }
 
-function CardPreview(props: {
-  readonly hostClient: HostClient;
-  readonly tab: PlaceItem["tab"];
-  readonly acting: boolean;
-  readonly inView: boolean;
-  readonly ref: RefObject<TabPreviewSource | null>;
-  readonly fallback: ReactNode;
-}): ReactNode {
-  const visit = use(PreviewVisit);
-  const { picture, onError } = useTabPreviewImage(props.hostClient, props.tab, {
-    enabled: props.inView && visit !== null,
-    stamp: `${props.tab.updatedAt}|${props.acting ? "acting" : "idle"}|${visit}`,
-  });
-  useImperativeHandle<typeof picture, typeof picture>(props.ref, () => picture, [picture]);
-  return picture ? (
-    <TabPicture picture={picture} fallback={props.fallback} onError={onError} />
-  ) : (
-    props.fallback
-  );
-}
-
 /** A card reads its own tab, so a title or usage change repaints only it. */
 const KeyedTabCard = memo(function KeyedTabCard({
   tabId,
@@ -1555,7 +1517,6 @@ const TabCard = memo(function TabCard(
         : null;
   const picture = useRef<TabPreviewSource | null>(null);
   const detail = tabDetail(tab, props);
-  const unavailable = tab.state === "unavailable";
   const movingThis =
     props.moving !== null &&
     (props.moving.kind === "tab"
@@ -1577,7 +1538,6 @@ const TabCard = memo(function TabCard(
   // An action on this tab answers under its picture, where its title was.
   const line = closing.line ?? moved.line ?? reopened.line;
   const marks = agents.agents.slice(0, shownMarks);
-  const site = tab.kind === "page" ? tabSiteLabel(tab.url ?? null) : null;
   // Where the picture stands in the window, so the screen that opens the tab can open it out of
   // its card. Never while a move is being placed, when a press places rather than opens.
   const face = useRef<HostInstance>(null);
@@ -1634,50 +1594,6 @@ const TabCard = memo(function TabCard(
   const off = props.moving !== null || busy;
   const held = useHeldMenu(items, off);
   const frame = { height: size.picture, width: size.width };
-  const guest = tab.kind === "page" && !tab.profile && !unavailable;
-  const fallback = guest ? (
-    <View style={styles.fallback}>
-      <Symbol name="lock" size={24} tint={color.muted} weight="medium" />
-      <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-        Guest tab
-      </AppText>
-    </View>
-  ) : (
-    <View style={styles.fallback}>
-      <View style={styles.fallbackTile}>
-        <PlaceMark hostClient={hostClient} icon={place.icon} size={32} />
-      </View>
-      {unavailable ? (
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={3}
-          role="caption"
-          style={styles.fallbackWords}
-          tone="muted"
-        >
-          {tab.unavailableReason ?? "Unavailable"}
-        </AppText>
-      ) : site !== null ? (
-        <HostLine
-          host={site}
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          oneLine
-          role="caption"
-          tone="muted"
-        />
-      ) : (
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={2}
-          role="caption"
-          style={styles.fallbackWords}
-          tone="muted"
-        >
-          {detail[0] ?? ""}
-        </AppText>
-      )}
-    </View>
-  );
   const card = (
     <View collapsable={false} ref={face} style={frame}>
       <Animated.View style={[frame, motion]}>
@@ -1699,24 +1615,22 @@ const TabCard = memo(function TabCard(
           onPress={open}
           onPressIn={press.onPressIn}
           onPressOut={press.onPressOut}
-          style={[styles.picture, frame]}
+          style={[tabCard.picture, frame]}
           testID={`tab:${tab.kind}:${tab.state}`}
         >
-          <View style={[styles.fill, (unavailable || movingThis) && styles.dimmed]}>
-            <CardPreview
-              ref={picture}
-              hostClient={hostClient}
-              tab={tab}
-              acting={acting}
-              inView={props.inView}
-              fallback={fallback}
-            />
-          </View>
+          <TabFace
+            acting={acting}
+            dimmed={movingThis}
+            hostClient={hostClient}
+            inView={props.inView}
+            place={place}
+            ref={picture}
+          />
         </Pressable>
         {/* The card's own edge, lit from above, over whatever page it shows. */}
-        <View pointerEvents="none" style={styles.edge} />
+        <View pointerEvents="none" style={tabCard.edge} />
         {/* The tab this phone showed last: the one ring a card ever wears. */}
-        {props.selected ? <View pointerEvents="none" style={styles.ring} /> : null}
+        {props.selected ? <View pointerEvents="none" style={tabCard.ring} /> : null}
         {props.moving !== null ? null : (
           <Pressable
             accessibilityLabel={`Close ${title}`}
@@ -1783,16 +1697,7 @@ const TabCard = memo(function TabCard(
           onPress={open}
           style={styles.captionPress}
         >
-          <PlaceMark hostClient={hostClient} icon={place.icon} size={16} />
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            style={styles.captionTitle}
-            tone={unavailable ? "muted" : "default"}
-          >
-            {title}
-          </AppText>
+          <TabName hostClient={hostClient} place={place} />
         </Pressable>
       </View>
     </View>
@@ -1862,8 +1767,6 @@ export function RowActions(props: {
 
 /** Agents' marks a card has room for; the rest are in the tab's own sheet. */
 const shownMarks = 3;
-/** The ring on the tab this phone showed last. */
-const ringWidth = 2.5;
 const styles = StyleSheet.create({
   // The one line under a picture, centred on it as a phone's browser has it.
   caption: {
@@ -1925,23 +1828,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingTop: space[4],
   },
-  fallback: {
-    alignItems: "center",
-    flex: 1,
-    gap: space[10],
-    justifyContent: "center",
-    padding: space[12],
-  },
-  fallbackTile: {
-    ...material.raised,
-    alignItems: "center",
-    borderRadius: radius.lg,
-    height: 56,
-    justifyContent: "center",
-    width: 56,
-  },
-  fallbackWords: { textAlign: "center" },
-  fill: { flex: 1 },
   flex: { flex: 1, minWidth: 0 },
   // What stands over a picture's foot: who is in the tab, and what they are doing there.
   foot: {
@@ -1979,9 +1865,6 @@ const styles = StyleSheet.create({
     padding: space[12],
   },
   noticeActions: { flexDirection: "row", gap: space[8] },
-  // A tab's picture, or what stands for one: the whole card but its caption. Its edge is drawn
-  // over it (`edge`), since a picture would cover a rim of its own.
-  picture: { backgroundColor: plateFill, borderRadius: radius.lg, overflow: "hidden" },
   pins: { alignItems: "flex-end", gap: space[6], paddingTop: space[8] },
   outcome: {
     backgroundColor: color.scrimBadge,
@@ -1996,19 +1879,6 @@ const styles = StyleSheet.create({
     right: space[8],
   },
   pressed: { opacity: 0.72 },
-  // Keep a fine rim legible over both light and dark page captures.
-  edge: {
-    ...StyleSheet.absoluteFill,
-    borderColor: color.lineStrong,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  ring: {
-    ...StyleSheet.absoluteFill,
-    borderColor: color.ember,
-    borderRadius: radius.lg,
-    borderWidth: ringWidth,
-  },
   // Who is in the tab and what they are doing, on a scrim that reads over any page.
   standing: {
     alignItems: "center",

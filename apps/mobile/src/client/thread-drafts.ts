@@ -45,7 +45,7 @@ const maxTaskStartRecords = 48;
 const maxDraftCharacters = 16_000;
 const maxDraftAttachments = 10;
 /** The places one draft carries: every tab, app and phone a person would name in one message. */
-const maxDraftPlaces = 16;
+export const maxDraftPlaces = 16;
 // A hard file cap covers escaped text, keys and metadata, and is the only bound
 // on how many drafts a phone keeps. Drafts and messages share it: a write past
 // it is refused and the composer says so, rather than dropping an older draft.

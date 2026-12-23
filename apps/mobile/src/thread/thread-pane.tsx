@@ -82,7 +82,6 @@ import {
   useWaitingInputs,
 } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
-import { conversationActions } from "./conversation-actions.js";
 import {
   StackActions,
   useFocusEffect,
@@ -218,7 +217,6 @@ type TranscriptItem =
   | { readonly indicator: ThreadActivityIndicator; readonly key: string; readonly kind: "working" };
 
 const transcriptPosition = { minIndexForVisible: 1 };
-const noConversationActions = [] as const;
 const noRequests = [] as const;
 
 function transcriptItemKey(item: TranscriptItem): string {
@@ -1775,17 +1773,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [deploymentId, navigation, threadId],
   );
   const besidePage = props.withPage !== undefined;
-  const actionsBesidePage = useMemo(
-    () =>
-      besidePage
-        ? conversationActions({
-            deploymentId,
-            onFind: () => navigation.navigate("ThreadFind", { deploymentId, threadId }),
-            threadId,
-          })
-        : noConversationActions,
-    [besidePage, deploymentId, navigation, threadId],
-  );
   // Beside a page, before anything has been said, the page is the subject.
   const opening = threadDetail.opening || snapshot.lookup === "loading";
   const hasWaiting = Boolean(waiting?.length);
@@ -2112,7 +2099,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   mutationGate={mutationGate}
                   // Once the Host's copy has taken its place, a send that then
                   // fails is the bar's to offer again, as for any held message.
-                  conversationActions={actionsBesidePage}
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
                   placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}

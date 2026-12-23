@@ -7,7 +7,6 @@ import {
   pickablePlaces,
   placeItemKey,
   placePartKey,
-  recentPlaces,
   withoutPlace,
   withPlace,
   type ComposerShelf,
@@ -19,7 +18,7 @@ import {
 import type { HostClient, HostSnapshot, PlaceIcon, PlaceItem } from "@opensteer/client/host";
 import { useHostSelectorWhen, usePlaceList } from "@opensteer/client/react";
 import type { BrowserPageContentPart, PlaceContentPart } from "@opensteer/core";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { pageIdentity } from "../../browser/surface-route.js";
 import type { ThreadDraftQuote, ThreadDraftStore } from "../../client/thread-drafts.js";
 import {
@@ -46,7 +45,7 @@ export interface ShelfPlace {
 /**
  * The places a draft carries beside its words, and how they change.
  *
- * Places put on the draft — by Ask, `+`, `@` or the places sheet — are the
+ * Places put on the draft — by Ask, Tabs on `+`, or `@` — are the
  * draft's own: kept on this phone with its words, and sent with them, each
  * named as it was listed then. The page in front of the person (`offered`) is
  * included too, quietly, unless they take it off: that holds for this message
@@ -56,8 +55,6 @@ export interface DraftPlaces {
   readonly hostClient: HostClient | null;
   /** Every place a message can carry now, in the sidebar's order. */
   readonly listed: readonly PlaceItem[];
-  /** The few most likely meant, newest first. */
-  readonly recent: readonly PlaceItem[];
   /** What the shelf shows: the page in front first, then the draft's own. */
   readonly shown: readonly ShelfPlace[];
   /** How many places were chosen for this message. */
@@ -67,7 +64,6 @@ export interface DraftPlaces {
   /** What Send carries, in order, read at the press. */
   readonly carried: () => readonly PlaceContentPart[];
   readonly includes: (place: PlaceItem) => boolean;
-  readonly toggle: (place: PlaceItem) => void;
   readonly add: (places: readonly PlaceItem[]) => void;
   readonly remove: (key: string) => void;
   /** A message handed back: its places join the draft, and a page it left out stays out. */
@@ -80,6 +76,45 @@ const noPlaces: readonly PlaceContentPart[] = [];
 /** An older Home knows a page only by its session, which a list does not tell. */
 const selectPagesNamed = (snapshot: HostSnapshot) => snapshot.pageByTabAvailable !== false;
 const selectTabsKnown = (snapshot: HostSnapshot) => snapshot.loadedResources.includes("tab");
+
+interface DeclinedPages {
+  readonly byDraft: Map<string, string>;
+  readonly listeners: Set<() => void>;
+}
+const declinedPages = new WeakMap<ThreadDraftStore, DeclinedPages>();
+
+/**
+ * The page in front that a draft leaves out, until its next message. Kept beside the drafts and
+ * not in the composer, because Add tabs, which stands over it, takes that page off too.
+ */
+function useDeclinedPage(
+  drafts: ThreadDraftStore,
+  draft: string,
+): readonly [string | null, (page: string | null) => void] {
+  let pages = declinedPages.get(drafts);
+  if (pages === undefined) {
+    pages = { byDraft: new Map(), listeners: new Set() };
+    declinedPages.set(drafts, pages);
+  }
+  const { byDraft, listeners } = pages;
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    [listeners],
+  );
+  const read = () => byDraft.get(draft) ?? null;
+  const decline = useCallback(
+    (page: string | null) => {
+      if (page === null) byDraft.delete(draft);
+      else byDraft.set(draft, page);
+      for (const listener of listeners) listener();
+    },
+    [byDraft, draft, listeners],
+  );
+  return [useSyncExternalStore(subscribe, read, read), decline];
+}
 
 export function useDraftPlaces(input: {
   readonly hostClient: HostClient | null;
@@ -102,7 +137,6 @@ export function useDraftPlaces(input: {
       ),
     [all, pagesNamed],
   );
-  const recent = useMemo(() => recentPlaces(listed), [listed]);
   const byKey = useMemo(
     () =>
       new Map(
@@ -114,7 +148,10 @@ export function useDraftPlaces(input: {
     [all],
   );
   const tabsKnown = useHostSelectorWhen(hostClient, true, selectTabsKnown, false);
-  const [declined, setDeclined] = useState<string | null>(null);
+  const [declined, setDeclined] = useDeclinedPage(
+    drafts,
+    JSON.stringify([deploymentId, userId, draftKey]),
+  );
 
   const offered = input.offered ?? null;
   const offeredKey = offered === null ? null : placePartKey(offered);
@@ -156,7 +193,7 @@ export function useDraftPlaces(input: {
       if (held.some((part) => placePartKey(part) === key)) write(withoutPlace(held, key));
       if (offered !== null && offeredKey === key) setDeclined(pageIdentity(offered));
     },
-    [current, offered, offeredKey, write],
+    [current, offered, offeredKey, setDeclined, write],
   );
 
   const includes = useCallback(
@@ -170,26 +207,16 @@ export function useDraftPlaces(input: {
     [auto, chosen, offeredKey],
   );
 
-  const toggle = useCallback(
-    (place: PlaceItem) => {
-      const key = placeItemKey(place);
-      if (key === null) return;
-      if (includes(place)) remove(key);
-      else add([place]);
-    },
-    [add, includes, remove],
-  );
-
   const restore = useCallback(
     (parts: readonly PlaceContentPart[]) => {
       if (parts.length > 0) write(parts.reduce<readonly PlaceContentPart[]>(withPlace, current()));
       if (offered !== null && !parts.some((part) => placePartKey(part) === offeredKey))
         setDeclined(pageIdentity(offered));
     },
-    [current, offered, offeredKey, write],
+    [current, offered, offeredKey, setDeclined, write],
   );
 
-  const reset = useCallback(() => setDeclined(null), []);
+  const reset = useCallback(() => setDeclined(null), [setDeclined]);
   const carried = useCallback(
     (): readonly PlaceContentPart[] => [...(auto === null ? [] : [auto]), ...current()],
     [auto, current],
@@ -212,12 +239,10 @@ export function useDraftPlaces(input: {
       hostClient,
       includes,
       listed,
-      recent,
       remove,
       reset,
       restore,
       shown,
-      toggle,
     }),
     [
       add,
@@ -227,12 +252,10 @@ export function useDraftPlaces(input: {
       hostClient,
       includes,
       listed,
-      recent,
       remove,
       reset,
       restore,
       shown,
-      toggle,
     ],
   );
 }

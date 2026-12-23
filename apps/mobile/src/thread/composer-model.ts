@@ -20,8 +20,7 @@ export interface ComposerState {
   /**
    * What the draft carries beside its words that is a message on its own: the
    * files staged on it, uploaded or not, and the places chosen for it. A page
-   * the bar picked up by itself is not counted — it neither opens the bar nor
-   * makes a message — so the capsule stays a capsule beside it.
+   * the bar picked up by itself is not counted, as it makes no message.
    */
   readonly attachments: number;
   /**
@@ -33,7 +32,7 @@ export interface ComposerState {
   readonly canRespond: boolean;
   /** What stops this Thread accepting anything, in words, or null. */
   readonly disabledReason: string | null;
-  /** A resting docked field shows a single line and the number of attachments. */
+  /** A resting docked field keeps to a single line, whatever words it holds. */
   readonly compactAtRest?: boolean;
   readonly focused: boolean;
   /** A durable message this phone still owes the Host. */
@@ -45,8 +44,8 @@ export interface ComposerState {
    */
   readonly presenting: boolean;
   /**
-   * The draft answers an earlier message. Like a file it opens the bar, to show
-   * what is being answered; unlike one it is never a message on its own.
+   * The draft answers an earlier message. Unlike a file, that is never a
+   * message on its own.
    */
   readonly quote?: boolean;
   /** An archived Thread: its transcript stays, its composer does not. */
@@ -75,6 +74,8 @@ export interface ComposerView {
   readonly shape: ComposerShape;
   readonly showField: boolean;
   readonly showPills: boolean;
+  /** Stop beside Send: what runs can be stopped while a message is being written. */
+  readonly stopBesideSend: boolean;
 }
 
 export function composerView(state: ComposerState): ComposerView {
@@ -84,24 +85,20 @@ export function composerView(state: ComposerState): ComposerView {
   // bar's shape, and having it snap back would be the bar arguing.
   const expanded =
     !state.readOnly &&
-    (state.focused ||
-      state.presenting ||
-      (state.compactAtRest !== true &&
-        (state.text.length > 0 || state.attachments > 0 || state.quote === true)));
+    !state.textHidden &&
+    (state.focused || state.presenting || (state.compactAtRest !== true && state.text.length > 0));
+  const action = state.readOnly
+    ? null
+    : state.textHidden
+      ? state.running
+        ? "stop"
+        : null
+      : stateAction(state, hasContent);
   return {
-    // One circle, never two. A run with something typed keeps Send, because the
-    // typed thing is what the person came back for; Stop stays reachable in the
-    // bar's own menu for exactly that case. With nothing to send and nothing
-    // running, the circle is voice where it exists, rather than a Send that
-    // cannot be pressed. An archived thread has no circle at all: a control that
-    // can never be used is worse than no control.
-    action: state.readOnly
-      ? null
-      : state.textHidden
-        ? state.running
-          ? "stop"
-          : null
-        : stateAction(state, hasContent),
+    // With nothing to send and nothing running, the circle is voice where it
+    // exists, rather than a Send that cannot be pressed. An archived thread has
+    // no circle at all: a control that can never be used is worse than no control.
+    action,
     canSend:
       !blocked && !state.sending && !state.pendingCommand && state.attachmentsReady && hasContent,
     expanded,
@@ -109,6 +106,7 @@ export function composerView(state: ComposerState): ComposerView {
     shape: expanded ? "rounded" : "capsule",
     showField: !state.textHidden && !state.readOnly,
     showPills: expanded,
+    stopBesideSend: action === "send" && state.running,
   };
 }
 

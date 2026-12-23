@@ -6,7 +6,6 @@ import { useTabDockKeptWidth, useTabDockYield } from "../shell/tab-dock-room.js"
 import { color, controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
 import { ComposerEditor, type ComposerEditorProps } from "../ui/composer-editor.js";
 import { composerLaneHeight } from "./composer-bar.js";
-import type { MobileComposerShelf } from "./shelf/use-composer-shelf.js";
 
 /** Both composers make the same tradeoff between typing space and controls at rest. */
 export function useComposerRoom(tabDock: boolean, inUse: boolean) {
@@ -18,17 +17,6 @@ export function useComposerRoom(tabDock: boolean, inUse: boolean) {
     compact: kept > 0,
     fits: (trailing: number) => restLaneFits(bar.width - kept, fontScale, trailing),
   };
-}
-
-/** A transfer or an error needs space even with the keyboard down. */
-export function shelfNeedsAttention(shelf: MobileComposerShelf): boolean {
-  return (
-    shelf.status !== null ||
-    shelf.pieces.some(
-      (piece) =>
-        piece.kind !== "place" && (piece.transfer === "uploading" || piece.transfer === "checking"),
-    )
-  );
 }
 
 /** Keep one native editor and its selection through every change in the row's width. */

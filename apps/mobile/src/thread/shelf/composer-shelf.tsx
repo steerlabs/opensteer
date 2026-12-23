@@ -2,6 +2,7 @@ import type { ShelfImagePiece, ShelfStatus } from "@opensteer/client/composer-sh
 import type { HostClient } from "@opensteer/client/host";
 import { useRef, useState, type ReactNode } from "react";
 import {
+  I18nManager,
   Image,
   Modal,
   Pressable,
@@ -13,7 +14,9 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from "react-native";
+import Animated from "react-native-reanimated";
 import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
+import { appear, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
@@ -21,7 +24,7 @@ import type { MobileComposerShelf } from "./use-composer-shelf.js";
 
 /**
  * Everything a message carries beside its words, inside the bar's glass and
- * above them: the update it answers, then one row of places, photos and files
+ * above them for as long as it is carried: the update it answers, then one row of places, photos and files
  * that scrolls sideways and never wraps, then one line on anything that needs
  * the person. A piece added out of sight scrolls into view; while the row runs
  * past the bar's edge, that edge fades.
@@ -45,7 +48,7 @@ export function ComposerShelf(props: {
       piece.kind === "image" && piece.key === previewing,
   );
   return (
-    <View style={styles.shelf}>
+    <Animated.View entering={appear} exiting={exit}>
       {model.reply === null ? null : (
         <View accessibilityLabel={model.reply.label} style={styles.reply}>
           <Symbol name="arrowshape.turn.up.left" size={13} tint={color.emberDim} weight="medium" />
@@ -96,10 +99,15 @@ export function ComposerShelf(props: {
             showsHorizontalScrollIndicator={false}
           >
             {model.pieces.map((piece) => (
-              <View key={piece.key} onLayout={(event) => row.onPieceLayout(piece.key, event)}>
+              <Animated.View
+                entering={appear}
+                exiting={exit}
+                key={piece.key}
+                layout={move}
+                onLayout={(event) => row.onPieceLayout(piece.key, event)}
+              >
                 {piece.kind === "place" ? (
                   <PlacePiece
-                    density={model.density}
                     hostClient={props.hostClient}
                     onRemove={props.onRemovePlace}
                     piece={piece}
@@ -114,7 +122,7 @@ export function ComposerShelf(props: {
                 ) : (
                   <FilePiece onRemove={props.onRemoveFile} onRetry={props.onRetry} piece={piece} />
                 )}
-              </View>
+              </Animated.View>
             ))}
           </ScrollView>
           {row.faded ? <View pointerEvents="none" style={styles.fade} /> : null}
@@ -131,7 +139,7 @@ export function ComposerShelf(props: {
       {shown === undefined ? null : (
         <ShelfPreview onClose={() => setPreviewing(null)} piece={shown} />
       )}
-    </View>
+    </Animated.View>
   );
 }
 
@@ -291,10 +299,10 @@ const styles = StyleSheet.create({
   caution: { color: amberText },
   // A dark edge the row runs into, as wide as the space a piece's end needs to read as cut.
   fade: {
-    backgroundImage: `linear-gradient(to right, rgba(23, 23, 23, 0), rgba(23, 23, 23, 0.85))`,
+    backgroundImage: `linear-gradient(to ${I18nManager.isRTL ? "left" : "right"}, rgba(23, 23, 23, 0), rgba(23, 23, 23, 0.85))`,
     bottom: 0,
+    end: 0,
     position: "absolute",
-    right: 0,
     top: 0,
     width: 28,
   },
@@ -324,7 +332,6 @@ const styles = StyleSheet.create({
   replyWords: { alignItems: "baseline", flex: 1, flexDirection: "row", gap: space[6] },
   row: { alignItems: "center", gap: shelf.gap, paddingHorizontal: shelf.inset },
   rowFrame: { paddingTop: shelf.inset },
-  shelf: {},
   status: {
     alignItems: "center",
     flexDirection: "row",

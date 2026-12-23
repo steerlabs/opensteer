@@ -256,7 +256,7 @@ function NewTask(
     };
   }, []);
   const staged = useDraftAttachments({ client: hostClient, draftKey, drafts, files });
-  // The places Ask, `+`, `@` or the places sheet put on this draft, kept with
+  // The places Ask, Tabs on `+`, or `@` put on this draft, kept with
   // the words until they are sent or removed.
   const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
@@ -783,7 +783,6 @@ function NewTask(
 
   const composer = (
     <FirstMessageComposer
-      attach
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}

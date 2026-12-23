@@ -12,14 +12,14 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
-import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
+import { AttachMenu } from "./attach-menu.js";
+import { ComposerField, useComposerRoom } from "./composer-field.js";
 import {
   activeReferenceQuery,
   clearReference,
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
-  referenceMenuOption,
 } from "../ui/composer-reference-picker.js";
 import { useCompactionOffer } from "@opensteer/client/react";
 import {
@@ -44,7 +44,6 @@ import {
 } from "@opensteer/client/host";
 import {
   attachmentMaxBytes,
-  attachmentMessageMaxCount,
   type AuthenticatedUser,
   type BrowserPageContentPart,
   type Request,
@@ -68,8 +67,7 @@ import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./composer-dock.js";
-import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
-import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
+import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
 import {
@@ -79,9 +77,7 @@ import {
   useDraftAttachments,
 } from "./draft-attachments.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
-import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection } from "./shelf/place-menu.js";
-import { askAbout, RestMark } from "./shelf/shelf-lane.js";
+import { askAbout, placeReferenceSection } from "./shelf/place-menu.js";
 import { useComposerShelf, useDraftPlaces } from "./shelf/use-composer-shelf.js";
 import { AnswerBar } from "./answer-bar.js";
 import { CommandRequestCard } from "./command-request-card.js";
@@ -141,8 +137,6 @@ export const Composer = memo(function Composer(props: {
    */
   readonly page?: BrowserPageContentPart | null;
   readonly onChangeModel: (conversation?: boolean) => void;
-  /** This Thread's own actions, where no title menu carries them. */
-  readonly conversationActions: readonly NativeMenuOption[];
   readonly placeholder: string;
   readonly requests: readonly Request[];
   readonly onMoreRequests?: () => void;
@@ -267,8 +261,6 @@ export const Composer = memo(function Composer(props: {
     if (!inView) input.current?.blur();
   }, [inView]);
   const { held: menuHeld, settle } = props.menu;
-  /** "Tabs & Apps…" is open over the bar. */
-  const [sheetOpen, setSheetOpen] = useState(false);
   const inFlight = useRef(false);
   const draftText = useRef(text);
   draftText.current = text;
@@ -348,12 +340,7 @@ export const Composer = memo(function Composer(props: {
     sending,
     staged,
   });
-  const carried = staged.items.length + places.chosen + (quote === null ? 0 : 1);
-  const inUse =
-    !readOnly &&
-    !textHidden &&
-    !answering &&
-    (focused || dictating || menuHeld || sheetOpen || shelfNeedsAttention(shelf));
+  const inUse = !readOnly && !textHidden && !answering && (focused || dictating || menuHeld);
   const room = useComposerRoom(tabDock, props.observed !== false && inUse);
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
@@ -364,7 +351,7 @@ export const Composer = memo(function Composer(props: {
     compactAtRest: room.compact,
     focused,
     pendingCommand: false,
-    presenting: room.compact ? inUse : menuHeld || sheetOpen,
+    presenting: room.compact ? inUse : menuHeld,
     quote: quote !== null,
     readOnly,
     resumable: props.resumable === true && !props.executionBlockedReason && !props.executionPending,
@@ -375,9 +362,10 @@ export const Composer = memo(function Composer(props: {
     voice: voiceReady,
   });
   const resting = room.compact && !view.expanded;
-  const hiddenCount = resting ? carried : 0;
+  // While dictating, Send is in the dictation bar and Stop keeps its place here.
+  const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
   // A narrow reply lane gives up the microphone before Stop or Send.
-  const showMic = !dictating && !voiceOn && (!resting || room.fits(2));
+  const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
   const canSend =
     !handoff.blocked && (view.canSend || (dictating && !disabled && !sending && attachmentsReady));
   // A typed `@` offers references to put in the words, until the caret leaves it.
@@ -604,49 +592,11 @@ export const Composer = memo(function Composer(props: {
     if (!resting) props.menu.hold();
   }, [props.menu, resting]);
 
-  const cannotAttach = disabled || textHidden || staged.items.length >= attachmentMessageMaxCount;
-  // Media first, then the places the message can carry, then this Thread's own.
-  const menuSections: readonly NativeMenuSection[] = [
-    [
-      {
-        disabled: cannotAttach,
-        icon: "photo",
-        id: "attach-photo",
-        label: "Photo Library…",
-        onPress: () => void staged.pick("photo"),
-      },
-      {
-        disabled: cannotAttach,
-        icon: "paperclip",
-        id: "attach-file",
-        label: "Choose File…",
-        onPress: () => void staged.pick("file"),
-      },
-      ...(view.showField ? [referenceMenuOption(input, disabled || dictating)] : []),
-    ],
-    placeMenuOptions(places, () => setSheetOpen(true), disabled || textHidden),
-    [
-      {
-        icon: "gearshape",
-        id: "model",
-        label: props.variant === "conversation" ? "AI settings" : "Change model…",
-        onPress: () => props.onChangeModel(),
-      },
-      ...props.conversationActions,
-      ...(props.running
-        ? [
-            {
-              destructive: true,
-              icon: "stop.fill" as const,
-              id: "stop",
-              disabled: away !== null,
-              label: props.stopLabel ?? "Stop run",
-              onPress: () => void stop(),
-            } satisfies NativeMenuOption,
-          ]
-        : []),
-    ],
-  ];
+  const cannotAttach = textHidden
+    ? "Answer the request above first."
+    : disabled
+      ? (props.disabledReason ?? "Nothing can be added to this task right now.")
+      : null;
 
   const reduceMotion = useReduceMotion();
   const firstPlace = view.readOnly ? undefined : places.shown[0];
@@ -828,7 +778,6 @@ export const Composer = memo(function Composer(props: {
           sections={referenceSections}
         />
       )}
-      {sheetOpen ? <PlaceSheet onClose={() => setSheetOpen(false)} places={places} /> : null}
       <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
       <View style={room.compact ? styles.dock : undefined}>
@@ -851,9 +800,6 @@ export const Composer = memo(function Composer(props: {
           ) : (
             <ComposerBar
               shape={view.shape}
-              // What the message carries stands above the words once the bar opens.
-              // At rest the capsule's one line belongs to the words; a page it
-              // picked up by itself is only its mark there, and the placeholder names it.
               {...(view.readOnly
                 ? {}
                 : {
@@ -872,26 +818,24 @@ export const Composer = memo(function Composer(props: {
                       />
                     ),
                   })}
-              {...(firstPlace?.auto === true
-                ? { restLeading: <RestMark hostClient={hostClient} icon={firstPlace.icon} /> }
-                : {})}
               {...(view.readOnly
                 ? {}
                 : {
                     leading: (
-                      <NativeMenu
-                        accessibilityHint="Add attachments or references, change the model, or see more actions"
-                        accessibilityLabel={
-                          hiddenCount === 0
-                            ? "Thread actions"
-                            : `Thread actions, ${hiddenCount} added`
-                        }
+                      <AttachMenu
+                        blocked={cannotAttach}
+                        held={staged.items.length}
+                        holder="message"
+                        onPick={(from) => void staged.pick(from)}
                         onPresent={hold}
                         onSettle={settle}
-                        options={menuSections}
-                      >
-                        <ComposerGlyph icon="plus" count={hiddenCount} />
-                      </NativeMenu>
+                        tabs={
+                          places.listed.length === 0
+                            ? null
+                            : { deploymentId, draftKey: threadId, offered: props.page ?? null }
+                        }
+                        onTake={(photo) => void staged.take(photo)}
+                      />
                     ),
                   })}
               field={
@@ -930,9 +874,9 @@ export const Composer = memo(function Composer(props: {
                     value={text}
                   />
                 ) : (
-                  // The open Request is answered by choosing, so the bar holds only
-                  // its controls — and still holds the line they sit on.
-                  <View style={styles.spacer} />
+                  // The open Request is answered by choosing, so the bar holds only its
+                  // controls: the AI stands where the words would, on their line.
+                  <View style={styles.controlsLane}>{pills}</View>
                 )
               }
               {...(view.action === null
@@ -947,6 +891,15 @@ export const Composer = memo(function Composer(props: {
                             owner={owner}
                             disabled={readOnly || textHidden}
                             onStart={speech.start}
+                          />
+                        ) : null}
+                        {showStop ? (
+                          <ComposerAction
+                            busy={stopping || props.runStopping}
+                            disabled={stopping || props.runStopping || away !== null}
+                            kind="stop"
+                            label={props.stopLabel ?? "Stop this run"}
+                            onPress={() => void stop()}
                           />
                         ) : null}
                         {!dictating ? (
@@ -1037,5 +990,5 @@ const styles = StyleSheet.create({
   },
   dock: { gap: space[8] },
   failure: { paddingHorizontal: space[12] },
-  spacer: { flex: 1, minHeight: composerLaneHeight },
+  controlsLane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight, minWidth: 0 },
 });

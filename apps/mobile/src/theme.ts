@@ -216,20 +216,19 @@ export const barRadius = 24;
 
 /**
  * The composer's shelf: what a message carries beside its words, one row inside
- * the bar. Every corner is concentric with the bar's — a piece's radius is the
- * bar's minus the inset, a well's is the piece's minus the well's own inset.
- * With places alone a piece is a 32-point line (a pill, given its hit area by
- * `hitSlop`); with any photo or file every piece is a 56-point tile.
+ * the bar, every piece as tall as the next. Every corner is concentric with the
+ * bar's — a piece's radius is the bar's minus the inset, a well's is the piece's
+ * minus the well's own inset.
  */
 export const shelf = {
   inset: space[8],
   gap: space[8],
-  tile: 56,
-  line: pillHeight,
+  tile: 64,
   well: 40,
   radius: barRadius - space[8],
   wellRadius: 8,
   badge: 20,
+  badgeInset: space[4],
   cardMinWidth: 136,
   cardMaxWidth: 216,
 } as const;
