@@ -309,6 +309,7 @@ export const databaseLockOrder = [
   "plugin_registry_version_ids",
   "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
+  "control-plane:telemetry_events",
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",
   "control-plane:auth_rate_limits",
