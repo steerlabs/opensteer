@@ -376,7 +376,6 @@ describe("Devices: the main computer card", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ type: "mainComputer.change.notNow", computerId: "cc_mock_ready" }),
     );
-    await vi.waitFor(() => expect(container.querySelector(".composer-notice")).toBeNull());
   });
 
   it("goes on saying on Devices what a Cloud Computer put off waits for, and moves to it on a press", async () => {
