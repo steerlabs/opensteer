@@ -960,6 +960,10 @@ describe("phone browser manager", () => {
       .catch(() => undefined);
     expect(fixture.manager.getTabPresentation(fixture.surfaceId)).toBeNull();
     expect(fixture.native.tabs.has(fixture.surfaceId)).toBe(false);
+    expect(fixture.native.calls).toContainEqual({
+      method: "finishSessionFiles",
+      input: expect.objectContaining({ sessionId: fixture.sessionId }),
+    });
   });
 
   test("sends a completed profile inventory once per native connection, not after each attachment", async () => {

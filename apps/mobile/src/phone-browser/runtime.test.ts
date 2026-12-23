@@ -274,6 +274,18 @@ test("a browser that failed to start tries again the next time the app opens", a
   expect(starting()).toBe("false");
 });
 
+test("a browser that failed to start is not tried again after a sign-out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  state.initialize.mockRejectedValueOnce(new Error("timeout"));
+  const { clearPhoneBrowser, startPhoneBrowserRuntime } = await import("./runtime.js");
+  startPhoneBrowserRuntime(platformFixture().platform);
+  await vi.waitFor(() => expect(state.dispose).toHaveBeenCalledOnce());
+  await settle();
+  expect(vi.getTimerCount()).toBe(1);
+  clearPhoneBrowser("deployment");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("a browser that failed to start keeps trying while the app is open", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   state.initialize

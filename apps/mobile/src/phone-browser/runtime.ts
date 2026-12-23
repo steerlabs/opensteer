@@ -103,6 +103,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryMs = firstRetryMs;
   const startOver = () => {
+    clearTimeout(retry);
     failed = false;
     retryMs = firstRetryMs;
   };

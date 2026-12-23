@@ -24,6 +24,7 @@ const emptyLayout: TabLayout = { revision: 0, items: [] };
 export interface TabCommandEffect {
   readonly layout: TabLayout;
   readonly tabs?: readonly Tab[];
+  readonly closed?: readonly TabId[];
 }
 
 export interface LocalTabInsertOptions {
@@ -525,12 +526,15 @@ export class TabStore implements TabsReadModel {
    * this answer is still current after notifying subscribers.
    */
   applyCommand(effect: TabCommandEffect): boolean {
-    if (effect.layout.revision <= this.#layout.revision) return false;
-    const rows = new Map(this.#ahead?.rows);
-    for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
-    this.#ahead = { layout: effect.layout, rows };
-    this.#publish();
-    return this.#layout.revision === effect.layout.revision;
+    this.deviceTabs?.closedByHome(effect.closed ?? []);
+    const newer = effect.layout.revision > this.#layout.revision;
+    if (newer) {
+      const rows = new Map(this.#ahead?.rows);
+      for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
+      this.#ahead = { layout: effect.layout, rows };
+    }
+    if (newer || this.deviceTabs?.changed) this.#publish();
+    return newer && this.#layout.revision === effect.layout.revision;
   }
 
   /** `samePerson`: only the Home's history is another, and a phone's own tabs outlive it. */
