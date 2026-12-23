@@ -1,10 +1,16 @@
 import { TabSchema, createId } from "@opensteer/core";
+import type { HostCapability } from "@opensteer/deployment-authority";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
 import { resourceBackedFields, type HostSnapshot } from "./client.js";
-import { HttpHostClient, unwrapRpcResult, type WebSocketClient } from "./host-session-client.js";
+import {
+  HttpHostClient,
+  unwrapRpcResult,
+  type HttpHostClientOptions,
+  type WebSocketClient,
+} from "./host-session-client.js";
 
 /*
  * What a client holds goes with the viewer it was read for, together with what says it was read.
@@ -44,7 +50,10 @@ function shown(snapshot: HostSnapshot) {
   );
 }
 
-function harness(seed = new MockHostClient({ latencyMs: 0 })) {
+function harness(
+  seed = new MockHostClient({ latencyMs: 0 }),
+  capabilities: HttpHostClientOptions["capabilities"] = ["ai-setup-v1"],
+) {
   const host = new MockPersonalHost(seed);
   const reads = new Map<PersonalResourceKind, number>();
   const held: (() => void)[] = [];
@@ -123,7 +132,7 @@ function harness(seed = new MockHostClient({ latencyMs: 0 })) {
       };
       return socket as unknown as WebSocketClient;
     },
-    capabilities: ["ai-setup-v1"],
+    capabilities,
   });
   disposals.push(() => {
     client.dispose();
@@ -378,4 +387,34 @@ it("tells the Home again when a Skip did not reach it, until the Home has it", a
   await client.refresh({ resources: ["settings"] });
   expect(control.finishes).toBe(2);
   expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+});
+
+it("tells a Home that was updated under it, though what the Home can do is read after the attach", async () => {
+  let supported: readonly HostCapability[] = [];
+  let read = Promise.resolve();
+  const { client, host, control, releaseAttach } = harness(undefined, async () => {
+    await read;
+    return supported;
+  });
+  const deploymentId = createId("deployment");
+  control.rewriteShell = (snapshot) => ({ ...snapshot, deploymentId });
+  control.setupOwner = host.client.getSnapshot().user!.id;
+  releaseAttach();
+  void client.getSnapshot().personalSettings;
+  await client.load();
+  await vi.waitFor(() => expect(client.getSnapshot().personalSettings?.aiSetup).toBe("due"));
+  await client.finishAiSetup();
+  expect(client.getSnapshot().personalSettings?.aiSetup).toBe("done");
+  expect(control.finishes).toBe(0);
+
+  const answered = Promise.withResolvers<void>();
+  read = answered.promise;
+  supported = ["ai-setup-v1"];
+  for (const socket of host.sockets) socket.close();
+  await vi.waitFor(() => expect(host.sockets.size).toBe(1), { timeout: 5_000 });
+  await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("connected"));
+  expect(control.finishes).toBe(0);
+  answered.resolve();
+  await vi.waitFor(() => expect(control.finishAcknowledged).toBe(true));
+  expect(control.finishes).toBe(1);
 });

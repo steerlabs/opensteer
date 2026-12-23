@@ -2627,10 +2627,8 @@ export class HttpHostClient {
         else void this.#refreshCapabilities().catch(() => undefined);
       }
       this.#resources.resume();
-      const owner = setupOwner(this.#snapshot);
       // Once for each time the Home is back, so a Home that refuses it is not asked in a loop.
-      if (owner && finishedAiSetup.get(owner) === false)
-        void this.#sendAiSetupFinished(owner).catch(() => undefined);
+      this.#resendAiSetupFinished();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
     if (state.synchronized) this.#syncWaitingRequests(attached ? "resume" : false);
@@ -4698,9 +4696,18 @@ export class HttpHostClient {
     await this.#sendAiSetupFinished(key);
   }
 
+  /** Sends an answer this person's Home does not have yet, if there is one. */
+  #resendAiSetupFinished(): void {
+    const owner = setupOwner(this.#snapshot);
+    if (owner && finishedAiSetup.get(owner) === false)
+      void this.#sendAiSetupFinished(owner).catch(() => undefined);
+  }
+
   async #sendAiSetupFinished(key: string | null): Promise<void> {
-    // Keep the local answer until an attach to a Home that can store it.
-    if (this.#capabilities && !this.#capabilities.includes("ai-setup-v1")) return;
+    // Kept until the Home is known to store it. What it can do is read again as it attaches, and
+    // may arrive after that: `#refreshCapabilities` sends what waited.
+    const known = this.#capabilities;
+    if (known ? !known.includes("ai-setup-v1") : this.#readCapabilities) return;
     await this.#dispatch(
       {
         type: "settings.aiSetup.finish",
@@ -5520,6 +5527,7 @@ export class HttpHostClient {
     this.#update(this.#snapshot);
     this.#targetedControl.capabilitiesChanged();
     this.#targetedWatch.capabilitiesChanged();
+    this.#resendAiSetupFinished();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
