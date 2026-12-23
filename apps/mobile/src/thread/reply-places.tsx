@@ -1,13 +1,14 @@
 import {
   placesCount,
   replyPlaces,
+  sameValue,
   type HostClient,
   type HostSnapshot,
   type NamedPlace,
   type Turn,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { useContext, useMemo, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { color, controlFontScaleLimit, pillHeight, radius, space, touchTarget } from "../theme.js";
@@ -24,7 +25,13 @@ export type ReplyTurn = Pick<Turn, "runId" | "work" | "responseRuns">;
 export function useReplyPlaces(hostClient: HostClient, turn: ReplyTurn): readonly NamedPlace[] {
   const source = useTabSource(hostClient);
   const uses = useHostSelector(hostClient, selectBrowserUses);
-  return useMemo(() => replyPlaces(turn, uses, source), [source, turn, uses]);
+  // Held while they read the same: a tab loading, or a reply streaming elsewhere, redraws none.
+  const held = useRef<readonly NamedPlace[]>([]);
+  return useMemo(() => {
+    const places = replyPlaces(turn, uses, source);
+    if (!sameValue(held.current, places)) held.current = places;
+    return held.current;
+  }, [source, turn, uses]);
 }
 const selectBrowserUses = (snapshot: HostSnapshot) => snapshot.browserUses;
 
@@ -39,17 +46,22 @@ export function ReplyPlaces(props: {
   const surfaces = useContext(TranscriptSurfacesContext);
   if (surfaces === null || props.turn.runId === null) return null;
   return (
-    <UsedPlaces surfaces={surfaces} turn={surfaces.turns?.get(props.turnKey ?? "") ?? props.turn} />
+    <UsedPlaces
+      hostClient={surfaces.hostClient}
+      list={surfaces.list}
+      open={surfaces.open}
+      turn={surfaces.turns?.get(props.turnKey ?? "") ?? props.turn}
+    />
   );
 }
 
-function UsedPlaces(props: {
-  readonly surfaces: TranscriptSurfaces;
-  readonly turn: ReplyTurn;
-}): ReactNode {
-  const { surfaces } = props;
+/** Apart from the context, whose value changes with every streamed token. */
+const UsedPlaces = memo(function UsedPlaces(
+  props: Pick<TranscriptSurfaces, "hostClient" | "list" | "open"> & { readonly turn: ReplyTurn },
+): ReactNode {
+  const { hostClient, list, open } = props;
   const press = usePressScale();
-  const places = useReplyPlaces(surfaces.hostClient, props.turn);
+  const places = useReplyPlaces(hostClient, props.turn);
   const [first] = places;
   if (first === undefined) return null;
   const only = places.length === 1 ? first : null;
@@ -67,8 +79,8 @@ function UsedPlaces(props: {
         disabled={closed}
         hitSlop={reach}
         onPress={() => {
-          if (only === null) surfaces.list(places);
-          else if (only.destination !== null) surfaces.open(only.destination);
+          if (only === null) list(places);
+          else if (only.destination !== null) open(only.destination);
         }}
         onPressIn={press.onPressIn}
         onPressOut={press.onPressOut}
@@ -77,7 +89,7 @@ function UsedPlaces(props: {
         <View style={styles.icons}>
           {places.slice(0, shownIcons).map((place, index) => (
             <View key={place.key} style={[styles.ring, index > 0 && styles.overlap]}>
-              <PlaceTile hostClient={surfaces.hostClient} place={place} round size={iconSide} />
+              <PlaceTile hostClient={hostClient} place={place} round size={iconSide} />
             </View>
           ))}
         </View>
@@ -93,7 +105,7 @@ function UsedPlaces(props: {
       </Pressable>
     </Animated.View>
   );
-}
+});
 
 const shownIcons = 3;
 const iconSide = 20;

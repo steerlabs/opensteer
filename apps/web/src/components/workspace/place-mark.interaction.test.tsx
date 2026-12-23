@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostClient, HostConnectionState } from "@opensteer/client/host";
+import { lastTabIcon } from "@opensteer/protocol";
 import { PlaceMark } from "./place-mark.js";
 import { ProfileAvatar } from "./identity.js";
 
@@ -167,6 +168,25 @@ it("bounds failed retries and retries the same reference after reconnect", async
   await owner.connect("connected");
   expect(read).toHaveBeenCalledTimes(4);
   expect(container.querySelector("img")?.getAttribute("src")).toBe(blue);
+});
+
+it("asks once for a closed tab's icon where the Home has none, and again only after an error", async () => {
+  const read = vi
+    .fn<HostClient["readBrowserTabIcon"]>()
+    .mockRejectedValueOnce(new Error("Disconnected"))
+    .mockResolvedValue(null);
+  const owner = host(read);
+  const { render } = await mount(owner.client, lastTabIcon);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+  // Scrolled away and back, or after a reconnect, a closed tab still has none.
+  await render(owner.client, null);
+  await render(owner.client, lastTabIcon);
+  await owner.connect("offline");
+  await owner.connect("connected");
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("waits for connection and discards an older reference's late completion", async () => {

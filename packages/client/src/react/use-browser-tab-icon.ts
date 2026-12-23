@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
+import { lastTabIcon } from "@opensteer/protocol";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 interface Icon {
   readonly tabId: string;
   readonly iconRef: string;
   src: string | null;
+  /** The Home answered that a closed tab has none, which cannot change. */
+  none: boolean;
   reading: boolean;
   queued: boolean;
   tries: number;
@@ -45,6 +48,7 @@ function entry(hostClient: HostClient, key: string, tabId: string, iconRef: stri
       tabId,
       iconRef,
       src: null,
+      none: false,
       reading: false,
       queued: false,
       tries: 0,
@@ -76,20 +80,22 @@ function drain(hostClient: HostClient, cache: ClientIconCache) {
     if (hostClient.getSnapshot().connection !== "connected") continue;
     icon.reading = true;
     cache.inFlight += 1;
-    let request: Promise<string | null>;
+    let request: Promise<string | null | undefined>;
     try {
       request = hostClient.readBrowserTabIcon(icon.tabId, icon.iconRef);
     } catch {
-      request = Promise.resolve(null);
+      request = Promise.resolve(undefined);
     }
     void request
-      .catch(() => null)
+      .catch(() => undefined)
       .then((src) => {
         icon.reading = false;
         cache.inFlight -= 1;
         if (src) {
           icon.src = src;
           for (const listener of icon.listeners) listener();
+        } else if (src === null && icon.iconRef === lastTabIcon) {
+          icon.none = true;
         } else {
           // A lost connection or a catalog race says nothing about immutable icon content.
           const delay = retries[icon.tries++];
@@ -106,7 +112,8 @@ function drain(hostClient: HostClient, cache: ClientIconCache) {
 }
 
 function enqueue(hostClient: HostClient, cache: ClientIconCache, icon: Icon) {
-  if (icon.src !== null || icon.reading || icon.queued || icon.timer !== undefined) return;
+  if (icon.src !== null || icon.none || icon.reading || icon.queued || icon.timer !== undefined)
+    return;
   if (hostClient.getSnapshot().connection !== "connected") return;
   icon.queued = true;
   cache.queue.push(icon);

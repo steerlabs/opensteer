@@ -210,34 +210,37 @@ function devicePlace(
     : { destination: null, icon, key, site: null, title };
 }
 
+/** A place as something recorded names it, before its tab is looked up. */
+interface UsedPlace {
+  readonly key: string;
+  readonly named: (source: TabSource) => NamedPlace;
+}
+
+function usedTab(record: RecordedTab): UsedPlace {
+  return { key: record.tabId, named: (source) => recordedPlace(record, source) };
+}
+
 /** The place one step of a reply's work names, or null for a step that names none. */
-function workPlace(entry: WorkEntry, source: TabSource): NamedPlace | null {
-  if (entry.kind === "place") return recordedPlace(entry, source);
+function usedInStep(entry: WorkEntry): UsedPlace | null {
+  if (entry.kind === "place") return usedTab(entry);
   if (entry.kind !== "tool" || entry.tool?.name === "computer_use") return null;
   const { computerApp, phone } = entry.integration ?? {};
   if (computerApp) {
     const { app: name, bundleId, runnerId: machineId } = computerApp;
-    return devicePlace(
-      {
-        computerId: machineId,
-        icon: { bundleId, kind: "app", machineId, name },
-        key: `app:${machineId}:${bundleId || name}`,
-        title: name,
-      },
-      source,
-    );
+    const key = `app:${machineId}:${bundleId || name}`;
+    const icon = { bundleId, kind: "app", machineId, name } as const;
+    return {
+      key,
+      named: (source) => devicePlace({ computerId: machineId, icon, key, title: name }, source),
+    };
   }
-  return phone
-    ? devicePlace(
-        {
-          computerId: phone.runnerId,
-          icon: { kind: "phone" },
-          key: `phone:${phone.runnerId}`,
-          title: phone.computer,
-        },
-        source,
-      )
-    : null;
+  if (!phone) return null;
+  const { computer: title, runnerId: computerId } = phone;
+  const key = `phone:${computerId}`;
+  return {
+    key,
+    named: (source) => devicePlace({ computerId, icon: { kind: "phone" }, key, title }, source),
+  };
 }
 
 /**
@@ -249,27 +252,33 @@ export function replyPlaces(
   uses: readonly BrowserSessionUseSummary[],
   source: TabSource,
 ): NamedPlace[] {
+  // The first use of each, before any is looked up: a long reply takes hundreds of steps in a few
+  // places. Subagents' steps follow the reply's own, so what came first is read from the times.
+  const first = new Map<string, { readonly at: number; readonly used: UsedPlace }>();
+  const note = (used: UsedPlace, time: string) => {
+    const at = Date.parse(time);
+    const held = first.get(used.key);
+    if (!held || at < held.at) first.set(used.key, { at, used });
+  };
   const runs = new Set(
     turn.runId === null ? [] : (turn.responseRuns?.map(({ runId }) => runId) ?? [turn.runId]),
   );
-  const used: { readonly at: number; readonly place: NamedPlace }[] = [];
   for (const { firstUsedAt, pageSite, pageTitle, runId, tabId } of uses)
     if (runId !== null && runs.has(runId) && tabId)
-      used.push({
-        at: Date.parse(firstUsedAt),
-        place: recordedPlace(
-          { site: pageSite, tabId: TabIdSchema.parse(tabId), title: pageTitle ?? "" },
-          source,
-        ),
-      });
-  // Subagents' steps follow the reply's own, so the order comes from the time of each.
+      note(
+        usedTab({ site: pageSite, tabId: TabIdSchema.parse(tabId), title: pageTitle ?? "" }),
+        firstUsedAt,
+      );
   for (const entry of turn.work) {
-    const place = workPlace(entry, source);
-    if (place) used.push({ at: Date.parse(entry.createdAt), place });
+    const used = usedInStep(entry);
+    if (used) note(used, entry.createdAt);
   }
+  // An app's step and the window it opened are one place once they are found to share a tab.
   const places = new Map<string, NamedPlace>();
-  for (const { place } of used.sort((left, right) => left.at - right.at))
+  for (const { used } of [...first.values()].sort((left, right) => left.at - right.at)) {
+    const place = used.named(source);
     if (!places.has(place.key)) places.set(place.key, place);
+  }
   return [...places.values()];
 }
 
