@@ -412,9 +412,10 @@ export class HostedBrowser {
             return;
           if (event.what === "history") this.historyRefused(task, event.why);
           else {
-            task.resolve(task.command.tabId);
-            if (task.command.factor !== undefined && state.active === task.command.tabId)
-              this.patch({ error: event.why });
+            const { command } = task;
+            task.resolve(command.tabId);
+            const asked = command.t === "zoom" && command.factor !== undefined;
+            if (asked && state.active === command.tabId) this.patch({ error: event.why });
           }
           break;
         }
