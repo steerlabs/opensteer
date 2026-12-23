@@ -185,7 +185,7 @@ struct BrowserWireInput: Record, BrowserReference {
       if let dialog = body["dialog"] as? [String: Any] {
         event["dialog"] = ["id": dialog["id"]!, "surfaceId": tab.id, "type": dialog["kind"]!,
           "message": String((dialog["message"] as? String ?? "").prefix(10000))]
-        event["defaultText"] = dialog["defaultText"] as? String
+        event["defaultText"] = (dialog["defaultText"] as? String).map { String($0.prefix(10000)) }
       } else { event["dialog"] = NSNull(); event["dialogId"] = body["dialogId"] }
     case "upload":
       for key in ["chooserId", "accept", "multiple"] { event[key] = body[key] }
