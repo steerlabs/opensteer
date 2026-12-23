@@ -113,7 +113,7 @@ export function ComposerShelf(props: {
               ref={row.ref}
               scrollEventThrottle={32}
               showsHorizontalScrollIndicator={false}
-              style={mirrored?.row}
+              style={[styles.scroll, mirrored?.row]}
             >
               {model.pieces.map((piece) => (
                 <Animated.View
@@ -366,6 +366,8 @@ const styles = StyleSheet.create({
   replyWords: { alignItems: "baseline", flex: 1, flexDirection: "row", gap: space[6] },
   row: { alignItems: "center", gap: shelf.gap, paddingHorizontal: shelf.inset },
   rowFrame: { paddingTop: shelf.inset },
+  // As tall as its pieces, whatever room the bar, a card or a message being edited offers it.
+  scroll: { flexGrow: 0 },
   status: {
     alignItems: "center",
     flexDirection: "row",

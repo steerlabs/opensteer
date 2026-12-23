@@ -130,7 +130,7 @@ export function AnswerBar(props: {
             leading: (
               <AttachMenu
                 blocked={sending ? "Your answer is on its way." : null}
-                held={files.items.length}
+                held={files.held}
                 holder="answer"
                 onPick={(from) => void files.pick(field.id, from)}
                 onTake={(photo) => void files.take(field.id, photo)}

@@ -347,6 +347,7 @@ function VisualWebView(props: {
           javaScriptEnabled
           javaScriptCanOpenWindowsAutomatically={false}
           domStorageEnabled={false}
+          mediaCapturePermissionGrantType="deny"
           // A held link would load its page in a preview, before the person is asked.
           allowsLinkPreview={false}
           mediaPlaybackRequiresUserAction

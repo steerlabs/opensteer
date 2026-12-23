@@ -38,6 +38,8 @@ export interface AnswerFile {
 
 export interface AnswerFiles {
   readonly items: readonly AnswerFile[];
+  /** How many files there are, with the ones a message being edited has already. */
+  readonly held: number;
   /** Why a file was not added, until the next pick or until it is dismissed. */
   readonly notice: string | null;
   /** Every file is on the Host, so the answer can go. */
@@ -91,6 +93,8 @@ class AnswerFileTray {
   readonly #records = new Map<string, FileRecord>();
   readonly #listeners = new Set<() => void>();
   #state: TrayState = noState;
+  /** Files already on the message being edited, which share its limits. */
+  beside: readonly { readonly sizeBytes: number }[] = [];
 
   constructor(client: HostClient, scope: HeldAttachmentDraftScope) {
     this.#client = client;
@@ -135,10 +139,10 @@ class AnswerFileTray {
   ): Promise<void> {
     this.dismissNotice();
     const notice = await add({
-      held: () => this.#state.items,
+      held: () => [...this.beside, ...this.#state.items],
       holder: this.#scope.kind === "answer" ? "answer" : "message",
       keep: async (picked, refuses) => {
-        if (refuses(this.#state.items)) return false;
+        if (refuses([...this.beside, ...this.#state.items])) return false;
         this.#keep(fieldId, picked);
         return true;
       },
@@ -331,6 +335,7 @@ function answerFileTray(
 const noTray: AnswerFiles = {
   dismissNotice: () => undefined,
   discard: () => undefined,
+  held: 0,
   items: [],
   notice: null,
   parts: new Map(),
@@ -361,15 +366,26 @@ export function useAnswerFiles(input: {
   return useHeldFiles(input.hostClient, { kind: "answer", requestId }, input.open);
 }
 
-/** The files added to the waiting message being edited, and none while none is. */
-export function useEditFiles(hostClient: HostClient, messageId: string | null): AnswerFiles {
-  return useHeldFiles(hostClient, messageId === null ? null : { kind: "edit", messageId }, true);
+/**
+ * The files added to the waiting message being edited, and none while none is. `beside` are the
+ * ones it has already and keeps.
+ */
+export function useEditFiles(
+  hostClient: HostClient,
+  messageId: string | null,
+  beside: readonly { readonly sizeBytes: number }[],
+): AnswerFiles {
+  const held = messageId === null ? null : ({ kind: "edit", messageId } as const);
+  return useHeldFiles(hostClient, held, true, beside);
 }
+
+const nothingBeside = [] as const;
 
 function useHeldFiles(
   hostClient: HostClient,
   held: { kind: "answer"; requestId: string } | { kind: "edit"; messageId: string } | null,
   open: boolean,
+  beside: readonly { readonly sizeBytes: number }[] = nothingBeside,
 ): AnswerFiles {
   const { deploymentId, user } = hostClient.getSnapshot();
   const userId = user?.id ?? null;
@@ -386,6 +402,9 @@ function useHeldFiles(
     tray?.snapshot ?? noSnapshot,
   );
   useEffect(() => {
+    if (tray !== null) tray.beside = beside;
+  }, [beside, tray]);
+  useEffect(() => {
     if (tray === null) return;
     // Answered on another device, dismissed or withdrawn: nothing will send these.
     if (!open) tray.discard();
@@ -401,6 +420,7 @@ function useHeldFiles(
     return {
       dismissNotice: tray.dismissNotice,
       discard: tray.discard,
+      held: beside.length + state.items.length,
       items: state.items,
       notice: state.notice,
       parts,
@@ -413,7 +433,7 @@ function useHeldFiles(
       settled: state.items.every((item) => item.status === "ready"),
       take: tray.take,
     };
-  }, [tray, state]);
+  }, [beside, tray, state]);
 }
 
 /** Test seam: forget every tray between cases. */

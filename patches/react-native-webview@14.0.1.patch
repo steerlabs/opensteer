@@ -1,20 +1,68 @@
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
-index 1b5c4c9f83159f15f710851e52558944b592d113..246eaa85512692fafce58c668052b5c98b00d0fd 100644
+index 1b5c4c9f83159f15f710851e52558944b592d113..8df8b1189aa9223398c9d305734810d45aabcb54 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
-@@ -151,7 +151,9 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
-             if (requestedResource.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
-                 androidPermission = Manifest.permission.RECORD_AUDIO;
-             } else if (requestedResource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+@@ -141,55 +141,11 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
+ 
+     @Override
+     public void onPermissionRequest(final PermissionRequest request) {
+-
+-        grantedPermissions = new ArrayList<>();
+-
+-        ArrayList<String> requestedAndroidPermissions = new ArrayList<>();
+-        for (String requestedResource : request.getResources()) {
+-            String androidPermission = null;
+-
+-            if (requestedResource.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+-                androidPermission = Manifest.permission.RECORD_AUDIO;
+-            } else if (requestedResource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
 -                androidPermission = Manifest.permission.CAMERA;
-+                // The app holds CAMERA for its own photos. A page here is never asked about,
-+                // so it must not be handed the live camera because the app has it.
-+                continue;
-             } else if(requestedResource.equals(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
-                 if (mAllowsProtectedMedia) {
-                   grantedPermissions.add(requestedResource);
+-            } else if(requestedResource.equals(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+-                if (mAllowsProtectedMedia) {
+-                  grantedPermissions.add(requestedResource);
+-                } else {
+-                  /**
+-                   * Legacy handling (Kept in case it was working under some conditions (given Android version or something))
+-                   *
+-                   * Try to ask user to grant permission using Activity.requestPermissions
+-                   *
+-                   * Find more details here: https://github.com/react-native-webview/react-native-webview/pull/2732
+-                   */
+-                  androidPermission = PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID;
+-                }            }
+-            // TODO: RESOURCE_MIDI_SYSEX, RESOURCE_PROTECTED_MEDIA_ID.
+-            if (androidPermission != null) {
+-                if (ContextCompat.checkSelfPermission(this.mWebView.getThemedReactContext(), androidPermission) == PackageManager.PERMISSION_GRANTED) {
+-                    grantedPermissions.add(requestedResource);
+-                } else {
+-                    requestedAndroidPermissions.add(androidPermission);
+-                }
+-            }
+-        }
+-
+-        // If all the permissions are already granted, send the response to the WebView synchronously
+-        if (requestedAndroidPermissions.isEmpty()) {
+-            request.grant(grantedPermissions.toArray(new String[0]));
+-            grantedPermissions = null;
+-            return;
+-        }
+-
+-        // Otherwise, ask to Android System for native permissions asynchronously
+-
+-        this.permissionRequest = request;
+-
+-        requestPermissions(requestedAndroidPermissions);
++        // The app holds the camera and the microphone for its own photos and voice. A page here
++        // never asks the person, so it must not be handed either because the app has it.
++        request.deny();
+     }
+ 
+-
+     @Override
+     public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+ 
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
-index 89b0aeb19a945e13a40c282d0f6191d1316a349e..f0e32473b79c0876e22a8a6a43db7cc8e5c79bf1 100644
+index 89b0aeb19a945e13a40c282d0f6191d1316a349e..d7033e8fc55d55a975075a0382b7788ecfd56f89 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
 @@ -43,6 +43,7 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
@@ -25,27 +73,50 @@ index 89b0aeb19a945e13a40c282d0f6191d1316a349e..f0e32473b79c0876e22a8a6a43db7cc8
  
      final private ReactApplicationContext mContext;
  
-@@ -208,6 +209,23 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+@@ -208,12 +209,31 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
      }
  
      public boolean startPhotoPickerIntent(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled) {
-+        // An app that declares CAMERA cannot open the camera app for a file field until it is
-+        // granted, so the person is asked first. A refusal leaves them the file picker.
-+        if (needsCameraPermission() && (acceptsImages(acceptTypes) || acceptsVideo(acceptTypes))) {
++        // The camera is for a field that asks for a picture or video; any other opens the files.
++        // An app that declares CAMERA cannot open the camera app until it is granted, so the
++        // person is asked first. A refusal leaves them the file picker.
++        final boolean offersCamera = isCaptureEnabled || asksForPicture(acceptTypes);
++        if (offersCamera && needsCameraPermission()) {
 +            getPermissionAwareActivity().requestPermissions(
 +                    new String[]{Manifest.permission.CAMERA},
 +                    CAMERA_PERMISSION_REQUEST,
 +                    (requestCode, permissions, grantResults) -> {
 +                        if (requestCode != CAMERA_PERMISSION_REQUEST) return false;
-+                        openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled && !needsCameraPermission());
++                        openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled && !needsCameraPermission(), true);
 +                        return true;
 +                    });
 +            return true;
 +        }
-+        return openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled);
++        return openPicker(acceptTypes, allowMultiple, callback, isCaptureEnabled, offersCamera);
 +    }
 +
-+    private boolean openPicker(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled) {
++    private boolean openPicker(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled, final boolean offersCamera) {
          mFilePathCallback = callback;
          Activity activity = mContext.getCurrentActivity();
  
+         ArrayList<Parcelable> extraIntents = new ArrayList<>();
+         Intent photoIntent = null;
+-        if (!needsCameraPermission()) {
++        if (offersCamera && !needsCameraPermission()) {
+             if (acceptsImages(acceptTypes)) {
+                 photoIntent = getPhotoIntent();
+                 if (photoIntent != null) {
+@@ -343,6 +363,13 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+         return intent;
+     }
+ 
++    private boolean asksForPicture(String[] types) {
++        for (String type : getAcceptedMimeType(types)) {
++            if (type.startsWith("image/") || type.startsWith("video/")) return true;
++        }
++        return false;
++    }
++
+     private Boolean acceptsImages(String[] types) {
+         String[] mimeTypes = getAcceptedMimeType(types);
+         return arrayContainsString(mimeTypes, MimeType.DEFAULT.value) || arrayContainsString(mimeTypes, MimeType.IMAGE.value);

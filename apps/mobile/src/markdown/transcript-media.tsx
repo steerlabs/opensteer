@@ -73,6 +73,7 @@ export function TranscriptMedia({
             allowUniversalAccessFromFileURLs={false}
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
+            mediaCapturePermissionGrantType="deny"
             ref={player}
             javaScriptEnabled={playable}
             onLoad={() => {

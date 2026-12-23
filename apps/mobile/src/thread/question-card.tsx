@@ -373,7 +373,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
           />
           <AttachMenu
             blocked={locked ? "Your answer is on its way." : null}
-            held={question.files.items.length}
+            held={question.files.held}
             holder="answer"
             onPick={(from) => void question.files.pick(field.id, from)}
             onTake={(photo) => void question.files.take(field.id, photo)}

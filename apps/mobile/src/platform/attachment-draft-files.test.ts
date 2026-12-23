@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as draftFiles from "./attachment-draft-files.js";
 import type { HostClient } from "@opensteer/client/host";
+import { AttachmentNameSchema } from "@opensteer/core";
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
@@ -166,6 +167,33 @@ describe("a chosen file's private copy", () => {
     disk.files.set(uri, sourceBytes);
     disk.picked = [{ name: "Museum hours.txt", uri }];
     expect((await pickChatFile(draft)).name).toBe("Museum hours.txt");
+  });
+
+  it.each([
+    ["Report 3/4\u0007.pdf", "text/plain; charset=utf-8", "Report 3-4-.pdf", "text/plain"],
+    ["..", "Application/PDF", "File", "application/pdf"],
+    [" notes.txt ", "", "notes.txt", "application/octet-stream"],
+  ])("makes %j of type %j one the Home stores", async (name, mediaType, storedName, storedType) => {
+    const uri = "file:///picker/source.txt";
+    const copy = await draftFiles.importAttachment(draft, {
+      mediaType,
+      name,
+      temporary: false,
+      uri,
+    });
+    expect(copy).toMatchObject({ mediaType: storedType, name: storedName });
+    expect(AttachmentNameSchema.parse(copy.name)).toBe(copy.name);
+  });
+
+  it("cuts a name too long for the Home between letters, keeping what kind of file it is", async () => {
+    disk.files.set("file:///cache/picked", heic(1));
+    const copy = await draftFiles.importAttachment(draft, {
+      ...source,
+      name: `${"ж".repeat(200)}.HEIC`,
+      uri: "file:///cache/picked",
+    });
+    expect(AttachmentNameSchema.parse(copy.name)).toBe(copy.name);
+    expect(copy.name).toMatch(/^ж{120,}\.jpg$/u);
   });
 
   it("turns a HEIC photo into a JPEG, and leaves nothing else behind", async () => {

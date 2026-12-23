@@ -475,7 +475,7 @@ function WaitingEditor(props: {
       <View style={styles.editFoot}>
         <AttachMenu
           blocked={locked ? "Your message is on its way." : null}
-          held={files.items.length}
+          held={files.held}
           holder="message"
           onPick={(from) => void files.pick(editField, from)}
           onTake={(photo) => void files.take(editField, photo)}

@@ -107,6 +107,7 @@ export function NativeFrame({
           incognito
           cacheEnabled={false}
           sharedCookiesEnabled={false}
+          mediaCapturePermissionGrantType="deny"
           allowsInlineMediaPlayback
           mediaPlaybackRequiresUserAction={false}
           setSupportMultipleWindows={false}

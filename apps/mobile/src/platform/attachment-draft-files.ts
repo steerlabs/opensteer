@@ -1,4 +1,5 @@
 import {
+  AttachmentMediaTypeSchema,
   attachmentMaxBytes,
   detectImageMediaType,
   DeploymentIdSchema,
@@ -106,11 +107,38 @@ function invalidDraftScope(): never {
   throw new Error("This attachment draft has an invalid scope.");
 }
 
+/** The most of a name the Home stores, less room for the `.jpg` a HEIC photo gets. */
+const nameMaxBytes = 255 - 4;
+
+/** The name another app gave a file, as the Home stores one: its start and its extension. */
+function storableName(given: string): string {
+  const name = given.replace(/[\p{Cc}/\\]+/gu, "-").trim();
+  if (/^\.{0,2}$/u.test(name)) return "File";
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+  if (bytes(name) <= nameMaxBytes) return name;
+  const extension = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
+  let room = nameMaxBytes - bytes(extension);
+  let stem = "";
+  for (const character of name) {
+    room -= bytes(character);
+    if (room < 0) break;
+    stem += character;
+  }
+  return `${stem.trim()}${extension}`;
+}
+
+/** A type another app gave a file, without what may follow it, as in `text/plain; charset=utf-8`. */
+function storableMediaType(given: string): string {
+  const type = AttachmentMediaTypeSchema.safeParse(given.split(";")[0]!.trim().toLowerCase());
+  return type.success ? type.data : "application/octet-stream";
+}
+
 async function copyToPrivateDraft(
   source: Omit<AttachmentSource, "temporary">,
   scope: LocalAttachmentDraftScope,
 ): Promise<PickedAttachmentSource> {
-  const { mediaType, name } = source;
+  const mediaType = storableMediaType(source.mediaType);
+  const name = storableName(source.name);
   const directory = draftDirectory(scope);
   directory.create({ idempotent: true, intermediates: true });
   const chosen = new File(source.uri);
@@ -181,7 +209,7 @@ export async function chooseFiles(): Promise<readonly AttachmentSource[]> {
   const picked = await getDocumentAsync({ copyToCacheDirectory: false, multiple: true });
   if (picked.canceled) return [];
   return picked.assets.map((file) => ({
-    mediaType: file.mimeType?.includes("/") ? file.mimeType : "application/octet-stream",
+    mediaType: file.mimeType ?? "",
     name: file.name,
     // On Android this is the document itself, never a copy to delete.
     temporary: false,
@@ -205,7 +233,7 @@ export async function choosePhotos(room: number): Promise<readonly AttachmentSou
   });
   if (picked.canceled) return [];
   return picked.assets.map((asset) => ({
-    mediaType: asset.mimeType ?? "application/octet-stream",
+    mediaType: asset.mimeType ?? "",
     name: asset.fileName ?? `photo-${randomUUID()}`,
     temporary: true,
     uri: asset.uri,

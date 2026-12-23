@@ -128,8 +128,10 @@ describe("answer files", () => {
 
   it("adds to a waiting message being edited the same way, and calls it a message", async () => {
     const messageId = "msg_00000000-0000-4000-8000-000000000001";
+    // Two the message was sent with, which the Home counts with whatever is added.
+    const has = [{ sizeBytes: 1_024 }, { sizeBytes: 1_024 }];
     function Edit() {
-      current = useEditFiles(client, messageId);
+      current = useEditFiles(client, messageId, has);
       return null;
     }
     root = createRoot(document.createElement("div"));
@@ -142,8 +144,9 @@ describe("answer files", () => {
       { deploymentId: "dep_1", kind: "edit", messageId, userId: "usr_1" },
       expect.objectContaining({ name: "page-0.jpg" }),
     );
-    expect(current!.items).toHaveLength(10);
-    expect(current!.notice).toBe("A message holds at most 10 files.");
+    expect(current!.items).toHaveLength(8);
+    expect(current!.held).toBe(10);
+    expect(current!.notice).toBe("3 files were not added. A message holds at most 10 files.");
   });
 
   it("sets the files aside once the question closes, wherever it was closed", async () => {

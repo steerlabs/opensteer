@@ -113,6 +113,7 @@ export async function addAttachments(
       });
       if (kept) continue;
     } catch {
+      forgetCopy(target.scope, picked.localUri);
       problems.push("This file could not be saved on this phone.");
       continue;
     }

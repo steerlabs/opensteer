@@ -102,6 +102,19 @@ describe("attaching", () => {
     expect(platform.discardAttachmentSource).toHaveBeenCalledOnce();
   });
 
+  it("keeps no copy of a file the draft could not save", async () => {
+    platform.chooseFiles.mockResolvedValueOnce([chosenFile("a.pdf")]);
+    const message = target();
+    const failing = { ...message.into, keep: () => Promise.reject(new Error("disk full")) };
+    expect(await pickAttachments(failing, "files")).toBe(
+      "This file could not be saved on this phone.",
+    );
+    expect(platform.removeChatDraftFile).toHaveBeenCalledExactlyOnceWith(
+      scope,
+      "file:///chosen/a.pdf.draft",
+    );
+  });
+
   it("adds what a paste held and says what it could not read", async () => {
     const answer = target([], "answer");
     const image = { mediaType: "image/png", name: "one.png", uri: "file:///one.png" };
