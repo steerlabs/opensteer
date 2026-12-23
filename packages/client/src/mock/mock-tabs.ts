@@ -30,6 +30,7 @@ import type {
   TabOrganizeInput,
   TabSyncLocalInput,
 } from "@opensteer/protocol";
+import { equal } from "@opensteer/protocol/keyed-stream";
 import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
 import { TabStore } from "../host/tab-store.js";
 import type { MockBrowserSource } from "./mock-browser-source.js";
@@ -58,7 +59,7 @@ function fail(code: string, message: string, status: number): never {
 
 /**
  * The mock Host's tab catalog: page tabs from its browser world, native and
- * app tabs it keeps itself, and one layout over all of them, read into the client's store.
+ * app tabs it keeps itself, and one layout over all of them, told to the client's store.
  */
 export class MockTabCatalog {
   readonly store = new TabStore();
@@ -76,6 +77,7 @@ export class MockTabCatalog {
   #items: LayoutItem[] = [];
   #revision = 1;
   #rows = new Map<TabId, Tab>();
+  #told = false;
   #snapshot: (() => HostSnapshot) | null = null;
   #plugins: (() => readonly PluginSummaryView[]) | null = null;
 
@@ -108,7 +110,7 @@ export class MockTabCatalog {
     this.#revision++;
   }
 
-  /** Rebuilds the rows from the world; unchanged ones stay the rows they were. */
+  /** Rebuilds the rows from the world and tells the store, as the Host does, only what changed. */
   publish(source: MockBrowserSource): void {
     if (!this.#snapshot) return;
     const rows = new Map<TabId, Tab>();
@@ -143,8 +145,20 @@ export class MockTabCatalog {
       const groupId = groups.get(id) ?? null;
       if (tab.groupId !== groupId) rows.set(id, { ...tab, groupId });
     }
+    const previous = this.#rows;
     this.#rows = rows;
-    this.store.seed({ tabs: [...rows.values()], layout: this.layout(), complete: true });
+    if (!this.#told) {
+      this.#told = true;
+      return this.store.seed({ tabs: [...rows.values()], layout: this.layout(), complete: true });
+    }
+    // To a store that was cleared, what changed says nothing: it waits for a whole list.
+    if (!this.store.complete) return;
+    this.store.replaceLayout(this.layout());
+    this.store.changeRows(
+      [...rows.values()].filter((tab) => !equal(previous.get(tab.tabId), tab)),
+      [...previous.keys()].filter((tabId) => !rows.has(tabId)),
+      true,
+    );
   }
 
   tab(tabId: TabId): Tab {
