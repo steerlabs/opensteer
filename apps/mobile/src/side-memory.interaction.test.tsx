@@ -15,7 +15,7 @@ import {
   type NavigationAction,
   type ParamListBase,
 } from "@react-navigation/native";
-import { sideMemory } from "./side-memory.js";
+import { SideMemory, sideMemory } from "./side-memory.js";
 import { homePlaceState } from "./navigation-places.js";
 import { homePlace, isTopLevel, switchDock, type StackView } from "./top-level.js";
 
@@ -310,4 +310,26 @@ it("switches Home's places with the same Home and the same places, and stands ro
     await act(async () => root.unmount());
     sideMemory.clear();
   }
+});
+
+it("keeps the page left from a sheet, though Home says Tabs once more before the new task", () => {
+  const memory = new SideMemory();
+  const tabId = "tab_00000000-0000-4000-8000-000000000001";
+  const at = (place: "NewTask" | "Tabs", ...over: StackView["routes"]): StackView => ({
+    index: over.length,
+    routes: [
+      { key: "home", name: "Home", params: { deploymentId: "d" }, state: homePlaceState(place) },
+      ...over,
+    ],
+  });
+  const page = { key: "page", name: "WorkspaceBrowser", params: { deploymentId: "d", tabId } };
+  memory.record(at("Tabs", page));
+  memory.enter(at("Tabs", page), { name: "Home", params: { deploymentId: "d" } });
+  // What the phone records as the sheet closes and Home changes place in one step.
+  memory.record(at("Tabs"));
+  memory.record(at("NewTask"));
+  expect(memory.page?.params).toMatchObject({ tabId });
+  // Once the new task has shown, the grid is the grid.
+  memory.record(at("Tabs"));
+  expect(memory.page).toBeNull();
 });
