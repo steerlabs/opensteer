@@ -2463,18 +2463,20 @@
   }
 }
 
+/* Drawn at 16px, or at the `--mark` where it stands says. */
 .place-mark {
+  --mark: 16px;
   display: grid;
   flex: none;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--mark);
+  height: var(--mark);
 }
 
 .place-mark .site-mark,
 .place-mark .computer-use__app-mark {
-  width: 16px;
-  height: 16px;
+  width: var(--mark);
+  height: var(--mark);
   font-size: 9px;
 }
 

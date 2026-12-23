@@ -2,12 +2,11 @@ import type { HostClient } from "@opensteer/client/host";
 import type { TabId, WorkOwner } from "@opensteer/core";
 import { CommonActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, type ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { color, space, touchTarget } from "../theme.js";
-import { useFitSheetHeight } from "../ui/fit-sheet.js";
 import { useAttachedHost } from "../screens/deployment-gate.js";
 import { DeploymentSheetGate } from "../screens/sheet-gate.js";
-import { useContentInsets } from "../ui/pane.js";
+import { FitSheetList } from "../ui/fit-sheet-list.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
@@ -39,8 +38,6 @@ const agentsTitle = "In this tab";
 function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tabId: TabId }) {
   const { hostClient, tabId } = props;
   const navigation = useNavigation();
-  const insets = useContentInsets();
-  const tallest = useFitSheetHeight();
   const ranked = useRankedPlaceAgents(hostClient, tabId);
   const close = useCallback(() => navigation.goBack(), [navigation]);
   // The tab under this sheet acts on the choice; it is the screen the sheet was presented
@@ -57,14 +54,7 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
   );
   const openAgent = useCallback((owner: WorkOwner) => choose({ kind: "agent", owner }), [choose]);
   return (
-    <ScrollView
-      contentContainerStyle={{ paddingBottom: insets.bottom + space[16] }}
-      // The bar is held over the rows as they scroll, and measured with them.
-      stickyHeaderIndices={[0]}
-      // As tall as who is here, so a long list stops short of the screen's top and scrolls.
-      style={[styles.sheet, { maxHeight: tallest }]}
-    >
-      <SheetBar onClose={close} title={agentsTitle} />
+    <FitSheetList bar={<SheetBar onClose={close} title={agentsTitle} />} rest={space[16]}>
       <View style={styles.rows}>
         {ranked.agents.map((agent) => (
           <PlaceAgentRow
@@ -90,7 +80,7 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
           </AppText>
         </Pressable>
       </View>
-    </ScrollView>
+    </FitSheetList>
   );
 }
 
@@ -107,5 +97,4 @@ const styles = StyleSheet.create({
   askGlyph: { alignItems: "center", justifyContent: "center", width: 24 },
   pressed: { backgroundColor: color.surfacePressed },
   rows: { paddingHorizontal: space[12], paddingTop: space[8] },
-  sheet: { backgroundColor: color.surfaceElevated },
 });

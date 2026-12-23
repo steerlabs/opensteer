@@ -28,7 +28,6 @@ import {
   space,
   touchTarget,
 } from "../theme.js";
-import { HostLine } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
 import { placeHint, placeWords } from "./place-row.js";
 import type { ReplyTurn } from "./reply-places.js";
@@ -244,15 +243,14 @@ export function PlaceChip(props: {
       icon={place.icon}
       label={placeWords(place)}
       onPress={destination === null ? null : () => onOpen(destination)}
-      site={place.site}
       title={place.title}
     />
   );
 }
 
 /**
- * One page, Mac app or phone as a chip: its own mark, its title, and its site muted after it. One
- * that has closed is still named, dimmed, and opens nothing.
+ * One page, Mac app or phone as a chip: its own mark and its title. One that has closed is still
+ * named, dimmed, and opens nothing.
  */
 function SurfaceChip(props: {
   readonly closed: boolean;
@@ -264,10 +262,8 @@ function SurfaceChip(props: {
   readonly label: string;
   /** Null for a chip that only names what it was. */
   readonly onPress: (() => void) | null;
-  readonly site?: string | null;
   readonly title: string;
 }): ReactNode {
-  const site = props.site ?? null;
   const opens = !props.closed && props.onPress !== null;
   return (
     <Pressable
@@ -294,26 +290,6 @@ function SurfaceChip(props: {
       >
         {props.title}
       </AppText>
-      {site === null || site === props.title ? null : (
-        <>
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            tone="muted"
-          >
-            ·
-          </AppText>
-          <HostLine
-            host={site}
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            oneLine
-            role="caption"
-            style={styles.site}
-            tone="muted"
-          />
-        </>
-      )}
     </Pressable>
   );
 }
@@ -348,7 +324,5 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
   },
   pressed: { ...material.platePressed },
-  // Both shrink proportionally to their width so a long title never crushes the host to a sliver.
-  site: { flexShrink: 1, minWidth: 0 },
   title: { flexShrink: 1, minWidth: 0 },
 });

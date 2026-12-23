@@ -956,6 +956,9 @@ function TurnView({
   // The chips are the record of a turn that is done; while it works, its place is marked in the trace.
   const placesShown = !turn.continued && turnState(turn) === "settled";
   const placesUnderOutcome = placesShown && outcome && turn.reply === null;
+  const places = placesShown ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null;
+  // They end the reply's own line of actions; without a last word they stand under the turn.
+  const placesInReply = places !== null && turn.answerId !== undefined;
   return (
     <div className="turn" data-run-id={turn.runId ?? undefined}>
       {!turn.continued && turn.run?.executionChange ? (
@@ -967,17 +970,19 @@ function TurnView({
       ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
-      <TurnContent
-        fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
-        turn={turn}
-        reveal={reveal?.id ?? null}
-        live={live}
-      />
+      <ReplyUsed value={placesInReply ? places : null}>
+        <TurnContent
+          fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
+          turn={turn}
+          reveal={reveal?.id ?? null}
+          live={live}
+        />
+      </ReplyUsed>
       <AccessLines turn={turn} />
-      {placesShown && !placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
+      {placesInReply || placesUnderOutcome ? null : places}
       {renderTask?.(turn.assignments)}
       {turn.run && outcome ? <RunOutcome run={turn.run} /> : null}
-      {placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
+      {placesUnderOutcome && !placesInReply ? places : null}
     </div>
   );
 }
@@ -2200,6 +2205,9 @@ function SubagentMessage({
 
 /* ---- Messages ---- */
 
+/** What the turn used, for its last word to end its line of actions with. */
+const ReplyUsed = createContext<ReactNode>(null);
+
 function Reply({
   copyable = false,
   message: preview,
@@ -2214,6 +2222,8 @@ function Reply({
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
   const visualTitle = visualMessageTitle(client, message);
+  const used = useContext(ReplyUsed);
+  const words = visualTitle === null && message.body.trim() !== "";
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
       <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
@@ -2228,9 +2238,10 @@ function Reply({
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
-        {copyable && !streaming && visualTitle === null && message.body.trim() ? (
+        {copyable && !streaming && (words || used !== null) ? (
           <div className="msg--assistant__marks">
-            <CopyMark label="Copy reply" text={message.body} />
+            {used}
+            {words ? <CopyMark label="Copy reply" text={message.body} /> : null}
           </div>
         ) : null}
       </div>

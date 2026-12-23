@@ -847,10 +847,8 @@ a.surface-chip:hover {
   background-color: var(--fill-plate-hover);
 }
 
-.surface-chip .place-mark,
-.surface-chip .place-mark > * {
-  width: 18px;
-  height: 18px;
+.surface-chip .place-mark {
+  --mark: 18px;
 }
 
 .surface-chip__title {
@@ -858,30 +856,6 @@ a.surface-chip:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.surface-chip__site {
-  flex: none;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.surface-chip__site::before {
-  margin-right: var(--space-6);
-  content: "·";
-}
-
-/* Where the title and its site do not both fit, the site goes, whole, and
-   only the title is shortened. It stays measurable while gone: see SurfaceChip. */
-.surface-chip--with-site {
-  position: relative;
-  overflow: hidden;
-}
-
-.surface-chip__site--dropped {
-  position: absolute;
-  visibility: hidden;
-  pointer-events: none;
 }
 
 .surface-chip--ended {
@@ -910,10 +884,8 @@ a.surface-chip:hover {
   transition: background-color var(--duration-fast) var(--ease-out);
 }
 
-.place-tile .place-mark,
-.place-tile .place-mark > * {
-  width: calc(var(--tile) * 0.6);
-  height: calc(var(--tile) * 0.6);
+.place-tile .place-mark {
+  --mark: calc(var(--tile) * 0.6);
 }
 
 .place-tile .site-mark {
@@ -942,15 +914,23 @@ a.surface-chip:hover {
   height: 100%;
 }
 
-/* An app's icon is a tile already, and takes the place of this one. */
-.place-tile:has(.computer-use__app-mark) {
+/* An app's icon is a tile already, and takes the place of this one: drawn past its clear margin,
+   its body lines up with the tiles beside it. */
+.place-tile .place-mark:has(.computer-use__app-mark) {
+  --mark: var(--tile);
+}
+
+.place-tile .computer-use__app-mark {
+  padding: 0;
+  font-size: calc(var(--tile) * 0.42);
+}
+
+.place-tile:has(img.computer-use__app-mark) {
   background: none;
 }
 
-.place-tile .place-mark:has(.computer-use__app-mark),
-.place-tile .place-mark > .computer-use__app-mark {
-  width: var(--tile);
-  height: var(--tile);
+.place-tile img.computer-use__app-mark {
+  transform: scale(1.2);
 }
 
 /* What a reply used: its places' icons, each cut out of the one before it, and how many there are.

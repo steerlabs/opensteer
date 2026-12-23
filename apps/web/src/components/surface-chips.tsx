@@ -5,15 +5,7 @@ import {
   type NamedPlace,
   type TabDestination,
 } from "@opensteer/client/host";
-import { observeResize } from "@opensteer/shared/resizeObserver";
-import {
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { TranscriptHostClientContext } from "./attachments/message-attachments.js";
 import { Popover } from "./popover.js";
@@ -34,8 +26,8 @@ export function placeTooltip(place: NamedPlace, closed = place.destination === n
 const closedWord = (place: NamedPlace) => (place.icon.kind === "site" ? "closed" : "finished");
 
 /**
- * One page, app or phone a message names, as a chip that opens exactly it in the stage, its site
- * after its title. A closed one stays, muted, and opens nothing; nothing else is put in its place.
+ * One page, app or phone a message names, as a chip that opens exactly it in the stage. A closed
+ * one stays, muted, and opens nothing; nothing else is put in its place.
  */
 export function PlaceChip({
   closed,
@@ -46,38 +38,16 @@ export function PlaceChip({
   readonly place: NamedPlace;
 }) {
   const hostClient = useContext(TranscriptHostClientContext);
-  const chipRef = useRef<HTMLElement | null>(null);
-  const site = place.site !== place.title ? place.site : null;
-  const siteFits = useSiteFits(chipRef, site, place.title);
   const ended = closed ?? place.destination === null;
   return (
     <SurfaceLink
-      className={[
-        "surface-chip",
-        site ? "surface-chip--with-site" : "",
-        ended ? "surface-chip--ended" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className={`surface-chip${ended ? " surface-chip--ended" : ""}`}
       destination={place.destination}
-      elementRef={(node) => {
-        chipRef.current = node;
-      }}
       label={placeWords(place, ended)}
       title={placeTooltip(place, ended)}
     >
       <PlaceMark hostClient={hostClient} icon={place.icon} />
       <span className="surface-chip__title">{place.title}</span>
-      {site ? (
-        <span
-          aria-hidden={!siteFits}
-          className={
-            siteFits ? "surface-chip__site" : "surface-chip__site surface-chip__site--dropped"
-          }
-        >
-          {site}
-        </span>
-      ) : null}
     </SurfaceLink>
   );
 }
@@ -91,7 +61,6 @@ export function SurfaceLink({
   children,
   className,
   destination,
-  elementRef,
   label,
   onOpen,
   title,
@@ -99,7 +68,6 @@ export function SurfaceLink({
   readonly children: ReactNode;
   readonly className: string;
   readonly destination: TabDestination | null;
-  readonly elementRef?: (node: HTMLElement | null) => void;
   readonly label: string;
   /** As it opens in the stage, and not in a tab of the browser's own. */
   readonly onOpen?: () => void;
@@ -109,7 +77,7 @@ export function SurfaceLink({
   const workspace = useOptionalWorkspace();
   if (!destination || !workspace) {
     return (
-      <span aria-label={label} className={className} ref={elementRef} role="img" title={title}>
+      <span aria-label={label} className={className} role="img" title={title}>
         {children}
       </span>
     );
@@ -118,7 +86,6 @@ export function SurfaceLink({
     <Link
       aria-label={`Open ${label}`}
       className={className}
-      ref={elementRef}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
         event.preventDefault();
@@ -131,41 +98,6 @@ export function SurfaceLink({
       {children}
     </Link>
   );
-}
-
-const droppedSite = "surface-chip__site--dropped";
-
-/**
- * Whether a chip's site fits beside its whole title. Where it does not, the
- * site goes, whole, rather than both being cut. Asked again whenever the room
- * changes, with the site put back for the measurement and taken out again
- * before anything is painted.
- */
-function useSiteFits(
-  chipRef: RefObject<HTMLElement | null>,
-  site: string | null,
-  title: string,
-): boolean {
-  const [fits, setFits] = useState(true);
-  useLayoutEffect(() => {
-    const chip = chipRef.current;
-    const room = chip?.parentElement;
-    if (!chip || !room || site === null) return;
-    const measure = () => {
-      const titleNode = chip.querySelector<HTMLElement>(".surface-chip__title");
-      const siteNode = chip.querySelector<HTMLElement>(".surface-chip__site");
-      if (!titleNode || !siteNode) return;
-      const dropped = siteNode.classList.contains(droppedSite);
-      if (dropped) siteNode.classList.remove(droppedSite);
-      const next = titleNode.scrollWidth - titleNode.clientWidth <= 1;
-      if (dropped) siteNode.classList.add(droppedSite);
-      setFits(next);
-    };
-    measure();
-    const stopResize = observeResize([room, chip], measure);
-    return stopResize;
-  }, [chipRef, site, title]);
-  return fits;
 }
 
 /** A place's icon on a ground of its own, so icons of any shape and colour read as one set. */

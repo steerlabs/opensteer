@@ -143,7 +143,7 @@ const includedPage = (title: string, host: string) => ({
   url: `https://${host}/`,
 });
 
-it("keeps a chip's host strictly single-line beside its title inside a bounded capsule", () => {
+it("names a page by its icon and title on one line inside a bounded capsule", () => {
   const container = render(
     <MessagePages
       pages={[includedPage("Opensteer - Calendar - Week of Dec 1, 2026", "calendar.google.com")]}
@@ -159,18 +159,13 @@ it("keeps a chip's host strictly single-line beside its title inside a bounded c
   });
 
   const spans = [...chip.querySelectorAll("span")];
-  expect(spans).toHaveLength(3);
-  const [title, dot, host] = spans as [HTMLSpanElement, HTMLSpanElement, HTMLSpanElement];
-  expect(title.textContent).toBe("Opensteer - Calendar - Week of Dec 1, 2026");
-  expect(title.dataset["numberOfLines"]).toBe("1");
-  expect(JSON.parse(title.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
-  expect(dot.textContent).toBe("·");
-  expect(host.dataset["hostLine"]).toBe("true");
-  expect(host.dataset["oneLine"]).toBe("true");
-  expect(host.dataset["before"]).toBe("");
-  expect(host.dataset["host"]).toBe("calendar.google.com");
-  expect(host.dataset["maxFontScale"]).toBe(String(controlFontScaleLimit));
-  expect(JSON.parse(host.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
+  expect(spans).toHaveLength(1);
+  expect(spans[0]!.textContent).toBe("Opensteer - Calendar - Week of Dec 1, 2026");
+  expect(spans[0]!.dataset["numberOfLines"]).toBe("1");
+  expect(spans[0]!.dataset["maxFontScale"]).toBe(String(controlFontScaleLimit));
+  expect(JSON.parse(spans[0]!.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
+  // Its site is what a screen reader hears, for which the icon says nothing.
+  expect(chip.getAttribute("aria-label")).toContain("calendar.google.com");
 });
 
 it("draws a closed page with the icon its tab last showed, and keeps a trace's page row to one line", () => {
@@ -194,9 +189,6 @@ it("draws a closed page with the icon its tab last showed, and keeps a trace's p
   expect(chip!.getAttribute("aria-label")).toBe("(4) Feed | LinkedIn, linkedin.com, closed");
   expect([...container.querySelectorAll("[data-icon]")].map((mark) => mark.outerHTML)).toEqual(
     Array(2).fill(`<i data-icon="site" data-ref="${lastTabIcon}"></i>`),
-  );
-  expect(chip!.querySelector('[data-host-line="true"]')?.getAttribute("data-host")).toBe(
-    "linkedin.com",
   );
   // The page is a trace row: its title the label on one line that gives up its end first, and
   // its site beside it drawn as a host, never as raw words.

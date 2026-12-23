@@ -6,9 +6,10 @@ import {
 } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
-import { HostLine } from "../ui/address-text.js";
+import { color, radius, space, touchTarget } from "../theme.js";
+import { AddressText, HostLine } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
+import { useStackedLayout } from "../ui/stacked-layout.js";
 import { PlaceTile } from "./place-tile.js";
 
 /** What pressing a place opens, as a screen reader is told before it does. */
@@ -33,7 +34,8 @@ export function placeWords(place: NamedPlace): string {
 
 /**
  * One place in a list of them: its icon, its title and where it is, each on a line of its own. The
- * whole row opens it; one that has closed stays, dimmed, and says so.
+ * whole row opens it; one that has closed stays, dimmed, and says so. At a text size where a line
+ * holds a word or two its words wrap instead, so two sites of one company still read apart.
  */
 export function PlaceRow(props: {
   readonly hostClient: HostClient;
@@ -43,6 +45,13 @@ export function PlaceRow(props: {
   const { onOpen, place } = props;
   const { destination } = place;
   const detail = placeDetail(place);
+  const stacked = useStackedLayout();
+  const state =
+    destination === null ? (
+      <AppText numberOfLines={1} role="secondary" tone="muted">
+        Closed
+      </AppText>
+    ) : null;
   return (
     <Pressable
       accessibilityHint={destination === null ? undefined : placeHint(place)}
@@ -59,27 +68,23 @@ export function PlaceRow(props: {
     >
       <PlaceTile hostClient={props.hostClient} place={place} size={tileSide} />
       <View style={styles.words}>
-        <AppText numberOfLines={1} role="bodyMedium">
+        <AppText numberOfLines={stacked ? 2 : 1} role="bodyMedium">
           {place.title}
         </AppText>
         {detail === null ? null : place.icon.kind === "site" ? (
-          <HostLine host={detail} oneLine role="secondary" tone="muted" />
+          stacked ? (
+            <AddressText role="secondary" tone="muted" value={detail} />
+          ) : (
+            <HostLine host={detail} oneLine role="secondary" tone="muted" />
+          )
         ) : (
           <AppText numberOfLines={1} role="secondary" tone="muted">
             {detail}
           </AppText>
         )}
+        {stacked ? state : null}
       </View>
-      {destination === null ? (
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="secondary"
-          tone="muted"
-        >
-          Closed
-        </AppText>
-      ) : null}
+      {stacked ? null : state}
     </Pressable>
   );
 }

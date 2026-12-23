@@ -51,6 +51,14 @@ vi.mock(
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: {} } }),
 }));
+vi.mock("react-native-safe-area-context", async () => {
+  const { createContext } = await import("react");
+  return {
+    SafeAreaInsetsContext: createContext(null),
+    useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
+  };
+});
+vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => false }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0, left: 0, right: 0 }) }));
 vi.mock("../ui/fit-sheet.js", () => ({ useFitSheetHeight: () => 800 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));

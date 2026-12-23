@@ -398,6 +398,10 @@ function marginTopOf(style: unknown): number | undefined {
   }
   return undefined;
 }
+vi.mock("./place-tile.js", () => ({ PlaceTile: () => null }));
+vi.mock("../ui/press-scale.js", () => ({
+  usePressScale: () => ({ onPressIn: undefined, onPressOut: undefined, style: undefined }),
+}));
 vi.mock("react-native-reanimated", () => {
   const View = (props: {
     readonly entering?: unknown;

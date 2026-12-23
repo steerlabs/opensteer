@@ -266,7 +266,11 @@ vi.mock("../account/person-avatar.js", () => ({
 vi.mock("../ui/agent-orb.js", () => ({
   AgentOrb: () => <span data-opensteer-mark />,
 }));
-vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
+vi.mock("../layout.js", () => ({
+  sidebarBottom: () => 0,
+  sidebarTop: () => 0,
+  verticalBarHead: 172,
+}));
 vi.mock("../threads/task-row.js", () => ({
   AskingDot: () => <i data-mark="asking" />,
   PlainMark: ({ row }: { row: { tone: string } }) => (

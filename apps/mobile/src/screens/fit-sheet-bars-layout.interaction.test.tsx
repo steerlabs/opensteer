@@ -38,10 +38,15 @@ vi.mock(
   "react-native-reanimated",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReanimated,
 );
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
-  useSafeAreaInsets: () => geometry.insets,
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const { createContext } = await import("react");
+  return {
+    SafeAreaInsetsContext: createContext(null),
+    useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
+    useSafeAreaInsets: () => geometry.insets,
+  };
+});
+vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => false }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
