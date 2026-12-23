@@ -158,16 +158,35 @@ export async function insertMacDeployment(
 
 /**
  * The Deployment's Connect route as its main computer publishes it once its tunnel is up: the
- * address a target fetches the archive from. Returns that origin.
+ * address a target fetches the archive from, and where a Cloud Computer's owner reaches it. Heard
+ * `at` that time. Returns that origin.
  */
 export async function publishConnectRoute(
   database: Kysely<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
   origin = `https://${deploymentId.toLowerCase().replace(/[^a-z0-9]/gu, "-")}.connect.main-computer.test.invalid`,
+  at = new Date(),
 ): Promise<string> {
+  const { authorityEnvelope } = await database
+    .selectFrom("deployments")
+    .select("authorityEnvelope")
+    .where("id", "=", deploymentId)
+    .executeTakeFirstOrThrow();
+  const { document, publicKey } = HostDiscoveryEnvelopeSchema.parse(authorityEnvelope);
+  const accessRoute = {
+    document: {
+      authority: document,
+      documentVersion: 2,
+      purpose: "opensteer-personal-access-route",
+      route: { kind: "connect", origin, generation: 1 },
+    },
+    publicKey,
+    schemaVersion: 1,
+    signature: "A".repeat(86),
+  };
   await database
     .updateTable("deploymentConnect")
-    .set({ state: "ready", origin, generation: 1, observedAt: new Date(), updatedAt: new Date() })
+    .set({ state: "ready", origin, generation: 1, accessRoute, observedAt: at, updatedAt: at })
     .where("deploymentId", "=", deploymentId)
     .execute();
   return origin;

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ModelSelectionSchema, type RunId, type ThreadId } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
+import { PersonalSettingsViewSchema } from "@opensteer/protocol";
 import { parseCaptureJsonl } from "@opensteer/shared/test-support/captureJsonl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startPersonalVertical } from "../runtime/personal-vertical.test-support.js";
@@ -63,6 +64,17 @@ integration("A released app on this Home", () => {
         },
         runTimeoutMs: 60_000,
       }));
+      // API 80 read the same settings object without the new field, ignoring unknown keys.
+      const settings = await active.api["resources.detail.get"]({ kind: "settings" });
+      if (!settings.ok || settings.data.data.kind !== "settings")
+        throw new Error("Missing settings");
+      const releasedSettings = PersonalSettingsViewSchema.unwrap().omit({ aiSetup: true });
+      const current = settings.data.data.settings;
+      expect(current?.aiSetup).toBe("done");
+      const previous = releasedSettings.parse(current);
+      expect(previous.ownerId).toBe(current?.ownerId);
+      expect(previous).not.toHaveProperty("aiSetup");
+
       const dispatch = async <Type extends string>(
         command: { readonly type: Type } & Readonly<Record<string, unknown>>,
       ) => {

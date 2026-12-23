@@ -3,8 +3,8 @@ import {
   accountCloudComputerCheckoutPath,
   accountCloudComputerWorkspacePath,
   CloudComputerSnapshotBootSchema,
-  cloudComputersDesiredPath,
-  cloudComputerLeasePath,
+  GoogleComputeDiskRefSchema,
+  GoogleComputeServerRefSchema,
   managedWorkspaceHeader,
   managedWorkspaceCheckPath,
   type CloudComputerDesired,
@@ -14,7 +14,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
-integration("shared service and a personal Linux main computer", () => {
+integration("a small Home and a personal Linux main computer", () => {
   const setup = vi.fn<NonNullable<WorkspaceProvider["setupPersonalLinux"]>>(async () => true);
   const capacity = vi.fn(async (limit: number) => limit <= 8);
   const change = vi.fn<WorkspaceProvider["change"]>(async () => {});
@@ -32,85 +32,58 @@ integration("shared service and a personal Linux main computer", () => {
       verifyPermit,
     },
   });
-  const active = () => ({
-    domain: f.config.domain,
-    appsDomain: f.config.appsDomain ?? null,
-    release: { version: f.config.release.version, images: f.config.release.images },
-  });
-  async function advertise(sharedReady = active()) {
-    const reply = await f.http({
-      method: "POST",
-      url: cloudComputerLeasePath,
-      headers: f.leaseHeaders(),
-      payload: { holder: f.lease, sharedReady },
-    });
-    expect(reply.statusCode).toBe(200);
-  }
   beforeEach(async () => {
-    expect(f.cloud.offer).toBeNull();
-    await advertise();
     await f.cloud.checkOffer();
+    expect(f.cloud.offer?.personalLinux).toBe(true);
     setup.mockClear();
     change.mockClear();
   });
-  it("admits only the current shared release after a successful pass by the current lease holder", async () => {
-    expect(f.cloud.offer?.personalLinux).toBe(true);
-    await advertise({ ...active(), domain: "obsolete.example.test" });
-    await f.cloud.checkOffer();
-    expect(f.cloud.offer).toBeNull();
-    await advertise({ ...active(), release: { ...active().release, version: "2.0.0" } });
-    await f.cloud.checkOffer();
-    expect(f.cloud.offer).toBeNull();
-    await advertise();
-    await f.cloud.checkOffer();
-    expect(f.cloud.offer?.personalLinux).toBe(true);
+  it("sells only while a controller that would build it holds the lease", async () => {
     const buyer = await f.createAccount();
-    const order = f.purchase(buyer.id);
-    f.now = new Date(f.now.getTime() + 121_000);
-    expect(await f.cloud.lease(f.lease, true)).toBe(true);
-    // A cached offer or normal VM lease renewal must not create a paid order.
-    expect(
-      (
-        await f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, {
-          requestId: order.requestId,
-          personalLinux: true,
-        })
-      ).statusCode,
-    ).toBe(503);
-    expect(f.checkout).not.toHaveBeenCalled();
-    await advertise();
-    await f.cloud.checkOffer();
-    expect(f.cloud.offer?.personalLinux).toBe(true);
+    const checkout = () =>
+      f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, {
+        requestId: f.purchase(buyer.id).requestId,
+        personalLinux: true,
+      });
     await f.cloud.giveBackLease(f.lease);
+    // Even an offer somebody still sees must not create a paid order.
+    expect((await checkout()).statusCode).toBe(503);
+    expect(f.checkout).not.toHaveBeenCalled();
+    await f.cloud.checkOffer();
+    expect(f.cloud.offer).toBeNull();
     expect(await f.cloud.lease(randomUUID(), true)).toBe(true);
     await f.cloud.checkOffer();
-    expect(f.cloud.offer).toBeNull();
+    expect(f.cloud.offer?.personalLinux).toBe(true);
+    expect((await checkout()).statusCode).toBe(200);
   });
-  function booting(computer: CloudComputerDesired, volumeId: string) {
-    return f.report(computer, {
-      phase: "booting",
+  /** What the controller names for this computer's Home: one VM and its disk each generation. */
+  const machine = (computer: CloudComputerDesired) => {
+    const name = `pcc-home-${computer.id.slice(3)}-g${computer.generation}`;
+    return {
       providerServerId: null,
+      providerServerRef: GoogleComputeServerRefSchema.parse(`${name}/7`),
+      // Nothing reaches a Home from outside: it has no address of its own.
       ipv4: null,
-      observedIdentity: null,
-      shared: { volumeId },
-    });
-  }
+    };
+  };
   async function firstBoot() {
     const { id, account } = await f.buy();
-    const computer = (await f.getDesired(id, "shared-v1"))!;
-    const volumeId = randomUUID();
-    expect((await booting(computer, volumeId)).json()).toEqual({ recorded: true });
-    const bound = (await f.getDesired(id, "shared-v1"))!;
-    expect(bound.shared?.volumeId).toBe(volumeId);
+    const computer = (await f.getDesired(id, "google"))!;
+    expect(computer.bootDiskRef).toBeNull();
+    const seen = { phase: "provisioning", observedIdentity: null, ...machine(computer) } as const;
+    expect((await f.report(computer, seen)).json()).toEqual({ recorded: true });
     const boot = CloudComputerSnapshotBootSchema.parse((await f.boot(computer)).json());
-    expect(boot.release).toEqual(bound.shared?.release);
     expect((await f.complete(computer)).statusCode).toBe(200);
     const home = f.fakeHome({ hostname: computer.hostname, boot });
     const { clientId, clientSecret } = boot.managedHome.oidc;
     const authorization = "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64");
-    const completed = (await f.getDesired(id, "shared-v1"))!;
-    expect(completed.revision).toBeGreaterThan(bound.revision);
-    const ready = () => f.report(completed, { providerServerId: null, shared: { volumeId } });
+    // The controller never asks the Home: Account tells it that this one booted, and as whom.
+    const bound = (await f.getDesired(id, "google"))!;
+    expect(bound).toMatchObject({ bootCompleted: true, observedIdentity: f.identity });
+    const disk = GoogleComputeDiskRefSchema.parse(
+      machine(bound).providerServerRef.replace(/7$/u, "9"),
+    );
+    const ready = () => f.report(bound, { ...machine(bound), bootDiskRef: disk });
     expect((await ready()).json()).toEqual({ recorded: true });
     const health = async (supports = true) => {
       const reply = await f.http({
@@ -135,10 +108,10 @@ integration("shared service and a personal Linux main computer", () => {
       bound,
       ready,
       health,
-      claim: () => f.claimer(home.fetch).runOnce(),
+      claim: () => home.claim(),
     };
   }
-  it("keeps the original named clock across checkout retries and shared controller reads", async () => {
+  it("keeps the original named clock across checkout retries and controller reads", async () => {
     const buyer = await f.createAccount();
     const order = f.purchase(buyer.id);
     const post = (timeZone: string) =>
@@ -155,10 +128,10 @@ integration("shared service and a personal Linux main computer", () => {
     expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
     const [computer] = await f.cloud.listForAccount(buyer.id);
     expect(computer).not.toHaveProperty("timeZone");
-    expect((await f.getDesired(computer!.id, "shared-v1"))?.timeZone).toBe("America/New_York");
+    expect((await f.getDesired(computer!.id, "google"))?.timeZone).toBe("America/New_York");
   });
 
-  it("closes new sales without a ready executor and requires explicit acceptance", async () => {
+  it("closes new sales without room for Linux and requires explicit acceptance", async () => {
     const buyer = await f.createAccount();
     const order = f.purchase(buyer.id);
     const post = (accepted: boolean) =>
@@ -181,61 +154,28 @@ integration("shared service and a personal Linux main computer", () => {
       { status: "preparing", personalLinux: true },
     ]);
   });
-  it("cannot allocate a dedicated VM or silently exchange a bound volume, including after suspension", async () => {
-    const { id } = await f.buy();
-    const old = await f.http({
-      method: "GET",
-      url: cloudComputersDesiredPath + "?provider=google",
-      headers: f.leaseHeaders(),
-    });
-    expect(old.statusCode).toBe(409);
-    const computer = (await f.getDesired(id, "shared-v1"))!;
-    expect(computer.shared?.volumeId).toBeNull();
-    expect(await f.cloud.check(id, { operation: "create", revision: computer.revision })).toBe(
-      false,
-    );
-    const guard = {
-      operation: "shared",
-      revision: computer.revision,
-      generation: computer.generation,
-      volumeId: null,
-    } as const;
-    expect(await f.cloud.check(id, guard)).toBe(true);
-    expect((await f.report(computer, { phase: "booting", observedIdentity: null })).json()).toEqual(
-      { recorded: false },
-    );
-    const volumeId = randomUUID();
-    expect((await booting(computer, volumeId)).json()).toEqual({ recorded: true });
-    expect(await f.cloud.check(id, guard)).toBe(false);
-    expect(await f.cloud.check(id, { ...guard, volumeId })).toBe(true);
-    expect((await booting(computer, randomUUID())).json()).toEqual({ recorded: false });
+  it("turns both machines off with a suspension, and names nothing to erase", async () => {
+    const { id, bound } = await firstBoot();
     await f.cloud.mutate(id, "suspend");
-    expect(await f.cloud.check(id, { ...guard, volumeId })).toBe(false);
-    const suspended = (await f.getDesired(id, "shared-v1"))!;
-    expect(suspended.bootstrapToken).toBeUndefined();
-    expect(suspended.shared?.volumeId).toBe(volumeId);
-    expect(
-      (
-        await f.report(suspended, {
-          phase: "suspended",
-          providerServerId: null,
-          ipv4: null,
-          observedIdentity: null,
-          shared: { volumeId },
-        })
-      ).json(),
-    ).toEqual({ recorded: true });
+    const suspended = (await f.getDesired(id, "google"))!;
+    expect(suspended).toMatchObject({
+      state: "suspended",
+      generation: bound.generation,
+      providerServerRef: machine(bound).providerServerRef,
+    });
+    const off = { phase: "suspended", observedIdentity: null, ...machine(suspended) } as const;
+    expect((await f.report(suspended, off)).json()).toEqual({ recorded: true });
   });
   it.each(["claim", "health"])(
     "admits exactly one Linux machine with %s arriving first",
     async (first) => {
       const { account, bound, id, health, claim, ready, authorization } = await firstBoot();
       await health(false);
-      if (first === "claim") expect(await claim()).toBe(1);
+      if (first === "claim") expect(await claim()).toBe(true);
       else await health();
       expect(setup).not.toHaveBeenCalled();
       if (first === "claim") await Promise.all([health(), health()]);
-      else expect(await claim()).toBe(1);
+      else expect(await claim()).toBe(true);
       await Promise.all([ready(), health(), ready()]);
       expect(setup).toHaveBeenCalledExactlyOnceWith(expect.anything(), id);
       expect(await f.cloud.show(id)).toMatchObject({ personalLinux: true, status: "ready" });
@@ -255,7 +195,7 @@ integration("shared service and a personal Linux main computer", () => {
   );
   it("retries a capacity refusal without side effects on reads, suspension or a manual first change", async () => {
     const { account, id, health, claim, ready } = await firstBoot();
-    expect(await claim()).toBe(1);
+    expect(await claim()).toBe(true);
     setup.mockResolvedValueOnce(false);
     await health();
     await f.cloud.show(id);
@@ -278,7 +218,7 @@ integration("shared service and a personal Linux main computer", () => {
 
   it("requires the provider to verify the computer’s enrollment permit", async () => {
     const { id, account, bound, authorization, claim, health } = await firstBoot();
-    expect(await claim()).toBe(1);
+    expect(await claim()).toBe(true);
     await health();
     const requestId = randomUUID();
     const check = () =>

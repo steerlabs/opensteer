@@ -1038,7 +1038,13 @@ svg.icon {
   }
 }
 
-:is(.hero__suggestion, .surface-chip, .computer-now__stop, .dictation-keep):active:not(:disabled) {
+:is(
+    .hero__suggestion,
+    .surface-chip,
+    .reply-places,
+    .computer-now__stop,
+    .dictation-keep
+  ):active:not(:disabled) {
   box-shadow: none;
   transform: scale(0.97);
 }

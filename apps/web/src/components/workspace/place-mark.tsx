@@ -8,14 +8,17 @@ import { SiteMark } from "../site-mark.js";
 /**
  * A place's mark at 16px: the site's own icon, the app's mark, or the phone
  * or published app's glyph. Site icons are read once per session and reference, on demand,
- * and kept: a row scrolled away and back shows its icon at once.
+ * and kept: a row scrolled away and back shows its icon at once. `name` puts its initial, rather
+ * than the globe, where a site has no icon.
  */
 export const PlaceMark = memo(function PlaceMark({
   hostClient,
   icon,
+  name,
 }: {
-  readonly hostClient: HostClient;
+  readonly hostClient: HostClient | null;
   readonly icon: PlaceItem["icon"];
+  readonly name?: string;
 }) {
   if (icon.kind === "opensteer-app") {
     return (
@@ -43,7 +46,17 @@ export const PlaceMark = memo(function PlaceMark({
   }
   return (
     <span aria-hidden className="place-mark">
-      <SiteIcon hostClient={hostClient} iconRef={icon.ref} tabId={icon.tabId ?? null} />
+      {hostClient ? (
+        <SiteIcon
+          hostClient={hostClient}
+          iconRef={icon.ref}
+          name={name}
+          tabId={icon.tabId ?? null}
+          url={icon.url}
+        />
+      ) : (
+        <SiteMark favicon={null} name={name} />
+      )}
     </span>
   );
 });
@@ -51,11 +64,15 @@ export const PlaceMark = memo(function PlaceMark({
 function SiteIcon({
   hostClient,
   iconRef,
+  name,
   tabId,
+  url,
 }: {
   readonly hostClient: HostClient;
   readonly iconRef: string | null;
+  readonly name: string | undefined;
   readonly tabId: string | null;
+  readonly url: string | null;
 }) {
-  return <SiteMark favicon={useTabIcon(hostClient, tabId, iconRef)} />;
+  return <SiteMark favicon={useTabIcon(hostClient, tabId, iconRef, url)} name={name} />;
 }

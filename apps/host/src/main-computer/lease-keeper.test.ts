@@ -52,7 +52,7 @@ function keeper(
   const clock = input.clock ?? new ManualLeaseClock();
   const events: string[] = [];
   const errors: unknown[] = [];
-  const waiting: { readonly computerId: string; readonly name: string }[] = [];
+  const waiting: ({ readonly computerId: string; readonly name: string } | null)[] = [];
   const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
     state,
@@ -125,6 +125,33 @@ describe("MainComputerLeaseKeeper", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("tells the Account that only the lease holds a Cloud Computer's work, and when that changes", async () => {
+    const mac = keeper();
+    await mac.keeper.start();
+    expect(mac.account.leases.at(-1)).not.toHaveProperty("workReady");
+    mac.keeper.close();
+
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    state.row!.restoreId = "5b0c4c1e-0000-4000-8000-000000000001";
+    const cloud = keeper({ kind: "cloud-computer", state });
+    await cloud.keeper.start();
+    // Restored, its owner has not resumed work: it has its lease and says nothing more.
+    expect(cloud.account.leases.at(-1)).not.toHaveProperty("workReady");
+    // The owner resumes while a renewal is on its way: the next one follows within seconds.
+    const lease = cloud.account.lease.bind(cloud.account);
+    cloud.account.lease = async (request) => {
+      state.row!.restoreId = null;
+      return lease(request);
+    };
+    const asked = cloud.account.leases.length;
+    await cloud.keeper.renewNow();
+    await vi.advanceTimersByTimeAsync(clockCheckMs);
+    expect(cloud.account.leases).toHaveLength(asked + 2);
+    expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    cloud.keeper.close();
   });
 
   it("names a computer with no name of its own by what it is, never as a main computer", async () => {
@@ -699,11 +726,13 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
-  it("forwards a waitingCloudComputer hint from the Account's lease answer", async () => {
+  it("says with each lease answer which Cloud Computer is ready, or that none is", async () => {
     const { account, keeper: lease, waiting } = keeper();
     account.waitingCloudComputer = { computerId: "cc_bought", name: "Cloud Computer" };
     await lease.start();
-    expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }]);
+    account.waitingCloudComputer = undefined;
+    await lease.renewNow();
+    expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }, null]);
     lease.close();
   });
 

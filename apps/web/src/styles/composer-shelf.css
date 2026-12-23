@@ -222,10 +222,8 @@
   box-shadow: none;
 }
 
-.shelf-piece__well .place-mark,
-.shelf-piece__well .place-mark .site-mark {
-  width: 20px;
-  height: 20px;
+.shelf-piece__well .place-mark {
+  --mark: 20px;
 }
 
 .shelf-piece__well .place-mark--glyph svg {
@@ -233,10 +231,8 @@
   height: 18px;
 }
 
-.shelf-piece__well--bare .place-mark,
-.shelf-piece__well--bare .place-mark .computer-use__app-mark {
-  width: var(--shelf-well);
-  height: var(--shelf-well);
+.shelf-piece__well--bare .place-mark {
+  --mark: var(--shelf-well);
 }
 
 .shelf-piece__well--bare .place-mark .computer-use__app-mark {

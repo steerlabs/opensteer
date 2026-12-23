@@ -154,10 +154,17 @@ export function opensteerDestination(
 ): OpensteerDestination {
   const [only] = opensteers;
   if (opensteers.length > 1) return { kind: "choose", opensteers };
-  if (only)
-    return "open" in only.reach
-      ? { kind: "open", opensteer: only }
+  if (only) {
+    if ("open" in only.reach) return { kind: "open", opensteer: only };
+    // Claimed, and not heard at its address yet: it is still starting.
+    const starting = computers?.find(
+      (candidate): candidate is Extract<CloudComputerView, { status: "preparing" }> =>
+        candidate.status === "preparing" && candidate.deploymentId === only.entry.id,
+    );
+    return starting
+      ? { kind: "cloud-setup", computer: starting }
       : { kind: "cant-open", opensteer: only };
+  }
   // No Opensteer yet: one being set up on a Cloud Computer says where it stands.
   const computer = computers?.find((candidate) => candidate.status !== "deleted");
   if (!computer) return { kind: "where" };

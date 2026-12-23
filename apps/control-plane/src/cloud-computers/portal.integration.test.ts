@@ -14,6 +14,10 @@ import {
 import { escapeHtml } from "@opensteer/shared/browserPage";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import {
+  insertMacDeployment,
+  publishConnectRoute,
+} from "../main-computer/main-computer.test-support.js";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
@@ -54,8 +58,6 @@ const config = loadCloudComputerConfig({
       ),
     ),
   }),
-  OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL:
-    "https://releases.example.test/managed/stable.json",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
@@ -172,11 +174,7 @@ integration("Cloud Computer website pages", () => {
     setupPersonalLinux.mockClear();
     delete offer.personalLinux;
     delete offer.snapshotCapacity;
-    await cloud.lease("00000000-0000-4000-8000-000000000001", true, {
-      domain: config.domain,
-      appsDomain: config.appsDomain ?? null,
-      release: { version: config.release.version, images: config.release.images },
-    });
+    await cloud.lease("00000000-0000-4000-8000-000000000001", true);
     await cloud.checkOffer();
     await cloud.addBackupTarget({
       endpoint: "https://s3.example.test",
@@ -349,12 +347,7 @@ integration("Cloud Computer website pages", () => {
     ).toEqual({ timeZone: null });
     expect(setupPersonalLinux).not.toHaveBeenCalled();
     const id = computer!.id;
-    const now = new Date();
-    await database
-      .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
-      .where("id", "=", id)
-      .execute();
+    await heardHome(id, person.id);
     workspaces.set(id, {
       state: "available",
       device: "available",
@@ -402,6 +395,13 @@ integration("Cloud Computer website pages", () => {
       expect(status.body).toContain(cloudWords("cloud.plan.restart"));
       const checkout = await page(path, person);
       expect(checkout.body).toContain(`name="renew" value="${id}"`);
+      expect(checkout.body).toContain(cloudWords("cloud.plan.restartDetail"));
+      // One that Opensteer moved off says before the button that it moves back.
+      const left = (leftAt: Date | null) =>
+        database.updateTable("cloudComputers").set({ leftAt }).where("id", "=", id).execute();
+      await left(new Date());
+      expect((await page(path, person)).body).toContain(cloudWords("cloud.plan.restartReturns"));
+      await left(null);
       expect(checkout.body).not.toContain('type="checkbox"');
       expect(checkout.body).not.toContain('name="timeZone"');
       expect(checkout.body.includes('name="personalLinux"')).toBe(personal);
@@ -434,13 +434,7 @@ integration("Cloud Computer website pages", () => {
     expect((await post(path, owner, stop, { origin: publicOrigin.origin })).status).toBe(403);
     expect((await post(path, other, stop)).status).toBe(404);
     expect((await post(path, owner, stop)).status).toBe(409); // Preparing Home.
-    const now = new Date();
-    const { generation } = await database
-      .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
-      .where("id", "=", id)
-      .returning("generation")
-      .executeTakeFirstOrThrow();
+    const { generation, now } = await heardHome(id, owner.id);
     await database
       .insertInto("cloudComputerHealth")
       .values({ computerId: id, receivedAt: now, workspaceGeneration: generation, report: "{}" })
@@ -584,6 +578,26 @@ integration("Cloud Computer website pages", () => {
     const id = /name="requestId" value="([^"]+)"/u.exec(html)?.[1];
     if (!id) throw new Error("Missing checkout form");
     return id;
+  }
+
+  /** The computer's Home booted, took this owner and was heard on its route. */
+  async function heardHome(id: CloudComputerId, owner: ControlPlaneAccountId) {
+    const now = new Date();
+    const { host } = await insertMacDeployment(database, owner);
+    await publishConnectRoute(database, host.deploymentId);
+    const { generation } = await database
+      .updateTable("cloudComputers")
+      .set({
+        phase: "ready",
+        bootstrapReceiptAt: now,
+        bootCompletedAt: now,
+        deploymentId: host.deploymentId,
+        hostKeyFingerprint: host.fingerprint,
+      })
+      .where("id", "=", id)
+      .returning("generation")
+      .executeTakeFirstOrThrow();
+    return { generation, now };
   }
 
   async function complete(accountId: ControlPlaneAccountId, requestId: string) {

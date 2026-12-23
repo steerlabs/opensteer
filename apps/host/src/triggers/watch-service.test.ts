@@ -173,6 +173,44 @@ describe("WatchService", () => {
       await service.close();
     }
   });
+  it("settles once the computer ended what is no longer desired and its report is kept", async () => {
+    const fixture = watchFixture();
+    const kept = Promise.withResolvers<void>();
+    const service: WatchService = new WatchService(
+      options(fixture, {
+        reconcileWatches: async () => {
+          // A Runner reports the end before it answers, and nothing waits for that report here.
+          void service.applyStatus(fixture.identity, {
+            type: "runner.watch-status",
+            activationId: fixture.context.activation.id,
+            executionGeneration: 3,
+            observed: "stopped",
+            restartCount: 0,
+            healthySince: null,
+            lastError: null,
+            lastExitCode: null,
+            stderrTail: "",
+            stdoutTail: "",
+          });
+        },
+        applyWatchStatus: async () => {
+          await kept.promise;
+          return { activation: { ...fixture.context.activation, desired: "stopped" } };
+        },
+      }),
+    );
+    try {
+      const settled = vi.fn();
+      const settling = service.settle().then(settled);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      kept.resolve();
+      await settling;
+    } finally {
+      kept.resolve();
+      await service.close();
+    }
+  });
   it("serializes repeated reconciliation so the latest live Runner identity is used", async () => {
     const fixture = watchFixture();
     let identity = fixture.identity;

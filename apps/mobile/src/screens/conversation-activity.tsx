@@ -23,11 +23,8 @@ import { ScrollView, StyleSheet, View } from "react-native";
 import { useOpenPlace } from "../tabs/viewer-open.js";
 import { color, space } from "../theme.js";
 import { TranscriptHostClientContext } from "../thread/attachment-views.js";
-import {
-  ReplySurfaces,
-  TranscriptSurfacesContext,
-  type TranscriptSurfaces,
-} from "../thread/surface-chips.js";
+import { PlaceRow, placeRowInset } from "../thread/place-row.js";
+import { useReplyPlaces, type ReplyTurn } from "../thread/reply-places.js";
 import { ConversationSteps } from "../thread/transcript.js";
 import { AgentEngine, threadEngine } from "../thread/agent-mark.js";
 import { AgentGround } from "../thread/agent-ground.js";
@@ -195,14 +192,6 @@ function ReplyActivity(props: {
   const memory = useRef(new Map<string, boolean>()).current;
   const leave = useCallback(() => navigation.goBack(), [navigation]);
   const openPlace = useOpenPlace(deploymentId, threadId, leave);
-  const surfaces = useMemo<TranscriptSurfaces>(
-    () => ({
-      hostClient,
-      threadId,
-      open: (destination: TabDestination) => openPlace(destination),
-    }),
-    [hostClient, openPlace, threadId],
-  );
 
   // Not among what this phone holds, and nothing can be read to find it until it reconnects.
   if (activity === null && !synchronized && !ready)
@@ -263,9 +252,7 @@ function ReplyActivity(props: {
                         : formatClockTime(activity.reply.createdAt)
                   }
                 >
-                  <TranscriptSurfacesContext.Provider value={surfaces}>
-                    <ReplySurfaces turn={activity.turn} turnKey={activity.key} />
-                  </TranscriptSurfacesContext.Provider>
+                  <UsedPlaces hostClient={hostClient} onOpen={openPlace} turn={activity.turn} />
                   {activity.steps.length === 0 ? (
                     <AppText role="secondary" tone="muted">
                       {activity.live ? "Nothing yet." : "Opensteer answered without any steps."}
@@ -287,6 +274,27 @@ function ReplyActivity(props: {
         </AgentEngine>
       </TaskScopeContext>
     </TranscriptImageContext>
+  );
+}
+
+/** What the reply used, listed here rather than behind its pill: this is already a sheet. */
+function UsedPlaces(props: {
+  readonly hostClient: HostClient;
+  readonly onOpen: (destination: TabDestination) => void;
+  readonly turn: ReplyTurn;
+}): ReactNode {
+  const places = useReplyPlaces(props.hostClient, props.turn);
+  return places.length === 0 ? null : (
+    <View style={styles.places}>
+      {places.map((place) => (
+        <PlaceRow
+          hostClient={props.hostClient}
+          key={place.key}
+          onOpen={props.onOpen}
+          place={place}
+        />
+      ))}
+    </View>
   );
 }
 
@@ -338,6 +346,7 @@ function Unavailable(props: { readonly detail: string }): ReactNode {
 
 const styles = StyleSheet.create({
   content: { gap: space[16], paddingTop: space[8] },
+  places: { marginHorizontal: -placeRowInset },
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
   unavailable: { flex: 1, justifyContent: "center", padding: space[24] },
 });

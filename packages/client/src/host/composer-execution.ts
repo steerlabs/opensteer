@@ -240,6 +240,8 @@ export function executionChangeLabel(change: RunExecutionChange): string {
     ]
       .filter(Boolean)
       .join(" · ");
+  if (change.toMainComputer)
+    return "This task moved to your main computer and goes on with its messages so far";
   const { from, to } = change;
   if (from && to && from !== to) return `${harnessDriverLabel(from)} to ${harnessDriverLabel(to)}`;
   const engine = to ?? from;

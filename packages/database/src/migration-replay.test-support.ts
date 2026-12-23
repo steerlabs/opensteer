@@ -30,8 +30,10 @@ import {
   requestReceiptsMigrationName,
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
+  workFollowsMainComputerMigrationName,
   providerCatalogV2MigrationName,
   messageExecutionMigrationName,
+  aiSetupMigrationName,
   extraModelsMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
@@ -225,6 +227,8 @@ const fixtureSchemaMigrations = new Set<string>([
   backgroundWorkMigrationName,
   taskListMigrationName,
   "0256_task_history",
+  workFollowsMainComputerMigrationName,
+  aiSetupMigrationName,
 ]);
 
 export async function initializePluginHistory(

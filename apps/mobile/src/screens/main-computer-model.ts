@@ -1,4 +1,8 @@
-import { mainComputerHold, mainComputerWords } from "@opensteer/client/computers";
+import {
+  mainComputerHold,
+  mainComputerWords,
+  waitingCloudComputer,
+} from "@opensteer/client/computers";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
@@ -58,6 +62,17 @@ export function mainComputerRows(input: {
     ];
   return [
     input.computer,
+    ...(waitingCloudComputer(input.status)
+      ? [
+          {
+            key: "main-cloud-ready",
+            kind: "status" as const,
+            tone: "neutral" as const,
+            label: mainComputerWords("ready.title"),
+            detail: mainComputerWords("ready.detail"),
+          },
+        ]
+      : []),
     // Only a main computer the Opensteer account manages can change: the Home says so by
     // publishing its status.
     ...(input.status

@@ -1,0 +1,16 @@
+# A Home whose main computer is this machine: the Host enrolls the Runner beside it with this token.
+# The secrets are listed whole, here and in compose.personal-linux.yaml: they differ by that token.
+services:
+  host:
+    environment:
+      OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE: /run/secrets/main_token
+    secrets:
+      [
+        database_url,
+        auth_secret,
+        setup_digest,
+        main_token,
+        messaging_token,
+        environment_id,
+        oidc_client_secret,
+      ]

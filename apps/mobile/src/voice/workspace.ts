@@ -196,6 +196,7 @@ export function workspaceView(input: MobileWorkspace | null): WorkspaceView {
           "ThreadFind",
           "ConversationActivity",
           "MessageHistory",
+          "ReplyPlaces",
           "ThreadStep",
           "FileViewer",
           "RunningNow",

@@ -1432,7 +1432,11 @@ export const BrowserTabIconInputSchema = z.union([
   z.strictObject({ tabId: BrowserSurfaceIdSchema, iconRef: BrowserTabIconRefSchema }),
   z.strictObject({ sessionId: BrowserSessionIdSchema, iconRef: BrowserTabIconRefSchema }),
 ]);
-export const BrowserTabIconResultSchema = z.object({ favicon: BrowserFaviconSchema.nullable() });
+export const BrowserTabIconResultSchema = z.object({
+  favicon: BrowserFaviconSchema.nullable(),
+  /** The site of the page that showed it (`browserPageSite`); absent from an earlier Home. */
+  site: z.string().max(2048).optional(),
+});
 export type BrowserTabIconInput = z.infer<typeof BrowserTabIconInputSchema>;
 export type BrowserTabIconResult = z.infer<typeof BrowserTabIconResultSchema>;
 

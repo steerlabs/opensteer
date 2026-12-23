@@ -151,6 +151,7 @@ export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   quietTaskDays: QuietTaskDaysSchema,
   /** In the order they stand in the person's list, top first. */
   taskGroups: z.array(TaskGroupViewSchema.omit({ orderKey: true, pinned: true })),
+  aiSetup: z.enum(["due", "done"]).nullable(),
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   usageLimitRecovery: UsageLimitRecoveryPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */

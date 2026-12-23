@@ -224,8 +224,8 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
+  removeProfileTabs,
   resumeAfterRestore,
-  recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
   AttachmentStore,
@@ -285,7 +285,7 @@ import {
   managedWorkspaceEnrollment,
 } from "../identity/managed-workspace.js";
 import { ComputerWakes } from "../identity/computer-wakes.js";
-import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
+import { ManagedHomeClaimer, ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
 import { ManagedConnector } from "../access/managed-connector.js";
@@ -360,6 +360,7 @@ import {
   type NotificationPublicationTarget,
 } from "../notifications/notification-publication-client.js";
 import { createHostServer } from "../server.js";
+import { FollowingWork } from "../main-computer/following-work.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
@@ -616,6 +617,8 @@ export interface HostRuntimeOptions {
   readonly phoneUpdateRelease?: () => AgentPhoneUpdateRelease | null;
   readonly accountControlFetch?: typeof globalThis.fetch;
   readonly accountDirectoryFetch?: typeof globalThis.fetch;
+  /** The first wait before a Cloud Computer's Home asks for its claim again; tests shorten it. */
+  readonly managedClaimRetryMs?: number;
   /** Where a Cloud Computer's Host finds `cloudflared`; tests point it at a stand-in. */
   readonly managedConnectorBinary?: string;
   /**
@@ -710,6 +713,7 @@ export async function createHostRuntime(
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
   let memoryProvisioning: MemoryPassService | undefined;
+  let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
@@ -734,6 +738,7 @@ export async function createHostRuntime(
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
   let managedConnector: ManagedConnector | undefined;
+  let managedClaimer: ManagedHomeClaimer | undefined;
   let mainComputerChange: MainComputerChange | undefined;
   let exportCredentialKey: Buffer | undefined;
   try {
@@ -2611,6 +2616,7 @@ export async function createHostRuntime(
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
       memoryProvisioning?.observe(reaction);
+      followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
@@ -3069,6 +3075,8 @@ export async function createHostRuntime(
       for (const old of previous) {
         await store.failActiveBrowserSessions("hosted:" + old.hostedBrowserId);
         await commitPersonalMutation(database, async (tx, mutation) => {
+          // Its pages went with it: a tab left in the list could never open again.
+          await removeProfileTabs(tx, ownerId, old.id);
           await tx
             .updateTable("browserProfiles")
             .set({ archivedAt: new Date() })
@@ -4160,6 +4168,7 @@ export async function createHostRuntime(
                 catalogConvergence?.wake();
               }
               memoryProvisioning?.wake();
+              followingWork?.wake();
               wakeDefaults();
             }
           },
@@ -4819,6 +4828,13 @@ export async function createHostRuntime(
       placeContext,
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
+    });
+    const movedWork = new FollowingWork({
+      store,
+      connectedBoot: (environmentId) =>
+        runners.identityForEnvironment(environmentId)?.bootId ?? null,
+      onError: (error) =>
+        app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
     const memoryPasses = new MemoryPassService({
       store,
@@ -5514,6 +5530,7 @@ export async function createHostRuntime(
               },
             }
           : {}),
+        continueOnMainComputer: (ownerId, threadId) => movedWork.continueTask(ownerId, threadId),
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -5531,8 +5548,10 @@ export async function createHostRuntime(
         ...(config.mainComputer
           ? {
               mainComputer: {
-                startChange: (target) => mainComputerReady(mainComputerChange).start(target),
+                startChange: (target, press) =>
+                  mainComputerReady(mainComputerChange).start(target, press),
                 cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
                 renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
               },
@@ -5652,7 +5671,6 @@ export async function createHostRuntime(
         ...(managedWorkspace ? { managedWorkspace } : {}),
         ...(managedHomeClaim && config.managedHome
           ? {
-              managedHomeClaim,
               enrollManagedWorkspace: managedWorkspaceEnrollment({
                 ...config.managedHome,
                 ...(config.managedHome.personalLinux
@@ -5833,6 +5851,8 @@ export async function createHostRuntime(
     void ui.wake();
     memoryPasses.wake();
     await memoryPasses.idle();
+    followingWork = movedWork;
+    movedWork.wake();
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
@@ -5880,8 +5900,9 @@ export async function createHostRuntime(
       inFlight: () => readHomeWorkInFlight(database),
       commandsRunning: () => sealedHome.running(),
       fence: (sealed) => sealedHome.fence(sealed),
+      // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
-        await watchService?.deploymentChanged().catch((error: unknown) => {
+        await watchService?.settle().catch((error: unknown) => {
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },
@@ -5946,7 +5967,6 @@ export async function createHostRuntime(
           renewLease: async () => {
             await leaseKeeper?.renewNow();
           },
-          recordAutomaticMoveAudit: (target) => recordCloudComputerAutoMoveAudit(database, target),
           onError: reportMainComputerError("Moving Opensteer to another computer hit a problem"),
         })
       : undefined;
@@ -5993,13 +6013,14 @@ export async function createHostRuntime(
             );
             // Nobody reaches this computer at Opensteer's address any more.
             void managedConnector?.close();
+            managedClaimer?.close();
             stopWorkConnections();
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onWaitingCloudComputer: (computer) => {
-            void mainComputerChange
-              ?.startAutomaticCloudComputerMove(computer)
-              .catch(reportMainComputerError("Auto-moving Opensteer to the Cloud Computer failed"));
+            void mainComputerState
+              .recordWaitingCloudComputer(computer?.computerId ?? null)
+              .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })
@@ -6045,6 +6066,20 @@ export async function createHostRuntime(
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
         : undefined;
+    managedClaimer =
+      managedHomeClaim && config.managedHome
+        ? new ManagedHomeClaimer({
+            service: managedHomeClaim,
+            authorityEnvelope: discoveryEnvelope,
+            managed: config.managedHome,
+            ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+            ...(options.managedClaimRetryMs === undefined
+              ? {}
+              : { retryMs: options.managedClaimRetryMs }),
+            onError: (error) =>
+              app.log.warn({ err: error }, "This Cloud Computer is not claimed for its owner yet"),
+          })
+        : undefined;
     // A move's archive stays only while that move is open here.
     await removeTransferArchivesExcept(
       dataDirectory,
@@ -6057,6 +6092,7 @@ export async function createHostRuntime(
     if (!leaseKeeper?.superseded) {
       await mainComputerChange?.resume();
       managedConnector?.start();
+      managedClaimer?.start();
     }
     coordinator.start();
     continuations.start();
@@ -6227,6 +6263,7 @@ export async function createHostRuntime(
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
         deviceAskReconciler?.close();
+        managedClaimer?.close();
         await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
         await step("temporary computers", () => temporaryComputers.close());
@@ -6286,6 +6323,7 @@ export async function createHostRuntime(
         await step("admission", () => admission.close());
         await step("Run finishes", () => finishLoop?.close());
         await step("task result returns", () => assignmentReturns?.close());
+        await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
         await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
@@ -6322,6 +6360,7 @@ export async function createHostRuntime(
     exportCredentialKey = undefined;
     leaseKeeper?.close();
     deviceAskReconciler?.close();
+    managedClaimer?.close();
     await managedConnector?.close();
     mainComputerChange?.close();
     await closeTemporaryComputers?.();

@@ -63,6 +63,7 @@ export class AdministrationToolHandlers {
       quietTaskDays,
       taskGroups,
       usageLimitRecovery: settings?.usageLimitRecovery ?? defaultUsageLimitRecoveryPolicy,
+      aiSetup: settings?.aiSetup ?? null,
       idleCompactionPolicy: settings?.idleCompactionPolicy ?? defaultIdleCompactionPolicy,
     });
   }

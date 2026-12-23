@@ -208,11 +208,23 @@ export const backgroundWorkMigrationName = "0254_background_work";
 export const taskListMigrationName = "0255_task_list";
 import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migration.js";
 export { extraModelsMigrationName };
+import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
+export { aiSetupMigrationName };
 import {
   applyWaitingCountContract,
   waitingCountContractMigrationName,
 } from "./waiting-count-contract-migration.js";
 export { waitingCountContractMigrationName };
+import {
+  applyWorkFollowsMainComputer,
+  workFollowsMainComputerMigrationName,
+} from "./work-follows-main-computer-migration.js";
+export { workFollowsMainComputerMigrationName };
+import {
+  applyWaitingCloudComputer,
+  waitingCloudComputerMigrationName,
+} from "./waiting-cloud-computer-migration.js";
+export { waitingCloudComputerMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1975,6 +1987,9 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [workFollowsMainComputerMigrationName]: { up: applyWorkFollowsMainComputer },
+              [waitingCloudComputerMigrationName]: { up: applyWaitingCloudComputer },
+              [aiSetupMigrationName]: { up: applyAiSetup },
             }
           : {}),
       };

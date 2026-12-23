@@ -1,6 +1,6 @@
 import type { PluginSource } from "@opensteer/client/access";
 import { cloudComputerCopy } from "@opensteer/client/computers";
-import { connectedAgentsCopy } from "@opensteer/client/host";
+import { connectedAgentsCopy, type NamedPlace } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
@@ -36,7 +36,7 @@ import type { YourNameParams } from "./screens/your-name.js";
 import { SidebarShell } from "./sidebar/sidebar-shell.js";
 import { color } from "./theme.js";
 import type { FileViewerParams } from "./thread/file-viewer.js";
-import { SheetWindowTop } from "./ui/fit-sheet.js";
+import { SheetWindow } from "./ui/fit-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
 import { duration } from "./ui/motion.js";
 import { Pane } from "./ui/pane.js";
@@ -240,9 +240,9 @@ function ScreenLayout(props: {
   readonly route: { readonly key: string; readonly params?: unknown };
 }) {
   const focused = useIsFocused();
-  // The window's top inset, read here outside the sheet's own pane, for a sheet that fits its
+  // The window's insets, read here outside the sheet's own pane, for a sheet that fits its
   // contents to grow no further than the window lets it (`useFitSheetHeight`).
-  const windowTop = useSafeAreaInsets().top;
+  const window = useSafeAreaInsets();
   const content = (
     <WorkspaceRoute value={props.route.key}>
       <RouteReferences route={props.route}>{props.children}</RouteReferences>
@@ -251,9 +251,9 @@ function ScreenLayout(props: {
   return (
     <>
       {props.modal ? (
-        <SheetWindowTop.Provider value={windowTop}>
+        <SheetWindow.Provider value={window}>
           <Pane>{content}</Pane>
-        </SheetWindowTop.Provider>
+        </SheetWindow.Provider>
       ) : (
         content
       )}
@@ -645,6 +645,16 @@ const RootStack = createNativeStackNavigator({
       ),
       options: sheet("MessageHistory", "Edit history", "fit"),
     },
+    // The pages, apps and phones a finished reply used, from the pill under it.
+    // It is as tall as its list, so the reply stays in view.
+    ReplyPlaces: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/reply-places.js") as typeof import("./screens/reply-places.js"))
+            .ReplyPlacesScreen,
+      ),
+      options: sheet("ReplyPlaces", "Pages", "fit"),
+    },
     // Running now: what works for a conversation at this moment, from the
     // capsule over its composer. It opens part-way so the conversation stays
     // in view; a row opens over the conversation.
@@ -954,7 +964,24 @@ const RootStack = createNativeStackNavigator({
           (require("./screens/setup-ai.js") as typeof import("./screens/setup-ai.js"))
             .SetupAiScreen,
       ),
-      options: flow("SetupAi", "Your AI", "done"),
+      options: ({ route, navigation }) =>
+        route.params && "add" in route.params && route.params.add
+          ? flow("SetupAi", "Add an AI", "done")({ navigation })
+          : {
+              presentation: screenPresentations.SetupAi,
+              title: "",
+              // Skip is the one way out; Android would stand a Back arrow beside it.
+              headerBackVisible: false,
+              ...headerActions({
+                right: {
+                  label: "Skip",
+                  // A second tap as this closes would go back from what is under it.
+                  onPress: () => {
+                    if (navigation.isFocused()) navigation.goBack();
+                  },
+                },
+              }),
+            },
     },
     // "Can't wake it?" under a computer that's asleep: what to try, as tall as what it says, over
     // the Welcome or the screen that can't reach it.
@@ -1097,6 +1124,11 @@ type OpensteerRootParamList = {
   readonly MessageHistory: {
     readonly deploymentId: string;
     readonly messageId: string;
+    readonly threadId: string;
+  };
+  readonly ReplyPlaces: {
+    readonly deploymentId: string;
+    readonly places: readonly NamedPlace[];
     readonly threadId: string;
   };
   readonly Subagent: {

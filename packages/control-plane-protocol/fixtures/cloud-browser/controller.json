@@ -143,6 +143,26 @@
       "answer": {"error":"unavailable"}
     },
     {
+      "path": "/endpoint/read", "status": 200,
+      "body": {"endpointId":"px-secure"},
+      "answer": {"endpoint":{"requiresCleartextAuth":false,"allowCleartextAuth":false}}
+    },
+    {
+      "path": "/endpoint/read", "status": 200,
+      "body": {"endpointId":"px-plain"},
+      "answer": {"endpoint":{"requiresCleartextAuth":true,"allowCleartextAuth":true}}
+    },
+    {
+      "path": "/endpoint/read", "status": 200,
+      "body": {"endpointId":"px-absent"},
+      "answer": {"endpoint":null}
+    },
+    {
+      "path": "/endpoint/read", "status": 400,
+      "body": {},
+      "answer": {"error":"bad request"}
+    },
+    {
       "path": "/exit/read", "status": 200,
       "body": {"browser":"b1"},
       "answer": {"exit":null,"version":0,"applied":null,"appliedVersion":null,"generation":null,"switching":false,"waiting":null,"unconfirmed":false,"verified":false,"expiresAt":null}

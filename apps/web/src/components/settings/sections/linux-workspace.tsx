@@ -102,7 +102,8 @@ export function LinuxWorkspaceSettings({
   useEffect(() => {
     if (linking && (!canLink || linking !== device)) setLinking(undefined);
   }, [linking, canLink, device]);
-  const needKey = setup && !canLink;
+  // Nothing reaches a personal Linux computer from outside, so no key can open it.
+  const needKey = setup && !canLink && !personalLinux;
   const reconnect = device === "offline";
   const stop = (
     <button
@@ -318,7 +319,7 @@ export function LinuxWorkspaceSettings({
           }
         />
       ))}
-      {needKey || adding ? (
+      {personalLinux ? null : needKey || adding ? (
         <form
           className="card__form linux-workspace-key"
           onKeyDown={(event) => {

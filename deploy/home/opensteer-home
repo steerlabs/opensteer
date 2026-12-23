@@ -165,7 +165,7 @@ case "${1:-}" in
     # update --retry: one more try of a release that failed its check here (a timer never retries).
     retry_failed=false
     if [[ $1 == update && ${2:-} == --retry ]]; then retry_failed=true; set -- update "${@:3}"; fi
-    if [[ -f "$home_dir/managed" && $# != 1 ]]; then fail 'Managed Homes update only from the Account feed.'; fi
+    if [[ -f "$home_dir/managed" && $# != 1 ]]; then fail 'Managed Homes update only to the release their Opensteer account names.'; fi
     lock_release
     if [[ -f "$home_dir/superseded" ]]; then
       echo 'This Home moved to another computer; skipping update.'

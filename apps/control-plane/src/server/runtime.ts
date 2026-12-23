@@ -3,7 +3,7 @@ import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
-import { CloudComputerClaimer, HttpManagedHomeClient } from "../cloud-computers/claim.js";
+import { CloudComputerClaims } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
 import type { WorkspaceProvider } from "../cloud-computers/workspace-provider.js";
@@ -75,7 +75,6 @@ export async function startControlPlane(
 }> {
   assertNativeOAuthConfig(config);
   const database = createControlPlaneDatabase({ connectionString: config.databaseUrl });
-  let cloudComputerClaimer: CloudComputerClaimer | undefined;
   // Does nothing until the billing pass is set up below; its minute timer covers that.
   let runBilling = (): void => undefined;
   // The store reports billing attention before the server and its logger exist.
@@ -129,7 +128,6 @@ export async function startControlPlane(
         ? new CloudComputerStore(database, {
             ...(workspaces ? { workspaces } : {}),
             config: cloud,
-            connectDomain: config.connectDomain,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
             cipher: cloudCipher,
@@ -249,7 +247,12 @@ export async function startControlPlane(
           ? {
               cloudComputers: {
                 store: cloudComputers,
-                kickBootstrap: () => cloudComputerClaimer?.kick(),
+                claims: new CloudComputerClaims({
+                  store: cloudComputers,
+                  issuer: config.publicOrigin,
+                  sign: async (claims) =>
+                    (await auth.api.signJWT({ body: { payload: claims } })).token,
+                }),
                 kickBilling: () => runBilling(),
                 stripeWebhookSecret: cloud.stripeWebhookSecret,
                 ...(config.websiteOrigin ? { websiteOrigin: config.websiteOrigin } : {}),
@@ -330,23 +333,6 @@ export async function startControlPlane(
           })
         : undefined;
     notificationDelivery?.start();
-
-    cloudComputerClaimer = cloudComputers
-      ? new CloudComputerClaimer({
-          store: cloudComputers,
-          home: new HttpManagedHomeClient(),
-          issuer: config.publicOrigin,
-          sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
-          onError: (error) =>
-            logAccountEvent(
-              server.log,
-              "account.cloud_computer.claim_failed",
-              { err: error },
-              "Cloud Computer claim failed",
-            ),
-        })
-      : undefined;
-    cloudComputerClaimer?.start();
 
     let billingPass: Promise<boolean | void> | undefined;
     runBilling = () => {
@@ -489,7 +475,6 @@ export async function startControlPlane(
           await backupPass;
           await transferPass;
           await legacySweepPass;
-          await cloudComputerClaimer?.close();
           await notificationDelivery?.close();
           apns?.close();
           await server.close();

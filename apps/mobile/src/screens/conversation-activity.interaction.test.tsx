@@ -68,6 +68,7 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
   };
 });
+vi.mock("../thread/place-tile.js", () => ({ PlaceTile: () => null }));
 vi.mock("react-native-reanimated", () => ({
   default: {
     View: (props: { readonly accessibilityLabel?: string; readonly children?: ReactNode }) => (

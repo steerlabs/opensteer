@@ -59,6 +59,7 @@ export class WatchService {
   readonly #watchBrowserTokens: WatchServiceOptions["watchBrowserTokens"];
   readonly #lifetime = new AbortController();
   readonly #pending = new Map<EnvironmentId, Promise<void>>();
+  readonly #reports = new Set<Promise<unknown>>();
   readonly #knownEnvironments = new Set<EnvironmentId>();
   readonly #reconcileRetryAttempts = new Map<EnvironmentId, number>();
   readonly #reconcileRetryTimers = new Map<EnvironmentId, NodeJS.Timeout>();
@@ -139,6 +140,16 @@ export class WatchService {
     const environmentIds = await this.#store.watchEnvironments();
     for (const environmentId of environmentIds) this.changed(environmentId);
   }
+  /**
+   * Sends every connected computer what is desired now, and returns once each has answered and the
+   * watches it reported as ended are recorded so. A computer that doesn't answer is waited for no
+   * longer than that request may take.
+   */
+  async settle(): Promise<void> {
+    await this.deploymentChanged();
+    await Promise.allSettled(this.#pending.values());
+    await Promise.allSettled(this.#reports);
+  }
   runnerRegistered(identity: RunnerIdentity): void {
     for (const environmentId of identity.environmentIds) this.#knownEnvironments.add(environmentId);
     for (const environmentId of identity.environmentIds) void this.#schedule(environmentId, true);
@@ -154,7 +165,7 @@ export class WatchService {
       }
     >,
   ): Promise<void> {
-    const result = await this.#store.applyWatchStatus({
+    const applying = this.#store.applyWatchStatus({
       verifiedContainment: identity.capabilities.includes(attemptStopStateCapability),
       activationId: status.activationId,
       executionGeneration: status.executionGeneration,
@@ -169,6 +180,8 @@ export class WatchService {
       stderrTail: status.stderrTail,
       stdoutTail: status.stdoutTail,
     });
+    this.#reports.add(applying);
+    const result = await applying.finally(() => this.#reports.delete(applying));
     this.#onChanged();
     if (
       (status.observed === "stopped" || status.observed === "expired") &&

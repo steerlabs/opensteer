@@ -78,6 +78,7 @@ const coreTypes = [
   "task.group.move",
   "task.group.delete",
   "viewer.name.update",
+  "settings.aiSetup.finish",
   "settings.idleCompaction.set",
   "settings.usageLimitRecovery.set",
   "execution.preferences.remember",
@@ -357,6 +358,9 @@ export class AdministrationService {
           type: command.type,
         };
 
+      case "settings.aiSetup.finish":
+        await dependencies.store.notificationState.finishAiSetup({ administration, userId });
+        return { type: command.type };
       case "settings.idleCompaction.set": {
         const policy = await dependencies.store.notificationState.setIdleCompactionPolicy({
           administration,

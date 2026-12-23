@@ -813,8 +813,6 @@
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
-  /* Three chips share a line in the conversation column beside an open stage. */
-  max-width: 10.5rem;
   height: var(--control-height-sm);
   padding: 0 var(--space-10) 0 var(--space-4);
   border: 1px solid var(--rim-plate);
@@ -829,19 +827,15 @@
   box-shadow: var(--edge-plate);
 }
 
-a.surface-chip:hover,
-button.surface-chip:hover {
+a.surface-chip:hover {
   border-color: var(--line-hover);
   color: var(--text);
   text-decoration: none;
   background-color: var(--fill-plate-hover);
 }
 
-.surface-chip .site-mark,
-.surface-chip .computer-use__app-mark {
-  --intg-icon-size: 18px;
-  width: 18px;
-  height: 18px;
+.surface-chip .place-mark {
+  --mark: 18px;
 }
 
 .surface-chip__title {
@@ -851,60 +845,192 @@ button.surface-chip:hover {
   white-space: nowrap;
 }
 
-.surface-chip > .live-dot {
-  flex: none;
-}
-
-.surface-chip__site {
-  flex: none;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.surface-chip__site::before {
-  margin-right: var(--space-6);
-  content: "·";
-}
-
-/* Where the title and its site do not both fit, the site goes, whole, and
-   only the title is shortened. It stays measurable while gone: see SurfaceChip. */
-.surface-chip--with-site {
-  position: relative;
-  overflow: hidden;
-}
-
-.surface-chip__site--dropped {
-  position: absolute;
-  visibility: hidden;
-  pointer-events: none;
-}
-
 .surface-chip--ended {
   color: var(--muted);
   background: transparent;
   border-style: dashed;
 }
 
-.surface-chip--ended .site-mark,
-.surface-chip--ended .computer-use__app-mark {
+.surface-chip--ended .place-mark {
   filter: grayscale(1);
   opacity: 0.6;
 }
 
-.surface-chip--more {
-  padding: 0 var(--space-10);
-  color: var(--muted);
-}
-
-.surface-chips__list {
+/* A place's icon on a ground of its own. A site's stands on a light one, as the light tab strip it
+   was drawn for, unless its marks are light themselves; its initial stands there until it shows. */
+.place-tile {
+  --tile: 36px;
   display: grid;
-  gap: var(--space-6);
-  padding: var(--space-8);
+  flex: none;
+  place-items: center;
+  width: var(--tile);
+  height: var(--tile);
+  border-radius: calc(var(--tile) / 4);
+  color: var(--text-soft);
+  background: var(--surface-hover);
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
-.surface-chips__list .surface-chip {
-  justify-self: start;
-  max-width: 100%;
+.place-tile .place-mark {
+  --mark: calc(var(--tile) * 0.6);
+}
+
+.place-tile .site-mark {
+  border-radius: calc(var(--tile) / 10);
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+
+.place-tile .site-mark__initial {
+  font-size: calc(var(--tile) * 0.42);
+}
+
+.place-tile:has(.site-mark:not([data-ink="light"]) .is-ready) {
+  background: var(--favicon-backing);
+}
+
+.place-tile .site-mark[data-ink="dark"] .site-mark__image {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.place-tile .place-mark--glyph svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* An app's icon is a tile already, and takes the place of this one: drawn past its clear margin,
+   its body lines up with the tiles beside it. */
+.place-tile .place-mark:has(.computer-use__app-mark) {
+  --mark: var(--tile);
+}
+
+.place-tile .computer-use__app-mark {
+  padding: 0;
+  font-size: calc(var(--tile) * 0.42);
+}
+
+.place-tile:has(img.computer-use__app-mark) {
+  background: none;
+}
+
+.place-tile img.computer-use__app-mark {
+  transform: scale(1.2);
+}
+
+/* What a reply used: its places' icons, each cut out of the one before it, and how many there are.
+   A single place is named instead. */
+.reply-places {
+  --pill: var(--surface-raised);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  max-width: min(24rem, 100%);
+  height: 28px;
+  padding: 0 var(--space-10) 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-full);
+  color: var(--text-soft);
+  background: var(--pill);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+a.reply-places:hover,
+button.reply-places:hover,
+.reply-places[aria-expanded="true"] {
+  --pill: var(--surface-hover);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.reply-places__icons {
+  display: flex;
+  flex: none;
+}
+
+.reply-places .place-tile {
+  --tile: 20px;
+  border-radius: var(--radius-full);
+  box-shadow: 0 0 0 2px var(--pill);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.reply-places .place-tile + .place-tile {
+  margin-inline-start: -6px;
+}
+
+.reply-places__words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reply-places--ended,
+.place-row--ended {
+  opacity: 0.55;
+}
+
+/* The list a reply's pill opens. */
+.popover--places {
+  width: min(340px, calc(100vw - 20px));
+}
+
+.place-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 52px;
+  padding: var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+a.place-row:hover,
+a.place-row:focus-visible {
+  background: var(--fill-quiet);
+  text-decoration: none;
+}
+
+.place-row__words {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+
+.place-row__title,
+.place-row__detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-row__title {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
+}
+
+.place-row__detail,
+.place-row__state {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.place-row__state {
+  flex: none;
 }
 
 .turn--conversation > .surface-chips,
@@ -1071,12 +1197,21 @@ button.surface-chip:hover {
   height: var(--touch-target);
 }
 
-/* Fingers: chips grow to a size a thumb can land on; the chips stay one
-   height, the "+N" with them. */
+/* Fingers: chips grow to a size a thumb can land on; a reply's pill keeps its size and reaches it. */
 @media (pointer: coarse) {
   .surface-chip {
     height: var(--touch-target);
     min-height: var(--touch-target);
+  }
+
+  .reply-places {
+    height: 32px;
+  }
+
+  .reply-places::after {
+    position: absolute;
+    inset: -6px 0;
+    content: "";
   }
 }
 
