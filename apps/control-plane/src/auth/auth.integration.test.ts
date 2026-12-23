@@ -1597,6 +1597,14 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         sessionId: session.sessionId,
       });
 
+      // Sign-out must lock both the original token and its replacement in order.
+      expect(
+        await database
+          .selectFrom("oauthRefreshToken")
+          .select("id")
+          .where("sessionId", "=", session.sessionId)
+          .execute(),
+      ).toHaveLength(2);
       const signOut = await server.inject({
         method: "POST",
         url: "/sign-out",

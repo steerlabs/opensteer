@@ -1016,6 +1016,7 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0074_cloud_browsers",
       "0075_cloud_computer_invitations",
       "0076_left_cloud_computers",
+      "0077_lock_session_refresh_tokens_in_order",
     ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`

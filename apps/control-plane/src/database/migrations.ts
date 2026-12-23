@@ -742,6 +742,23 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      "0077_lock_session_refresh_tokens_in_order": {
+        async up(db) {
+          // The trigger names legacy grants. ON DELETE SET NULL then touches every token
+          // for this session, so take them all in id order before either write.
+          await sql`create or replace function public.name_legacy_app_grants() returns trigger
+            language plpgsql as $$
+            begin
+              perform 1 from public.oauth_refresh_token
+                where session_id = old.id order by id for no key update;
+              update public.oauth_refresh_token
+                set authorization_code_id = 'legacy:' || client_id || ':' || old.id
+                where session_id = old.id and authorization_code_id is null;
+              return old;
+            end
+            $$`.execute(db);
+        },
+      },
     };
   },
 };

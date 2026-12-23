@@ -642,14 +642,13 @@ const functionLockCache = new Map<string, FunctionLocks>();
  * writes any. Its statements are read in the order they stand.
  */
 export function locksInOrderFirst(body: string, table: string): boolean {
-  const name = new RegExp(`\\b(?:from|join|update|into)\\s+(?:only\\s+)?${table}\\b`, "iu");
+  const target = `(?:only\\s+)?(?:public\\.)?${table}\\b`;
+  const name = new RegExp(`\\b(?:from|join|update|into)\\s+${target}`, "iu");
+  const write = new RegExp(`\\b(?:update|delete\\s+from)\\s+${target}`, "iu");
   for (const statement of body.replace(/--[^\n]*/gu, "").split(";")) {
     if (!name.test(statement)) continue;
     if (/\border\s+by\b[\s\S]*\bfor\s+(?:no\s+key\s+)?update\b/iu.test(statement)) return true;
-    if (
-      new RegExp(`\\b(?:update|delete\\s+from)\\s+(?:only\\s+)?${table}\\b`, "iu").test(statement)
-    )
-      return false;
+    if (write.test(statement)) return false;
   }
   return false;
 }
