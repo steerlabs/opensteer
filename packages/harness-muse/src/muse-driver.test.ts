@@ -68,6 +68,21 @@ describe("Muse Code model catalog", () => {
     });
   });
 
+  it("gives a model Muse Code names by its ID alone a readable name", () => {
+    const named = (displayLabel: string) =>
+      museModelDescriptors({
+        models: [{ ...model("muse-spark-1.3", "unknown"), displayLabel }],
+        profileId: "p",
+        providerId: "meta",
+        source: "bundledCatalog",
+      })[0]?.displayName;
+    expect(["muse-spark-1.3", " ", "Spark"].map(named)).toEqual([
+      "Muse Spark 1.3",
+      "Muse Spark 1.3",
+      "Spark",
+    ]);
+  });
+
   it("refuses a catalog routed through a non-Meta provider", () => {
     expect(() =>
       museModelDescriptors({

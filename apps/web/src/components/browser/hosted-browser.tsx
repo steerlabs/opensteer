@@ -310,10 +310,7 @@ export function HostedBrowserView({
                 Open page
               </button>
             </div>
-          ) : failure ||
-            opening ||
-            (!tabId && browser.creating) ||
-            (!state.tabs.length && state.phase !== "live") ? (
+          ) : failure || opening || (!tabId && browser.creating) || !browser.listed ? (
             <div role="status" className="place-state">
               <span>{failure ?? "Opening your browser…"}</span>
               {retryMessage ? (

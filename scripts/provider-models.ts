@@ -87,6 +87,24 @@ const optionIds: Readonly<Record<string, string>> = {
   thinking: "thinking",
 };
 
+/**
+ * T3's options that Claude Code does not have on an older model: it runs Opus 4.5 at High when asked
+ * for Max, and reports no fast mode before Opus 4.8. Listed, they would be controls that do nothing.
+ */
+const notOffered: Readonly<Record<string, readonly string[]>> = {
+  "claude-opus-4-5": ["max", "fastMode"],
+  "claude-opus-4-6": ["fastMode"],
+  "claude-opus-4-7": ["fastMode"],
+};
+
+function offered(model: SourceModel, descriptor: SourceOption): SourceOption[] {
+  const missing = notOffered[model.slug];
+  if (!missing) return [descriptor];
+  if (missing.includes(descriptor.id)) return [];
+  if (descriptor.type === "boolean") return [descriptor];
+  return [{ ...descriptor, options: descriptor.options.filter(({ id }) => !missing.includes(id)) }];
+}
+
 function importOption(descriptor: SourceOption): HarnessModelOption[] {
   const id = optionIds[descriptor.id];
   if (!id) return [];
@@ -179,7 +197,9 @@ export function importProviderModels(data: unknown, existing?: ModelMetadata): M
         const before = prior.get(model.slug);
         const used = model.profile === undefined ? {} : from.profiles[model.profile];
         if (!used) throw new Error(`${model.slug} names a missing profile`);
-        const options = (used.capabilities?.optionDescriptors ?? []).flatMap(importOption);
+        const options = (used.capabilities?.optionDescriptors ?? [])
+          .flatMap((descriptor) => offered(model, descriptor))
+          .flatMap(importOption);
         const window = contextWindow(options, used);
         const names = [
           ...(aliases.get(model.slug) ?? []),
@@ -215,6 +235,22 @@ export function importProviderModels(data: unknown, existing?: ModelMetadata): M
   });
 }
 
+/**
+ * The list to write over `current`, or nothing when both say the same. T3 Code dates a list to the
+ * second and sometimes changes one under the same date. Computers take only a newer list, so the
+ * milliseconds count our own updates under one date, and T3's next date is always newer.
+ */
+export function newerProviderModels(
+  current: ModelMetadata,
+  next: ModelMetadata,
+): ModelMetadata | undefined {
+  const second = ({ updatedAt }: ModelMetadata) => Math.floor(Date.parse(updatedAt) / 1000);
+  if (second(next) < second(current)) throw new Error("Refusing older model metadata.");
+  if (JSON.stringify(current.providers) === JSON.stringify(next.providers)) return undefined;
+  if (second(next) > second(current)) return next;
+  return { ...next, updatedAt: new Date(Date.parse(current.updatedAt) + 1).toISOString() };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: { help: { type: "boolean", short: "h" } } });
   if (values.help) {
@@ -229,16 +265,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   );
   if (!response.ok) throw new Error(`T3 manifest request failed (${response.status})`);
   const current = modelMetadataSchema.parse(JSON.parse(await readFile(modelMetadataPath, "utf8")));
-  const next = importProviderModels(
-    await readBoundedJson(response, { maximumBytes: 1024 * 1024 }),
+  const next = newerProviderModels(
     current,
+    importProviderModels(await readBoundedJson(response, { maximumBytes: 1024 * 1024 }), current),
   );
-  if (Date.parse(next.updatedAt) < Date.parse(current.updatedAt))
-    throw new Error("Refusing older model metadata.");
-  if (JSON.stringify(current.providers) !== JSON.stringify(next.providers)) {
-    // Computers take only a newer list, and T3 Code sometimes changes one without a new date.
-    if (Date.parse(next.updatedAt) === Date.parse(current.updatedAt))
-      next.updatedAt = new Date(Date.parse(current.updatedAt) + 1000).toISOString();
+  if (next) {
     await writeFile(
       modelMetadataPath,
       await format(JSON.stringify(next), {
