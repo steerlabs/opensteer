@@ -15,7 +15,7 @@ import {
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol/plugins";
-import { pluginAskMessage } from "./plugin-decision.js";
+import { pluginAskMessage, scopedAccountLinks } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -640,13 +640,20 @@ export async function startEngine(
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
-            if (request?.operation === "prepareTools")
-              yield* check({
+            if (request?.operation === "prepareTools") {
+              const refused = () => new RuntimeProtocolFailed({ reason: "unrecognized" });
+              const { allowed, accountAccess } = yield* callback("authorize", {
                 ...request.context,
                 operation: "background",
                 plugin: input.app,
-                userAccounts: userAccountIds(Redacted.value(input.accounts)),
-              }).pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
+              }).pipe(Effect.mapError(refused));
+              const accounts = userAccountIds(Redacted.value(input.accounts)).map((id) => ({ id }));
+              const { chosen } = scopedAccountLinks(
+                { chosen: { cardinality: "many", accounts } },
+                accountAccess?.[input.app],
+              );
+              if (!allowed || chosen?.accounts.length !== accounts.length) return yield* refused();
+            }
             return yield* work;
           });
         /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */

@@ -3639,7 +3639,11 @@ test("a new version's tools are listed with just the accounts agents may use wit
   expect(ran()).toEqual([allowed]);
 
   // A rule saved after the Home chose the accounts, and before it runs the plugin with them.
-  for (const rule of ["refuse", "ask"] as const) {
+  for (const [rule, tools] of [
+    ["refuse", all],
+    ["ask", all],
+    ["allow", { kind: "selected", names: [] }],
+  ] satisfies ["allow" | "refuse" | "ask", ToolScope][]) {
     await ruleFor(id, "allow", all, personalId);
     const original = authority.authorize.bind(authority);
     let saved = false;
@@ -3647,7 +3651,7 @@ test("a new version's tools are listed with just the accounts agents may use wit
       const answer = await original(input, signal);
       if (!saved && input.plugin === id && input.operation === "background") {
         saved = true;
-        await ruleFor(id, rule, all, personalId);
+        await ruleFor(id, rule, tools, personalId);
       }
       return answer;
     });
