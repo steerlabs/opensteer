@@ -34,6 +34,7 @@ import {
   hostLeasePath,
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
+import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
 import {
   AgentConnectionStore,
@@ -525,8 +526,10 @@ it.each([true, false])(
         );
         sockets.push(main.socket);
         // Claim preceded the first main. No pool flag or restart is needed.
-        await expect.poll(() => host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
-        expect(host.browser.hosted?.catalog.browserId).toBe("without-pool");
+        await expect
+          .poll(() => host.browser.hosted?.main.catalog.runnerId)
+          .toBe(main.fence.runnerId);
+        expect(host.browser.hosted?.main.catalog.browserId).toBe("without-pool");
         expect(asks).toBe(1);
       }
       // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
@@ -964,7 +967,7 @@ it.each([true, false])(
             await expect
               .poll(() => waiting.browser.hosted?.exits, { timeout: 12_000 })
               .toBeDefined();
-            expect(waiting.browser.hosted?.catalog.browserId).toBe("one");
+            expect(waiting.browser.hosted?.main.catalog.browserId).toBe("one");
             expect(calls).toBe(2);
           } finally {
             await waiting.close();
@@ -1015,8 +1018,8 @@ it.each([true, false])(
               runnerId: linux.fence.runnerId,
               hosted: {
                 browserId: "one",
-                computerId: hosted.catalog.computerId,
-                profileId: hosted.catalog.profileId,
+                computerId: hosted.main.catalog.computerId,
+                profileId: hosted.main.catalog.profileId,
               },
               runtimeId: null,
             }),
@@ -1097,7 +1100,7 @@ it.each([true, false])(
             expect(timedOut).toBe(true);
             expect(placementLimit).toBe(2000);
             if (recovered.kind !== "personal") throw Error("Expected a personal Home");
-            expect(recovered.browser.hosted?.catalog.browserId).toBe("one");
+            expect(recovered.browser.hosted?.main.catalog.browserId).toBe("one");
           } finally {
             await recovered.close();
           }
@@ -1123,7 +1126,7 @@ it.each([true, false])(
           });
           try {
             if (denied.kind !== "personal") throw new Error("Expected a personal Home");
-            expect(denied.browser.hosted?.catalog.browserId).toBe("one");
+            expect(denied.browser.hosted?.main.catalog.browserId).toBe("one");
           } finally {
             await denied.close();
           }
@@ -1221,9 +1224,9 @@ it("asks for its browser once it is claimed, when its own Runner was there first
     claiming.done();
     // Nobody signs in and the Runner stays connected.
     await expect
-      .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
+      .poll(() => host.browser.hosted?.main.catalog.browserId, { timeout: 10_000 })
       .toBe("first");
-    expect(host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+    expect(host.browser.hosted?.main.catalog.runnerId).toBe(main.fence.runnerId);
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);
@@ -1334,36 +1337,46 @@ it("takes another Linux machine in the place of its main computer, and hears the
   }
 });
 
-it("lets go of a replaced browser: only the new one is offered, and no tab of the old stays", async () => {
+it("keeps a browser the Account no longer names, with its tabs, until the person deletes it", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-replaced-"));
   const port = await freePort();
   const mainToken = randomBytes(32).toString("base64url");
   const config = managedConfig(database.url, directory, port, mainToken);
   let main: PrimaryConnection | undefined;
-  let browserId = "first";
+  let answer: object = { hosted: { browserId: "first" } };
+  const asked: (string | null)[] = [];
   const claiming = claimingAccount();
   const start = async () =>
     (
       await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
           personalAccountGrantFetch: accountFetch,
-          accountControlFetch: claiming.fetch(async (url) =>
-            String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
-              ? Response.json({ hosted: { browserId } })
-              : new Response(null, { status: 404 }),
-          ),
+          accountControlFetch: claiming.fetch(async (url, init) => {
+            const [, action] = String(url).split("/v1/cloud-computers/browser/");
+            if (action === "open") {
+              const { browserId } = JSON.parse(String(init?.body));
+              // As an Account from before the list does.
+              if (browserId && !("browsers" in answer)) return new Response(null, { status: 400 });
+              return Response.json(
+                browserId === "first" ? { closed: true } : { url: "https://browsers.example/" },
+              );
+            }
+            if (action !== "placement") return new Response(null, { status: 404 });
+            asked.push(new Headers(init?.headers).get(homeKeepsBrowsersHeader));
+            return Response.json(answer);
+          }),
           accountDirectoryFetch: async () => new Response(null, { status: 404 }),
         });
         if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
         return { host: runtime, close: () => runtime.close() };
       })
     ).host;
-  const open = async (host: PersonalHostRuntime, id: string) => {
+  const open = async (host: PersonalHostRuntime, browserId: string, id: string) => {
     await expect
-      .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
+      .poll(() => host.browser.hosted?.main.catalog.browserId, { timeout: 10_000 })
       .toBe(browserId);
-    const { catalog } = host.browser.hosted!;
+    const { catalog } = host.browser.hosted!.main;
     const url = "https://example.test/" + id;
     const tab = { id, title: id, url, openerId: null, documentId: "doc" };
     await catalog.hint({ browserId, tabs: [tab], closed: [], visits: [] });
@@ -1390,7 +1403,7 @@ it("lets go of a replaced browser: only the new one is offered, and no tab of th
     const { identity } = await discoverHome(host);
     expect(await claiming.claim(await assertion(identity))).toBeDefined();
     claiming.done();
-    const first = await open(host, "old");
+    const first = await open(host, "first", "old");
     const listed = async () => {
       const { layout, rows } = await first.tabs.snapshot(first.ownerId);
       return { rows: rows.map((row) => row.id), layout: tabLayoutIds(layout) };
@@ -1401,15 +1414,118 @@ it("lets go of a replaced browser: only the new one is offered, and no tab of th
     main = undefined;
     await host.close();
 
-    browserId = "second";
+    // An Account from before the list: it names another browser, and nothing about this one.
+    answer = { hosted: { browserId: "second" } };
     host = await start();
-    const second = await open(host, "new");
-    expect(second.ownerId).toBe(first.ownerId);
-    const { profiles } = await host.browser.workspaceBootstrap(second.ownerId);
-    expect(profiles.map((profile) => profile.id)).toEqual([second.profileId]);
-    const after = await new TabStore(host.store.database).snapshot(second.ownerId);
-    expect(after.rows.map((row) => row.id)).toEqual([second.id("new")]);
-    expect(tabLayoutIds(after.layout)).toEqual([second.id("new")]);
+    const second = await open(host, "second", "new");
+    const { ownerId } = second;
+    expect(ownerId).toBe(first.ownerId);
+    const shown = async () => {
+      const { profiles, placements } = await host.browser.workspaceBootstrap(ownerId);
+      const [place] = placements.filter((placement) => placement.hosted);
+      const { layout, rows } = await new TabStore(host.store.database).snapshot(ownerId);
+      expect(rows.map((row) => row.id).sort()).toEqual([...tabLayoutIds(layout)].sort());
+      return {
+        profiles: profiles.map(({ id }) => id).sort(),
+        main: place?.hosted?.browserId,
+        others: place?.hostedOthers?.map(({ browserId, missing }) => [browserId, missing]),
+        tabs: rows.map((row) => row.id).sort(),
+      };
+    };
+    const both = {
+      profiles: [first.profileId, second.profileId].sort(),
+      tabs: [first.id("old"), second.id("new")].sort(),
+    };
+    expect(await shown()).toEqual({ ...both, main: "second", others: [["first", "unlisted"]] });
+
+    // Opening one that answers "closed" asks again. This time the Account keeps a list, and the
+    // first browser is there after all.
+    const sessionId = createId("authSession");
+    const now = new Date();
+    const expiresAt = new Date(+now + 60_000);
+    await host.store.database
+      .insertInto("authSessions")
+      .values({
+        id: sessionId,
+        createdAt: now,
+        updatedAt: now,
+        absoluteExpiresAt: expiresAt,
+        expiresAt,
+        token: crypto.randomUUID(),
+        deviceLabel: "Device",
+        lastSeenAt: now,
+        userId: ownerId,
+        userAgent: null,
+        ipAddress: null,
+      })
+      .execute();
+    const askAgain = async (next: object) => {
+      const before = asked.length;
+      answer = next;
+      // It does not open, one way or the other. That is what makes the Home ask.
+      await host.browser
+        .hosted!.open(ownerId, sessionId, { browserId: "first", watch: false })
+        .catch(() => {});
+      await expect.poll(() => asked.length).toBe(before + 1);
+    };
+    const list = (...browsers: object[]) => ({
+      hosted: { browserId: "second" },
+      browsers: [{ browserId: "second", main: true }, ...browsers],
+    });
+    await askAgain(list({ browserId: "first", main: false }, { browserId: "third", main: false }));
+    await expect
+      .poll(async () => (await shown()).others)
+      .toEqual([
+        ["first", undefined],
+        ["third", undefined],
+      ]);
+    // Without a word of the third, nothing was ever in it: it goes. The first is erased, and says so.
+    await askAgain(
+      list(
+        { browserId: "first", main: false, erased: true },
+        { browserId: "never-here", main: false, erased: true },
+      ),
+    );
+    const erased = { ...both, main: "second", others: [["first", "erased"]] };
+    await expect.poll(shown).toEqual(erased);
+
+    // The Account goes back to a version from before the list. The main browser is refused once, by
+    // name, and then opens as it always did.
+    answer = { hosted: { browserId: "second" } };
+    const openMain = () =>
+      host.browser.hosted!.open(ownerId, sessionId, { browserId: "second", watch: false });
+    await expect(openMain()).rejects.toMatchObject({ code: "runner_offline" });
+    await expect
+      .poll(() => openMain().catch(() => null))
+      .toEqual({
+        url: "https://browsers.example/",
+      });
+    const before = { ...both, main: "second", others: [["first", "unlisted"]] };
+    await expect.poll(shown).toEqual(before);
+    // And comes back.
+    await askAgain(list({ browserId: "first", main: false, erased: true }));
+    await expect.poll(shown).toEqual(erased);
+
+    // An Account that cannot be reached changes nothing, across a restart too.
+    await askAgain({ hosted: 42 });
+    expect(await shown()).toEqual(erased);
+    await host.close();
+    answer = { hosted: 42 };
+    host = await start();
+    expect(await shown()).toMatchObject(both);
+    // What says it was erased is asked again. Only the person's word removes it.
+    await host.close();
+    answer = list({ browserId: "first", main: false, erased: true });
+    host = await start();
+    expect(await shown()).toEqual(erased);
+    await host.browser.deleteProfile({ ownerId, profileId: first.profileId });
+    expect(await shown()).toEqual({
+      profiles: [second.profileId],
+      main: "second",
+      others: undefined,
+      tabs: [second.id("new")],
+    });
+    expect(new Set(asked)).toEqual(new Set(["1"]));
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);

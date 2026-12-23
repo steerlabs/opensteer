@@ -14,10 +14,42 @@ import {
 import { sql } from "kysely";
 import { z } from "zod";
 import type { OpensteerStore } from "@opensteer/database";
+import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
+import type { TabRecord, TabWrite } from "@opensteer/database";
+import type { BrowserPlacement } from "@opensteer/protocol";
 import type { HostedCatalog } from "./hosted-catalog.js";
 
 const unavailable = () =>
   new OpensteerError({ code: "runner_offline", message: "Cloud browser unavailable." });
+/** A cloud browser as the Account names it, or as this Home remembers it. */
+export interface PlacedBrowser {
+  readonly browserId: string;
+  readonly main: boolean;
+  readonly name?: string | undefined;
+  /** The Account's own word that nothing of it is left. That it is not listed says less. */
+  readonly erased?: true | undefined;
+}
+export interface HostedPlacement {
+  readonly browsers: readonly PlacedBrowser[];
+  /** The Account answered just now. Otherwise this is what the Home had. */
+  readonly confirmed: boolean;
+}
+const placementAnswer = z.object({
+  hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
+  deviceExit: z.boolean().optional(),
+  /** Every browser, from an Account that keeps a list. */
+  browsers: z
+    .array(
+      z.object({
+        browserId: hostedBrowserIdSchema,
+        main: z.boolean(),
+        name: z.string().optional(),
+        erased: z.literal(true).optional(),
+      }),
+    )
+    .max(64)
+    .optional(),
+});
 export class HostedAccount {
   readonly #store: OpensteerStore;
   readonly #origin: URL;
@@ -64,6 +96,7 @@ export class HostedAccount {
         headers: {
           authorization: "Bearer " + link.hostCredential,
           "content-type": "application/json",
+          ...(action === "placement" ? { [homeKeepsBrowsersHeader]: "1" } : {}),
         },
         body: JSON.stringify(body),
       },
@@ -72,17 +105,26 @@ export class HostedAccount {
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  async placement(runnerId: RunnerId, signal?: AbortSignal) {
+  /** Whether the Account keeps a list, once it has answered. An earlier one refuses a request that
+   * names a browser, and opens its main one, which its answer named. */
+  lists: boolean | undefined;
+  async placement(runnerId: RunnerId, signal?: AbortSignal): Promise<HostedPlacement | undefined> {
     const answer = await this.call("placement", {}, signal).catch(() => undefined);
-    const parsed = z
-      .object({
-        hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
-        deviceExit: z.boolean().optional(),
-      })
-      .safeParse(answer);
+    const parsed = placementAnswer.safeParse(answer);
     if (parsed.success && parsed.data.hosted) {
-      this.deviceExit = parsed.data.deviceExit === true;
-      return { browserId: parsed.data.hosted.browserId, confirmed: true };
+      const { hosted, browsers = [], deviceExit } = parsed.data;
+      this.deviceExit = deviceExit === true;
+      this.lists = parsed.data.browsers !== undefined;
+      const main = { ...browsers.find((b) => b.browserId === hosted.browserId), ...hosted };
+      return {
+        browsers: [
+          { ...main, main: true, erased: undefined },
+          ...browsers
+            .filter((b) => b.browserId !== hosted.browserId)
+            .map((b) => ({ ...b, main: false })),
+        ],
+        confirmed: true,
+      };
     }
     if (signal?.aborted) return;
     // A saved catalog is usable while Account is unavailable. Opening it still
@@ -93,25 +135,142 @@ export class HostedAccount {
       .where("homeRunnerId", "=", runnerId)
       .where("hostedBrowserId", "is not", null)
       .where("archivedAt", "is", null)
-      .executeTakeFirst();
-    return saved?.hostedBrowserId
-      ? { browserId: saved.hostedBrowserId, confirmed: false }
-      : undefined;
+      // The first one stands for the main one until the Account says which it is.
+      .orderBy("createdAt")
+      .orderBy("id")
+      .execute();
+    if (!saved.length) return;
+    return {
+      browsers: saved.map((row, i) => ({ browserId: row.hostedBrowserId!, main: i === 0 })),
+      confirmed: false,
+    };
   }
 }
-export class HostedHome {
-  exits?: import("./browser-exit.js").BrowserExits;
+
+/** One cloud browser of this Home: its pages, and the connection its agents work through. */
+export class HostedBrowser {
   readonly abandonedContexts = new Set<string>();
   readonly catalog: HostedCatalog;
+  /** Why it cannot open now, while it cannot. */
+  missing: "unlisted" | "erased" | undefined;
+  readonly #ticket: (signal: AbortSignal) => Promise<unknown>;
+  readonly #ending = new AbortController();
+  constructor(catalog: HostedCatalog, ticket: (signal: AbortSignal) => Promise<unknown>) {
+    this.catalog = catalog;
+    this.#ticket = ticket;
+  }
+  close() {
+    this.#ending.abort();
+  }
+  async agent() {
+    const signal = AbortSignal.any([this.#ending.signal, AbortSignal.timeout(60000)]);
+    while (!signal.aborted) {
+      const answer = await this.#ticket(signal);
+      const grant = z.object({ url: z.url({ protocol: /^wss$/ }) }).safeParse(answer);
+      if (grant.success) return grant.data.url;
+      if (!z.object({ waiting: z.string() }).safeParse(answer).success) break;
+      await delay(1000, undefined, { signal });
+    }
+    throw unavailable();
+  }
+}
+
+/**
+ * The Home's cloud browsers and their shared sign-outs. Each has sign-ins and grants of its own, so
+ * there is no "the" cloud browser: ask by the session, profile or tab at hand, or say `main`.
+ */
+export class HostedHome {
+  exits?: import("./browser-exit.js").BrowserExits;
+  /** Called when the Account did not open a browser: it may have others now, or be another version. */
+  onRefused?: () => void;
   readonly #account: HostedAccount;
+  readonly #browsers = new Map<string, HostedBrowser>();
+  #main: HostedBrowser;
   #timer?: ReturnType<typeof setTimeout>;
   #next = Infinity;
   readonly #sending = new Set<string>();
   readonly #ending = new AbortController();
-  constructor(catalog: HostedCatalog, account: HostedAccount) {
-    this.catalog = catalog;
+  constructor(main: HostedCatalog, account: HostedAccount) {
     this.#account = account;
+    this.#main = this.keep(main);
     this.wake();
+  }
+  /** The one meant where nothing names a profile. */
+  get main() {
+    return this.#main;
+  }
+  /** Adds a browser, or finds the one there is. */
+  keep(catalog: HostedCatalog, main = false) {
+    const { browserId } = catalog;
+    let browser = this.#browsers.get(browserId);
+    if (!browser) {
+      browser = new HostedBrowser(catalog, async (signal) => {
+        const answer = await this.#account
+          .call("agent", this.#name(browserId), signal)
+          .catch((error: unknown) => {
+            this.onRefused?.();
+            throw error;
+          });
+        if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.();
+        return answer;
+      });
+      this.#browsers.set(browserId, browser);
+    }
+    if (main) this.#main = browser;
+    return browser;
+  }
+  /** Lets go of one that held nothing. Never the main one. */
+  drop(browserId: string) {
+    const browser = this.#browsers.get(browserId);
+    if (!browser || browser === this.#main) return;
+    this.#browsers.delete(browserId);
+    browser.close();
+  }
+  ofBrowser(browserId: string) {
+    return this.#browsers.get(browserId);
+  }
+  ofSession(sessionId: string | null | undefined) {
+    return this.#find((catalog) => catalog.sessionId === sessionId);
+  }
+  ofProfile(profileId: string | null | undefined) {
+    return this.#find((catalog) => catalog.profileId === profileId);
+  }
+  ofTab(row: TabRecord | TabWrite) {
+    return this.#find((catalog) => catalog.owns(row));
+  }
+  /** Whether this computer's browsers are cloud browsers. */
+  runs(runnerId: RunnerId | null | undefined) {
+    return this.#main.catalog.runnerId === runnerId;
+  }
+  #find(test: (catalog: HostedCatalog) => boolean) {
+    for (const browser of this.#browsers.values()) if (test(browser.catalog)) return browser;
+    return undefined;
+  }
+  /** One row for the computer, as apps hold them. */
+  get placement(): BrowserPlacement {
+    const others = [...this.#browsers.values()].filter((browser) => browser !== this.#main);
+    return {
+      ...this.#main.catalog.placement,
+      ...(others.length
+        ? {
+            hostedOthers: others.map(({ catalog, missing }) => ({
+              ...catalog.placement.hosted!,
+              ...(missing ? { missing } : {}),
+            })),
+          }
+        : {}),
+    };
+  }
+  /** Names the browser to the Account. An earlier one takes no name and has the main one only. Before
+   * any answer a Home with several still names it: without a name the Account would open its main
+   * one, whichever this Home takes for it. */
+  #name(browserId: string) {
+    const { lists } = this.#account;
+    if (lists === false && browserId !== this.#main.catalog.browserId) {
+      this.onRefused?.();
+      throw unavailable();
+    }
+    return lists || (lists === undefined && this.#browsers.size > 1) ? { browserId } : {};
   }
   // The deletion trigger also runs for removals outside IdentityService.
   // Keep the one-second bound while any session exists. An empty Home
@@ -134,17 +293,20 @@ export class HostedHome {
     this.exits?.close();
     clearTimeout(this.#timer);
     this.#ending.abort();
+    for (const browser of this.#browsers.values()) browser.close();
   }
   check(ownerId: UserId, browserId: string) {
-    if (this.catalog.ownerId !== ownerId || this.catalog.browserId !== browserId)
+    const browser = this.#browsers.get(browserId);
+    if (browser?.catalog.ownerId !== ownerId)
       throw new OpensteerError({ code: "not_found", message: "Browser unavailable." });
+    return browser;
   }
   async open(ownerId: UserId, sessionId: AuthSessionId, input: HostedOpen, signal?: AbortSignal) {
-    this.check(ownerId, input.browserId);
+    const { catalog } = this.check(ownerId, input.browserId);
     const watch = input.watch
-      ? { watch: true, tab: await this.catalog.watch(TabIdSchema.parse(input.tabId)) }
+      ? { watch: true, tab: await catalog.watch(TabIdSchema.parse(input.tabId)) }
       : {};
-    const db = this.catalog.store.database;
+    const db = catalog.store.database;
     const session = await db.transaction().execute(async (tx) => {
       const current = await tx
         .selectFrom("authSessions")
@@ -187,10 +349,11 @@ export class HostedHome {
     if (!session) return { signedOut: true } as const;
     this.wake();
     const reply = await this.#account
-      .call("open", { ...session, ...watch }, signal)
+      .call("open", { ...session, ...watch, ...this.#name(input.browserId) }, signal)
       .catch((error: unknown) => {
         signal?.throwIfAborted();
         if (error instanceof SyntaxError) return undefined;
+        this.onRefused?.();
         throw unavailable();
       });
     const current = await db
@@ -208,21 +371,11 @@ export class HostedHome {
         reason: "incompatible-browser-reply",
         message: "Account sent an incompatible browser reply. Check for updates and try again.",
       });
+    if ("closed" in result.data) this.onRefused?.();
     return result.data;
   }
-  async agent() {
-    const signal = AbortSignal.any([this.#ending.signal, AbortSignal.timeout(60000)]);
-    while (!signal.aborted) {
-      const answer = await this.#account.call("agent", {}, signal);
-      const grant = z.object({ url: z.url({ protocol: /^wss$/ }) }).safeParse(answer);
-      if (grant.success) return grant.data.url;
-      if (!z.object({ waiting: z.string() }).safeParse(answer).success) break;
-      await delay(1000, undefined, { signal });
-    }
-    throw unavailable();
-  }
   async endAgents() {
-    await this.catalog.store.database
+    await this.#main.catalog.store.database
       .insertInto("hostedBrowserSessions")
       .values({ sessionId: "agent", expiresAt: new Date(), ended: true })
       // A second end can arrive before the first acknowledgement. Give it
@@ -240,12 +393,12 @@ export class HostedHome {
   async #expire(sessionId: AuthSessionId, expiresAt: Date) {
     // An ordinary Home request can extend the sign-in without opening
     // the browser. Lock in the same order as open and the logout trigger.
-    return this.catalog.store.database.transaction().execute(async (tx) => {
+    return this.#main.catalog.store.database.transaction().execute(async (tx) => {
       const signedIn = await tx
         .selectFrom("authSessions")
         .select(["expiresAt", "absoluteExpiresAt"])
         .where("id", "=", sessionId)
-        .where("userId", "=", this.catalog.ownerId)
+        .where("userId", "=", this.#main.catalog.ownerId)
         .forShare()
         .executeTakeFirst();
       const until =
@@ -263,7 +416,7 @@ export class HostedHome {
     });
   }
   async #drain() {
-    const db = this.catalog.store.database;
+    const db = this.#main.catalog.store.database;
     const now = new Date();
     const rows = await db
       .selectFrom("hostedBrowserSessions")

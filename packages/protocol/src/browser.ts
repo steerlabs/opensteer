@@ -1326,9 +1326,23 @@ export const HostedHintSchema = z.strictObject({
 export type HostedHint = z.infer<typeof HostedHintSchema>;
 export type HostedOpen = z.infer<typeof HostedOpenSchema>;
 export type HostedOpenResult = z.infer<typeof HostedOpenResultSchema>;
+const HostedPlaceSchema = z.object({
+  browserId: hostedBrowserIdSchema,
+  computerId: z.string(),
+  profileId: z.string(),
+});
 export const BrowserPlacementSchema = z.object({
-  hosted: z
-    .object({ browserId: hostedBrowserIdSchema, computerId: z.string(), profileId: z.string() })
+  /** The computer's cloud browser, the main one where it has several. */
+  hosted: HostedPlaceSchema.optional(),
+  /**
+   * Its other cloud browsers, each a profile of its own. Beside the main one and not in rows of
+   * their own, because an app holds one row per computer. An app from before this field lists their
+   * profiles and opens none of them. `missing` says why one cannot open now: the Account did not name
+   * it, which may pass, or says that it was erased.
+   */
+  hostedOthers: z
+    .array(HostedPlaceSchema.extend({ missing: z.enum(["unlisted", "erased"]).optional() }))
+    .max(64)
     .optional(),
   available: z.boolean(),
   /**

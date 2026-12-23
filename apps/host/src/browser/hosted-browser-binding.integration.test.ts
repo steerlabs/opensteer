@@ -650,7 +650,7 @@ describeStore("Hosted Home", (it) => {
     if (!address || typeof address === "string") throw new Error("No socket");
     const endpoint = "ws://127.0.0.1:" + address.port;
     const inventory = [{ ...page("personal"), targetId: "T1" }];
-    const grant = vi.spyOn(home, "agent").mockResolvedValue(endpoint);
+    const grant = vi.spyOn(home.main, "agent").mockResolvedValue(endpoint);
     door.on("connection", (socket) => {
       socket.on("message", (data) => {
         const { id, method, params } = JSON.parse(data.toString());

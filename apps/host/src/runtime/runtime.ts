@@ -2,8 +2,13 @@ import { visualTools } from "../visuals/tools.js";
 import { ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
 import { BrowserExits } from "../browser/browser-exit.js";
-import { HostedAccount, HostedHome } from "../browser/hosted-home.js";
-import { HostedCatalog } from "../browser/hosted-catalog.js";
+import {
+  HostedAccount,
+  HostedHome,
+  type HostedPlacement,
+  type PlacedBrowser,
+} from "../browser/hosted-home.js";
+import { HostedCatalog, hostedProfileName } from "../browser/hosted-catalog.js";
 import { offersBrowserExits, type OwnerCommandRun } from "../commands/owner-commands.js";
 import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
@@ -224,7 +229,6 @@ import {
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
-  removeProfileTabs,
   resumeAfterRestore,
   resolveMainComputerTarget,
   settleSealedHomeWork,
@@ -1833,9 +1837,9 @@ export async function createHostRuntime(
           db,
           runnerId,
           "browser",
-          hostedHome?.catalog.runnerId === runnerId || runners.isRunnerConnected(runnerId),
+          hostedHome?.runs(runnerId) || runners.isRunnerConnected(runnerId),
           {
-            asleep: hostedHome?.catalog.runnerId !== runnerId && runners.isRunnerAsleep(runnerId),
+            asleep: !hostedHome?.runs(runnerId) && runners.isRunnerAsleep(runnerId),
             stopped: runners.agentsStoppedSince(runnerId) !== null,
           },
         ),
@@ -3027,96 +3031,124 @@ export async function createHostRuntime(
       devices,
       store: integrationPlatformStore,
     });
-    await browser.initialize(initialPlacement?.browserId);
+    await browser.initialize(!!initialPlacement);
     let runnersRegistry: RunnerRegistry | undefined;
     const enableBrowserExits = () => {
       if (hostedAccount?.deviceExit && hostedHome && !hostedHome.exits && runnersRegistry)
         hostedHome.exits = new BrowserExits(
           hostedAccount,
-          hostedHome.catalog,
+          hostedHome.main.catalog,
           runnersRegistry,
           () => resourceRevisions.bump("machine", "browser-placement"),
         );
     };
-    const bindBrowser = async (
+    let askPlacementAgain = () => {};
+    /**
+     * Makes the Home's cloud browsers those of this answer. None disappears by itself: one the
+     * Account does not name stays with its tabs, marked, until the person deletes it. Only a profile
+     * nothing was ever in goes silently.
+     */
+    const bindBrowsers = async (
       runnerId: RunnerId | undefined,
-      placement: { browserId: string } | undefined,
+      placement: HostedPlacement | undefined,
     ) => {
-      if (!hostedAccount || hostClosing || !placement) return;
-      if (!runnerId) return;
+      if (!hostedAccount || hostClosing || !placement || !runnerId) return;
       const settings = await findPersonalSettings(database);
       if (!settings || settings.agentHome.computerId !== runnerId) return;
-      if (hostedHome?.catalog.browserId === placement.browserId) {
-        enableBrowserExits();
-        return;
-      }
+      const { confirmed } = placement;
+      // Without an answer, what is known holds. What was saved is for a Home that has just started.
+      if (!confirmed && hostedHome?.runs(runnerId)) return;
       const { ownerId } = settings;
-      const catalog = await HostedCatalog.create(
-        store,
-        placement.browserId,
-        ownerId,
-        runnerId,
-        [personalConfig.environmentId],
-        (ids, closed, person) => {
-          browser.hostedPagesClosed(closed, person);
-          tabs?.changed(ownerId, ids);
-        },
-      );
-      // A rebuild can replace the saved browser. Never point its old grants
-      // or tabs at the new profile, even while a retry is in progress.
-      const previous = await database
+      const catalogOf = async ({ browserId, name }: Pick<PlacedBrowser, "browserId" | "name">) =>
+        hostedHome?.ofBrowser(browserId)?.catalog ??
+        (await HostedCatalog.create(
+          store,
+          browserId,
+          ownerId,
+          runnerId,
+          [personalConfig.environmentId],
+          (ids, closed, person) => {
+            browser.hostedPagesClosed(browserId, closed, person);
+            tabs?.changed(ownerId, ids);
+          },
+          name,
+        ));
+      const saved = await database
         .selectFrom("browserProfiles")
-        .select(["id", "hostedBrowserId"])
+        .select("hostedBrowserId")
         .where("ownerId", "=", ownerId)
         .where("homeRunnerId", "=", runnerId)
-        .where("hostedBrowserId", "!=", placement.browserId)
+        .where("hostedBrowserId", "is not", null)
         .where("archivedAt", "is", null)
+        .orderBy("createdAt")
+        .orderBy("id")
         .execute();
-      for (const old of previous) {
-        await store.failActiveBrowserSessions("hosted:" + old.hostedBrowserId);
-        await commitPersonalMutation(database, async (tx, mutation) => {
-          // Its pages went with it: a tab left in the list could never open again.
-          await removeProfileTabs(tx, ownerId, old.id);
-          await tx
-            .updateTable("browserProfiles")
-            .set({ archivedAt: new Date() })
-            .where("id", "=", old.id)
-            .execute();
-          mutation.bumpResource("browser-profile");
-        });
+      const known = new Set(saved.map((row) => row.hostedBrowserId!));
+      const before = hostedHome && JSON.stringify(hostedHome.placement);
+      const [main, ...others] = placement.browsers;
+      const catalog = await catalogOf(main!);
+      if (hostedHome?.main.catalog.runnerId !== runnerId) {
+        hostedHome?.close();
+        hostedHome = new HostedHome(catalog, hostedAccount);
+        hostedHome.onRefused = () => askPlacementAgain();
+      } else if (hostedHome.main.catalog !== catalog) {
+        // The exit is a setting of the main browser.
+        hostedHome.exits?.close();
+        delete hostedHome.exits;
       }
-      hostedHome?.close();
-      hostedHome = new HostedHome(catalog, hostedAccount);
-      browser.hosted = hostedHome;
+      const home = hostedHome;
+      home.keep(catalog, true).missing = undefined;
+      for (const other of others) {
+        if (other.erased && !known.has(other.browserId)) continue;
+        home.keep(await catalogOf(other)).missing = other.erased
+          ? "erased"
+          : confirmed
+            ? undefined
+            : "unlisted";
+      }
+      for (const browserId of known) {
+        if (!confirmed || placement.browsers.some((b) => b.browserId === browserId)) continue;
+        const givenName = hostedProfileName;
+        if (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenName })) {
+          await store.failActiveBrowserSessions("hosted:" + browserId);
+          home.drop(browserId);
+        } else home.keep(await catalogOf({ browserId })).missing = "unlisted";
+      }
+      browser.hosted = home;
       enableBrowserExits();
-      if (runnersRegistry) announceResources("browser-placement", "browser-availability", "tab");
+      if (runnersRegistry && JSON.stringify(home.placement) !== before)
+        announceResources("browser-placement", "browser-availability", "tab");
     };
-    await bindBrowser(initialMain, initialPlacement);
-    if (hostedAccount && !initialPlacement?.confirmed) {
+    await bindBrowsers(initialMain, initialPlacement);
+    if (hostedAccount) {
       let failures = 0;
+      let asking = !initialPlacement?.confirmed;
       const retry = () => {
-        if (hostClosing || !requestPlacement) return;
+        if (hostClosing || !asking) return;
         clearTimeout(placementTimer);
         const delay = failures === 0 ? 5_000 : failures === 1 ? 30_000 : 300_000;
         failures++;
-        placementTimer = setTimeout(requestPlacement, delay);
+        placementTimer = setTimeout(ask, delay);
         placementTimer.unref();
       };
       // A change need not wait for the next retry. Serialize claim, adoption
       // and Runner reports, checking the current Agent home on both sides.
-      requestPlacement = () => {
-        if (hostClosing) return;
+      const ask = () => {
+        if (hostClosing || !asking) return;
         clearTimeout(placementTimer);
         placementWork = placementWork
           .then(async () => {
-            if (hostClosing || !requestPlacement) return;
+            if (hostClosing || !asking) return;
             const runnerId = await readManagedMainRunner();
             if (!runnerId) return;
             const placement = await hostedAccount.placement(runnerId, placementStop.signal);
             if (hostClosing || (await readManagedMainRunner()) !== runnerId) return;
-            await bindBrowser(runnerId, placement);
-            if (placement?.confirmed && hostedHome?.catalog.browserId === placement.browserId) {
-              requestPlacement = undefined;
+            await bindBrowsers(runnerId, placement);
+            if (
+              placement?.confirmed &&
+              hostedHome?.main.catalog.browserId === placement.browsers[0]?.browserId
+            ) {
+              asking = false;
               clearTimeout(placementTimer);
             } else retry();
           })
@@ -3124,6 +3156,13 @@ export async function createHostRuntime(
             if (!hostClosing) console.warn("Cloud browser placement failed", error);
             retry();
           });
+      };
+      requestPlacement = ask;
+      askPlacementAgain = () => {
+        if (asking) return;
+        asking = true;
+        failures = 0;
+        ask();
       };
       if (initialMain) retry();
     }

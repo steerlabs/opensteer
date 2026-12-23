@@ -1003,12 +1003,18 @@ export class OpensteerStore {
   }): Promise<readonly BrowserSessionWithAttachmentCountRecord[]> {
     return browserSessionStore.listActiveBrowserSessionsForAgent(this.#database, input);
   }
-  async failActiveBrowserSessions(placementKey?: string, hostedBrowserId?: string) {
-    return browserSessionStore.failActiveBrowserSessions(
-      this.#database,
-      placementKey,
-      hostedBrowserId,
-    );
+  async failActiveBrowserSessions(placementKey?: string, keepHosted = false) {
+    return browserSessionStore.failActiveBrowserSessions(this.#database, placementKey, keepHosted);
+  }
+  returnHostedBrowserProfile(
+    input: Parameters<typeof browserSessionStore.returnHostedBrowserProfile>[1],
+  ) {
+    return browserSessionStore.returnHostedBrowserProfile(this.#database, input);
+  }
+  putAwayEmptyHostedBrowserProfile(
+    input: Parameters<typeof browserSessionStore.putAwayEmptyHostedBrowserProfile>[1],
+  ) {
+    return browserSessionStore.putAwayEmptyHostedBrowserProfile(this.#database, input);
   }
   async transitionBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];

@@ -2250,6 +2250,7 @@
     "apps/host/src/browser/hosted-browser-binding.integration.test.ts": 18271,
     "apps/host/src/browser/mixed-browser-placement.integration.test.ts": 13478,
     "apps/host/src/browser/page-bind-gate.integration.test.ts": 6715,
+    "apps/host/src/browser/several-cloud-browsers.integration.test.ts": 9000,
     "apps/host/src/browser/tab-reopen.integration.test.ts": 4540,
     "apps/host/src/channels/bridge-caller.integration.test.ts": 9272,
     "apps/host/src/channels/bridge-ingress.integration.test.ts": 87405,
