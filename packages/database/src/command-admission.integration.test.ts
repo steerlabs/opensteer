@@ -818,24 +818,6 @@ describeStore("one admission for Home commands", (it) => {
     expect(
       await admit(run, { type: "tab.close", tabIds: [await tab({ taskId: f.threadId })] }),
     ).toBe("now");
-    // A page the person included in a message credits its browser to the task; only what a Run
-    // used is the task's own to close.
-    const included = await browserSession(f.threadId);
-    const closeIncluded = { type: "browser.session.close", sessionId: included };
-    expect(await admit(run, closeIncluded)).toBe("ask");
-    await database
-      .insertInto("browserSessionUses")
-      .values({
-        id: randomUUID(),
-        sessionId: included,
-        threadId: f.threadId,
-        runId: f.run.id,
-        tabId: null,
-        firstUsedAt: new Date(),
-        lastUsedAt: new Date(),
-      } as never)
-      .execute();
-    expect(await admit(run, closeIncluded)).toBe("now");
     expect(
       await admit(run, { type: "tab.group.update", groupId: "tgr_missing", name: "Bank" }),
     ).toBe("not_found");

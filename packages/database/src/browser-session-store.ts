@@ -1731,9 +1731,10 @@ export async function includedPageSession(
 }
 
 /**
- * Credits a conversation with the pages a person included in a message, in the transaction that
- * keeps the message, so the message never exists without its pages counting as used there. A page
- * is only named here: one with no session, or that has since closed, credits nothing.
+ * Credits a conversation with the pages a person included in a message, in
+ * the transaction that keeps the message, so the message never exists without
+ * its pages counting as used there. A page of a session the sender can no
+ * longer see refuses the message; one no session holds credits nothing.
  */
 export async function recordIncludedBrowserPages(
   transaction: Transaction<DatabaseSchema>,
@@ -1750,7 +1751,13 @@ export async function recordIncludedBrowserPages(
   const uses: BrowserSessionUseWrite[] = [];
   for (const page of pages) {
     const session = await includedPageSession(transaction, page, input.ownerId);
-    if (!session) continue;
+    if (!session) {
+      if (page.sessionId === noBrowserSessionId) continue;
+      throw new OpensteerError({
+        code: "forbidden",
+        message: `This message includes the browser page "${page.title || browserPageSite(page.url)}", which you can no longer see. Remove the page and send the message again.`,
+      });
+    }
     uses.push({
       page: { site: browserPageSite(page.url), title: page.title },
       runId: null,

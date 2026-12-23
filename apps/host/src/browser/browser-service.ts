@@ -343,6 +343,11 @@ function openerOwner(opener: BrowserSessionOpenerRecord | null | undefined): Wor
   return null;
 }
 
+/** What a refusal calls a page a message includes. */
+function pageLabel(page: BrowserPageContentPart): string {
+  return page.title || browserPageSite(page.url) || "this page";
+}
+
 /** Whether a browser was opened for this work. */
 function openedFor(opener: BrowserSessionOpenerRecord | null | undefined, owner: WorkOwner) {
   const work = openerOwner(opener);
@@ -2760,9 +2765,72 @@ export class BrowserService {
   }
 
   /**
-   * What forwarding a page to a task must prove: the task may use the browser it is open in. One no
-   * browser at the Home holds, such as a page only the person's phone shows, has nothing to use. A
-   * refusal never tells whether there is such a tab.
+   * Refuses, before a message exists, a page its sender may not bring into the
+   * conversation: one of a browser they can no longer see, or one the
+   * conversation's agent could not use — the same rule its CDP connection
+   * meets, so a page is never credited to a conversation whose agent is
+   * refused it. The page itself is never read: a reference may outlive it.
+   *
+   * A page no browser at the Home holds, such as one the sender's phone shows
+   * by itself, is only its title and address: there is nothing to use, and
+   * nothing is credited. The person's own tasks may be told of any; a connected
+   * agent's, only of one in a browser profile it is given.
+   */
+  async assertPagesIncludable(input: {
+    readonly ownerId: UserId;
+    readonly threadId: ThreadId;
+    readonly pages: readonly BrowserPageContentPart[];
+  }): Promise<void> {
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    for (const page of input.pages) {
+      const session = await this.#repository.includedPageSession(page, input.ownerId);
+      if (session) {
+        await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
+          // Named by its tab, a page on a computer out of reach now is still what is asked about.
+          const away = error instanceof OpensteerError && error.code === "runner_offline";
+          if (!away || page.sessionId !== noBrowserSessionId) throw error;
+        });
+        continue;
+      }
+      const refused =
+        page.sessionId !== noBrowserSessionId
+          ? "you can no longer see"
+          : (await this.#mayBeToldOf(agent, page))
+            ? null
+            : "this task's agent is not given";
+      if (refused !== null)
+        throw new OpensteerError({
+          code: "forbidden",
+          message: `This message includes the browser page "${pageLabel(page)}", which ${refused}. Remove the page and send the message again.`,
+        });
+    }
+  }
+
+  async #mayBeToldOf(
+    agent: { readonly ownerId: UserId; readonly agentBindingId: string },
+    page: BrowserPageContentPart,
+  ): Promise<boolean> {
+    const authority = await this.#repository.resolveResourceAccess?.({
+      ownerUserId: agent.ownerId,
+      agentBindingId: agent.agentBindingId,
+      explicitAccess: "read-write",
+    });
+    const connection = authority?.execution.agentConnection;
+    if (!connection) return true;
+    const tab = await this.#workspaceTabs?.get(agent.ownerId, TabIdSchema.parse(page.tabId));
+    return (
+      !!tab?.profileId &&
+      agentGrantAllows(
+        connection.grant,
+        { kind: "browser-profile", profileId: tab.profileId },
+        "read",
+      )
+    );
+  }
+
+  /**
+   * What an agent that forwards a page to a task must prove: the task may use the browser the page
+   * is open in. A refusal never tells whether there is such a tab.
    */
   async assertPagesUsable(input: {
     readonly ownerId: UserId;
@@ -2782,7 +2850,7 @@ export class BrowserService {
       if (!usable)
         throw new OpensteerError({
           code: "forbidden",
-          message: `The page "${page.title || browserPageSite(page.url) || "this page"}" is not open in a browser this task can use. Put its address in the message instead.`,
+          message: `The page "${pageLabel(page)}" is not open in a browser this task can use. Put its address in the message instead.`,
         });
     }
   }
@@ -4665,7 +4733,9 @@ export class BrowserService {
         ownerId,
         references.map(({ threadId }) => threadId),
       ) ?? [],
-      pages.length ? this.#repository.listBrowserSessions(ownerId) : [],
+      pages.some((page) => page.sessionId !== noBrowserSessionId)
+        ? this.#repository.listBrowserSessions(ownerId)
+        : [],
       this.#repository.ownedPageTabs(
         ownerId,
         pages.flatMap((page) => (page.sessionId === noBrowserSessionId ? [page.tabId] : [])),
@@ -4680,7 +4750,9 @@ export class BrowserService {
       ({ threadId, part }) =>
         visibleThreads.has(threadId) &&
         (part.type === "browser-page"
-          ? visibleSessions.has(part.sessionId) || tabs.has(part.tabId)
+          ? part.sessionId === noBrowserSessionId
+            ? tabs.has(part.tabId)
+            : visibleSessions.has(part.sessionId)
           : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
   }
