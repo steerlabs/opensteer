@@ -36,6 +36,7 @@ export type SFSymbolName =
   | "arrow.clockwise"
   | "arrow.down"
   | "arrow.down.circle"
+  | "arrow.down.backward.circle"
   | "arrow.left"
   | "arrow.right"
   | "arrow.triangle.branch"
@@ -280,6 +281,7 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.clockwise": "↻",
   "arrow.down": "↓",
   "arrow.down.circle": "⇩",
+  "arrow.down.backward.circle": "↙",
   "arrow.left": "←",
   "arrow.right": "→",
   "arrow.triangle.branch": "⑂",

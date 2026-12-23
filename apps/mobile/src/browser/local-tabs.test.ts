@@ -10,7 +10,6 @@ import {
   localTabStarting,
   openOnPhone,
 } from "./local-tabs.js";
-import { opensHere } from "./browser-here.js";
 import { PhoneBrowserError } from "../phone-browser/native-port.js";
 
 afterEach(() => vi.useRealTimers());
@@ -342,21 +341,9 @@ it("routes a newly created unprovisioned phone profile through Host until attach
       homeRunnerId: f.manager.runnerId,
     });
     const target = { kind: "page" as const, profileId: freshProfileId, url: "https://google.com/" };
-    const hereBefore = {
-      runnerId: f.manager.runnerId,
-      local: true,
-      localProfileIds: localBrowserProfileIds(f.host),
-    };
 
     // Before first Host attach: native store does not hold this profile yet.
     expect(localBrowserProfileIds(f.host).has(freshProfileId)).toBe(false);
-    expect(
-      opensHere(
-        { identity: { kind: "profile", profileId: freshProfileId } },
-        hereBefore,
-        snapshot.browserProfiles,
-      ),
-    ).toBe(false);
     expect(openOnPhone(f.host, target)).toBeNull();
 
     // Host binds the profile and sends browser.attach -> native store is provisioned and ready.
@@ -380,17 +367,6 @@ it("routes a newly created unprovisioned phone profile through Host until attach
     });
     expect(onChanged).toHaveBeenCalled();
     expect(localBrowserProfileIds(f.host).has(freshProfileId)).toBe(true);
-    expect(
-      opensHere(
-        { identity: { kind: "profile", profileId: freshProfileId } },
-        {
-          runnerId: f.manager.runnerId,
-          local: true,
-          localProfileIds: localBrowserProfileIds(f.host),
-        },
-        snapshot.browserProfiles,
-      ),
-    ).toBe(true);
 
     // Tab #2 opens synchronously on-device!
     const local = openOnPhone(f.host, target)!;

@@ -1,6 +1,5 @@
 import {
   pageOpenTarget,
-  resolveBrowserChoice,
   resolveTabLinkStandIn,
   type BrowserHere,
   type BrowserIdentityOpenInput,
@@ -39,32 +38,6 @@ export function pageTargetFrom(
     input.placement?.runnerId === here.runnerId
     ? { kind: "page", guest: true, computerId: DeviceIdSchema.parse(here.runnerId), url }
     : pageOpenTarget(input, url, machines);
-}
-
-/** Whether this phone's own browser opens it, at once and without a connection. */
-export function opensHere(
-  input: BrowserIdentityOpenInput,
-  here: BrowserHere,
-  profiles: HostSnapshot["browserProfiles"],
-): boolean {
-  if (!here.local || here.runnerId === null) return false;
-  const { identity, placement } = input;
-  return identity.kind === "guest"
-    ? placement?.runnerId === here.runnerId
-    : profiles.find(({ id }) => id === identity.profileId)?.homeRunnerId === here.runnerId &&
-        (here.localProfileIds?.has(identity.profileId) ?? false);
-}
-
-/** What a new tab on this phone browses with now; null while nothing can. */
-export function newTabChoice(
-  hostClient: HostClient,
-  here: BrowserHere,
-): BrowserIdentityOpenInput | null {
-  return resolveBrowserChoice({
-    snapshot: hostClient.getSnapshot(),
-    here,
-    preference: hostClient.browserPreferences.browserChoice,
-  });
 }
 
 /**

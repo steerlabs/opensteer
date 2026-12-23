@@ -1,75 +1,75 @@
 import type { ReactNode, Ref } from "react";
-import {
-  Platform,
-  TextInput,
-  type LayoutChangeEvent,
-  type StyleProp,
-  type TextInputInstance,
-  type TextStyle,
-} from "react-native";
-import { ActivityLine } from "../browser/activity-line.js";
-import { color, controlFontScaleLimit } from "../theme.js";
+import { StyleSheet, TextInput, type TextInputInstance } from "react-native";
+import { bottomBarHeight, bottomBarRim } from "../shell/bottom-bar-metrics.js";
+import { color, controlFontScaleLimit, space } from "../theme.js";
+import { GlassSurface } from "../ui/glass.js";
 import { ClearSearch } from "../ui/search-field.js";
 
 /**
- * Shared omnibox text input for Tabs and New tab: `web-search` keyboard (keeps both the space bar
- * for search words and `.` / Go for URLs), `submitBehavior="submit"` so an empty or ignored Return
- * never drops the keyboard, and uniform accessibility and Dynamic Type settings.
+ * Search's one field, a glass capsule. Its keyboard has a space bar for words and `.` for
+ * addresses, and Return never drops it, so a refused Return leaves the person typing.
  */
 export function OmniboxField(props: {
-  readonly accessibilityHint?: string;
-  readonly autoFocus?: boolean;
+  readonly accessibilityHint: string;
   readonly accessibilityLabel: string;
-  readonly editable?: boolean;
-  readonly loading?: boolean;
-  readonly onBlur?: () => void;
   readonly onChangeText: (text: string) => void;
-  readonly onFocus?: () => void;
-  readonly onLayout?: (event: LayoutChangeEvent) => void;
+  readonly onFocus: () => void;
   readonly onSubmitEditing: () => void;
   readonly placeholder: string;
-  readonly ref?: Ref<TextInputInstance>;
-  readonly selectTextOnFocus?: boolean;
-  readonly style?: StyleProp<TextStyle>;
-  readonly testID?: string;
+  readonly ref: Ref<TextInputInstance>;
   readonly value: string;
 }): ReactNode {
   return (
-    <>
+    <GlassSurface interactive shape="capsule" style={styles.capsule} tint={color.fieldTint}>
       <TextInput
         accessibilityHint={props.accessibilityHint}
         accessibilityLabel={props.accessibilityLabel}
-        accessibilityState={props.loading ? { busy: true } : undefined}
-        autoFocus={props.autoFocus === true}
         autoCapitalize="none"
         autoCorrect={false}
-        clearButtonMode="while-editing"
-        editable={props.editable}
+        autoFocus
+        clearButtonMode="never"
         enterKeyHint="go"
         keyboardAppearance="dark"
         keyboardType="web-search"
         maxFontSizeMultiplier={controlFontScaleLimit}
-        onBlur={props.onBlur}
         onChangeText={props.onChangeText}
         onFocus={props.onFocus}
-        onLayout={props.onLayout}
         onSubmitEditing={props.onSubmitEditing}
         placeholder={props.placeholder}
-        placeholderTextColor={color.textSoft}
+        placeholderTextColor={color.muted}
         ref={props.ref}
         returnKeyType="go"
-        selectTextOnFocus={props.selectTextOnFocus}
         selectionColor={color.ember}
         spellCheck={false}
-        style={props.style}
+        style={styles.input}
         submitBehavior="submit"
-        testID={props.testID}
+        testID="search-field"
         value={props.value}
       />
-      {Platform.OS === "ios" || props.value === "" || props.editable === false ? null : (
-        <ClearSearch onClear={() => props.onChangeText("")} />
-      )}
-      {props.loading ? <ActivityLine tone="loading" /> : null}
-    </>
+      {props.value === "" ? null : <ClearSearch onClear={() => props.onChangeText("")} />}
+    </GlassSurface>
   );
 }
+
+const styles = StyleSheet.create({
+  capsule: {
+    alignItems: "center",
+    borderColor: color.lineStrong,
+    borderWidth: bottomBarRim,
+    flex: 1,
+    flexDirection: "row",
+    height: bottomBarHeight,
+    minWidth: 0,
+    paddingEnd: space[14],
+  },
+  input: {
+    alignSelf: "stretch",
+    color: color.text,
+    flex: 1,
+    fontSize: 17,
+    minWidth: 0,
+    paddingEnd: space[8],
+    paddingStart: space[14],
+    paddingVertical: 0,
+  },
+});

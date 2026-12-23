@@ -31,7 +31,12 @@ const grid = showing(task, "Tabs");
 const page = {
   key: "page",
   name: "WorkspaceBrowser",
-  params: { deploymentId, tabId: tab.tabId, arrival: "card", editAddress: true },
+  params: {
+    deploymentId,
+    tabId: tab.tabId,
+    arrival: "card",
+    goTo: { typed: true, url: "https://example.org/" },
+  },
 };
 const gridRoot = {
   index: 0,
@@ -262,7 +267,7 @@ describe("browser launch preference", () => {
     const { resume, selection } = fixture();
     const thread = { key: "task", name: "Thread", params: { deploymentId, threadId: "t" } };
     for (const state of [
-      stack(grid, { key: "new", name: "OpenApp" }),
+      stack(grid, { key: "search", name: "BrowserSearch" }),
       stack(grid, page, { ...page, key: "popup", params: { ...page.params, popup: true } }),
       stack(task, thread, { key: "tabs", name: "ThreadTabs" }),
       stack(grid, page, thread),
@@ -319,12 +324,18 @@ describe("browser launch preference", () => {
     expect(await launch()).toEqual(deploymentRoot(deploymentId));
   });
 
-  it("keeps the tab sheet's browser context through New tab and subsequent pages", async () => {
+  it("keeps the tab sheet's browser context through its search and subsequent pages", async () => {
     const { resume, selection, coldStart } = fixture();
     const thread = { key: "task", name: "Thread" };
     const direct = { ...page, key: "opener", params: { deploymentId, tabId: "direct" } };
     await resume.record(
-      stack(task, thread, direct, { key: "new", name: "OpenApp" }),
+      stack(
+        task,
+        thread,
+        direct,
+        { key: "sheet", name: "BrowserTabs" },
+        { key: "search", name: "BrowserSearch" },
+      ),
       selection,
       login,
     );

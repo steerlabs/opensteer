@@ -37,11 +37,7 @@ export async function openMobileTab(input: {
   failed: (error: unknown) => void;
 }): Promise<void> {
   const { navigation } = input;
-  // A blank page should be ready for typing as soon as it opens on either browser.
-  const destination = (tabId: TabId) => ({
-    ...tabRoute(input.deploymentId, tabId, input.threadId),
-    ...(input.address === "about:blank" ? { editAddress: true, arrival: "new-tab" as const } : {}),
-  });
+  const destination = (tabId: TabId) => tabRoute(input.deploymentId, tabId, input.threadId);
   const browser = workspaceBrowsers(input.hostClient).forTarget(input.target);
   if (browser.hosted) {
     // Keep an existing person frame on screen until the creation is confirmed.

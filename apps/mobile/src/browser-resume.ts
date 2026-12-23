@@ -111,8 +111,6 @@ function browserTarget(
   if (state.routes[presented]?.name === "BrowserTabs") return "grid";
   const index = presented < 0 ? state.index : presented - 1;
   const route = state.routes[index];
-  // New tab opens only from a grid or its sheet. Never replay the picker.
-  if (route?.name === "OpenApp") return "grid";
   if (!openedFromTabs(state, index, deploymentId)) return isTabsGrid(home) ? "grid" : "task";
   // Keep only the front page, never the chain underneath it or a popup.
   const params = route?.params;
