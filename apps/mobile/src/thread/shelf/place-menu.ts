@@ -22,11 +22,15 @@ export function placeLabel(place: PlaceItem): string {
  * typed after the `@`. Picking one includes it, as Tabs on `+` does, rather than
  * writing its name into the words.
  */
-export function placeReferenceSection(places: DraftPlaces | null, query: string): ReferenceSection {
+export function placeReferenceSection(
+  places: DraftPlaces | null,
+  open: readonly PlaceItem[],
+  query: string,
+): ReferenceSection {
   const rows: ReferenceRow[] =
     places === null
       ? []
-      : pickablePlaces(places.listed, query)
+      : pickablePlaces(open, query)
           .filter((place) => !places.includes(place))
           .map((place) => ({
             key: `place:${place.key}`,

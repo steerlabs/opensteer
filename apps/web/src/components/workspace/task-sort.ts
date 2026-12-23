@@ -11,19 +11,19 @@ import type { SortPick, SortPlan } from "./use-row-sort.js";
 
 /** The Pinned heading's key in the task list. Pinned starts below it. */
 export const pinnedHeadingKey = "tasks:pinned";
-/** The key of the line under Pinned. The rest of the list starts below it. */
-export const pinnedEndKey = "tasks:pinned-end";
+/** The key of the Tasks heading. Pinned ends above it and the rest of the list starts below it. */
+export const tasksHeadKey = "tasks:head";
 /** The key of the row standing where the task being written will land. */
 export const draftRowKey = "tasks:draft";
 
 const pinnedSection: TaskSection = { pinned: true, groupId: null };
-const recentSection: TaskSection = { pinned: false, groupId: null };
+const restSection: TaskSection = { pinned: false, groupId: null };
 
 /**
- * The task list as drawn, and as drag-and-drop sees it: the Pinned heading, what is pinned and the
- * line under it while anything is, then the rest. Both are in the person's order, tasks and groups
- * among each other, each group's heading over its tasks. Every row moves out of the way of a
- * lifted one; only an open task or a group lifts.
+ * The task list as drawn, and as drag-and-drop sees it: the Pinned heading over what is pinned,
+ * while anything is, then the Tasks heading over the rest. Both are in the person's order, tasks
+ * and groups among each other, each group's heading over its tasks. Every row moves out of the way
+ * of a lifted one; only an open task or a group lifts.
  */
 export type TaskSortRow =
   | {
@@ -38,7 +38,7 @@ export type TaskSortRow =
       readonly place: number;
     }
   | { readonly kind: "heading"; readonly key: typeof pinnedHeadingKey }
-  | { readonly kind: "rule"; readonly key: typeof pinnedEndKey }
+  | { readonly kind: "head"; readonly key: typeof tasksHeadKey }
   | {
       readonly kind: "group";
       readonly key: string;
@@ -54,6 +54,8 @@ export type TaskSortRow =
       readonly collapsed: boolean;
       /** The collapsed header represents the task open on this device. */
       readonly current: boolean;
+      /** Everything in it is settled and seen, and none of it is open: it steps back as they do. */
+      readonly quiet: boolean;
       /** Its place among the tasks and groups of Pinned or the rest, from 1. */
       readonly place: number;
     }
@@ -92,6 +94,7 @@ export function taskSortRows(
     collapsed,
     draft = null,
     groupsPinnable = false,
+    omit = null,
     openThreadId,
     showPinned = false,
   }: {
@@ -100,6 +103,8 @@ export function taskSortRows(
     readonly draft?: { readonly groupId: string | null } | null;
     /** The Home takes groups into Pinned (`taskGroupPinsAvailable`). */
     readonly groupsPinnable?: boolean;
+    /** Tasks drawn elsewhere, which their group still holds. */
+    readonly omit?: ReadonlySet<string> | null;
     readonly openThreadId: string | null;
     readonly showPinned?: boolean;
   },
@@ -114,7 +119,8 @@ export function taskSortRows(
   const part = (items: readonly TaskListItem[], root: TaskSection) =>
     items.flatMap((item, index): TaskSortRow[] => {
       if (item.kind === "task") return [task(item.row, root, index)];
-      const { id, name, pinned, rows } = item.group;
+      const { id, name, pinned } = item.group;
+      const rows = item.group.rows.filter(({ threadId }) => !omit?.has(threadId));
       const folded = collapsed.has(id);
       const section: TaskSection = { pinned: false, groupId: id };
       const writing = draft?.groupId === id;
@@ -133,6 +139,8 @@ export function taskSortRows(
           hidden: folded ? rows : [],
           collapsed: folded,
           current: folded && (writing || rows.some(({ threadId }) => threadId === openThreadId)),
+          quiet:
+            !writing && rows.every(({ quiet, threadId }) => quiet && threadId !== openThreadId),
           place: index + 1,
         },
         ...(shown.length || folded ? shown : [emptyRow(id)]),
@@ -140,14 +148,11 @@ export function taskSortRows(
     });
   return [
     ...(showPinned || list.pinned.length
-      ? [
-          { kind: "heading", key: pinnedHeadingKey } as const,
-          ...part(list.pinned, pinnedSection),
-          { kind: "rule", key: pinnedEndKey } as const,
-        ]
+      ? [{ kind: "heading", key: pinnedHeadingKey } as const, ...part(list.pinned, pinnedSection)]
       : []),
+    { kind: "head", key: tasksHeadKey },
     ...(draft && draft.groupId === null ? [draftRow(null)] : []),
-    ...part(list.items, recentSection),
+    ...part(list.items, restSection),
   ];
 }
 
@@ -173,7 +178,7 @@ const sectionOf = (row: TaskSortRow): TaskSection | null =>
     : row.kind === "group"
       ? row.pinned
         ? pinnedSection
-        : recentSection
+        : restSection
       : null;
 
 /** The section inside a group, wherever the group stands. */
@@ -191,7 +196,7 @@ export const groupOver = (row: TaskSortRow | undefined): string | null =>
       : null;
 
 /**
- * Every place the row at `from` can land, never above the Pinned heading. A group lands anywhere
+ * Every place the row at `from` can land, never above the first heading. A group lands anywhere
  * in Pinned or the rest, between the tasks and groups there. A task lands in any gap of any
  * section; at the foot of a group it lands first inside it, then, half a row on, just after it;
  * onto the heading of a group that shows nothing, it goes atop that group. Each gap says where in
@@ -243,17 +248,26 @@ const standsIn = (row: TaskSortRow, section: TaskSection): boolean => {
 
 /** The spot in the first part a list draws: Pinned, when it has one, or the rest. */
 const firstPart = (rows: readonly TaskSortRow[]): Spot =>
-  atop(rows.some(({ kind }) => kind === "heading") ? pinnedSection : recentSection);
+  atop(rows.some(({ kind }) => kind === "heading") ? pinnedSection : restSection);
 
-/** The spot in the part a gap below `row` is in: the rest, from the line under Pinned on. */
+/** The spot in the part a gap below `row` is in: the rest, from the Tasks heading on. */
 const partBelow = (part: Spot, row: TaskSortRow, lifted: TaskSortTask | GroupRow): Spot =>
-  row.kind === "rule" ? atop(recentSection) : below(part, row, lifted);
+  row.kind === "head" ? atop(restSection) : below(part, row, lifted);
+
+/**
+ * Whether nothing lands just above `row`: it heads the part it starts (above the Tasks heading is
+ * Pinned's foot, while there is a Pinned), or it is the task being written.
+ */
+const headsPart = (row: TaskSortRow | undefined, part: Spot): boolean =>
+  row?.kind === "heading" ||
+  row?.kind === "draft" ||
+  (row?.kind === "head" && !part.section.pinned);
 
 /** Where a drop lands, in words: the section's name, the place, and how many it then holds. */
 const landingWords = (
   rest: readonly TaskSortRow[],
   { section, place }: Spot,
-  name = section.pinned ? "Pinned" : "Recent",
+  name = section.pinned ? "Pinned" : "Tasks",
   held = rest.filter((row) => standsIn(row, section)).length,
 ) => `In ${name}, ${place} of ${held + 1}`;
 
@@ -268,8 +282,8 @@ function groupSlots(
     const previous = rest[gap - 1];
     const next = rest[gap];
     if (previous) part = partBelow(part, previous, lifted);
-    // Never above the Pinned heading, or between a group's heading and its tasks.
-    if (next?.kind === "heading" || next?.kind === "draft" || underGroup(next)) continue;
+    // Nor between a group's heading and its tasks.
+    if (headsPart(next, part) || underGroup(next)) continue;
     const { pinned } = part.section;
     if (pinned && !lifted.pinnable) continue;
     slots.push({
@@ -325,9 +339,9 @@ function placeSlots(
     if (previous?.kind === "group") {
       group = previous;
       inGroup = atop(inside(previous));
-    } else if (previous?.kind === "rule" || (previous?.kind === "task" && !underGroup(previous)))
+    } else if (previous?.kind === "head" || (previous?.kind === "task" && !underGroup(previous)))
       group = null;
-    if (next?.kind === "heading" || next?.kind === "draft") continue;
+    if (headsPart(next, part)) continue;
     const bare = next?.kind === "group" && next.collapsed ? next : null;
     // Hovering a bare heading holds the list still, so the heading stands where it always stood
     // and its middle drops into it. The gaps on either side move half a row out of its way.

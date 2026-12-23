@@ -69,7 +69,7 @@ export function TaskSwitcher({
       <div className="task-switcher__list">
         {/* In the list's own order: a task asking the person shows its dot, not a new place. */}
         {section("Pinned", listItemRows(list.pinned))}
-        {section("Recent", listItemRows(list.items))}
+        {section("Tasks", listItemRows(list.items))}
       </div>
       <button
         aria-keyshortcuts="Meta+N"

@@ -45,8 +45,8 @@ export interface DesktopBackgroundUpdateOptions {
     restart(install: () => Promise<void>): Promise<void>;
   };
   /**
-   * Hands off to the updater. `stillDue` is asked once more, as late as the
-   * handoff can ask it; the install goes ahead only if it answers true.
+   * Prepares the update and hands off to the updater. `stillDue` is asked once more, as late as
+   * the handoff can ask it; the install goes ahead only if it answers true.
    */
   readonly install: (stillDue: () => Promise<boolean>) => Promise<void>;
   readonly windowVisible: () => boolean;
@@ -65,6 +65,8 @@ export class DesktopBackgroundUpdate {
   #checking: Promise<void> | null = null;
   #again = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** An install that got as far as preparing waits its turn, whatever else asks for a look. */
+  #deferred = false;
   #stopped = false;
 
   constructor(options: DesktopBackgroundUpdateOptions) {
@@ -87,7 +89,7 @@ export class DesktopBackgroundUpdate {
 
   /** Looks again now: the window hid, work on this Mac finished, or an update staged. */
   evaluate(): void {
-    if (this.#stopped) return;
+    if (this.#stopped || this.#deferred) return;
     if (this.#checking) {
       this.#again = true;
       return;
@@ -114,7 +116,10 @@ export class DesktopBackgroundUpdate {
 
   #recheck(delayMs: number): void {
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.evaluate(), delayMs);
+    this.#timer = setTimeout(() => {
+      this.#deferred = false;
+      this.evaluate();
+    }, delayMs);
     this.#timer.unref?.();
   }
 
@@ -130,7 +135,9 @@ export class DesktopBackgroundUpdate {
       return;
     }
     let installed = false;
+    let attempted = false;
     if (await this.#idleNow()) {
+      attempted = true;
       this.#options.log("desktop.update.background-install", {});
       installed = await this.#options.updater
         .restart(() => this.#options.install(() => this.#idleNow()))
@@ -144,8 +151,10 @@ export class DesktopBackgroundUpdate {
     }
     // Nothing announces that a task on a Home finished, so a staged update
     // waiting on work looks again later rather than never.
-    if (!installed && this.#due(true, true))
+    if (!installed && this.#due(true, true)) {
+      this.#deferred = attempted;
       this.#recheck(this.#options.recheckMs ?? backgroundUpdateRecheckMs);
+    }
   }
 }
 
@@ -154,10 +163,6 @@ const HiddenRelaunchSchema = z.object({ at: z.number() });
 /** Written just before an update hands off, so the new version comes back as it was left. */
 export async function rememberHiddenRelaunch(filePath: string, now = Date.now()): Promise<void> {
   await replacePrivateFileAtomically(filePath, `${JSON.stringify({ at: now })}\n`);
-}
-
-export async function forgetHiddenRelaunch(filePath: string): Promise<void> {
-  await rm(filePath, { force: true });
 }
 
 /** One use: a marker left by an install that never relaunched expires. */

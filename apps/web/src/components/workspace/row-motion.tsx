@@ -1,5 +1,5 @@
 import { Component, type ReactNode, type RefObject } from "react";
-import { placeInView, snapTop } from "./scroll-edges.js";
+import { placeInView, showFromHead, snapTop } from "./scroll-edges.js";
 
 /** Where each keyed row of a list stands on screen, from the list's top left corner. */
 export type RowPositions = ReadonlyMap<string, { readonly x: number; readonly y: number }>;
@@ -10,9 +10,10 @@ interface Held {
   readonly keep: string | null;
 }
 
-/** Where a slide starts: its rows, and the list's height on screen. */
+/** Where a slide starts: its rows, the list's height on screen, and whether it turned to others. */
 interface Before extends Held {
   readonly height: number;
+  readonly turned: boolean;
 }
 
 const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -39,12 +40,17 @@ const enter = 200;
  * A list that fits its rows changes height with them: a list growing shorter
  * eases down to its new height, so it never cuts off a row still sliding.
  *
+ * A list that turns to other rows (`showing` changes) shows them from the first (`showFromHead`)
+ * and fades them all in where they stand, however many they are; the rows it keeps slide.
+ *
  * `tiles` is the same for a grid, whose tiles slide sideways too. It eases to a
  * taller height as well, so what stands under it moves down with it.
  */
 export class RowMotion extends Component<{
   readonly list: RefObject<HTMLElement | null>;
   readonly signature: string;
+  /** What the list shows, where it can turn from one kind of rows to another. */
+  readonly showing?: string;
   readonly lifted: boolean;
   readonly snap?: boolean;
   readonly nested?: boolean;
@@ -75,7 +81,7 @@ export class RowMotion extends Component<{
       list.setAttribute("data-moving", "");
       slideRows(
         list,
-        { ...held, height: list.getBoundingClientRect().height },
+        { ...held, height: list.getBoundingClientRect().height, turned: false },
         () => this.props.lifted,
         this.props.snap !== false,
         this.props.nested,
@@ -87,7 +93,10 @@ export class RowMotion extends Component<{
     cancelAnimationFrame(this.#expiry);
   }
 
-  override getSnapshotBeforeUpdate(previous: { readonly signature: string }): Before | null {
+  override getSnapshotBeforeUpdate(previous: {
+    readonly signature: string;
+    readonly showing?: string;
+  }): Before | null {
     const held = this.#held;
     // A move's slide waits for its new order.
     if (held !== null && held.keep !== null && previous.signature === this.props.signature)
@@ -95,15 +104,16 @@ export class RowMotion extends Component<{
     this.#held = null;
     const list = this.props.list.current;
     if (!list) return null;
+    const turned = previous.showing !== this.props.showing;
     const rows =
       held ??
-      (previous.signature !== this.props.signature
+      (turned || previous.signature !== this.props.signature
         ? { positions: rowPositions(list, this.props.nested), keep: null }
         : null);
     if (!rows) return null;
     const height = list.getBoundingClientRect().height;
     list.setAttribute("data-moving", "");
-    return { ...rows, height };
+    return { ...rows, height, turned };
   }
 
   override componentDidUpdate(_props: unknown, _state: unknown, before: Before | null): void {
@@ -146,7 +156,7 @@ const slides = new WeakMap<HTMLElement, object>();
  */
 function slideRows(
   list: HTMLElement,
-  { positions: before, keep, height }: Before,
+  { positions: before, keep, height, turned }: Before,
   lifted: () => boolean,
   snap: boolean,
   nested = false,
@@ -168,6 +178,7 @@ function slideRows(
       const top = snapTop(list, kept);
       if (Math.abs(list.scrollTop - top) > 0.5) list.scrollTop = top;
     } else if (kept) placeInView(list, kept);
+    if (turned) showFromHead(list);
   }
   const still = () => {
     slides.delete(list);
@@ -178,7 +189,7 @@ function slideRows(
   const started: Animation[] = [];
   const arrivals = rows.filter((row) => !before.has(row.dataset.motionKey!));
   // A whole list arriving at once (a sign-in, a reload) appears; a few rows fade in.
-  const appears = arrivals.length > 3;
+  const appears = arrivals.length > 3 && !turned;
   // Shorter, the list keeps its height until its rows have slid up into it: it eases down with them.
   const now = list.getBoundingClientRect().height;
   if (tiles ? Math.abs(height - now) > 0.5 : height - now > 0.5)
@@ -196,7 +207,7 @@ function slideRows(
       started.push(
         row.animate(
           [
-            { opacity: 0, transform: "translateY(-4px)" },
+            { opacity: 0, transform: turned ? "none" : "translateY(-4px)" },
             { opacity: 1, transform: "none" },
           ],
           { duration: enter, easing, id: "row-motion" },

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskListItem, TaskPlacement, TaskRow } from "@opensteer/client/host";
 import {
   draftRowKey,
-  pinnedEndKey,
   pinnedHeadingKey,
+  tasksHeadKey,
   taskHomeSlot,
   taskSlotMove,
   taskSlots,
@@ -59,11 +59,11 @@ const pick = (list: readonly TaskSortRow[], key: string) => {
   if (!found) throw new Error(`${key} does not lift`);
   return found;
 };
-/** A slot's place: `pinned`, `recent` or its group, and the row above it; a heading as `>group`. */
+/** A slot's place: `pinned`, `rest` or its group, and the row above it; a heading as `>group`. */
 const place = ({ onto, to }: TaskSlot) => {
   const { after, groupId, pinned }: TaskPlacement = to.placement;
   return onto === null
-    ? `${pinned ? "pinned" : (groupId ?? "recent")}:${after ?? "top"}`
+    ? `${pinned ? "pinned" : (groupId ?? "rest")}:${after ?? "top"}`
     : `>${onto}`;
 };
 const places = (list: readonly TaskSortRow[], key: string) =>
@@ -72,11 +72,11 @@ const words = (list: readonly TaskSortRow[], key: string) =>
   taskSlots(pick(list, key), null).map((slot) => slot.words);
 
 describe("the task list as drag-and-drop sees it", () => {
-  it("draws Pinned under its heading with a line under it, or the list alone with nothing pinned", () => {
-    expect(keys(listOf([], ["a", "b"]))).toEqual(["a", "b"]);
-    expect(keys(listOf(["p"], ["a"]))).toEqual([pinnedHeadingKey, "p", pinnedEndKey, "a"]);
-    // With nothing left unpinned, the line still stands: the rest starts below it.
-    expect(keys(listOf(["p", "q"], []))).toEqual([pinnedHeadingKey, "p", "q", pinnedEndKey]);
+  it("draws Pinned under its heading and the rest under Tasks', or Tasks alone with nothing pinned", () => {
+    expect(keys(listOf([], ["a", "b"]))).toEqual([tasksHeadKey, "a", "b"]);
+    expect(keys(listOf(["p"], ["a"]))).toEqual([pinnedHeadingKey, "p", tasksHeadKey, "a"]);
+    // With nothing left unpinned, Tasks still stands: the rest starts below it.
+    expect(keys(listOf(["p", "q"], []))).toEqual([pinnedHeadingKey, "p", "q", tasksHeadKey]);
   });
 
   it("lifts only an open task", () => {
@@ -85,39 +85,23 @@ describe("the task list as drag-and-drop sees it", () => {
     expect(taskSortPlan.pick(list, "p")).not.toBeNull();
     expect(taskSortPlan.pick(list, "x")).toBeNull();
     expect(taskSortPlan.pick(list, pinnedHeadingKey)).toBeNull();
-    expect(taskSortPlan.pick(list, pinnedEndKey)).toBeNull();
+    expect(taskSortPlan.pick(list, tasksHeadKey)).toBeNull();
     expect(taskSortPlan.pick(list, "missing")).toBeNull();
   });
 
-  it("lands anywhere in Pinned or the rest, never above the Pinned heading", () => {
+  it("lands anywhere in Pinned or the rest, never above the first heading", () => {
     const list = listOf(["p", "q"], ["a", "b"]);
-    expect(places(list, "a")).toEqual([
-      "pinned:top",
-      "pinned:p",
-      "pinned:q",
-      "recent:top",
-      "recent:b",
-    ]);
-    expect(places(list, "p")).toEqual([
-      "pinned:top",
-      "pinned:q",
-      "recent:top",
-      "recent:a",
-      "recent:b",
-    ]);
-    // Alone in Pinned, it keeps its place between the heading and the line.
-    expect(places(listOf(["p"], ["a"]), "p")).toEqual(["pinned:top", "recent:top", "recent:a"]);
+    expect(places(list, "a")).toEqual(["pinned:top", "pinned:p", "pinned:q", "rest:top", "rest:b"]);
+    expect(places(list, "p")).toEqual(["pinned:top", "pinned:q", "rest:top", "rest:a", "rest:b"]);
+    // Alone in Pinned, it keeps its place between the two headings.
+    expect(places(listOf(["p"], ["a"]), "p")).toEqual(["pinned:top", "rest:top", "rest:a"]);
     // With nothing pinned there is no Pinned to drop into: the menu pins.
-    expect(places(listOf([], ["a", "b", "c"]), "b")).toEqual([
-      "recent:top",
-      "recent:a",
-      "recent:c",
-    ]);
+    expect(places(listOf([], ["a", "b", "c"]), "b")).toEqual(["rest:top", "rest:a", "rest:c"]);
   });
 
   it("goes below the open task above it, passing over a Done one still listed", () => {
     const list = listOf([], ["a", ["x", "done"], "b", "c"]);
-    expect(places(list, "c")).toEqual(["recent:top", "recent:a", "recent:a", "recent:b"]);
+    expect(places(list, "c")).toEqual(["rest:top", "rest:a", "rest:a", "rest:b"]);
     const lifted = pick(list, "c");
     const slots = taskSlots(lifted, null);
     // Between a and the Done task, or after it: both are below a.
@@ -139,7 +123,7 @@ describe("the task list as drag-and-drop sees it", () => {
     });
   });
 
-  it("pins a task dropped in Pinned and unpins one dropped below the line", () => {
+  it("pins a task dropped in Pinned and unpins one dropped below Tasks' heading", () => {
     const list = listOf(["p", "q"], ["a", "b"]);
     const a = pick(list, "a");
     // Nothing is said of its group: unpinned later, it goes back there.
@@ -163,17 +147,17 @@ describe("the task list as drag-and-drop sees it", () => {
       "In Pinned, 1 of 3",
       "In Pinned, 2 of 3",
       "In Pinned, 3 of 3",
-      "In Recent, 1 of 3",
-      "In Recent, 2 of 3",
-      "In Recent, 3 of 3",
+      "In Tasks, 1 of 3",
+      "In Tasks, 2 of 3",
+      "In Tasks, 3 of 3",
     ]);
   });
 
   it("stands each place where the lifted row's centre sits once the rows close up", () => {
-    // heading 20 tall, then rows 30 tall with a 2px gap; the line under Pinned is 10 tall.
+    // Headings 20 tall and rows 30 tall, with a 2px gap.
     const list = listOf(["p"], ["a", "b"]);
-    const tops = [0, 22, 54, 66, 98];
-    const heights = [20, 30, 10, 30, 30];
+    const tops = [0, 22, 54, 76, 108];
+    const heights = [20, 30, 20, 30, 30];
     const slots = taskSlots(pick(list, "b"), {
       boxes: tops.map((top, index) => ({ top, height: heights[index]! })),
       rowGap: 2,
@@ -181,8 +165,8 @@ describe("the task list as drag-and-drop sees it", () => {
     expect(slots.map(({ gap, y }) => [gap, y])).toEqual([
       [1, 22 + 15],
       [2, 54 + 15],
-      [3, 66 + 15],
-      [4, 66 + 30 + 2 + 15],
+      [3, 76 + 15],
+      [4, 76 + 30 + 2 + 15],
     ]);
   });
 });
@@ -196,11 +180,12 @@ describe("with a task being written", () => {
     expect(keys(writing(null, ["p"])).slice(0, 5)).toEqual([
       pinnedHeadingKey,
       "p",
-      pinnedEndKey,
+      tasksHeadKey,
       draftRowKey,
       "a",
     ]);
     expect(keys(writing("sales"))).toEqual([
+      tasksHeadKey,
       "a",
       "sales",
       draftRowKey,
@@ -211,7 +196,7 @@ describe("with a task being written", () => {
       "ops",
     ]);
     // In a group with no task it is the group's one row, not one beside "No open tasks".
-    expect(keys(writing("hiring")).slice(4)).toEqual(["hiring", draftRowKey, "ops"]);
+    expect(keys(writing("hiring")).slice(5)).toEqual(["hiring", draftRowKey, "ops"]);
   });
 
   it("is told by a collapsed group's heading, as the open task in one is", () => {
@@ -247,6 +232,7 @@ describe("with a task being written", () => {
 
   it("folds with its group while the group moves", () => {
     expect(keys(pick(writing("sales"), "sales").rows)).toEqual([
+      tasksHeadKey,
       "a",
       "sales",
       "hiring",
@@ -261,7 +247,7 @@ describe("with groups", () => {
     expect(keys(listOf(["p"], ["a", { sales: ["s"] }, "b", { hiring: [] }]))).toEqual([
       pinnedHeadingKey,
       "p",
-      pinnedEndKey,
+      tasksHeadKey,
       "a",
       "sales",
       "s",
@@ -273,25 +259,49 @@ describe("with groups", () => {
 
   it("marks the collapsed heading containing the open task without exposing any members", () => {
     const rest = [{ "-sales": ["s", "t"] }, "a", { "-hiring": [] }];
-    expect(keys(listOf([], rest))).toEqual(["sales", "a", "hiring"]);
+    expect(keys(listOf([], rest))).toEqual([tasksHeadKey, "sales", "a", "hiring"]);
     const selected = listOf([], rest, "t");
-    expect(keys(selected)).toEqual(["sales", "a", "hiring"]);
-    expect(selected[0]).toMatchObject({ current: true, count: 2 });
-    expect(selected[2]).toMatchObject({ current: false });
+    expect(keys(selected)).toEqual([tasksHeadKey, "sales", "a", "hiring"]);
+    expect(selected[1]).toMatchObject({ current: true, count: 2 });
+    expect(selected[3]).toMatchObject({ current: false });
+  });
+
+  it("steps back as its tasks do: with every one settled and seen, and none of them open", () => {
+    const quiet = (
+      settled: readonly boolean[],
+      open: string | null = null,
+      draft: { readonly groupId: string } | null = null,
+    ) => {
+      const rows = settled.map(
+        (settledAndSeen, at) =>
+          ({ threadId: `t${at}`, done: false, quiet: settledAndSeen }) as TaskRow,
+      );
+      const group = { id: "sales", name: "sales", pinned: false, rows };
+      const [, heading] = taskSortRows(
+        { pinned: [], items: [{ kind: "group", id: "sales", group }] },
+        { collapsed: new Set(), draft, openThreadId: open },
+      );
+      return heading?.kind === "group" && heading.quiet;
+    };
+    expect(quiet([true, true])).toBe(true);
+    expect(quiet([])).toBe(true);
+    expect(quiet([true, false])).toBe(false);
+    expect(quiet([true, true], "t1")).toBe(false);
+    expect(quiet([true, true], null, { groupId: "sales" })).toBe(false);
   });
 
   it("lands a task in any group, or at a group's foot either last in it or just after it", () => {
     const list = listOf([], ["a", { sales: ["s"] }, "b", { hiring: [] }, { "-done": ["d", "e"] }]);
     expect(places(list, "a")).toEqual([
-      "recent:top",
+      "rest:top",
       "sales:top",
       "sales:s",
-      "recent:sales",
-      "recent:b",
+      "rest:sales",
+      "rest:b",
       "hiring:top",
-      "recent:hiring",
+      "rest:hiring",
       ">done",
-      "recent:done",
+      "rest:done",
     ]);
     const a = pick(list, "a");
     const slots = taskSlots(a, null);
@@ -310,15 +320,15 @@ describe("with groups", () => {
     // And out of a group, into none.
     const s = pick(list, "s");
     expect(places(list, "s")).toEqual([
-      "recent:top",
-      "recent:a",
+      "rest:top",
+      "rest:a",
       "sales:top",
-      "recent:sales",
-      "recent:b",
+      "rest:sales",
+      "rest:b",
       "hiring:top",
-      "recent:hiring",
+      "rest:hiring",
       ">done",
-      "recent:done",
+      "rest:done",
     ]);
     expect(taskSlotMove(s, taskSlots(s, null), 1)).toEqual({
       kind: "task",
@@ -331,7 +341,7 @@ describe("with groups", () => {
     const list = listOf([], [{ sales: ["s"] }, "a"]);
     const a = pick(list, "a");
     const slots = taskSlots(a, null);
-    expect(slots.map(place)).toEqual(["recent:top", "sales:top", "sales:s", "recent:sales"]);
+    expect(slots.map(place)).toEqual(["rest:top", "sales:top", "sales:s", "rest:sales"]);
     expect(taskHomeSlot(a, slots)).toBe(3);
     expect(taskSlotMove(a, slots, 3)).toBeNull();
     expect(taskSlotMove(a, slots, 2)).toEqual({
@@ -353,29 +363,29 @@ describe("with groups", () => {
       expect(place(slots[home]!)).toBe("sales:top");
       expect(taskSlotMove(lifted, slots, home)).toBeNull();
       // Just after the group it leaves, it stands directly below it.
-      expect(place(slots[home + 1]!)).toBe("recent:sales");
+      expect(place(slots[home + 1]!)).toBe("rest:sales");
     }
   });
 
   it("says which group and where in it, counting what a collapsed one hides", () => {
     const list = listOf([], ["a", { sales: ["s", "t"] }, { "-hiring": ["h", "i", "j"] }], "i");
     expect(words(list, "a")).toEqual([
-      "In Recent, 1 of 3",
+      "In Tasks, 1 of 3",
       "In sales, 1 of 3",
       "In sales, 2 of 3",
       "In sales, 3 of 3",
-      "In Recent, 2 of 3",
+      "In Tasks, 2 of 3",
       "In hiring, 1 of 4",
-      "In Recent, 3 of 3",
+      "In Tasks, 3 of 3",
     ]);
     expect(words(list, "s")).toEqual([
-      "In Recent, 1 of 4",
-      "In Recent, 2 of 4",
+      "In Tasks, 1 of 4",
+      "In Tasks, 2 of 4",
       "In sales, 1 of 2",
       "In sales, 2 of 2",
-      "In Recent, 3 of 4",
+      "In Tasks, 3 of 4",
       "In hiring, 1 of 4",
-      "In Recent, 4 of 4",
+      "In Tasks, 4 of 4",
     ]);
   });
 
@@ -388,7 +398,7 @@ describe("with groups", () => {
     expect(keys(lifted.rows)).toEqual([
       pinnedHeadingKey,
       "p",
-      pinnedEndKey,
+      tasksHeadKey,
       "a",
       "sales",
       "s",
@@ -398,24 +408,24 @@ describe("with groups", () => {
       "ops",
     ]);
     const slots = taskSlots(lifted, null);
-    // Never above the Pinned heading, nor between a group's heading and its tasks.
+    // Never above the first heading, nor between a group's heading and its tasks.
     expect(slots.map(place)).toEqual([
       "pinned:top",
       "pinned:p",
-      "recent:top",
-      "recent:a",
-      "recent:sales",
-      "recent:b",
-      "recent:ops",
+      "rest:top",
+      "rest:a",
+      "rest:sales",
+      "rest:b",
+      "rest:ops",
     ]);
     expect(slots.map((slot) => slot.words)).toEqual([
       "In Pinned, 1 of 2",
       "In Pinned, 2 of 2",
-      "In Recent, 1 of 5",
-      "In Recent, 2 of 5",
-      "In Recent, 3 of 5",
-      "In Recent, 4 of 5",
-      "In Recent, 5 of 5",
+      "In Tasks, 1 of 5",
+      "In Tasks, 2 of 5",
+      "In Tasks, 3 of 5",
+      "In Tasks, 4 of 5",
+      "In Tasks, 5 of 5",
     ]);
     expect(taskHomeSlot(lifted, slots)).toBe(4);
     expect(taskSlotMove(lifted, slots, 4)).toBeNull();
@@ -436,16 +446,16 @@ describe("with groups", () => {
     });
     expect(keys(pick(list, "sales").rows)).not.toContain("s");
     // Alone, it has nowhere else to go.
-    expect(places(listOf([], [{ sales: ["s"] }]), "sales")).toEqual(["recent:top"]);
+    expect(places(listOf([], [{ sales: ["s"] }]), "sales")).toEqual(["rest:top"]);
     // A Done task is passed over: below it is below the open row above it.
     expect(places(listOf([], ["a", ["x", "done"], { sales: [] }]), "sales")).toEqual([
-      "recent:top",
-      "recent:a",
-      "recent:a",
+      "rest:top",
+      "rest:a",
+      "rest:a",
     ]);
     // A Home that pins no group is never asked to.
     const unpinnable = listOf(["p"], ["a", { sales: ["s"] }], null, null, false);
-    expect(places(unpinnable, "sales")).toEqual(["recent:top", "recent:a"]);
+    expect(places(unpinnable, "sales")).toEqual(["rest:top", "rest:a"]);
     expect(places(unpinnable, "a")).toContain("pinned:p");
   });
 
@@ -462,7 +472,7 @@ describe("with groups", () => {
       "t",
       "q",
       "ops",
-      pinnedEndKey,
+      tasksHeadKey,
       "a",
       "hiring",
       "hiring:empty",
@@ -478,9 +488,9 @@ describe("with groups", () => {
       "pinned:q",
       ">ops",
       "pinned:ops",
-      "recent:top",
+      "rest:top",
       "hiring:top",
-      "recent:hiring",
+      "rest:hiring",
     ]);
     expect(words(list, "a")).toEqual([
       "In Pinned, 1 of 5",
@@ -492,9 +502,9 @@ describe("with groups", () => {
       "In Pinned, 4 of 5",
       "In ops, 1 of 2",
       "In Pinned, 5 of 5",
-      "In Recent, 1 of 2",
+      "In Tasks, 1 of 2",
       "In hiring, 1 of 1",
-      "In Recent, 2 of 2",
+      "In Tasks, 2 of 2",
     ]);
     const a = pick(list, "a");
     const drop = (at: number) => taskSlotMove(a, taskSlots(a, null), at);
@@ -511,12 +521,12 @@ describe("with groups", () => {
       "pinned:p",
       "pinned:q",
       "pinned:ops",
-      "recent:top",
-      "recent:a",
-      "recent:hiring",
+      "rest:top",
+      "rest:a",
+      "rest:hiring",
     ]);
     expect(slots[0]!.words).toBe("In Pinned, 1 of 4");
-    expect(slots[4]!.words).toBe("In Recent, 1 of 3");
+    expect(slots[4]!.words).toBe("In Tasks, 1 of 3");
     expect(taskHomeSlot(sales, slots)).toBe(1);
     expect(taskSlotMove(sales, slots, 1)).toBeNull();
     expect(taskSlotMove(sales, slots, 2)).toEqual({
@@ -524,7 +534,7 @@ describe("with groups", () => {
       groupId: "sales",
       placement: { pinned: true, after: "q" },
     });
-    // The last of Pinned and the first of the rest are two places, either side of the line.
+    // The last of Pinned and the first of the rest are two places, either side of Tasks' heading.
     const ops = pick(list, "ops");
     const opsSlots = taskSlots(ops, null);
     const home = taskHomeSlot(ops, opsSlots);
@@ -537,10 +547,10 @@ describe("with groups", () => {
   });
 
   it("stands a collapsed heading's place on the heading, clear of the gaps beside it", () => {
-    // Every row 30 tall with a 2px gap: a, b, [ops], [sales], s.
+    // Every row 30 tall with a 2px gap: Tasks' heading, a, b, [ops], [sales], s.
     const list = listOf([], ["a", "b", { "-ops": ["o"] }, { sales: ["s"] }]);
     const geometry = {
-      boxes: [0, 32, 64, 96, 128].map((top) => ({ top, height: 30 })),
+      boxes: [0, 32, 64, 96, 128, 160].map((top) => ({ top, height: 30 })),
       rowGap: 2,
     };
     const drawn = (key: string) =>
@@ -548,23 +558,23 @@ describe("with groups", () => {
     // From above, the gap before the heading stands a whole row over it already, and the gap
     // past it half a row further on; at the foot of sales, a quarter row either way.
     expect(drawn("a")).toEqual([
-      ["recent:top", 15],
-      ["recent:b", 47],
-      [">ops", 79],
-      ["recent:ops", 95],
-      ["sales:top", 111],
-      ["sales:s", 135],
-      ["recent:sales", 151],
+      ["rest:top", 47],
+      ["rest:b", 79],
+      [">ops", 111],
+      ["rest:ops", 127],
+      ["sales:top", 143],
+      ["sales:s", 167],
+      ["rest:sales", 183],
     ]);
     // From below, it is the gap before the heading that stands out of its way.
     expect(drawn("s")).toEqual([
-      ["recent:top", 15],
-      ["recent:a", 47],
-      ["recent:b", 63],
-      [">ops", 79],
-      ["recent:ops", 111],
-      ["sales:top", 135],
-      ["recent:sales", 151],
+      ["rest:top", 47],
+      ["rest:a", 79],
+      ["rest:b", 95],
+      [">ops", 111],
+      ["rest:ops", 143],
+      ["sales:top", 167],
+      ["rest:sales", 183],
     ]);
   });
 
@@ -572,14 +582,14 @@ describe("with groups", () => {
     const list = listOf([], [{ sales: ["a"] }, "b", "c"]);
     const positions = (margin: number) =>
       taskSlots(pick(list, "c"), {
-        boxes: [0, 35, 86 + margin, 137 + margin].map((top, i) => ({
+        boxes: [0, 35, 70, 121 + margin, 172 + margin].map((top, i) => ({
           top,
-          height: i === 0 ? 34 : 50,
+          height: i < 2 ? 34 : 50,
         })),
         rowGap: 1,
       }).map((slot) => [place(slot), slot.y]);
     expect(positions(12).slice(1, 3)).toEqual(positions(0).slice(1, 3));
-    expect(positions(12)[3]).toEqual(["recent:sales", 135.75]);
+    expect(positions(12)[3]).toEqual(["rest:sales", 170.75]);
   });
 
   it("dresses a lifted task in the indent of where it would land", () => {
@@ -595,12 +605,12 @@ describe("with groups", () => {
     };
     const a = lifted("a");
     expect(a.slots.map((slot) => a.at(slot))).toEqual([
-      "root", // recent:top
+      "root", // rest:top
       "group", // sales:top
       "group", // sales:s
-      "root", // recent:sales
+      "root", // rest:sales
       "root", // >ops: it stands on the heading
-      "root", // recent:ops
+      "root", // rest:ops
     ]);
     // Held away, it would land back in its own place.
     expect(a.at(null)).toBe("root");

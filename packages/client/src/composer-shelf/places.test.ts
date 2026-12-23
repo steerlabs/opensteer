@@ -10,21 +10,21 @@ import { describe, expect, it } from "vitest";
 import { placeOf, type PlaceItem } from "../host/places.js";
 import {
   attachablePlaces,
+  isListable,
   listedPlacePart,
   namedPlacePart,
   pickablePlaces,
   placeItemKey,
   placePartKey,
-  recentPlaces,
   withoutPlace,
   withPlace,
 } from "./places.js";
 
 /*
- * What `+`, `@` and the places sheet offer, and how a draft keeps the places it
+ * What `@` and Add tabs offer, and how a draft keeps the places it
  * carries. What can go wrong: a tab picked twice is carried twice; a newer
  * document of the same tab is added beside the old one; a published app or an
- * unavailable tab is offered; "recent" means the sidebar's order.
+ * unavailable tab is offered.
  */
 
 const mac = createId("runner");
@@ -114,6 +114,16 @@ describe("draft places", () => {
     ).toBeNull();
   });
 
+  it("takes no page from a list for a Home that knows one only by its session", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    const phone = place("phone-1", { kind: "phone", title: "" });
+    for (const home of [{}, { pageByTabAvailable: true }])
+      expect(isListable(listed, home)).toBe(true);
+    expect(isListable(listed, { pageByTabAvailable: false })).toBe(false);
+    expect(isListable(phone, { pageByTabAvailable: false })).toBe(true);
+    expect(isListable({ ...listed, availability: "unavailable" }, {})).toBe(false);
+  });
+
   it("offers only places a message can carry, narrowed by title, site or computer", () => {
     const places = [
       page("tab-a", "Hotel bookings", "2026-11-01T10:00:00.000Z"),
@@ -133,16 +143,5 @@ describe("draft places", () => {
     expect(pickablePlaces(places, "hotel").map(({ key }) => key)).toEqual(["tab-a"]);
     expect(pickablePlaces(places, "TRAVEL.example").map(({ key }) => key)).toEqual(["tab-b"]);
     expect(pickablePlaces(places, "studio").map(({ key }) => key)).toEqual(["tab-a", "tab-b"]);
-  });
-
-  it("calls recent what changed last, not what is first in the sidebar", () => {
-    const places = [
-      page("tab-a", "Oldest", "2026-11-01T09:00:00.000Z"),
-      page("tab-b", "Newest", "2026-11-01T12:00:00.000Z"),
-      page("tab-c", "Middle", "2026-11-01T11:00:00.000Z"),
-      page("tab-d", "Also old", "2026-11-01T09:00:00.000Z"),
-    ];
-    expect(recentPlaces(places).map(({ key }) => key)).toEqual(["tab-b", "tab-c", "tab-a"]);
-    expect(recentPlaces(places, 0)).toEqual([]);
   });
 });

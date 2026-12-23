@@ -91,6 +91,7 @@ import {
   type BrowserLocalProfileRepository,
 } from "./browser-local-profiles.js";
 import {
+  BrowserCdpConnectionEnded,
   BrowserService,
   BrowserConsumerOutlet,
   HostedBrowserBroker,
@@ -11321,6 +11322,62 @@ describe("work under a connection's authority never uses the clipboard or change
       code: "not_found",
       message: "Tab not found.",
     });
+  });
+
+  it("refuses to forward a page in one way, whatever the reason", async () => {
+    const ownerId = createId("user");
+    const repository = new SelectedGrantRepository(ownerId);
+    const kept = await repository.createBrowserProfile({ ownerId, name: "Kept" });
+    repository.granted = [kept.id];
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+    const machineId = DeviceIdSchema.parse(createId("device"));
+    let failure: Error | null = null;
+    const service = freshService({
+      keys,
+      runtime,
+      repository,
+      requireAgentAccess: async () => {
+        if (failure) throw failure;
+      },
+    });
+    cleanups.push(async () => service.close());
+    const opened = await service.openAgentSession({
+      agentBindingId: selectedWork,
+      ownerId,
+      profileId: kept.id,
+    });
+    const forward = (sessionId: BrowserSessionId) =>
+      service
+        .assertPagesUsable({
+          ownerId,
+          threadId: createId("thread"),
+          pages: [
+            BrowserPageContentPartSchema.parse({
+              type: "browser-page",
+              sessionId,
+              tabId: "tab_a",
+              title: "Cart",
+              url: "https://shop.example/cart",
+            }),
+          ],
+        })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+    expect(await forward(opened.session.id)).toBeNull();
+    const unknown = await forward(createBrowserSessionId());
+    expect(unknown).toMatchObject({ code: "forbidden" });
+    for (const reason of ["device-offline", "device-asleep", "device-access-off"] as const) {
+      failure = new DeviceAccessRefusal(reason, machineId, "browser", "Work Mac");
+      expect(await forward(opened.session.id), reason).toEqual(unknown);
+    }
+    failure = new BrowserCdpConnectionEnded("This task's browser access has ended.");
+    expect(await forward(opened.session.id)).toEqual(unknown);
+    // A check that did not answer is no refusal.
+    failure = new Error("The store did not answer.");
+    expect(await forward(opened.session.id)).toBe(failure);
   });
 
   it("skips duplicate agent use writes for consecutive holds by the same binding and writes again when another actor intervenes", async () => {

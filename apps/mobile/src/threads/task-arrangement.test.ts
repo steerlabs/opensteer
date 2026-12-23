@@ -39,13 +39,13 @@ const list = listOf(
 );
 
 describe("the arrange sheet's lines", () => {
-  it("lists Pinned then Recent, each under its heading, without Done tasks", () => {
+  it("lists Pinned then Tasks, each under its heading, without Done tasks", () => {
     const lines = arrangeLines(arrangeable(list));
     expect(lines.map((line) => line.key)).toEqual([
       "arrange:pinned",
       "p1",
       "p2",
-      "arrange:recent",
+      "arrange:tasks",
       "a",
       "b",
       "c",
@@ -59,19 +59,19 @@ describe("the arrange sheet's lines", () => {
 
   it("keeps Pinned's heading with nothing pinned, so a task can be dragged into it", () => {
     const lines = arrangeLines(listOf([], [task(row("a"))]));
-    expect(lines.map((line) => line.key)).toEqual(["arrange:pinned", "arrange:recent", "a"]);
+    expect(lines.map((line) => line.key)).toEqual(["arrange:pinned", "arrange:tasks", "a"]);
   });
 
   it("drops a task below the line above its gap, and nowhere for its own place", () => {
     const lines = arrangeLines(arrangeable(list));
     expect(dropPlacement(lines, "c", "a")).toEqual({ ...recent, after: "a" });
-    expect(dropPlacement(lines, "c", "arrange:recent")).toEqual({ ...recent, after: null });
+    expect(dropPlacement(lines, "c", "arrange:tasks")).toEqual({ ...recent, after: null });
     expect(dropPlacement(lines, "a", "arrange:pinned")).toEqual({ pinned: true, after: null });
     expect(dropPlacement(lines, "a", "p2")).toEqual({ pinned: true, after: "p2" });
     expect(dropPlacement(lines, "p1", "c")).toEqual({ ...recent, after: "c" });
     // Its own place, and lines that are gone, are no move.
     expect(dropPlacement(lines, "b", "a")).toBeNull();
-    expect(dropPlacement(lines, "a", "arrange:recent")).toBeNull();
+    expect(dropPlacement(lines, "a", "arrange:tasks")).toBeNull();
     expect(dropPlacement(lines, "gone", "a")).toBeNull();
     expect(dropPlacement(lines, "a", "gone")).toBeNull();
   });
@@ -88,7 +88,7 @@ describe("the arrange sheet's lines", () => {
     expect(lines.map((line) => line.key)).toEqual([
       "arrange:pinned",
       "p",
-      "arrange:recent",
+      "arrange:tasks",
       "r",
       "arrange:group:sales",
       "s1",
@@ -118,7 +118,7 @@ describe("the arrange sheet's lines", () => {
     expect(arrangeLines(arrangeable(grouped, false)).map((line) => line.key)).toEqual([
       "arrange:pinned",
       "p",
-      "arrange:recent",
+      "arrange:tasks",
       "r",
       "s1",
       "s2",
@@ -144,12 +144,12 @@ describe("the arrange sheet's lines", () => {
     const from = layoutOn(true).keys.indexOf("arrange:group:sales");
     const rest = restOf(layoutOn(true), from, true);
     expect(rest.folded).toBe(100);
-    const inRecent = ["arrange:recent", "r", "arrange:end:ops", "arrange:end:empty", "x"];
+    const inTasks = ["arrange:tasks", "r", "arrange:end:ops", "arrange:end:empty", "x"];
     expect(rest.gaps.map((index) => rest.keys[index])).toEqual([
       "arrange:pinned",
       "p",
       "arrange:end:top",
-      ...inRecent,
+      ...inTasks,
     ]);
     expect(rest.keys).not.toContain("s1");
     expect(rest.keys).toContain("o1");
@@ -161,17 +161,17 @@ describe("the arrange sheet's lines", () => {
     }
     // A Home that pins no group offers a group nothing in Pinned, however far up it is held.
     const unpinnable = restOf(layoutOn(false), from, true);
-    expect(unpinnable.gaps.map((index) => unpinnable.keys[index])).toEqual(inRecent);
-    expect(unpinnable.keys[nearestGap(unpinnable, 50, -500, home)]).toBe("arrange:recent");
+    expect(unpinnable.gaps.map((index) => unpinnable.keys[index])).toEqual(inTasks);
+    expect(unpinnable.keys[nearestGap(unpinnable, 50, -500, home)]).toBe("arrange:tasks");
 
     const drop = (aboveKey: string, id = "sales") => groupDropPlacement(lines, id, aboveKey);
     expect(drop("arrange:pinned")).toEqual({ pinned: true, after: null });
     expect(drop("p")).toEqual({ pinned: true, after: "p" });
     expect(drop("arrange:end:top")).toEqual({ pinned: true, after: "top" });
-    expect(drop("arrange:recent")).toEqual({ pinned: false, after: null });
+    expect(drop("arrange:tasks")).toEqual({ pinned: false, after: null });
     expect(drop("arrange:end:empty")).toEqual({ pinned: false, after: "empty" });
     expect(drop("x")).toEqual({ pinned: false, after: "x" });
-    expect(drop("arrange:recent", "top")).toEqual({ pinned: false, after: null });
+    expect(drop("arrange:tasks", "top")).toEqual({ pinned: false, after: null });
     // Its own place, inside a group, and lines that are gone are no move.
     for (const key of ["r", "arrange:group:ops", "o1", "t1", "arrange:end:sales", "gone"])
       expect(drop(key)).toBeNull();
@@ -194,7 +194,7 @@ describe("the arrange sheet's lines", () => {
       "s1",
       "s2",
       "arrange:end:sales",
-      "arrange:recent",
+      "arrange:tasks",
       "r",
     ]);
     expect(lines.filter((line) => line.pinned).map((line) => line.key)).toEqual([
@@ -208,7 +208,7 @@ describe("the arrange sheet's lines", () => {
       { key: "arrange:group:sales", index: 1, size: 2 },
       { key: "s1", index: 0, size: 2, title: "Sales" },
       { key: "s2", index: 1, size: 2, title: "Sales" },
-      { key: "r", index: 0, size: 1, title: "Recent" },
+      { key: "r", index: 0, size: 1, title: "Tasks" },
     ]);
     // Into it a task is not pinned; just after it, it is.
     expect(dropPlacement(lines, "r", "arrange:group:sales")).toEqual({
@@ -230,9 +230,7 @@ describe("the arrange sheet's lines", () => {
     expect(placementWords(pinned, "sales", { pinned: true, after: null })).toBe(
       "In Pinned, 1 of 2",
     );
-    expect(placementWords(pinned, "sales", { pinned: false, after: "r" })).toBe(
-      "In Recent, 2 of 2",
-    );
+    expect(placementWords(pinned, "sales", { pinned: false, after: "r" })).toBe("In Tasks, 2 of 2");
   });
 
   it("drops a task into a group, last in it, just after it, and keeps its group when pinned", () => {
@@ -254,23 +252,23 @@ describe("the arrange sheet's lines", () => {
     expect(dropPlacement(lines, "s1", "p")).toEqual({ pinned: true, after: "p" });
     expect(dropPlacement(lines, "p", "r")).toEqual({ ...recent, after: "r" });
     expect(placementWords(grouped, "p", { pinned: false, after: null })).toBe("In Sales, 1 of 3");
-    // In Recent a group holds one place, as a task does.
-    expect(placementWords(grouped, "x", { ...recent, after: "sales" })).toBe("In Recent, 3 of 3");
-    expect(placementWords(grouped, "s1", { ...recent, after: "sales" })).toBe("In Recent, 3 of 4");
+    // In Tasks a group holds one place, as a task does.
+    expect(placementWords(grouped, "x", { ...recent, after: "sales" })).toBe("In Tasks, 3 of 3");
+    expect(placementWords(grouped, "s1", { ...recent, after: "sales" })).toBe("In Tasks, 3 of 4");
   });
 
   it("says a placement as its section and place, counted from one", () => {
     const open = arrangeable(list);
     expect(placementWords(open, "c", { pinned: true, after: null })).toBe("In Pinned, 1 of 3");
     expect(placementWords(open, "p1", { pinned: true, after: "p2" })).toBe("In Pinned, 2 of 2");
-    expect(placementWords(open, "c", { pinned: false, after: "a" })).toBe("In Recent, 2 of 3");
+    expect(placementWords(open, "c", { pinned: false, after: "a" })).toBe("In Tasks, 2 of 3");
   });
 });
 
 describe("the drag's geometry", () => {
-  // A heading of 40 and tasks of 50: Pinned, p1, Recent, a, b.
+  // A heading of 40 and tasks of 50: Pinned, p1, Tasks, a, b.
   const layout: ArrangeLayout = {
-    keys: ["arrange:pinned", "p1", "arrange:recent", "a", "b"],
+    keys: ["arrange:pinned", "p1", "arrange:tasks", "a", "b"],
     heights: [40, 50, 40, 50, 50],
     grouped: [false, false, false, false, false],
     ends: [false, false, false, false, false],
@@ -281,7 +279,7 @@ describe("the drag's geometry", () => {
     expect(topsOf(layout)).toEqual({
       "arrange:pinned": 0,
       p1: 40,
-      "arrange:recent": 90,
+      "arrange:tasks": 90,
       a: 130,
       b: 180,
     });
@@ -290,14 +288,14 @@ describe("the drag's geometry", () => {
   it("closes up the held line's place, and opens the gap it is moved to", () => {
     // Holding `b` (index 4): the rest is unchanged above it.
     const rest = restOf(layout, 4);
-    expect(rest.keys).toEqual(["arrange:pinned", "p1", "arrange:recent", "a"]);
+    expect(rest.keys).toEqual(["arrange:pinned", "p1", "arrange:tasks", "a"]);
     expect(gapTop(rest, 3)).toBe(180);
     // Moved below Pinned's heading, every line from p1 down steps down by its height.
     expect(topsWith(rest, 0, "b", 50)).toEqual({
       "arrange:pinned": 0,
       b: 40,
       p1: 90,
-      "arrange:recent": 140,
+      "arrange:tasks": 140,
       a: 180,
     });
   });
@@ -306,7 +304,7 @@ describe("the drag's geometry", () => {
     const rest = restOf(layout, 4);
     // Home is below `a` (gap 3), whose middle is at 205.
     expect(nearestGap(rest, 50, 205, 3)).toBe(3);
-    // Up by most of a row: below Recent's heading (gap 2: middle 155).
+    // Up by most of a row: below Tasks' heading (gap 2: middle 155).
     expect(nearestGap(rest, 50, 160, 3)).toBe(2);
     // Midway between gaps 2 and 3 the current one holds, either way.
     expect(nearestGap(rest, 50, 180, 3)).toBe(3);
@@ -316,9 +314,9 @@ describe("the drag's geometry", () => {
   });
 
   it("parts a group's foot in two: last in it above, just after it below", () => {
-    // Recent, a group's heading, its task, its end (no room), then a task after it.
+    // Tasks, a group's heading, its task, its end (no room), then a task after it.
     const foot: ArrangeLayout = {
-      keys: ["arrange:recent", "arrange:group:g", "g1", "arrange:end:g", "x"],
+      keys: ["arrange:tasks", "arrange:group:g", "g1", "arrange:end:g", "x"],
       heights: [40, 40, 50, 0, 50],
       grouped: [false, true, true, false, false],
       ends: [false, false, false, true, false],

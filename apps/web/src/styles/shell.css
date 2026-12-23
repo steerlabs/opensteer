@@ -674,11 +674,14 @@ html.sidebar-drawer-open body {
     padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
   }
 
-  /* The drawer stands on a raised surface: what sits on the sidebar's ground stands on it. */
+  /* The drawer stands on a raised surface: what sits on the sidebar's ground stands on it. Its
+     light ends within its toolbar, so the headings below, painted in the ground, blend into it. */
   .sidebar.sidebar--open {
     --ground: var(--surface-elevated);
     transform: translateX(0);
-    background: var(--sheen) var(--ground);
+    background:
+      var(--sheen) top / 100% 50px no-repeat,
+      var(--ground);
     box-shadow: var(--edge-plate), var(--lift-float);
   }
 

@@ -1,6 +1,6 @@
 import { useDockFocus } from "../shell/use-dock-focus.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
-import { useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
+import { useAnyListedPlace, useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
@@ -309,6 +309,7 @@ export function FirstMessageComposer(props: {
   const { blocker, sending, staged } = props;
   const started = props.started === true;
   const places = props.places ?? null;
+  const tabsToAdd = useAnyListedPlace(places?.hostClient ?? null);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const speech = useComposerDictation({
     deploymentId: props.usageScope.deploymentId,
@@ -675,7 +676,7 @@ export function FirstMessageComposer(props: {
               }
               hostClient={props.hostClient}
               onPlace={(place) => places?.add([place])}
-              placeSection={(query) => placeReferenceSection(places, query)}
+              placeSection={(open, query) => placeReferenceSection(places, open, query)}
               text={fieldFocused && !dictating && !started ? displayedText : null}
               threadId={null}
             />
@@ -816,7 +817,7 @@ export function FirstMessageComposer(props: {
                   onPresent={holdForMenu}
                   onSettle={menu.settle}
                   tabs={
-                    places === null || places.listed.length === 0 || props.draft === undefined
+                    places === null || !tabsToAdd || props.draft === undefined
                       ? null
                       : {
                           deploymentId: props.usageScope.deploymentId,

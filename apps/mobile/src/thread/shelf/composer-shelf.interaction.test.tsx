@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { listedPlacePart, namedPlacePart } from "@opensteer/client/composer-shelf";
-import { placeList, type HostClient, type PlaceItem } from "@opensteer/client/host";
+import { placeList, type HostClient, type PlaceItem, type TabStore } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { useAnyListedPlace } from "@opensteer/client/react";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { BrowserPageContentPartSchema, type BrowserPageContentPart } from "@opensteer/core";
 import { act, type ReactNode } from "react";
@@ -192,15 +193,6 @@ describe("a draft's places", () => {
     expect(draft.current.carried()).toEqual(named.slice(0, 3));
   });
 
-  it("offers no page to a Home that knows one only by its session", async () => {
-    const { client, notes } = await host();
-    const { pageByTabAvailable: _known, ...older } = client.getSnapshot();
-    vi.spyOn(client, "getSnapshot").mockReturnValue({ ...older, pageByTabAvailable: false });
-    const draft = await places({ client, drafts: await draftStore() });
-    expect(draft.current.listed.some((place) => place.kind === "page")).toBe(false);
-    expect(draft.current.listed).toContainEqual(expect.objectContaining({ key: notes.key }));
-  });
-
   it("offers the page in front quietly, takes it off for this page only, and the next message brings it back", async () => {
     const { client, pages } = await host();
     const drafts = await draftStore();
@@ -257,20 +249,58 @@ describe("a draft's places", () => {
   });
 });
 
+describe("a composer's bar", () => {
+  it("is drawn again only for a tab on the draft", async () => {
+    const { client, pages } = await host();
+    const drafts = await draftStore();
+    const [mine, other] = pages.filter((place) => place.site !== null) as [PlaceItem, PlaceItem];
+    await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [pagePart(mine)]);
+    let bars = 0;
+    function Bar() {
+      useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
+      useAnyListedPlace(client);
+      bars++;
+      return null;
+    }
+    mount(<Bar />);
+    const tabs = client.getSnapshot().tabs as unknown as TabStore;
+    const change = (place: PlaceItem) =>
+      act(() =>
+        tabs.replaceRows(
+          [...tabs.rows.values()].map((tab) =>
+            tab.tabId === place.key ? { ...tab, title: "An agent was here" } : tab,
+          ),
+          true,
+        ),
+      );
+    bars = 0;
+    change(other);
+    expect(bars).toBe(0);
+    change(mine);
+    expect(bars).toBeGreaterThan(0);
+  });
+});
+
 describe("@ on a phone", () => {
   it("offers the places an @ query matches that the message does not include yet", async () => {
     const { client, pages } = await host();
     const drafts = await draftStore();
     const linear = pages.find((place) => place.title === "Q4 roadmap – Linear")!;
     const draft = await places({ client, drafts });
-    const section = placeReferenceSection(draft.current, "roadmap");
+    const section = placeReferenceSection(
+      draft.current,
+      placeList(client.getSnapshot()),
+      "roadmap",
+    );
     expect(section.title).toBe("Places");
     // Named as a person reads it: the site's own name is the row's mark already.
     expect(section.rows).toMatchObject([{ kind: "place", label: "Q4 roadmap", place: linear }]);
     await act(async () => {
       await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [pagePart(linear)]);
     });
-    expect(placeReferenceSection(draft.current, "roadmap").rows).toEqual([]);
+    expect(
+      placeReferenceSection(draft.current, placeList(client.getSnapshot()), "roadmap").rows,
+    ).toEqual([]);
   });
 });
 

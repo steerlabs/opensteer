@@ -1,6 +1,6 @@
 import { pickablePlaces, placeItemKey } from "@opensteer/client/composer-shelf";
 import type { HostClient, PlaceItem } from "@opensteer/client/host";
-import { useTabsSyncing } from "@opensteer/client/react";
+import { useListedPlaces, useTabsSyncing } from "@opensteer/client/react";
 import type { BrowserPageContentPart } from "@opensteer/core";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
@@ -72,7 +72,8 @@ function AddTabs(
   const navigation = useNavigation();
   const { drafts } = useMobileClient();
   const places = useDraftPlaces({ ...props, drafts });
-  const { listed, includes } = places;
+  const { includes } = places;
+  const listed = useListedPlaces(hostClient);
   const syncing = useTabsSyncing(hostClient);
   const ready = useConnectionReady(hostClient.connection);
   const [query, setQuery] = useState("");

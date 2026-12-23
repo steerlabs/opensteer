@@ -1,5 +1,6 @@
 import { DeviceIdSchema, PlaceContentPartSchema, type PlaceContentPart } from "@opensteer/core";
 import { browserPagePart } from "../host/pending-send.js";
+import type { HostSnapshot } from "../host/client.js";
 import type { PlaceItem } from "../host/places.js";
 
 /**
@@ -79,18 +80,6 @@ export function pickablePlaces(places: readonly PlaceItem[], query: string): rea
 }
 
 /**
- * The few places a person most likely means: the ones that changed last,
- * newest first. Ties keep the sidebar's order.
- */
-export function recentPlaces(places: readonly PlaceItem[], limit = 3): readonly PlaceItem[] {
-  return pickablePlaces(places, "")
-    .map((place, index) => ({ index, place, at: Date.parse(place.tab.updatedAt) || 0 }))
-    .sort((left, right) => right.at - left.at || left.index - right.index)
-    .slice(0, Math.max(0, limit))
-    .map(({ place }) => place);
-}
-
-/**
  * A Mac app's or phone's exact reference: the place names it, with its
  * computer, so nothing has to be read. Null for a page, which is read
  * (`readPlacePart`), and for anything a message cannot carry.
@@ -132,6 +121,21 @@ export function listedPlacePart(place: PlaceItem): PlaceContentPart | null {
     title: place.title,
     url: place.tab.url,
   });
+}
+
+/**
+ * Whether a message can take this place from a list now. An older Home knows a page only by its
+ * session, which a list does not tell.
+ */
+export function isListable(
+  place: PlaceItem,
+  home: Pick<HostSnapshot, "pageByTabAvailable">,
+): boolean {
+  return (
+    place.availability !== "unavailable" &&
+    (place.kind !== "page" || home.pageByTabAvailable !== false) &&
+    listedPlacePart(place) !== null
+  );
 }
 
 /** An app reference names the enrolled source computer, independently of where the task runs. */

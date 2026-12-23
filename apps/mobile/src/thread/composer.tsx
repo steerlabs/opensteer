@@ -15,7 +15,7 @@ import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { AttachMenu } from "./attach-menu.js";
 import { ComposerField, useComposerRoom } from "./composer-field.js";
 import { ComposerPicker } from "../ui/composer-reference-picker.js";
-import { useCompactionOffer } from "@opensteer/client/react";
+import { useAnyListedPlace, useCompactionOffer } from "@opensteer/client/react";
 import {
   commandRequestView,
   compactionKeepLabel,
@@ -324,6 +324,7 @@ export const Composer = memo(function Composer(props: {
   });
   // Files still on their way, or a place still being read, hold Send; the
   // shelf says why on its one line.
+  const tabsToAdd = useAnyListedPlace(hostClient);
   const places = useDraftPlaces({
     deploymentId,
     draftKey: threadId,
@@ -805,7 +806,7 @@ export const Composer = memo(function Composer(props: {
         files={{ computer: choice.runnerLabel, place: { threadId } }}
         hostClient={hostClient}
         onPlace={(place) => places.add([place])}
-        placeSection={(query) => placeReferenceSection(places, query)}
+        placeSection={(open, query) => placeReferenceSection(places, open, query)}
         text={
           focused && !dictating && !disabled && !textHidden && !answering ? displayedText : null
         }
@@ -863,9 +864,9 @@ export const Composer = memo(function Composer(props: {
                         onPresent={hold}
                         onSettle={settle}
                         tabs={
-                          places.listed.length === 0
-                            ? null
-                            : { deploymentId, draftKey: threadId, offered: props.page ?? null }
+                          tabsToAdd
+                            ? { deploymentId, draftKey: threadId, offered: props.page ?? null }
+                            : null
                         }
                         onTake={(photo) => void staged.take(photo)}
                       />

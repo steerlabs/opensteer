@@ -12,7 +12,7 @@ import {
   type HostSnapshot,
   type PlaceItem,
 } from "@opensteer/client/host";
-import { useFileSearch } from "@opensteer/client/react";
+import { useFileSearch, useListedPlaces } from "@opensteer/client/react";
 import {
   collectComposerTokens,
   fileIcon,
@@ -159,20 +159,23 @@ export function ComposerPicker({
   readonly files: { readonly computer: string | null; readonly place: FileSearchPlace } | null;
   readonly hostClient: HostClient;
   readonly onPlace: (place: PlaceItem) => void;
-  readonly placeSection: (query: string) => ReferenceSection;
+  /** The open places, as they are while the picker is open, that match the query. */
+  readonly placeSection: (open: readonly PlaceItem[], query: string) => ReferenceSection;
   readonly threadId: string | null;
 }): ReactNode {
   const command = text === null ? null : commandQuery(text.slice(0, caret));
   const reference = text === null ? null : activeReferenceQuery(text, caret);
   const found = useFileSearch(hostClient, files?.place ?? null, reference?.query ?? null);
+  // Tabs come and go while a person looks at them; nothing follows them with the picker closed.
+  const openPlaces = useListedPlaces(hostClient, command === null && reference !== null);
   const query = command === null ? reference?.query : command;
   if (query === undefined) return null;
   const open = { start: caret - query.length - 1 };
-  // Read when the picker opens and as the query narrows; nothing subscribes while it is closed.
+  // The rest is read when the picker opens and as the query narrows.
   const sections: readonly ReferenceSection[] =
     command === null
       ? [
-          placeSection(query),
+          placeSection(openPlaces, query),
           ...personalReferenceSections(hostClient.getSnapshot(), query, threadId),
           {
             rows: found.entries.map((file) => ({

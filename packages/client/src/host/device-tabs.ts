@@ -303,12 +303,7 @@ export class DeviceTabs {
   saved(): SavedTabs | null {
     if (!this.#list && !this.#used) return null;
     const { rows, layout } = this.#list ?? noTabs;
-    const records = [...this.records.values()].flatMap(
-      (record) =>
-        SavedRecordSchema.safeParse(
-          record.closed ? record : { ...record, tab: savedTab(record.tab) },
-        ).data ?? [],
-    );
+    const records = [...this.records.values()].flatMap((record) => savedRecord(record) ?? []);
     const tabs = [...rows.values()].flatMap((tab) =>
       this.records.has(tab.tabId) ? [] : (savedTab(tab) ?? []),
     );
@@ -424,14 +419,26 @@ const savedFields = z
   })
   .refine((tab) => TabSchema.safeParse(tab).success);
 const SavedTabSchema: z.ZodType<Tab> = savedFields.strict();
-const savedTab = (tab: Tab) =>
-  savedFields.safeParse({
-    ...tab,
-    state: "open",
-    usedBy: [],
-    title: tab.title.slice(0, 1024),
-    ...(tab.kind === "page" ? { url: openableUrl(tab.url) } : {}),
-  }).data;
+const savedTab = once(
+  (tab: Tab) =>
+    savedFields.safeParse({
+      ...tab,
+      state: "open",
+      usedBy: [],
+      title: tab.title.slice(0, 1024),
+      ...(tab.kind === "page" ? { url: openableUrl(tab.url) } : {}),
+    }).data,
+);
+
+/** A row never changes in place, so what is saved of it is worked out once, not at each save. */
+function once<Row extends object, Saved>(save: (row: Row) => Saved): (row: Row) => Saved {
+  const saved = new WeakMap<Row, { readonly value: Saved }>();
+  return (row) => {
+    let held = saved.get(row);
+    if (!held) saved.set(row, (held = { value: save(row) }));
+    return held.value;
+  };
+}
 
 const generation = z.number().int().positive();
 const SavedRecordSchema = z.discriminatedUnion("closed", [
@@ -451,6 +458,11 @@ const SavedRecordSchema = z.discriminatedUnion("closed", [
     tab: z.strictObject({ tabId: TabIdSchema, generation }),
   }),
 ]);
+const savedRecord = once(
+  (record: TabRecord) =>
+    SavedRecordSchema.safeParse(record.closed ? record : { ...record, tab: savedTab(record.tab) })
+      .data,
+);
 export const SavedTabsSchema = z.strictObject({
   tabs: z.array(SavedTabSchema),
   layout: TabLayoutSchema,
