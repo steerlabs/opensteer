@@ -219,6 +219,8 @@ export function tabAskStep(
  * and never the browser starting (only the browser itself starts).
  */
 export const tabWakingWords = "Waking this tab…";
+/** What a person reads while a page's picture has been waited for unusually long. */
+export const slowPictureWords = "Taking longer than usual…";
 
 /** The words for a tab still asleep after its answer; it is shown with Try again. */
 export const tabAsleepAfterAnswer = "This tab went back to sleep before it opened.";

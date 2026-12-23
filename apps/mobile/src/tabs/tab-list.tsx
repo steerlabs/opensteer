@@ -68,7 +68,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { closeOnPhone, onLocalCloseSynced } from "../browser/local-tabs.js";
+import { closeOnPhone, onLocalCloseSynced, useBrowsing } from "../browser/local-tabs.js";
 import { ActingDot } from "../browser/acting-dot.js";
 import { AgentMarks } from "../browser/agent-marks.js";
 import { standingWords, useRankedPlaceAgents } from "../browser/place-agents.js";
@@ -302,7 +302,7 @@ export function TabList(props: TabListProps): ReactNode {
   const layout = useTabLayout(hostClient);
   const spans = useTabListSpans(hostClient);
   const signIns = useHostSelector(hostClient, selectSignIns);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const browsing = useBrowsing(hostClient);
   const tabDock = props.tabDock === true;
   const reduceMotion = useReducedMotion();
   // What the scope now keeps arrives with a short fade, so a switch reads as one change.
@@ -1267,8 +1267,6 @@ function intersect(sets: readonly (ReadonlySet<string> | null)[]): ReadonlySet<s
   const [first, ...rest] = active;
   return new Set([...first!].filter((key) => rest.every((set) => set.has(key))));
 }
-
-const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 /** Only membership matters to the filter. Changes to a title or an agent's activity need no new menu. */
 function selectHasAgents(snapshot: HostSnapshot): boolean {

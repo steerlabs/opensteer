@@ -30,18 +30,25 @@ class MemoryDocumentFilesystem implements DocumentFilesystem {
   refused: (uri: string) => boolean = () => false;
   delayAsyncWrites = false;
 
-  readonly directory = (uri: string): DocumentDirectory => ({
+  readonly directory = (uri: string): DocumentDirectory & { list(): unknown[] } => ({
     uri,
     exists: this.directories.has(uri),
+    // Android Directory.list() can give an empty list even on a refused read.
+    list: () =>
+      this.refused(uri)
+        ? []
+        : [...this.files.keys()].filter((path) => path.startsWith(uri + "/")).map(this.file),
     create: () => {
       this.directories.add(uri);
     },
-    // As Expo does: the entries directly inside, each a file object with its own URI.
-    list: () =>
-      [...this.files.keys()]
-        .filter((path) => path.startsWith(`${uri}/`) && !path.slice(uri.length + 1).includes("/"))
-        .map((path) => this.file(path)),
   });
+  listDirectory = async (uri: string) => {
+    if (this.refused(uri)) throw new Error("Cannot read directory");
+    if (!this.directories.has(uri)) throw new Error("ENOENT");
+    return [...this.files.keys()]
+      .filter((path) => path.startsWith(`${uri}/`) && !path.slice(uri.length + 1).includes("/"))
+      .map((path) => decodeURIComponent(path.slice(uri.length + 1)));
+  };
 
   readonly file = (
     uri: string,
@@ -194,7 +201,7 @@ describe("createDocumentPrivateFilesystem", () => {
     );
     platform.refused = (uri) => uri === `${directory}/fences.json`;
     const reopened = fileCheckpointStorage(files, directory, session);
-    expect(await reopened.read(key)).toBeNull();
+    await expect(reopened.read(key)).rejects.toThrow();
     expect(await reopened.write(key, "old writer", { ...viewer, fence: 0 })).toBe(false);
     platform.refused = () => false;
     expect(await reopened.read(key)).toBeNull();
@@ -298,12 +305,23 @@ describe("createDocumentPrivateFilesystem", () => {
   it("propagates an unreadable Documents root instead of reporting no denial markers", async () => {
     const files = createDocumentPrivateFilesystem(
       Object.assign(new MemoryDocumentFilesystem(), {
-        listRoot: async () => {
+        listDirectory: async () => {
           throw new Error("Access denied");
         },
       }),
     );
     await expect(files.listFiles(files.root)).rejects.toThrow("Access denied");
+  });
+
+  it("refuses reads and clears when Android cannot enumerate the checkpoint directory", async () => {
+    const { files, platform } = open();
+    const directory = root + "cache";
+    platform.refused = (uri) => uri === directory;
+    const store = fileCheckpointStorage(files, directory, async () => ({ kind: "none" }));
+    await expect(store.read("key")).rejects.toThrow("Cannot read directory");
+    await expect(store.clear(() => true, {})).rejects.toThrow("Cannot read directory");
+    platform.refused = () => false;
+    expect(await store.read("key")).toBeNull();
   });
 
   it("names the files in a directory, journals included, and none for a missing one", async () => {

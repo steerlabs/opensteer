@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { phoneWithNoHome } from "../../test-support/phone-with-no-home.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -321,7 +322,8 @@ vi.mock("../computers/app-mark.js", () => ({
     <i data-app-icon={props.app.bundleId} />
   ),
 }));
-vi.mock("../client/mobile-client.js", () => ({
+vi.mock("../client/mobile-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../client/mobile-client.js")>()),
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error ? error.message : fallback,
 }));
@@ -588,6 +590,50 @@ async function openGroup(container: HTMLElement, name: string): Promise<void> {
   await press(found);
 }
 const searchLabel = "Search tabs, websites and apps";
+
+describe("with no Home since the app was launched", () => {
+  async function launched(...titles: string[]) {
+    const f = await phoneWithNoHome(...titles);
+    harness.client = f.host;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<Stack deploymentId={f.deploymentId} threadId={null} />));
+    return { ...f, container };
+  }
+
+  it("lists every tab this phone last knew, opens its own search and closes its own tabs", async () => {
+    const f = await launched("First", "Mac page", "Last");
+    expect(f.host.connection.getSnapshot().phase).not.toBe("ready");
+    expect(cardLabels(f.container)).toEqual(["First", "Mac page", "Last"]);
+    await press(button(f.container, "New tab"));
+    expect(harness.dispatch.at(-1)).toMatchObject({
+      type: "PUSH",
+      payload: { name: "BrowserSearch" },
+    });
+    await press(button(f.container, "Close First"));
+    expect(cardLabels(f.container)).toEqual(["Mac page", "Last"]);
+    // Another computer's own page is that computer's to close: it stays, and says why.
+    await press(button(f.container, "Close Mac page"));
+    await waitFor(() => /not closed/iu.test(f.container.textContent ?? ""), "why it stays");
+    expect(cardLabels(f.container)).toEqual(["Mac page", "Last"]);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["once the last one is closed", ["Only"]],
+    ["where there was none to keep", []],
+  ])("still offers a new tab %s", async (_, titles) => {
+    const f = await launched(...titles);
+    for (const title of titles) await press(button(f.container, `Close ${title}`));
+    expect(f.container.querySelector('[data-gate="connection"]')).toBeNull();
+    expect(f.container.textContent).toContain("No tabs yet");
+    expect(
+      [...f.container.querySelectorAll("button")].map(({ textContent }) => textContent),
+    ).toContain("New tab");
+  });
+});
 
 describe("one mixed grid", () => {
   // A list it had shown went under the connecting gate when the connection dropped: the Host's
@@ -906,7 +952,6 @@ describe("closing", () => {
       url: "https://krillion.com/",
     });
     const tabId = TabIdSchema.parse(guest.surfaceId);
-    const invalidate = vi.spyOn(host, "markLocalClosed");
     const sync = vi
       .spyOn(host, "syncLocalTabs")
       .mockResolvedValue({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] });
@@ -923,9 +968,8 @@ describe("closing", () => {
       });
       expect(host.getSnapshot().connection).not.toBe("connected");
       expect(sync).not.toHaveBeenCalled();
-      // The Home never listed it, so there is nothing to tell it.
-      expect(localClose).toHaveBeenCalledWith(tabId, false);
-      expect(invalidate).toHaveBeenCalledWith(tabId);
+      expect(localClose).toHaveBeenCalledWith(tabId);
+      expect(host.getSnapshot().tabs.deviceTabs?.records.get(tabId)?.closed).toBe(true);
       expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
       expect(f.manager.getTabPresentation(tabId)).toBeNull();
       expect(close).not.toHaveBeenCalled();
@@ -949,8 +993,12 @@ describe("closing", () => {
       identity: { kind: "profile", profileId: f.binding.profileId },
       url: "https://saved.example/",
     });
-    const receipt = Promise.withResolvers<Awaited<ReturnType<typeof host.syncLocalTabs>>>();
-    const sync = vi.spyOn(host, "syncLocalTabs").mockReturnValue(receipt.promise);
+    const receipt = Promise.withResolvers<void>();
+    const send = host.syncLocalTabs.bind(host);
+    const sync = vi.spyOn(host, "syncLocalTabs").mockImplementation(async (input) => {
+      await receipt.promise;
+      return send(input);
+    });
     const reopen = vi
       .spyOn(host, "reopenTab")
       .mockResolvedValue(host.getSnapshot().tabs.get(tabId)!);
@@ -967,9 +1015,10 @@ describe("closing", () => {
         () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
         "saved close sent",
       );
-      await act(async () =>
-        receipt.resolve({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] }),
-      );
+      await act(async () => {
+        receipt.resolve();
+        await sync.mock.results[0]!.value;
+      });
       await press(button(container, "Undo closing Le Petit Jardin"));
       expect(reopen).toHaveBeenCalledExactlyOnceWith(tabId);
     } finally {

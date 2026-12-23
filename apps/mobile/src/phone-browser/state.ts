@@ -7,7 +7,6 @@ import {
 import {
   BrowserSurfaceIdSchema,
   PageOpenUrlSchema,
-  tabsMaxPerMutation,
   deriveBrowserSecurityState,
   classifyNavigationError,
   type BrowserNavigationError,
@@ -42,6 +41,11 @@ export interface PhoneTab {
   readonly order: number;
   readonly openerId: string | null;
   readonly deviceOwned: boolean;
+  /**
+   * The Home's count of how often this tab was closed and opened, as its page opened. A page of an
+   * earlier count is of a tab that is gone. `metadata.generation` counts native pages.
+   */
+  readonly tabGeneration: number;
   metadata: NativeTabMetadata;
   lastDocumentId: string;
   state: PhoneTabState;
@@ -102,14 +106,14 @@ export interface OpenLocalTabInput {
   url?: string;
   viewport?: { width: number; height: number };
   openerTabId?: TabId;
+  /** Opens the page of a tab again that is of this generation: `PhoneTab.tabGeneration`. */
+  generation?: number;
 }
 export interface LocalPopupOpened {
   openerTabId: string;
   tabId: string;
   url: string;
 }
-
-export type PhoneOfflineStanding = "online" | "offline-covered" | "offline-expired";
 
 export interface PhoneTabPresentation {
   readonly surfaceId: string;
@@ -136,8 +140,6 @@ export interface PhoneTabPresentation {
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
   readonly dialogDefault?: string;
-  readonly offlineStanding: PhoneOfflineStanding;
-  readonly offlineStandingUntil: number | null;
 }
 export type LocalPhoneTabPresentation = Required<PhoneTabPresentation>;
 export interface PhonePresentationAdmission {
@@ -239,7 +241,6 @@ function navigationState(tab: PhoneTab) {
 function phoneTabPresentation(
   tab: PhoneTab,
   session: PhoneSession | undefined,
-  offlineStanding: PhoneOfflineStanding,
 ): LocalPhoneTabPresentation {
   const identity = session?.identity;
   return {
@@ -247,7 +248,7 @@ function phoneTabPresentation(
     nativeGeneration: tab.metadata.generation,
     state: tab.state,
     live: isLive(tab),
-    mount: tab.state === "live-visible" && offlineStanding !== "offline-expired",
+    mount: tab.state === "live-visible",
     title: tab.metadata.title,
     url: tab.metadata.url,
     loading: tab.metadata.loading,
@@ -261,8 +262,6 @@ function phoneTabPresentation(
     geometryRevision: tab.metadata.geometryRevision,
     dialog: tab.dialog,
     dialogDefault: tab.dialogDefault,
-    offlineStanding,
-    offlineStandingUntil: null,
   };
 }
 
@@ -277,7 +276,7 @@ export function localDescriptor(
       session.identity.kind === "profile-local" ? session.identity.binding.profileId : null,
     guestContextId: session.guestContextId,
     openerTabId: tab.openerId ? BrowserSurfaceIdSchema.parse(tab.openerId) : null,
-    generation: snapshot.nativeGeneration,
+    generation: tab.tabGeneration,
     url: PageOpenUrlSchema.safeParse(snapshot.url).success ? snapshot.url : "about:blank",
     title: snapshot.title.slice(0, 1024),
     pendingUrl: snapshot.pendingUrl,
@@ -327,9 +326,7 @@ function samePresentation(
     left.canGoForward === right.canGoForward &&
     left.documentId === right.documentId &&
     left.geometryRevision === right.geometryRevision &&
-    left.dialog === right.dialog &&
-    left.offlineStanding === right.offlineStanding &&
-    left.offlineStandingUntil === right.offlineStandingUntil
+    left.dialog === right.dialog
   );
 }
 
@@ -338,6 +335,7 @@ export class LocalTabViews {
   readonly #listeners = new Map<string, Set<() => void>>();
   readonly #presentations = new Map<string, LocalPhoneTabPresentation>();
   readonly #localIntents = new Map<string, Set<symbol>>();
+  /** Tabs whose page here ended with them, until whoever sends this phone's tabs takes them. */
   readonly closed = new Set<TabId>();
   readonly #syncListeners = new Set<() => void>();
   readonly #popupListeners = new Set<(event: LocalPopupOpened) => void>();
@@ -441,19 +439,23 @@ export class LocalTabViews {
     return this.#localIntents.has(surfaceId);
   }
 
-  publish(
-    tab: PhoneTab,
-    session: PhoneSession | undefined,
-    offlineStanding: PhoneOfflineStanding,
-  ): void {
+  publish(tab: PhoneTab, session: PhoneSession | undefined): void {
     if (tab.state === "closed") {
       this.#presentations.delete(tab.id);
       this.#localIntents.delete(tab.id);
+      // The Home heard where an agent's page went from the page. Now this phone answers for its tab.
+      if (!tab.deviceOwned) this.scheduleSync();
     } else {
       const previous = this.#presentations.get(tab.id);
-      const next = phoneTabPresentation(tab, session, offlineStanding);
+      const next = phoneTabPresentation(tab, session);
       if (previous && samePresentation(previous, next)) return;
       this.#presentations.set(tab.id, next);
+      if (
+        !tab.deviceOwned &&
+        !next.isGuest &&
+        (!previous || previous.title !== next.title || previous.url !== next.url)
+      )
+        this.scheduleSync();
       // Progress, history, and geometry are local paint updates. Sync only Host-relevant changes.
       if (
         tab.deviceOwned &&
@@ -474,10 +476,6 @@ export class LocalTabViews {
 
   popupOpened(event: LocalPopupOpened): void {
     for (const listener of this.#popupListeners) listener(event);
-  }
-
-  closedTabIds(): TabId[] {
-    return [...this.closed].slice(0, tabsMaxPerMutation);
   }
 
   onLocalSyncNeeded(listener: () => void): () => void {
@@ -507,12 +505,6 @@ export class LocalTabViews {
       this.#syncScheduled = false;
       if (!this.#disposed) for (const listener of this.#syncListeners) listener();
     });
-  }
-
-  /** Acknowledge only IDs from a successfully delivered snapshot. Later closes stay queued. */
-  acknowledgeLocalClosures(ids: readonly TabId[]): void {
-    for (const id of ids) this.closed.delete(id);
-    if (this.closed.size) this.scheduleSync();
   }
 
   dispose(): void {

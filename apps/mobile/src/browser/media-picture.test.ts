@@ -193,8 +193,11 @@ describe("the browser view rules over the media surface", () => {
 
   it("offers Retry when the picture failed, and none while it is only late", () => {
     expect(
-      view({ phase: "failed", reason: "no-picture", stale: true, hasPicture: false }),
+      view({ phase: "failed", reason: "producer-closed", stale: true, hasPicture: false }),
     ).toMatchObject({ connection: "failed", retry: true, keyboard: true, pointer: false });
+    expect(
+      view({ phase: "failed", reason: "no-picture", stale: true, hasPicture: false }),
+    ).toMatchObject({ connection: "connecting", retry: false });
     expect(view({ phase: "connecting", stale: true, hasPicture: false })).toMatchObject({
       connection: "connecting",
       retry: false,

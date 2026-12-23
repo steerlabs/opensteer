@@ -28,6 +28,11 @@ export interface ClientLifecycle {
   onBackground(listener: () => void): () => void;
   onForeground(listener: () => void): () => void;
   /**
+   * The app is still in the foreground and may end with no background first, as under the iOS app
+   * switcher, where a person swipes it away. Only for saving: most often the app simply goes on.
+   */
+  onInactive?(listener: () => void): () => void;
+  /**
    * Notifies that the network path may have changed — not that the reported
    * state differs from the last one. A Wi-Fi to cellular handover is `online`
    * on both sides of the move and still invalidates every open socket, so
