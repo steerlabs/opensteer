@@ -23,7 +23,7 @@ export const send_to_person = defineAgentTool({
   name: "send_to_person",
   title: "Send to the person",
   description:
-    "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. On a delegation, tell the delegating task instead unless told to message the person. On a background wake, use it only for news worth interrupting the person for; send finds a task asked for to that task with opensteer_task_send queue, and otherwise just say briefly what happened in your final reply. Put the completed answer in your final reply without a duplicate message.",
+    "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. On a background wake or in a delegation, nobody is waiting for a message and this one may interrupt the person.",
   input: z.strictObject({ message: PersonMessageSchema }),
   output: PersonMessageOutputSchema,
   access: "write",
@@ -34,7 +34,7 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show the person",
   description:
-    "Show a tabId or taskId on a device following this task; an asleep tab may wake. On a delegation, queue the tabId and why it matters to the delegating task instead, unless told to show the person. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so put a link in your reply.",
+    "Show a tabId or taskId on a device following this task; an asleep tab may wake. A delegation can also send the tabId to its parent task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so a link is another way to share it.",
   input: z.strictObject({ target: WorkspaceTargetSchema }),
   output: PersonShowOutputSchema,
   access: "write",

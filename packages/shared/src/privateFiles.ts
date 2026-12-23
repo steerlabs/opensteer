@@ -2,7 +2,7 @@
 
 import { chmodSync, constants, lstatSync, mkdirSync, type Stats } from "node:fs";
 import path from "node:path";
-import { chmod, lstat, mkdir, open, rm, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
 import { isNodeError } from "./nodeError.js";
 
 export function noFollowFlag(): number {
@@ -42,6 +42,24 @@ export async function setPrivateDirectoryMode(directory: string, mode = 0o700): 
   if (process.platform !== "win32") await chmod(directory, mode);
 }
 
+/**
+ * Tightens an existing private directory only when group/other permission bits are set.
+ * Already-tight directories (including 0500) are left untouched without calling chmod;
+ * on a read-only filesystem, EROFS is ignored unless group/other have write bits.
+ */
+export async function tightenPrivateDirectory(directory: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const metadata = await stat(directory);
+  const mode = metadata.mode & 0o777;
+  if ((mode & 0o077) === 0) return;
+  try {
+    await chmod(directory, mode & 0o700);
+  } catch (error) {
+    if (isNodeError(error) && error.code === "EROFS" && (mode & 0o022) === 0) return;
+    throw error;
+  }
+}
+
 export async function setPrivateFileMode(filePath: string, mode = 0o600): Promise<void> {
   if (process.platform !== "win32") await chmod(filePath, mode);
 }
@@ -52,6 +70,38 @@ export async function setFileMode(filePath: string, mode: number): Promise<void>
 
 export async function setPrivateHandleMode(handle: FileHandle, mode: number): Promise<void> {
   if (process.platform !== "win32") await handle.chmod(mode);
+}
+
+export interface OpenPrivateFileOptions {
+  /** Return undefined instead of throwing when no entry exists at the path (never on a dangling link). */
+  readonly allowMissing?: boolean;
+  /** Follow symbolic links (for operator-named files such as mounted secrets). Default false. */
+  readonly followLinks?: boolean;
+}
+
+/**
+ * Opens an existing file for reading without following symbolic links by default.
+ * Returns undefined only when `allowMissing` is true and no entry exists at `filePath`
+ * (a dangling symlink is still refused on both POSIX and Windows).
+ */
+export async function openPrivateFileForRead(
+  filePath: string,
+  options: OpenPrivateFileOptions = {},
+): Promise<FileHandle | undefined> {
+  const flags =
+    constants.O_RDONLY | constants.O_NONBLOCK | (options.followLinks ? 0 : noFollowFlag());
+  try {
+    return await open(filePath, flags);
+  } catch (error) {
+    if (options.allowMissing && isNodeError(error) && error.code === "ENOENT") {
+      if (options.followLinks || process.platform === "win32") {
+        const entry = await lstat(filePath).catch(() => undefined);
+        if (entry) throw error;
+      }
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export async function assertRegularFile(filePath: string, label: string): Promise<void> {

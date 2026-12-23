@@ -258,7 +258,8 @@ export const searchConsole = defineProvider({
   `client_secret_post`, or `none` for public PKCE) and `issuer` (without it,
   `iss` checks are skipped); do not blindly copy OpenAPI `oauth2` schemes. Add
   `revocationUrl` (RFC 7009) only on non-discovered methods (`discover` uses
-  advertised `revocation_endpoint` and rejects `revocationUrl`).
+  advertised `revocation_endpoint` and rejects `revocationUrl`), and never for
+  Google: its revocation also ends the person's other grants to the project.
 - **Nonstandard provider options**: `scopeSeparator: ","` (Linear),
   `tokenRequestFormat: "json"` (Atlassian, ClickUp, Notion),
   `tokenResponse: { path: "authed_user" }` (Slack; comma scopes normalized to

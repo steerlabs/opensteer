@@ -654,7 +654,9 @@ describe("saved accounts", () => {
     expect(pluginAccountRemoval(linear).message).toContain("Linear loses this account");
     const orphan = accounts.find(({ id }) => id === "acc_github_old")!;
     expect(orphan.links).toEqual([]);
-    expect(pluginAccountRemoval(orphan).message).toMatch(/^No plugin uses it\. .*even if/u);
+    expect(pluginAccountRemoval(orphan).message).toBe(
+      "No plugin uses it. Opensteer deletes its saved login. To end access at GitHub too, remove Opensteer or the API key there.",
+    );
   });
 });
 
@@ -709,6 +711,26 @@ describe("words a person reads", () => {
     // Every other line holds no site.
     for (const other of lines("GitHub", ["https://api.github.com"]).slice(1))
       expect(other.sites).toEqual([]);
+  });
+
+  it("says where Google data goes, and only for a plugin that reaches Google", () => {
+    const line = (sites: string[], providerName: string | null = "Google Docs") =>
+      pluginConsentLines({
+        consent: { credential: "sealed", digest: "a".repeat(64), sites },
+        author: "catalog",
+        pluginName: "Google Docs",
+        providerName,
+      }).find(({ key }) => key === "ai")?.text;
+    expect(line(["docsmcp.googleapis.com"])).toBe(
+      "What agents read from Google Docs goes to the AI account running the task. Make sure model training is off there.",
+    );
+    // A Request card knows the requirement, not its provider's name.
+    expect(line(["https://*.googleapis.com"], null)).toMatch(
+      /^What agents read from this account/u,
+    );
+    expect(line(["api.linear.app", "googleapis.com.evil.example", "notgoogleapis.com"])).toBe(
+      undefined,
+    );
   });
 
   it("keeps the scheme of a site that is not https", () => {

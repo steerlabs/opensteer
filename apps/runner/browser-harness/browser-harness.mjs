@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { CdpClient, createBrowserHarness } from "./cdp.mjs";
 import { postJson } from "./http.mjs";
 import { ActionsClient, createActionsHarness } from "./actions.mjs";
@@ -198,7 +199,17 @@ async function main() {
     await close();
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+// Ships standalone without @opensteer/* imports; mirrors startedDirectly() in @opensteer/shared/processControl.
+function isDirectEntry(entry) {
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntry(process.argv[1]))
   main().catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

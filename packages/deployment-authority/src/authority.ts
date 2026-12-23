@@ -292,6 +292,7 @@ export const HostCapabilitySchema = z.enum([
    * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
    */
   "usage-limit-recovery-v1",
+  "restore-resume-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 
