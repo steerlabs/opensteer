@@ -5,6 +5,8 @@ import {
   oauthBrokerMetadataVersion,
 } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
+import { withBrowserCookies } from "@opensteer/shared/browserCookies";
+import { accountCookiePolicy } from "../server/browser-cookies.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostedOAuthBrokerRefusal } from "./hosted-oauth-broker-service.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -15,6 +17,16 @@ import {
 import { createControlPlaneServer } from "../server/server.js";
 
 const publicOrigin = new URL("https://accounts.opensteer.test");
+const brokerServer = () =>
+  withBrowserCookies(
+    Fastify(),
+    accountCookiePolicy({
+      accountCookieStage: "only-new",
+      publicOrigin,
+      portalOrigin: new URL("https://managed.opensteer.test"),
+      auth: {} as never,
+    }),
+  );
 const attemptId = HostedOAuthAttemptIdSchema.parse("hoa_00000000-0000-4000-8000-000000000001");
 const launchTicket = "T".repeat(43);
 const launchPath = `/v1/oauth-broker/launch/${attemptId}?ticket=${launchTicket}`;
@@ -94,7 +106,11 @@ it("applies security headers to both vhosts and keeps callback material out of h
     ] as const) {
       const response = await server.inject({
         url,
-        headers: { host, cookie: `binding=${cookie}`, authorization: `Bearer ${bearer}` },
+        headers: {
+          host,
+          cookie: `__Host-opensteer.oauth.${attemptId}=${cookie}`,
+          authorization: `Bearer ${bearer}`,
+        },
       });
       expect(response.statusCode, response.body).toBe(status);
       expect(response.headers).toMatchObject({
@@ -113,7 +129,7 @@ it("applies security headers to both vhosts and keeps callback material out of h
     expect(completeAuthorization).toHaveBeenCalledWith(
       expect.objectContaining({
         parameters: new URLSearchParams(query),
-        cookieHeader: `binding=${cookie}`,
+        cookieHeader: `__Secure-opensteer.oauth.${attemptId}=${cookie}`,
       }),
     );
     expect(lines.join("")).toContain("request failed");
@@ -262,7 +278,7 @@ describe("hosted OAuth browser launch", () => {
       "acct_00000000-0000-4000-8000-000000000001",
     );
     const launchAuthorization = vi.fn(async () => "https://provider.test/authorize");
-    const server = Fastify();
+    const server = brokerServer();
     servers.push(server);
     registerHostedOAuthBrokerRoutes(server, {
       authenticator: {
@@ -279,16 +295,16 @@ describe("hosted OAuth browser launch", () => {
 
     expect(response.statusCode).toBe(303);
     expect(response.headers.location).toBe("https://provider.test/authorize");
-    expect(response.headers["set-cookie"]).toContain(
-      `__Secure-opensteer.oauth.${attemptId}=${launchTicket};`,
-    );
+    expect(response.headers["set-cookie"]).toEqual([
+      expect.stringContaining(`__Host-opensteer.oauth.${attemptId}=${launchTicket}; Path=/;`),
+    ]);
     expect(launchAuthorization).toHaveBeenCalledWith(accountId, attemptId, launchTicket);
   });
 
   it("launches an app-finish attempt without authenticating the browser", async () => {
     const authenticate = vi.fn();
     const launchAuthorization = vi.fn(async () => "https://provider.test/authorize");
-    const server = Fastify();
+    const server = brokerServer();
     servers.push(server);
     registerHostedOAuthBrokerRoutes(server, {
       authenticator: { authenticate } as never,
@@ -377,10 +393,14 @@ describe("hosted OAuth browser launch", () => {
   it("switches accounts through an exact-origin POST with a preserved ticket and Google chooser", async () => {
     const authHandler = vi.fn(async (request: Request) =>
       new URL(request.url).pathname.endsWith("/sign-out")
-        ? new Response(null, { headers: { "set-cookie": "account=; Max-Age=0; Path=/" } })
+        ? new Response(null, {
+            headers: {
+              "set-cookie": "__Secure-__Host-opensteer.account=; Max-Age=0; Path=/; Secure",
+            },
+          })
         : Response.json(
             { url: "https://google.test/chooser" },
-            { headers: { "set-cookie": "state=synthetic; Path=/" } },
+            { headers: { "set-cookie": "__Secure-better-auth.state=synthetic; Path=/; Secure" } },
           ),
     );
     const inspectLaunch = vi.fn<() => Promise<{ status: string }>>(async () => ({
@@ -393,8 +413,11 @@ describe("hosted OAuth browser launch", () => {
       return true;
     });
     const server = await createControlPlaneServer({
+      accountCookieStage: "only-new",
       auth: {
-        $context: Promise.resolve({ authCookies: { sessionToken: { name: "account" } } }),
+        $context: Promise.resolve({
+          authCookies: { sessionToken: { name: "__Secure-__Host-opensteer.account" } },
+        }),
         api: {
           getSession: async () => ({ session: { id: "session-old" }, user: { id: signedInAs } }),
         },
@@ -417,7 +440,7 @@ describe("hosted OAuth browser launch", () => {
         payload,
         headers: {
           "content-type": "application/x-www-form-urlencoded",
-          cookie: "account=old-session",
+          cookie: "__Host-opensteer.account=old-session",
           origin,
         },
       });
@@ -427,13 +450,13 @@ describe("hosted OAuth browser launch", () => {
     expect(response.statusCode).toBe(302);
     expect(response.headers.location).toBe("https://google.test/chooser");
     expect(response.headers["set-cookie"]).toEqual([
-      "account=; Max-Age=0; Path=/",
-      "state=synthetic; Path=/",
+      "__Host-opensteer.account=; Max-Age=0; Path=/; Secure",
+      "__Host-opensteer.state=synthetic; Path=/; Secure",
     ]);
     expect(revokeAccountSession).toHaveBeenCalledExactlyOnceWith(signedInAs, "session-old");
     const [signOut, signIn] = authHandler.mock.calls.map((call) => call[0]);
     expect(new URL(signOut!.url).pathname).toBe("/api/auth/sign-out");
-    expect(signOut!.headers.get("cookie")).toBe("account=old-session");
+    expect(signOut!.headers.get("cookie")).toBe("__Secure-__Host-opensteer.account=old-session");
     expect(signIn!.headers.has("cookie")).toBe(false);
     expect(await signIn!.json()).toEqual({
       provider: "google",
@@ -453,7 +476,7 @@ describe("hosted OAuth browser launch", () => {
     const server = await createControlPlaneServer({
       auth: {
         $context: Promise.resolve({
-          authCookies: { sessionToken: { name: "__Host-opensteer.account" } },
+          authCookies: { sessionToken: { name: "__Secure-__Host-opensteer.account" } },
         }),
         handler: authHandler,
         options: { socialProviders: { google: {} } },

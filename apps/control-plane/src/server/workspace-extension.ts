@@ -1,4 +1,5 @@
 import { isPromise } from "node:util/types";
+import { browserRouteRefusal } from "@opensteer/shared/browserCookies";
 import type {
   WorkspaceExtensionV1,
   WorkspaceProvider,
@@ -77,8 +78,12 @@ function withSafeRegistration(provider: WorkspaceProvider): WorkspaceProvider {
         // An async hook cannot hold up the caller. Consume its rejection and
         // refuse startup before the server can expose an incomplete API.
         void result.catch(() => {});
-      } catch {
-        throw new WorkspaceExtensionError("Could not register Account workspace routes.");
+      } catch (error) {
+        // Name the route the browser policy refused (method and path only), never the module's words.
+        const refused = browserRouteRefusal(error);
+        throw new WorkspaceExtensionError(
+          "Could not register Account workspace routes" + (refused ? ": " + refused : "."),
+        );
       }
       throw new WorkspaceExtensionError(
         "Account workspace route registration must be synchronous.",

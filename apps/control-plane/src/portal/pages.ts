@@ -383,10 +383,30 @@ const downloadLabels: Readonly<Record<BrowserPlatform, string>> = {
   windows: "Download for Windows",
 };
 
-/** Moves the tab on once `/` would open Opensteer, asking every few seconds. */
+/**
+ * Only a page that was waiting should move on. When a poll can't see the session, check
+ * again by document navigation. Keep a fresh visit to the install instructions distinct.
+ */
 export const statePath = "/state";
-function pollScript(): string {
-  return `const poll=async()=>{try{const response=await fetch(${JSON.stringify(statePath)},{cache:"no-store",credentials:"same-origin"});if(response.ok&&(await response.json()).ready){location.replace("/");return}}catch{}setTimeout(poll,3000)};setTimeout(poll,3000);`;
+export const installRecheckPath = "/install?waiting=1";
+function pollScript(recheckPath?: string): string {
+  const recheck = recheckPath
+    ? `location.replace(${JSON.stringify(recheckPath)})`
+    : "location.reload()";
+  return `const poll=async()=>{
+    let state=null;
+    try {
+      const response=await fetch(${JSON.stringify(statePath)},{cache:"no-store",credentials:"same-origin"});
+      if(response.ok)state=await response.json();
+    }catch{}
+    if(state&&state.ready){location.replace("/");return}
+    if(state&&state.signedIn===false){
+      const reload=()=>document.hidden?document.addEventListener("visibilitychange",reload,{once:true}):${recheck};
+      setTimeout(reload,10000);
+      return;
+    }
+    setTimeout(poll,3000);
+  };setTimeout(poll,3000);`;
 }
 
 /**
@@ -520,6 +540,7 @@ export function installBody(input: {
   readonly downloadUrl: string | null;
   readonly nonce: string;
   readonly platform: BrowserPlatform;
+  readonly alreadyReady?: boolean;
 }): string {
   const email = escapeHtml(input.account.email);
   const steps =
@@ -543,13 +564,16 @@ export function installBody(input: {
   const again = input.downloadUrl
     ? `<p class="fine">Download didn’t start? <a href="${escapeHtml(input.downloadUrl)}" target="_blank" rel="noopener">Download again</a></p>`
     : "";
+  const waiting = input.alreadyReady
+    ? ""
+    : `<div class="wait" role="status"><span class="spinner" aria-hidden="true"></span><span class="wait__words"><span class="wait__title">Waiting for Opensteer to open</span><span class="wait__detail">This page opens your agents when it’s ready.</span></span></div>`;
   return `${frame({
     step: 2,
     title: `Install Opensteer on ${thisDevice[input.platform]}`,
     description: "Your download has started.",
-    content: `<ol class="numbered">${steps.map((step) => `<li>${step}</li>`).join("")}</ol><div class="wait" role="status"><span class="spinner" aria-hidden="true"></span><span class="wait__words"><span class="wait__title">Waiting for Opensteer to open</span><span class="wait__detail">This page opens your agents when it’s ready.</span></span></div>${again}<noscript><p class="fine"><a href="/">Check again</a></p></noscript>`,
+    content: `<ol class="numbered">${steps.map((step) => `<li>${step}</li>`).join("")}</ol>${waiting}${again}${input.alreadyReady ? "" : '<noscript><p class="fine"><a href="/">Check again</a></p></noscript>'}`,
     foot: accountFoot(input.account, `<a class="btn btn--ghost" href="/">Back</a>`),
-  })}${script(input.nonce, pollScript())}`;
+  })}${input.alreadyReady ? "" : script(input.nonce, pollScript(installRecheckPath))}`;
 }
 
 /* ---- The website: opening Opensteer ---- */

@@ -195,7 +195,10 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       const auth = createControlPlaneAuth(database, config);
       const legacy = await sessionCookie(auth, accountId);
       const visit = (app: typeof move, cookie: string) =>
-        app.inject({ url: "/sign-in", headers: { host: publicOrigin.host, cookie } });
+        app.inject({
+          url: "/sign-in",
+          headers: { host: publicOrigin.host, cookie, "sec-fetch-site": "same-origin" },
+        });
       try {
         const session = () =>
           database
@@ -1952,7 +1955,12 @@ async function beginAuthorization(
   authorization.searchParams.set("state", crypto.randomUUID());
   for (const [name, value] of Object.entries(extra)) authorization.searchParams.set(name, value);
   const response = await server.inject({
-    headers: { host: publicOrigin.host, accept: "application/json", cookie },
+    headers: {
+      host: publicOrigin.host,
+      accept: "application/json",
+      cookie,
+      "sec-fetch-site": "same-origin",
+    },
     method: "GET",
     url: authorization.pathname + authorization.search,
   });
@@ -2022,7 +2030,7 @@ async function signInWebClient(
 ) {
   const redirectUri = portalCallbackUri(config.portalOrigin);
   const verifier = `web-pkce-${crypto.randomUUID()}-${crypto.randomUUID()}`;
-  const authorize = (scope: string) => {
+  const authorize = async (scope: string) => {
     const url = new URL("/api/auth/oauth2/authorize", publicOrigin);
     url.searchParams.set("client_id", portalOAuthClientId);
     url.searchParams.set(
@@ -2035,7 +2043,19 @@ async function signInWebClient(
     url.searchParams.set("response_type", "code");
     url.searchParams.set("scope", scope);
     url.searchParams.set("state", crypto.randomUUID());
-    return server.inject({ headers: { cookie }, method: "GET", url: url.pathname + url.search });
+    // Follow the website's first document request. Account should answer
+    // it directly, without a second request from an intermediate document.
+    return server.inject({
+      headers: {
+        accept: "text/html",
+        cookie,
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-site": "same-site",
+      },
+      method: "GET",
+      url: url.pathname + url.search,
+    });
   };
   // It cannot even ask for a credential that would outlive the browser.
   const offline = await authorize("openid deployments:read offline_access");

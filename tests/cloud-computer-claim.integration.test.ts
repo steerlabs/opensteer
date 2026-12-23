@@ -226,6 +226,13 @@ class Browser {
     return response;
   }
 
+  /** The Account page reads its own JSON API. Native clients use bearer tokens. */
+  accountRead(path: string): Promise<Response> {
+    return this.request(account(path), {
+      headers: { accept: "application/json", "sec-fetch-site": "same-origin" },
+    });
+  }
+
   /** Follows redirects the way a browser does, answering where it stopped. */
   async navigate(url: string): Promise<{ readonly url: string; readonly response: Response }> {
     let current = url;
@@ -256,6 +263,7 @@ class Browser {
 const accountFront = await tlsFront();
 routes.set(accountHostname, accountFront.port);
 const publicOrigin = new URL(`https://${accountHostname}:${accountFront.port}`);
+const portalOrigin = new URL("https://app.example.test");
 const homeFront = await tlsFront();
 routes.set(`*.${domain}`, homeFront.port);
 
@@ -748,9 +756,9 @@ beforeAll(async () => {
           Buffer.alloc(32, 11).toString("base64url"),
         ),
       }),
-      portalOrigin: publicOrigin,
+      portalOrigin,
       publicOrigin,
-      store: new ControlPlaneStore(database, publicOrigin, { portalOrigin: publicOrigin }),
+      store: new ControlPlaneStore(database, publicOrigin, { portalOrigin }),
     },
     { logger: false },
   );
@@ -819,14 +827,16 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
 
     // The Cloud Computer is the buyer's main computer, listed routed (reached at its one Connect
     // address, like every main computer), so even an app that states no understanding sees it.
-    const older = await buyer.browser.request(account("/v1/account/deployments"));
+    const bare = await buyer.browser.request(account("/v1/account/deployments"));
+    expect(bare.status).toBe(401);
+    const older = await buyer.browser.accountRead("/v1/account/deployments");
     expect(
       ListAccountDeploymentsResponseSchema.parse(await older.json()).deployments.map(
         (deployment) => [deployment.id, deployment.reachability],
       ),
     ).toContainEqual([identity.deploymentId, "routed"]);
-    const listed = await buyer.browser.request(
-      account(accountPathWithUnderstanding("/v1/account/deployments")),
+    const listed = await buyer.browser.accountRead(
+      accountPathWithUnderstanding("/v1/account/deployments"),
     );
     expect(listed.status, await listed.clone().text()).toBe(200);
     expect(ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments).toEqual(
@@ -1149,8 +1159,8 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
     expect((await homeApi(owner, homeOrigin, "personal.accountLink.get")).body.data).toMatchObject({
       accountLink: null,
     });
-    const listed = await person.browser.request(
-      account(accountPathWithUnderstanding("/v1/account/deployments")),
+    const listed = await person.browser.accountRead(
+      accountPathWithUnderstanding("/v1/account/deployments"),
     );
     expect(
       ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments.map(

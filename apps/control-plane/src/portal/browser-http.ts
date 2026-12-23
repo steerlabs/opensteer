@@ -1,3 +1,4 @@
+import { writeCookies } from "@opensteer/shared/browserCookies";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { ControlPlaneError } from "../server/errors.js";
 
@@ -68,7 +69,6 @@ export function readCookie(request: FastifyRequest, name: string): string | unde
 }
 
 export interface CookieAttributes {
-  readonly domain?: string;
   readonly httpOnly?: boolean;
   readonly maxAgeSeconds?: number;
   readonly path?: string;
@@ -82,7 +82,6 @@ export function serializeCookie(
   attributes: CookieAttributes = {},
 ): string {
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${attributes.path ?? "/"}`];
-  if (attributes.domain) parts.push(`Domain=${attributes.domain}`);
   if (attributes.maxAgeSeconds !== undefined) parts.push(`Max-Age=${attributes.maxAgeSeconds}`);
   parts.push(`SameSite=${attributes.sameSite ?? "Lax"}`);
   if (attributes.secure ?? true) parts.push("Secure");
@@ -96,7 +95,7 @@ export function expiredCookie(name: string, attributes: CookieAttributes = {}): 
 
 /** Adds one `Set-Cookie` without discarding cookies another writer already set. */
 export function appendSetCookie(reply: FastifyReply, cookie: string): void {
-  void reply.header("set-cookie", [...currentSetCookies(reply), cookie]);
+  writeCookies(reply, cookie);
 }
 
 export function currentSetCookies(reply: FastifyReply): readonly string[] {

@@ -1,3 +1,4 @@
+import { apiRead, browserAction, protocolRoute } from "@opensteer/shared/browserCookies";
 import type { AccountDeletionService } from "../account/account-deletion.js";
 import {
   AccountDeletionViewSchema,
@@ -99,7 +100,7 @@ export function registerControlPlaneRoutes(
     return principal;
   };
 
-  app.get(accountProfilePath, async (request, reply) => {
+  app.get(accountProfilePath, apiRead(), async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), false);
     void reply.header("cache-control", "no-store");
     return AccountSessionProfileSchema.parse(
@@ -112,7 +113,7 @@ export function registerControlPlaneRoutes(
     );
   });
 
-  app.put(accountProfilePath, async (request, reply) => {
+  app.put(accountProfilePath, browserAction(), async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), true);
     const body = UpdateAccountProfileRequestSchema.parse(request.body);
     void reply.header("cache-control", "no-store");
@@ -126,7 +127,7 @@ export function registerControlPlaneRoutes(
     );
   });
 
-  app.get("/v1/account/deployments", async (request, reply) => {
+  app.get("/v1/account/deployments", apiRead(), async (request, reply) => {
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       scope: "deployments:read",
     });
@@ -143,7 +144,7 @@ export function registerControlPlaneRoutes(
     });
   });
 
-  app.put("/v1/account/deployments/:deploymentId/name", async (request, reply) => {
+  app.put("/v1/account/deployments/:deploymentId/name", browserAction(), async (request, reply) => {
     const { deploymentId } = DeploymentParamsSchema.parse(request.params);
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       mutation: true,
@@ -160,7 +161,7 @@ export function registerControlPlaneRoutes(
     });
   });
 
-  app.post("/v1/account/deployment-adoptions", async (request, reply) => {
+  app.post("/v1/account/deployment-adoptions", browserAction(), async (request, reply) => {
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       mutation: true,
       scope: "deployments:write",
@@ -173,64 +174,86 @@ export function registerControlPlaneRoutes(
     return AdoptExistingDeploymentResponseSchema.parse(response);
   });
 
-  app.post("/v1/account/personal-host-links/challenges", async (request, reply) => {
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
-    const response = await service.issueLinkChallenge(
-      principal.accountId,
-      IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
-      accountUnderstands(request.url, "one-opensteer")
-        ? undefined
-        : { allowLegacyMultiDeployment: true },
-    );
-    void reply.code(201).header("cache-control", "no-store");
-    return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
-  });
-
-  app.post("/v1/account/personal-host-links/:challengeId/complete", async (request, reply) => {
-    const { challengeId } = PersonalLinkParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
-    const body = CompletePersonalHostAccountLinkRequestSchema.parse(request.body);
-    if (body.proof.document.challenge.id !== challengeId) {
-      throw new ControlPlaneError(
-        "bad_request",
-        "Account-link challenge path does not match proof",
+  app.post(
+    "/v1/account/personal-host-links/challenges",
+    browserAction(),
+    async (request, reply) => {
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
       );
-    }
-    const response = await service.completeLink(
-      principal.accountId,
-      body,
-      accountUnderstands(request.url, "one-opensteer")
-        ? undefined
-        : { allowLegacyMultiDeployment: true },
-    );
-    void reply.code(201).header("cache-control", "no-store");
-    return CompletePersonalHostAccountLinkResponseSchema.parse(response);
-  });
+      const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
+      const response = await service.issueLinkChallenge(
+        principal.accountId,
+        IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
+        accountUnderstands(request.url, "one-opensteer")
+          ? undefined
+          : { allowLegacyMultiDeployment: true },
+      );
+      void reply.code(201).header("cache-control", "no-store");
+      return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
+    },
+  );
 
-  app.delete("/v1/account/personal-host-link-operations/:operationId", async (request, reply) => {
-    const { operationId } = PersonalLinkOperationParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
-    const response = await service.cancelLinkOperation(principal.accountId, {
-      operationId,
-    });
-    void reply.header("cache-control", "no-store");
-    return CancelPersonalHostAccountLinkOperationResponseSchema.parse(response);
-  });
+  app.post(
+    "/v1/account/personal-host-links/:challengeId/complete",
+    browserAction(),
+    async (request, reply) => {
+      const { challengeId } = PersonalLinkParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
+      const body = CompletePersonalHostAccountLinkRequestSchema.parse(request.body);
+      if (body.proof.document.challenge.id !== challengeId) {
+        throw new ControlPlaneError(
+          "bad_request",
+          "Account-link challenge path does not match proof",
+        );
+      }
+      const response = await service.completeLink(
+        principal.accountId,
+        body,
+        accountUnderstands(request.url, "one-opensteer")
+          ? undefined
+          : { allowLegacyMultiDeployment: true },
+      );
+      void reply.code(201).header("cache-control", "no-store");
+      return CompletePersonalHostAccountLinkResponseSchema.parse(response);
+    },
+  );
+
+  app.delete(
+    "/v1/account/personal-host-link-operations/:operationId",
+    browserAction(),
+    async (request, reply) => {
+      const { operationId } = PersonalLinkOperationParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
+      const response = await service.cancelLinkOperation(principal.accountId, {
+        operationId,
+      });
+      void reply.header("cache-control", "no-store");
+      return CancelPersonalHostAccountLinkOperationResponseSchema.parse(response);
+    },
+  );
 
   app.post(
     "/v1/account/deployments/:deploymentId/personal-session-grants",
+    browserAction(),
     async (request, reply) => {
       const { deploymentId } = DeploymentParamsSchema.parse(request.params);
       const principal = await dependencies.authenticator.authenticate(
@@ -260,23 +283,31 @@ export function registerControlPlaneRoutes(
     },
   );
 
-  app.put("/v1/account/deployments/:deploymentId/connect", async (request, reply) => {
-    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    const response = await dependencies.connectLifecycle.provision(
-      principal.accountId,
-      deploymentId,
-      ProvisionConnectRequestSchema.parse(request.body),
-    );
-    void reply.header("cache-control", "no-store");
-    return ConnectCredentialResponseSchema.parse(response);
-  });
+  app.put(
+    "/v1/account/deployments/:deploymentId/connect",
+    browserAction(),
+    async (request, reply) => {
+      const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      const response = await dependencies.connectLifecycle.provision(
+        principal.accountId,
+        deploymentId,
+        ProvisionConnectRequestSchema.parse(request.body),
+      );
+      void reply.header("cache-control", "no-store");
+      return ConnectCredentialResponseSchema.parse(response);
+    },
+  );
 
   app.post(
     "/v1/account/deployments/:deploymentId/connect/credential/rotate",
+    browserAction(),
     async (request, reply) => {
       const { deploymentId } = DeploymentParamsSchema.parse(request.params);
       const principal = await dependencies.authenticator.authenticate(
@@ -293,22 +324,29 @@ export function registerControlPlaneRoutes(
     },
   );
 
-  app.delete("/v1/account/deployments/:deploymentId/connect", async (request, reply) => {
-    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    const response = await dependencies.connectLifecycle.revoke(
-      principal.accountId,
-      deploymentId,
-      RevokeConnectRequestSchema.parse(request.body),
-    );
-    void reply.header("cache-control", "no-store");
-    return RevokeConnectResponseSchema.parse(response);
-  });
+  app.delete(
+    "/v1/account/deployments/:deploymentId/connect",
+    browserAction(),
+    async (request, reply) => {
+      const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      const response = await dependencies.connectLifecycle.revoke(
+        principal.accountId,
+        deploymentId,
+        RevokeConnectRequestSchema.parse(request.body),
+      );
+      void reply.header("cache-control", "no-store");
+      return RevokeConnectResponseSchema.parse(response);
+    },
+  );
 
-  app.post("/v1/host/connect/provision", async (request, reply) => {
+  app.post("/v1/host/connect/provision", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -321,7 +359,7 @@ export function registerControlPlaneRoutes(
       .header("cache-control", "no-store")
       .send(ConnectCredentialResponseSchema.parse(response));
   });
-  app.post("/v1/host/connect/credential/rotate", async (request, reply) => {
+  app.post("/v1/host/connect/credential/rotate", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -335,7 +373,7 @@ export function registerControlPlaneRoutes(
       .send(ConnectCredentialResponseSchema.parse(response));
   });
 
-  app.delete("/v1/host/connect", async (request, reply) => {
+  app.delete("/v1/host/connect", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -347,7 +385,7 @@ export function registerControlPlaneRoutes(
     return RevokeConnectResponseSchema.parse(response);
   });
 
-  app.put("/v1/host/authority", async (request, reply) => {
+  app.put("/v1/host/authority", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -361,7 +399,7 @@ export function registerControlPlaneRoutes(
 
   // A computer asks which of its browser sessions were signed out on the website, so their tabs
   // ask for sign-in again; see `PersonalRemoteAccountService.endedBrowserSessions`.
-  app.post(hostBrowserSessionsPath, async (request, reply) => {
+  app.post(hostBrowserSessionsPath, browserAction(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -373,7 +411,7 @@ export function registerControlPlaneRoutes(
     });
   });
 
-  app.get(hostOwnerProfilePath, async (request, reply) => {
+  app.get(hostOwnerProfilePath, apiRead(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -385,7 +423,7 @@ export function registerControlPlaneRoutes(
       : AccountProfileSchema.parse(owner.profile);
   });
 
-  app.put(hostOwnerProfilePath, async (request, reply) => {
+  app.put(hostOwnerProfilePath, browserAction(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -396,7 +434,7 @@ export function registerControlPlaneRoutes(
     );
   });
 
-  app.delete("/v1/host/personal-account-link", async (request, reply) => {
+  app.delete("/v1/host/personal-account-link", protocolRoute(), async (request, reply) => {
     const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
     const response = await service.unlinkPersonalHost(
       firstHeader(request.headers.authorization),
@@ -406,7 +444,7 @@ export function registerControlPlaneRoutes(
     return UnlinkPersonalHostResponseSchema.parse(response);
   });
 
-  app.post("/v1/host/personal-account-link/activate", async (request, reply) => {
+  app.post("/v1/host/personal-account-link/activate", protocolRoute(), async (request, reply) => {
     const body = ActivatePersonalHostAccountLinkRequestSchema.parse(request.body);
     const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
     const response = await service.activateLink(
@@ -420,7 +458,7 @@ export function registerControlPlaneRoutes(
     return ActivatePersonalHostAccountLinkResponseSchema.parse(response);
   });
 
-  app.put("/v1/host/connect", async (request, reply) => {
+  app.put("/v1/host/connect", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -432,21 +470,25 @@ export function registerControlPlaneRoutes(
     return ConnectProjectionResponseSchema.parse(response);
   });
 
-  app.post("/v1/host/account-adoptions/:proofId/acknowledge", async (request, reply) => {
-    const { proofId } = AdoptionParamsSchema.parse(request.params);
-    AcknowledgeHostAccountAdoptionRequestSchema.parse(request.body);
-    const authority = await dependencies.store.authenticateHostCredential(
-      firstHeader(request.headers.authorization),
-    );
-    await dependencies.store.acknowledgeAccountAdoption(authority, proofId);
-    void reply.header("cache-control", "no-store");
-    return AcknowledgeHostAccountAdoptionResponseSchema.parse({
-      acknowledged: true,
-      proofId,
-    });
-  });
+  app.post(
+    "/v1/host/account-adoptions/:proofId/acknowledge",
+    protocolRoute(),
+    async (request, reply) => {
+      const { proofId } = AdoptionParamsSchema.parse(request.params);
+      AcknowledgeHostAccountAdoptionRequestSchema.parse(request.body);
+      const authority = await dependencies.store.authenticateHostCredential(
+        firstHeader(request.headers.authorization),
+      );
+      await dependencies.store.acknowledgeAccountAdoption(authority, proofId);
+      void reply.header("cache-control", "no-store");
+      return AcknowledgeHostAccountAdoptionResponseSchema.parse({
+        acknowledged: true,
+        proofId,
+      });
+    },
+  );
 
-  app.delete("/v1/account/sessions", async (request, reply) => {
+  app.delete("/v1/account/sessions", browserAction(), async (request, reply) => {
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       mutation: true,
       scope: "account:delete",
@@ -456,7 +498,7 @@ export function registerControlPlaneRoutes(
     return RevokeAccountSessionsResponseSchema.parse({ revoked: true });
   });
 
-  app.get(accountDeletionPath, async (request, reply) => {
+  app.get(accountDeletionPath, apiRead(), async (request, reply) => {
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       scope: "deployments:read",
     });
@@ -465,7 +507,7 @@ export function registerControlPlaneRoutes(
     return AccountDeletionViewSchema.parse(view);
   });
 
-  app.delete("/v1/account", async (request, reply) => {
+  app.delete("/v1/account", browserAction(), async (request, reply) => {
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       fresh: true,
       mutation: true,

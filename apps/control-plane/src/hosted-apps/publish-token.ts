@@ -1,3 +1,4 @@
+import { apiRead, browserAction } from "@opensteer/shared/browserCookies";
 import {
   hostedAppInternalAccountDeletePath,
   hostedAppInternalTokenAudience,
@@ -142,7 +143,7 @@ export function registerHostedAppPublishTokenRoute(
     readonly bridge?: HostedAppsPublishingBridge;
   },
 ): void {
-  app.post(hostPublishTokenPath, async (request, reply) => {
+  app.post(hostPublishTokenPath, browserAction(), async (request, reply) => {
     const issuedAt = Math.floor(Date.now() / 1_000);
     const authority = await dependencies.store.authenticateHostPublishCredential(
       Array.isArray(request.headers.authorization)
@@ -158,7 +159,7 @@ export function registerHostedAppPublishTokenRoute(
   });
   const bridge = dependencies.bridge;
   if (bridge) {
-    app.get(hostedAppKeysPath, async (_request, reply) =>
+    app.get(hostedAppKeysPath, apiRead(), async (_request, reply) =>
       reply.header("cache-control", "public, max-age=300").send(await bridge.keys()),
     );
   }
