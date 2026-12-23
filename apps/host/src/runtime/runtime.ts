@@ -2851,6 +2851,13 @@ export async function createHostRuntime(
       asleep: runnerRegistry?.isRunnerAsleep(runnerId) ?? false,
       stopped: !!runnerRegistry?.agentsStoppedSince(runnerId),
     });
+    const computerWakes = new ComputerWakes({
+      runners: { wakesForWork: (runnerId) => runnerRegistry?.wakesForWork(runnerId) === true },
+      ask: async (runnerId, ownerId, until) =>
+        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
+      name: async (runnerId) =>
+        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
+    });
     const agentHomeFolder = async () => (await personalExecution()).options.agentHome;
     const pluginStore = new PluginStore(database);
     const pluginServerStore = new PluginServerStore(database);
@@ -3104,6 +3111,7 @@ export async function createHostRuntime(
       serverStore: pluginServerStore,
       plugins: pluginStore,
       authority: pluginAuthority,
+      wakes: computerWakes,
     });
     const providerNames = localProviders;
     pluginExecutions = new PluginExecutions({
@@ -4382,13 +4390,6 @@ export async function createHostRuntime(
       authorizer: store,
       tokens: runCapabilityTokens,
       ...runCapabilityLifetime,
-    });
-    const computerWakes = new ComputerWakes({
-      runners,
-      ask: async (runnerId, ownerId, until) =>
-        (await managedWorkspace?.wakeUntil(runnerId, ownerId, until)) ?? "refused",
-      name: async (runnerId) =>
-        (await store.getMachineAccessTarget(runnerId))?.name ?? "The computer",
     });
     shellHub = new ShellHub({
       authenticator: runnerAuthenticator,
