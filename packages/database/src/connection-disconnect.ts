@@ -519,12 +519,14 @@ export async function publishEndedConnections(
 ): Promise<void> {
   if (!ended.length) return;
   const ids = ended.map(({ id }) => id);
+  // Held from here: their summaries are written last, after the interfaces below are locked.
   const threads = await database
     .selectFrom("threads")
     .select("id")
     .where("originConnectionId", "in", ids)
     .where("removedAt", "is", null)
     .orderBy("id")
+    .forNoKeyUpdate()
     .execute();
   for (const thread of threads) await publishThreadSummary(database, thread.id);
   // An interface stands behind each connection that published or activated it, and each one an
@@ -564,7 +566,6 @@ export async function publishEndedConnections(
   const interfaces = await database
     .selectFrom("uiBuilds")
     .select("buildId")
-    .where((eb) => eb.or([eb("active", "=", true), eb("restoreOnStandard", "=", true)]))
     .where(behind)
     .orderBy("buildId")
     .forNoKeyUpdate()
@@ -576,7 +577,7 @@ export async function publishEndedConnections(
     if (!mutation) throw new Error("An interface is put back only inside a personal mutation");
     await database
       .updateTable("uiBuilds")
-      .set({ active: false, activatorConnectionId: null, restoreOnStandard: false })
+      .set({ active: false, revoked: true, previous: false })
       .where(
         "buildId",
         "in",

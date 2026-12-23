@@ -19,6 +19,9 @@ export function harnessView(harness: HarnessInstanceRecord) {
     driverKind: harness.driverKind,
     enabled: harness.enabled,
     environmentId: harness.environmentId,
+    ...(harness.extraModels?.length
+      ? { extraModelIds: harness.extraModels.map((model) => model.nativeModelId ?? model.modelId) }
+      : {}),
     id: harness.id,
     isDefault: harness.isDefault,
     name: harness.name,

@@ -1,5 +1,5 @@
 import { createHostRuntime } from "./runtime.js";
-import { hostApiVersionHeader } from "@opensteer/protocol";
+import { hostApiVersion, hostApiVersionHeader } from "@opensteer/deployment-authority";
 import { RequestIdSchema } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -202,7 +202,7 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
   }
 }, 60000);
 
-it("keeps an Ask first command across a Home restart and answers it through API 80", async ({
+it("keeps an Ask first command across a Home restart and answers it through the current API", async ({
   onTestFinished,
 }) => {
   const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
@@ -249,12 +249,14 @@ it("keeps an Ask first command across a Home restart and answers it through API 
   if (restarted.kind !== "personal") throw new Error("Expected a personal Home");
   onTestFinished(() => restarted.close());
   await restarted.listen();
-  const api80 = { headers: { ...host.ownerHeaders, [hostApiVersionHeader]: "80" } };
+  const currentApi = {
+    headers: { ...host.ownerHeaders, [hostApiVersionHeader]: String(hostApiVersion) },
+  };
   const task = await testRpcData(
     host.origin,
     "thread.snapshot.get",
     { threadId: run.threadId },
-    api80,
+    currentApi,
   );
   const review = task.pendingRequests.map(({ id, revision }) => ({ id, revision }));
   expect(review).toEqual([{ id, revision: expect.anything() }]);
@@ -262,7 +264,7 @@ it("keeps an Ask first command across a Home restart and answers it through API 
     host.origin,
     "thread.requests.list",
     { threadId: run.threadId, review },
-    api80,
+    currentApi,
   );
   expect(listed.requests).toMatchObject([
     {
@@ -283,7 +285,7 @@ it("keeps an Ask first command across a Home restart and answers it through API 
       expectedRevision: review[0]!.revision,
       idempotencyKey: "allow-workshop",
     },
-    api80,
+    currentApi,
   );
   expect((await restarted.store.requests.get(id))?.status).toBe("fulfilled");
 }, 60000);

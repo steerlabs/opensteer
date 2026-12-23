@@ -117,9 +117,9 @@ export function previewPersonalHost(
     recentTaskIds: [],
     nextBefore: null,
     taskCounts: { active: 0, open: 0 },
-    visits: [],
     attention: [],
     attentionHasMore: false,
+    visits: [],
     counts: {
       pendingRequestCount: 0,
       pendingRequestsRevision: "0",

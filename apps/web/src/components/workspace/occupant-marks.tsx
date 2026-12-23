@@ -4,12 +4,11 @@ import {
   agentActsIn,
   agentLiveOf,
   namedAgent,
-  pinState,
+  pinWorking,
   threadInDirectory,
   threadMark,
   type HostClient,
   type HostSnapshot,
-  type PinState,
   type PlaceOccupant,
   type NamedAgent,
 } from "@opensteer/client/host";
@@ -142,13 +141,15 @@ export const OccupantMarks = memo(function OccupantMarks({
   );
 });
 
-/** What a pinned tab's tile says of who is in it, in place of their marks: its state, and the words for it. */
-export function usePinState(
+/**
+ * Whether a pinned tab's tile, which has no room for marks, says an agent is at work in it. A task
+ * that waits for the person says so on its own row.
+ */
+export function usePinWorking(
   hostClient: HostClient,
   tabId: string,
   occupants: readonly PlaceOccupant[],
-  directory: TaskDirectory,
-): PinState {
+): boolean {
   const agents = occupants
     .flatMap(({ owner }) => (owner.kind === "agent" ? [owner.connectionId] : []))
     .join("\n");
@@ -159,17 +160,8 @@ export function usePinState(
       agents.split("\n").some((id) => agentActsIn(agentLiveOf(snapshot, id), [tabId])),
     [agents, tabId],
   );
-  const live = useHostSelector(hostClient, acts);
-  return (
-    pinState(occupants, (threadId) => directory.rows.get(threadId)?.tone) ??
-    (live ? "working" : null)
-  );
+  return useHostSelector(hostClient, acts) || pinWorking(occupants);
 }
-
-export const pinStateWords: Record<Exclude<PinState, null>, string> = {
-  "needs-you": "an agent needs you",
-  working: "an agent is working",
-};
 
 function OccupantOverflow({
   directory,

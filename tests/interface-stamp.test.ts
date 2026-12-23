@@ -2,13 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { hostApiVersion, interfaceEpoch } from "../packages/deployment-authority/src/authority.js";
 import { UiBuildStampSchema, uiBuildStampPath } from "../packages/protocol/src/ui-builds.js";
 import {
   interfaceStamp,
   interfaceStampPath,
-  upstreamRef,
   writeInterfaceStamp,
 } from "../scripts/interface-stamp.mjs";
 
@@ -42,10 +41,11 @@ it("stamps a build with the upstream revision its source is based on", async () 
     await mkdir(join(root, "packages/deployment-authority/src"), { recursive: true });
     await writeFile(
       join(root, "packages/deployment-authority/src/authority.ts"),
-      "export const hostApiVersion = 81;\nexport const interfaceEpoch = 3;\n",
+      "export const hostApiVersion = 81;\nexport const interfaceEpoch = 3;\nexport const desktopBridgeVersion = 5;\n",
     );
     // Outside Git, the revision is unknown.
     expect(interfaceStamp(root)).toEqual({
+      desktopBridgeVersion: 5,
       interfaceEpoch: 3,
       hostApiVersion: 81,
       sourceRevision: null,
@@ -58,7 +58,7 @@ it("stamps a build with the upstream revision its source is based on", async () 
     const custom = await commit("custom");
     // Until the clone records the Home's revision, the revision is unknown.
     expect(interfaceStamp(root).sourceRevision).toBeNull();
-    git("update-ref", upstreamRef, upstream);
+    vi.stubEnv("OPENSTEER_INTERFACE_BASE", upstream);
     expect(interfaceStamp(root).sourceRevision).toBe(upstream);
 
     expect(interfaceStamp(root).customRevision).toBe(custom);
@@ -71,7 +71,7 @@ it("stamps a build with the upstream revision its source is based on", async () 
     git("switch", "-q", "main");
     const next = await commit("next");
     git("switch", "-q", "custom");
-    git("update-ref", upstreamRef, next);
+    vi.stubEnv("OPENSTEER_INTERFACE_BASE", next);
     expect(interfaceStamp(root).sourceRevision).toBe(upstream);
     git("rebase", "-q", next);
     expect(interfaceStamp(root).sourceRevision).toBe(next);
@@ -80,12 +80,14 @@ it("stamps a build with the upstream revision its source is based on", async () 
     expect(
       UiBuildStampSchema.parse(JSON.parse(await readFile(join(root, uiBuildStampPath), "utf8"))),
     ).toEqual({
+      desktopBridgeVersion: 5,
       interfaceEpoch: 3,
       hostApiVersion: 81,
       sourceRevision: next,
       customRevision: git("rev-parse", "HEAD"),
     });
   } finally {
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
 });

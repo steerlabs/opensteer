@@ -66,7 +66,7 @@ import {
   acceptDesktopDeploymentSelection,
   desktopSummaryFromAccess,
 } from "./desktop-deployment-selection.js";
-import { ToastProvider } from "../components/toast.js";
+import { PopUpProvider } from "../components/pop-up.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
@@ -162,10 +162,10 @@ export function desktopHostTransportIdentity(
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
     <AppUpdateProvider bridge={bridge}>
-      <ToastProvider>
+      <PopUpProvider>
         <DesktopUpdateFeedback bridge={bridge.updates} />
         <DesktopAppSurfaces bridge={bridge} />
-      </ToastProvider>
+      </PopUpProvider>
     </AppUpdateProvider>
   );
 }
@@ -990,7 +990,7 @@ export function chooserNotice(
   }
   if (place.status === "needs-remote-access" || place.statusInfo.status === "offline") {
     return {
-      action: { label: "Check again", run: () => bridge.checkDeployments() },
+      action: { label: "Try again", run: () => bridge.checkDeployments() },
       body: place.statusInfo.reason,
       signIn: false,
       title: `${place.name} isn’t available right now`,

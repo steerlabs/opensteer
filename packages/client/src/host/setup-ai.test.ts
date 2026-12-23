@@ -172,4 +172,16 @@ describe("setup-ai", () => {
       }),
     ]);
   });
+
+  it("names the accounts only where two share a plan", () => {
+    const here = [environment()];
+    const signedIn = (harnessInstanceId: string, accountName: string) =>
+      placement({ accountName, available: true, harnessInstanceId, observedConnections: [] });
+    const accounts = (placements: readonly ThreadPlacementOption[]) =>
+      setupAiRows(placements, here).rows.flatMap((row) =>
+        row.kind === "ready" ? [row.account] : [],
+      );
+    expect(accounts([signedIn("h_1", "Work")])).toEqual([null]);
+    expect(accounts([signedIn("h_1", "Work"), signedIn("h_2", "Home")])).toEqual(["Work", "Home"]);
+  });
 });

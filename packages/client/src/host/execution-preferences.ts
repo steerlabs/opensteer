@@ -23,10 +23,18 @@ export interface ExecutionSelection {
   readonly modelSelection: ModelSelection;
 }
 
+/** The AI one message carries: the task it is for already fixes the computer. */
+export interface SentExecution {
+  readonly harnessInstanceId: string;
+  readonly modelSelection: ModelSelection;
+  readonly accessMode?: ThreadAccessMode | undefined;
+}
+
 /** Only the settings a person explicitly changed. */
 export interface ExecutionChoice {
   readonly allowedModels?: import("@opensteer/core").AllowedModels | null;
   readonly accessMode?: ThreadAccessMode;
+  readonly defaultModel?: import("@opensteer/core").ModelDefault | null;
   readonly favorite?: {
     readonly entry: ModelPreferenceEntry;
     readonly pinned: boolean;
@@ -38,8 +46,10 @@ export interface ExecutionChoice {
   readonly selection?: ExecutionSelection;
 }
 
-/** What the readers here need of a preferences record: its history, newest first. */
+/** What the readers here need of a preferences record: what a new task starts from, newest first. */
 export interface ExecutionHistory {
+  /** The model set for new tasks, which comes before the history. */
+  readonly defaultModel?: import("@opensteer/core").ModelDefault | undefined;
   readonly history: readonly ExecutionSelection[];
 }
 

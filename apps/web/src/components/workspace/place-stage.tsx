@@ -48,7 +48,7 @@ import { BrowserToolbar } from "../browser/browser-chrome.js";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
-import { useToastToolbar } from "../toast.js";
+import { usePopUpToolbar } from "../pop-up.js";
 import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
 import { ChatToggle } from "./chat-toggle.js";
 import { AppTab } from "./app-tab.js";
@@ -72,7 +72,8 @@ import {
 import { OccupantMarks } from "./occupant-marks.js";
 import { TabStrip } from "./tab-strip.js";
 import { useTaskDirectory, type TaskDirectory } from "./task-directory.js";
-import { useWorkspace, useWorkspaceAttention } from "./workspace-context.js";
+import { useWorkspace } from "./workspace-context.js";
+import { type ReportFailure } from "../use-action.js";
 
 /**
  * The middle: the one raised object, showing exactly the place the address
@@ -84,12 +85,12 @@ export const PlaceStage = memo(function PlaceStage({
   chromeSignIn,
   hostClient,
   hostConnected,
-  onReportError,
+  reportFailure,
 }: {
   readonly chromeSignIn: BrowserChromeSignIn | null;
   readonly hostClient: HostClient;
   readonly hostConnected: boolean;
-  readonly onReportError: (error: unknown) => void;
+  readonly reportFailure: ReportFailure;
 }) {
   const { drawer, phone, work } = useWorkspace();
   const directory = useTaskDirectory(hostClient);
@@ -112,7 +113,7 @@ export const PlaceStage = memo(function PlaceStage({
         hostClient={hostClient}
         hostConnected={hostConnected}
         leading={leading}
-        onReportError={onReportError}
+        reportFailure={reportFailure}
         trailing={trailing}
       />
       <AppTabs
@@ -214,7 +215,7 @@ function SelectedPlace({
   hostClient,
   hostConnected,
   leading,
-  onReportError,
+  reportFailure,
   trailing,
 }: {
   readonly chromeSignIn: BrowserChromeSignIn | null;
@@ -222,11 +223,11 @@ function SelectedPlace({
   readonly hostClient: HostClient;
   readonly hostConnected: boolean;
   readonly leading: ReactNode;
-  readonly onReportError: (error: unknown) => void;
+  readonly reportFailure: ReportFailure;
   readonly trailing: ReactNode;
 }) {
   const { drawer, nav, phone, selection, localMachine, work } = useWorkspace();
-  const toolbarRef = useToastToolbar();
+  const toolbarRef = usePopUpToolbar();
   const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
   const { pathname, state: entryState } = useLocation();
@@ -535,7 +536,7 @@ function SelectedPlace({
             visible={browser === active && pageVisible && (work || !!openingHosted)}
             compact={phone}
             onLeavePage={leaveToComposer}
-            onReportError={onReportError}
+            reportFailure={reportFailure}
           />
         ))}
       </>
@@ -651,7 +652,7 @@ function SelectedPlace({
           const show = nav.beginPlaceOperation({ replace: true, byPerson: true });
           void hostClient
             .openTab(target)
-            .then((tab) => show({ kind: "tab", tabId: tab.tabId }), onReportError);
+            .then((tab) => show({ kind: "tab", tabId: tab.tabId }), reportFailure("open this tab"));
         }}
         owner={owner}
         trailing={trailing}
@@ -750,7 +751,7 @@ function SelectedPlace({
           hostClient={hostClient}
           leading={leading}
           onLeavePage={leaveToComposer}
-          onReportError={onReportError}
+          reportFailure={reportFailure}
           place={place}
           presentation={presentations.byTab.get(tabId) ?? null}
           sessionId={pageSession}
@@ -818,26 +819,18 @@ function leaveToComposer() {
   else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 }
 
-/** Below 1200px: the sidebar's way in, carrying how many tasks need the reader. */
-/** `countYield` is the rank at which a bar may give up the count for room; the sidebar shows it too. */
-export function DrawerButton({ countYield }: { readonly countYield?: number } = {}) {
+/** Below 1200px: the sidebar's way in. */
+export function DrawerButton() {
   const { openDrawer } = useWorkspace();
-  const count = useWorkspaceAttention();
   return (
     <button
       aria-controls="app-sidebar"
-      aria-label={count > 0 ? `Open sidebar, ${count} waiting for your answer` : "Open sidebar"}
+      aria-label="Open sidebar"
       className="drawer-btn"
       onClick={openDrawer}
       type="button"
     >
       <Icon name="panel" />
-      {count > 0 ? (
-        <span aria-hidden className="side-needs side-needs--inline" data-yield={countYield}>
-          <span className="side-needs__bang">!</span>
-          {count}
-        </span>
-      ) : null}
     </button>
   );
 }

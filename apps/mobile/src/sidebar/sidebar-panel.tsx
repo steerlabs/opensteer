@@ -5,7 +5,7 @@ import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { retryConnection, useConnectionLine, useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
-import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
+import { feedbackActions, presentClientIssue } from "@opensteer/client/feedback";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -273,11 +273,11 @@ function TaskConnection({ deploymentId }: { deploymentId: string }): ReactNode {
       </AppText>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={clientIssueActions.retry}
+        accessibilityLabel={feedbackActions.tryAgain}
         onPress={retry}
         style={styles.retry}
       >
-        <AppText role="secondaryMedium">{clientIssueActions.retry}</AppText>
+        <AppText role="secondaryMedium">{feedbackActions.tryAgain}</AppText>
       </Pressable>
     </View>
   );
@@ -383,7 +383,7 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
  * floating controls stand in that bar's column instead. Docked as a column it
  * is part of the screen, on the page's ground, with nothing to close.
  *
- * Recent is every open task — working, with anything asking the reader first,
+ * Recent is every open task — working, asking,
  * then ready — until the Host moves it to Done, then Done's line and
  * Scheduled's.
  *
@@ -743,7 +743,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       const now = Date.now();
       return (
         <TaskRowView
-          ask={task.tone === "needs-you" ? task.line : null}
+          ask={task.tone === "asking" ? task.line : null}
           drafted={task.threadId !== selectedRowId && replies.has(task.threadId)}
           hostClient={hostClient}
           live={rowLive}
@@ -811,8 +811,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             </Arrive>
           </View>
         ),
-      // Tasks asking something carry their own amber dot.
-      needsYou: null,
       tasks: (exclude, nested) => {
         if (hostClient === null)
           return deploymentId === null ? null : <TaskConnection deploymentId={deploymentId} />;
@@ -914,6 +912,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   </Arrive>
                 ) : null}
                 {rest.map((entry, index) => listed(entry, pinned.length + index))}
+                {loaded.list.snoozed.length ? (
+                  <>
+                    {heading("Snoozed")}
+                    {loaded.list.snoozed.map((row, index) => listedRow(row, index))}
+                  </>
+                ) : null}
                 {!loaded.list.hasMore ? null : (
                   <Pressable
                     accessibilityRole="button"
@@ -1459,7 +1463,7 @@ const AgentsRow = memo(function AgentsRow(props: {
   const agents = useConnectedAgentsNow(props.hostClient);
   const signIns = useAgentSignIns(props.hostClient);
   const asking =
-    (signIns !== null && signIns.length > 0) || agents.some((agent) => agent.state === "needs-you");
+    (signIns !== null && signIns.length > 0) || agents.some((agent) => agent.state === "asking");
   const working = !asking && agents.some((agent) => agent.state === "working");
   return (
     <DestinationRow

@@ -28,6 +28,7 @@ import {
   type,
 } from "../theme.js";
 import { Markdown } from "../markdown/markdown.js";
+import { useArrivalGuard } from "../ui/arrival-guard.js";
 import { AppText } from "../ui/primitives.js";
 import { ActionLine } from "../ui/action-line.js";
 import { Symbol } from "../ui/symbol.js";
@@ -36,7 +37,7 @@ import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { requestTitle } from "./docked-requests.js";
 import { questionHeading } from "./request-answers.js";
-import { arrivalGuardMs, useWaitingPager } from "./request-card.js";
+import { useWaitingPager } from "./request-card.js";
 import { MessageFold } from "./message-fold.js";
 import { requestAnswerMaxLength } from "./request-form-model.js";
 import {
@@ -143,8 +144,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
 
   // Arriving right above the composer, the card is under a thumb already on
   // its way somewhere: a tap in its first moment never sends.
-  const arrivedAt = useRef(Date.now());
-  const settled = (): boolean => Date.now() - arrivedAt.current >= arrivalGuardMs;
+  const settled = useArrivalGuard();
 
   const reason = session.pendingId === null ? props.disabledReason : null;
   const locked = session.pendingId !== null;

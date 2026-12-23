@@ -423,7 +423,7 @@ export function replyPlaces(
   return [...unique.values()];
 }
 
-export type LiveWorkState = "needs-you" | "working" | "waiting" | "idle";
+export type LiveWorkState = "asking" | "working" | "waiting" | "idle";
 
 /** One conversation in the overview: what it is doing now, and where. */
 export interface LiveWorkGroup {
@@ -438,7 +438,7 @@ export interface LiveWorkGroup {
 }
 
 const stateRank: Record<LiveWorkState, number> = {
-  "needs-you": 0,
+  asking: 0,
   working: 1,
   waiting: 2,
   idle: 3,
@@ -479,7 +479,7 @@ export function liveWork(
       const surfaces = surfacesByThread.get(thread.id) ?? [];
       const work = taskWorkView(thread);
       const state: LiveWorkState = waiting.has(thread.id)
-        ? "needs-you"
+        ? "asking"
         : work.outstanding
           ? work.tone
           : thread.status === "running"
@@ -490,7 +490,7 @@ export function liveWork(
       return {
         state,
         statusLine:
-          state === "needs-you"
+          state === "asking"
             ? statusLine(state, thread.id, surfaces, options)
             : (work.line ?? statusLine(state, thread.id, surfaces, options)),
         surfaces,
@@ -528,7 +528,7 @@ function statusLine(
   surfaces: readonly SurfaceItem[],
   options: { readonly composingLabel?: (threadId: string) => string | null },
 ): string | null {
-  if (state === "needs-you") return "Asking";
+  if (state === "asking") return "Asking";
   if (state === "waiting") return "Waiting on someone";
   if (state === "idle") return null;
   const acting = surfaces.find((item) => item.acting);

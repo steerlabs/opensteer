@@ -238,6 +238,7 @@ describe("OpenCode turn holds", () => {
     });
     expect(turn.usage()).toMatchObject({ inputTokens: 6 });
     expect(events).toMatchObject([
+      { type: "run.context-measured", data: { usedTokens: 10 } },
       { type: "tool.started", data: { arguments: { command: "echo complete" } } },
       { type: "tool.completed", data: { isError: true } },
     ]);

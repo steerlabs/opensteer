@@ -15,7 +15,6 @@ import { usePlaceAction } from "./place-bar.js";
 const dotTone: Readonly<Record<PlaceStanding, "green" | "amber" | "muted">> = {
   acting: "green",
   holding: "muted",
-  "needs-you": "amber",
 };
 
 const pillHitSlop = { bottom: space[6], left: space[4], right: space[6], top: space[6] } as const;
@@ -88,24 +87,17 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   const others = Math.max(0, ranked.agents.length - 1);
   const wide = props.wide === true;
   const label =
-    standing === "needs-you"
-      ? "Asking"
-      : wide && lead !== null
-        ? lead.title
-        : ranked.agents.length > 1
-          ? `${ranked.agents.length} agents`
-          : "Agent";
-  const extra = wide && standing !== "needs-you" && others > 0 ? `+${others}` : null;
+    wide && lead !== null
+      ? lead.title
+      : ranked.agents.length > 1
+        ? `${ranked.agents.length} agents`
+        : "Agent";
+  const extra = wide && others > 0 ? `+${others}` : null;
   const accessibleName =
     lead === null
       ? "Agent working here. In this tab"
       : `${lead.title}, ${standingWords(standing)}${others > 0 ? `, and ${others} more` : ""}. In this tab`;
-  const pillTone =
-    standing === "needs-you"
-      ? styles.needs
-      : standing === "acting"
-        ? styles.acting
-        : styles.holding;
+  const pillTone = standing === "acting" ? styles.acting : styles.holding;
 
   return (
     <Pressable
@@ -161,7 +153,6 @@ const styles = StyleSheet.create({
   askText: { color: color.ember, fontWeight: "500" },
   holding: { backgroundColor: color.surfaceRaised, borderColor: color.lineStrong },
   mark: { width: touchTarget },
-  needs: { backgroundColor: color.amberWash, borderColor: color.amberLine },
   others: { flexShrink: 0 },
   pill: {
     alignItems: "center",

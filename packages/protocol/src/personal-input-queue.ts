@@ -3,6 +3,7 @@ import {
   MessageAuthorViewSchema,
   MessageIdSchema,
   MessageEditViewSchema,
+  MessageExecutionViewSchema,
   RunIdSchema,
   ThreadIdSchema,
   ThreadInputViewSchema,
@@ -27,6 +28,10 @@ export const WaitingInputViewSchema = z.object({
     messageId: MessageIdSchema,
     state: ThreadInputViewSchema.shape.state,
     queueRank: PersonalRevisionSchema,
+    /** The AI picked for this message. Absent, it runs on what the work before it leaves chosen. */
+    execution: MessageExecutionViewSchema.optional(),
+    /** What else holds it back: work left running on the engine it would replace. */
+    waitsFor: z.enum(["background-work"]).optional().catch(undefined),
   }),
   canEdit: z.boolean(),
   canCancel: z.boolean(),

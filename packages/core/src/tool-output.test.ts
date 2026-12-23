@@ -76,4 +76,10 @@ describe("canonical tool output", () => {
       ToolOutputSchema.safeParse({ text: "x".repeat(toolOutputTextMaxBytes + 1) }).success,
     ).toBe(false);
   });
+
+  it("carries a command's exit code beside its text", () => {
+    const output = { ...createToolOutput("boom"), exitCode: 1 };
+    expect(ToolOutputSchema.parse(output)).toEqual({ exitCode: 1, text: "boom" });
+    expect(ToolOutputSchema.safeParse({ ...output, exitCode: 1.5 }).success).toBe(false);
+  });
 });

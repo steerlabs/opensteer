@@ -12,7 +12,7 @@ import type { TaskMark } from "./task-marks.js";
 import { catalogModelDisplayName } from "./model-catalog.js";
 import { requestWaitingOnAssignment } from "./waiting-requests.js";
 
-export type AgentTone = "working" | "needs-you" | "waiting" | "finished" | "failed" | "stopped";
+export type AgentTone = "working" | "asking" | "waiting" | "finished" | "failed" | "stopped";
 /**
  * One phrase of a row's second line. `live` is reported progress that rolls
  * in as it changes; `attention` and `failed` carry their meaning in words,
@@ -107,13 +107,13 @@ export interface AgentRoster {
   readonly pill: {
     readonly live: number;
     readonly total: number;
-    readonly needsYou: number;
+    readonly asking: number;
   } | null;
 }
 export type SubagentReader = AssignmentReader & Pick<HostSnapshot, "assignments">;
 const words: Record<AgentTone, string> = {
   working: "Working",
-  "needs-you": "Asking",
+  asking: "Asking",
   waiting: "Waiting",
   finished: "Finished",
   failed: "Couldn't finish",
@@ -135,7 +135,7 @@ export function subagentPreview(text: string | null | undefined): string | null 
   return compact ? clipText(compact, 280) : null;
 }
 export function isActiveSubagent(card: Pick<AgentCard, "tone">): boolean {
-  return card.tone === "working" || card.tone === "waiting" || card.tone === "needs-you";
+  return card.tone === "working" || card.tone === "waiting" || card.tone === "asking";
 }
 /** A preview can say a child finished without knowing the end time. */
 export function hasAgentDuration(card: Pick<AgentCard, "tone" | "endedAt">): boolean {
@@ -152,7 +152,7 @@ export function agentDot(
   switch (card.tone) {
     case "working":
       return "working";
-    case "needs-you":
+    case "asking":
       return "needs";
     case "waiting":
       return "waiting";
@@ -173,7 +173,7 @@ export function compactAgentPhrases(card: AgentCard): readonly AgentPhrase[] {
   const [first] = card.detail;
   if (card.tone === "working" && first?.tone === "live") return [first];
   if (card.tone === "finished") return card.detail;
-  if (card.tone === "needs-you") return [{ text: "Asking", tone: "attention" }];
+  if (card.tone === "asking") return [{ text: "Asking", tone: "attention" }];
   if (card.tone === "failed") return [{ text: "Couldn't finish", tone: "failed" }];
   return [{ text: card.word, tone: "quiet" }];
 }
@@ -186,15 +186,15 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
   const noun = first.origin;
   if (cards.some((card) => card.origin !== noun))
     throw new Error("Tasks and subagents need separate groups.");
-  const counts = { working: 0, "needs-you": 0, finished: 0, failed: 0, stopped: 0 };
+  const counts = { working: 0, asking: 0, finished: 0, failed: 0, stopped: 0 };
   for (const card of cards) counts[card.tone === "waiting" ? "working" : card.tone]++;
   const live = cards.some(isActiveSubagent);
   const lastKnown = cards.filter((card) => card.lastKnown).length;
   const detail: AgentPhrase[] = [
-    ...(counts["needs-you"]
+    ...(counts.asking
       ? [
           {
-            text: `${counts["needs-you"]} asking`,
+            text: `${counts.asking} asking`,
             tone: "attention" as const,
           },
         ]
@@ -218,7 +218,7 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
     label,
     detail,
     lead:
-      cards.find((card) => card.tone === "needs-you") ??
+      cards.find((card) => card.tone === "asking") ??
       cards.find(isActiveSubagent) ??
       cards.find((card) => card.tone === "failed") ??
       first,
@@ -236,7 +236,7 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
             .at(-1)!,
     summary: [
       countLabel(cards.length, noun),
-      ...(counts["needs-you"] ? [`${counts["needs-you"]} asking`] : []),
+      ...(counts.asking ? [`${counts.asking} asking`] : []),
       ...(["working", "finished", "failed", "stopped"] as const).flatMap((tone) =>
         counts[tone] ? [`${counts[tone]} ${tone}`] : [],
       ),
@@ -302,7 +302,7 @@ export function nodeSubagentCard(
   const tone: AgentTone =
     node.status === "running"
       ? answerable
-        ? "needs-you"
+        ? "asking"
         : pending
           ? "waiting"
           : "working"
@@ -327,7 +327,7 @@ export function nodeSubagentCard(
           return card ? [card] : [];
         });
   const line =
-    tone === "needs-you" && request
+    tone === "asking" && request
       ? previewLine("question", requestTitleText(request.presentation))
       : workflow
         ? previewLine("progress", workflow.summary)
@@ -344,7 +344,7 @@ export function nodeSubagentCard(
   const lastKnown = !live && node.status === "running";
   const waitingOn =
     tone === "working"
-      ? children.find((child) => child.tone === "working" || child.tone === "needs-you")
+      ? children.find((child) => child.tone === "working" || child.tone === "asking")
       : undefined;
   const quiet = (text: string): AgentPhrase => ({ text, tone: "quiet" });
   const detail: AgentPhrase[] = workflow
@@ -353,7 +353,7 @@ export function nodeSubagentCard(
       ? [quiet("Last known")]
       : stopping
         ? [quiet("Stopping…")]
-        : tone === "needs-you"
+        : tone === "asking"
           ? [{ text: "Waiting for your answer", tone: "attention" }]
           : tone === "waiting"
             ? [quiet("Waiting for an answer")]
@@ -381,11 +381,7 @@ export function nodeSubagentCard(
   const card: AgentCard = {
     // One waiting on the person is answered, not stopped: its question is the way out.
     stop:
-      live &&
-      node.status === "running" &&
-      node.stopSupported &&
-      !node.stopping &&
-      tone !== "needs-you"
+      live && node.status === "running" && node.stopSupported && !node.stopping && tone !== "asking"
         ? { threadId, nodeId: node.nodeId }
         : null,
     key: `node:${node.nodeId}`,
@@ -411,7 +407,7 @@ export function nodeSubagentCard(
     startedAt: node.createdAt,
     endedAt: node.completedAt,
     opens: { kind: "subagent", threadId, nodeId: node.nodeId },
-    requestId: tone === "needs-you" ? (answerable?.id ?? null) : null,
+    requestId: tone === "asking" ? (answerable?.id ?? null) : null,
     announcement: `${title} ${stopping ? "is stopping" : tone === "working" ? "is working" : words[tone].toLowerCase()}`,
     workflow,
     task: null,
@@ -473,8 +469,8 @@ function workflowView(
       const failed = members.filter((card) => card.tone === "failed").length;
       const working = members.filter(isActiveSubagent).length;
       const finished = members.filter((card) => card.tone === "finished").length;
-      const tone = members.some((card) => card.tone === "needs-you")
-        ? "needs-you"
+      const tone = members.some((card) => card.tone === "asking")
+        ? "asking"
         : failed
           ? "failed"
           : members.some(isActiveSubagent)
@@ -532,7 +528,7 @@ export function assignmentSubagentCard(
     paused: "stopped",
     queued: "waiting",
     stopped: "stopped",
-    waiting: "needs-you",
+    waiting: "asking",
     working: "working",
   } as const;
   const tone = tones[presentation.tone];
@@ -541,7 +537,7 @@ export function assignmentSubagentCard(
   const result = subagentPreview(assignment.resultPreview);
   const quiet = (text: string): AgentPhrase => ({ text, tone: "quiet" });
   const detail: AgentPhrase[] =
-    tone === "needs-you"
+    tone === "asking"
       ? [{ text: "Asked you a question", tone: "attention" }]
       : tone === "working"
         ? [said ? { text: said, tone: presentation.moving ? "live" : "quiet" } : quiet("Working")]
@@ -586,7 +582,7 @@ export function assignmentSubagentCard(
     startedAt: assignment.createdAt,
     endedAt: assignment.finishedAt,
     opens: { kind: "thread", threadId: assignment.workerThread.id },
-    requestId: tone === "needs-you" ? (request?.id ?? null) : null,
+    requestId: tone === "asking" ? (request?.id ?? null) : null,
     announcement: presentation.announcement,
     workflow: null,
     task: { assignmentId: assignment.id, mark: assignmentMark(assignment, reader), menu: true },
@@ -617,13 +613,7 @@ export function conversationSubagents(
   for (const assignment of assignments.values())
     if (assignment.origin === "run" && assignment.parentThreadId === threadId)
       cards.push(assignmentSubagentCard(assignment, reader));
-  const now = cards
-    .filter(isActiveSubagent)
-    .sort(
-      (a, b) =>
-        Number(b.tone === "needs-you") - Number(a.tone === "needs-you") ||
-        a.startedAt.localeCompare(b.startedAt),
-    );
+  const now = cards.filter(isActiveSubagent).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   const earlier = cards
     .filter((card) => !isActiveSubagent(card))
     .sort((a, b) => (b.endedAt ?? b.startedAt).localeCompare(a.endedAt ?? a.startedAt));
@@ -634,7 +624,7 @@ export function conversationSubagents(
       ? {
           live: now.length,
           total: cards.length,
-          needsYou: now.filter((card) => card.tone === "needs-you").length,
+          asking: now.filter((card) => card.tone === "asking").length,
         }
       : null,
   };

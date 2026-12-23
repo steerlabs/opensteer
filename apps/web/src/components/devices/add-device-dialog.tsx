@@ -20,6 +20,7 @@ import { AddIphoneDialog } from "./add-iphone-dialog.js";
 import { useAddDeviceOpen } from "./adding-device.js";
 import { deviceRoute } from "./device-routes.js";
 import { IphoneSetupOnMac } from "./iphone-setup-needs.js";
+import { Notice } from "../notice.js";
 
 type Phone = Pick<MachineSummary, "id" | "name">;
 
@@ -305,9 +306,9 @@ function SignedOutNotice({ homeName }: { readonly homeName: string }) {
   if (!useSignedOut()) return null;
   const words = mainComputerAwayWords(homeName, true);
   return (
-    <p className="notice" role="status">
+    <Notice live>
       {words.title}. {words.detail}
-    </p>
+    </Notice>
   );
 }
 

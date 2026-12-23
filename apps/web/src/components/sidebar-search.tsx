@@ -5,6 +5,7 @@ import {
   placeSearchFields,
   rankSearch,
   searchQuery,
+  searchText,
   taskMark,
   threadSearchFields,
   type HostClient,
@@ -17,6 +18,8 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import {
+  useTaskSearch,
+  type TaskMessageMatch,
   useTabLayout,
   useTabsSyncing,
   usePlaceList,
@@ -62,7 +65,8 @@ interface Found<T> {
   readonly fields: readonly SearchField[];
 }
 
-type Result =
+type Result = LocalResult | (TaskMessageMatch & { kind: "message"; key: string });
+type LocalResult =
   | {
       readonly kind: "task";
       readonly key: string;
@@ -124,7 +128,7 @@ export function SidebarSearch({
   readonly openerRef: RefObject<HTMLElement | null>;
   readonly onLoadMore: () => void;
   readonly onOpenPlace: (place: PlaceItem) => void;
-  readonly onOpenTask: (threadId: string) => void;
+  readonly onOpenTask: (threadId: string, messageId?: string) => void;
   readonly open: boolean;
   readonly openThreadId: string | null;
   readonly shownPlaceKey: string | null;
@@ -151,7 +155,13 @@ export function SidebarSearch({
     () => (showing ? searchIndex(tasks, taskGroups, attention, snapshot, places, layout) : null),
     [showing, tasks, taskGroups, attention, snapshot, places, layout],
   );
-  const groups = useMemo(() => (index ? rankedGroups(index, words) : []), [index, words]);
+  const matches = useTaskSearch(hostClient, showing ? query : "");
+  const groups = useMemo(() => {
+    const groups: Result[][] = index ? rankedGroups(index, words) : [];
+    if (matches.length)
+      groups.push(matches.map((hit) => ({ ...hit, kind: "message", key: hit.messageId })));
+    return groups;
+  }, [matches, index, words]);
   const results = groups.flat();
   const at = results.findIndex((result) => result.key === selection.key);
   const selected = at >= 0 ? at : Math.min(selection.index, results.length - 1);
@@ -195,6 +205,7 @@ export function SidebarSearch({
   const choose = (result: Result, keyboard: boolean) => {
     close();
     if (result.kind === "task") onOpenTask(result.row.threadId);
+    else if (result.kind === "message") onOpenTask(result.threadId, result.messageId);
     else onOpenPlace(result.place);
     // The keyboard goes on from the row chosen, in the list it now shows; a Done task has none.
     if (keyboard)
@@ -295,7 +306,7 @@ export function SidebarSearch({
                       >
                         <div className="side-head" id={`sidebar-results-${kind}`}>
                           <span className="side-head__title">
-                            {kind === "task" ? "Tasks" : "Tabs"}
+                            {kind === "task" ? "Tasks" : kind === "message" ? "Messages" : "Tabs"}
                           </span>
                         </div>
                         {group.map((result, place) => {
@@ -306,6 +317,23 @@ export function SidebarSearch({
                             onChoose: () => choose(result, false),
                             onPoint: () => select(position, result.key),
                           };
+                          if (result.kind === "message")
+                            return (
+                              <div
+                                key={result.key}
+                                className={`side-task side-result has-ask${row.selected ? " is-selected" : ""}`}
+                                {...optionProps(row)}
+                              >
+                                <span className="side-task__main">
+                                  <span className="side-task__text">
+                                    <span className="side-task__title">{result.title}</span>
+                                    <span className="side-result__hint">
+                                      <Excerpt text={result.excerpt} words={words} />
+                                    </span>
+                                  </span>
+                                </span>
+                              </div>
+                            );
                           return result.kind === "task" ? (
                             <TaskResult
                               key={result.key}
@@ -374,7 +402,7 @@ function searchIndex(
   return {
     tasks: tasks.map((row) => {
       const thread = threads.get(row.threadId);
-      const ask = row.tone === "needs-you" ? (attention.get(row.threadId)?.title ?? null) : null;
+      const ask = row.tone === "asking" ? (attention.get(row.threadId)?.title ?? null) : null;
       return {
         key: `task:${row.threadId}`,
         item: { row, ask },
@@ -394,27 +422,27 @@ function searchIndex(
 }
 
 /** Tasks and Tabs, each best first, the group with the better best match first. */
-function rankedGroups(index: Index, words: readonly string[]): Result[][] {
-  const tasks: Result[] = rankSearch(index.tasks, (entry) => matchSearch(entry.fields, words)).map(
-    ({ item: entry, match }) => ({
-      kind: "task",
-      key: entry.key,
-      row: entry.item.row,
-      ask: entry.item.ask,
-      fields: entry.fields,
-      match,
-    }),
-  );
-  const tabs: Result[] = rankSearch(index.tabs, (entry) => matchSearch(entry.fields, words)).map(
-    ({ item: entry, match }) => ({
-      kind: "tab",
-      key: entry.key,
-      place: entry.item.place,
-      group: entry.item.group,
-      fields: entry.fields,
-      match,
-    }),
-  );
+function rankedGroups(index: Index, words: readonly string[]): LocalResult[][] {
+  const tasks: LocalResult[] = rankSearch(index.tasks, (entry) =>
+    matchSearch(entry.fields, words),
+  ).map(({ item: entry, match }) => ({
+    kind: "task",
+    key: entry.key,
+    row: entry.item.row,
+    ask: entry.item.ask,
+    fields: entry.fields,
+    match,
+  }));
+  const tabs: LocalResult[] = rankSearch(index.tabs, (entry) =>
+    matchSearch(entry.fields, words),
+  ).map(({ item: entry, match }) => ({
+    kind: "tab",
+    key: entry.key,
+    place: entry.item.place,
+    group: entry.item.group,
+    fields: entry.fields,
+    match,
+  }));
   const groups = [tasks, tabs].filter((group) => group.length > 0);
   return groups.length === 2 && tabs[0]!.match.score > tasks[0]!.match.score
     ? [tabs, tasks]
@@ -441,6 +469,7 @@ function resultId(position: number): string {
 
 /** The chosen task's or tab's own row in the list, or its folded group's header. */
 function rowInList(result: Result): HTMLElement | null {
+  if (result.kind === "message") return null;
   const lists = document.querySelector(".sidebar__lists");
   if (!lists) return null;
   if (result.kind === "task") {
@@ -604,6 +633,22 @@ function TabResult({
 }
 
 /** `text` with the parts a query matched marked. */
+/** What a message says around the first match, which one narrow line would otherwise cut off. */
+function Excerpt({ text, words }: { readonly text: string; readonly words: readonly string[] }) {
+  const ranges = matchSearch([{ text: searchText(text), weight: 1 }], words)?.ranges ?? [];
+  const first = ranges[0]?.start ?? 0;
+  const from = first > 16 ? text.lastIndexOf(" ", first - 8) + 1 : 0;
+  return (
+    <>
+      {from > 0 ? "…" : null}
+      <Lit
+        text={text.slice(from)}
+        ranges={ranges.map(({ start, end }) => ({ start: start - from, end: end - from }))}
+      />
+    </>
+  );
+}
+
 function Lit({ ranges, text }: { readonly ranges: readonly SearchRange[]; readonly text: string }) {
   if (ranges.length === 0) return text;
   const parts: ReactNode[] = [];

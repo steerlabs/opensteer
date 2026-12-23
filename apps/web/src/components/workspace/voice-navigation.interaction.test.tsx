@@ -95,7 +95,10 @@ async function start(from = "#app-sidebar") {
   bindWorkspace();
   await click(element(`${from} [aria-label="Talk to Opensteer"]`));
   await settle();
-  expect(handle, document.querySelector(".voice-notice")?.textContent ?? "").toBeDefined();
+  expect(
+    handle,
+    document.querySelector('.composer-notice[data-about="voice"]')?.textContent ?? "",
+  ).toBeDefined();
 }
 
 async function request(target?: WorkspaceTarget) {
@@ -344,11 +347,11 @@ it("offers an explicit fresh start on the named account and keeps previous calls
   const open = client.rpc["voice.open"];
   const { environments, harnesses } = client.getSnapshot();
   await click(element('#app-sidebar [aria-label="Talk to Opensteer"]'));
-  expect(element(".voice-notice").textContent).toContain("removed");
+  expect(element(".pop-up--failed").textContent).toContain("removed");
   expect(history.at(-1)?.path).toBe("/apps");
-  await click(element(".voice-notice .btn"));
+  await click(element(".pop-up--failed .pop-up__action"));
   expect(history.at(-1)?.path).toBe("/voice");
-  expect(document.querySelector(".voice-notice")).toBeNull();
+  expect(document.querySelector(".pop-up--failed")).toBeNull();
   const recovery = element(".voice-recovery");
   expect(recovery.textContent).toContain(
     environments.find(({ id }) => id === account.environmentId)!.name,

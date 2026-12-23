@@ -985,9 +985,6 @@ describeStore("PostgreSQL store", (it) => {
       stateKind: "isolated",
     });
     const change = {
-      continuation: {
-        expectedProviderSessionId: firstSessionId,
-      },
       continuationIdentity: {
         continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
         driverKind: HarnessIdSchema.parse("claude"),
@@ -1039,6 +1036,13 @@ describeStore("PostgreSQL store", (it) => {
       title: "Revoked replay target",
     };
     const created = await store.createThread(create);
+    await database
+      .updateTable("commands")
+      .set({ type: "thread.create" })
+      .where("idempotencyKey", "=", create.idempotencyKey)
+      .where("type", "=", "thread.start")
+      .returning("id")
+      .executeTakeFirstOrThrow();
     const selection = {
       continuationIdentity: testContinuationIdentity,
       harnessInstanceId: fixture.harnessInstance.id,
@@ -1504,9 +1508,6 @@ describeStore("PostgreSQL store", (it) => {
       stateKind: "isolated",
     });
     const switched = await store.updateThreadExecutionSelection({
-      continuation: {
-        expectedProviderSessionId: fixture.thread.providerSessionId,
-      },
       continuationIdentity: {
         continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
         driverKind: HarnessIdSchema.parse("claude"),
@@ -1634,9 +1635,6 @@ describeStore("PostgreSQL store", (it) => {
       stateKind: "isolated",
     });
     await store.updateThreadExecutionSelection({
-      continuation: {
-        expectedProviderSessionId: fixture.thread.providerSessionId,
-      },
       continuationIdentity: {
         continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
         driverKind: HarnessIdSchema.parse("claude"),
@@ -1783,20 +1781,21 @@ describeStore("PostgreSQL store", (it) => {
       },
       providerId: "anthropic",
     });
-    await expect(
-      store.updateThreadExecutionSelection({
-        continuationIdentity: {
-          continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
-          driverKind: HarnessIdSchema.parse("claude"),
-        },
-        harnessInstanceId: claude.id,
-        idempotencyKey: "execution-selection-incompatible",
-        modelSelection: claudeSelection,
-        requestedBy: fixture.userId,
-        threadId: fixture.thread.id,
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
+    // Another AI is only the task's choice until its next Run; the session is left as it is.
+    const picked = await store.updateThreadExecutionSelection({
+      continuationIdentity: {
+        continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
+        driverKind: HarnessIdSchema.parse("claude"),
+      },
+      harnessInstanceId: claude.id,
+      idempotencyKey: "execution-selection-incompatible",
+      modelSelection: claudeSelection,
+      requestedBy: fixture.userId,
+      threadId: fixture.thread.id,
+    });
+    expect(picked.thread).toMatchObject({
+      harnessInstanceId: claude.id,
+      providerSessionId: firstBinding.providerSessionId,
     });
     const foreignEnvironmentId = await store.createEnvironment({
       kind: "local",

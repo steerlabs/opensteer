@@ -29,7 +29,7 @@ import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageHeader, PageTopbar } from "../page-header.js";
 import { Popover } from "../popover.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { conversationPath, useMinuteClock } from "../../ui-utils.js";
 import {
   automationShape,
@@ -49,6 +49,8 @@ import {
 } from "@opensteer/client/host";
 import { machineOf } from "./use-automations.js";
 import { AreaLink, useAreaNavigate } from "../workspace/area-link.js";
+import { InlineFailure, Notice } from "../notice.js";
+import { AutomationAsks } from "../asks-in-place.js";
 
 /** Routed page for one automation: what it does, when, how it has gone, and its controls. */
 export function AutomationDetailPage() {
@@ -85,8 +87,7 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
         {error && !detail && !missing ? (
           <>
             <PageHeader back={<BackToAutomations />} title="Automation" />
-            <p aria-live="assertive" className="notice notice--error" role="alert">
-              <Icon name="alert-circle" />
+            <InlineFailure>
               <span>{error}</span>
               <button
                 className="btn btn--small"
@@ -95,7 +96,7 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
               >
                 Try again
               </button>
-            </p>
+            </InlineFailure>
           </>
         ) : null}
         {!detail && !missing && !error ? (
@@ -165,7 +166,7 @@ function AutomationView({
   readonly now: number;
 }) {
   const navigate = useAreaNavigate();
-  const toast = useToast();
+  const popUps = usePopUps();
   const { trigger } = detail;
   const managed = trigger.systemRole != null;
   const worker = detail.anchorThread;
@@ -198,10 +199,10 @@ function AutomationView({
         { label: "change this automation", done: "changed", happened: "this automation changed" },
         work,
       );
-      if (done) toast.success(done);
+      if (done) popUps.done(done);
     } catch (reason) {
       const words = failureWords(reason);
-      if (words) toast.error(words);
+      if (words) popUps.failed(words);
     } finally {
       setPending(false);
     }
@@ -224,7 +225,7 @@ function AutomationView({
       const schedules = schedulesClient(client);
       const outcome = await schedules.act(trigger.id, "run", undefined, { requestedFrom: "web" });
       if (outcome.kind !== "confirmed") {
-        if (outcome.issue) toast.error(presentClientIssue(outcome.issue).title);
+        if (outcome.issue) popUps.failed(presentClientIssue(outcome.issue).title);
         return "";
       }
       return "Running now";
@@ -307,10 +308,10 @@ function AutomationView({
         }
       />
 
+      <AutomationAsks threadId={trigger.anchorThreadId} />
+
       {managed && (trigger.status === "paused" ? trigger.pauseReason : trigger.waitingReason) ? (
-        <p className="notice">
-          {trigger.status === "paused" ? trigger.pauseReason : trigger.waitingReason}
-        </p>
+        <Notice>{trigger.status === "paused" ? trigger.pauseReason : trigger.waitingReason}</Notice>
       ) : null}
 
       {problem && (!managed || worker) ? (
@@ -640,17 +641,16 @@ function ProblemNotice({
     detail.activation?.lastError ??
     (latest?.status === "failed" ? triggerOccurrenceErrorMessage(latest.error) : null);
   return (
-    <div className="notice notice--error automation-problem" role="status">
-      <Icon name="alert-circle" />
+    <InlineFailure>
       <div className="automation-problem__body">
         <p className="automation-problem__what">{problem}</p>
-        {reported ? <pre className="automation-problem__error">{reported.trim()}</pre> : null}
+        {reported ? <InlineFailure>{reported.trim()}</InlineFailure> : null}
         <p className="automation-problem__help">
           Ask Opensteer in <AreaLink to={conversation}>{conversationTitle}</AreaLink> to look into
           it, or change it here.
         </p>
       </div>
-    </div>
+    </InlineFailure>
   );
 }
 
@@ -775,11 +775,7 @@ function ChangeTimeForm({
           {pending ? "Saving…" : "Save time"}
         </button>
       </div>
-      {invalid ? (
-        <p className="form-actions__error" id="automation-time-error" role="alert">
-          {invalid}
-        </p>
-      ) : null}
+      {invalid ? <InlineFailure>{invalid}</InlineFailure> : null}
     </form>
   );
 }
@@ -886,7 +882,7 @@ function RunRow({
             reply?.run.status ?? null,
             now,
           )}
-          {error ? <q className="automation-run__error">{error.trim().split("\n", 1)[0]}</q> : null}
+          {error ? <InlineFailure>{error.trim().split("\n", 1)[0]}</InlineFailure> : null}
         </span>
         {occurrence.outputPrunedAt ? (
           <span className="automation-run__outcome">{prunedOutputNotice}</span>
@@ -1095,9 +1091,7 @@ function AutomationSecretsSection({
       </p>
       {unreadable ? (
         <div className="automations-list">
-          <p className="notice" role="alert">
-            These secrets can no longer be read.
-          </p>
+          <Notice live>These secrets can no longer be read.</Notice>
           <div className="automation-secret-row">
             <div className="automation-secret-row__actions">
               {confirmingClearAll ? (
@@ -1188,11 +1182,7 @@ function AutomationSecretsSection({
                   {disabled ? "Saving…" : "Save"}
                 </button>
               </div>
-              {invalid ? (
-                <p className="form-actions__error" role="alert">
-                  {invalid}
-                </p>
-              ) : null}
+              {invalid ? <InlineFailure>{invalid}</InlineFailure> : null}
             </form>
           ) : null}
           <div className="automations-list">

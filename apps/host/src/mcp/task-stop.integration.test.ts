@@ -194,10 +194,14 @@ integration("Task Stop", () => {
     expect(
       await fixture.database
         .selectFrom("delegations")
-        .select("status")
+        .select(["status", "resultRunId", "resultText"])
         .where("id", "=", grandchild.assignment.id)
         .executeTakeFirst(),
-    ).toEqual({ status: "open" });
+    ).toEqual({
+      status: "cancelled",
+      resultRunId: grandchild.run.id,
+      resultText: "The task was stopped.",
+    });
   });
 
   it("reaches a top-level worker handed out from Voice and leaves the conversation queue open", async () => {

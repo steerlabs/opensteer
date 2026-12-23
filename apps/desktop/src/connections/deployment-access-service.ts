@@ -482,7 +482,7 @@ export class DeploymentAccessService {
       this.#ports.account.currentState().catch((error: unknown): DesktopAccountAuthState => ({
         account: {
           available: this.#ports.account.available,
-          detail: presentActionFailure(error, "Desktop Account credentials could not be loaded."),
+          detail: presentActionFailure(error, "read your account sign-in"),
           identity: null,
           status: "error",
         },
@@ -2397,6 +2397,13 @@ function freezeSnapshot(snapshot: DeploymentAccessSnapshot): DeploymentAccessSna
 
 export type DeploymentAccessPort = "catalog" | "devices" | "directory";
 
+/** What each port was doing, as "Couldn’t …" says it. */
+const portActions: Readonly<Record<DeploymentAccessPort, string>> = {
+  catalog: "read your computers",
+  devices: "read your devices",
+  directory: "read your account",
+};
+
 export function classifyPortFailure(
   port: DeploymentAccessPort,
   error: unknown,
@@ -2405,7 +2412,7 @@ export function classifyPortFailure(
   return {
     classification: failure.classification,
     code: `${port}-${machineCode(failure.reason)}`,
-    detail: presentActionFailure(error, `${port} operation failed.`),
+    detail: presentActionFailure(error, portActions[port]),
   };
 }
 

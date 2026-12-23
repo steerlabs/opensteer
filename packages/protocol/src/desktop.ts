@@ -701,7 +701,7 @@ export type DesktopTailscaleShareResult = z.infer<typeof DesktopTailscaleShareRe
  */
 export const DesktopBadgeCountInputSchema = z.strictObject({
   count: z.number().int().min(0).max(9_999),
-  /** The Home the count is for; absent for a count that only clears the badge. */
+  /** The Home the count is for: a window may name only its own. */
   deploymentId: z.string().min(1).max(255).optional(),
 });
 export type DesktopBadgeCountInput = z.infer<typeof DesktopBadgeCountInputSchema>;

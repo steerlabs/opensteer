@@ -73,7 +73,7 @@ export function linuxWorkspaceSection(
         detail: cloudWords("cloud.personal.retryDetail"),
         disabled: waiting,
         onPress: () =>
-          Alert.alert("Retry setup?", cloudWords("cloud.personal.retryConfirm"), [
+          Alert.alert("Try setup again?", cloudWords("cloud.personal.retryConfirm"), [
             { text: "Cancel", style: "cancel" },
             {
               text: cloudWords("cloud.personal.retry"),

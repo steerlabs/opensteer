@@ -7,7 +7,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { HostClientRequestError, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import type { InstalledPluginView, PluginServerView } from "@opensteer/protocol";
-import { ToastProvider } from "../toast.js";
+import { PopUpProvider } from "../pop-up.js";
 import { PluginServer } from "./plugin-server.js";
 
 const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
@@ -57,7 +57,7 @@ async function mountServer(
   const render = () => {
     root!.render(
       <MemoryRouter>
-        <ToastProvider>
+        <PopUpProvider>
           <PluginServer
             plugin={data.plugin}
             server={data.server!}
@@ -68,7 +68,7 @@ async function mountServer(
               });
             }}
           />
-        </ToastProvider>
+        </PopUpProvider>
       </MemoryRouter>,
     );
   };

@@ -38,7 +38,8 @@ import {
   type UsageRecord,
 } from "./codex-usage.test-support.js";
 import { waitForBackgroundWork as waitFor } from "./background-work.test-support.js";
-import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
+import type { VerticalStack } from "./vertical-stack.test-support.js";
+import { startPersonalVertical } from "../runtime/personal-vertical.test-support.js";
 
 /*
  * Work an engine leaves running when its turn ends stays joined to the Run
@@ -92,7 +93,7 @@ integration("Background work", () => {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-background-codex-"));
     const releaseFile = join(scratch, "release");
     const captureFile = join(scratch, "capture.jsonl");
-    stack = await startVerticalStack({
+    stack = await startPersonalVertical({
       catalogTimeoutMs: 30_000,
       databaseUrl: databaseUrl!,
       harnessInstance: {
@@ -242,16 +243,16 @@ integration("Background work", () => {
       await expect(
         expectPublishedTaskWork(active.host.store.database, threadId, { shell: true }),
       ).resolves.toEqual(idleTaskWork);
-      // Both of the root's turns and every response of the child working
+      // All three of the root's turns and every response of the child working
       // through them are this Run's; the child's are also its node's.
       const frames = await codexUsageFrames(captureFile);
       const expected = expectedUsage(frames, await codexThreadOf(active, threadId));
       expect(expected).toEqual({
         attempt: {
           cacheWriteTokens: 0,
-          cachedInputTokens: 31_360,
-          inputTokens: 12_540,
-          outputTokens: 886,
+          cachedInputTokens: 46_464,
+          inputTokens: 12_836,
+          outputTokens: 932,
           reasoningTokens: 404,
         },
         nodes: [
@@ -285,17 +286,19 @@ integration("Background work", () => {
       expect(journey.messages).toEqual([
         "The researcher is working in the background.",
         expect.stringMatching(/^Noted:[\s\S]*Also check the changelog$/u),
+        expect.stringMatching(/^Noted:[\s\S]*Background research finished\.$/u),
       ]);
-      expect(phaseReports(active, runId)).toEqual(["background", "turn", "background"]);
+      expect(phaseReports(active, runId)).toEqual(["background", "turn", "background", "turn"]);
       expect(await runRow(active, runId)).toMatchObject({
         status: "completed",
-        backgroundDeadlineAt: expect.any(Date),
+        backgroundDeadlineAt: null,
       });
       // Each turn answered in its own reply.
       const after = await clientView(active, threadId, runId);
       expect(after.replies).toEqual([
         "The researcher is working in the background.",
         expect.stringMatching(/^Noted:[\s\S]*Also check the changelog$/u),
+        expect.stringMatching(/^Noted:[\s\S]*Background research finished\.$/u),
       ]);
       expect(after.composing).toBe(false);
       // Both of the child's steps, one taken after the root answered, are its own.
@@ -542,7 +545,7 @@ integration("Background work", () => {
     },
     async () => {
       const finish = Promise.withResolvers<void>();
-      stack = await startVerticalStack({
+      stack = await startPersonalVertical({
         catalogTimeoutMs: 30_000,
         databaseUrl: databaseUrl!,
         harnessInstance: {

@@ -2776,16 +2776,21 @@ export class BrowserService {
    * nothing is credited. The person's own tasks may be told of any; a connected
    * agent's, only of one in a browser profile it is given.
    */
-  async assertPagesIncludable(input: {
-    readonly ownerId: UserId;
-    readonly threadId: ThreadId;
-    readonly pages: readonly BrowserPageContentPart[];
-  }): Promise<void> {
+  async assertPagesIncludable(
+    input: {
+      readonly ownerId: UserId;
+      readonly threadId: ThreadId;
+      readonly pages: readonly BrowserPageContentPart[];
+    },
+    /** The one that creates the task with its first message, which alone sees the task yet. */
+    transaction?: TabTransaction,
+  ): Promise<void> {
+    const repository = transaction ? new OpensteerStore(transaction) : this.#repository;
     const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
     for (const page of input.pages) {
-      const session = await this.#repository.includedPageSession(page, input.ownerId);
+      const session = await repository.includedPageSession(page, input.ownerId);
       if (session) {
-        await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
+        await this.agentMayAccessSession(agent, session, repository).catch((error: unknown) => {
           // Named by its tab, a page on a computer out of reach now is still what is asked about.
           const away = error instanceof OpensteerError && error.code === "runner_offline";
           if (!away || page.sessionId !== noBrowserSessionId) throw error;
@@ -2795,7 +2800,7 @@ export class BrowserService {
       const refused =
         page.sessionId !== noBrowserSessionId
           ? "you can no longer see"
-          : (await this.#mayBeToldOf(agent, page))
+          : (await this.#mayBeToldOf(agent, page, repository, transaction))
             ? null
             : "this task's agent is not given";
       if (refused !== null)
@@ -2809,15 +2814,17 @@ export class BrowserService {
   async #mayBeToldOf(
     agent: { readonly ownerId: UserId; readonly agentBindingId: string },
     page: BrowserPageContentPart,
+    repository: Pick<BrowserSessionRepository, "resolveResourceAccess">,
+    transaction?: TabTransaction,
   ): Promise<boolean> {
-    const authority = await this.#repository.resolveResourceAccess?.({
+    const authority = await repository.resolveResourceAccess?.({
       ownerUserId: agent.ownerId,
       agentBindingId: agent.agentBindingId,
       explicitAccess: "read-write",
     });
     const connection = authority?.execution.agentConnection;
     if (!connection) return true;
-    const tab = await this.#workspaceTabs?.get(agent.ownerId, page.tabId);
+    const tab = await this.#workspaceTabs?.get(agent.ownerId, page.tabId, false, transaction);
     return (
       !!tab?.profileId &&
       agentGrantAllows(

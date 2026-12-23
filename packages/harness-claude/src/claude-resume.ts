@@ -320,36 +320,3 @@ export function claudeProgramWasReplaced(
     previousRealpath !== currentRealpath
   );
 }
-
-/**
- * Checks whether Claude settings in the profile or workspace explicitly set
- * `permissions.disableBypassPermissionsMode: "disable"`.
- */
-export async function isBypassPermissionsDisabledInConfigDir(
-  claudeConfigDir: string | undefined,
-  workspacePath: string,
-): Promise<boolean> {
-  const candidates = [
-    ...(claudeConfigDir
-      ? [join(claudeConfigDir, "remote-settings.json"), join(claudeConfigDir, "settings.json")]
-      : []),
-    join(workspacePath, ".claude", "settings.json"),
-    join(workspacePath, ".claude", "settings.local.json"),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const raw = await readFile(candidate, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (!isRecord(parsed)) continue;
-      if (
-        isRecord(parsed.permissions) &&
-        parsed.permissions.disableBypassPermissionsMode === "disable"
-      ) {
-        return true;
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
-}

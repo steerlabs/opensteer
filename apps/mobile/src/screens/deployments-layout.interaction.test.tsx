@@ -139,7 +139,7 @@ describe("Homes in the list", () => {
         const none = () => undefined;
         const list: ReactNode[] = homes.map((home) => (
           <DeploymentListRow
-            attention={null}
+            home={null}
             current={false}
             key={home.id}
             onDetails={none}
@@ -188,7 +188,7 @@ describe("a Home's status in the list", () => {
             <PickerList>
               {[
                 <DeploymentListRow
-                  attention={null}
+                  home={null}
                   current={false}
                   onDetails={none}
                   onOpen={none}
@@ -241,7 +241,7 @@ describe("what a Home's row says", () => {
               {[
                 <DeploymentListRow
                   // The Mac this Home lives on, by its own name, as the list's one read says.
-                  attention={{ homeName: "Mac mini in the studio", needsYou: 0, unread: false }}
+                  home="Mac mini in the studio"
                   current={false}
                   onDetails={none}
                   onOpen={none}
@@ -299,7 +299,7 @@ describe("a Home that needs signing in to, as the picker showed it", () => {
             <PickerList>
               {[
                 <DeploymentListRow
-                  attention={null}
+                  home={null}
                   current={false}
                   onDetails={none}
                   onOpen={none}
@@ -360,7 +360,7 @@ describe("a failure line above the Homes list", () => {
                 onDismiss={none}
               />
               <DeploymentListRow
-                attention={null}
+                home={null}
                 current={false}
                 onDetails={none}
                 onOpen={none}

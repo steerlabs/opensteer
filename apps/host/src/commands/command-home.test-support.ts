@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { AgentGrant, ThreadAccessMode, ThreadId } from "@opensteer/core";
+import { ModelSelectionSchema, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import {
@@ -17,7 +17,6 @@ import {
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
-import { testRpcData } from "../server/test-host-api-request.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 
 export interface CommandHomeOptions {
@@ -47,24 +46,19 @@ export async function commandHome(
   const owner = host.ownerId;
   const task = async (title: string, accessMode: ThreadAccessMode) =>
     (
-      (await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          environmentId: machine.environmentId,
-          harnessInstanceId: machine.harnessInstanceId,
-          idempotencyKey: randomUUID(),
-          modelSelection: {
-            modelId: "gpt-5.6-sol",
-            options: { effort: "low" },
-            providerId: "openai",
-          },
-          title,
-          accessMode,
-          type: "thread.create",
-        } as never,
-        { headers: host.ownerHeaders },
-      )) as { thread: { id: ThreadId } }
+      await host.store.createThread({
+        createdBy: host.ownerId,
+        environmentId: machine.environmentId,
+        harnessInstanceId: machine.harnessInstanceId,
+        idempotencyKey: randomUUID(),
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "gpt-5.6-sol",
+          options: { effort: "low" },
+          providerId: "openai",
+        }),
+        title,
+        accessMode,
+      })
     ).thread.id;
   const clients: Client[] = [];
   const mcp = async (url: URL, bearer: string) => {

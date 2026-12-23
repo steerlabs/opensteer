@@ -153,7 +153,7 @@ describe("composerShelf", () => {
       "Sending…",
     ]);
     expect(shelf.pieces[3]).toMatchObject({
-      retryLabel: "Retry uploading d.pdf",
+      retryLabel: "Try uploading d.pdf again",
       retryable: true,
     });
   });
@@ -170,7 +170,7 @@ describe("composerShelf", () => {
       "2 files upload when you’re back online.",
     );
     expect(composerShelf({ media: [paused, failed] }).status).toEqual({
-      action: { keys: ["roadmap"], kind: "retry", label: "Retry" },
+      action: { keys: ["roadmap"], kind: "retry", label: "Try again" },
       text: "roadmap.pdf couldn’t upload.",
       tone: "danger",
     });
@@ -178,13 +178,13 @@ describe("composerShelf", () => {
       composerShelf({ media: [failed, failed], notice: "A message holds at most 10 files." })
         .status,
     ).toEqual({
-      action: { kind: "dismiss", label: "Dismiss" },
+      action: { kind: "dismiss", label: "Close" },
       text: "A message holds at most 10 files.",
       tone: "danger",
     });
     expect(
       composerShelf({ media: [failed, { ...failed, key: "other" }] }).status?.action,
-    ).toMatchObject({ keys: ["roadmap", "other"], label: "Retry all" });
+    ).toMatchObject({ keys: ["roadmap", "other"], label: "Try all again" });
   });
 
   it("offers no Retry for a file the Host refused", () => {

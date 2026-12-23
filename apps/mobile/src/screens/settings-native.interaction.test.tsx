@@ -170,7 +170,7 @@ it.each(["ios", "android"])("sends every Messaging change from the phone on %s",
     commands.push(command);
     throw new Error("Keep the current state");
   });
-  await press("Check again");
+  await press("Try again");
   expect(check).toHaveBeenCalledWith({ connectionId });
   await press("Pause");
   expect(commands.at(-1)).toMatchObject({

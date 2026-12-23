@@ -75,7 +75,6 @@ describe("Request protocol", () => {
     const emptyPage = { asOfSequence: SequenceSchema.parse("0"), tasks: [], window: emptyWindow };
     const snapshot = {
       tasks: { recent: emptyPage, active: emptyPage, done: emptyPage },
-      needsYou: { count: 1, entries: [], window: emptyWindow },
       resources: {
         tabs: { tabs: [], layout: { revision: 0, items: [] }, complete: true },
         browser: {

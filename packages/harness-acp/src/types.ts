@@ -65,17 +65,11 @@ export type AcpResumePolicy =
   | { readonly method: "load"; readonly suppressReplay: true }
   | { readonly method: "resume"; readonly suppressReplay: false };
 
-export type AcpCancelPolicy =
-  | {
-      readonly behavior: "cancel-and-kill";
-      readonly metadata?: Readonly<Record<string, unknown>>;
-    }
-  | {
-      readonly behavior: "wait-for-prompt";
-      readonly metadata?: Readonly<Record<string, unknown>>;
-      /** Maximum time to wait for a post-cancel prompt settlement before retiring the process. Defaults to 15s. */
-      readonly timeoutMs?: number;
-    };
+export type AcpCancelPolicy = {
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  /** Maximum time to wait for a post-cancel prompt settlement before retiring the process. Defaults to 10s. */
+  readonly timeoutMs?: number;
+};
 
 /** Protocol behavior that is stable for one concrete engine integration. */
 export interface AcpSessionPolicy {
@@ -100,7 +94,7 @@ export interface AcpSessionPolicy {
   readonly eagerAuthentication: boolean;
   /** Registry commands choose load or resume from the current initialize response. */
   readonly resume: AcpResumePolicy | "discover";
-  readonly cancel: AcpCancelPolicy;
+  readonly cancel?: AcpCancelPolicy;
   readonly initializeMetadata?: Readonly<Record<string, unknown>>;
   readonly accessModeIds?: Readonly<Record<ThreadAccessMode, string>>;
   /** When set to `"prompt"`, mid-turn steers send a follow-up `session/prompt` onto the active session. */
@@ -176,6 +170,8 @@ export type AcpNormalizedUpdate = { readonly nodeKey?: string } & (
   | { readonly kind: "tool"; readonly toolCall: AcpToolCall }
   | {
       readonly kind: "subagent";
+      /** False for launch notifications with no corresponding completion in the protocol. */
+      readonly awaited?: boolean;
       readonly key: string;
       readonly state: "started" | "completed" | "failed" | "interrupted";
       readonly parentKey?: string;
@@ -196,7 +192,7 @@ export type AcpNormalizedUpdate = { readonly nodeKey?: string } & (
     }
   | { readonly kind: "compaction"; readonly compactionId?: string }
   | { readonly kind: "reply-ended" }
-  | { readonly kind: "plan" }
+  | { readonly kind: "plan"; readonly steps?: readonly { step: string; status: string }[] }
   | { readonly kind: "ignore" }
 );
 

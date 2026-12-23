@@ -150,7 +150,7 @@ it("waits in its own turn, and goes on when it is told to", async () => {
   await openLimited(resetAt);
   expect(words(".turn-notice__title")).toMatch(/^ChatGPT usage limit reached · Resets /u);
   // It is said once: not again by the composer.
-  expect(document.querySelector(".usage-notice")).toBeNull();
+  expect(document.querySelector('.composer-notice[data-about="usage"]')).toBeNull();
   expect(document.querySelector(".composer-dock .turn-notice")).toBeNull();
   // What is held cannot go on yet, so nothing says to press Resume.
   expect(words(".queued")).toContain("Include the card fees");

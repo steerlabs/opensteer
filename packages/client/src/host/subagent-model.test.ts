@@ -56,7 +56,7 @@ describe("shared agent contract", () => {
     const waiting = nodes.find((node) => node.title === "Review the experience")!;
     const card = nodeSubagentCard(waiting, thread.id, nodes, snapshot)!;
     expect(card).toMatchObject({
-      tone: "needs-you",
+      tone: "asking",
       word: "Asking",
       moving: false,
       line: { kind: "question", text: "Which surface should I inspect first?" },
@@ -181,14 +181,14 @@ describe("shared agent contract", () => {
       endedAt: null,
     });
     expect(
-      subagentGroup(cards(["needs-you", "working", "working", "working", "working"])).summary,
+      subagentGroup(cards(["asking", "working", "working", "working", "working"])).summary,
     ).toBe("5 subagents · 1 asking · 4 working");
     expect(
       subagentGroup(
         cards(["finished", "finished"]).map((card) => ({ ...card, origin: "task" as const })),
       ),
     ).toMatchObject({ summary: "2 tasks · 2 finished", live: false });
-    const many = cards(Array.from({ length: 12 }, (_, i) => (i === 10 ? "needs-you" : "working")));
+    const many = cards(Array.from({ length: 12 }, (_, i) => (i === 10 ? "asking" : "working")));
     expect(visibleAgentMembers(many)).toMatchObject({
       cards: [...many.slice(0, 3), many[10]],
       remaining: 8,
@@ -200,7 +200,7 @@ describe("shared agent contract", () => {
       "waiting",
       "working",
       "working",
-      "needs-you",
+      "asking",
     ]);
     expect(visibleAgentMembers(mixed)).toEqual({ cards: mixed.slice(1), remaining: 1 });
     expect(visibleAgentMembers(mixed, true)).toEqual({
@@ -283,8 +283,8 @@ describe("shared agent contract", () => {
     const { snapshot, thread } = fixture();
     const roster = conversationSubagents(snapshot, thread.id);
     expect(roster.now.map((card) => card.title)).toEqual([
-      "Review the experience",
       "Trace the client",
+      "Review the experience",
       "Verify every surface",
       "Wait for another reader",
     ]);
@@ -294,7 +294,7 @@ describe("shared agent contract", () => {
       workflow.workflow!.phases.flatMap((phase) => phase.members.map((card) => card.title)),
     ).toContain("Validate phone behavior");
     expect(roster.earlier.some((card) => card.title === "Check the tool output")).toBe(true);
-    expect(roster.pill).toEqual({ live: 4, total: 10, needsYou: 1 });
+    expect(roster.pill).toEqual({ live: 4, total: 10, asking: 1 });
     const settled = {
       ...snapshot,
       transcripts: {
@@ -306,7 +306,7 @@ describe("shared agent contract", () => {
     };
     expect(conversationSubagents(settled, thread.id).pill).toBeNull();
     const helpers = conversationSubagents(snapshot, thread.id, { tasks: false });
-    expect(helpers.pill).toEqual({ live: 4, total: 9, needsYou: 1 });
+    expect(helpers.pill).toEqual({ live: 4, total: 9, asking: 1 });
     expect([...helpers.now, ...helpers.earlier].every((card) => card.origin === "subagent")).toBe(
       true,
     );

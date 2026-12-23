@@ -30,14 +30,6 @@
   box-shadow: var(--edge-plate), var(--lift-float), var(--ring-ember);
 }
 
-/* Why nothing can be sent right now, above the field it applies to. */
-.composer__notice {
-  margin: var(--space-10) var(--space-14) 0;
-  color: var(--muted);
-  font-size: var(--text-md);
-  line-height: 1.45;
-}
-
 /* A message sent without an answer, held above the field exactly as sent. */
 .held-message {
   display: flex;
@@ -222,11 +214,6 @@ button.message-attachment:hover:not(:disabled) {
 .message-attachment__trailing svg {
   width: 15px;
   height: 15px;
-}
-
-.message-attachment__error {
-  max-width: 260px;
-  margin: var(--space-4) 0 0;
 }
 
 @media (max-width: 680px) {

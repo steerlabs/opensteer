@@ -15,7 +15,13 @@ import {
   type HostClient,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useClientConnection, useHostSnapshot, useVoiceOn } from "@opensteer/client/react";
+import {
+  useTaskSearch,
+  type TaskMessageMatch,
+  useClientConnection,
+  useHostSnapshot,
+  useVoiceOn,
+} from "@opensteer/client/react";
 import {
   useCallback,
   useEffect,
@@ -60,6 +66,7 @@ import { sameMobileTaskList, useTaskPlaceMenus } from "./task-place.js";
  */
 
 type TasksRow =
+  | (TaskMessageMatch & { key: string; kind: "message" })
   | GroupSection
   | { readonly key: string; readonly kind: "empty"; readonly text: string }
   | { readonly key: string; readonly kind: "loading" }
@@ -90,7 +97,7 @@ export function TasksPane(props: {
   readonly header?: ReactNode;
   readonly hostClient: HostClient;
   readonly onNewTask?: (groupId: string) => void;
-  readonly onOpenTask: (threadId: string) => void;
+  readonly onOpenTask: (threadId: string, messageId?: string) => void;
   /** What the screen's search bar holds; the pane shows matches while it is not empty. */
   readonly query: string;
 }): ReactNode {
@@ -225,7 +232,13 @@ export function TasksPane(props: {
         }
       });
     }
+    append("Snoozed", list.snoozed.filter(shown), "open");
     append("Done", list.done.filter(shown), "done");
+  }
+  const hits = useTaskSearch(hostClient, doneOnly ? "" : query);
+  if (hits.length) {
+    rows.push({ key: "messages", kind: "section", title: "Messages" });
+    for (const hit of hits) rows.push({ ...hit, kind: "message", key: hit.messageId });
   }
   if (rows.length === 0) {
     // A Host that has not sent its task list has said nothing, so "none" is
@@ -280,6 +293,19 @@ export function TasksPane(props: {
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TasksRow>): ReactElement => {
       switch (item.kind) {
+        case "message":
+          return (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.empty}
+              onPress={() => onOpenTask(item.threadId, item.messageId)}
+            >
+              <AppText numberOfLines={1}>{item.title}</AppText>
+              <AppText role="secondary" tone="muted">
+                {item.excerpt}
+              </AppText>
+            </Pressable>
+          );
         case "empty":
           return (
             <View style={styles.empty}>

@@ -152,7 +152,9 @@ export const RunnerCapabilitySchema = z.enum([
   // Takes over Agent home from the Host after a move (a welcome's `agentHomeHandover`) and gives
   // the Host a copy of it (`host.home-files.pack`): a main Runner on its own machine.
   "agent-home-transfer-v1",
+  "interface-update-v1",
   "task-files-v1",
+  "file-search-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.
@@ -215,6 +217,8 @@ export const RunnerCapabilitySchema = z.enum([
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
   "run-placement-v1",
+  // Reads the task's title on a Run's context.
+  "task-title-v1",
   // Reports persisted signed device facts (`runner.device.facts`); v2 also accepts
   // `host.device.look`. A released Runner is v1.
   "runner-device-facts-v1",
@@ -531,6 +535,8 @@ export const ThreadSchema = z.object({
   updatedAt: IsoDateTimeSchema,
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
+  markedUnreadAt: IsoDateTimeSchema.nullable().optional(),
+  snoozedUntil: IsoDateTimeSchema.nullable().optional(),
   latestDirectMessageAt: IsoDateTimeSchema.nullable().optional(),
   /** Reported reset time when the latest Run stopped on a usage limit. */
   usageLimitResetAt: IsoDateTimeSchema.nullable().optional(),

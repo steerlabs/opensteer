@@ -40,6 +40,14 @@ export function onNotificationActivated(
   return () => browserActivationListeners.delete(listener);
 }
 
+/** The person was told in this window, so no other tab asks the system to tell them again. */
+export function toldInWindow(deploymentId: string, notificationId: string): void {
+  if (!desktopBridge()) void claimedByThisTab(notificationKey(deploymentId, notificationId));
+}
+
+const notificationKey = (deploymentId: string, notificationId: string) =>
+  `${deploymentId}:${notificationId}`;
+
 /** This tab's notification still on screen for each conversation. */
 const shownByThread = new Map<string, Notification>();
 
@@ -53,7 +61,9 @@ export async function showNotification(
     return result.status === "shown" ? "shown" : "unavailable";
   }
   if (notificationAvailability() !== "granted") return "unavailable";
-  const key = `${target.deploymentId}:${target.notificationId}`;
+  const key = notificationKey(target.deploymentId, target.notificationId);
+  // The tab the person is in tells them itself; it says so before this one speaks for it.
+  await new Promise((resolve) => setTimeout(resolve, 300));
   if (!(await claimedByThisTab(key))) return "shown";
   // Each notification is its own, so every browser alerts for it; this tab's
   // older one about the same conversation is closed so they do not stack.
@@ -81,8 +91,9 @@ const maxClaims = 200;
  * the Locks API, or without storage, shows it from each tab rather than lose it.
  */
 async function claimedByThisTab(key: string): Promise<boolean> {
-  if (typeof navigator === "undefined" || !("locks" in navigator)) return true;
-  return navigator.locks.request("opensteer-notifications", () => {
+  const locks: LockManager | null | undefined = globalThis.navigator?.locks;
+  if (!locks) return true;
+  return locks.request("opensteer-notifications", () => {
     try {
       const stored: unknown = JSON.parse(localStorage.getItem(claimsKey) ?? "[]");
       const claims = Array.isArray(stored) ? stored.filter((item) => typeof item === "string") : [];

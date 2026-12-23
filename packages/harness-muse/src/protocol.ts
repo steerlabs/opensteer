@@ -21,6 +21,7 @@ import type {
   InitializeResult,
   Item,
   ItemReadOutputParams,
+  SkillListParams,
   ModelListParams,
   ModelListResult,
   SessionCompactParams,
@@ -112,6 +113,7 @@ export interface MuseRequestParamsMap {
   readonly "approval/listPending": ApprovalListPendingParams;
   readonly "item/readOutput": ItemReadOutputParams;
   readonly "model/list": ModelListParams;
+  readonly "skill/list": SkillListParams;
   readonly "session/list": SessionListParams;
   readonly "session/read": SessionReadParams;
   readonly "usage/read": Record<string, never>;

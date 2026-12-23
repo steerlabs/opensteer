@@ -149,7 +149,7 @@ describe("task family", () => {
     const endedOnly = { ...reader([]), threadAutomations: { [parent]: [automations[1]!] } };
     expect(taskFamilyGlance(endedOnly, parent)).toMatchObject({ automations: 0, earlier: 1 });
   });
-  it("rolls a grandchild question up its assignment chain and puts needs-you marks first, capped at three", () => {
+  it("rolls a grandchild question up its assignment chain and leaves the marks where they are, capped at three", () => {
     const assignments = [assignment(1), assignment(2), assignment(3), assignment(4)];
     const target = assignments[3]!;
     const question = snapshot.waitingRequests[0]!;
@@ -170,12 +170,12 @@ describe("task family", () => {
       ],
     };
     expect(
-      taskFamily(source, parent).running.find((a) => a.assignmentId === target.id)?.needsYou,
+      taskFamily(source, parent).running.find((a) => a.assignmentId === target.id)?.asking,
     ).toBe(true);
     const glance = taskFamilyGlance(source, parent)!;
-    expect(glance).toMatchObject({ running: 4, needsYou: true });
+    expect(glance).toMatchObject({ running: 4, asking: true });
     expect(glance.marks).toHaveLength(3);
-    expect(glance.marks[0]).toEqual(assignmentMark(target, source));
+    expect(glance.marks[0]).toEqual(taskFamily(source, parent).running[0]!.mark);
     expect(sameTaskFamilyGlance(glance, taskFamilyGlance(source, parent))).toBe(true);
   });
   it("matches marks by their drawn tile, a missing mark only another missing one", () => {

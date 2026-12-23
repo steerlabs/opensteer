@@ -18,8 +18,9 @@ import { ConnectChrome } from "../../chrome/connect-chrome.js";
 import { useShellChromeEnvironment } from "../../chrome/use-shell-chrome-environment.js";
 import { Icon } from "../../icon.js";
 import { LoadingRows } from "../../loading-rows.js";
-import { useToast } from "../../toast.js";
+import { usePopUps } from "../../pop-up.js";
 import { SettingsError } from "../primitives.js";
+import { InlineFailure } from "../../notice.js";
 
 const refreshEveryMs = 10_000;
 
@@ -38,7 +39,7 @@ export function ChromeSection() {
   const [reconnecting, setReconnecting] = useState<BrowserSourceSummary | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
-  const toast = useToast();
+  const popUps = usePopUps();
 
   const load = useCallback(async () => {
     const result = await runRead(hostClient, {
@@ -129,7 +130,7 @@ export function ChromeSection() {
                     }
                     onConnected={(next) => {
                       closeReconnect();
-                      toast.success(`Reconnected ${next.name}.`);
+                      popUps.done(`Reconnected ${next.name}.`);
                       void load();
                     }}
                     replaceSourceId={reconnecting.id}
@@ -161,7 +162,7 @@ export function ChromeSection() {
                       sourcesState={state}
                       environment={environment}
                       onConnected={(source) => {
-                        toast.success(`Connected ${source.name}.`);
+                        popUps.done(`Connected ${source.name}.`);
                         void load();
                       }}
                     />
@@ -177,7 +178,7 @@ export function ChromeSection() {
                         environment={environment}
                         onConnected={(source) => {
                           setAdding(false);
-                          toast.success(`Connected ${source.name}.`);
+                          popUps.done(`Connected ${source.name}.`);
                           void load();
                         }}
                       />
@@ -228,7 +229,7 @@ function ChromeProfileRow({
   readonly source: BrowserSourceSummary;
 }) {
   const { hostClient } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   const [mode, setMode] = useState<"view" | "rename" | "disconnect">("view");
   const [draft, setDraft] = useState(source.name);
   const [pending, setPending] = useState(false);
@@ -299,7 +300,7 @@ function ChromeProfileRow({
         }),
     )
       .then(() => {
-        toast.success(`Disconnected ${source.name}.`);
+        popUps.done(`Disconnected ${source.name}.`);
         return onChanged();
       })
       .catch((reason: unknown) => {
@@ -434,11 +435,7 @@ function ChromeProfileRow({
           </div>
         </div>
       ) : null}
-      {error ? (
-        <p className="settings-item__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
     </div>
   );
 }
@@ -453,7 +450,7 @@ function AllowedSites({
   readonly sites: readonly BrowserSiteGrant[] | null;
 }) {
   const { hostClient } = useShell();
-  const toast = useToast();
+  const popUps = usePopUps();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sorted = sites
@@ -477,7 +474,7 @@ function AllowedSites({
         }),
     )
       .then(() => {
-        toast.success(`${browserSiteLabel(grant.site)} removed.`);
+        popUps.done(`${browserSiteLabel(grant.site)} removed.`);
         return onChanged();
       })
       .catch((reason: unknown) => setError(failureWords(reason)))

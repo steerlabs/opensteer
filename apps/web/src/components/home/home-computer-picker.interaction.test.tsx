@@ -18,15 +18,16 @@ import {
   setRoot,
   settle,
   until,
+  watchStarts,
   write,
 } from "../workspace/workspace.interaction.test-support.js";
 
-it("picks a second computer in the real new-task composer, sends thread.create to it, and restores it from executionPreferences.history", async () => {
+it("picks a second computer in the real new-task composer, starts it there, and restores it from executionPreferences.history", async () => {
   await mount("/");
   const macBookEnv = client
     .getSnapshot()
     .environments.find((env) => env.name === "Alex's MacBook Pro")!;
-  const createThreadSpy = vi.spyOn(client, "createThread");
+  const create = watchStarts();
 
   const computerButton = await until("computer picker never appeared", () =>
     element<HTMLButtonElement>('button[aria-label^="Computer:"]'),
@@ -59,13 +60,8 @@ it("picks a second computer in the real new-task composer, sends thread.create t
   await click(sendButton);
   await settle();
 
-  await until("createThread was never called", () => {
-    expect(createThreadSpy).toHaveBeenCalledTimes(1);
-  });
-  expect(createThreadSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ environmentId: macBookEnv.id }),
-    expect.anything(),
-  );
+  await until("the task was never started", () => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 
   const title = await until("the new task never opened", () =>
     element(".conv-header:not(.conv-header--area) .conv-header__menu"),
@@ -126,7 +122,7 @@ it("keeps the first-run account prompt when there are no accounts", async () => 
 
 it("names a drafted folder by its name, and starts there on Send with nothing more to answer", async () => {
   await mount("/?folder=/Users/person/Clients/acme");
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const folder = element<HTMLButtonElement>(
     'button[aria-label="Folder: /Users/person/Clients/acme"]',
   );
@@ -142,7 +138,7 @@ it("names a drafted folder by its name, and starts there on Send with nothing mo
   const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
   expect(send.disabled).toBe(false);
   await click(send);
-  await until("createThread was never called", () => expect(create).toHaveBeenCalledOnce());
+  await until("the task was never started", () => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0]![0]).toMatchObject({ folder: "/Users/person/Clients/acme" });
 });
 
@@ -192,7 +188,7 @@ it("restores the last used computer directly from pre-populated executionPrefere
   const macBookEnv = client
     .getSnapshot()
     .environments.find((env) => env.name === "Alex's MacBook Pro")!;
-  const createThreadSpy = vi.spyOn(client, "createThread");
+  const create = watchStarts();
 
   const computerButton = await until("computer picker never appeared", () =>
     element<HTMLButtonElement>('button[aria-label^="Computer:"]'),
@@ -207,13 +203,8 @@ it("restores the last used computer directly from pre-populated executionPrefere
   await click(sendButton);
   await settle();
 
-  await until("createThread was never called", () => {
-    expect(createThreadSpy).toHaveBeenCalledTimes(1);
-  });
-  expect(createThreadSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ environmentId: macBookEnv.id }),
-    expect.anything(),
-  );
+  await until("the task was never started", () => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 });
 
 it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
@@ -245,7 +236,7 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   });
   const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
   const chosen = client.getSnapshot().executionPreferences.history[0]!;
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   await write(await until("no composer", () => composerField(document.body)), "Compile the app");
   expect(document.body.textContent).toContain(
     "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
@@ -254,13 +245,10 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   expect(send.disabled).toBe(false);
   await click(send);
   await until("missing task", () => expect(create).toHaveBeenCalledTimes(1));
-  expect(create).toHaveBeenCalledWith(
-    expect.objectContaining({
-      environmentId: main.id,
-      harnessInstanceId: chosen.harnessInstanceId,
-    }),
-    expect.anything(),
-  );
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    environmentId: main.id,
+    execution: { harnessInstanceId: chosen.harnessInstanceId },
+  });
   expect(wake).not.toHaveBeenCalled();
 });
 
@@ -286,7 +274,7 @@ it("can wake the only Cloud Computer explicitly, with no picker or second device
   });
   const { environments, deploymentId, user } = client.getSnapshot();
   const target = environments[0]!.id;
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   await write(await until("no composer", () => composerField(document.body)), "Build my project");
   expect(wake).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("can incur charges");
@@ -333,7 +321,7 @@ async function selectWorkspaceForDraft(state: "sleeping" | "online") {
     data: {},
   });
   Object.defineProperty(client.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
-  const create = vi.spyOn(client, "createThread");
+  const create = watchStarts();
   const field = await until("no field", () => composerField(document.body));
   await write(field, "Check this branch");
   await click(element<HTMLButtonElement>('button[aria-label^="Computer:"]'));
@@ -501,10 +489,7 @@ it("keeps the target over a reload, never repeats the wake, and sends only on th
   expect(create).not.toHaveBeenCalled();
   await click(element<HTMLButtonElement>('button[aria-label="Start task"]'));
   await until("wrong task destination", () =>
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ environmentId: target }),
-      expect.anything(),
-    ),
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ environmentId: target })),
   );
   expect(create).toHaveBeenCalledTimes(1);
   await until("the sent draft still has a target", () =>

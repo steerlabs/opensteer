@@ -7,7 +7,6 @@ export const menuBarChannels = {
   setSwitch: "opensteer-menu-bar:set-switch",
   stop: "opensteer-menu-bar:stop",
   openRow: "opensteer-menu-bar:open-row",
-  openNeedsYou: "opensteer-menu-bar:open-needs-you",
   openSettings: "opensteer-menu-bar:open-settings",
   resume: "opensteer-menu-bar:resume",
   setOpenAtLogin: "opensteer-menu-bar:set-open-at-login",

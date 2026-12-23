@@ -615,7 +615,7 @@ function toToolWriteResult(outcome: AgentCommandOutcome, action: string, scriptO
     ...(saved
       ? {
           accessNote:
-            "Opensteer checks access at run time. For access set to Ask first, the person receives a request in Needs you.",
+            "Opensteer checks access at run time. For access set to Ask first, the person receives a request in the task.",
         }
       : {}),
   };

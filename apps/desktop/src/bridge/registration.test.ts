@@ -1157,7 +1157,7 @@ describe("a Home's own UI", () => {
       });
       expect(turnOn).toHaveBeenCalledExactlyOnceWith(["accessibility"]);
       // Every one of those calls showed the build started.
-      expect(homeUi.booted).toHaveBeenCalledWith(homeOrigin);
+      expect(homeUi.booted).not.toHaveBeenCalled();
     } finally {
       handlers.unregister();
     }
@@ -1469,7 +1469,7 @@ describe("a Home's own UI", () => {
     }
   });
 
-  it("counts any admitted bridge call as booted and drops subscriptions and sockets on render-process-gone", async () => {
+  it("counts only the mounted document as booted and drops subscriptions and sockets on render-process-gone", async () => {
     const homeUi = servedHome();
     const transport = hostTransport(homeId);
     transport.openWebSocket.mockResolvedValue({
@@ -1489,18 +1489,14 @@ describe("a Home's own UI", () => {
     });
     const home = ipcEvent(`${homeOrigin}/`);
     try {
-      // A bridge call other than getDeploymentAccessSnapshot still counts as booted, and forwards documentToken.
       expect(await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, envelope)).toBe(
         true,
       );
-      expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin);
-      homeUi.booted.mockClear();
-      expect(
-        await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, {
-          ...envelope,
-          documentToken: "doc-token-1",
-        }),
-      ).toBe(true);
+      expect(homeUi.booted).not.toHaveBeenCalled();
+      await handlers.invoke(desktopBridgeChannels.interfaceMounted, home, {
+        ...envelope,
+        documentToken: "doc-token-1",
+      });
       expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin, "doc-token-1");
 
       // A detached main frame is refused even if it still matches sender.mainFrame.

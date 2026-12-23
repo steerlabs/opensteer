@@ -4,7 +4,7 @@ import {
   PendingAgentEventV2Schema,
 } from "@opensteer/protocol";
 import { sql, type KyselyPlugin } from "kysely";
-import { createId, threadInputEditLeaseMs } from "@opensteer/core";
+import { ModelSelectionSchema, createId, threadInputEditLeaseMs } from "@opensteer/core";
 import { OpensteerStore } from "@opensteer/database";
 import { PersonalSyncSocket, RealtimeHub } from "@opensteer/orchestration";
 import {
@@ -116,16 +116,19 @@ it("delivers a bound send key only to the sending login in live and retained vie
       name: "Sender",
       token: host.hostingRunnerEnrollmentToken,
     });
-    const opened = await host.api["commands.dispatch"]({
-      type: "thread.create",
+    const opened = await host.store.createThread({
+      createdBy: host.ownerId,
       environmentId: caller.environmentId,
       harnessInstanceId: caller.harnessInstanceId,
       idempotencyKey: "sender-private-task",
-      modelSelection: { modelId: "gpt-5.6-sol", providerId: "openai", options: { effort: "low" } },
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "gpt-5.6-sol",
+        providerId: "openai",
+        options: { effort: "low" },
+      }),
       title: "Sender scope",
     });
-    if (!opened.ok || opened.data.type !== "thread.create") throw new Error("Task creation failed");
-    const threadId = opened.data.thread.id;
+    const threadId = opened.thread.id;
     const recipient = await claimPrivateMachineOwner(host.runtime, host.config);
     const scope = { kind: "thread", threadId };
     const attach = async (
@@ -1651,18 +1654,20 @@ it("delivers task icon and color on shell snapshots and live updates for unopene
       name: "Marks",
       token: host.hostingRunnerEnrollmentToken,
     });
-    const created = await host.api["commands.dispatch"]({
-      type: "thread.create",
+    const created = await host.store.createThread({
+      createdBy: host.ownerId,
       environmentId: caller.environmentId,
       harnessInstanceId: caller.harnessInstanceId,
       idempotencyKey: "shell-marks-create",
-      modelSelection: { modelId: "gpt-5.6-sol", providerId: "openai", options: { effort: "low" } },
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "gpt-5.6-sol",
+        providerId: "openai",
+        options: { effort: "low" },
+      }),
       title: "Book flights",
     });
-    if (!created.ok || created.data.type !== "thread.create")
-      throw new Error("Expected thread.create");
-    const taskId = created.data.thread.id;
-    const expectedColor = created.data.thread.color;
+    const taskId = created.thread.id;
+    const expectedColor = created.thread.color;
     expect(expectedColor).toBeTruthy();
     const initialIcon = await host.api["commands.dispatch"]({
       type: "thread.icon.set",

@@ -202,13 +202,14 @@ describe("a connected agent's view", () => {
 
   it("answers what it asks inline at its foot, with Stop, and Watch where its work holds a page", async () => {
     await mount(agentView(claude), { mock: seededAgents });
-    await act(async () => client.mockAgentWork({ livePanel: "needs-you" }));
+    await act(async () => client.mockAgentWork({ livePanel: "asking" }));
     const card = () =>
       dock()?.querySelector<HTMLElement>(
         `.operation-request[data-request-id="${mockAgentOperationRequestId}"]`,
       ) ?? null;
     await vi.waitFor(() => expect(card()).not.toBeNull());
-    expect(headState()).toBe("Asking");
+    // Its question is on the page; the header does not say so again.
+    expect(headState()).toBeNull();
     expect(dock()!.querySelector(".agent-dock__dot--asking")).not.toBeNull();
     expect(button("Watch Claude", dock()!)).toBeDefined();
     expect(button("Stop Claude", dock()!)).toBeDefined();

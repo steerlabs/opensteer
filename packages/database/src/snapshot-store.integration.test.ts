@@ -625,15 +625,13 @@ describeStore("Deployment snapshot history", (it) => {
       .set({ originatingNodeId: nodeId })
       .where("id", "=", requestId)
       .execute();
-    const attention = () =>
-      database
-        .selectFrom("clientChanges")
-        .select(["sequence", "operation"])
-        .where("scopeKey", "=", "shell")
-        .where("entityKind", "=", "attention")
-        .where("entityId", "=", `request:${requestId}`)
-        .orderBy("sequence", "desc")
-        .executeTakeFirstOrThrow();
+    const revision = async () =>
+      (
+        await database
+          .selectFrom("clientSyncState")
+          .select("pendingRequestsRevision")
+          .executeTakeFirstOrThrow()
+      ).pendingRequestsRevision;
     const childId = createId("executionNode");
     await emit("node.started", {
       nodeId: childId,
@@ -655,26 +653,16 @@ describeStore("Deployment snapshot history", (it) => {
       .set({ originatingNodeId: childId })
       .where("id", "=", childRequestId)
       .execute();
-    const opened = await attention();
+    const opened = await revision();
     await emit("node.updated", { nodeId, title: "Research the queue" });
-    const renamed = await attention();
-    expect(renamed.operation).toBe("upsert");
-    expect(BigInt(renamed.sequence)).toBeGreaterThan(BigInt(opened.sequence));
-    // A repair reads the same revision from current rows, for the asker and the Request inside it.
-    const repaired = await readPersonalShellSnapshot(database, { viewerId: f.userId });
-    if (repaired.kind !== "snapshot") throw new Error("Expected a shell snapshot");
-    const revisions = new Map(repaired.snapshot.attention.map((item) => [item.id, item.revision]));
-    expect(revisions.get(`request:${requestId}`)).toBe(renamed.sequence);
-    expect(revisions.get(`request:${childRequestId}`)).toBe(renamed.sequence);
-    expect(repaired.snapshot.counts.pendingRequestsRevision).toBe(renamed.sequence);
+    const renamed = await revision();
+    expect(BigInt(renamed)).toBeGreaterThan(BigInt(opened));
     // The same title again changes nothing a waiting Request shows.
     await emit("node.updated", { nodeId, title: "Research the queue" });
-    const unchanged = await database
-      .selectFrom("clientSyncState")
-      .select("pendingRequestsRevision")
-      .executeTakeFirstOrThrow();
-    expect(unchanged.pendingRequestsRevision).toBe(renamed.sequence);
-    expect((await attention()).sequence).toBe(renamed.sequence);
+    expect(await revision()).toBe(renamed);
+    // The one inside it shows where it sits, so its own asker's name moves the list too.
+    await emit("node.updated", { nodeId: childId, title: "Read the old logs" });
+    expect(BigInt(await revision())).toBeGreaterThan(BigInt(renamed));
   });
 
   it("moves the shell's pending-Requests revision when, and only when, the Waiting Requests list changes", async ({

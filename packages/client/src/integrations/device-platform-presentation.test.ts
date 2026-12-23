@@ -220,11 +220,11 @@ describe("an iPhone's state, in the words every surface shares", () => {
     const now = new Date("2026-10-26T12:00:00.000Z");
     const lastSeenAt = "2026-10-26T11:00:00.000Z";
     expect(computerStatus({ ...iphone!, lastSeenAt, status: "offline" }, now)).toEqual({
-      label: `Offline · Available while Opensteer is open on ${iphoneName}`,
+      label: `Asleep · Available while Opensteer is open on ${iphoneName}`,
       tone: "offline",
     });
     expect(computerStatus({ ...mac!, lastSeenAt, status: "offline" }, now)).toEqual({
-      label: "Offline · seen 1h",
+      label: "Asleep · seen 1h",
       tone: "offline",
     });
   });

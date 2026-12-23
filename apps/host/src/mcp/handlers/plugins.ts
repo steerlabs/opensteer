@@ -991,7 +991,7 @@ export class PluginToolHandlers {
       return {
         ...result,
         phase: "approval",
-        next: `Waiting for the person's approval in Needs you. Call ${tool} again with the same arguments and the returned operationId to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`,
+        next: `Waiting for the person's approval in the task. Call ${tool} again with the same arguments and the returned operationId to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`,
       };
     if (outcome.status === "completed" && outcome.result) {
       const { status, executionId } = outcome.result;

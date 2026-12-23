@@ -3,6 +3,7 @@ import { BrowserHistoryStore } from "./browser-history-store.js";
 import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { readAgentRequest } from "./request-agent-response.js";
 import { createId, ModelIdSchema } from "@opensteer/core";
+import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { sql, type Transaction } from "kysely";
 import { expect } from "vitest";
 import type { DatabaseSchema } from "./schema.js";
@@ -122,7 +123,13 @@ describeStore("Personal readers", (it) => {
     }));
     await store.recordHarnessCatalogs({
       environmentId: f.environmentId,
-      catalogs: [{ ...ready, models }],
+      catalogs: [
+        HarnessInstanceCatalogSchema.parse({
+          ...ready,
+          commands: [{ kind: "command", name: "compact" }],
+          models,
+        }),
+      ],
       expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
     });
     const first = await readHarnessCatalogModelPage(database, f.userId, { limit: 2 });
@@ -131,6 +138,10 @@ describeStore("Personal readers", (it) => {
       [1, [models[0]]],
       [2, [models[1]]],
     ]);
+    // The commands travel once, with the first model, however many models there are.
+    expect(
+      first.map(({ catalog }) => ("commands" in catalog ? catalog.commands : undefined)),
+    ).toEqual([[{ kind: "command", name: "compact" }], undefined]);
     const next = await readHarnessCatalogModelPage(database, f.userId, {
       after: [last.environmentId, last.harnessInstanceId, last.ordinal],
       limit: 2,
@@ -139,6 +150,56 @@ describeStore("Personal readers", (it) => {
       [3, [models[2]]],
     ]);
     expect(await readHarnessCatalogModelPage(database, createId("user"), { limit: 2 })).toEqual([]);
+  });
+  it("lists a person's extra models after the engine's own, on every read, until they are removed", async ({
+    storeFixture,
+  }) => {
+    const { database, store, createRunFixture } = storeFixture;
+    const f = await createRunFixture("extra-models");
+    const id = f.harnessInstance.id;
+    const ready = testReadyHarnessCatalog(id);
+    const named = (modelId: string) => ({
+      ...ready.models[0]!,
+      isDefault: false,
+      modelId: ModelIdSchema.parse(modelId),
+    });
+    const models = [ready.models[0]!, named("listed")];
+    const record = () =>
+      store.recordHarnessCatalogs({
+        environmentId: f.environmentId,
+        catalogs: [{ ...ready, models }],
+        expectedRevisions: new Map([[id, f.harnessInstance.runtimeRevision]]),
+      });
+    await record();
+    const read = async () => {
+      const pages = await readHarnessCatalogModelPage(database, f.userId, { limit: 10 });
+      const own = (await store.getHarnessCatalog(f.environmentId, id))!.models;
+      const all = (await store.listHarnessCatalogs([f.environmentId]))[0]!.catalog.models;
+      expect(all).toEqual(own);
+      expect(pages.map(({ ordinal }) => ordinal)).toEqual(own.map((_, index) => index + 1));
+      expect(pages.flatMap(({ catalog }) => catalog.models)).toEqual(own);
+      return own.map(({ modelId }) => modelId);
+    };
+    const updated = await store.updateHarnessInstance({
+      id,
+      extraModels: [named("listed"), named("mine"), named("another")],
+    });
+    // Only what the picker lists changed: the account's own work goes on as it is.
+    expect(updated.runtimeRevision).toBe(f.harnessInstance.runtimeRevision);
+    expect(await read()).toEqual([models[0]!.modelId, "listed", "mine", "another"]);
+    // A later answer from the engine keeps them, and one the engine now lists is listed once.
+    models.push(named("mine"));
+    await record();
+    expect(await read()).toEqual([models[0]!.modelId, "listed", "mine", "another"]);
+    await store.rememberExecutionChoice(f.userId, {
+      allowedModels: [{ providerId: models[0]!.providerId, modelId: models[0]!.modelId }],
+    });
+    expect(
+      (await store.getHarnessCatalog(f.environmentId, id))!.models.at(-1)?.unavailableReason,
+    ).toBe("This model is disabled in AI settings.");
+    await store.rememberExecutionChoice(f.userId, { allowedModels: null });
+    await store.updateHarnessInstance({ id, extraModels: [] });
+    expect(await read()).toEqual([models[0]!.modelId, "listed", "mine"]);
   });
   it("reads profile history and icon bytes in a read-only transaction", async ({
     storeFixture,

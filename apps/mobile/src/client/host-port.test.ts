@@ -57,7 +57,7 @@ it.each([false, true])(
           authority,
           apiVersion: minimumHostApiVersion - 1,
           bootstrapMethods: ["connect-grant"],
-          capabilities: [],
+          capabilities: ["message-execution-v1"],
         });
       return new Headers(init?.headers).has("authorization")
         ? Response.json(status)
@@ -129,6 +129,7 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
   const deploymentId = connection.authority.document.deploymentId;
   const userId = createId("user");
   const hostSessionId = createId("authSession");
+  const messageId = createId("message");
   const threadId = createId("thread");
   const environmentId = createId("environment");
   const harnessInstanceId = createId("harnessInstance");
@@ -188,13 +189,39 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
         );
       }
       const command = JSON.parse(String(init?.body)) as { type: string };
-      if (command.type === "thread.create") {
+      if (command.type === "thread.start") {
         return Response.json({
           ok: true,
           data: {
-            type: "thread.create",
+            type: "thread.start",
             asOfSequence: "1",
+            run: null,
             wasDuplicate: false,
+            input: {
+              assignmentId: null,
+              cancelReason: null,
+              causalChainId: createId("causalChain"),
+              createdAt: at,
+              deliveredAt: null,
+              messageId,
+              policy: "queue",
+              replyTarget: null,
+              runId: null,
+              state: "pending",
+              threadId,
+              updatedAt: at,
+            },
+            message: {
+              author: { kind: "human", displayName: "Person", principalId: "person", userId },
+              content: [{ type: "text", text: "Hello" }],
+              createdAt: at,
+              id: messageId,
+              kind: "input",
+              runId: null,
+              sequence: "1",
+              threadId,
+            },
+
             thread: {
               accessMode: "auto",
               continuationIdentity: null,
@@ -268,9 +295,9 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
                 viewerId: userId,
                 epoch: crypto.randomUUID(),
                 tasks: [],
-                visits: [],
                 attention: [],
                 attentionHasMore: false,
+                visits: [],
                 counts: {
                   pendingRequestCount: 0,
                   pendingRequestsRevision: "0",
@@ -353,7 +380,7 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
   let currentApiVersion = hostApiVersion - 1;
   const reverify = vi.fn(async () => {
     currentApiVersion = hostApiVersion;
-    return [];
+    return ["message-execution-v1" as const];
   });
   const client = port.attach({
     authorization,
@@ -386,17 +413,18 @@ it("renegotiates a stale attach once and keeps the PersonalRemote authorization 
     );
     const scope = client.connection.getSnapshot().scope!;
     expect(scope.loginId).toBe(viewLoginId);
-    const created = await client.createThread(
+    const created = await client.dispatch(
       {
-        accessMode: "auto",
+        type: "thread.start" as const,
+        content: [{ type: "text" as const, text: "Start task" }],
+        idempotencyKey: crypto.randomUUID(),
         environmentId,
-        harnessInstanceId,
-        modelSelection,
+        execution: { accessMode: "auto", harnessInstanceId, modelSelection },
         title: "Phone task",
       },
-      scope,
+      { expectedLogin: scope },
     );
-    expect(created.id).toBe(threadId);
+    expect(created).toMatchObject({ thread: { id: threadId } });
     expect(seenHeaders[0]).toEqual({
       authorization: `${personalRemoteAuthorizationScheme} ${token}`,
       expectedSession: hostSessionId,

@@ -7,6 +7,7 @@ import { installAssignmentReturnWake } from "./assignment-store.js";
 import { removeDevice } from "./device-removal-store.js";
 import * as deviceInventoryStore from "./device-inventory-store.js";
 import * as deviceDriverStore from "./device-driver-store.js";
+import * as backgroundWork from "./background-work-store.js";
 import * as waitingInputs from "./waiting-inputs.js";
 import { setExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
 import { readAgentTaskWork } from "./task-work.js";
@@ -1420,6 +1421,7 @@ export class OpensteerStore {
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly config?: unknown;
     readonly expectedRuntimeRevision?: number;
+    readonly extraModels?: NonNullable<HarnessInstanceRecord["extraModels"]>;
     readonly enabled?: boolean;
     readonly id: HarnessInstanceId;
     readonly name?: string;
@@ -1711,6 +1713,9 @@ export class OpensteerStore {
   ): Promise<OwnedThreadRead | null> {
     return threadStore.readThreadForOwner(this.#database, threadId, ownerId, maxMessages);
   }
+  startThread(input: Parameters<typeof threadStore.startThread>[1]) {
+    return threadStore.startThread(this.#database, input);
+  }
   async createThread(input: CreateThreadInput): Promise<ThreadCreationResult> {
     return threadStore.createThread(this.#database, input);
   }
@@ -1753,9 +1758,6 @@ export class OpensteerStore {
   }
   async updateThreadExecutionSelection(input: {
     readonly continuationIdentity: ProviderContinuationIdentity;
-    readonly continuation?: {
-      readonly expectedProviderSessionId: ProviderSessionId | null;
-    };
     readonly harnessInstanceId: HarnessInstanceId;
     readonly idempotencyKey: string;
     readonly modelSelection: ModelSelection;
@@ -1767,6 +1769,9 @@ export class OpensteerStore {
     readonly wasDuplicate: boolean;
   }> {
     return threadStore.updateThreadExecutionSelection(this.#database, input);
+  }
+  stopBackgroundWork(input: Parameters<typeof backgroundWork.stopBackgroundWork>[1]) {
+    return backgroundWork.stopBackgroundWork(this.#database, input);
   }
   async clearThreadStartHold(threadId: ThreadId): Promise<boolean> {
     return executionRecovery.clearThreadStartHold(this.#database, threadId);
@@ -1793,6 +1798,7 @@ export class OpensteerStore {
     readonly authority?: import("./thread-caller.js").ThreadCallerAuthority;
     readonly idempotencyKey: string;
     readonly requestedBy: UserId;
+    readonly runId?: import("@opensteer/core").RunId | undefined;
     readonly threadId: ThreadId;
   }): Promise<{
     readonly asOfSequence: Sequence;
@@ -1849,6 +1855,7 @@ export class OpensteerStore {
     return threadStore.applyGeneratedThreadName(this.#database, input);
   }
   async updateThreadAccessMode(input: {
+    readonly person?: true;
     readonly accessMode: ThreadAccessMode;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
@@ -2068,6 +2075,7 @@ export class OpensteerStore {
     readonly threadId: ThreadId;
   }): Promise<
     ThreadExecutionBinding & {
+      readonly nativeFork?: { readonly reference: string; readonly turnId: string };
       readonly grantId: GrantId;
       readonly revokedGrants: readonly RevokedRunGrant[];
     }

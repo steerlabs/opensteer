@@ -3,23 +3,24 @@ import {
   createMessageOutboxStorage,
   disposeMessageOutbox,
   homeSetupStarter,
+  HostClientRequestError,
   initializeMessageOutbox,
   pageStarters,
   readHomeSuggestions,
   unwrapRpcResult,
+  type MessageEntry,
 } from "@opensteer/client/host";
 import { createConnectionController } from "@opensteer/client/connections";
 import { DictationController } from "@opensteer/client/dictation";
 import {
   BrowserPageContentPartSchema,
-  EnvironmentIdSchema,
   ExecutionSelectionSchema,
-  HarnessInstanceIdSchema,
   UserIdSchema,
   type BrowserPageContentPart,
   type UserId,
 } from "@opensteer/core";
 import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
+import type { HostApiCommandInput } from "@opensteer/protocol";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -31,6 +32,7 @@ import {
 } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
+import type { MessageDeliveryControls } from "../thread/message-delivery.js";
 import type { HomeRoot } from "./new-task.js";
 
 interface MenuOption {
@@ -40,19 +42,24 @@ interface MenuOption {
   readonly selected?: boolean;
 }
 
-const harness = vi.hoisted(() => ({
-  onEditorFocus: vi.fn(),
-  actionLines: [] as unknown[],
-  autoPage: null as BrowserPageContentPart | null,
-  menus: new Map<string, readonly (MenuOption | readonly MenuOption[])[]>(),
-  /** Each menu's way of telling the bar it is about to take over, by its trigger's label. */
-  presents: new Map<string, () => void>(),
-  composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
-  deploymentId: "",
-  drafts: null as ThreadDraftStore | null,
-  hostClient: null as MockHostClient | null,
-  navigate: vi.fn(),
-}));
+const harness = vi.hoisted(() => {
+  const navigate = vi.fn();
+  return {
+    onEditorFocus: vi.fn(),
+    actionLines: [] as unknown[],
+    autoPage: null as BrowserPageContentPart | null,
+    menus: new Map<string, readonly (MenuOption | readonly MenuOption[])[]>(),
+    /** Each menu's way of telling the bar it is about to take over, by its trigger's label. */
+    presents: new Map<string, () => void>(),
+    delivery: null as MessageDeliveryControls | null,
+    composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
+    deploymentId: "",
+    drafts: null as ThreadDraftStore | null,
+    hostClient: null as MockHostClient | null,
+    navigate,
+    navigation: { addListener: () => () => undefined, navigate },
+  };
+});
 
 vi.mock(
   "react-native",
@@ -186,7 +193,6 @@ vi.mock("../thread/shelf/shelf-lane.js", () => ({
   RestMark: () => null,
 }));
 vi.mock("../platform/attachment-draft-files.js", () => ({
-  copyFirstMessageDraftFileToThread: async () => undefined,
   openChatDraftFile: () => undefined,
   pickChatFile: async () => null,
   pickChatPhoto: async () => null,
@@ -196,10 +202,7 @@ vi.mock("../platform/attachment-draft-files.js", () => ({
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: () => undefined,
   useIsFocused: () => true,
-  useNavigation: () => ({
-    addListener: () => () => undefined,
-    navigate: harness.navigate,
-  }),
+  useNavigation: () => harness.navigation,
 }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
@@ -212,16 +215,30 @@ vi.mock("../ui/ai-sharing.js", () => ({
 }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("../ui/action-line.js", () => ({
+  useSaidOnce: () => undefined,
   ActionLine: (props: { readonly line: unknown }) => {
     harness.actionLines.push(props.line);
     return null;
   },
 }));
-vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
+/** Each held new task as its words and where it stands, with its controls kept for a test. */
+vi.mock("../thread/transcript.js", async () => {
+  const { use } = await import("react");
+  const { MessageDeliveryContext } = await import("../thread/message-delivery.js");
+  return {
+    Message: ({ message }: { readonly message: MessageEntry }) => {
+      harness.delivery = use(MessageDeliveryContext);
+      return (
+        <article data-start={message.clientSendKey}>
+          {message.localDelivery?.phase} {message.body}
+        </article>
+      );
+    },
+  };
+});
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: (item: { readonly id: string }) => item.id,
   draftAttachmentPart: () => null,
-  forgetDraftFiles: () => undefined,
   sameDraftAttachmentKeys: () => true,
   useDraftAttachments: () => ({ items: [], release: () => undefined }),
 }));
@@ -299,6 +316,7 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
     privateFiles: new MemoryPrivateFilesystem(),
   });
   await Promise.all([host.load(), drafts.load()]);
+  attachOutbox(host, drafts);
   const snapshot = host.getSnapshot();
   const deploymentId = snapshot.deploymentId!;
   harness.deploymentId = deploymentId;
@@ -315,7 +333,8 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
     place: {
       readonly folder?: string;
       readonly groupId?: string | null;
-      readonly onClearFolder?: () => void;
+      readonly onFolder?: (folder: string | null) => void;
+      readonly onStarted?: (threadId: string) => boolean;
       readonly onGroup?: (groupId: string | null) => void;
     } = {},
   ) =>
@@ -344,14 +363,14 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
         <NewTaskPane
           folder={place.folder}
           groupId={place.groupId ?? null}
-          onClearFolder={place.onClearFolder}
+          onFolder={place.onFolder}
           onGroup={place.onGroup ?? (() => undefined)}
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
           hostClient={shellUserId === null ? host : offlineClient}
           onEditorFocus={harness.onEditorFocus}
-          onStarted={() => true}
+          onStarted={place.onStarted ?? (() => true)}
           root={homeRoot}
         />,
       );
@@ -372,9 +391,34 @@ function attachOutbox(host: MockHostClient, drafts: ThreadDraftStore) {
         outboxRecords.delete(key);
       },
     }),
-    drafts: { restore: (scope, entry) => drafts.restoreMessage(scope, entry) },
+    drafts: {
+      restore: (scope, entry, isCurrent) => drafts.restoreMessage(scope, entry, isCurrent),
+    },
     legacy: drafts.legacyMessages,
   });
+}
+
+/** Types into the composer and waits for the draft to be saved, as Send does. */
+async function write(drafts: ThreadDraftStore, deploymentId: string, userId: string, text: string) {
+  await act(async () => harness.composerProps!.onChangeText(text));
+  await vi.waitFor(async () =>
+    expect(
+      (await drafts.readSavedDraft(deploymentId, userId, newTaskDraftKey(homeDraftId)))?.text,
+    ).toBe(text),
+  );
+}
+
+type StartCommand = Extract<HostApiCommandInput, { type: "thread.start" }>;
+/** The new tasks the Host is asked to start from here on, each answered by `answer` if given. */
+function watchStarts(host: MockHostClient, answer?: () => Promise<never>) {
+  const started = vi.fn<(command: StartCommand) => void>();
+  const dispatch = host.dispatch.bind(host);
+  vi.spyOn(host, "dispatch").mockImplementation(((...args: Parameters<typeof host.dispatch>) => {
+    if (args[0].type !== "thread.start") return dispatch(...args);
+    started(args[0]);
+    return answer ? answer() : dispatch(...args);
+  }) as typeof host.dispatch);
+  return started;
 }
 
 /** The `+` menu's choices, one row each, as the bar hands them to the system menu. */
@@ -456,14 +500,13 @@ describe("where a new task goes", () => {
   });
 
   it("starts the task in its group and folder on Send, then lets go of both", async () => {
-    const { host, render, drafts } = await loadHome();
-    attachOutbox(host, drafts);
+    const { host, render } = await loadHome();
     const sales = await host.createTaskGroup("Sales");
-    const start = vi.spyOn(host, "createThread");
+    const start = watchStarts(host);
     const folder = "/Users/person/Clients/acme";
-    const onClearFolder = vi.fn();
+    const onFolder = vi.fn();
     const onGroup = vi.fn();
-    await render(undefined, null, { folder, groupId: sales, onClearFolder, onGroup });
+    await render(undefined, null, { folder, groupId: sales, onFolder, onGroup });
     // The folder's icon and its own name, then the group.
     expect(line()).toMatch(/^Run on .*acmein Sales$/u);
     // Its menu names the folder over its path, which the line leaves out.
@@ -472,24 +515,21 @@ describe("where a new task goes", () => {
     await act(async () => harness.composerProps!.onChangeText("Check leads"));
     await act(async () => harness.composerProps!.onSend(null, "Check leads"));
     await vi.waitFor(() =>
-      expect(start).toHaveBeenCalledWith(
-        expect.objectContaining({ folder, groupId: sales }),
-        expect.anything(),
-      ),
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ folder, groupId: sales })),
     );
     await vi.waitFor(() => expect(onGroup).toHaveBeenCalledExactlyOnceWith(null));
-    expect(onClearFolder).toHaveBeenCalledOnce();
+    expect(onFolder).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("leaves the folder for Agent home from the folder's own menu", async () => {
     const { render } = await loadHome();
-    const onClearFolder = vi.fn();
-    await render(undefined, null, { folder: "notes", onClearFolder });
+    const onFolder = vi.fn();
+    await render(undefined, null, { folder: "notes", onFolder });
     expect(line()).toMatch(/^Run on .*notes$/u);
     await choose("Folder: notes", "notes");
-    expect(onClearFolder).not.toHaveBeenCalled();
+    expect(onFolder).not.toHaveBeenCalled();
     await choose("Folder: notes", "Agent home");
-    expect(onClearFolder).toHaveBeenCalledOnce();
+    expect(onFolder).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("names a new group and chooses it", async () => {
@@ -564,7 +604,7 @@ describe("NewTaskPane computer selection", () => {
         status: "authentication-required",
         subProviders: [],
       }));
-      const create = vi.spyOn(host, "createThread");
+      const create = watchStarts(host);
       await render();
       expect(harness.composerProps?.execution.runnable.length).toBeGreaterThan(0);
       await act(async () =>
@@ -683,79 +723,93 @@ describe("NewTaskPane computer selection", () => {
     expect(container.querySelectorAll('[data-menu^="Run on "]')).toHaveLength(1);
   });
 
-  it("creates the task on the computer the composer shows even when Send runs before rememberExecution resolves", async () => {
+  it("starts the task with the computer and AI just picked, which change nothing before Send", async () => {
     const { deploymentId, drafts, host, render, snapshot } = await loadHome();
-    const homeEnv = snapshot.environments.find((env) => env.kind === "main")!;
-    const macBookEnv = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
-    const homeHarness = snapshot.harnesses.find((h) => h.environmentId === homeEnv.id)!;
-    const homeCatalog = homeEnv.harnessCatalogs.find(
-      (c) => c.harnessInstanceId === homeHarness.id && c.status === "ready",
-    )!;
-    const homeModel = homeCatalog.models[0]!;
-
-    // Start with Home remembered in executionPreferences.
-    await host.rememberExecution({
-      selection: ExecutionSelectionSchema.parse({
-        environmentId: EnvironmentIdSchema.parse(homeEnv.id),
-        harnessInstanceId: HarnessInstanceIdSchema.parse(homeHarness.id),
-        modelSelection: {
-          modelId: homeModel.modelId,
-          options: {},
-          providerId: homeModel.providerId,
-        },
-      }),
-    });
-
-    attachOutbox(host, drafts);
-    const createThreadSpy = vi.spyOn(host, "createThread");
-    // Hold rememberExecution so the live snapshot still remembers Home when Send runs.
-    vi.spyOn(host, "rememberExecution").mockImplementation(
-      () => new Promise<never>(() => undefined),
-    );
-
-    await render();
-
-    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(homeEnv.id);
-
-    // The person types before choosing a different computer.
-    await act(async () => {
-      harness.composerProps!.onChangeText("Check disk space");
-    });
-    await vi.waitFor(async () => {
-      const saved = await drafts.readSavedDraft(
-        deploymentId,
-        snapshot.user!.id,
-        newTaskDraftKey(homeDraftId),
-      );
-      expect(saved?.text).toBe("Check disk space");
-    });
-
-    // Person switches to Alex's MacBook Pro under the question.
+    const laptop = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    const remember = vi.spyOn(host, "rememberExecution");
+    const start = watchStarts(host);
+    const opened = vi.fn(() => true);
+    await render(undefined, null, { onStarted: opened });
+    await write(drafts, deploymentId, snapshot.user!.id, "Check disk space");
+    // The pick and Send in one turn: nothing saved in between.
     await act(async () => {
       runOnMenu()
-        .find((item) => item.id === macBookEnv.id)!
+        .find((item) => item.id === laptop.id)!
         .onPress();
     });
-    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(macBookEnv.id);
-    expect(harness.composerProps?.execution.selection?.environmentId).toBe(macBookEnv.id);
-    expect(host.connection.getSnapshot().phase).toBe("ready");
-    expect(host.connection.getSnapshot().scope).not.toBeNull();
-
-    // Person taps Send before rememberExecution updates the live snapshot.
-    await act(async () => {
-      harness.composerProps!.onSend(null, "Check disk space");
+    const { selection } = harness.composerProps!.execution;
+    expect(selection?.environmentId).toBe(laptop.id);
+    await act(async () => harness.composerProps!.onSend(null, "Check disk space"));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(harness.actionLines).toEqual([]);
+    expect(start.mock.calls[0]![0]).toMatchObject({
+      content: [{ type: "text", text: "Check disk space" }],
+      environmentId: laptop.id,
+      execution: {
+        harnessInstanceId: selection!.harnessInstanceId,
+        modelSelection: selection!.modelSelection,
+      },
     });
+    expect(remember).not.toHaveBeenCalled();
+    // One task, opened once, and the draft is empty for the next one.
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    expect(harness.composerProps?.text).toBe("");
+  });
 
-    await vi.waitFor(() => {
-      if (harness.actionLines.length > 0) {
-        throw new Error(`Unexpected action line: ${JSON.stringify(harness.actionLines)}`);
-      }
-      expect(createThreadSpy).toHaveBeenCalledTimes(1);
-    });
-    expect(createThreadSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ environmentId: macBookEnv.id }),
-      expect.anything(),
+  it("keeps a task sent offline on Home, its pick with it, and starts it once back", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const laptop = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    const start = watchStarts(host);
+    await render();
+    await act(async () =>
+      runOnMenu()
+        .find((item) => item.id === laptop.id)!
+        .onPress(),
     );
+    await write(drafts, deploymentId, snapshot.user!.id, "Read my mail");
+    await act(async () => host.connection.stop());
+    await act(async () => harness.composerProps!.onSend(null, "Read my mail"));
+    await vi.waitFor(() =>
+      expect(container.querySelector("[data-start]")?.textContent).toBe("waiting Read my mail"),
+    );
+    expect(start).not.toHaveBeenCalled();
+    // The composer is free for the next one meanwhile.
+    expect(harness.composerProps).toMatchObject({ started: false, text: "" });
+    await act(async () => host.connection.start());
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(start.mock.calls[0]![0]).toMatchObject({ environmentId: laptop.id });
+    await vi.waitFor(() => expect(container.querySelector("[data-start]")).toBeNull());
+  });
+
+  it("keeps a refused task on Home, and Edit brings back its words and its place", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const sales = await host.createTaskGroup("Sales");
+    const onFolder = vi.fn();
+    const onGroup = vi.fn();
+    const start = watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await render(undefined, null, {
+      folder: "/Users/person/acme",
+      groupId: sales,
+      onFolder,
+      onGroup,
+    });
+    await write(drafts, deploymentId, snapshot.user!.id, "Call the bank");
+    await act(async () => harness.composerProps!.onSend(null, "Call the bank"));
+    await vi.waitFor(() =>
+      expect(container.querySelector("[data-start]")?.textContent).toBe("rejected Call the bank"),
+    );
+    expect(start).toHaveBeenCalledOnce();
+    expect(harness.composerProps?.text).toBe("");
+    onFolder.mockClear();
+    onGroup.mockClear();
+    const key = container.querySelector<HTMLElement>("[data-start]")!.dataset.start!;
+    await act(async () => harness.delivery!.act(key, "edit"));
+    await vi.waitFor(() => expect(harness.composerProps?.text).toBe("Call the bank"));
+    expect(container.querySelector("[data-start]")).toBeNull();
+    expect(onFolder).toHaveBeenCalledExactlyOnceWith("/Users/person/acme");
+    expect(onGroup).toHaveBeenCalledExactlyOnceWith(sales);
   });
 });
 
@@ -885,8 +939,7 @@ describe("NewTaskPane Home suggestions", () => {
     const other = snapshot.environments.find(
       (environment) => environment.name === "Alex's MacBook Pro",
     )!;
-    const createThread = vi.spyOn(host, "createThread");
-    const rememberExecution = vi.spyOn(host, "rememberExecution");
+    const createThread = watchStarts(host);
     await render();
     await act(async () =>
       runOnMenu()
@@ -899,13 +952,13 @@ describe("NewTaskPane Home suggestions", () => {
     await tapStarter(container, setupLabel);
 
     expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(home.id);
-    expect(rememberExecution).toHaveBeenLastCalledWith({
-      selection: expect.objectContaining({ environmentId: home.id }),
-    });
     expect(container.querySelector("textarea")?.value).toBe(homeSetupStarter.text);
     expect(
-      drafts.readDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId))?.text,
-    ).toBe(homeSetupStarter.text);
+      drafts.readDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId)),
+    ).toMatchObject({
+      pick: { selection: { environmentId: home.id } },
+      text: homeSetupStarter.text,
+    });
     expect(focus).toHaveBeenCalledOnce();
     expect(createThread).not.toHaveBeenCalled();
   });
@@ -1135,7 +1188,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
     .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
     .mockResolvedValue({ ok: true, data: {} });
   Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
-  const create = vi.spyOn(host, "createThread");
+  const create = watchStarts(host);
   await render();
   await act(async () => harness.composerProps!.onChangeText("Read the project"));
   expect(wake).not.toHaveBeenCalled();
@@ -1158,7 +1211,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
 });
 
 it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
-  const { host, container, render, snapshot, drafts } = await loadHome();
+  const { host, container, render, snapshot, drafts, deploymentId } = await loadHome();
   const main = snapshot.environments.find((e) => e.kind === "main")!;
   const account = snapshot.harnesses.find((candidate) => candidate.environmentId === main.id)!;
   const model = main.harnessCatalogs.find(
@@ -1177,10 +1230,12 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   host.setEnvironmentConnected(main.id, false);
   const wake = vi.fn<(typeof host.rpc)["machines.wakeWorkspace"]>();
   Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
-  const create = vi.spyOn(host, "createThread");
-  attachOutbox(host, drafts);
+  const create = watchStarts(host);
   await render();
+  const saved = () =>
+    drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
+  await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
   expect(container.textContent).toContain(
     "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
   );
@@ -1188,8 +1243,10 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   await act(async () => harness.composerProps!.onSend(null, "Run the tests"));
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(create).toHaveBeenCalledWith(
-    expect.objectContaining({ environmentId: main.id, harnessInstanceId: account.id }),
-    expect.anything(),
+    expect.objectContaining({
+      environmentId: main.id,
+      execution: expect.objectContaining({ harnessInstanceId: account.id }),
+    }),
   );
   expect(wake).not.toHaveBeenCalled();
 });
@@ -1209,7 +1266,7 @@ async function workspacePicker(state: "sleeping" | "online" = "sleeping") {
     .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
     .mockResolvedValue({ ok: true, data: {} });
   Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
-  const create = vi.spyOn(host, "createThread");
+  const create = watchStarts(host);
   await home.render();
   return { ...home, create, id, wake };
 }
@@ -1330,14 +1387,12 @@ it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
     expect(wake).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
     if (reconnects) {
-      attachOutbox(host, drafts);
       await act(async () => {
         harness.composerProps!.onSend(null, "Check this branch");
       });
       await vi.waitFor(() =>
         expect(create).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ environmentId: id }),
-          expect.anything(),
         ),
       );
       expect((await saved())?.workspaceTarget).toBeUndefined();

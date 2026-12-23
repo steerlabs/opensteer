@@ -7,11 +7,9 @@ import {
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
-import { color, material, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { AppText } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
+import { ComposerNotice } from "./composer-notice.js";
 
 /**
  * The quiet offer of Opensteer Passwords after a sign-in found it lacking.
@@ -22,7 +20,6 @@ export function PasswordsSuggestion(props: {
   readonly deploymentId: string;
   readonly hostClient: Parameters<typeof useHostSelector>[0];
   readonly offer: PasswordsSetupOffer;
-  readonly style?: StyleProp<ViewStyle>;
   readonly userId: string;
 }): ReactNode {
   const homeName = useHostSelector(props.hostClient, selectHomeName);
@@ -41,45 +38,14 @@ export function PasswordsSuggestion(props: {
     site: props.offer.site,
   });
   return (
-    <View accessibilityLiveRegion="polite" style={[styles.line, props.style]}>
-      <Symbol name="key" size={15} tint={color.ember} />
-      <AppText role="caption" style={styles.words} tone="soft">
-        {line.before}
-        <AppText role="caption">{line.name}</AppText>
-        {line.after}
-      </AppText>
-      <Pressable
-        accessibilityLabel="Dismiss"
-        accessibilityRole="button"
-        onPress={() => dismissals.dismiss(key)}
-        style={styles.dismiss}
-      >
-        <Symbol name="xmark" size={12} tint={color.mutedDim} />
-      </Pressable>
-    </View>
+    <ComposerNotice icon="key" onClose={() => dismissals.dismiss(key)}>
+      {line.before}
+      <AppText role="caption">{line.name}</AppText>
+      {line.after}
+    </ComposerNotice>
   );
 }
 
 function selectHomeName(snapshot: HostSnapshot): string | null {
   return snapshot.machines.find(hostsDeployment)?.name ?? null;
 }
-
-const styles = StyleSheet.create({
-  dismiss: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    marginVertical: -space[8],
-    width: touchTarget,
-  },
-  line: {
-    ...material.plate,
-    alignItems: "center",
-    borderRadius: radius.md,
-    flexDirection: "row",
-    gap: space[10],
-    paddingLeft: space[12],
-    paddingVertical: space[8],
-  },
-  words: { flex: 1 },
-});

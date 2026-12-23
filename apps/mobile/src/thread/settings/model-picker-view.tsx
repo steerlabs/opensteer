@@ -4,15 +4,17 @@ import {
   placementAccountTitle,
   type ExecutionMenuEngine,
   type ExecutionMenuFreshness,
+  type ExecutionMenuUpdate,
   type ModelSetting,
+  type PlanLimit,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import type { HarnessUpdateRequiredModel } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../../theme.js";
 import { AppText, Notice, PrimaryButton, SwitchRow } from "../../ui/primitives.js";
+import { PlanLimits } from "../../ui/plan-limits.js";
 import { SheetGroup, SheetRail, sheetRow, sheetRowPressed } from "../../ui/sheet-scroll.js";
 import { Symbol } from "../../ui/symbol.js";
 import { NativeMenu } from "../composer-menu.js";
@@ -415,27 +417,18 @@ export function OlderModels(props: {
   );
 }
 
-/** Models this engine is too old to run. They are news about the engine, not choices. */
+/** Models an engine is too old to run. They are news about the engine, not choices. */
 export function UpdateRequired(props: {
-  readonly engineName: string;
-  readonly models: readonly HarnessUpdateRequiredModel[];
+  /** Opens the settings its update is in. */
+  readonly onUpdate: () => void;
+  readonly update: ExecutionMenuUpdate;
 }): ReactNode {
-  const first = props.models[0];
-  if (first === undefined) return null;
-  const names = props.models.slice(0, 3).map(({ displayName }) => displayName);
-  const rest = props.models.length - names.length;
+  const { engineName, models, words } = props.update;
   return (
     <Notice
-      detail={
-        props.models.length === 1
-          ? first.reason
-          : `${names.join(", ")}${rest > 0 ? ` and ${String(rest)} more` : ""}`
-      }
-      title={
-        props.models.length === 1
-          ? `Update ${props.engineName} to use ${first.displayName}`
-          : `Update ${props.engineName} for newer models`
-      }
+      action={{ label: `Update ${engineName}`, onPress: props.onUpdate }}
+      detail={words}
+      title={models.length === 1 ? "Newer model" : "Newer models"}
       tone="neutral"
     />
   );
@@ -471,6 +464,8 @@ export function PickerChoice(props: {
   readonly disabled?: boolean;
   /** Reads as unavailable, though it can still be pressed to hear why. */
   readonly dimmed?: boolean;
+  /** An account's plan limits, under its name. */
+  readonly limits?: readonly PlanLimit[];
   readonly onPress: () => void;
   readonly selected: boolean;
   readonly title: string;
@@ -496,6 +491,7 @@ export function PickerChoice(props: {
             {props.detail}
           </AppText>
         ) : null}
+        {props.limits?.length ? <PlanLimits limits={props.limits} /> : null}
       </View>
       <View style={styles.check}>
         {props.selected ? (
@@ -548,7 +544,6 @@ export function ConversationLink(props: {
  * model has been picked here and there was something left to set.
  */
 export function modelOptionRows(props: {
-  readonly applyingKey: string | null;
   readonly disabledReason: string | null;
   readonly onChange: (id: string, value: boolean | string) => void;
   readonly onDone: (() => void) | null;
@@ -557,7 +552,6 @@ export function modelOptionRows(props: {
   const rows: ReactNode[] = props.options.map((option) => (
     <View key={`option:${option.id}`} style={styles.option}>
       <OptionField
-        busy={props.applyingKey === `option:${option.id}`}
         disabledReason={props.disabledReason}
         onChange={props.onChange}
         option={option}
@@ -574,7 +568,6 @@ export function modelOptionRows(props: {
 }
 
 function OptionField(props: {
-  readonly busy: boolean;
   readonly disabledReason: string | null;
   readonly onChange: (id: string, value: boolean | string) => void;
   readonly option: ModelSetting;
@@ -582,18 +575,13 @@ function OptionField(props: {
   const { option } = props;
   if (option.kind === "switch") {
     return (
-      <View style={styles.setting}>
-        <View style={styles.words}>
-          <SwitchRow
-            detail={option.description}
-            disabled={props.disabledReason !== null || props.busy}
-            label={option.label}
-            onChange={(next) => props.onChange(option.id, next)}
-            value={option.on}
-          />
-        </View>
-        {props.busy ? <ActivityIndicator color={color.ember} /> : null}
-      </View>
+      <SwitchRow
+        detail={option.description}
+        disabled={props.disabledReason !== null}
+        label={option.label}
+        onChange={(next) => props.onChange(option.id, next)}
+        value={option.on}
+      />
     );
   }
   if (option.kind === "ladder")
@@ -602,8 +590,7 @@ function OptionField(props: {
         // A different ladder is a different slider: no step under a finger
         // or on its way carries over to steps that are not there.
         key={option.steps.map((step) => step.value).join("\n")}
-        busy={props.busy}
-        disabled={props.disabledReason !== null || props.busy}
+        disabled={props.disabledReason !== null}
         onChange={props.onChange}
         option={option}
       />
@@ -633,16 +620,10 @@ function OptionField(props: {
         <AppText role="bodyMedium" style={styles.words}>
           {option.label}
         </AppText>
-        {props.busy ? (
-          <ActivityIndicator color={color.ember} />
-        ) : (
-          <>
-            <AppText role="body" style={styles.value} tone="muted">
-              {option.valueLabel}
-            </AppText>
-            <Symbol name="chevron.right" size={12} tint={color.muted} />
-          </>
-        )}
+        <AppText role="body" style={styles.value} tone="muted">
+          {option.valueLabel}
+        </AppText>
+        <Symbol name="chevron.right" size={12} tint={color.muted} />
       </View>
     </NativeMenu>
   );
@@ -651,26 +632,17 @@ function OptionField(props: {
 function noop(): void {}
 
 function ReasoningLadder({
-  busy,
   disabled,
   onChange,
   option,
 }: {
-  /** This setting's change is on its way to the Host. */
-  busy: boolean;
   disabled: boolean;
   onChange: (id: string, value: string) => void;
   option: Extract<ModelSetting, { kind: "ladder" }>;
 }): ReactNode {
-  // The step under a finger, and a step let go of that is still being applied:
-  // a round trip on a slow link must not snap the slider back meanwhile.
+  // The step under a finger.
   const [preview, setPreview] = useState<number | null>(null);
-  const [held, setHeld] = useState<number | null>(null);
-  useEffect(() => {
-    if (!busy) setHeld(null);
-  }, [busy, held]);
-  const applied = held ?? option.step;
-  const shown = preview ?? applied;
+  const shown = preview ?? option.step;
   const valueText = shown === null ? option.valueLabel : option.steps[shown]!.label;
   return (
     <View style={styles.ladder}>
@@ -703,9 +675,7 @@ function ReasoningLadder({
         onPreview={setPreview}
         onSettle={(step) => {
           setPreview(null);
-          if (step === applied) return;
-          setHeld(step);
-          onChange(option.id, option.steps[step]!.value);
+          if (step !== option.step) onChange(option.id, option.steps[step]!.value);
         }}
         step={shown}
         steps={option.steps.map((step) => step.label)}

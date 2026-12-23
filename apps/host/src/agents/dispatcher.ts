@@ -1,5 +1,6 @@
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { runToolCapabilitiesFor } from "./browser-capability.js";
+import { sendBackgroundWorkStops } from "./background-work.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
   agentsOffMessage,
@@ -18,7 +19,6 @@ import { agentToolsPlanForRun } from "./agent-tools-plan.js";
 import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import {
   AttachmentIdSchema,
-  modelAccessReason,
   ModelSelectionSchema,
   CommandIdSchema,
   OpensteerError,
@@ -74,6 +74,7 @@ import {
   type RunWorkspace,
   type RunAttachmentPlan,
   runAttachmentInventoryMaxEntries,
+  taskTitleCapability,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -95,11 +96,7 @@ import {
   inspectAndRecordHarnessCatalogs,
   type HarnessCatalogRecorder,
 } from "./harness-catalogs.js";
-import {
-  matchModelSelection,
-  modelOptionUnavailableMessage,
-  runModelSelection,
-} from "./model-selection.js";
+import { matchModelSelection, runModelSelection } from "./model-selection.js";
 
 function supportsRunExecute(capabilities: readonly RunnerCapability[]): boolean {
   return runExecuteRequiredCapabilities.every((capability) => capabilities.includes(capability));
@@ -408,11 +405,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       }
     };
     // Both cached and live Runner catalogs are independent of the Home's current limits.
-    const refusal = modelAccessReason(
-      await this.#store.getAllowedModels(),
-      context.run.modelSelection,
-    );
-    if (refusal) throw new CommandDispatchError(refusal, "failed");
+    const allowed = await this.#store.getAllowedModels();
     const cachedCatalog = this.#runners.cachedHarnessCatalog?.(environmentId, inspection);
     let catalog: HarnessInstanceCatalog | undefined =
       cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();
@@ -425,11 +418,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       );
     }
     // The selection was admitted against the catalog of whichever engine
-    // release answered then; the one that runs it now decides again. If a
-    // cached catalog rejects the selection, re-verify once with a fresh read
-    // before failing the Run so newly added models/options are never rejected.
-    let admitted = matchModelSelection(catalog.models, context.run.modelSelection, "carry");
-    if (admitted.kind !== "offered" && catalog === cachedCatalog) {
+    // release answered then; the one that runs it now fills in its defaults. A
+    // cached catalog that says no is read again once.
+    const { modelSelection: chosen } = context.run;
+    let admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
+    if (admitted.kind === "model-unavailable" && catalog === cachedCatalog) {
       catalog = await inspectCatalog(true);
       if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
       if (catalog.status !== "ready") {
@@ -438,18 +431,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
         );
       }
-      admitted = matchModelSelection(catalog.models, context.run.modelSelection, "carry");
+      admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
     }
-    if (admitted.kind === "model-unavailable") {
-      throw new CommandDispatchError(
-        admitted.reason ?? "The selected model is no longer available in this AI engine.",
-        "failed",
-      );
-    }
-    if (admitted.kind === "option-unavailable") {
-      throw new CommandDispatchError(modelOptionUnavailableMessage(admitted), "failed");
-    }
-    const modelSelection = runModelSelection(context.run.modelSelection, admitted.model);
+    if (admitted.kind === "model-unavailable")
+      throw new CommandDispatchError(admitted.reason, "failed");
+    const modelSelection = runModelSelection(admitted.selection, admitted.model);
     if (!ModelSelectionSchema.safeParse(modelSelection).success) {
       throw new CommandDispatchError(
         "The selected model has too many options to run with this saved configuration.",
@@ -460,7 +446,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     if (initialContext) {
       const budget = initialContinuationHistoryBudget({
         inputs: context.inputs,
-        model: admitted.model,
+        model: admitted.model ?? {},
         reports: context.reports.messages,
       });
       if (!initialContext.finalized) {
@@ -739,6 +725,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           stateKind: harness.stateKind,
         },
         harnessInstanceId: context.run.harnessInstanceId,
+        ...(identity.capabilities.includes(taskTitleCapability)
+          ? { title: context.thread.title.slice(0, 500) }
+          : {}),
         // Binding proves whether a native conversation exists. Unstarted
         // attempts remain in the UI, but are not a conversation to replay.
         history: binding.providerSessionReference && !initialContext ? sentHistory : [],
@@ -750,6 +739,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
                 hasEarlier: false,
                 itemCount: 0,
               },
+        // A Runner from before `task-title-v1` reads neither: it gets the conversation in words.
+        ...(binding.nativeFork &&
+        initialContext &&
+        identity.capabilities.includes(taskTitleCapability)
+          ? { nativeFork: binding.nativeFork }
+          : {}),
         initialContext: initialContext
           ? {
               messages: sentInitial,
@@ -910,6 +905,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         : {}),
       connectionGeneration: identity.connectionGeneration,
     };
+    // A stop still on its way is for what ran before this Run, so it goes first.
+    await sendBackgroundWorkStops(this.#store.database, this.#runners, context.thread.id);
     await this.#runners.dispatch(runnerCommand, signal, dispatch);
   }
   /**

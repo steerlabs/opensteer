@@ -23,13 +23,11 @@ import type { DesktopPointEvent } from "@opensteer/protocol/desktop";
 import { namedAppPart, pointBody, pointTasks } from "@opensteer/client/composer-shelf";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import {
-  accessModeConflict,
   findRoute,
   heldThread,
   listItemRows,
   sameTaskListSource,
   taskList,
-  threadStartsRunForMessage,
   type HostSnapshot,
   type TaskList,
   type TaskRow,
@@ -38,17 +36,17 @@ import { useClientConnection, useHostSelector } from "@opensteer/client/react";
 import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useShell } from "../app-shell.js";
 import { ExecutionControls, useModelPickerActions } from "../execution-controls.js";
-import { useNewTaskExecution } from "../use-new-task-execution.js";
+import { useNewTaskExecution, useUnsavedPick } from "../use-new-task-execution.js";
 import { FoldRow, FoldToFit } from "../fold-to-fit.js";
 import { Icon, type IconName } from "../icon.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
 import { Popover, PopoverSheetHost } from "../popover.js";
-import { useToast } from "../toast.js";
 import { LayerDocument, WindowLayer } from "../window-layer.js";
 import { taskAt } from "../workspace/navigation.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { hasImage, pointDraft, type Picked } from "./submit.js";
 import "./point.css";
+import { ComposerNotice } from "../composer-notices.js";
 
 type OpenPoint = (pick: Picked) => void;
 const PointContext = createContext<OpenPoint | null>(null);
@@ -305,9 +303,8 @@ function PointComposer({
   remove: (id: string) => void;
 }) {
   const shell = useShell();
-  const { createThreadAndSend, hostClient, placements, snapshot } = shell;
+  const { hostClient, placements, snapshot } = shell;
   const { nav, dock } = useWorkspace();
-  const toast = useToast();
   const state = useHostSelector(hostClient, source, sameTaskListSource);
   const list = useMemo(() => taskList(state), [state]);
   const tasks = useMemo(() => pointTasks(list), [list]);
@@ -363,12 +360,11 @@ function PointComposer({
   }, [sheetOpen]);
 
   // ---- Where it runs: a new task's AI exactly as Home chooses it ----
-  const { accessMode, controls, execution } = useNewTaskExecution(shell);
-  const pickerActions = useModelPickerActions(hostClient, shell.reportActionError);
+  const { controls, execution } = useNewTaskExecution(shell, useUnsavedPick());
+  const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const { blocked: blockedSelection, selectedPlacement, selection } = execution;
   const task = tasks.find((row) => row.threadId === threadId);
   const thread = threadId ? heldThread(state, threadId) : null;
-  const queue = Boolean(thread && !threadStartsRunForMessage({ runQueue: state.runQueue, thread }));
   // A reply runs on the task's own AI; a new task on the one chosen here.
   const route = findRoute(placements, threadId ? thread : selection);
   // What the quotes will look like once sent: which of them have to give way,
@@ -398,7 +394,7 @@ function PointComposer({
             : "Choose an available task."
           : !snapshot.can?.createTasks || !selection || !selectedPlacement
             ? "Choose an available computer and engine."
-            : accessModeConflict(accessMode, selectedPlacement);
+            : execution.accessReason;
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -462,8 +458,7 @@ function PointComposer({
       const id = await active.send(
         session.picks,
         body.trim(),
-        threadId ? { threadId } : { selection: selection!, accessMode },
-        createThreadAndSend,
+        threadId ? { threadId } : { selection: selection!, accessMode: execution.accessMode },
       );
       if (
         draft.current !== active ||
@@ -473,7 +468,8 @@ function PointComposer({
       // Commit navigation and dismissal together, including when the task
       // view still has to load. Any selection added while Send waited stays open.
       startTransition(() => {
-        nav.openConversation(nav.threadPath(id));
+        // One still on this device is on Home, where it says what it waits for.
+        nav.openConversation(id === null ? "/" : nav.threadPath(id));
         dock.show();
         settle(sentIds);
         draft.current = null;
@@ -488,18 +484,6 @@ function PointComposer({
         clientScopeKey(hostClient.connection.getSnapshot().scope) !== clientScopeKey(session.scope)
       )
         return;
-      if (active.savedDraftId) {
-        nav.openConversation("/", { draftId: active.savedDraftId });
-        dock.show();
-        session.showWorkspace?.();
-        toast.error("Couldn’t finish starting the task. Your selection is saved in Drafts.");
-        settle(sentIds);
-        draft.current = null;
-        pending.current = false;
-        setBusy(false);
-        setBody("");
-        return;
-      }
       setError("Couldn’t send. Check your connection and try again.");
       pending.current = false;
       setBusy(false);
@@ -527,7 +511,7 @@ function PointComposer({
       : textOnly
         ? "Ask about this text…"
         : "Ask about this…";
-  const sendLabel = queue ? "Queue" : threadId ? "Reply" : "Ask";
+  const sendLabel = threadId ? "Reply" : "Ask";
   const canSend = !busy && body.trim().length > 0 && !blocked;
   const notice = error ? null : blocked && !(required && !threadId) ? blocked : null;
 
@@ -577,17 +561,8 @@ function PointComposer({
               <span>Remove a selection before adding another.</span>
             </p>
           ) : null}
-          {notice ? (
-            <p className="composer__notice" role="status">
-              {notice}
-            </p>
-          ) : null}
-          {error ? (
-            <p aria-live="assertive" className="composer__error" role="alert">
-              <Icon name="alert-circle" />
-              <span>{error}</span>
-            </p>
-          ) : null}
+          {notice ? <ComposerNotice about="blocked" title={notice} /> : null}
+          {error ? <ComposerNotice about="failed" title={error} tone="failed" /> : null}
           <textarea
             aria-label="Ask about the selection"
             className="composer__input point-input"
@@ -632,7 +607,6 @@ function PointComposer({
               focusFieldNext.current = true;
               setThreadId(id);
             }}
-            queue={queue}
             task={task}
             threadId={threadId}
           />
@@ -643,10 +617,7 @@ function PointComposer({
                 {...pickerActions}
                 disabled={busy}
                 required={required}
-                returnFocusRef={field}
               />
-            ) : queue ? (
-              <span className="exec-summary point-queue">Queues after current work</span>
             ) : null}
           </FoldRow>
           <button
@@ -958,14 +929,12 @@ function PointDestination({
   disabled,
   list,
   onChoose,
-  queue,
   task,
   threadId,
 }: {
   readonly disabled: boolean;
   readonly list: ReturnType<typeof taskList>;
   readonly onChoose: (threadId: string | null) => void;
-  readonly queue: boolean;
   readonly task: TaskRow | undefined;
   readonly threadId: string | null;
 }) {
@@ -974,7 +943,7 @@ function PointDestination({
   const anchor = useRef<HTMLButtonElement>(null);
   const unavailable = threadId !== null && !task;
   const label = threadId === null ? "New task" : (task?.title ?? "Unavailable task");
-  const icon: IconName = threadId === null ? "plus" : queue ? "queue" : "reply";
+  const icon: IconName = threadId === null ? "plus" : "reply";
   const needle = query.trim().toLocaleLowerCase();
   const matches = (row: TaskRow) =>
     !needle ||

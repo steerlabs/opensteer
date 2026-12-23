@@ -186,14 +186,6 @@ export interface ConnectedAgentRosterLine {
   readonly connection: AgentConnection;
 }
 
-const stateOrder: Readonly<Record<ConnectedAgentRosterState, number>> = {
-  asking: 0,
-  working: 1,
-  stopped: 2,
-  failed: 3,
-  quiet: 4,
-};
-
 const latestOf = (...times: readonly (string | null | undefined)[]): string | null =>
   times.reduce<string | null>(
     (latest, time) => (time && (!latest || Date.parse(time) > Date.parse(latest)) ? time : latest),
@@ -214,9 +206,9 @@ export function rosterConnections<Connection extends AgentConnection>(
 }
 
 /**
- * Each connected agent on one line, for a list of agents: the one asking first, then those at
- * work, then those the person stopped, then the one whose latest step failed, then the rest, most
- * recently used first. A chat has its own list, and a disconnected agent is not on this one.
+ * Each connected agent on one line, for a list of agents, the newest added first: an agent keeps
+ * its place while it works, asks and stops. A chat has its own list, and a disconnected agent is
+ * not on this one.
  * Opening a line opens that agent's view.
  */
 export function connectedAgentRoster(input: {
@@ -249,7 +241,7 @@ export function connectedAgentRoster(input: {
       const place = live.places[0];
       return {
         ...base,
-        state: live.state === "needs-you" ? "asking" : "working",
+        state: live.state === "asking" ? "asking" : "working",
         headline: live.action,
         headlineParts: live.actionParts,
         detailParts: null,
@@ -292,12 +284,9 @@ export function connectedAgentRoster(input: {
       detailParts: step?.state === "failed" ? step.detailParts : null,
     };
   });
-  const used = (line: ConnectedAgentRosterLine) =>
-    line.lastUsedAt === null ? 0 : Date.parse(line.lastUsedAt) || 0;
   return lines.sort(
     (left, right) =>
-      stateOrder[left.state] - stateOrder[right.state] ||
-      used(right) - used(left) ||
+      right.connection.createdAt.localeCompare(left.connection.createdAt) ||
       left.connectionId.localeCompare(right.connectionId),
   );
 }

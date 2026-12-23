@@ -1,5 +1,6 @@
 import {
   agentCardLabel,
+  runningCommandWords,
   SubagentCache,
   type HostClient,
   type HostSnapshot,
@@ -71,9 +72,7 @@ const shortWindow = 560;
 
 /**
  * Running now, as a capsule leading the composer dock while anything runs:
- * how many, and whether one needs the reader, in amber with the mark of the
- * one that does. It opens the list in a sheet,
- * and leaves when the last one settles. It stands in the dock, so the
+ * how many, and what is under way. It opens the list in a sheet, and leaves when the last one settles. It stands in the dock, so the
  * transcript's clearance and the jump button make room for it.
  */
 export const RunningNowCapsule = memo(function RunningNowCapsule(props: {
@@ -185,40 +184,62 @@ export const RunningRowView = memo(function RunningRowView(props: {
   );
 });
 
-/** A command the agent left running: named as a command, never as a subagent. */
+/**
+ * A command, monitor or wake-up the agent left running, never named as a subagent. One that
+ * outlived its reply shows its latest output when pressed.
+ */
 export function RunningCommandView(props: {
   readonly command: RunningNow["commands"][number];
+  /** Its output, once asked for; undefined while it is not. */
+  readonly output: string | undefined;
+  readonly onPress: (() => void) | undefined;
 }): ReactNode {
+  const { command } = props;
+  const words = runningCommandWords(command);
   return (
-    <View
-      accessibilityLabel={`Command ${props.command.command}, running in the background`}
-      accessible
-      style={styles.row}
-    >
-      <View style={styles.open}>
+    <View style={[styles.row, styles.command]}>
+      <Pressable
+        accessibilityHint={props.onPress ? "Shows its latest output" : undefined}
+        accessibilityLabel={`${words.name} ${command.command}, ${words.state.toLowerCase()}`}
+        accessibilityRole={props.onPress ? "button" : undefined}
+        accessibilityState={props.onPress ? { expanded: props.output !== undefined } : undefined}
+        disabled={!props.onPress}
+        onPress={props.onPress}
+        style={({ pressed }) => [styles.open, pressed && trace.pressed]}
+      >
         <View style={[trace.slot, trace.cardMark]}>
-          <Symbol name="terminal" size={13} tint={color.mutedDim} />
+          <Symbol
+            name={command.left?.kind === "scheduled" ? "clock" : "terminal"}
+            size={13}
+            tint={color.mutedDim}
+          />
         </View>
         <View style={trace.words}>
           <AppText numberOfLines={1} role="secondary" style={trace.cardTitle}>
-            Command{"  "}
+            {words.name}
+            {"  "}
             <AppText role="caption" style={styles.code} tone="muted">
-              {props.command.command}
+              {command.command}
             </AppText>
           </AppText>
           <AppText numberOfLines={1} role="caption" style={trace.cardLine}>
-            Running in the background
+            {words.state}
           </AppText>
         </View>
-        <Elapsed endedAt={null} startedAt={props.command.startedAt} />
-      </View>
-      <View style={styles.stop} />
+        {command.startedAt ? <Elapsed endedAt={null} startedAt={command.startedAt} /> : null}
+      </Pressable>
+      {props.output === undefined ? null : (
+        <AppText role="caption" selectable style={[styles.code, styles.output]} tone="muted">
+          {props.output}
+        </AppText>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   attention: { color: color.amber },
+  command: { alignItems: "stretch", flexDirection: "column", gap: 0 },
   capsule: {
     alignItems: "center",
     flexDirection: "row",
@@ -239,6 +260,7 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
     paddingVertical: space[8],
   },
+  output: { paddingBottom: space[10], paddingLeft: space[24] },
   place: { alignSelf: "flex-start", maxWidth: "100%" },
   pressed: { opacity: 0.7 },
   row: {

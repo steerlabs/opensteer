@@ -1,3 +1,4 @@
+import { nextExecution } from "./thread-inbox.js";
 import {
   SequenceSchema,
   contentSaysSomething,
@@ -36,7 +37,12 @@ import {
   threadStartedByOtherSelection,
   threadVisitSelection,
 } from "./thread-row-mappers.js";
-import { detailThreadValue, endedOriginForThread, taskView } from "./personal-snapshot-store.js";
+import {
+  detailThreadValue,
+  endedOriginForThread,
+  openTaskView,
+  taskView,
+} from "./personal-snapshot-store.js";
 import { publishThreadQueues } from "./personal-queue-view.js";
 import { isSidebarTask } from "./sidebar-task.js";
 import { readTaskWork } from "./task-work.js";
@@ -79,6 +85,7 @@ export async function publishThreadSummaryValues(
   mutation: PersonalMutation,
   summaries: ReadonlySet<ThreadId>,
   work: ReadonlyMap<ThreadId, TaskWork>,
+  schema: "current" | "released",
 ) {
   if (!work.size || isOfflineSettlement(tx)) return;
   const rows = await tx
@@ -90,6 +97,7 @@ export async function publishThreadSummaryValues(
     .select([
       "ps.id as providerSessionId",
       "ps.continuationIdentity as continuationIdentity",
+      "ps.contextSnapshot",
       sql<boolean>`ps.context_snapshot is not null`.as("hasContextSnapshot"),
       threadPendingRequestsSelection,
       threadStartedByOtherSelection,
@@ -111,6 +119,8 @@ export async function publishThreadSummaryValues(
     const view = taskView(row, work.get(threadId));
     const thread = threads.get(threadId);
     if (thread) {
+      // Done cancels queued inputs. Schemas before 0250 have no queued execution choice.
+      const next = schema === "current" && !row.doneAt ? await nextExecution(tx, row) : null;
       const origin = row.originConnectionId;
       if (origin !== null && !origins.has(origin))
         origins.set(origin, await endedOriginForThread(tx, row.createdBy, origin));
@@ -119,6 +129,9 @@ export async function publishThreadSummaryValues(
         () => ({
           ...view,
           thread,
+          ...(next ? { nextExecution: next } : {}),
+          ...(row.forkedFrom ? { forkedFrom: row.forkedFrom } : {}),
+          ...openTaskView(row),
           endedOrigin: origin === null ? null : (origins.get(origin) ?? null),
         }),
       );
@@ -232,7 +245,7 @@ export async function publishRunQueue(tx: Tx, threadId: ThreadId, runId?: RunId)
  * The schedule that stands after a Run failed on a usage limit. A message sent early can meet the
  * limit the person already scheduled around; their schedule then moves to the newer Run.
  */
-function limitRecoveryFor(
+export function limitRecoveryFor(
   run: { readonly id: RunId; readonly createdAt: Date | null; readonly resetAt: Date | null },
   recovery: ThreadLimitRecovery | null,
 ): ThreadLimitRecovery | null {
@@ -287,6 +300,7 @@ export async function projectThreadState(
               "runs.createdAt as lastCreatedAt",
             ])
             .where("runs.threadId", "=", threadId)
+            .whereRef("runs.runOrdinal", ">=", "threads.rewindOrdinal")
             .orderBy("runs.runOrdinal", "desc")
             .limit(1)
             .as("last"),
@@ -383,6 +397,7 @@ export async function projectThreadState(
         .updateTable("threads")
         .set({
           status,
+          ...(status === "failed" && thread.status !== "failed" ? { snoozedUntil: null } : {}),
           failureCode,
           failureProviderCode,
           failurePreview,

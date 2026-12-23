@@ -2589,17 +2589,6 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
         stateKind: "isolated",
       });
       await waitForHarnessCatalog(api, ownerCookie, ca, environmentId, harness.id);
-      const { thread } = await dispatch(api, ownerCookie, {
-        type: "thread.create",
-        environmentId,
-        harnessInstanceId: harness.id,
-        title: "Home containment proof",
-        modelSelection: {
-          providerId: "openai",
-          modelId: "gpt-5.6-sol",
-          options: { effort: "low" },
-        },
-      });
       const pending = spawn(
         "docker",
         [
@@ -2632,8 +2621,17 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
       });
       try {
         await dispatch(api, ownerCookie, {
-          type: "thread.sendMessage",
-          threadId: thread.id,
+          type: "thread.start",
+          environmentId,
+          title: "Home containment proof",
+          execution: {
+            harnessInstanceId: harness.id,
+            modelSelection: {
+              providerId: "openai",
+              modelId: "gpt-5.6-sol",
+              options: { effort: "low" },
+            },
+          },
           content: [{ type: "text", text: "Run the Home launch fixture." }],
         });
         const exit = await proof;

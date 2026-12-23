@@ -12,7 +12,8 @@ import {
 } from "@opensteer/client/connections";
 import {
   clientIssue,
-  clientIssueActions,
+  failureSentence,
+  feedbackActions,
   presentClientIssue,
   type ClientIssue,
 } from "@opensteer/client/feedback";
@@ -45,7 +46,7 @@ export function issueLine(
     haptic: refused ? "error" : "warning",
     key,
     link: link ?? null,
-    text: presentClientIssue(issue).title,
+    text: failureSentence(presentClientIssue(issue)),
     tone: refused ? "danger" : "muted",
   };
 }
@@ -63,7 +64,7 @@ export function readLine(
   if (state.status === "ready" && state.issue.code !== "refresh-failed") return null;
   const link =
     presentClientIssue(state.issue).action === "retry"
-      ? { label: clientIssueActions.tryAgain, onPress: retry }
+      ? { label: feedbackActions.tryAgain, onPress: retry }
       : null;
   // A read's line is said, never felt: nobody tapped for it.
   return { ...issueLine(state.issue, `${state.status}:${state.issue.code}`, link), haptic: null };
@@ -84,9 +85,9 @@ export function actionLine(
   const action = presentClientIssue(issue).action;
   const link =
     action === "check" && links.check
-      ? { label: clientIssueActions.check, onPress: links.check }
+      ? { label: feedbackActions.check, onPress: links.check }
       : action === "retry" && links.retry
-        ? { label: clientIssueActions.tryAgain, onPress: links.retry }
+        ? { label: feedbackActions.tryAgain, onPress: links.retry }
         : null;
   const line = issueLine(issue, `${key}:${outcome.kind}:${issue.code}:${issue.reason ?? ""}`, link);
   // Any refusal is said as one, whatever the Host's reason.
@@ -194,11 +195,13 @@ export function failureWords(error: unknown, words: ActionWords, own?: string): 
   const issue = clientIssue(error, { operation: "action", label: words.label });
   if (issue === null) return null;
   if (own !== undefined && ownsFailure(error)) return own;
-  return presentClientIssue({
-    ...issue,
-    ...(words.done ? { done: words.done } : {}),
-    ...(words.happened ? { happened: words.happened } : {}),
-  }).title;
+  return failureSentence(
+    presentClientIssue({
+      ...issue,
+      ...(words.done ? { done: words.done } : {}),
+      ...(words.happened ? { happened: words.happened } : {}),
+    }),
+  );
 }
 
 const ownsFailure = (error: unknown): boolean =>

@@ -8,6 +8,7 @@ import {
 } from "@opensteer/client/host";
 import { SentenceText } from "../../ui/address-text.js";
 import { Icon } from "../icon.js";
+import { Notice } from "../notice.js";
 
 /**
  * Who a connected agent is, as far as the Home could prove: a verified name with its
@@ -77,7 +78,7 @@ export function AgentWithdrawnNotice({
   const line = agentWithdrawnLine(who);
   if (!line) return null;
   return (
-    <div className="notice notice--warn agent-who__notice" role="status">
+    <Notice live tone="caution">
       <p className="agent-who__notice-title">{line}</p>
       <p>{workWords("who.withdrawnDetail")}</p>
       {onDisconnect ? (
@@ -85,6 +86,6 @@ export function AgentWithdrawnNotice({
           {workWords("who.disconnect")}
         </button>
       ) : null}
-    </div>
+    </Notice>
   );
 }
