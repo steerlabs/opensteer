@@ -355,7 +355,7 @@ const counts = z.object({
 });
 /**
  * Why this Opensteer is or is not starting work on its main computer, and its move.
- * Absent on an Opensteer that is not on an Opensteer account (a Home on its own server).
+ * A Home on its own server reports this only while waiting for Resume after a restore.
  * `waiting-to-confirm`: it could not reach the account for too long and starts nothing until it
  * does; `moving`: it is moving to another computer; `moved`: it now runs on another computer.
  * `change.step` is `stopping` once the person stopped the move and until the Account confirms.
@@ -364,6 +364,8 @@ const counts = z.object({
  */
 export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
+  /** Only a fresh owner confirmation for this restore can release its pause. */
+  restoreId: z.string().uuid().optional(),
   /**
    * Waiting because the account refused this computer's date and time: the person should check
    * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.

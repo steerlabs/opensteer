@@ -61,6 +61,11 @@ export class PowerKeepAwakeService {
     | ((event: string, fields?: Readonly<Record<string, string | number | boolean>>) => void)
     | undefined;
   #enabled = false;
+  #exitCarrying = false;
+  setExitCarrying(active: boolean) {
+    this.#exitCarrying = active;
+    this.#reconcile();
+  }
   #explicitlySet = false;
   #onAcPower: boolean;
   #blockerId: number | null = null;
@@ -138,7 +143,7 @@ export class PowerKeepAwakeService {
   }
 
   #reconcile(): void {
-    const shouldHold = !this.#disposed && this.#enabled && this.#onAcPower;
+    const shouldHold = !this.#disposed && (this.#enabled || this.#exitCarrying) && this.#onAcPower;
     if (shouldHold) {
       if (!this.holding) {
         this.#blockerId = this.#blocker.start("prevent-app-suspension");

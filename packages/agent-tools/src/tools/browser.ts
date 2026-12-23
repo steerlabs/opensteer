@@ -23,7 +23,7 @@ export const browser_profile_list = defineAgentTool({
   name: "browser_profile_list",
   title: "List browser profiles",
   description:
-    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop rather than substitute another profile. A profile's name never proves a login.",
+    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer. home.reachable reports whether that computer is available. A profile's name never proves a login.",
   input: z.strictObject({}),
   output: BrowserProfileListOutputSchema,
   access: "read",
@@ -114,7 +114,7 @@ export const browser_use = defineAgentTool({
   name: "browser_use",
   title: "Run a browser script",
   description:
-    "Run one browser script in a granted profile. In Supervised and Auto-accept edits the person reviews the script before it runs. To use a pending answer, repeat the exact call with the Request ID as operationKey. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
+    "Run one browser script in a granted profile. In Supervised and Auto-accept edits the person reviews the script before it runs. opensteer_request_read({requestId, waitMs}) waits for a decision without running the script. Approval applies once to the matching script and target with requestId as operationKey. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
     code: z.string().min(1).max(requestOperationCallsMaxLength),
     ...browserPlace,

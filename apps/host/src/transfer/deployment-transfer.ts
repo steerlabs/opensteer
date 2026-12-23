@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
+import { settleRestoredPluginWork } from "../plugins/engine-storage.js";
 import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
@@ -44,6 +45,9 @@ import {
   deploymentAdoptionUnfinished,
   deploymentPredecessorVerificationKeys,
   findPersonalSettings,
+  holdAfterRestore,
+  settleRestoredWork,
+  withDatabaseTransaction,
   migrateToLatest,
   migrationProvider,
   OpensteerStore,
@@ -106,6 +110,27 @@ function openDatabase(config: HostConfig) {
     // One more than the work needs: adoption keeps the authority lock on its own connection.
     maxConnections: 3,
   });
+}
+
+/** Run only against an isolated restored database, before starting its Host. */
+export async function prepareRestoredDeployment(config: HostConfig): Promise<void> {
+  const database = openDatabase(config);
+  let authority: DeploymentAuthorityLease | undefined;
+  try {
+    authority = await acquireDeploymentAuthorityLease(database);
+    if ((await databaseIsEmpty(database)) || (await deploymentAdoptionUnfinished(database)))
+      throw new Error("Expected a restored Home database.");
+    await migrateToLatest(database);
+    const now = new Date();
+    await settleRestoredWork(database, now);
+    await withDatabaseTransaction(database, settleRestoredPluginWork);
+    await withDatabaseTransaction(database, (tx) =>
+      holdAfterRestore(tx, now, undefined, config.managedHome?.personalLinux === true),
+    );
+  } finally {
+    await authority?.close().catch(() => undefined);
+    await database.destroy();
+  }
 }
 
 /** A fresh archive id in the manifest's format. */

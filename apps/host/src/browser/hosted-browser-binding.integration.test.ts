@@ -3,6 +3,7 @@ import { EventEmitter, once } from "node:events";
 import type WebSocket from "ws";
 import { it, expect, vi } from "vitest";
 import { hostedFixture, page } from "./hosted-browser.test-support.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { HostedCdp } from "./hosted-cdp.js";
 import { createId } from "@opensteer/core";
 import { TriggerStore } from "@opensteer/database";
@@ -58,7 +59,7 @@ it("narrows before granting, checks revocation on send and never replays after a
     });
     await vi.waitFor(() => expect(sent).toContain("Target.createTarget"));
     live.close();
-    await expect(pending).rejects.toThrow();
+    await expect(pending).rejects.toBeInstanceOf(OperationOutcomeUnknown);
     await cdp.request({ method: "Opensteer.downloads" });
     expect(grant).toHaveBeenCalledTimes(2);
     expect(sent.filter((s) => s === "Target.createTarget")).toHaveLength(1);
@@ -165,6 +166,40 @@ class AgentSocket extends EventEmitter {
     queueMicrotask(() => this.emit("message", JSON.stringify({ id, result })));
   }
 }
+
+it.each(["Target.createTarget", "Target.closeTarget"])(
+  "keeps %s uncertain if the socket closes before the tab list confirms it",
+  async (method) => {
+    const f = await hostedFixture();
+    const live = new AgentSocket();
+    const send = live.send.bind(live);
+    live.send = (frame) => {
+      const request = JSON.parse(frame);
+      if (request.method !== method) return send(frame);
+      const result = method === "Target.createTarget" ? { targetId: "new" } : { success: true };
+      queueMicrotask(() => {
+        live.emit("message", JSON.stringify({ id: request.id, result }));
+        live.lose();
+      });
+    };
+    const cdp = new HostedCdp({
+      grant: async () => "ws://127.0.0.1/",
+      authorize: async () => {},
+      connect: () => live as unknown as WebSocket,
+      onEvent: () => {},
+      catalog: f.catalog,
+      targets: f.catalog.targets.bind(f.catalog),
+    });
+    try {
+      const result =
+        method === "Target.createTarget" ? cdp.create("about:blank") : cdp.closeTab(f.id("root"));
+      await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    } finally {
+      cdp.close();
+      await f.close();
+    }
+  },
+);
 
 it("confirms an unfamiliar frame document on the attached guest and accepts a real navigation", async () => {
   const f = await hostedFixture();

@@ -497,7 +497,7 @@ describe("harness catalog convergence", () => {
       const catalogs: HarnessCatalogConvergenceStore = {
         listHarnessCatalogs: async () =>
           [harness, other].map((record) => ({
-            capturedAt: new Date(),
+            capturedAt: new Date(time.clock.now()),
             catalog: { ...signIn, harnessInstanceId: record.id },
             environmentId: record.environmentId,
             harnessInstanceId: record.id,

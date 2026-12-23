@@ -188,10 +188,12 @@ export interface DeploymentPredecessorTable {
 }
 
 /**
- * One row on a Home the Account manages (a Mac or a Cloud Computer); absent on a Home of its own.
+ * One row on a Home the Account manages. A standalone Home keeps it only during restore review.
  * Written only by the main computer's services (lease, seal, backups, moving Opensteer).
  */
 export interface MainComputerTable {
+  restoreId: Generated<string | null>;
+  restoreStandalone: Generated<boolean>;
   singletonKey: "primary";
   /**
    * When this Host's lease runs out, as it counts it; null while it holds none. What
