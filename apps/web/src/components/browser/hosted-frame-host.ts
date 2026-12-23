@@ -29,7 +29,7 @@ export function frameShortcuts(desktop: boolean, mac: boolean): HostedBrowserSho
       add(key, [command], true);
     for (const key of ["c", "t", "g", "r", "[", "]"]) add(key, [command, "shift"], true);
     for (const key of ["ArrowLeft", "ArrowRight"]) add(key, [command, "alt"], true);
-  }
+  } else add("f", [command], false);
   for (const key of ["=", "-", "0", "p"]) add(key, [command], false);
   return keys;
 }
