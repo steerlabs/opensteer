@@ -1243,11 +1243,7 @@ test("an app of the person's own is kept once it works, comes back to one addres
   expect(await redirect(await start(await install("mcp")))).toBe(mcpCallback);
 
   // Codes a service refuses never take the place of an app that works.
-  const refused = await start(await install("mcp"), "app", {
-    clientId: "own-first",
-    clientSecret: "mistyped",
-    save: true,
-  });
+  const refused = await start(await install("mcp"), "app", { clientId: "mistyped", save: true });
   rejectClient = true;
   await oauth.returned(refused.attemptId, (await consent(await launch(refused)))!, personal.userId);
   rejectClient = false;
@@ -1281,11 +1277,7 @@ test("an app of the person's own is kept once it works, comes back to one addres
   const [earlier] = await own();
   const since = (at: Date) => oauth.options.store.save("own-app-address", personal.userId, at);
   await since(new Date(Date.now() + 60_000));
-  const again = await start(await install("mcp"), "app", {
-    clientId: "own-earlier",
-    clientSecret: "new-secret",
-    save: true,
-  });
+  const again = await start(await install("mcp"), "app", { clientId: "own-earlier", save: true });
   expect(await redirect(again)).toBe(ownCallback);
   await oauth.cancel(again.attemptId, personal.userId);
   expect(await redirect(await start(await install("mcp"), "app", { id: earlier!.id }))).toBe(
