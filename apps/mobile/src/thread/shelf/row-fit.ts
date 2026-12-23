@@ -8,7 +8,7 @@ export interface RowPiece {
 }
 
 /** How much of the next piece shows: enough to read as a piece cut off by the edge. */
-const peek = 20;
+export const peek = 20;
 /** A piece missing less than this at the edge still looks whole. */
 const cut = 6;
 /** Pieces closer than this read as one. */

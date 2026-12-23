@@ -20,7 +20,7 @@ import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "..
 import { appear, exit, move } from "../../ui/motion.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
-import { fitRow, type RowPiece } from "./row-fit.js";
+import { fitRow, peek, type RowPiece } from "./row-fit.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
 import type { MobileComposerShelf } from "./use-composer-shelf.js";
 
@@ -115,8 +115,6 @@ export function ComposerShelf(props: {
                 row.onLayout(event);
                 fit.onRow(event);
               }}
-              // Where a scroll came to rest is not always the last place it reported on the way.
-              onMomentumScrollEnd={row.onScroll}
               onScroll={row.onScroll}
               ref={row.ref}
               scrollEventThrottle={32}
@@ -244,10 +242,12 @@ function useRowScroll(keys: readonly string[], animated: boolean) {
     const frame = key === null ? undefined : frames.current.get(key);
     if (frame === undefined || width.current === 0) return;
     fresh.current = null;
-    const end = frame.x + frame.width;
+    // With another piece after it, that one is seen at the edge too.
+    const rest = key === keys.at(-1) ? shelf.inset : shelf.gap + peek;
+    const end = frame.x + frame.width + rest;
     const x =
       end > offset.current + width.current
-        ? end - width.current + shelf.inset
+        ? end - width.current
         : frame.x < offset.current
           ? Math.max(0, frame.x - shelf.inset)
           : null;
