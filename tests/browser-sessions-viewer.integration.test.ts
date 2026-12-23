@@ -595,11 +595,11 @@ run("Browser Sessions through a whole deployment", () => {
     const owner = await stack.host.store.firstUser();
     if (!owner) throw new Error("The deployment has no owner");
     // The terminal write: a session that is not pooled closes through its own writer (W5).
-    const close = stack.host.store.closeUnpooledBrowserSession.bind(stack.host.store);
+    const close = stack.host.store.closeBrowserSession.bind(stack.host.store);
     const persisting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const held = vi
-      .spyOn(stack.host.store, "closeUnpooledBrowserSession")
+      .spyOn(stack.host.store, "closeBrowserSession")
       .mockImplementation(async (input) => {
         if (input.sessionId === sessionId) {
           persisting.resolve();
@@ -743,12 +743,12 @@ run("Browser Sessions through a whole deployment", () => {
         consumerClosed,
       );
       const transition = stack.host.store.transitionBrowserSession.bind(stack.host.store);
-      const close = stack.host.store.closeUnpooledBrowserSession.bind(stack.host.store);
+      const close = stack.host.store.closeBrowserSession.bind(stack.host.store);
       const failure = new Error("Injected terminal database failure");
       let attempts = 0;
       // Both terminal writes fail: a close (its own writer, W5) and a failure.
       const closeSpy = vi
-        .spyOn(stack.host.store, "closeUnpooledBrowserSession")
+        .spyOn(stack.host.store, "closeBrowserSession")
         .mockImplementation(async (input) => {
           if (input.sessionId === sessionId) {
             attempts += 1;

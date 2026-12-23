@@ -8,18 +8,11 @@ import {
 } from "./browser-picture.js";
 import {
   workspaceBrowsers,
-  browserCloseUnconfirmed,
   browserSiteForTab,
-  browserRestartFailure,
   browserSiteLabel,
-  browserSleepWords,
-  browserNotReady,
-  browserStartFailure,
   browserViewState,
-  browserWakeLine,
-  dismissBrowserSession,
+  slowPictureWords,
   tabWakingWords,
-  restartPooledBrowser,
   type BrowserCommand,
   type BrowserFrameView,
   type BrowserSessionSummary,
@@ -31,7 +24,7 @@ import {
 import {
   forgetTabStill,
   useTabStill,
-  useBrowserSleep,
+  useTabReturn,
   useBrowserController,
   useHostSelector,
   useSlowPicture,
@@ -59,7 +52,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 import type { ChromeConnectEnvironment } from "../chrome/chrome-environment.js";
-import { Dialog } from "../dialog.js";
+
 import { Icon } from "../icon.js";
 import { LastPictureChip } from "../last-picture-chip.js";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
@@ -366,19 +359,9 @@ export function PlaceBrowserView({
   // One state for the person from the control socket and the picture together, and the input
   // it lets through: keys whenever the socket is admitted, a pointer only on a fresh picture.
   const view = browserViewState(viewer, viewerPictureStatus(mediaState), "control");
-  // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
-  // nothing of it.
-  const sleep = useBrowserSleep(hostClient, tabId, viewed?.reopenedAt);
-  const pooled = sleep.browser.kind !== "not-pooled";
-  const [restartAsked, setRestartAsked] = useState(false);
-  const [restarting, setRestarting] = useState(false);
-  const restartBrowser = () => {
-    if (sleep.browser.kind === "not-pooled") return;
-    setRestarting(true);
-    void restartPooledBrowser(hostClient, sleep.browser.computerId)
-      .catch((error: unknown) => popUps.failed(browserRestartFailure(error)))
-      .finally(() => setRestarting(false));
-  };
+
+  const tabReturn = useTabReturn(hostClient, tabId, viewed?.reopenedAt);
+
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
       hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {}),
@@ -917,17 +900,7 @@ export function PlaceBrowserView({
           label: "Profiles and agent access…",
           onSelect: manageProfiles,
         },
-        ...(pooled
-          ? [
-              {
-                detail: browserSleepWords.restartDetail,
-                disabled: restarting || sleep.browser.kind === "restarting",
-                icon: "repeat" as const,
-                label: browserSleepWords.restart,
-                onSelect: () => setRestartAsked(true),
-              },
-            ]
-          : []),
+
         {
           danger: true,
           disabled: !place,
@@ -938,18 +911,6 @@ export function PlaceBrowserView({
       ]
     : [];
 
-  const closeUnconfirmed = browserCloseUnconfirmed(session, sleep.closeUnconfirmed);
-  const [dismissingUnconfirmed, setDismissingUnconfirmed] = useState(false);
-  const dismissUnconfirmed = () => {
-    if (!closeUnconfirmed || dismissingUnconfirmed) return;
-    setDismissingUnconfirmed(true);
-    void dismissBrowserSession(hostClient, closeUnconfirmed.sessionId)
-      .catch(reportFailure("close this notice"))
-      .finally(() => setDismissingUnconfirmed(false));
-  };
-  const startFailure = browserStartFailure(sleep.browser);
-  // Nothing the person does helps a browser being set up or paused: its words, and no action.
-  const notReady = browserNotReady(sleep.browser);
   // A Home that speaks another media wire is told to update; Retry would not help.
   const mediaUpdateRequiredError =
     streamed && mediaState?.phase === "failed" && mediaState.reason === "update-required"
@@ -965,27 +926,21 @@ export function PlaceBrowserView({
       ? null
       : lastingReason
         ? { title: lastingReason, detail: null }
-        : closeUnconfirmed
-          ? { title: closeUnconfirmed.title, detail: closeUnconfirmed.detail }
-          : startFailure
-            ? { title: startFailure.title, detail: startFailure.detail }
-            : notReady
-              ? { title: notReady.title, detail: notReady.detail }
-              : activationError
-                ? { title: activationError, detail: null }
-                : dormant
-                  ? null
-                  : placeEnded(
-                      session,
-                      tabListed,
-                      whole,
-                      mediaUpdateRequiredError ??
-                        pictureUnavailable ??
-                        (viewer.error ? presentClientIssue(viewer.error).title : null) ??
-                        retentionError ??
-                        mode.error ??
-                        nativePresentation.error,
-                    );
+        : activationError
+          ? { title: activationError, detail: null }
+          : dormant
+            ? null
+            : placeEnded(
+                session,
+                tabListed,
+                whole,
+                mediaUpdateRequiredError ??
+                  pictureUnavailable ??
+                  (viewer.error ? presentClientIssue(viewer.error).title : null) ??
+                  retentionError ??
+                  mode.error ??
+                  nativePresentation.error,
+              );
   const prePaint = !ended && (dormant || (streamed ? paintedTab !== pictureTarget : !placement));
   const [waitingTab, setWaitingTab] = useState<string | null>(null);
   useEffect(() => {
@@ -1022,28 +977,19 @@ export function PlaceBrowserView({
           : null;
   const [stalePulse, setStalePulse] = useState(0);
   // A tap or key on the picture while the browser wakes is not sent, and the picture says so.
-  const [refused, setRefused] = useState(false);
-  useEffect(() => {
-    if (!stale) setRefused(false);
-  }, [stale]);
+
   const refuse = () => {
     setStalePulse((count) => count + 1);
-    if (pooled) setRefused(true);
   };
-  const wakeOnPicture =
-    pooled && stale
-      ? browserWakeLine(sleep.browser, sleep.elapsedMs, { picture: true, refused })
-      : null;
-  const wakeAlone =
-    pooled && prePaint ? browserWakeLine(sleep.browser, sleep.elapsedMs, { picture: false }) : null;
+
   // The note a tab that came back by reloading says once: until it is dismissed, the page is
   // touched, or the person leaves it.
   const shownNote = useRef<{ readonly key: string; readonly seen: () => void } | null>(null);
   useEffect(() => {
-    const key = visible && sleep.note ? sleep.noteKey : null;
+    const key = visible && tabReturn.note ? tabReturn.noteKey : null;
     if (shownNote.current && shownNote.current.key !== key) shownNote.current.seen();
-    shownNote.current = key ? { key, seen: sleep.seen } : null;
-  }, [sleep.note, sleep.noteKey, sleep.seen, visible]);
+    shownNote.current = key ? { key, seen: tabReturn.seen } : null;
+  }, [tabReturn.note, tabReturn.noteKey, tabReturn.seen, visible]);
 
   const fitLabel = placement
     ? `Fit page to view: ${tab?.sizedByAgent ? "an agent set" : "page is"} ${placement.viewport.width} × ${placement.viewport.height}`
@@ -1211,14 +1157,14 @@ export function PlaceBrowserView({
             </>
           }
         />
-        {sleep.note ? (
+        {tabReturn.note ? (
           <div className="browser-return-note-band">
             <div className="browser-return-note" role="status">
-              <p className="browser-return-note__text">{sleep.note.line}</p>
+              <p className="browser-return-note__text">{tabReturn.note.line}</p>
               <button
-                aria-label={browserSleepWords.dismiss}
+                aria-label="Close"
                 className="icon-btn browser-return-note__close"
-                onClick={sleep.seen}
+                onClick={tabReturn.seen}
                 type="button"
               >
                 <Icon name="close" />
@@ -1237,8 +1183,8 @@ export function PlaceBrowserView({
           className="browser-stage"
           data-native={(showNative && !navigationError) || undefined}
           data-connection={showNative ? undefined : view.connection}
-          onKeyDownCapture={pooled && stale && !view.keyboard ? refuse : undefined}
-          onPointerDownCapture={sleep.note ? sleep.seen : undefined}
+
+          onPointerDownCapture={tabReturn.note ? tabReturn.seen : undefined}
           ref={stageRef}
         >
           {live ? <PasswordSaveBubble target={savingTarget} /> : null}
@@ -1264,25 +1210,7 @@ export function PlaceBrowserView({
             <div className="place-state" role="status">
               <p className="place-state__title">{ended.title}</p>
               {ended.detail ? <p className="place-state__detail">{ended.detail}</p> : null}
-              {closeUnconfirmed && !lastingReason ? (
-                <button
-                  className="btn"
-                  disabled={dismissingUnconfirmed}
-                  onClick={dismissUnconfirmed}
-                  type="button"
-                >
-                  {closeUnconfirmed.action}
-                </button>
-              ) : startFailure && !lastingReason ? (
-                <button
-                  className="btn"
-                  disabled={restarting}
-                  onClick={restartBrowser}
-                  type="button"
-                >
-                  {restarting ? browserSleepWords.trying : browserSleepWords.tryAgain}
-                </button>
-              ) : activationError && !lastingReason ? (
+              {activationError && !lastingReason ? (
                 <button className="btn" onClick={onRetry} type="button">
                   Try again
                 </button>
@@ -1320,18 +1248,13 @@ export function PlaceBrowserView({
                   stale && view.shows === "last-picture" ? (
                     <div
                       aria-hidden
-                      className={
-                        wakeOnPicture?.dimNow ? "browser-stale browser-stale--now" : "browser-stale"
-                      }
+                      className="browser-stale"
+
                       onPointerDown={refuse}
                     >
                       <LastPictureChip
                         pulse={stalePulse}
-                        {...(wakeOnPicture
-                          ? { label: wakeOnPicture.text }
-                          : pictureAsleep
-                            ? { label: tabWakingWords }
-                            : {})}
+                        {...(pictureAsleep ? { label: tabWakingWords } : {})}
                       />
                     </div>
                   ) : null
@@ -1392,11 +1315,7 @@ export function PlaceBrowserView({
               />
             </>
           )}
-          {pooled && stale ? (
-            <p className="visually-hidden" role="status">
-              {wakeOnPicture?.text ?? ""}
-            </p>
-          ) : null}
+
           {navigationError ? null : pictureFailure && !ended ? (
             <div className="place-state" role="status">
               <p className="place-state__title">{pictureFailure.title}</p>
@@ -1413,10 +1332,6 @@ export function PlaceBrowserView({
                 </button>
               ) : null}
             </div>
-          ) : wakeAlone ? (
-            <div className="browser-status browser-status--wake" role="status">
-              {wakeAlone.text}
-            </div>
           ) : waking ? (
             <div className="place-state" role="status">
               <BrowserOpening address={listed?.url ?? row?.site ?? ""} waking />
@@ -1424,7 +1339,7 @@ export function PlaceBrowserView({
           ) : waiting ? (
             <div className="browser-status" role="status">
               {slow
-                ? browserSleepWords.longer
+                ? slowPictureWords
                 : connected && (dormant || session?.state === "starting")
                   ? "Starting browser…"
                   : `Waiting for ${place?.device?.name ?? "computer"}…`}
@@ -1476,35 +1391,6 @@ export function PlaceBrowserView({
           site={site}
           url={url}
         />
-      ) : null}
-      {restartAsked ? (
-        <Dialog
-          title={browserSleepWords.restartTitle}
-          onClose={() => setRestartAsked(false)}
-          footer={
-            <>
-              <button
-                className="btn btn--ghost"
-                onClick={() => setRestartAsked(false)}
-                type="button"
-              >
-                {browserSleepWords.restartCancel}
-              </button>
-              <button
-                className="btn btn--danger"
-                onClick={() => {
-                  setRestartAsked(false);
-                  restartBrowser();
-                }}
-                type="button"
-              >
-                {browserSleepWords.restartConfirm}
-              </button>
-            </>
-          }
-        >
-          <p>{browserSleepWords.restartBody}</p>
-        </Dialog>
       ) : null}
     </>
   );

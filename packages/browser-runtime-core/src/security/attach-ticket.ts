@@ -5,7 +5,6 @@ import {
 import { verify as verifySignature } from "node:crypto";
 import {
   BrowserAttachTicketClaimsSchema,
-  PooledBrowserAttachTicketClaimsSchema,
   type RuntimeBrowserAttachTicketClaims,
 } from "@opensteer/protocol/browser";
 import { decodeBase64Url } from "@opensteer/shared/base64url";
@@ -39,7 +38,7 @@ export interface Ed25519AttachTicketVerifierOptions {
   maxTicketBytes?: number;
   maxTicketLifetimeMs?: number;
   replayLedgerPath: string;
-  pooled?: true;
+
   resolvePublicKey: PublicKeyResolver;
 }
 
@@ -61,9 +60,7 @@ export class Ed25519AttachTicketVerifier implements AttachTicketVerifier {
     this.maxTicketLifetimeMs = options.maxTicketLifetimeMs ?? 5 * 60_000;
     this.replayLedger = replayLedger;
     this.resolvePublicKey = options.resolvePublicKey;
-    this.parseClaims = options.pooled
-      ? (value) => PooledBrowserAttachTicketClaimsSchema.parse(value)
-      : (value) => BrowserAttachTicketClaimsSchema.parse(value);
+    this.parseClaims = (value) => BrowserAttachTicketClaimsSchema.parse(value);
   }
 
   static async create(

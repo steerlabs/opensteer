@@ -6,8 +6,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./browser-pool": "./src/browser-pool.ts",
-    "./browser-pool-agent-wire": "./src/browser-pool-agent-wire.ts",
     "./browser-egress-upstream": "./src/browser-egress-upstream.ts",
     "./page-policy": "./src/browser/page-policy.ts",
     "./favicon-dom": "./src/browser/favicon-dom.ts",

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createHmac, createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
 const sealedPattern = /^hts1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{1,512})\.([A-Za-z0-9_-]{22})$/u;
 
@@ -10,6 +10,7 @@ const sealedPattern = /^hts1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{1,512})\.([A-Z
  */
 export class CloudComputerSecretCipher {
   readonly #key: Buffer;
+  readonly #browserKey: Buffer;
 
   /** `encodedKey` is the Account adoption operation key; this derives its own key from it. */
   constructor(encodedKey: string) {
@@ -17,9 +18,16 @@ export class CloudComputerSecretCipher {
     if (key.byteLength !== 32 || key.toString("base64url") !== encodedKey) {
       throw new TypeError("The secret key must be canonical base64url for 32 bytes");
     }
+    this.#browserKey = Buffer.from(
+      hkdfSync("sha256", key, Buffer.alloc(0), "opensteer-cloud-browser-sign-in-v1", 32),
+    );
     this.#key = Buffer.from(
       hkdfSync("sha256", key, Buffer.alloc(0), "opensteer-hosted-team-setup-token-v1", 32),
     );
+  }
+
+  browserSignIn(id: string) {
+    return createHmac("sha256", this.#browserKey).update(id).digest("hex");
   }
 
   seal(context: string, generation: number, value: string): string {

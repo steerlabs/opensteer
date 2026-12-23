@@ -19,7 +19,7 @@ import type {
 import { BrowserCursorStore } from "@opensteer/client/host";
 import { useTabStill } from "@opensteer/client/react";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
-import { mockBrowserPoolReport } from "@opensteer/client/mock";
+
 import {
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
@@ -939,39 +939,6 @@ describe("touches on a media picture", () => {
       await vi.advanceTimersByTimeAsync(20);
     });
     expect(view.send.mock.calls.map(([, command]) => command.type)).toEqual(["cursor.reset"]);
-  });
-});
-
-describe("a Cloud Computer's browser waking", () => {
-  const pool = (listed: HostSnapshot, scene: Parameters<typeof mockBrowserPoolReport>[0]) => {
-    const tab = listed.tabs.get(surfaceId as never);
-    if (tab?.kind !== "page") throw new Error("Not a page tab");
-    Object.assign(listed, {
-      browserPools: [mockBrowserPoolReport(scene, tab.computer.computerId, surfaceId)],
-    });
-  };
-
-  it("names a fresh start on the last picture at once, and says it aloud", () => {
-    const { container, listed, render, report } = setup();
-    render("live");
-    report();
-    pool(listed, "starting");
-    render("connecting");
-    report({ phase: "connecting", stale: true });
-    expect(container.textContent).toContain("Last picture · Starting browser…");
-    expect(native.announced).toEqual(["Last picture · Starting browser…"]);
-  });
-
-  it("says nothing without a picture until the wait is worth a word, then one line", () => {
-    const { container, listed, render } = setup();
-    pool(listed, "waking");
-    render("connecting");
-    expect(container.textContent).not.toContain("Connecting");
-    expect(container.textContent).not.toContain("Waking");
-    pool(listed, "restarting");
-    render("connecting");
-    expect(container.textContent).toContain("Restarting browser…");
-    expect(native.announced).toEqual(["Restarting browser…"]);
   });
 });
 

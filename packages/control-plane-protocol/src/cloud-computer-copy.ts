@@ -247,11 +247,14 @@ export const cloudComputerCopy = {
   "cloud.step.claim": "Adding it to your account",
   "cloud.step.failed": "This step didn’t finish.",
   "cloud.region": "Region",
-  "cloud.ip.address": "Browser IP",
   "cloud.renews": "Renews {date}",
   "cloud.lapse.deletes": `Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   // The phone's, while it offers no Cloud Computer: the day and what is lost, with no payment.
   "cloud.lapse.deletes.app": `It’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  // Opensteer moved to another computer: why it is off, and how long it waits.
+  "cloud.left.reason": "Opensteer moved to another computer.",
+  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.left.kept.app": `It’s kept until {date}. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   "cloud.deleting.app": "Your Cloud Computer is being deleted.",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
   "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
@@ -423,6 +426,18 @@ export function cloudComputerPriceLine(
       ? cloudWords("cloud.price", { price, interval: plan.interval })
       : cloudWords("cloud.priceOnce", { price }),
   };
+}
+
+/** The day a computer that is off for its billing is deleted, or null while it has none. */
+export function cloudComputerLapseSentence(
+  computer: { readonly lapseDeletesAt?: string | undefined; readonly left?: true | undefined },
+  day: (iso: string) => string,
+): string | null {
+  return computer.lapseDeletesAt
+    ? cloudWords(computer.left ? "cloud.left.kept" : "cloud.lapse.deletes", {
+        date: day(computer.lapseDeletesAt),
+      })
+    : null;
 }
 
 /**

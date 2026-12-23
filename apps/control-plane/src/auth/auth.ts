@@ -21,7 +21,7 @@ import {
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { appleOrigin } from "./apple-sign-in.js";
@@ -252,6 +252,38 @@ export function createControlPlaneAuth(
             seconds: 24 * 60 * 60,
           };
         },
+        // A refused renewal can retire several generations. Lock them in the same order
+        // as sign-out, and repeat in separate transactions until a pass finds none so a
+        // successor committed while an earlier pass waited is retired in id order too.
+        deleteRefreshTokens: async (grant) => {
+          const scope =
+            "authorizationCodeId" in grant
+              ? { authorizationCodeId: grant.authorizationCodeId }
+              : {
+                  clientId: grant.clientId,
+                  userId: ControlPlaneAccountIdSchema.parse(grant.userId),
+                };
+          let deleted = 0;
+          do {
+            deleted = await database.transaction().execute(async (tx) => {
+              const tokens = tx.selectFrom("oauthRefreshToken").select("id");
+              const family =
+                "authorizationCodeId" in scope
+                  ? tokens.where("authorizationCodeId", "=", scope.authorizationCodeId)
+                  : tokens
+                      .where("clientId", "=", scope.clientId)
+                      .where("userId", "=", scope.userId);
+              // FOR UPDATE: these rows are about to be deleted.
+              const locked = await family.orderBy("id").forUpdate().execute();
+              if (!locked.length) return 0;
+              await tx
+                .deleteFrom("oauthRefreshToken")
+                .where(sql<boolean>`id = any(${locked.map(({ id }) => id)}::text[])`)
+                .execute();
+              return locked.length;
+            });
+          } while (deleted > 0);
+        },
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
         schema: {
           oauthAccessToken: { modelName: "oauthAccessTokens" },
@@ -361,7 +393,7 @@ export function createAccountProfiles(
   });
 }
 
-interface AccountPrincipal {
+export interface AccountPrincipal {
   readonly accountId: ControlPlaneAccountId;
   /**
    * Which signed Opensteer application this credential belongs to, read from
@@ -373,6 +405,10 @@ interface AccountPrincipal {
   readonly kind: "bearer" | "session";
   /** The browser session behind this credential; `null` once an app's grant has outlived it. */
   readonly sessionId: string | null;
+  /** A named grant from a registered native app, verified alongside its bearer token. */
+  readonly nativeGrant?: { readonly clientId: string; readonly authorizationCodeId: string };
+  /** A session-bound client's refresh grant, when named. */
+  readonly authorizationCodeId?: string;
   /** Present when already read from `authSessions`; undefined when not yet queried. */
   readonly signInProvider?: AccountSignInProvider | null;
   /** When the person last signed in, read only when `signedInAt` is asked for. */
@@ -500,6 +536,7 @@ export class ControlPlaneAuthenticator {
           "client.metadata",
           "client.referenceId",
           "grant.id as activeGrant",
+          "grant.authorizationCodeId as grantName",
           "grant.authTime",
         ])
         .where("account.id", "=", subject.data)
@@ -532,6 +569,15 @@ export class ControlPlaneAuthenticator {
       if ((native && !session.activeGrant) || (options.signedInAt && !session.authTime)) {
         throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
       }
+      // Follow the verified grant through refresh rotation. An unnamed pre-1.7 grant
+      // takes this same name in the database when its approving session ends.
+      const grantName =
+        session.grantName ??
+        (session.clientId && session.sessionId
+          ? legacyGrantName(session.clientId, session.sessionId)
+          : null);
+      if (native && !grantName)
+        throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
       // Every other token is only as good as the browser session it was issued to.
       if (!session.sessionId && !native) {
         throw new ControlPlaneError("unauthorized", "Account token session is invalid");
@@ -547,6 +593,11 @@ export class ControlPlaneAuthenticator {
         application,
         kind: "bearer",
         sessionId: session.sessionId,
+        ...(native && session.clientId && grantName
+          ? { nativeGrant: { clientId: session.clientId, authorizationCodeId: grantName } }
+          : typeof grantId === "string"
+            ? { authorizationCodeId: grantId }
+            : {}),
         signInProvider: parseSignInProvider(session.signInProvider) ?? null,
         ...(options.signedInAt && session.authTime ? { signedInAt: session.authTime } : {}),
       };

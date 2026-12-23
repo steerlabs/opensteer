@@ -112,7 +112,7 @@ export function registerCloudComputerPortal(
     if (!session) return signIn(reply, cloudComputerCheckoutPortalPath);
     const current = currentComputer(await cloudComputers.listForAccount(accountOf(session)));
     // Nothing to buy while one is set up or running: its own page says where it stands.
-    if (current ? !current.canResubscribe : !cloudComputers.offer)
+    if (current ? !current.canResubscribe : !(await cloudComputers.offerFor(accountOf(session))))
       return reply.redirect(cloudComputerPortalPath, 303);
     return renderCheckout(reply, session, cloudComputers, current, null);
   });
@@ -125,7 +125,8 @@ export function registerCloudComputerPortal(
     const session = await readSession(request, reply);
     if (!session) return signIn(reply, cloudComputerCheckoutPortalPath);
     const current = currentComputer(await cloudComputers.listForAccount(accountOf(session)));
-    if (current ? !current.canResubscribe : !cloudComputers.offer)
+    const offer = current ? null : await cloudComputers.offerFor(accountOf(session));
+    if (current ? !current.canResubscribe : !offer)
       return reply.redirect(cloudComputerPortalPath, 303);
     const form = CheckoutFormSchema.safeParse(parseForm(request.body));
     if (!form.success || form.data.renew !== current?.id)
@@ -139,10 +140,7 @@ export function registerCloudComputerPortal(
     // A new subscription requires approval on the form the person saw. A
     // renewal keeps the existing machine even if the current offer changed.
     const { requestId, personalLinux } = form.data;
-    if (
-      Boolean(personalLinux) !==
-      Boolean(current ? current.personalLinux : cloudComputers.offer?.personalLinux)
-    )
+    if (Boolean(personalLinux) !== Boolean(current ? current.personalLinux : offer?.personalLinux))
       return renderCheckout(reply.code(409), session, cloudComputers, current, {
         sentence: "Review your Cloud Computer before continuing.",
         next: "Check the current offer and approve setup to continue.",
@@ -284,7 +282,7 @@ export function registerCloudComputerPortal(
           }
         : {
             kind: "offer",
-            plan: store.offer,
+            plan: await store.offerFor(account),
             deleted: computers[0]?.status === "deleted",
             ...(computers[0]?.deletion ? { deletion: computers[0].deletion } : {}),
           };
@@ -324,7 +322,7 @@ export function registerCloudComputerPortal(
     };
   }
 
-  function renderCheckout(
+  async function renderCheckout(
     reply: FastifyReply,
     session: PortalSession,
     store: CloudComputerStore,
@@ -334,7 +332,7 @@ export function registerCloudComputerPortal(
     const { personalLinux: _mode, ...price } = store.plan;
     const plan = current
       ? { ...price, ...(current.personalLinux ? { personalLinux: true as const } : {}) }
-      : store.offer;
+      : await store.offerFor(accountOf(session));
     if (!plan) return reply.redirect(cloudComputerPortalPath, 303);
     const nonce = plan.personalLinux && !current ? randomUUID() : undefined;
     return sendBrowserPage(reply, {

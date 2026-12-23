@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "origin": "https://r0123456789abcdef01234567.h1.browsers.example",
+  "examples": [
+    {
+      "method":"GET", "path":"/source/slot-3/?door=testfirst_________________________________A", "status":303,
+      "location":"/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/source/slot-3/"
+    },
+    {
+      "method":"GET",
+      "path":"/source/slot-3/browser.html?parent=https%3A%2F%2Fapp.example&door=testperson________________________________A&tab=t1&pin=1&resumeTab=t2&embed=1&entry=https%3A%2F%2Fapp.example%2Fbrowser&renderer=gl&phoneFit=1&deviceHistory=1&host=tabs&hidden=1&spare=1",
+      "status":303,
+      "location":"/s/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA/source/slot-3/browser.html?parent=https%3A%2F%2Fapp.example&tab=t1&pin=1&resumeTab=t2&embed=1&entry=https%3A%2F%2Fapp.example%2Fbrowser&renderer=gl&phoneFit=1&deviceHistory=1&host=tabs&hidden=1&spare=1"
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/browser.html?door=testrejected______________________________A&parent=https%3A%2F%2Fother.example",
+      "status":403, "answer":{"error":"parent"}
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/browser.html?tab=t1&pin=1&door=testwatch_________________________________A",
+      "status":303,
+      "location":"/s/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA/source/slot-3/browser.html?tab=t1&pin=1"
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/api/debug/cdpsocket?door=testagent_________________________________A",
+      "upgrade":"websocket", "origin":"https://r0123456789abcdef01234567.h1.browsers.example", "status":101
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/api/debug/cdpsocket?door=testscoped________________________________A",
+      "upgrade":"websocket", "who":"agent:g-1", "status":101
+    },
+    {
+      "method":"POST", "path":"/s/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA/session/end", "relative":"../../session/end", "status":204
+    },
+    {
+      "method":"GET", "path":"/s/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA/source/slot-3/start-status",
+      "status":401, "answer":{"error":"no proof","open":true}
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/?door=testfirst_________________________________A",
+      "status":409, "answer":{"error":"used","open":true}
+    },
+    {
+      "method":"GET", "path":"/source/slot-3/?door=testended_________________________________A",
+      "status":409, "answer":{"error":"signed out","open":true}
+    }
+  ]
+}

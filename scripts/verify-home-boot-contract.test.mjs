@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -23,8 +14,6 @@ import {
   CloudComputerBootReleaseSchema,
   CloudComputerBootResponseSchema,
   CloudComputerSnapshotBootSchema,
-  CloudComputerEgressResponseSchema,
-  CloudComputerEgressSchema,
 } from "../packages/control-plane-protocol/src/cloud-computers.ts";
 
 const exec = promisify(execFile);
@@ -77,22 +66,11 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
   let payload;
   let rawResponse;
   let completed;
-  let assignedEgress;
-  let egressRequests = 0;
   const oidc = { clientId: `occ_${id.slice(3)}`, clientSecret: `ocs_${"a".repeat(43)}` };
   let exchanges = 0;
   let acknowledgements = 0;
   registerCloudComputerRoutes(app, {
     store: {
-      async egressForHome(computerId, authorization) {
-        assert.equal(computerId, id);
-        assert.equal(
-          authorization,
-          `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
-        );
-        egressRequests++;
-        return assignedEgress ? { egress: assignedEgress } : {};
-      },
       async boot(computerId, input) {
         assert.equal(computerId, id);
         assert.deepEqual(CloudComputerBootRequestSchema.parse(input), { hostname, bootstrapToken });
@@ -152,11 +130,6 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
       cloudComputerId: id,
       generation: 2,
       oidc,
-    },
-    egress: {
-      url: "https://isp.example.test:3128",
-      username: "home-user",
-      password: "fixture-egress",
     },
     backup: {
       endpoint: "https://storage.example.test",
@@ -224,31 +197,26 @@ printf '0:%s\\n' "$mode"
       cwd: root,
     });
   // Current Homes boot without an object-storage account. A saved boot answer must
-  // still include the browser network on restart, never a mixture of storage modes.
-  const { backup, restoreSnapshot, egress, ...base } = accepted;
-  const pooled = CloudComputerSnapshotBootSchema.parse({
+  // A saved boot answer must never mix storage modes.
+  const { backup, restoreSnapshot, ...base } = accepted;
+  const snapshot = CloudComputerSnapshotBootSchema.parse({
     ...base,
     storage: "disk-snapshots",
-    browserPool: true,
-    browserPoolNetwork: { cidr: "10.40.0.0/20", agentPort: 7310, relayPort: 7312 },
   });
-  payload = pooled;
+  payload = snapshot;
   await run("boot", output);
-  assert.deepEqual(JSON.parse(readFileSync(output)), pooled);
+  assert.deepEqual(JSON.parse(readFileSync(output)), snapshot);
   await parseLocal('usable_boot_answer "$1"', output);
   for (const bad of [
-    { ...pooled, backup },
-    { ...pooled, egress },
-    { ...pooled, restoreSnapshot },
-    { ...pooled, browserPool: false },
-    { ...pooled, storage: "unknown" },
-    { ...pooled, browserPoolNetwork: null },
-    { ...pooled, browserPoolNetwork: { ...pooled.browserPoolNetwork, agentPort: 0 } },
+    { ...snapshot, backup },
+    { ...snapshot, egress: {} },
+    { ...snapshot, restoreSnapshot },
+    { ...snapshot, storage: "unknown" },
   ]) {
     assert.equal(CloudComputerSnapshotBootSchema.safeParse(bad).success, false);
     rawResponse = bad;
     await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
-    assert.deepEqual(JSON.parse(readFileSync(output)), pooled);
+    assert.deepEqual(JSON.parse(readFileSync(output)), snapshot);
   }
   rawResponse = undefined;
   payload = accepted;
@@ -301,20 +269,6 @@ printf '0:%s\\n' "$mode"
   const alias = await app.inject({ method: "POST", url: `/v1/cloud-computers/${id}/bootstrap` });
   assert.equal(alias.statusCode, 404);
   const secrets = resolve(temp, "secrets");
-  const secretPath = resolve(secrets, "oidc_client_secret");
-  const calls = resolve(temp, "compose-calls");
-  const maintain = (overrides = {}) =>
-    exec(
-      "bash",
-      [
-        "-c",
-        `source deploy/home/common.sh
-source deploy/home/managed-egress.sh
-compose() { printf '%s\n' "$*" >> "$CALLS"; [[ \${FAIL_COMPOSE:-} != yes ]]; }
-maintain_managed_egress`,
-      ],
-      { cwd: root, env: { ...env, OPENSTEER_HOME_DIR: temp, CALLS: calls, ...overrides } },
-    );
   mkdirSync(secrets, { mode: 0o700 });
 
   write(
@@ -354,62 +308,6 @@ backup_home`,
   // A self-hosted backup does not depend on a managed Account route.
   assert.doesNotMatch(result.stdout + result.stderr, /ocs_/u);
   await runBackup("backup");
-  write(secretPath, oidc.clientSecret);
-  rmSync(resolve(secrets, "auth_secret"));
-  rmSync(resolve(secrets, "environment_id"));
-  const poolMarker = resolve(temp, "browser-pool");
-  write(poolMarker, "");
-  await maintain();
-  assert.equal(egressRequests, 0);
-  rmSync(poolMarker);
-  await maintain();
-  assert.equal(egressRequests, 1);
-  assert.deepEqual(readdirSync(secrets), ["oidc_client_secret"]);
-  for (const url of ["https://[2001:db8::1]/", "https://[2001:db8::1]:3128"]) {
-    const egress = { ...payload.egress, url };
-    assert.equal(CloudComputerEgressSchema.safeParse(egress).success, true);
-    write(releasePath, JSON.stringify({ egress }));
-    await parseLocal('valid_managed_egress "$1"', releasePath);
-  }
-  for (const egress of [
-    { ...payload.egress, username: "invalid:username" },
-    { ...payload.egress, password: "   " },
-    { ...payload.egress, url: "https://isp.example.test:0" },
-    { ...payload.egress, url: "https://isp.example.test/other" },
-    { ...payload.egress, url: "https://isp.example.test\n" },
-  ]) {
-    assert.equal(CloudComputerEgressSchema.safeParse(egress).success, false);
-    rawResponse = { egress };
-    write(releasePath, JSON.stringify({ egress }));
-    await assert.rejects(parseLocal('valid_managed_egress "$1"', releasePath));
-    const pending = await maintain();
-    assert.match(pending.stderr, /browser egress remains pending/u);
-    assert.deepEqual(readdirSync(secrets), ["oidc_client_secret"]);
-  }
-  rawResponse = undefined;
-  const beforeAssignment = egressRequests;
-  assignedEgress = CloudComputerEgressResponseSchema.parse({
-    egress: { ...payload.egress, url: "https://isp.example.test/" },
-  }).egress;
-  await assert.rejects(maintain({ FAIL_COMPOSE: "yes" }), { code: 1 });
-  assert.equal(egressRequests, beforeAssignment + 1);
-  assert.equal(
-    readFileSync(resolve(secrets, "egress_url"), "utf8"),
-    "https://isp.example.test:443\n",
-  );
-  for (const field of ["url", "username", "password"]) {
-    assert.equal(statSync(resolve(secrets, `egress_${field}`)).mode & 0o777, 0o444);
-  }
-  assert.equal(
-    readFileSync(resolve(secrets, "egress_password"), "utf8").trim(),
-    assignedEgress.password,
-  );
-  assert.ok(existsSync(resolve(temp, "egress.pending")));
-  const applied = await maintain();
-  assert.doesNotMatch(applied.stdout + applied.stderr, /fixture-egress|ocs_/u);
-  assert.equal(egressRequests, beforeAssignment + 1);
-  assert.equal(existsSync(resolve(temp, "egress.pending")), false);
-  assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 2);
   write(releasePath, JSON.stringify(payload.release));
   execFileSync(
     "bash",

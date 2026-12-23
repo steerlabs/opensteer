@@ -1014,13 +1014,8 @@ export interface HostSnapshot {
   browserProfileHomes?: readonly string[] | undefined;
   browserProfileDeletions?: BrowserProfileDeletionSummary[] | undefined;
   browserSessions: BrowserSessionSummary[];
-  /**
-   * What each Cloud Computer's pooled browser reports about its sleep, from the Home's browser
-   * placements. Absent for every other Home. Read only through `browserSleepFromHome`.
-   */
   browserExit?:
     import("@opensteer/control-plane-protocol/browser-exit").BrowserExitView | undefined;
-  browserPools?: readonly import("./browser-sleep.js").BrowserPoolReport[] | undefined;
   /** Recorded browser uses of the conversations this client shows, including ended sessions. */
   readonly browserUses: readonly BrowserSessionUseSummary[];
   connection: HostConnectionState;
@@ -1325,17 +1320,7 @@ export interface HostClient extends TabsClient {
   readonly desktopUpdates?: DesktopUpdates;
   readonly iphoneSetup?: import("./iphone-setup.js").IphoneSetupPort | undefined;
   readonly browserPasskeys?: BrowserPasskeys;
-  /**
-   * Closes every page of this Cloud Computer's browser and starts it fresh. Refused with
-   * `BrowserRestartUnavailable` for a browser the Home does not report as pooled; call
-   * through `restartPooledBrowser`.
-   */
-  readonly restartPooledBrowser?: (computerId: string) => Promise<void>;
-  /**
-   * W15: removes an unconfirmed-closing replaced-browser session from the person's list without
-   * changing its underlying closing state.
-   */
-  readonly dismissBrowserSession?: (sessionId: string) => Promise<void>;
+
   /** Popups this client's own input opens from one tab, as each one opens. */
   readonly subscribeBrowserPopups?: (
     sessionId: string,
@@ -1843,8 +1828,7 @@ export const resourceBackedFields = {
   engineSignInProfiles: ["browser-profile"],
   browserProfileDeletions: ["browser-profile"],
   browserPlacements: ["browser-placement"],
-  // A pooled browser's report rides the placement resource: reading it watches that kind.
-  browserPools: ["browser-placement"],
+
   browserExit: ["browser-placement"],
   browserProfileHomes: ["browser-home"],
   browserAvailable: ["browser-availability"],

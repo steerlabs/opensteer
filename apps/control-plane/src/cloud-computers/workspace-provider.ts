@@ -27,6 +27,8 @@ export interface WorkspaceExtensionV1 {
 /** Optional compute extension. The Account authenticates the owner and locks
  * their current Home before a change. No VM operation runs inside that lock. */
 export interface WorkspaceProvider {
+  deviceExit?: true;
+  browserController?: import("./cloud-browser.js").BrowserControllerPort;
   /** Personal Linux must be ready for general enrollment before checkout.
    * The snapshot ceiling counts both existing and reserved Homes. */
   checkPersonalLinuxCapacity?(limit: number): Promise<boolean>;

@@ -1,3 +1,7 @@
+import {
+  recordBrowserGrant,
+  type CloudBrowserGrantSource,
+} from "../cloud-computers/cloud-browser-grant.js";
 import { sealOAuthBrokerPayload } from "@opensteer/control-plane-protocol/broker-sealing";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -41,7 +45,7 @@ import {
   type PersonalHostAccountLinkChallengeId,
   type UnlinkPersonalHostRequest,
 } from "@opensteer/control-plane-protocol";
-import { type Kysely, type Transaction } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import {
   HostDiscoveryEnvelopeSchema,
@@ -722,14 +726,15 @@ export class PersonalRemoteAccountService {
     /** When the person last signed in to the Account; the Home reads it as presence. */
     signedInAt?: Date,
     /**
-     * The browser's Account session, for a browser grant: the computer asks whether it still
-     * stands (`endedBrowserSessions`), so signing that browser out signs its tabs out too.
+     * Portal passes the website session id for a browser grant. The API passes its
+     * authenticated principal so a native app can outlive the website that approved it.
      */
-    browserAccountSessionId?: string,
+    source?: string | CloudBrowserGrantSource,
   ): Promise<IssueAccountHostSessionGrantResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const request = IssuePersonalAccountHostSessionGrantRequestSchema.parse(requestInput);
+    const browserAccountSessionId = typeof source === "string" ? source : undefined;
     if ((request.clientSurface === "browser") !== (browserAccountSessionId !== undefined)) {
       throw new ControlPlaneError(
         "bad_request",
@@ -817,17 +822,14 @@ export class PersonalRemoteAccountService {
               : {}),
           })
         : AccountHostSessionGrantClaimsSchema.parse(baseClaims);
-    if (browserAccountSessionId !== undefined) {
-      await this.#database
-        .insertInto("accountHostBrowserGrants")
-        .values({
-          accountSessionId: browserAccountSessionId,
-          createdAt: now,
-          deploymentId,
-          grantId: baseClaims.jti,
-        })
-        .execute();
-    }
+    if (source !== undefined)
+      await recordBrowserGrant(
+        this.#database,
+        ownerAccountId,
+        deploymentId,
+        claims.jti,
+        typeof source === "string" ? { kind: "portal", sessionId: source, createdAt: now } : source,
+      );
     const { token } = await this.#auth.api.signJWT({ body: { payload: claims } });
     return IssueAccountHostSessionGrantResponseSchema.parse({
       expiresAt: new Date(expiresAt * 1_000).toISOString(),

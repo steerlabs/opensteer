@@ -85,23 +85,6 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).not.toContain("Deleted profile");
   });
 
-  it("updates the erasure row when only the browser pool wakes", async () => {
-    const computerId = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
-    const parked = {
-      runnerId: computerId,
-      phase: "parked" as const,
-      since: "2026-11-28T00:00:00Z",
-    };
-    const { page, setBrowserPools } = await mount({
-      pools: [parked],
-      deletions: [{ profileId: "bpr_deleted", computerId, state: "pending-computer" }],
-    });
-    expect(page.textContent).toContain("Will be erased when the browser next starts");
-    await setBrowserPools([{ ...parked, phase: "running" }]);
-    expect(page.textContent).not.toContain("Will be erased when the browser next starts");
-    expect(page.textContent).toContain("Not erased yet");
-  });
-
   it("renames a profile in place", async () => {
     const { dispatch, page } = await mount();
     await click(button(page, "Manage Work"));
@@ -301,7 +284,6 @@ async function mount(
     readonly path?: string;
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
     readonly browserExit?: HostSnapshot["browserExit"];
-    readonly pools?: HostSnapshot["browserPools"];
     readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
@@ -328,7 +310,6 @@ async function mount(
     ...base,
     browserProfileManageAvailable: input.manageable ?? true,
     browserProfileDeletions: input.deletions,
-    browserPools: input.pools,
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
     machines: [
@@ -337,7 +318,7 @@ async function mount(
         id: "computer-delete",
         selfRunnerId: RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888"),
         name: "Studio Mac",
-        status: input.pools ? "online" : "offline",
+        status: "offline",
       },
       {
         ...base.machines[0]!,
@@ -352,9 +333,8 @@ async function mount(
       { homeRunnerId: null, id: "bpr_shopping", name: "Shopping" },
     ],
   } satisfies HostSnapshot;
-  let liveSnapshot = snapshot;
-  if (input.pools || input.browserExit)
-    vi.spyOn(hostClient, "getSnapshot").mockImplementation(() => liveSnapshot);
+  const liveSnapshot = snapshot;
+  if (input.browserExit) vi.spyOn(hostClient, "getSnapshot").mockImplementation(() => liveSnapshot);
   const context = { hostClient, snapshot } as unknown as ShellContext;
   const container = document.createElement("div");
   document.body.append(container);
@@ -378,10 +358,6 @@ async function mount(
     );
   await act(async () => paint());
   return {
-    async setBrowserPools(browserPools: HostSnapshot["browserPools"]) {
-      liveSnapshot = { ...liveSnapshot, browserPools };
-      await act(async () => hostClient.setBrowserPools(browserPools));
-    },
     async setDeletions(deletions: HostSnapshot["browserProfileDeletions"]) {
       snapshot.browserProfileDeletions = deletions;
       await act(async () => paint());

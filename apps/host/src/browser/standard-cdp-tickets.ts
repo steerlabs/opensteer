@@ -7,8 +7,6 @@ import {
 } from "@opensteer/core";
 import type { BrowserSessionId } from "@opensteer/protocol";
 import type { StandardCdpMode } from "@opensteer/protocol/standard-cdp";
-import type { BrowserPoolTargetIdentity } from "@opensteer/database";
-import type { BrowserPoolReservation } from "./browser-pool-gate.js";
 
 export const standardCdpConnectPrefix = "/v1/browser/connect/";
 
@@ -50,21 +48,9 @@ const ticketPattern = /^[A-Za-z0-9_-]{43}$/u;
 const maxTickets = 4_096;
 const maxTtl = 300_000;
 
-export interface StandardCdpPoolReservation extends BrowserPoolReservation {
-  readonly target: BrowserPoolTargetIdentity;
-  readonly documentId?: string;
-}
-
 interface StoredTicket {
   claims: StandardCdpTicketClaims;
   expiresAt: number;
-  pool?: StandardCdpPoolReservation;
-  timer?: ReturnType<typeof setTimeout>;
-}
-
-export interface StandardCdpUpgrade {
-  readonly claims: StandardCdpTicketClaims;
-  readonly pool?: StandardCdpPoolReservation;
 }
 
 export class StandardCdpTickets {
@@ -81,7 +67,6 @@ export class StandardCdpTickets {
       readonly authority: CdpAuthority;
       readonly ttl?: number;
     },
-    pool?: StandardCdpPoolReservation,
   ): string {
     const { ttl = 60_000, authority, browserSessionId, mode, facts } = input;
     if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > maxTtl)
@@ -93,7 +78,7 @@ export class StandardCdpTickets {
     const expiresAt = Math.min(now + ttl, authority.expiresAt ?? Infinity);
     if (expiresAt <= now)
       throw new OpensteerError({ code: "forbidden", message: "Browser authority expired." });
-    for (const [key, entry] of this.#claims) if (entry.expiresAt <= now) this.#discard(key, entry);
+    for (const [key, entry] of this.#claims) if (entry.expiresAt <= now) this.#claims.delete(key);
     if (this.#claims.size >= maxTickets)
       throw new OpensteerError({
         code: "conflict",
@@ -114,36 +99,18 @@ export class StandardCdpTickets {
       }),
       expiresAt,
     };
-    if (pool) {
-      entry.pool = pool;
-      entry.timer = setTimeout(() => this.#discard(key, entry), expiresAt - now);
-      entry.timer.unref();
-    }
+
     this.#claims.set(key, entry);
     return ticket;
   }
 
   consume(ticket: string): StandardCdpTicketClaims | undefined {
-    const upgrade = this.consumeForUpgrade(ticket);
-    if (upgrade?.pool) {
-      upgrade.pool.release();
-      return undefined;
-    }
-    return upgrade?.claims;
-  }
-
-  consumeForUpgrade(ticket: string): StandardCdpUpgrade | undefined {
     if (!ticketPattern.test(ticket)) return undefined;
     const key = digest(ticket);
     const entry = this.#claims.get(key);
     if (!entry) return undefined;
-    if (entry.expiresAt <= this.#now()) {
-      this.#discard(key, entry);
-      return undefined;
-    }
     this.#claims.delete(key);
-    clearTimeout(entry.timer);
-    return { claims: entry.claims, ...(entry.pool ? { pool: entry.pool } : {}) };
+    return entry.expiresAt > this.#now() ? entry.claims : undefined;
   }
 
   bindingsForConnection(connectionId: string): Set<string> {
@@ -156,24 +123,12 @@ export class StandardCdpTickets {
 
   revoke(agentBindingId: string): void {
     for (const [key, entry] of this.#claims)
-      if (entry.claims.authority.agentBindingId === agentBindingId) this.#discard(key, entry);
+      if (entry.claims.authority.agentBindingId === agentBindingId) this.#claims.delete(key);
   }
 
   /** Every outstanding ticket ends: this Home's addresses changed after it was issued (G3). */
   revokeAll(): void {
-    for (const [key, entry] of this.#claims) this.#discard(key, entry);
-  }
-
-  revokePooled(predicate: (claims: StandardCdpTicketClaims) => boolean): void {
-    for (const [key, entry] of this.#claims)
-      if (entry.pool && predicate(entry.claims)) this.#discard(key, entry);
-  }
-
-  #discard(key: string, entry: StoredTicket): void {
-    if (this.#claims.get(key) !== entry) return;
-    this.#claims.delete(key);
-    clearTimeout(entry.timer);
-    entry.pool?.release();
+    this.#claims.clear();
   }
 }
 

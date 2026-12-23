@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
-index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181de4bd6da 100644
+index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..afa1e914fd41f90adf05fcfe5cde3e358b2ecfb3 100644
 --- a/dist/authorize-CtcUpVnZ.mjs
 +++ b/dist/authorize-CtcUpVnZ.mjs
 @@ -403,7 +403,7 @@ function stripReservedClaims(claims) {
@@ -19,7 +19,36 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  		resources,
  		metadata
  	});
-@@ -1719,7 +1720,7 @@ async function revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId)
+@@ -1672,7 +1673,7 @@ async function createOpaqueAccessToken(ctx, opts, user, client, scopes, payload,
+ *
+ * @internal
+ */
+-async function invalidateRefreshFamily(ctx, clientId, userId) {
++async function invalidateRefreshFamily(ctx, opts, clientId, userId) {
+ 	const refreshTokens = await ctx.context.adapter.findMany({
+ 		model: "oauthRefreshToken",
+ 		where: [{
+@@ -1691,6 +1692,7 @@ async function invalidateRefreshFamily(ctx, clientId, userId) {
+ 			value: refreshTokens.map((r) => r.id)
+ 		}]
+ 	});
++	if (opts.deleteRefreshTokens) return opts.deleteRefreshTokens({ clientId, userId });
+ 	await ctx.context.adapter.deleteMany({
+ 		model: "oauthRefreshToken",
+ 		where: [{
+@@ -1702,9 +1704,10 @@ async function invalidateRefreshFamily(ctx, clientId, userId) {
+ 		}]
+ 	});
+ }
+-async function revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId) {
++async function revokeTokensIssuedForAuthorizationCode(ctx, opts, authorizationCodeId) {
+ 	const deleteIssuedTokens = async (model) => {
+ 		try {
++			if (model === "oauthRefreshToken" && opts.deleteRefreshTokens) return await opts.deleteRefreshTokens({ authorizationCodeId });
+ 			await ctx.context.adapter.deleteMany({
+ 				model,
+ 				where: [{
+@@ -1719,7 +1722,7 @@ async function revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId)
  	await deleteIssuedTokens("oauthAccessToken");
  	await deleteIssuedTokens("oauthRefreshToken");
  }
@@ -28,7 +57,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
  	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
  	const token = opts.generateRefreshToken ? await opts.generateRefreshToken() : generateRandomString(32, "A-Z", "a-z");
-@@ -1751,29 +1752,71 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
+@@ -1751,29 +1754,71 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
  		revoked: rotatedAt,
  		rotatedAt
  	};
@@ -118,7 +147,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  		token: await encodeRefreshToken(opts, token, sessionId)
  	};
  }
-@@ -1884,7 +1927,8 @@ function sameRefreshTokenRotationReplayRequest(left, right) {
+@@ -1884,7 +1929,8 @@ function sameRefreshTokenRotationReplayRequest(left, right) {
  async function encryptRefreshTokenRotationReplay(ctx, replay) {
  	return symmetricEncrypt({
  		key: ctx.context.secretConfig,
@@ -128,7 +157,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  	});
  }
  async function decryptRefreshTokenRotationReplay(ctx, value) {
-@@ -1893,6 +1937,7 @@ async function decryptRefreshTokenRotationReplay(ctx, value) {
+@@ -1893,6 +1939,7 @@ async function decryptRefreshTokenRotationReplay(ctx, value) {
  		data: value
  	});
  	const parsed = JSON.parse(decrypted);
@@ -136,7 +165,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  	if (!isRefreshTokenRotationReplay(parsed)) return;
  	return parsed;
  }
-@@ -1913,14 +1958,25 @@ async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request,
+@@ -1913,14 +1960,25 @@ async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request,
  		}) }
  	});
  }
@@ -164,7 +193,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  		ctx.context.logger.error("refresh token rotation replay failed", error);
  		return;
  	}
-@@ -2020,6 +2076,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2020,6 +2078,7 @@ async function createUserTokens(ctx, opts, params) {
  		scopes: effectiveScopes,
  		grantType,
  		sessionId,
@@ -172,7 +201,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  		resources: params.resources,
  		referenceId,
  		metadata,
-@@ -2042,7 +2099,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2042,7 +2101,7 @@ async function createUserTokens(ctx, opts, params) {
  		iat,
  		exp: refreshTokenExp,
  		sid: sessionId
@@ -181,7 +210,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
  	const responseBody = {
  		...customFields,
-@@ -2055,14 +2112,18 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2055,14 +2114,18 @@ async function createUserTokens(ctx, opts, params) {
  		scope: effectiveScopes.join(" "),
  		id_token: idToken
  	};
@@ -205,7 +234,16 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  	}
  	return ctx.json(responseBody);
  }
-@@ -2331,21 +2392,35 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2071,7 +2134,7 @@ async function checkVerificationValue(ctx, opts, code, client_id, redirect_uri,
+ 	const authorizationCodeId = await storeToken(opts.storeTokens, code, "authorization_code");
+ 	const verification = await ctx.context.internalAdapter.consumeVerificationValue(authorizationCodeId);
+ 	if (!verification) {
+-		await revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId);
++		await revokeTokensIssuedForAuthorizationCode(ctx, opts, authorizationCodeId);
+ 		throw new APIError("BAD_REQUEST", {
+ 			error_description: "invalid code",
+ 			error: "invalid_grant"
+@@ -2331,21 +2394,35 @@ async function handleRefreshTokenGrant(ctx, opts) {
  		});
  	}
  	validateClientScopes(client, requestedScopes ?? scopes);
@@ -229,8 +267,8 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
 +			// A failed bound recovery is a refused grant. Retire only this login
 +			// when it can be identified, retaining the upstream fallback for older grants.
 +			if (opts.refreshOperation && !refreshToken.rotationReplayResponse) {
-+				if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, refreshToken.authorizationCodeId);
-+				else await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++				if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, opts, refreshToken.authorizationCodeId);
++				else await invalidateRefreshFamily(ctx, opts, client_id, refreshToken.userId);
 +			}
  			throw new APIError("BAD_REQUEST", {
  				error_description: "invalid refresh token",
@@ -238,12 +276,12 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  			});
  		}
 -		await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
-+		if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, refreshToken.authorizationCodeId);
-+		else await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++		if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, opts, refreshToken.authorizationCodeId);
++		else await invalidateRefreshFamily(ctx, opts, client_id, refreshToken.userId);
  		throw new APIError("BAD_REQUEST", {
  			error_description: "invalid refresh token",
  			error: "invalid_grant"
-@@ -2358,6 +2433,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2358,6 +2435,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
  	});
  	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
  	return createUserTokens(ctx, opts, {
@@ -251,7 +289,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  		client,
  		scopes: requestedScopes ?? scopes,
  		user,
-@@ -6227,41 +6303,89 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
+@@ -6227,41 +6305,89 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
  		error_description: "token not found",
  		error: "invalid_request"
  	});
@@ -368,7 +406,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  }
  /**
  * We don't know the access token format so we try to validate it
-@@ -6339,6 +6463,11 @@ async function revokeEndpoint(ctx, opts) {
+@@ -6339,6 +6465,11 @@ async function revokeEndpoint(ctx, opts) {
  }
  //#endregion
  //#region src/schema.ts
@@ -380,7 +418,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  const schema = {
  	oauthClient: {
  		modelName: "oauthClient",
-@@ -7213,8 +7342,9 @@ const oauthProvider = (options) => {
+@@ -7213,8 +7344,9 @@ const oauthProvider = (options) => {
  					const acceptHeader = ctx.request?.headers?.get("accept")?.toLowerCase() ?? "";
  					if (!(secFetchMode === "navigate" || !secFetchMode && (acceptHeader.includes("text/html") || acceptHeader.includes("application/xhtml+xml")))) ctx.headers?.set("accept", "application/json");
  					const signedQueryIssuedAt = oauthRequest?.signedQueryIssuedAt ?? getServerContextSignedQueryIssuedAt(serverContext?.[signedQueryIssuedAtMsKey]);
@@ -392,7 +430,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  					ctx.query = searchParamsToQuery(authorizationQuery);
  					return await runOAuth2Authorize(ctx);
  				})
-@@ -7971,7 +8101,7 @@ const oauthProvider = (options) => {
+@@ -7971,7 +8103,7 @@ const oauthProvider = (options) => {
  			adminLinkClientResource: adminLinkClientResource(opts),
  			adminUnlinkClientResource: adminUnlinkClientResource(opts)
  		},
@@ -402,7 +440,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181
  			...opts.rateLimit?.token !== false ? [{
  				pathMatcher: (path) => path === "/oauth2/token",
 diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
-index dacd1eff94e7294391a77547207930793648cbf1..874c2d5c9d6104d1c5e6416b576069a5c9b11f99 100644
+index dacd1eff94e7294391a77547207930793648cbf1..467853627dab9b28fddbde92aa6f603013d98ed9 100644
 --- a/dist/oauth-m0aNFIHP.d.mts
 +++ b/dist/oauth-m0aNFIHP.d.mts
 @@ -976,6 +976,8 @@ interface OAuthClaimExtensionInput {
@@ -414,10 +452,12 @@ index dacd1eff94e7294391a77547207930793648cbf1..874c2d5c9d6104d1c5e6416b576069a5
    resources?: string[];
    /** Parsed client metadata, as returned by `parseClientMetadata`. */
    metadata?: Record<string, unknown>;
-@@ -1288,6 +1290,8 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
+@@ -1288,6 +1290,10 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
     * @default 0
     */
    refreshTokenReuseInterval?: number;
++  /** Lock matching refresh tokens in a consistent order before deleting them. */
++  deleteRefreshTokens?: (grant: { authorizationCodeId: string } | { clientId: string; userId: string }) => Promise<void>;
 +  /** Bind recovery to one operation on a JWT refresh grant. */
 +  refreshOperation?: (clientId: string, headers: Headers | undefined, scope: string | undefined) => { binding: string; seconds: number } | undefined;
    /**
