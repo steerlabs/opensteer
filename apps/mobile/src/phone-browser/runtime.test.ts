@@ -33,6 +33,7 @@ beforeEach(() => {
   state.initialize.mockReset().mockResolvedValue(undefined);
   state.dispose.mockReset().mockResolvedValue(undefined);
 });
+afterEach(() => vi.useRealTimers());
 
 function platformFixture() {
   let enrollment: ReturnType<PhoneBrowserPlatform["getEnrollment"]> = {
