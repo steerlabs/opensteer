@@ -27,7 +27,7 @@ import type { IphoneAppId } from "../platform/iphone-apps.js";
 import { useBlockActions } from "../computers/block-actions.js";
 import { color, space } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
-import { clientIssueActions } from "@opensteer/client/feedback";
+import { feedbackActions } from "@opensteer/client/feedback";
 
 import { useIphoneAppsState } from "./context.js";
 import { iphonePermissionOf, iphoneTurningOn, type IphoneAppsController } from "./controller.js";
@@ -343,7 +343,7 @@ function Unverified(props: {
           text: iphoneUnknownChange(props.view.name),
           tone: "muted",
           link: {
-            label: clientIssueActions.check,
+            label: feedbackActions.check,
             onPress: () => {
               if (!props.busy && !props.disabled) props.onCheck();
             },

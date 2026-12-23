@@ -1,4 +1,3 @@
-import type { WorkOwner } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
@@ -17,11 +16,6 @@ interface PlaceBar {
   readonly action: PlaceBarAction | null;
   /** The way out of a web page, which stands beside Tabs (`ToolbarDock`). */
   readonly leave: { readonly exit: BrowserExit; readonly onPress: () => void } | null;
-  /**
-   * Goes where the person answers what the task or connected agent in the tab asks: a task's
-   * conversation, an agent's own view. The banner's Answer.
-   */
-  readonly onAnswer: ((owner: WorkOwner) => void) | null;
   /** Opens the tab's Tabs list, from More where the bar has no room for its button. */
   readonly onShowTabs: (() => void) | null;
   /** The Tabs button, with as many tabs as the list it opens shows. */
@@ -33,17 +27,16 @@ interface PlaceBar {
 const PlaceBarContext = createContext<PlaceBar>({
   action: null,
   leave: null,
-  onAnswer: null,
   onShowTabs: null,
   tabs: null,
   verticalBar: false,
 });
 
 export function PlaceBarProvider(props: PlaceBar & { readonly children: ReactNode }): ReactNode {
-  const { action, children, leave, onAnswer, onShowTabs, tabs, verticalBar } = props;
+  const { action, children, leave, onShowTabs, tabs, verticalBar } = props;
   const value = useMemo(
-    () => ({ action, leave, onAnswer, onShowTabs, tabs, verticalBar }),
-    [action, leave, onAnswer, onShowTabs, tabs, verticalBar],
+    () => ({ action, leave, onShowTabs, tabs, verticalBar }),
+    [action, leave, onShowTabs, tabs, verticalBar],
   );
   return <PlaceBarContext.Provider value={value}>{children}</PlaceBarContext.Provider>;
 }
@@ -140,9 +133,4 @@ export function useTabsInMore(width: number | null): NativeMenuOption | null {
   const { onShowTabs } = useContext(PlaceBarContext);
   if (onShowTabs === null || width === null || width >= barWithTabs) return null;
   return { icon: "square.grid.2x2", id: "tabs", label: "Tabs", onPress: onShowTabs };
-}
-
-/** Where the banner's Answer goes, or null outside a place. */
-export function usePlaceAnswer(): ((owner: WorkOwner) => void) | null {
-  return useContext(PlaceBarContext).onAnswer;
 }

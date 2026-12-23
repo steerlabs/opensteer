@@ -54,7 +54,11 @@ describe("parseUsageLimitResetAt", () => {
 
 describe("recoveryNoteCauses", () => {
   it("covers the messages that only say a task goes on", () => {
-    expect([...recoveryNoteCauses]).toEqual(["run-recovery", usageLimitContinuationCause]);
+    expect([...recoveryNoteCauses]).toEqual([
+      "run-recovery",
+      "manual-continuation",
+      usageLimitContinuationCause,
+    ]);
   });
 });
 

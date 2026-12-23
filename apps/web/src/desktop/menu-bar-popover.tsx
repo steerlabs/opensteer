@@ -177,18 +177,6 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
         {status?.moreHomes ? <p className="menu-bar__quiet">{status.moreHomes}</p> : null}
         {status?.noHome ? <p className="menu-bar__quiet">{status.noHome}</p> : null}
       </header>
-      {status?.needsYou ? (
-        <button
-          className="menu-bar__needs-you"
-          onClick={() => {
-            const target = status.needsYou;
-            if (target) void act("needs-you", () => bridge.openNeedsYou(target.deploymentId));
-          }}
-          type="button"
-        >
-          {status.needsYou.line}
-        </button>
-      ) : null}
       {status?.rightNow.length ? (
         <section aria-labelledby="menu-bar-right-now" className="menu-bar__section">
           <h2 className="menu-bar__heading" id="menu-bar-right-now">

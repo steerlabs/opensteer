@@ -54,7 +54,6 @@ export function agentPolicy(
   kiro?: KiroSession,
 ): AcpSessionPolicy {
   return {
-    cancel: { behavior: id === "fx" ? "wait-for-prompt" : "cancel-and-kill" },
     clientCapabilities: agentClientCapabilities(id),
     clientInfo,
     eagerAuthentication: false,
@@ -138,7 +137,8 @@ export function agentHooks(
         .filter(
           (o) =>
             !o.kind.endsWith("_always") ||
-            (o.kind === "allow_always" && !request.options.some((x) => x.kind === "allow_once")),
+            (o.kind === "allow_always" &&
+              (id !== "kiro" || !request.options.some((x) => x.kind === "allow_once"))),
         )
         .map((o) => ({
           hint:
@@ -146,8 +146,18 @@ export function agentHooks(
               ? "allow-once"
               : o.kind === "reject_once"
                 ? "reject-once"
-                : "other",
-          label: o.kind === "allow_always" ? "Always allow for this agent" : o.label,
+                : o.kind === "allow_always" && id !== "kiro" && /\bsession\b/iu.test(o.label)
+                  ? "allow-for-run"
+                  : "other",
+          label:
+            o.kind !== "allow_always"
+              ? o.label
+              : id === "kiro"
+                ? "Always allow for this workspace"
+                : // The agent keeps this answer, which its own words may leave out.
+                  /\b(?:always|session)\b/iu.test(o.label)
+                  ? o.label
+                  : `Always: ${o.label}`,
           optionId: o.id,
         })),
     toolUpdates: (call) =>

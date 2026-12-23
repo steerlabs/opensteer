@@ -13,13 +13,15 @@ import {
  * words, the screen's words, never the agent's. Exhaustive over the table, like the table itself.
  */
 export const commandTitles: { readonly [K in CommandType]: string } = {
-  "thread.create": "Start a task",
+  "thread.start": "Start a task with a message",
+  "thread.create": "Open a task",
   "thread.rename": "Rename a task",
   "thread.icon.set": "Change a task's icon",
   "thread.sendMessage": "Send a message to a task",
   "thread.inputQueue.resume": "Resume a task's waiting messages",
   "thread.limitRecovery.set": "Change auto-resume after a usage limit",
   "thread.stop.recheck": "Check whether a stopped task has ended",
+  "thread.backgroundWork.stop": "Stop what a task left running",
   "thread.input.steer": "Send a waiting message now",
   "thread.input.cancel": "Cancel a waiting message",
   "thread.input.move": "Reorder a waiting message",
@@ -27,6 +29,10 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.input.lease.renew": "Keep editing a waiting message",
   "thread.input.lease.release": "Stop editing a waiting message",
   "thread.input.edit": "Change a waiting message",
+  "thread.fork": "Fork a task",
+  "thread.rewind": "Edit from here",
+  "thread.reminder": "Set a task reminder",
+  "thread.markUnread": "Mark a task unread",
   "thread.visit": "Mark a task read",
   "thread.place": "Move or pin a task in your list",
   "thread.group.set": "Move a task to a group",
@@ -61,6 +67,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "harness.install": "Install an AI engine",
   "harness.delete": "Remove an AI engine account",
   "harness.model.configure": "Change a model's settings",
+  "harness.extraModels.set": "Change an account's extra models",
   "harness.rename": "Rename an AI engine account",
   "harness.enabled.set": "Turn an AI engine account on or off",
   "harness.default.set": "Make an AI engine account the default",
@@ -198,8 +205,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
 
 /** Product words people use that are missing from the command names and titles. */
 export const commandAliases: Partial<Record<CommandType, string>> = {
-  "ui.activate": "apply preview review switch theme custom interface restore standard",
-  "ui.publish": "apply preview switch theme custom interface stage draft",
+  "ui.activate": "use this interface switch theme custom restore standard",
+  "ui.publish": "publish switch theme custom interface",
   "settings.usageLimitRecovery.set": "auto-resume usage limit recovery reset",
   "thread.limitRecovery.set": "auto-resume usage limit recovery reset",
   "execution.preferences.remember": "default model default access mode",
@@ -303,6 +310,7 @@ const pastTense: Readonly<Record<string, string>> = {
   End: "ended",
   Enter: "entered",
   Finish: "finished",
+  Fork: "forked",
   Host: "hosted",
   Install: "installed",
   Uninstall: "uninstalled",
@@ -327,6 +335,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Run: "ran",
   Save: "saved",
   Send: "sent",
+  Set: "set",
   Show: "showed",
   Share: "shared",
   Sign: "signed",
@@ -528,6 +537,12 @@ export function commandGives(
           command.allowedModels === null
             ? "Agents could use all available models again."
             : "Only the listed models and providers would be available to agents.",
+        );
+      if (command.defaultModel !== undefined)
+        changes.push(
+          command.defaultModel === null
+            ? "New tasks would start with the model you used last."
+            : `New tasks would start with ${command.defaultModel.modelSelection.modelId}.`,
         );
       return changes.join(" ") || "New tasks would use the selected model.";
     }

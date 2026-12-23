@@ -1,16 +1,20 @@
 import { createId } from "@opensteer/core";
 import { expect } from "vitest";
 import { describeStore, pendingEvent } from "./store.integration.test-support.js";
-import { withPersonalSyncRead } from "./personal-sync-store.js";
-import { NotificationStateStore } from "./notification-state.js";
+import type { UserId } from "@opensteer/core";
+import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
 
 describeStore("personal computer attention", (it) => {
   it("counts all pending Requests and finds unread published results outside the task page without mutation locks", async ({
     storeFixture: f,
   }) => {
     const task = await f.startRunFixture("attention-result");
-    const attention = () => f.store.notificationState.attention(task.userId);
-    expect(await attention()).toEqual({ needsYou: 0, unread: false });
+    const counts = (userId: UserId = task.userId) =>
+      withPersonalSyncRead(f.database, async (tx) => {
+        const { pendingRequestCount, unreadTaskCount } = await authorizedSyncState(tx, userId);
+        return { pendingRequestCount, unreadTaskCount };
+      });
+    expect(await counts()).toEqual({ pendingRequestCount: 0, unreadTaskCount: 0 });
     for (let i = 0; i < 3; i++) {
       await f.store.requests.create({
         callId: `attention-request-${i}`,
@@ -75,12 +79,7 @@ describeStore("personal computer attention", (it) => {
       .execute();
     const page = await f.store.ownerThreadPageForOwner({ ownerId: task.userId, maxItems: 1 });
     expect(page.threads.map((thread) => thread.id)).not.toContain(task.thread.id);
-    await withPersonalSyncRead(f.database, async (tx) => {
-      expect(await new NotificationStateStore(tx).attention(task.userId)).toEqual({
-        needsYou: 3,
-        unread: true,
-      });
-    });
+    expect(await counts()).toEqual({ pendingRequestCount: 3, unreadTaskCount: 1 });
     const completed = await f.database
       .selectFrom("runs")
       .select("completedAt")
@@ -91,9 +90,9 @@ describeStore("personal computer attention", (it) => {
       userId: task.userId,
       visitedAt: completed.completedAt!.toISOString(),
     });
-    expect(await attention()).toEqual({ needsYou: 3, unread: false });
+    expect(await counts()).toEqual({ pendingRequestCount: 3, unreadTaskCount: 0 });
     const stranger = await f.store.createUser("Other person");
-    await expect(f.store.notificationState.attention(stranger)).rejects.toMatchObject({
+    await expect(counts(stranger)).rejects.toMatchObject({
       code: "forbidden",
     });
   });

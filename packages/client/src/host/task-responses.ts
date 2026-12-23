@@ -97,7 +97,7 @@ function beforeSignoff(turn: Turn, reply: MessageEntry, last: Turn): boolean {
     !terminal ||
     last.answers?.length ||
     (terminal.phase && terminal.phase !== "final_answer") ||
-    !isThinReply(terminal.body, carriesResult(terminal))
+    !isThinReply(terminal.body)
   )
     return false;
   // Include intervening steps so real work breaks the link. Each run has
@@ -127,17 +127,19 @@ function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
         hasRichParts: carriesResult(entry),
       };
     case "reasoning":
-      return entry.deferredWork ? { kind: "work" } : { kind: "reasoning" };
     case "tool":
+      if (entry.deferredWork) return { kind: "work", count: entry.deferredWork.itemCount + 1 };
+      if (entry.kind === "reasoning") return { kind: "reasoning" };
       return {
         kind: "tool",
         namespace: entry.tool?.namespace,
         name: entry.tool?.name,
         stepKind: entry.step.kind,
-        deferredWork: entry.deferredWork !== undefined,
       };
-    case "node":
+    // Where the agent was, not something it did.
     case "place":
+      return { kind: "reasoning" };
+    case "node":
     case "request":
       return { kind: "work" };
   }
@@ -146,9 +148,8 @@ function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
 export function retainedTurnAnswers(
   work: readonly WorkEntry[],
   terminalId: string,
-  options: { readonly allowThinHeuristic: boolean },
 ): readonly MessageEntry[] {
-  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId, options));
+  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId));
   if (ids.size === 0) return [];
   return work.filter(
     (entry): entry is MessageEntry => entry.kind === "message" && ids.has(entry.id),

@@ -205,7 +205,7 @@ describe("layers over the window", () => {
       "popover",
       "row-tip",
       "shelf-preview",
-      "toast-layer",
+      "pop-ups",
       "watch-theater",
     ])
       expect(fixed).toContain(layer);
@@ -224,25 +224,23 @@ describe("layers over the window", () => {
   });
 
   test("finds a layer drawn outside WindowLayer, however it is reached", () => {
-    const layer = `className="toast-layer"`;
+    const layer = `className="pop-ups"`;
     expect(
-      unwrapped(`const a = () => <WindowLayer><div ${layer} /></WindowLayer>;`, "toast-layer"),
+      unwrapped(`const a = () => <WindowLayer><div ${layer} /></WindowLayer>;`, "pop-ups"),
     ).toEqual([]);
-    expect(
-      unwrapped(`const a = () => <section><div ${layer} /></section>;`, "toast-layer"),
-    ).toEqual([1]);
+    expect(unwrapped(`const a = () => <section><div ${layer} /></section>;`, "pop-ups")).toEqual([
+      1,
+    ]);
     // Through a component, or a value, every use of which is inside one.
     const through = `function Layer() { return <div ${layer} />; }
       function Shown() { const layer = <Layer />; return <WindowLayer inPlace={false}>{layer}</WindowLayer>; }`;
-    expect(unwrapped(through, "toast-layer")).toEqual([]);
+    expect(unwrapped(through, "pop-ups")).toEqual([]);
     // One use outside is enough to draw it in the app.
-    expect(unwrapped(`${through}\nfunction Bare() { return <Layer />; }`, "toast-layer")).toEqual([
+    expect(unwrapped(`${through}\nfunction Bare() { return <Layer />; }`, "pop-ups")).toEqual([1]);
+    // A component drawn only from another file is not known to be inside one.
+    expect(unwrapped(`export function Layer() { return <div ${layer} />; }`, "pop-ups")).toEqual([
       1,
     ]);
-    // A component drawn only from another file is not known to be inside one.
-    expect(
-      unwrapped(`export function Layer() { return <div ${layer} />; }`, "toast-layer"),
-    ).toEqual([1]);
   });
 });
 

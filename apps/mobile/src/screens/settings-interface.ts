@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
   interfaceChangeScope,
-  interfaceDraft,
-  interfaceReviewChoice,
+  selectableBuild,
+  interfaceChoice,
   type PersonalCommandAction,
   selectInterface,
   unwrapRpcResult,
@@ -58,12 +58,7 @@ export function useInterfaceSetting(
     happened: "the sidebar was changed",
     execute: async ({ expected, buildId }) => {
       try {
-        await selectInterface(
-          hostClient!,
-          "mobile",
-          phone.platforms?.mobile.supportsReview ? expected : undefined,
-          buildId,
-        );
+        await selectInterface(hostClient!, "mobile", expected, buildId);
       } finally {
         phone.refresh();
       }
@@ -95,7 +90,7 @@ export function useInterfaceSetting(
   }
   const requested =
     goal && goal.platform === "mobile"
-      ? interfaceReviewChoice({ platforms: phone.platforms }, goal)
+      ? interfaceChoice({ platforms: phone.platforms }, goal)
       : null;
   if (goal && !requested)
     return {
@@ -105,17 +100,12 @@ export function useInterfaceSetting(
       line,
     };
   const model = interfaceSettingModel(phone.data);
-  const draft = interfaceDraft(mobile);
-  const previous =
-    mobile.supportsReview &&
-    mobile.builds.find(
-      (build) =>
-        build.compatible &&
-        !build.draft &&
-        (!mobile.active || build.buildId === mobile.active.review?.replaces),
-    );
+  const candidateBuild = mobile.builds.find((b) => !b.used && selectableBuild(b, mobile));
+  const previous = mobile.builds.find(
+    (b) => b.buildId === mobile.restoreBuildId && selectableBuild(b, mobile),
+  );
   const pending = review?.client === hostClient && review.expected === expected ? review : null;
-  const candidate = (requested ? [requested.build] : [draft, previous]).find(
+  const candidate = (requested ? [requested.build] : [candidateBuild, previous]).find(
     (build) => build?.buildId === pending?.buildId,
   );
   const action = (label: string, onPress: () => void) => ({
@@ -126,7 +116,7 @@ export function useInterfaceSetting(
   const choose = (label: string, buildId: string | null) =>
     action(label, () => setReview({ client: hostClient, expected, buildId }));
   if (pending && (candidate || pending.buildId === null)) {
-    const sidebar = candidate?.review?.sidebar;
+    const sidebar = candidate?.sidebar;
     const source = sidebar ? "Provided by " + sidebar.plugin + " using " + sidebar.tool + ". " : "";
     const screens = (candidate?.fileCount ?? 0) > 1 ? "Includes custom screens. " : "";
     return {
@@ -140,7 +130,7 @@ export function useInterfaceSetting(
         action(
           !candidate
             ? "Use Standard on all phones"
-            : !candidate.draft
+            : candidate.used
               ? "Restore sidebar"
               : expected
                 ? "Apply update"
@@ -162,16 +152,15 @@ export function useInterfaceSetting(
       actions: [choose("Review interface", requested.build?.buildId ?? null)],
       line,
     };
-  const other = interfaceDraft(web)
-    ? " Review your desktop and web preview on a computer."
-    : web.active?.compatible === false
+  const other =
+    web.active?.compatible === false
       ? " Desktop and web are using Standard until you update them on a computer."
       : "";
   return {
     title: model.title,
     detail: model.detail + " This setting applies to all your connected phones." + other,
     actions: [
-      ...(draft ? [choose("Review phone sidebar", draft.buildId)] : []),
+      ...(candidateBuild ? [choose("Review phone sidebar", candidateBuild.buildId)] : []),
       ...(previous ? [choose("Restore previous sidebar", previous.buildId)] : []),
       ...(model.custom ? [choose("Use standard interface", null)] : []),
     ],

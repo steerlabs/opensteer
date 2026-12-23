@@ -21,6 +21,9 @@ export class MobileNotifications {
   #visible: VisibleView | null = null;
   /** Whether the open view is showing its latest activity, not older history. */
   #atLatest = false;
+  /** The Home that tells its news in the app's own pop-ups, while it is connected. */
+  #toldBy: string | null = null;
+  readonly #listeners = new Set<() => void>();
 
   constructor(options: {
     readonly intro?: NotificationsIntro;
@@ -34,7 +37,7 @@ export class MobileNotifications {
     // arrives before the handler exists is discarded by the platform, not
     // queued — and `start` has to wait for this device's storage first.
     this.#port.presentWhen((payload) =>
-      shouldPresentNotification(payload, this.#visible, this.#atLatest),
+      shouldPresentNotification(payload, this.#visible, this.#atLatest, this.#toldBy),
     );
   }
 
@@ -59,14 +62,14 @@ export class MobileNotifications {
    * it stays open, a new one about it arrives without interrupting.
    */
   enterView(visible: VisibleView): () => void {
-    this.#visible = visible;
+    this.#show(visible);
     // Where in the view they are is not known until it says so, and until then
     // an arriving alert is worth showing.
     this.#atLatest = false;
     void this.#port.clearView(visible);
     return () => {
       if (this.#visible === visible) {
-        this.#visible = null;
+        this.#show(null);
         this.#atLatest = false;
       }
     };
@@ -85,9 +88,27 @@ export class MobileNotifications {
     this.#atLatest = atLatest;
   }
 
-  /** What the person is looking at, for the presentation rule. */
-  visibleView(): VisibleView | null {
-    return this.#visible;
+  /** What the person is looking at, for the presentation rule and the app's own pop-ups. */
+  readonly visibleView = (): VisibleView | null => this.#visible;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  /** Called while the app itself tells the news of this Home, so that the system does not too. */
+  tellsItself(deploymentId: string): () => void {
+    this.#toldBy = deploymentId;
+    return () => {
+      if (this.#toldBy === deploymentId) this.#toldBy = null;
+    };
+  }
+
+  #show(visible: VisibleView | null): void {
+    this.#visible = visible;
+    for (const listener of this.#listeners) listener();
   }
 
   stop(): void {

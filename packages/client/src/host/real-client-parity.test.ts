@@ -115,8 +115,7 @@ it("fills every snapshot field the UI reads while a task works, asks and queues"
         listed: snapshot.tasks?.entries.some((entry) => entry.thread.id === thread.id),
         active: snapshot.activeTasks.some((entry) => entry.thread.id === thread.id),
         waitingRequests: snapshot.waitingRequests.length > 0,
-        attention: (snapshot.attentionSummaries?.length ?? 0) > 0,
-        needsYouCount: (snapshot.needsYouCount ?? 0) > 0,
+        pendingRequestCount: (snapshot.pendingRequestCount ?? 0) > 0,
         settings: snapshot.personalSettings !== null,
         identity: snapshot.identityConfig !== null,
         machines: snapshot.machines.length > 0,
@@ -144,8 +143,7 @@ it("fills every snapshot field the UI reads while a task works, asks and queues"
         listed: true,
         active: true,
         waitingRequests: true,
-        attention: true,
-        needsYouCount: true,
+        pendingRequestCount: true,
         settings: true,
         identity: true,
         machines: true,
@@ -436,12 +434,10 @@ it("says accounts are unknown, not absent, until the first accounts read lands",
   expect(client.getSnapshot().harnesses.length).toBeGreaterThan(0);
 });
 
-it("lists waiting Requests from the Host's pending count when the bounded attention shows none, and retries a failed read", async () => {
+it("lists waiting Requests from the Host's pending count and retries a failed read", async () => {
   const seed = new MockHostClient({ latencyMs: 0 });
   await seed.load();
   const base = seed.getSnapshot();
-  // The shell's attention prefix is full of other asks: no Request row, a positive count.
-  vi.spyOn(seed, "getSnapshot").mockReturnValue({ ...base, needsYou: null });
   const host = new MockPersonalHost(seed);
   let failures = 1;
   const listCalls: string[] = [];
@@ -462,7 +458,6 @@ it("lists waiting Requests from the Host's pending count when the bounded attent
   });
   open.push({ client, host });
   await client.load();
-  expect(client.getSnapshot().attentionSummaries ?? []).toEqual([]);
   await vi.waitFor(() => expect(failures).toBeLessThan(1), { timeout: 2_000 });
   await vi.waitFor(
     () =>

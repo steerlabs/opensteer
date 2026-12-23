@@ -1,5 +1,7 @@
+import { Platform } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { space, touchTarget } from "../theme.js";
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useNativeLayoutMetrics } from "./native-layout.js";
 import { useContentInsets } from "./pane.js";
 
@@ -19,13 +21,15 @@ export function useBarTitleWidth(trailing: number): number {
   return barTitleWidth(useBarTitleRoom(), trailing);
 }
 
-/** The bar's room for a title and whatever trails it. */
+/** The bar's room for a title and whatever trails it, after Menu or Back and iOS's Talk beside it. */
 export function useBarTitleRoom(): number {
   const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
   const metrics = useNativeLayoutMetrics();
   const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
-  return barTitleRoom(width - insets.left - insets.right, !verticalBar);
+  const voice = useVoiceAction();
+  const talk = Platform.OS === "ios" && voice !== null ? barItemWidth : 0;
+  return barTitleRoom(width - insets.left - insets.right - talk, !verticalBar);
 }
 
 /**

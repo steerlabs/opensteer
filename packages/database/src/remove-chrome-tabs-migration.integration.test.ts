@@ -129,7 +129,7 @@ async function seed(database: Kysely<DatabaseSchema>) {
         ${input.homeKey ?? null},${randomUUID()},${userId},'owner',${JSON.stringify(presentation)}::jsonb,
         '{"kind":"person.question"}',${input.agentOperation ? JSON.stringify(input.agentOperation) : null}::jsonb,
         ${input.command ? JSON.stringify(input.command) : null}::jsonb)`.execute(database);
-    // As the Request store lists a pending Request in Needs you (`refreshRequestAttention`).
+    // As the Request store lists a pending Request (`refreshRequestAttention`).
     await sql`insert into personal_attention (id,kind,request_id,thread_id,sort_at)
       values (${`request:${id}`},'request',${id},${input.threadId},now())`.execute(database);
     return id as RequestId;
@@ -241,10 +241,7 @@ async function outcome(database: Kysely<DatabaseSchema>) {
       .select(["id", "kind", "requestId", "threadId"])
       .orderBy("id")
       .execute(),
-    counts: await database
-      .selectFrom("clientSyncState")
-      .select(["pendingRequestCount", "needsYouCount"])
-      .execute(),
+    counts: await database.selectFrom("clientSyncState").select(["pendingRequestCount"]).execute(),
     tasks: await database
       .selectFrom("threads")
       .select(["id", "pendingRequestCount"])
@@ -266,7 +263,7 @@ it("ends a connected agent's Chrome ask as the release of 0153 did, once 0200 ha
 
   // As released, 0153 cancelled a session's ask through the Request store, which also projected
   // it (`refreshRequestState` and `refreshRequestAttention` at 0153): a receipt in the session's
-  // task, out of Needs you, and counted out of its task and the Home. Applied by hand after this
+  // task, no longer waiting, and counted out of its task and the Home. Applied by hand after this
   // tree's 0153, which projects it nowhere: the store as it is now cannot read a session's ask,
   // nor publish a connected agent's task on a schema as old as 0153's.
   const released = await copy();
@@ -325,7 +322,7 @@ it("ends a connected agent's Chrome ask as the release of 0153 did, once 0200 ha
   expect(upgraded.answer).toEqual([]);
   expect(upgraded.continuations).toEqual([{ requestId: own, status: "waiting" }]);
   expect(upgraded.attention).toEqual([]);
-  expect(upgraded.counts).toEqual([{ pendingRequestCount: 0, needsYouCount: 0 }]);
+  expect(upgraded.counts).toEqual([{ pendingRequestCount: 0 }]);
   // Both session tasks go; the person's own task stays, and the agent's task below one is listed.
   expect(upgraded.tasks).toEqual([{ id: ownTask, pendingRequestCount: 0, removed: false }]);
   expect(

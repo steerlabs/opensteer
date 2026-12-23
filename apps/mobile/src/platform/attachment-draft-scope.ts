@@ -24,15 +24,17 @@ export type FirstMessageAttachmentDraftScope =
     };
 
 /**
- * Local files attached to the answer of one agent's question. They are kept apart
- * from the task's message draft, and only while this app holds the answer open.
+ * Local files attached to the answer of one agent's question, or added to one waiting message
+ * while it is edited. They are kept apart from the task's message draft, and only while this app
+ * holds the answer or the edit open.
  */
-export interface AnswerAttachmentDraftScope {
-  readonly kind: "answer";
+export type HeldAttachmentDraftScope = {
   readonly deploymentId: string;
-  readonly requestId: string;
   readonly userId: string;
-}
+} & (
+  | { readonly kind: "answer"; readonly requestId: string }
+  | { readonly kind: "edit"; readonly messageId: string }
+);
 
 export type LocalAttachmentDraftScope =
-  AttachmentDraftScope | FirstMessageAttachmentDraftScope | AnswerAttachmentDraftScope;
+  AttachmentDraftScope | FirstMessageAttachmentDraftScope | HeldAttachmentDraftScope;

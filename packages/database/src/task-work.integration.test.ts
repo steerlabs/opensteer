@@ -55,7 +55,7 @@ async function startTrigger(
 }
 
 describeStore("Task work", (it) => {
-  it("publishes an idle trigger anchor as its delegated subtree works, stalls, asks and settles", async ({
+  it("publishes an idle trigger anchor as its delegated subtree works, reports a stop, asks and settles", async ({
     storeFixture,
   }) => {
     const { database, store, createRunFixture, createTaskForOwner } = storeFixture;
@@ -106,9 +106,8 @@ describeStore("Task work", (it) => {
       expect(cut.tasks.find(({ id }) => id === f.threadId)?.work).toEqual(work);
       expect(cut.recentTaskIds).not.toContain(f.threadId);
     };
-    const stalled = { ...idleTaskWork.tasks, stalled: 1 };
     const working = { ...idleTaskWork.tasks, working: 1 };
-    const needsYou = { ...idleTaskWork.tasks, needsYou: 1 };
+    const asking = { ...idleTaskWork.tasks, needsYou: 1 };
     await checkWork(working);
     expect((await expectPublishedTaskWork(database, childId))?.phase).toBe("queued");
 
@@ -168,8 +167,20 @@ describeStore("Task work", (it) => {
       ).revision;
     const revision = await anchorRevision();
     await grandchildEvent({ type: "run.interrupted", data: { status: "interrupted" } });
-    await checkWork(stalled);
-    expect((await expectPublishedTaskWork(database, childId))?.tasks).toEqual(stalled);
+    // The stopped Run owes its parent a result until the return is delivered.
+    expect(
+      await database
+        .selectFrom("delegations")
+        .select(["status", "resultStatus", "resultText"])
+        .where("id", "=", grandchild.assignment.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      status: "cancelled",
+      resultStatus: "pending",
+      resultText: "The task was stopped.",
+    });
+    await checkWork(working);
+    expect((await expectPublishedTaskWork(database, childId))?.tasks).toEqual(working);
     expect(await anchorRevision()).toBe(revision);
 
     const next = await store.enqueueThreadInput({
@@ -200,18 +211,28 @@ describeStore("Task work", (it) => {
         ],
       },
     });
-    await checkWork(needsYou);
-    await store.cancelAssignment({
-      assignmentId: grandchild.assignment.id,
-      requestedBy: f.userId,
-      idempotencyKey: "cancel-stalled-grandchild",
-    });
-    await checkWork(needsYou);
+    await checkWork(asking);
+    await store.drainAssignmentReturn(grandchild.assignment.id);
+    expect((await expectPublishedTaskWork(database, childId))?.tasks).toEqual(idleTaskWork.tasks);
+    await checkWork(asking);
     await commitPersonalMutation(database, (tx) =>
       cancelPending(tx, { reason: "run-ended", requestIds: [request.id], resolvedAt: new Date() }),
     );
     await checkWork(working);
     await nextEvent({ type: "run.completed", data: { status: "completed" } });
+    // No Runner accepted the stop notice mid-reply. Its queued Run still owes the child that input.
+    await checkWork(working);
+    expect((await expectPublishedTaskWork(database, childId))?.phase).toBe("queued");
+    const queued = await database
+      .selectFrom("runs")
+      .innerJoin("delegations", "delegations.resultMessageId", "runs.seedInputId")
+      .select("runs.id")
+      .where("runs.threadId", "=", childId)
+      .where("runs.status", "=", "queued")
+      .where("delegations.id", "=", grandchild.assignment.id)
+      .executeTakeFirstOrThrow();
+    const returned = await start(queued.id, childId);
+    await returned({ type: "run.completed", data: { status: "completed" } });
     await checkWork(working);
     expect((await expectPublishedTaskWork(database, childId))?.phase).toBe("none");
     await store.drainAssignmentReturn(child.assignment.id);

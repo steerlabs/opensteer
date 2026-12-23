@@ -57,7 +57,6 @@ export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
           </AppText>
           <AppText
             role="secondary"
-            style={agent.standing === "needs-you" && !failed ? styles.needsYou : null}
             tone={failed ? "danger" : agent.standing === "acting" ? "soft" : "muted"}
           >
             {said}
@@ -181,7 +180,6 @@ function TaskStop(props: {
 }
 
 const styles = StyleSheet.create({
-  needsYou: { color: color.amber },
   // The row's own press and its Stop, side by side; the press is the whole row up to Stop.
   open: {
     alignItems: "center",

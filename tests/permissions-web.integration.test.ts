@@ -772,7 +772,7 @@ it("keeps connected agents inside their selection and asks separately about chan
   const one = async () => {
     const first = await waitForValue(async () => (await waiting())[0]?.request, 20000);
     expect(await waiting()).toHaveLength(1);
-    await open("/?needs-you=" + first.id);
+    await open("/?ask=" + first.id);
     return first;
   };
   helper.answer = () => ({ id: "R1" });
@@ -999,7 +999,7 @@ it("answers a waiting account card after restarting the Home process", async (ct
     20000,
   );
   const card = async (name: string) => {
-    await open("/?needs-you=" + request.id);
+    await open("/?ask=" + request.id);
     await both((p) => button(p, "Always allow").waitFor());
     await shot(name);
   };

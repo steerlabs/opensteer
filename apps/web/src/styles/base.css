@@ -894,59 +894,11 @@ html[data-page-hidden="true"] *::after {
   background: var(--amber);
 }
 
-.notice {
-  display: flex;
-  gap: var(--space-10);
-  align-items: flex-start;
-  padding: var(--space-12) var(--space-14);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--rim-plate);
-  background: var(--sheen) var(--fill-plate);
-  box-shadow: var(--edge-plate);
-  font-size: var(--text-lg);
-  color: var(--text-soft);
-}
-
-.notice > svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  margin-top: 1px;
-}
-
-.notice > div {
-  flex: 1;
-  min-width: 0;
-}
-
-.notice > .btn {
-  flex: none;
-  margin-left: auto;
-}
-
 /* Default icon footprint; denser contexts override via their own selectors. */
 svg.icon {
   width: 16px;
   height: 16px;
   flex: none;
-}
-
-.notice--error {
-  border-color: var(--red-line);
-  color: var(--red-text);
-  background-color: var(--red-wash);
-}
-
-.notice--warn {
-  border-color: var(--amber-line);
-  color: var(--amber-text);
-  background-color: var(--amber-wash);
-}
-
-.notice--accent {
-  border-color: var(--ember-line);
-  color: var(--ember-bright);
-  background-color: var(--ember-wash);
 }
 
 @media (prefers-reduced-motion: reduce) {

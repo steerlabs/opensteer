@@ -11,6 +11,7 @@ import {
   hostMessageOutbox,
   mutationIdempotencyKey,
   stageAttachment,
+  startedTask,
   taskList,
   type ExecutionSelection,
   type HostClient,
@@ -20,10 +21,12 @@ import {
   type ArtifactContentPart,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import { sendMessageCommand, storageUnavailable } from "../../host/message-outbox.js";
-import type { ShellContext } from "../app-shell.js";
+import {
+  sendMessageCommand,
+  startTaskCommand,
+  storageUnavailable,
+} from "../../host/message-outbox.js";
 import { artifactPart } from "../attachments/attachment-parts.js";
-import { composerDraftKey, composerDrafts } from "../composer-drafts.js";
 
 /** A frozen area (an image) or explicitly confirmed text, local until Send. */
 export type Picked = PointSelection<Blob>;
@@ -35,10 +38,8 @@ export type Destination =
 /** One local draft, including the reservation keys for a retry. A pick itself
  * opens no task, changes no regular draft, and makes no attachment request. */
 export function pointDraft(client: HostClient, scope: ClientScope) {
-  const draftId = crypto.randomUUID();
   const reservations = new Map<string, string>();
   const attempts = new Map<string, string>();
-  let saved = false;
   let sending = false;
   const controller = new AbortController();
   const { signal } = controller;
@@ -73,9 +74,6 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
   }
 
   return {
-    get savedDraftId() {
-      return saved ? draftId : null;
-    },
     dispose() {
       controller.abort();
       if (!sending) discard();
@@ -83,17 +81,17 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
     /**
      * Sends the picks with the question. Selected text travels as attributed
      * Markdown quotes ahead of it, and each pick's source as a place reference
-     * the agent may use or ignore; only pictures are uploaded.
+     * the agent may use or ignore; only pictures are uploaded. Resolves with the task, or null
+     * for a new one this device still holds: offline, or refused.
      */
     async send(
       picks: readonly Picked[],
       question: string,
       to: Destination,
-      start: ShellContext["createThreadAndSend"],
-    ): Promise<string> {
+    ): Promise<string | null> {
       const outbox = hostMessageOutbox(client);
       if (!outbox) throw storageUnavailable();
-      if (sending || saved) throw new Error("This selection has already been submitted.");
+      if (sending) throw new Error("This selection has already been submitted.");
       sending = true;
       const unsubscribe = client.connection.subscribe(() => {
         if (clientScopeKey(client.connection.getSnapshot().scope) !== clientScopeKey(scope))
@@ -122,56 +120,16 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
         const idempotencyKey = attempts.get(request) ?? mutationIdempotencyKey("message");
         attempts.set(request, idempotencyKey);
         const message = { body, places, attachments, idempotencyKey };
-        if ("threadId" in to) {
-          // This is an independent message. Preserve any unsent reply in the task.
-          await outbox.enqueue(sendMessageCommand(to.threadId, message), {
-            expectedLogin: scope,
-            assertCurrent,
-          });
-          for (const pick of picks) reservations.delete(pick.id);
-          return to.threadId;
-        }
-
-        // After Send, a new task uses the same recoverable draft and journal as
-        // Home. A lost create reply resumes there with the original creation key.
-        const draftKey = composerDraftKey(
-          { deploymentId: scope.deploymentId, userId: scope.viewerId },
-          { kind: "task", draftId },
-        );
-        const submitted = await composerDrafts.transaction((store) => {
-          assertCurrent();
-          if (
-            !store.update(draftKey, {
-              text: body,
-              places,
-              files: attachments.map((part, i) => ({
-                mediaType: part.mediaType,
-                name: part.name,
-                sizeBytes: images[i]!.image.size,
-                part,
-              })),
-            })
-          )
-            throw storageUnavailable();
-          return store.durableDraft(draftKey);
-        });
-        if (!submitted?.revision) throw storageUnavailable();
-        saved = true;
+        // This is an independent message. Preserve any unsent reply in the task.
+        const command =
+          "threadId" in to
+            ? sendMessageCommand(to.threadId, message)
+            : startTaskCommand(message, to);
+        await outbox.enqueue(command, { expectedLogin: scope, assertCurrent });
         for (const pick of picks) reservations.delete(pick.id);
-        assertCurrent();
-        const thread = await start(message, to.selection, to.accessMode, {
-          draftKey,
-          draftRevision: submitted.revision,
-          confirmLegacy: false,
-          scope,
-        });
-        await composerDrafts.finishTaskStart(
-          draftKey,
-          thread.draftGeneration,
-          submitted,
-          thread.preserveDraft,
-        );
-        return thread.id;
+        return "threadId" in to
+          ? to.threadId
+          : await startedTask(outbox, client.connection, idempotencyKey);
       } finally {
         unsubscribe();
         sending = false;

@@ -215,6 +215,31 @@ describe("Codex app-server harness", () => {
     }
   });
 
+  it.each(["fork-exact", "fork-ignored"])(
+    "checks the native fork boundary: %s",
+    async (scenario) => {
+      const fixture = await setup(scenario, { serverArguments: ["--unique-threads"] });
+      try {
+        const session = await fixture.adapter.startSession({
+          ...fixture.context,
+          nativeFork: { reference: "source", turnId: "kept" },
+        });
+        expect(session.providerSessionReference === "codex-copy").toBe(scenario === "fork-exact");
+        const frames = await fixture.capture();
+        expect(frames.find((frame) => frame.method === "thread/fork")?.params).toMatchObject({
+          threadId: "source",
+          lastTurnId: "kept",
+        });
+        expect(frames.some((frame) => frame.method === "thread/start")).toBe(
+          scenario === "fork-ignored",
+        );
+        await session.stop();
+      } finally {
+        await fixture.adapter.close();
+      }
+    },
+  );
+
   it("ends the call when Codex never returns an SDP answer", async () => {
     const fixture = await setup("voice-no-answer", { startupTimeoutMs: 500 });
     const lifetime = new AbortController();
@@ -1812,6 +1837,10 @@ describe("Codex app-server harness", () => {
     await observer.done;
 
     expect(observer.error).toBeUndefined();
+    expect(observer.events.find((event) => event.type === "tool.completed")?.data.output).toEqual({
+      exitCode: 0,
+      text: "tests passed",
+    });
     expect(normalizedTypes(observer.events)).toEqual([
       "run.started",
       "tool.started",
@@ -1862,7 +1891,7 @@ describe("Codex app-server harness", () => {
           optOutNotificationMethods: ["turn/diff/updated"],
           requestAttestation: false,
         },
-        clientInfo: { name: "opensteer" },
+        clientInfo: { name: "Opensteer" },
       },
     });
     expect(captured.find((message) => message.method === "initialized")).toBeDefined();
@@ -2010,6 +2039,7 @@ describe("Codex app-server harness", () => {
       data: {
         callId: "large-command-1",
         output: {
+          exitCode: 7,
           text: expect.stringMatching(/^HEAD-[\s\S]*bytes omitted[\s\S]*-TAIL$/u),
           truncation: { originalBytes: 1_100_010 },
         },
@@ -3632,6 +3662,7 @@ describe("Codex app-server harness", () => {
     await session.execute(fixture.turn("Crash with a large stderr stream"));
     const failed = await observer.waitFor("run.failed");
     expect(failed.data.message).toContain("code 18");
+    expect(failed.data.ownerMessage).toMatch(/code 18.*try.*again/iu);
     expect(failed.data.message).not.toContain("-TAIL");
     expect(failed.data.message).not.toContain("HEAD-");
     await observer.done;
@@ -4778,7 +4809,7 @@ describe("one Codex app-server per account", () => {
     }
   });
 
-  it("treats requestUserInput with an empty options array as open text", async () => {
+  it("accepts an expiring requestUserInput with empty options as open text", async () => {
     const fixture = await setup("empty-options-input");
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
@@ -5863,7 +5894,10 @@ describe("Codex provider retry visibility and budget", () => {
   });
 
   it("refuses warm reuse when the root fails with serverOverloaded and a child is still running", async () => {
-    const fixture = await setup("background-children", { serverArguments: ["--root-overloaded"] });
+    const fixture = await setup("background-children", {
+      serverArguments: ["--root-overloaded"],
+      retryBudgetMs: 100,
+    });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     try {
@@ -6546,4 +6580,153 @@ describe("CodexHarnessDriver.tryPrepareFast marker verification", () => {
     // Because the executable changed during initializeCodexHome(), marker must NOT certify it.
     await expect(driver.tryPrepareFast(context)).resolves.toBe(false);
   });
+});
+
+it.each(["capacity", "late-interrupt"])(
+  "continues %s without repeating the prompt",
+  async (scenario) => {
+    const fixture = await setup(scenario);
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(fixture.turn("Only once"));
+      await observer.waitFor("run.completed");
+      const starts = (await fixture.capture()).filter((e) => e.method === "turn/start");
+      expect(starts).toHaveLength(2);
+      expect(starts[1]?.params).toMatchObject({ input: [], summary: "auto" });
+      expect(observer.events.find((e) => e.type === "run.retry")?.data).toMatchObject({
+        attempt: 1,
+        maxAttempts: scenario === "capacity" ? 5 : 2,
+        retryDelayMs: 2000,
+      });
+    } finally {
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  },
+);
+
+it("reports a late command and its output without holding the Run", async () => {
+  const fixture = await setup("live-background-command", { serverArguments: ["--late-exit"] });
+  const work: unknown[] = [];
+  const session = await fixture.adapter.startSession({
+    ...fixture.context,
+    onBackgroundWork: (e) => work.push(e),
+  });
+  const observer = observe(session.events);
+  try {
+    await session.execute(fixture.turn("Start"));
+    await observer.waitFor("run.completed");
+    expect(await session.releaseForReuse!()).toBe(true);
+    expect(work[0]).toMatchObject({ type: "running", label: "sleep 60" });
+    await vi.waitFor(() =>
+      expect(work.at(-1)).toMatchObject({
+        type: "ended",
+        outcome: "completed",
+        wake: expect.stringContaining("later"),
+      }),
+    );
+    expect(work[1]).toMatchObject({ output: "later" });
+    expect(observer.events.at(-1)?.type).toBe("run.completed");
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
+it("uses native manual compaction and emits progress", async () => {
+  const fixture = await setup("normal");
+  const session = await fixture.adapter.startSession(fixture.context);
+  const observer = observe(session.events);
+  try {
+    await session.execute(fixture.turn("/compact"));
+    await observer.waitFor("run.completed");
+    const methods = (await fixture.capture()).map((e) => e.method);
+    expect(methods).toContain("thread/compact/start");
+    expect(methods).not.toContain("turn/start");
+    expect(observer.events.filter((e) => e.type === "run.compaction").map((e) => e.data)).toEqual([
+      { reason: "manual", status: "running" },
+      { reason: "manual", status: "created" },
+    ]);
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
+it("runs a skill named with a slash as Codex names it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-skill-"));
+  temporaryDirectories.push(directory);
+  const skill = join(directory, "SKILL.md");
+  await writeFile(skill, "Test");
+  const fixture = await setup("transcript", {
+    environmentOverrides: { FAKE_CODEX_AMBIENT_SKILL_PATH: skill },
+  });
+  const session = await fixture.adapter.startSession(fixture.context);
+  const observer = observe(session.events);
+  try {
+    await session.execute(fixture.turn("/test the login page"));
+    await observer.waitFor("run.completed");
+    const start = (await fixture.capture()).find((e) => e.method === "turn/start");
+    expect(JSON.stringify(start!.params)).toContain("$test the login page");
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
+it("places a slash input first and projects plan and diagnostic notifications", async () => {
+  const fixture = await setup("transcript", { serverArguments: ["--token-usage"] });
+  const session = await fixture.adapter.startSession(fixture.context);
+  const observer = observe(session.events);
+  try {
+    await session.execute(fixture.turn("/unknown  example"));
+    await observer.waitFor("run.completed");
+    expect(observer.events.find((e) => e.type === "run.context-measured")?.data.usedTokens).toBe(
+      15446,
+    );
+    expect(observer.events.filter((e) => e.type === "run.compaction").map((e) => e.data)).toEqual([
+      { reason: "automatic", status: "running" },
+      { reason: "automatic", status: "created" },
+    ]);
+    const start = (await fixture.capture()).find((e) => e.method === "turn/start");
+    expect((start!.params as { input: unknown[] }).input[0]).toMatchObject({
+      text: "/unknown  example",
+    });
+    for (const line of ["Test", "Warning text", "Stopped by hook", "Review reason", "Login needed"])
+      expect(JSON.stringify(observer.events)).toContain(line);
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
+it("lists commands and skills and refreshes the ChatGPT model list after the cache changes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-refresh-"));
+  temporaryDirectories.push(directory);
+  const capturePath = join(directory, "capture.jsonl");
+  const skill = join(directory, "SKILL.md");
+  await writeFile(skill, "Test");
+  const result = await new CodexHarnessDriver({ launch: fakeLaunch("refresh-models") }).inspect?.({
+    config: {},
+    environment: stringEnvironment({
+      ...process.env,
+      CODEX_HOME: directory,
+      FAKE_CODEX_CAPTURE_PATH: capturePath,
+      FAKE_CODEX_AMBIENT_SKILL_PATH: skill,
+    }),
+    providerState: testProviderState(directory, "ambient"),
+    signal: new AbortController().signal,
+    sourceId: "openai",
+    workingDirectory: directory,
+  });
+  expect(result).toMatchObject({
+    status: "ready",
+    commands: [
+      { kind: "command", name: "compact" },
+      { kind: "skill", name: "test" },
+    ],
+  });
+  const frames = parseCaptureJsonl<JsonRecord>(await readFile(capturePath, "utf8"));
+  expect(frames.filter((frame) => frame.method === "model/list")).toHaveLength(2);
 });

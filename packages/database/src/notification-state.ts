@@ -28,10 +28,11 @@ export class NotificationStateStore {
   constructor(database: Kysely<DatabaseSchema>) {
     this.#database = database;
   }
+  /** How much waits for the person here, for an app that shows another Home. */
   attention(userId: UserId): Promise<{ needsYou: number; unread: boolean }> {
     return withPersonalSyncRead(this.#database, async (transaction) => {
-      const { needsYouCount, unreadTaskCount } = await authorizedSyncState(transaction, userId);
-      return { needsYou: needsYouCount, unread: unreadTaskCount > 0 };
+      const state = await authorizedSyncState(transaction, userId);
+      return { needsYou: state.pendingRequestCount, unread: state.unreadTaskCount > 0 };
     });
   }
   async visitPage(input: {

@@ -91,7 +91,7 @@ async function readWork(
   threadIds: readonly ThreadId[],
   subtreeIds: readonly ThreadId[],
   visible: (id: string) => RawBuilder<boolean>,
-  needsYou = sql<boolean>`t.pending_request_count > 0`,
+  asking = sql<boolean>`t.pending_request_count > 0`,
 ): Promise<Map<ThreadId, TaskWork>> {
   if (!threadIds.length && !subtreeIds.length) return new Map();
   const { rows } = await sql<WorkRow>`
@@ -132,7 +132,7 @@ async function readWork(
     ),
     activity as (
       select s.parent_id, s.child_id,
-        bool_or(${needsYou}) as needs_you,
+        bool_or(${asking}) as asking,
         bool_or(t.status in ('running','waiting') or exists (
           select 1 from delegations d
           where d.parent_thread_id = s.id and ${outstandingDelegation("d")}
@@ -146,7 +146,7 @@ async function readWork(
       select d.parent_thread_id,
         array_agg(case
           when d.owed then 'working'
-          when a.needs_you then 'needsYou'
+          when a.asking then 'needsYou'
           when a.working then 'working'
           else 'stalled' end) as classifications
       from direct d

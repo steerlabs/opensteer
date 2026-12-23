@@ -453,13 +453,6 @@ function diffCuts(previous: Snapshot, next: Snapshot, sequence: string): Change[
       (row) => ({ ...address(row.threadId), entityKind: "visit", operation: "upsert", value: row }),
       "visit",
     );
-    rows(
-      previous.attention,
-      next.attention,
-      ({ id }) => id,
-      (row) => ({ ...address(row.id), entityKind: "attention", operation: "upsert", value: row }),
-      "attention",
-    );
     if (
       next.mainComputer &&
       JSON.stringify(previous.mainComputer) !== JSON.stringify(next.mainComputer)

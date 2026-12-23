@@ -11,6 +11,7 @@ import {
 import { offInMacos, type HostClient } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { waitingForMacos } from "./device-access.js";
+import { InlineFailure, Notice as NoticeBox } from "../notice.js";
 
 const accessConflictNotice = "This changed on another device. The page shows what’s set now.";
 
@@ -238,12 +239,9 @@ export function DeviceCapabilitiesSection({
 }
 
 export function DeviceAccessNotice({ notice }: { readonly notice: Notice }) {
-  return (
-    <p
-      className={notice.conflict ? "notice device-uses__notice" : "notice notice--error"}
-      role={notice.conflict ? "status" : "alert"}
-    >
-      {notice.text}
-    </p>
+  return notice.conflict ? (
+    <NoticeBox live>{notice.text}</NoticeBox>
+  ) : (
+    <InlineFailure>{notice.text}</InlineFailure>
   );
 }

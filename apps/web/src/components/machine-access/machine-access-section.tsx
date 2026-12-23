@@ -33,6 +33,7 @@ import {
   reduceMachineAccessEditor,
 } from "./machine-access-editor.js";
 import { MachineAccessHistory } from "./machine-access-history.js";
+import { InlineFailure, Notice } from "../notice.js";
 
 const foldersCopy =
   "Agents can read, and if you allow it write, only the folders listed here. Nothing else on disk unless commands are allowed.";
@@ -258,9 +259,9 @@ export function MachineAccessSection({
   const headingId = `machine-access-${machineId}`;
   const whoId = `machine-access-who-${machineId}`;
   const issueNotices = issues.map((issue) => (
-    <p className="notice notice--warn" key={issue}>
+    <Notice key={issue} tone="caution">
       {issue}
-    </p>
+    </Notice>
   ));
 
   return (
@@ -504,7 +505,7 @@ export function MachineAccessSection({
               </div>
             ) : null}
             {conflict ? (
-              <div className="notice notice--warn" role="alert">
+              <Notice live tone="caution">
                 <div>
                   <span>{machineAccessConflictMessage}</span>
                   <span className="field__hint"> {machineAccessReloadHint}</span>
@@ -512,13 +513,9 @@ export function MachineAccessSection({
                 <button className="btn btn--small" onClick={() => void reload()} type="button">
                   Reload
                 </button>
-              </div>
+              </Notice>
             ) : null}
-            {error ? (
-              <p className="notice notice--error" role="alert">
-                {error}
-              </p>
-            ) : null}
+            {error ? <InlineFailure>{error}</InlineFailure> : null}
           </fieldset>
         </form>
       ) : (

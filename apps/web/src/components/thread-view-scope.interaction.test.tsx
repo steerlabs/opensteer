@@ -192,10 +192,10 @@ describe("what does not concern the open task", () => {
       await drawsDuring(() =>
         fixture.publish((snapshot) => ({
           ...snapshot,
-          needsYouCount: (snapshot.needsYouCount ?? 0) + 3,
+          pendingRequestCount: (snapshot.pendingRequestCount ?? 0) + 3,
         })),
       ),
-      "how many tasks need the reader",
+      "how many questions wait",
     ).toEqual(untouched);
   });
 });
@@ -457,11 +457,11 @@ describe("what the open task shows of itself", () => {
     await click(title);
     const computer = element(".conversation-menu .picker__info");
     expect(computer.textContent).toBe("Runs on Mac mini");
-    expect(computer.getAttribute("title")).toBe("Mac mini · Offline");
+    expect(computer.getAttribute("title")).toBe("Mac mini · Asleep");
     act(() => fixture.source.setEnvironmentConnected(environmentId, true));
     await until("the computer never reconnected", () => {
       expect(document.querySelector(".thread__connection-label")).toBeNull();
-      expect(computer.getAttribute("title")).toBe("Mac mini · Home · Online");
+      expect(computer.getAttribute("title")).toBe("Mac mini · Home · Awake");
     });
     await click(title);
     expect(document.querySelector("[data-composer-input]")).not.toBeNull();

@@ -89,8 +89,8 @@
        plate  — lit fill, rim and top light: buttons, cards, bubbles, fields,
                 selection. Most things.
        float  — a plate that sits over content: composer, menus, popovers,
-                toasts, dialogs. The only material with a shadow. Floats
-                that never hold another float — menus, popovers, toasts,
+                pop-ups, dialogs. The only material with a shadow. Floats
+                that never hold another float — menus, popovers, pop-ups,
                 result lists — are glass where the person allows it; a
                 blurred element is the backdrop for everything inside it,
                 so a menu opened inside a glass composer would blur nothing
@@ -278,7 +278,7 @@
   --layer-panel: 45;
   --layer-dialog: 60;
   --layer-popover: 70;
-  --layer-toast: 80;
+  --layer-pop-up: 80;
 
   /* ---- Layout measures ---- */
   --sidebar-width: 288px;

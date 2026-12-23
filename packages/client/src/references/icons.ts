@@ -40,7 +40,7 @@ export function referenceIcon(kind: ReferenceKind): ReferenceIconName {
 }
 
 export function fileIcon(path: string): ReferenceIconName {
-  return imagePath.test(path) ? "image" : "file";
+  return path.endsWith("/") ? "folder" : imagePath.test(path) ? "image" : "file";
 }
 
 /** The icon for wherever a link goes; anything that is not a chip is a link. */

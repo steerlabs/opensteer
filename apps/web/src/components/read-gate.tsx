@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { agentWords } from "@opensteer/client/host";
-import { Icon } from "./icon.js";
+import { InlineFailure } from "./notice.js";
 
 const ReadFailed = createContext(false);
 
@@ -31,13 +31,12 @@ export function ReadGate({
   return (
     <ReadFailed.Provider value={failed}>
       {failed ? (
-        <p className="notice notice--error" role="alert">
-          <Icon name="alert-circle" />
+        <InlineFailure>
           <span>{message}</span>{" "}
           <button className="btn btn--small" onClick={onRetry} type="button">
             {agentWords("common.tryAgain")}
           </button>
-        </p>
+        </InlineFailure>
       ) : null}
       <fieldset className="read-gate" disabled={failed}>
         {children}

@@ -28,7 +28,7 @@ new calls until you select **Resume**. **Disconnect** ends the connection.
    read to get current values.
 2. Send the command with `opensteer_command`. If the result is `pending`,
    keep the `requestId`. The agent can share the returned Opensteer link,
-   explain the request or keep working. You can also open it in **Needs you**.
+   explain the request or keep working. You can also open it on the agent’s own page.
 3. Check `waitingFor`. With `approval`, you can allow or decline the proposed
    change. With `person-action`, you complete a step such as signing in to
    the named account. An answer to `ask_person` never grants permission.

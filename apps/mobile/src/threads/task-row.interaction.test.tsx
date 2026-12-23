@@ -28,6 +28,7 @@ const harness = vi.hoisted(() => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 type Children = { readonly children?: ReactNode };
+vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AccessibilityInfo: { announceForAccessibility: vi.fn(), setAccessibilityFocus: vi.fn() },
@@ -147,6 +148,7 @@ vi.mock("react-native-svg", async () => {
     Stop: element("stop"),
   };
 });
+vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
@@ -305,23 +307,21 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
         onSetDone={move}
       />,
     );
-  for (const tone of ["needs-you", "working", "waiting", "failed", "finished"] as const) {
+  for (const tone of ["asking", "working", "waiting", "failed", "finished"] as const) {
     const view = draw(tone, true);
     expect(view.querySelector("svg")?.getAttribute("color")).toBe(markColorPaint.teal.glyph);
     expect(view.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(view.querySelector('[data-style*="backgroundColor"]')).not.toBeNull();
     expect(view.querySelector('button[aria-label*="Tokyo flights"]')).not.toBeNull();
-    expect(view.textContent).not.toContain("Needs you");
+    expect(view.textContent).not.toContain("Asking");
     expect(view.textContent).toContain(
-      tone === "needs-you"
-        ? original.line
-        : tone === "failed"
-          ? "Couldn't finish"
-          : tone === "waiting"
-            ? "Waiting"
-            : tone === "finished"
-              ? "2:14 PM"
-              : "Tokyo flights",
+      tone === "failed"
+        ? "Couldn't finish"
+        : tone === "waiting"
+          ? "Waiting"
+          : tone === "finished"
+            ? "2:14 PM"
+            : "Tokyo flights",
     );
     expect(view.querySelector("[data-spinner]") !== null).toBe(tone === "working");
   }
@@ -339,9 +339,9 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
   expect(state(true)).toBe(1);
   // An unsent reply sits beside the asking dot; it never takes its place.
   const penned = render(
-    <TaskRowState live drafted row={{ ...original, tone: "needs-you" }} shelf="open" time={null} />,
+    <TaskRowState live drafted row={{ ...original, tone: "asking" }} shelf="open" time={null} />,
   );
-  expect(penned.textContent).not.toContain("Needs you");
+  expect(penned.textContent).not.toContain("Asking");
   expect(penned.querySelector(`[data-style*='${color.amber}']`)).not.toBeNull();
   expect(penned.querySelector('[data-symbol="pencil"]')).not.toBeNull();
   // The mark and title step back exactly when the task list calls the row quiet.
@@ -406,8 +406,8 @@ it("warms on press-in and keeps the menu row mounted when the measured list resi
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(task.threadId);
 });
 
-it("says what an asking task asks, in amber under its bold title, and never Needs you", () => {
-  const original = { ...row(), tone: "needs-you" as const, unread: false };
+it("marks an asking task with one dot, and leaves its question to the task", () => {
+  const original = { ...row(), tone: "asking" as const, unread: false };
   const draw = (ask: string | null, line = original.line) =>
     render(
       <TaskRowView
@@ -423,11 +423,8 @@ it("says what an asking task asks, in amber under its bold title, and never Need
       />,
     );
   const asked = draw("Pick a room: King $212 or Twin $189?");
-  const words = [...asked.querySelectorAll("span")].find(
-    (span) => span.textContent === "Pick a room: King $212 or Twin $189?",
-  )!;
-  expect(words.dataset.style).toContain(color.amber);
-  expect(asked.textContent).not.toContain("Needs you");
+  expect(asked.textContent).not.toContain("Pick a room");
+  expect(asked.textContent).not.toContain("Asking");
   expect(
     asked.querySelector(`[data-style*='${color.amber}'][data-style*='height']`),
   ).not.toBeNull();
@@ -438,11 +435,11 @@ it("says what an asking task asks, in amber under its bold title, and never Need
   expect(title.dataset.style).toContain('"fontWeight":"600"');
   const label = () => asked.querySelector("button")!.getAttribute("aria-label")!;
   expect(label()).toBe("Tokyo flights, asks: Pick a room: King $212 or Twin $189?");
-  expect(label()).not.toMatch(/needs you/iu);
-  // With no ask from its caller, the row says its own line; with none, that it waits.
-  expect(draw(null, "Which hotel?").textContent).toContain("Which hotel?");
+  expect(label()).not.toMatch(/asking/iu);
+  // With no ask from its caller, a screen reader hears its own line; with none, that it waits.
+  draw(null, "Which hotel?");
   expect(label()).toBe("Tokyo flights, asks: Which hotel?");
-  expect(draw(null, "").textContent).toContain("Waiting for your answer");
+  draw(null, "");
   expect(label()).toBe("Tokyo flights, waiting for your answer");
 });
 
@@ -494,12 +491,10 @@ it("draws a plain row: the title at reading size with one mark of state and no o
   expect(mark()!.querySelector("[data-spinner]")).not.toBeNull();
   expect(texts()).toHaveLength(1);
 
-  // Asking: an amber dot, and what it asks in one muted line, never amber words.
-  draw({ ...base, tone: "needs-you" }, { ask: "Pick a room: King $212 or Twin $189?" });
+  // Asking: an amber dot. What it asks is in the task, and read out.
+  draw({ ...base, tone: "asking" }, { ask: "Pick a room: King $212 or Twin $189?" });
   expect(mark()!.innerHTML).toContain(color.amber);
-  const ask = texts().find((span) => span.textContent === "Pick a room: King $212 or Twin $189?")!;
-  expect(ask).toBeTruthy();
-  expect(ask.dataset.style ?? "").not.toContain(color.amber);
+  expect(texts().map((span) => span.textContent)).toEqual(["Tokyo flights"]);
   expect(title().dataset.style).toContain(color.text);
   expect(title().dataset.style).not.toContain("fontWeight");
   expect(container.querySelector("button")!.getAttribute("aria-label")).toBe(

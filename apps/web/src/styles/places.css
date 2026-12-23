@@ -298,8 +298,3 @@
 .start-app-windows small {
   opacity: 0.65;
 }
-
-.place-row__needs {
-  height: 20px;
-  font-size: var(--text-xs);
-}

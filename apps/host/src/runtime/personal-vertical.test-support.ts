@@ -254,9 +254,6 @@ export async function startPersonalVertical(options: VerticalStackOptions): Prom
           harnessInstanceId: selection?.harnessInstanceId ?? current.harnessInstanceId,
           modelSelection,
           idempotencyKey: selection?.idempotencyKey ?? crypto.randomUUID(),
-          ...(selection?.expectedProviderSessionId !== undefined
-            ? { continuation: { expectedProviderSessionId: selection.expectedProviderSessionId } }
-            : {}),
         });
       },
       async updateThreadAccess(threadId, accessMode) {

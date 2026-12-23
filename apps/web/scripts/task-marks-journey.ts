@@ -272,7 +272,7 @@ try {
       const seenFailure = observed.find((row) =>
         row.title?.includes("Download the September card statements"),
       );
-      const asking = observed.filter((row) => row.state === "needs-you");
+      const asking = observed.filter((row) => row.state === "asking");
       expectThat(
         { rows: observed },
         quiet.length > 0 &&

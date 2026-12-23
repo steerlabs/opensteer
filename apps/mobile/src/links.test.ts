@@ -2,7 +2,7 @@ import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import {
   buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
-  buildMobileNeedsYouDeepLink,
+  buildMobileAskDeepLink,
   DeploymentIdSchema,
   opensteerDesktopClient,
   opensteerMobileAccountOAuthCallback,
@@ -30,10 +30,11 @@ function link(overrides: { readonly requestId?: typeof requestId } = {}): string
 
 describe("resolveApplicationLink", () => {
   it("reads a link to what is waiting only on a known deployment", () => {
-    const link = buildMobileNeedsYouDeepLink(deploymentId);
+    const link = buildMobileAskDeepLink(deploymentId);
     expect(resolveApplicationLink(link, [deploymentId])).toEqual({
-      kind: "needs-you",
+      kind: "ask",
       deploymentId,
+      requestId: null,
     });
     expect(resolveApplicationLink(link, [otherDeploymentId]).kind).toBe("unknown-deployment");
     expect(resolveApplicationLink(`${link}?approve=true`, [deploymentId])).toEqual({
@@ -42,13 +43,13 @@ describe("resolveApplicationLink", () => {
   });
   it("keeps the ask a link to what is waiting names", () => {
     expect(
-      resolveApplicationLink(buildMobileNeedsYouDeepLink(deploymentId, requestId), [deploymentId]),
-    ).toEqual({ kind: "needs-you", deploymentId, requestId });
+      resolveApplicationLink(buildMobileAskDeepLink(deploymentId, requestId), [deploymentId]),
+    ).toEqual({ kind: "ask", deploymentId, requestId });
   });
   it("opens the named Request when iOS delivers a link with an empty host", () => {
     const url = `com.opensteer.mobile:///deployments/${deploymentId}/needs-you?requestId=${requestId}`;
     expect(resolveApplicationLink(url, [deploymentId])).toEqual({
-      kind: "needs-you",
+      kind: "ask",
       deploymentId,
       requestId,
     });

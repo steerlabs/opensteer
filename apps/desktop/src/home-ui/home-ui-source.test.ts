@@ -93,10 +93,10 @@ it("changes only the selected Home's desktop/web interface with a guarded owner 
     },
   );
   const source = forwardedHomeUiSource({ forward }, deploymentId);
-  await source.useStandard(buildId);
+  await source.select(buildId, null);
   expect(forward).toHaveBeenCalledOnce();
   forward.mockResolvedValueOnce(
     Response.json({ ok: true, data: { type: "ui.activate", platform: "mobile", active: null } }),
   );
-  await expect(source.useStandard(buildId)).rejects.toThrow(/confirm Standard/u);
+  await expect(source.select(buildId, null)).rejects.toThrow(/confirm the selection/u);
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ContentPart } from "@opensteer/core";
+import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
 import {
+  addWaitingDraftFiles,
   followWaitingDraft,
   hydrateWaitingDraft,
   openWaitingDraft,
@@ -193,5 +194,21 @@ describe("waiting draft", () => {
       kind: "edit",
     });
     expect(waitingDraftSave(setWaitingDraftText(dropped, " "))).toBeNull();
+  });
+
+  it("adds files after the parts it had, and they alone are a message", () => {
+    const report = { ...photo, artifactId: "a2", name: "report.pdf" } as ArtifactContentPart;
+    const locked = openWaitingDraft({ content: words("Check it", photo), revision: 3 });
+    expect(addWaitingDraftFiles(locked, [report])).toBe(locked);
+    const draft = openWaitingDraft(full(3, words("Check it", photo)));
+    expect(addWaitingDraftFiles(draft, [])).toBe(draft);
+    const added = addWaitingDraftFiles(draft, [report]);
+    expect(waitingDraftSave(added)).toEqual({
+      content: words("Check it", photo, report),
+      expectedRevision: 3,
+      kind: "edit",
+    });
+    const alone = removeWaitingDraftPart(setWaitingDraftText(added, ""), 0);
+    expect(waitingDraftSave(alone)).toMatchObject({ content: [report] });
   });
 });

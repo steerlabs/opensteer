@@ -385,7 +385,7 @@ export const assignmentClosedToRequestsMessage =
 
 /**
  * Work that will start another Run of this Assignment, or whose outcome must
- * reach it first. Reports never start work, and a cancelled child's return is
+ * reach it first. Reports never start work, and an explicitly cancelled child's return is
  * a report, so neither holds the Assignment open.
  */
 export async function threadOrAssignmentHasPendingWork(
@@ -563,13 +563,14 @@ async function finalReplyOfRun(
  * its own final reply; otherwise the Assignment stays open and the Run's end
  * only changes its summary. A Run whose end is `unknown` (its stop could not be
  * proven: it may have finished what it was doing) never finishes it as failed:
- * it stays open, as after an interruption, while the task is held.
+ * it stays open while the task is held. A confirmed stop can tell the parent.
  */
 export async function settleAssignmentAfterRun(
   transaction: Transaction<DatabaseSchema>,
   input: {
     readonly assignmentId: AssignmentId;
     readonly failureSummary: string | null;
+    readonly recovering?: boolean;
     readonly finishedAt: Date;
     readonly run: {
       readonly id: RunId;
@@ -586,7 +587,7 @@ export async function settleAssignmentAfterRun(
     .executeTakeFirstOrThrow();
   const outcome = input.status;
   if (
-    outcome === "interrupted" ||
+    input.recovering ||
     outcome === "unknown" ||
     row.status !== "open" ||
     (await threadOrAssignmentHasPendingWork(transaction, {
@@ -595,13 +596,16 @@ export async function settleAssignmentAfterRun(
   ) {
     return touchAssignment(transaction, input.assignmentId);
   }
-  const reply = await finalReplyOfRun(transaction, input.run, outcome);
+  const reply =
+    outcome === "interrupted" ? null : await finalReplyOfRun(transaction, input.run, outcome);
   const resultText =
-    outcome === "completed"
-      ? boundedResult(reply === null ? "" : reply || "The task ended without a written reply.")
-      : boundedResult(
-          `${input.failureSummary ? `The task stopped because of an error: ${input.failureSummary}` : "The task stopped because of an error."}${reply ? `\n\nLast reply before the error:\n${reply}` : ""}`,
-        );
+    outcome === "interrupted"
+      ? "The task was stopped."
+      : outcome === "completed"
+        ? boundedResult(reply === null ? "" : reply || "The task ended without a written reply.")
+        : boundedResult(
+            `${input.failureSummary ? `The task stopped because of an error: ${input.failureSummary}` : "The task stopped because of an error."}${reply ? `\n\nLast reply before the error:\n${reply}` : ""}`,
+          );
   const finished = await transaction
     .updateTable("delegations")
     .set((expression) => ({
@@ -609,7 +613,7 @@ export async function settleAssignmentAfterRun(
       resultRunId: input.run.id,
       resultText,
       revision: expression("revision", "+", 1),
-      status: outcome,
+      status: outcome === "interrupted" ? "cancelled" : outcome,
       updatedAt: input.finishedAt,
     }))
     .where("id", "=", input.assignmentId)

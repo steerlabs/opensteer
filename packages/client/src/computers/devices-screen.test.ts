@@ -422,8 +422,8 @@ describe("a Device's row", () => {
     const [pixel, galaxy, lab, alex] = mockUnifiedPhones.map((phone) => row(mockPhone(phone)));
     for (const phone of [pixel, alex])
       expect(phone).toMatchObject({
-        detail: "Online · Agents can use Browser, Screen",
-        online: { label: "Online", uses: "Agents can use Browser, Screen" },
+        detail: "Awake · Agents can use Browser, Screen",
+        online: { label: "Awake", uses: "Agents can use Browser, Screen" },
         tone: "online",
       });
     expect(galaxy?.online?.uses).toBe("Agents can use Browser");

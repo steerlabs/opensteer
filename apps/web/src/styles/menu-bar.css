@@ -72,20 +72,6 @@ body:has(.menu-bar) {
   background: var(--red);
 }
 
-.menu-bar__needs-you {
-  appearance: none;
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--amber-line);
-  border-radius: var(--radius-sm);
-  background: var(--amber-wash);
-  color: var(--amber-text);
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-
 .menu-bar__section {
   display: flex;
   flex-direction: column;

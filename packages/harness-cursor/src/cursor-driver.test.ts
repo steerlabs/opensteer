@@ -388,7 +388,7 @@ describe("model catalog & workspace MCP helpers", () => {
     });
     expect(
       cursorSdkModelSelection(
-        createSelection(grok.modelId, {}, grok.nativeModelId),
+        createSelection(grok.modelId, { retired: "old", fast: "removed" }, grok.nativeModelId),
         grouped.models,
         sdkModels,
       ),
@@ -976,6 +976,23 @@ rl.on("line", (line) => {
         },
       },
     });
+    for (const [type, result] of [
+      ["tool-call-started"],
+      [
+        "tool-call-completed",
+        { status: "success", value: { linesAdded: 1, linesRemoved: 1, diffString: "@@ -1 +1 @@\\n-old\\n+new" } },
+      ],
+    ])
+      write({
+        type: "delta",
+        sendId: req.id,
+        update: {
+          type,
+          callId: "call-edit-1",
+          modelCallId: "mc-1",
+          toolCall: { type: "edit", args: { path: "src/a.ts" }, ...(result ? { result } : {}) },
+        },
+      });
     write({ type: "delta", sendId: req.id, update: { type: "text-delta", text: "Done via real IPC!" } });
     write({
       type: "delta",
@@ -1061,6 +1078,14 @@ rl.on("line", (line) => {
           e.data.tool.name === "opensteer_task_read",
       ),
     ).toBe(true);
+    // The edit call names only its file; what it changed comes with the result.
+    expect(
+      events.some(
+        (e) =>
+          e.type === "tool.completed" &&
+          JSON.stringify(e.data.output).includes("@@ -1 +1 @@\\n-old\\n+new"),
+      ),
+    ).toBe(true);
     expect(events.some((e) => e.type === "node.started" && e.data.title === "Inspect tests")).toBe(
       true,
     );
@@ -1101,6 +1126,10 @@ rl.on("line", (line) => {
     const root = await makeRoot();
     const sentMcpKeys: Array<readonly string[]> = [];
     let sendAttempt = 0;
+    let shell: Parameters<CursorSdkSessionHandle["send"]>[0]["onBackgroundShell"];
+    const work: unknown[] = [];
+    const exited = Promise.withResolvers<string>();
+    let cancelled = false;
 
     const createMockRunner = (
       mode: "blocked-mcp" | "transport-text" | "resume-broken" | "usage-limit",
@@ -1114,6 +1143,7 @@ rl.on("line", (line) => {
         }
         const handle: CursorSdkSessionHandle = {
           agentId: input.agentId ?? "agent-mock-1",
+          exited: exited.promise,
           close: async () => undefined,
           isAlive: () => true,
           listMessages: async () => [],
@@ -1151,11 +1181,23 @@ rl.on("line", (line) => {
               waitDeferred.resolve({ status: "finished" });
             } else {
               sendInput.onDelta?.({ text: "Proceeded without MCP.", type: "text-delta" });
-              waitDeferred.resolve({ status: "finished", result: "Proceeded without MCP." });
+              shell = sendInput.onBackgroundShell;
+              shell?.({ type: "started", id: "1", command: "build" });
+              shell?.({ type: "started", id: "2", command: "serve" });
+              for (const type of [
+                "step-completed",
+                "step-started",
+                "step-completed",
+                "step-started",
+              ]) {
+                sendInput.onDelta?.({ type } as InteractionUpdate);
+              }
+              sendInput.onDelta?.({ type: "text-delta", text: "repeated" });
             }
             return {
               agentId: "agent-mock-1",
               cancel: async () => {
+                cancelled = true;
                 waitDeferred.resolve({ status: "cancelled" });
               },
               runId: `run-${sendAttempt}`,
@@ -1181,11 +1223,30 @@ rl.on("line", (line) => {
       instanceId: createId("harnessInstance"),
       sourceId: "cursor",
     });
-    const session = await adapter.startSession(makeSessionContext(root));
-    const events = await collectSessionEvents(session, () =>
-      session.execute(makeRunInput("Hello")),
+    const session = await adapter.startSession(
+      makeSessionContext(root, { onBackgroundWork: (event) => work.push(event) }),
     );
+    const events = await collectSessionEvents(session, async () => {
+      await session.execute(makeRunInput("Hello"));
+      shell?.({ type: "ended", id: "1", command: "build", exitCode: 1 });
+      exited.resolve("worker exited");
+      await exited.promise;
+    });
     expect(sentMcpKeys).toEqual([["opensteer"], []]);
+    expect(cancelled).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("repeated");
+    shell?.({ type: "ended", id: "1", command: "build", exitCode: 1 });
+    expect(work).toHaveLength(4);
+    expect(work.at(-1)).toMatchObject({
+      id: "2",
+      outcome: "failed",
+      wake: expect.stringContaining("worker exited"),
+    });
+    expect(work.at(-2)).toMatchObject({
+      id: "1",
+      outcome: "failed",
+      wake: expect.stringContaining("exit 1"),
+    });
     expect(
       events.some(
         (e) =>
@@ -1196,6 +1257,9 @@ rl.on("line", (line) => {
     ).toBe(true);
     expect(events.some((e) => e.type === "run.completed")).toBe(true);
     await adapter.close();
+
+    shell?.({ type: "ended", id: "2", command: "serve", exitCode: 0 });
+    expect(work).toHaveLength(4);
 
     // 2. Transport error text emitted as assistant reply fails cleanly as retryable.
     const transportDriver = new CursorHarnessDriver({

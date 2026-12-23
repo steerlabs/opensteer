@@ -1,0 +1,179 @@
+import { createId, runBackgroundMaxMs } from "@opensteer/core";
+import { backgroundWorkMaxItems, type RunnerOperationalReport } from "@opensteer/protocol";
+import { afterEach, expect, it, vi } from "vitest";
+import { BackgroundWork } from "./background-work.js";
+
+function setup(connection = { online: true }) {
+  vi.useFakeTimers();
+  const binding = { threadId: createId("thread"), runId: createId("run") };
+  const sent: RunnerOperationalReport[] = [];
+  const tracker = new BackgroundWork((report) => {
+    if (!connection.online) return undefined;
+    sent.push(report);
+    return Promise.resolve();
+  });
+  const publish = tracker.bind("scope", binding, (text) => text.replaceAll("private", "hidden"));
+  const running = { id: "one", kind: "command", type: "running", label: "serve private" } as const;
+  publish(running);
+  const lists = () => sent.filter((message) => message.type === "runner.background-work");
+  const reports = () => sent.filter((message) => message.type === "runner.background-report");
+  return { tracker, sent, lists, reports, publish, running, binding };
+}
+
+afterEach(() => vi.useRealTimers());
+
+it("lists what runs, keeps its output here and replays the list to a restarted Home", () => {
+  const { tracker, lists, publish, running, binding } = setup();
+  expect(lists()).toEqual([
+    {
+      type: "runner.background-work",
+      threadId: binding.threadId,
+      sequence: 1,
+      items: [{ id: "one", kind: "command", label: "serve hidden" }],
+    },
+  ]);
+  publish({ ...running, output: "private" });
+  publish({ ...running, output: "🐱".repeat(2000) });
+  publish(running);
+  expect(lists()).toHaveLength(1);
+  expect(tracker.read(binding.threadId)).toEqual([{ id: "one", text: "🐱".repeat(1024) }]);
+  expect(tracker.read(createId("thread"))).toEqual([]);
+  vi.advanceTimersByTime(12 * 3_600_000);
+  tracker.replay();
+  expect(lists()[1]).toEqual(lists()[0]);
+  publish({ ...running, label: "serve again" });
+  expect(lists().at(-1)).toMatchObject({ sequence: 2, items: [{ label: "serve again" }] });
+  tracker.close();
+});
+
+it("wakes its task once, until the Home has it", () => {
+  const { tracker, lists, reports, publish, binding } = setup();
+  const end = { type: "ended", id: "one", outcome: "completed", wake: "done private" } as const;
+  publish(end);
+  publish(end);
+  expect(lists().at(-1)).toMatchObject({ items: [] });
+  expect(reports()).toMatchObject([{ ...binding, text: "done hidden", wakes: true }]);
+  vi.advanceTimersByTime(5000);
+  expect(reports()[1]).toEqual(reports()[0]);
+  tracker.acknowledge(reports()[0]!.reportId);
+  vi.advanceTimersByTime(10_000);
+  expect(reports()).toHaveLength(2);
+  tracker.close();
+});
+
+it("says nothing more of a stopped task but what the stop ended", () => {
+  const { tracker, sent, reports, publish, running, binding } = setup();
+  publish({ ...running, id: "two", label: "build" });
+  publish({ type: "ended", id: "one", outcome: "completed", wake: "done" });
+  tracker.stop(binding.threadId);
+  sent.length = 0;
+  publish({ type: "ended", id: "two", outcome: "completed", wake: "late" });
+  tracker.retire("scope", true, "unused");
+  expect(reports()).toMatchObject([
+    { ...binding, text: "Stopped with the task.\n- build", wakes: false },
+  ]);
+  tracker.close();
+});
+
+it("ends only what was in the list a late Stop saw", () => {
+  const { tracker, publish, running, reports, binding } = setup();
+  publish({ ...running, id: "later", label: "later" });
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  expect(tracker.stop(binding.threadId, 1)).toBe(false);
+  publish({ type: "ended", id: "later", outcome: "completed", wake: "still heard" });
+  expect(reports()).toMatchObject([{ text: "still heard" }]);
+  publish({ ...running, label: "again" });
+  expect(tracker.stop(binding.threadId, 5)).toBe(true);
+  tracker.close();
+});
+
+it("tells the task what ended without it, and never claims an unproven end", () => {
+  for (const [proven, text] of [
+    [true, "Stopped to free memory on this computer.\n- serve hidden"],
+    [false, expect.stringMatching(/could not be confirmed.*\n- serve hidden/u)],
+  ] as const) {
+    const { tracker, lists, reports, publish } = setup();
+    tracker.retiring("scope");
+    publish({ type: "ended", id: "one", outcome: "cancelled" });
+    tracker.retire("scope", proven, "Stopped to free memory on this computer.");
+    expect(reports()).toMatchObject([{ text, wakes: false }]);
+    expect(lists().at(-1)).toMatchObject({ items: [] });
+    tracker.close();
+  }
+});
+
+it("continues the Run that started the work while another Run has the session", () => {
+  const { tracker, reports, binding } = setup();
+  const publish = tracker.bind("scope", { ...binding, runId: createId("run") }, String);
+  publish({ type: "running", id: "one", kind: "command", label: "still the first" });
+  publish({ type: "ended", id: "one", outcome: "failed", wake: "build failed" });
+  expect(reports()).toMatchObject([binding]);
+  tracker.close();
+});
+
+it("keeps a server after its launching command exits, through a failed probe and sleep", async () => {
+  const { tracker, binding, lists } = setup();
+  const probe = vi
+    .fn<() => Promise<number | undefined>>()
+    .mockResolvedValueOnce(8000)
+    .mockRejectedValueOnce(new Error("sleep"))
+    .mockResolvedValueOnce(undefined);
+  const publish = tracker.bind("scope", binding, String, probe);
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(tracker.running("scope")).toBe(true);
+  expect(lists().at(-1)).toMatchObject({ items: [{ label: "Server listening on port 8000" }] });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(tracker.running("scope")).toBe(false);
+  expect(lists().at(-1)).toMatchObject({ items: [] });
+  tracker.close();
+});
+
+it("lets a silent server sleep or update after four hours without losing the session", () => {
+  const { tracker } = setup();
+  vi.advanceTimersByTime(runBackgroundMaxMs - 1);
+  expect(tracker.holdsComputer()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(tracker.holdsComputer()).toBe(false);
+  expect(tracker.running("scope")).toBe(true);
+  tracker.close();
+});
+
+it("keeps the computer awake while a long build keeps printing", () => {
+  const { tracker, publish, running } = setup();
+  for (let step = 1; step <= 4; step++) {
+    vi.advanceTimersByTime(runBackgroundMaxMs - 1);
+    expect(tracker.holdsComputer()).toBe(true);
+    publish({ ...running, output: "step " + step });
+  }
+  vi.advanceTimersByTime(runBackgroundMaxMs);
+  expect(tracker.holdsComputer()).toBe(false);
+  tracker.close();
+});
+
+it("holds what happened offline until the Home hears it, then forgets an empty list", async () => {
+  const connection = { online: true };
+  const { tracker, sent, lists, reports } = setup(connection);
+  sent.length = 0;
+  connection.online = false;
+  tracker.retire("scope", true);
+  connection.online = true;
+  tracker.replay();
+  await Promise.resolve();
+  expect(lists()).toMatchObject([{ items: [] }]);
+  expect(reports()).toHaveLength(1);
+  tracker.acknowledge(reports()[0]!.reportId);
+  tracker.replay();
+  expect(sent).toHaveLength(2);
+  tracker.close();
+});
+
+it("bounds the list to the newest items without losing older wakes", () => {
+  const { tracker, publish, running, lists, reports } = setup();
+  for (let n = 0; n < backgroundWorkMaxItems; n++) publish({ ...running, id: String(n) });
+  expect(lists().at(-1)?.items).toHaveLength(backgroundWorkMaxItems);
+  expect(lists().at(-1)?.items[0]?.id).toBe("0");
+  publish({ type: "ended", id: "one", outcome: "completed", wake: "first done" });
+  expect(reports()).toMatchObject([{ text: "first done" }]);
+  tracker.close();
+});

@@ -17,8 +17,8 @@ import { DesktopUpdateButton } from "../desktop-update-button.js";
 import { Icon, type IconName } from "../icon.js";
 import { useSignOutRequest } from "../places/place-account.js";
 import { Popover } from "../popover.js";
-import { useToast } from "../toast.js";
-import { runAction, toastOutcome } from "../use-action.js";
+import { usePopUps } from "../pop-up.js";
+import { runAction, popUpOutcome } from "../use-action.js";
 
 /**
  * The foot of the sidebar: who is signed in. A signed-in person's button opens their account menu,
@@ -36,7 +36,7 @@ export function SidebarFooter({
   readonly onCloseMobile: () => void;
 }) {
   const navigate = useNavigate();
-  const toast = useToast();
+  const popUps = usePopUps();
   // The Desktop shell provides its places to every screen; a browser has neither.
   const places = useDesktopPlaces();
   const shell = useOptionalShell();
@@ -95,7 +95,7 @@ export function SidebarFooter({
                 done: "signed in",
                 happened: "you were signed in",
                 execute: () => signIn.bridge.signIn(),
-              }).then(toastOutcome(toast));
+              }).then(popUpOutcome(popUps));
             }}
             type="button"
           >

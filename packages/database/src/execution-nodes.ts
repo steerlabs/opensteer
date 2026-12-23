@@ -9,7 +9,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { republishAskerAttention } from "./personal-attention-store.js";
+import { republishAskerRequests } from "./personal-attention-store.js";
 import { writeExecutionItem } from "./execution-changes.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { itemView } from "./personal-sync-store.js";
@@ -130,7 +130,7 @@ export async function updateExecutionNode(
     update.parentNodeId !== undefined && update.parentNodeId !== before.parentNodeId;
   if (retitled || reparented)
     await commitPersonalMutation(transaction, (tx, mutation) =>
-      republishAskerAttention(tx, mutation, update.nodeId, retitled),
+      republishAskerRequests(tx, mutation, update.nodeId, retitled),
     );
 }
 

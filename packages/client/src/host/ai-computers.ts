@@ -1,11 +1,12 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import { orderDevices } from "../computers/computers.js";
-import { deviceNoun, isDeviceAsleep } from "../computers/devices.js";
+import { deviceNoun } from "../computers/devices.js";
 import { backgroundModelsNote } from "./automatic-models.js";
 import type { EnvironmentSummary } from "./client.js";
 import {
   canStartTaskOnComputer,
   configuredForTasks,
+  environmentPresence,
   environmentMachine,
   toExecutionComputer,
 } from "./execution-computers.js";
@@ -16,7 +17,7 @@ export interface AiComputer {
   /** The computer this window is on. */
   readonly here: boolean;
   readonly id: string;
-  /** Its row in the menu: "Mac mini (Main)", "Studio · Offline". */
+  /** Its row in the menu: "Mac mini (Main)", "Studio · Asleep". */
   readonly label: string;
   readonly main: boolean;
   /** Its own name on every device, never "This Mac". */
@@ -71,7 +72,9 @@ export function aiComputers(input: {
     const ready = computer.online && canStartTaskOnComputer(computer);
     const role = main ? "Main" : here ? `This ${noun}` : null;
     const title = role ? `${computer.name} (${role})` : computer.name;
-    const trouble = ready ? null : menuStatus(computer, machine);
+    const trouble = ready
+      ? null
+      : menuStatus(computer, environmentPresence(environment, machine, false));
     return {
       environment,
       here,
@@ -84,7 +87,7 @@ export function aiComputers(input: {
       role,
       runsTasks: configuredForTasks(environment, machine),
       // The composer's detail names the main computer's role, which the page says itself.
-      status: main && ready ? "Online" : computer.detail,
+      status: main && ready ? environmentPresence(environment, machine, true) : computer.detail,
       title,
       trouble,
     };
@@ -137,11 +140,8 @@ export function aiComputers(input: {
 }
 
 /** A computer's state in a word or two for a menu; the page says it in full. */
-function menuStatus(
-  computer: ReturnType<typeof toExecutionComputer>,
-  machine: MachineSummary | undefined,
-): string {
+function menuStatus(computer: ReturnType<typeof toExecutionComputer>, away: string): string {
   if (computer.agentsStopped) return "Stopped";
-  if (!computer.online) return machine && isDeviceAsleep(machine) ? "Asleep" : "Offline";
+  if (!computer.online) return away;
   return computer.detail;
 }

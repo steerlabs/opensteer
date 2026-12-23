@@ -65,6 +65,7 @@ export const HostBootstrapEnvironmentSchema = z.object({
 
 export const HostBootstrapHarnessSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
+  extraModelIds: z.array(z.string()).optional(),
   modelSettings: HarnessModelSettingsMapViewSchema.optional(),
   config: z.unknown(),
   driverKind: z.string().min(1),

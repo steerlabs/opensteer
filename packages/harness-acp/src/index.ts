@@ -1,3 +1,4 @@
+export { AcpCommandCatalog } from "./command.js";
 export * from "./adapter.js";
 export { AcpAgentDriver } from "./agents/driver.js";
 export { integrationFromExecutable } from "./agents/compatibility.js";

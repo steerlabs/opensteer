@@ -83,7 +83,7 @@ export function AnsweredQuestionView(props: AnsweredQuestionViewProps) {
                 {content.issue}
                 {content.retry ? (
                   <button className="link-button" onClick={content.retry} type="button">
-                    Retry
+                    Try again
                   </button>
                 ) : null}
               </p>

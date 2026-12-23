@@ -25,6 +25,7 @@ import {
   settingsSectionForPath,
   type SettingsSection,
 } from "./copy.js";
+import { settingsFillQuery } from "../workspace/navigation.js";
 import { SettingsNavigation } from "./settings-navigation.js";
 import { SectionHeader, SettingsDestination, type SettingsView } from "./primitives.js";
 import { MessagingPage } from "../messaging-page.js";
@@ -71,7 +72,7 @@ export function SettingsShell() {
   const shell = useShell();
   const voice = useVoiceValue(({ phase, notice }) => phase !== "idle" || notice !== null);
   const location = useLocation();
-  const mobile = useMediaQuery("(max-width: 900px)");
+  const mobile = useMediaQuery(settingsFillQuery);
   const [listAt, setListAt] = useState<string | null>(null);
   const [main, setMain] = useState<HTMLDivElement | null>(null);
   useConnectionPillSlot(main);

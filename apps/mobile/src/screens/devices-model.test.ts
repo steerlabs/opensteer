@@ -128,8 +128,8 @@ describe("Devices on the phone", () => {
       {
         title: "Phones",
         rows: [
-          "Alex's iPhone — This device · Online",
-          "Pixel 9 — Online",
+          "Alex's iPhone — This device · Awake",
+          "Pixel 9 — Awake",
           "Pixel 7 — Connecting…",
           "Work iPhone — iPhone Screen · through Alex’s MacBook Pro",
         ],

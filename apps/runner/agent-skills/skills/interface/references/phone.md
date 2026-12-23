@@ -28,11 +28,10 @@ counts as absent; a required one absent leaves its element out.
 - `Task`: `thread`, `title`, `menu`: for a live Opensteer task, the phone's row (live state
   and line, unread, time, Done/Reopen, then your `menu`), with your `title`. One the phone doesn't
   hold draws as a plain row (`title`, or "Open task") opening it.
-- `Tabs`, `NeedsYou`, `Tasks` (`exclude`: thread ids), `Done`: the phone's own blocks, the
+- `Tabs`, `Tasks` (`exclude`: thread ids), `Done`: the phone's own blocks, the
   standard sidebar in that order; any order works, and a tree shows only those it names. `Tabs`
   always draws, as the phone's places (Tabs, Connected agents); `Tasks` its Recent head and open
-  tasks, an asking one first (or an empty line); `Done` Done (once any), Scheduled; `NeedsYou`
-  draws nothing on the phone, where an asking task leads `Tasks` instead.
+  tasks, each where it stands (or an empty line); `Done` Done (once any), Scheduled.
 
 A thread id is `thr_` and a UUID, as `opensteer_task_*` tools return it; a placeholder is left out.
 
@@ -48,7 +47,7 @@ A thread id is `thr_` and a UUID, as `opensteer_task_*` tools return it; a place
   `line` `lineStrong` are the phone's own palette; literals `#rgb`, `#rrggbb`, `#rrggbbaa`,
   `rgb()`, `rgba()` are drawn as given.
 - `role`: `displaySmall`, `title`, `body`, `bodyMedium`, `secondary` (default, as rows),
-  `secondaryMedium`, `caption`. `status`: `working`, `needs-you`, `ready`, `failed`, `done`.
+  `secondaryMedium`, `caption`. `status`: `working`, `asking`, `ready`, `failed`, `done`.
 - Icons: `plus` `ellipsis` `checkmark` `checkmark.circle` `checkmark.circle.fill` `xmark`
   `chevron.left|right|up|down` `arrow.up|down|left|right` `arrow.clockwise`
   `arrowshape.turn.up.left` `person` `person.2` `person.3` `person.crop.circle`
@@ -103,7 +102,6 @@ const form = { title: "Rename", submit: "Save", fields: [{ name: "title", label:
 export const sidebar = (items) => ({
   tree: [
     { type: "Tabs" },
-    { type: "NeedsYou" },
     {
       type: "Section",
       title: "Clients",
@@ -147,8 +145,8 @@ in Agent home (`ui/phone`). The Home checks `layout.json` (at most 16 KiB), call
 once as the person, and refuses unless it completes with a `tree` from which nothing is left out,
 listing each line to fix (`tree[2].children[0] (Row): …`). That is how you check a tree without a
 phone; later values are not checked, and the phone leaves out what doesn't fit. Then
-`opensteer_state` with `area: "ui"` lists the draft under `platforms.mobile.builds`. Screens need
+`opensteer_state` with `area: "ui"` lists the build under `platforms.mobile.builds`. Screens need
 the Home's page address (`https://<key>.<app host suffix>`), which the phone must resolve and
 trust; a Home without one refuses them.
 
-The person can review the provider, tool and included screens in **Settings → General → Interface** on a phone or computer. Switching changes all phones on the Home. It leaves desktop and web alone.
+The person can review the provider, tool and included screens in **Settings → General → Interface** on a phone. Switching changes all phones on the Home. It leaves desktop and web alone.

@@ -37,6 +37,9 @@ import {
   assertFreshProviderSessionContext,
   durableHistoryWindowNotice,
   harnessTurnPreamble,
+  slashInput,
+  planEvents,
+  contextMeasurement,
   initialContinuationContextPrompt,
   readVerifiedAttachmentBytes,
   renderHarnessSkillCatalog,
@@ -94,6 +97,7 @@ import type {
 } from "./types.js";
 import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
 import {
+  acpFileChanges,
   acpMcpTool,
   isOpensteerMcpServer,
   acpToolArguments,
@@ -101,6 +105,14 @@ import {
   isTerminalAcpToolCall,
   parseAcpToolCall,
 } from "./tool-calls.js";
+
+import {
+  AcpCommandTerminals,
+  commandExit,
+  commandLabel,
+  commandText,
+  isCommand,
+} from "./command.js";
 
 interface AcpHarnessDependencies {
   readonly createClient?: typeof createAcpProtocolClient;
@@ -149,6 +161,7 @@ interface ActiveTurn {
   readonly runId: HarnessRunInput["runId"];
   readonly runSignal: AbortSignal;
   /** Calls this turn announced and has not finished, keyed by node scope and call id. */
+  waitingForChildren?: boolean;
   readonly tools: Map<string, AcpToolCall>;
   /** Calls whose `tool.started` has already been emitted in this turn. */
   readonly startedTools: Set<string>;
@@ -321,7 +334,8 @@ class AcpHarnessSession implements HarnessSession {
   #stopPromise: Promise<void> | undefined;
   readonly #guidance = new GuidanceDelivery();
   #persistentApprovalGranted = false;
-  #backgroundWorkRemains = false;
+  readonly #commandTerminals = new AcpCommandTerminals();
+  readonly #background = new Map<string, AcpToolCall>();
 
   private constructor(
     options: AcpHarnessOptions,
@@ -354,6 +368,7 @@ class AcpHarnessSession implements HarnessSession {
             defaultCwd: () => this.#context.workspacePath,
             environment: () => this.#context.environment,
             shellCommands: true,
+            onUpdate: (sessionId, update) => this.#handleUpdate(sessionId, update),
             signal: () => this.#context.signal,
             spawn: dependencies.spawn,
             wrapProcessLaunch: (launch) => {
@@ -760,14 +775,23 @@ class AcpHarnessSession implements HarnessSession {
       return;
     }
     this.#flushHeldAssistant(active);
-    await this.#stopBackgroundChildren(active);
+    const reason = unfinishedPrompt(result.stopReason);
+    if (reason) {
+      this.#fail(active, new OpensteerError({ code: "harness_error", message: reason }));
+      return;
+    }
+    if (result.stopReason === "cancelled") {
+      this.#finish(active, "interrupted");
+      return;
+    }
+    if (!interrupted() && this.#awaitingChildren(active)) {
+      this.#flushAssistant(active);
+      active.waitingForChildren = true;
+      this.#setPhase(active, "background", true);
+      return;
+    }
     if (active.terminal || superseded()) return;
-    if (
-      active.guidanceTicket &&
-      !interrupted() &&
-      !this.#processEnded &&
-      !["cancelled", "refusal", "error"].includes(result.stopReason)
-    ) {
+    if (active.guidanceTicket && !interrupted() && !this.#processEnded) {
       this.#guidance.acknowledge(active.guidanceTicket);
     }
     this.#finish(active, interrupted() ? "interrupted" : "completed");
@@ -1179,8 +1203,7 @@ class AcpHarnessSession implements HarnessSession {
       !this.#processEnded &&
       !this.#active &&
       this.#pending.size === 0 &&
-      !this.#persistentApprovalGranted &&
-      !this.#backgroundWorkRemains
+      !this.#persistentApprovalGranted
     );
   }
 
@@ -1586,7 +1609,11 @@ class AcpHarnessSession implements HarnessSession {
     );
     const stable = rewritten[0]!;
     const ticket = this.#guidance.prepare(stable.type === "text" ? stable.text : "");
-    const selected = ticket.send === undefined ? rewritten.slice(1) : rewritten;
+    const selected = ticket.send === undefined ? rewritten.slice(1) : rewritten.slice();
+    if (slashInput(run.inputs[0])) {
+      const [command] = selected.splice(selected.length - blocks.length, 1);
+      if (command) selected.unshift(command);
+    }
     return { blocks: filterEmptyPromptTextBlocks(selected), ticket };
   }
 
@@ -1629,12 +1656,78 @@ class AcpHarnessSession implements HarnessSession {
         continue;
       this.#guidance.compacted(entry.compactionId);
     }
+    if (this.#closed) return;
     const active = this.#active;
-    if (!active || active.terminal) return;
+    if (sessionId === this.#providerSessionReference) {
+      if (isRecord(update) && !active?.interruptRequested)
+        this.#commandTerminals.update(
+          update,
+          (call, ended) => {
+            const background = this.#background.get(call.id);
+            if (background && !this.#commandTerminals.listed(call.id)) {
+              this.#trackCommand({
+                ...background,
+                ...call,
+                ...(ended
+                  ? { status: commandExit(call) === undefined ? "failed" : "completed" }
+                  : {}),
+              });
+            } else if (active && !active.terminal) this.#applyTool(active, call);
+          },
+          (call) => this.#trackCommand(call),
+        );
+      for (const entry of normalized) {
+        if (entry.kind !== "tool" || entry.nodeKey) continue;
+        const previous = this.#background.get(entry.toolCall.id);
+        if (previous && !this.#commandTerminals.listed(entry.toolCall.id))
+          this.#trackCommand({ ...previous, ...entry.toolCall });
+      }
+      if (
+        active &&
+        !active.terminal &&
+        !active.interruptRequested &&
+        isRecord(update) &&
+        update.sessionUpdate === "usage_update" &&
+        typeof update.used === "number" &&
+        Number.isSafeInteger(update.used) &&
+        update.used >= 0
+      ) {
+        this.#ensureRunStarted(active);
+        this.#publish(
+          contextMeasurement(
+            update.used,
+            typeof update.size === "number" ? update.size : undefined,
+          ),
+        );
+      }
+    }
+    if (!active || active.terminal || active.interruptRequested) return;
     active.lastProgressAt = Date.now();
     const foreign = sessionId !== this.#providerSessionReference;
     const sessionKey = active.childSessions.get(sessionId);
     if (foreign && !sessionKey) return;
+    if (sessionKey && isRecord(update) && update.sessionUpdate === "state_update") {
+      if (update.state === "idle") {
+        const error =
+          isRecord(update.error) && typeof update.error.message === "string"
+            ? update.error.message
+            : unfinishedPrompt(update.stopReason);
+        this.#applyUpdate(active, {
+          kind: "subagent",
+          key: sessionKey,
+          state:
+            update.stopReason === "cancelled"
+              ? "interrupted"
+              : error || update.stopReason === "error"
+                ? "failed"
+                : "completed",
+          ...(error ? { result: error } : {}),
+        });
+      } else if (update.state === "running") {
+        active.nodes.update(sessionKey, { awaited: true });
+      }
+      return;
+    }
     for (const entry of normalized) {
       const nodeKey = foreign ? sessionKey : entry.nodeKey;
       if (nodeKey && !active.nodes.nodeId(nodeKey)) continue;
@@ -1756,6 +1849,7 @@ class AcpHarnessSession implements HarnessSession {
             this.#setPhase(active, "turn");
           }
           active.nodes.ensure(update.key, {
+            awaited: update.awaited ?? true,
             parentKey: update.parentKey ?? null,
             originCallId: update.originCallId ?? null,
             nativeRef: update.key,
@@ -1779,6 +1873,8 @@ class AcpHarnessSession implements HarnessSession {
           active.settledNodes.add(update.key);
           const result = update.result ?? active.nodeResults.get(update.key);
           active.nodes.complete(update.key, update.state, result ? { result } : {});
+          if (result) active.nodeResults.set(update.key, result);
+          if (active.waitingForChildren) queueMicrotask(() => this.#resumeAfterChildren(active));
         }
         return;
       }
@@ -1810,8 +1906,11 @@ class AcpHarnessSession implements HarnessSession {
         this.#enterBackgroundIfIdle(active);
         return;
       }
-      case "compaction":
       case "plan":
+        if (update.steps && !update.nodeKey)
+          for (const event of planEvents("acp", update.steps)) this.#publish(event);
+        return;
+      case "compaction":
       case "ignore":
         return;
     }
@@ -1841,6 +1940,7 @@ class AcpHarnessSession implements HarnessSession {
     const toolKey = JSON.stringify([nodeKey ?? null, call.id]);
     if (active.finishedTools.has(toolKey) || this.#endedTools.has(toolKey)) return;
     const earlier = active.tools.get(toolKey);
+    if (!nodeKey) call = this.#commandTerminals.bind(call);
     const merged = { ...earlier, ...call };
     const terminal = isTerminalAcpToolCall(merged);
     if (!nodeKey && !earlier) {
@@ -1881,21 +1981,31 @@ class AcpHarnessSession implements HarnessSession {
         type: "tool.started",
       });
     }
+    if (!terminal && isCommand(merged)) {
+      const previous = earlier ? commandText(earlier) : "";
+      const current = commandText(merged);
+      const text = current.startsWith(previous) ? current.slice(previous.length) : current;
+      if (text) this.#publish({ type: "tool.delta", data: { callId: merged.id, text } });
+    }
     if (terminal) {
       const cancelled =
         merged.status === "cancelled" || this.#options.hooks.isCancelledToolCall?.(merged) === true;
+      const exitCode = !cancelled && isCommand(merged) ? commandExit(call) : undefined;
       this.#publish({
         data: {
           callId: merged.id,
           ...(nodeId ? { nodeId } : {}),
-          isError: !cancelled && merged.status === "failed",
+          isError: !cancelled && (merged.status === "failed" || Boolean(exitCode)),
           // A cancelled call never returned: what it did is unknown.
           ...(cancelled ? { outcome: "cancelled" as const } : {}),
-          output: toolOutputWithImages(
-            merged.rawOutput ?? merged.content,
-            this.#context.imageStore,
-            merged.rawOutput !== undefined ? merged.content : undefined,
-          ),
+          output: {
+            ...toolOutputWithImages(
+              acpFileChanges(merged) ?? merged.rawOutput ?? merged.content,
+              this.#context.imageStore,
+              merged.rawOutput !== undefined ? merged.content : undefined,
+            ),
+            ...(exitCode === undefined ? {} : { exitCode }),
+          },
         },
         type: "tool.completed",
       });
@@ -2178,46 +2288,8 @@ class AcpHarnessSession implements HarnessSession {
   async #interruptActive(active: ActiveTurn): Promise<void> {
     if (active.terminal) return;
     const cancelPolicy = this.#options.policy.cancel;
-    const cancelTimeoutMs =
-      cancelPolicy.behavior === "wait-for-prompt"
-        ? (cancelPolicy.timeoutMs ?? defaultCancelTimeoutMs)
-        : undefined;
-    if (cancelPolicy.behavior === "wait-for-prompt" && !active.promptWritten && cancelTimeoutMs) {
-      await withTimeout(active.promptWrittenDeferred.promise, cancelTimeoutMs, {
-        timeoutError: () => new Error("Prompt write fence timed out during cancel"),
-      }).catch(() => undefined);
-      if (active.terminal) return;
-    }
-    try {
-      await this.#client.cancel(this.providerSessionReference, cancelPolicy.metadata);
-    } catch (error) {
-      if (!this.#closed) {
-        const failure = this.#classifyError(error, {
-          operation: "cancel",
-          stderrTail: this.#stderrTail(),
-        });
-        this.#publisher.latchUnusable(failure);
-      }
-    }
-    if (cancelPolicy.behavior === "cancel-and-kill") {
-      this.#expectedProcessExit = true;
-      await this.#process.terminate(0);
-      const heldDecision = await this.#settleHeldAssistant(active);
-      if (active.terminal) return;
-      if (heldDecision.status === "failed") {
-        if (heldDecision.discardAssistant) active.heldAssistant.length = 0;
-        else this.#flushHeldAssistant(active);
-        this.#fail(active, heldDecision.error);
-      } else {
-        this.#flushHeldAssistant(active);
-        this.#finish(active, "interrupted");
-      }
-      return;
-    }
-    // `wait-for-prompt`: bound how long we wait for the agent to settle `session/prompt`
-    // after `session/cancel` so a hung engine can never deadlock cancellation forever.
-    if (active.terminal || active.cancelTimer !== undefined) return;
-    const timeout = cancelTimeoutMs ?? defaultCancelTimeoutMs;
+    if (active.cancelTimer !== undefined) return;
+    const timeout = cancelPolicy?.timeoutMs ?? defaultCancelTimeoutMs;
     active.cancelTimer = setTimeout(() => {
       active.cancelTimer = undefined;
       if (active.terminal) return;
@@ -2238,24 +2310,96 @@ class AcpHarnessSession implements HarnessSession {
       void this.#process.terminate(0).catch(() => undefined);
     }, timeout);
     active.cancelTimer.unref?.();
+    if (!active.promptWritten) await active.promptWrittenDeferred.promise;
+    if (active.terminal) return;
+    try {
+      await this.#client.cancel(this.providerSessionReference, cancelPolicy?.metadata);
+    } catch (error) {
+      if (!this.#closed && !active.terminal)
+        this.#publisher.latchUnusable(
+          this.#classifyError(error, {
+            operation: "cancel",
+            stderrTail: this.#stderrTail(),
+          }),
+        );
+    }
   }
 
-  async #stopBackgroundChildren(active: ActiveTurn): Promise<void> {
-    this.#backgroundWorkRemains = active.nodes.liveKeys().length > 0;
+  #awaitingChildren(active: ActiveTurn) {
+    return active.nodes.liveKeys().some((key) => active.nodes.state(key)?.awaited);
+  }
+
+  #resumeAfterChildren(active: ActiveTurn) {
     if (
-      active.nodes.liveKeys().length === 0 ||
-      this.#options.policy.cancel.behavior !== "cancel-and-kill"
-    ) {
+      !active.waitingForChildren ||
+      this.#awaitingChildren(active) ||
+      active.terminal ||
+      active.interruptRequested ||
+      active.pendingSteers ||
+      active.livePrompts.size
+    )
+      return;
+    active.waitingForChildren = false;
+    this.#setPhase(active, "turn");
+    const sequence = ++active.nextPromptSequence;
+    const entry: ActivePrompt = {
+      sequence,
+      stderrStart: this.#stderrPosition(),
+      acknowledged: true,
+    };
+    active.promptSequence = sequence;
+    active.prompts.set(sequence, entry);
+    active.livePrompts.add(sequence);
+    const results = Array.from(active.nodeResults.values()).join("\n").slice(-8000);
+    void this.#followPrompt(
+      active,
+      entry,
+      this.#client.prompt(
+        this.providerSessionReference,
+        [
+          {
+            type: "text",
+            text: "The background agents finished. Report their results.\n" + results,
+          },
+        ],
+        this.#lifetime.signal,
+      ),
+    );
+  }
+
+  #trackCommand(call: AcpToolCall) {
+    const label = commandLabel(call);
+    const output = commandText(call).slice(-4096);
+    if (!isTerminalAcpToolCall(call)) {
+      this.#background.set(call.id, call);
+      this.#context.onBackgroundWork?.({
+        type: "running",
+        id: call.id,
+        kind: "command",
+        label,
+        output,
+        callId: call.id,
+      });
       return;
     }
-    await this.#client
-      .cancel(this.providerSessionReference, this.#options.policy.cancel.metadata)
-      .catch(() => undefined);
-    this.#expectedProcessExit = true;
-    await this.#process.terminate().catch(() => undefined);
-    await this.#process.exited.catch(() => undefined);
-    for (const key of active.nodes.liveKeys()) this.#flushChild(active, key);
-    active.nodes.endAll("interrupted");
+    this.#background.delete(call.id);
+    const code = commandExit(call);
+    const outcome =
+      call.status === "cancelled" || this.#options.hooks.isCancelledToolCall?.(call)
+        ? "cancelled"
+        : call.status === "failed" || code
+          ? "failed"
+          : "completed";
+    const exit = code === undefined ? "" : " (exit " + code + ")";
+    this.#context.onBackgroundWork?.({
+      type: "ended",
+      id: call.id,
+      outcome,
+      output,
+      ...(outcome !== "cancelled" && !this.#closed && !this.#active?.interruptRequested
+        ? { wake: "Background command " + outcome + exit + ": " + label + "\n" + output }
+        : {}),
+    });
   }
 
   async #permission(request: AcpPermissionRequest, signal: AbortSignal): Promise<string | null> {
@@ -2425,6 +2569,10 @@ class AcpHarnessSession implements HarnessSession {
     this.#clearTurnTimers(active);
     this.#flushTurn(active);
     this.#promoteClosingSegments(active);
+    if (status === "completed" && this.#context.onBackgroundWork) {
+      for (const call of this.#openRootTools(active))
+        if (isCommand(call) && !this.#commandTerminals.listed(call.id)) this.#trackCommand(call);
+    }
     active.nodes.endAll(status === "completed" ? "completed" : "interrupted");
     this.#cancelPending("run-ended");
     this.#publishUsage(active);
@@ -2482,6 +2630,14 @@ class AcpHarnessSession implements HarnessSession {
     readonly signal: NodeJS.Signals | null;
   }): Promise<void> {
     this.#processEnded = true;
+    for (const call of this.#background.values()) {
+      this.#trackCommand({
+        ...call,
+        status: this.#closed || this.#expectedProcessExit ? "cancelled" : "failed",
+        rawOutput:
+          "The agent exited before reporting the command result. Check the command before retrying.",
+      });
+    }
     if (this.#expectedProcessExit || this.#closed || this.#opening) {
       this.#wakeStderrWaiters();
       this.#protocolLogger.logMeta("process.exited", {
@@ -2551,8 +2707,7 @@ class AcpHarnessSession implements HarnessSession {
     }
     const toolHolds = this.#options.hooks.toolHoldsCompletion;
     const holdsCompletion =
-      active.nodes.liveKeys().some((key) => active.nodes.state(key)?.kind !== "task") ||
-      rootTools.some((call) => toolHolds?.(call) ?? true);
+      this.#awaitingChildren(active) || rootTools.some((call) => toolHolds?.(call) ?? true);
     this.#setPhase(active, "background", holdsCompletion);
   }
 
@@ -2693,7 +2848,7 @@ class AcpHarnessSession implements HarnessSession {
     if (active && !active.terminal) {
       active.interruptRequested = true;
       await this.#client
-        .cancel(this.providerSessionReference, this.#options.policy.cancel.metadata)
+        .cancel(this.providerSessionReference, this.#options.policy.cancel?.metadata)
         .catch(() => undefined);
       const heldDecision = await this.#settleHeldAssistant(active);
       if (heldDecision.status === "failed") {
@@ -2751,7 +2906,7 @@ function acpFailure(error: OpensteerError): {
   };
 }
 
-const defaultCancelTimeoutMs = 15_000;
+const defaultCancelTimeoutMs = 10_000;
 const defaultInactivityTimeoutMs = 15 * 60_000;
 const maxInactivityCheckIntervalMs = 60_000;
 const sleepJumpThresholdMs = 10_000;
@@ -3049,7 +3204,25 @@ export function normalizeAcpUpdate(update: unknown): readonly AcpNormalizedUpdat
       ];
     }
     case "plan":
-      return [{ kind: "plan" }];
+      return [
+        {
+          kind: "plan",
+          ...(Array.isArray(update.entries)
+            ? {
+                steps: update.entries.filter(isRecord).flatMap((entry) =>
+                  typeof entry.content === "string"
+                    ? [
+                        {
+                          step: entry.content,
+                          status: typeof entry.status === "string" ? entry.status : "pending",
+                        },
+                      ]
+                    : [],
+                ),
+              }
+            : {}),
+        },
+      ];
     default:
       return [];
   }
@@ -3213,4 +3386,19 @@ function isBrokenAcpResumeRpcError(error: unknown, signal: AbortSignal): boolean
   if (error.code === -32000) return false;
   const message = typeof error.message === "string" ? error.message : "";
   return !nonBrokenAcpResumeRpcErrorPattern.test(message);
+}
+
+function unfinishedPrompt(reason: unknown): string | undefined {
+  switch (reason) {
+    case "refusal":
+      return "The agent refused this request. Rephrase the request and send it again.";
+    case "max_tokens":
+      return "The agent reached its output token limit. Ask it to continue from the last reply.";
+    case "max_turn_requests":
+      return "The agent reached its request limit for this turn. Send another message to continue.";
+    case "error":
+      return "The agent ended the turn with an error without giving a reason. Check its connection and retry.";
+    default:
+      return undefined;
+  }
 }

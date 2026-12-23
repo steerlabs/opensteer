@@ -223,7 +223,19 @@ describe("execution menu", () => {
       "Run fx login google to sign in.",
     );
     expect(menu.legacyCount).toBe(1);
-    expect(menu.updateRequiredModels).toHaveLength(1);
+    expect(menu.updatesRequired).toMatchObject([
+      { engineName: "fx", words: "Claude Opus 5.5 needs fx 2.1.105 or later." },
+    ]);
+    const search = (query: string) =>
+      executionMenu({
+        browsing: "codex",
+        history: [],
+        placements: [codexPro, fx],
+        query,
+        selection: onTerra,
+      }).updatesRequired;
+    expect(search("opus 5.5")).toMatchObject([{ environmentId: fx.environmentId }]);
+    expect(search("gpt")).toEqual([]);
     expect(menu.freshness).toMatchObject({
       capturedAt: "2026-10-30T11:58:00.000Z",
       lastReadyAt: "2026-10-30T11:50:00.000Z",
@@ -297,6 +309,7 @@ describe("conversation accounts", () => {
     const spent = { ...codexPro, observedConnections: connection(true) };
     const choices = executionAccounts([spent, codexPro, claude], choose(spent, terra, {}), now);
     expect(choices.map((choice) => choice.exhausted)).toEqual([true, false]);
+    expect(choices[0]?.detail).toContain("Limit reached");
     expect(executionAccounts([codexPro], onTerra, now)[0]?.exhausted).toBe(false);
   });
 

@@ -40,7 +40,7 @@ const nothing: MenuBarInput = {
   deviceHomes: [],
   stop: { phase: "running", stoppedAt: null, problem: null },
   thisMac: null,
-  needsYou: new Map(),
+  answered: new Set(),
   local: { apps: [], tabs: [] },
   homeWork: null,
   openAtLogin: { on: true, available: false },
@@ -60,7 +60,7 @@ const office = (runner: "running" | "failed") => ({
 /** Every popover state, through the same view model desktop main uses. */
 export const menuBarStates = {
   noHome: menuBarStatus(nothing),
-  localHome: menuBarStatus({ ...nothing, ...studio, needsYou: new Map([["dep_home", 0]]) }),
+  localHome: menuBarStatus({ ...nothing, ...studio, answered: new Set(["dep_home"]) }),
   remoteHome: menuBarStatus({
     ...nothing,
     deviceHomes: [office("running")],
@@ -71,32 +71,18 @@ export const menuBarStates = {
     ...nothing,
     ...studio,
     deviceHomes: [office("failed")],
-    needsYou: new Map([
-      ["dep_home", 0],
-      ["dep_office", null],
-    ]),
+    answered: new Set(["dep_home"]),
   }),
   unreachable: menuBarStatus({
     ...nothing,
     deviceHomes: [office("failed")],
-    needsYou: new Map([["dep_office", null]]),
     openAtLogin: { on: true, available: true },
   }),
   /** A Cloud Computer that stopped answering: Not responding, and never asleep. */
   cloudUnreachable: menuBarStatus({
     ...nothing,
     deviceHomes: [{ ...office("failed"), name: "Cloud Computer", kind: "cloud" }],
-    needsYou: new Map([["dep_office", null]]),
     openAtLogin: { on: true, available: true },
-  }),
-  needsYou: menuBarStatus({
-    ...nothing,
-    ...studio,
-    deviceHomes: [office("running")],
-    needsYou: new Map([
-      ["dep_home", 2],
-      ["dep_office", 1],
-    ]),
   }),
   active: menuBarStatus({
     ...nothing,

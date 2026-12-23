@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { classifyHref } from "@opensteer/core";
-import { collectComposerTokens, hrefIcon } from "@opensteer/client/references";
+import { collectComposerTokens, fileIcon, hrefIcon } from "@opensteer/client/references";
 import {
+  commandQuery,
   composerReferenceCandidates,
+  fileMention,
+  fileSearchTrouble,
+  foundFileFolder,
+  foundFileName,
+  searchCommands,
   type ComposerLinkCandidate as HostLinkCandidate,
+  type FileSearchPlace,
   type HostClient,
   type PlaceItem,
 } from "@opensteer/client/host";
+import { useFileSearch } from "@opensteer/client/react";
+import type { FoundFile, HarnessCommand } from "@opensteer/protocol";
 import { Icon, type IconName } from "./icon.js";
 import { referenceGlyphs } from "./references/reference-glyphs.js";
 import type { ComposerEditorControl } from "./composer-editor.js";
@@ -56,12 +65,42 @@ export type ReferencePickerRow =
       readonly glyph: IconName;
       readonly group: string;
     }
-  | { readonly kind: "place"; readonly place: PlaceItem; readonly group: string };
+  | { readonly kind: "place"; readonly place: PlaceItem; readonly group: string }
+  | { readonly kind: "file"; readonly file: FoundFile; readonly group: string }
+  | { readonly kind: "command"; readonly command: HarnessCommand; readonly group: string };
 
-/** Links grouped by kind, then the places a message can include. */
+/** The task's folder `@` finds files in, and the computer it is on. */
+export interface ComposerFiles {
+  readonly client: Pick<HostClient, "searchFiles">;
+  readonly computer: string | null;
+  readonly place: FileSearchPlace;
+}
+
+/** What the picker writes for a row: a place goes beside the words instead. */
+function written(row: ReferencePickerRow): string {
+  switch (row.kind) {
+    case "link":
+      return `${row.candidate.markdown} `;
+    case "file":
+      return `${fileMention(row.file)} `;
+    case "command":
+      return `/${row.command.name} `;
+    case "place":
+      return "";
+  }
+}
+
+const listId = "composer-mention-list";
+const optionId = (index: number) => `composer-mention-option-${index}`;
+
+/**
+ * Links grouped by kind, then the places a message can include, then files, which arrive after the
+ * list is open and so never move what is above them.
+ */
 export function referencePickerRows(
   links: readonly ComposerLinkCandidate[],
   places: readonly PlaceItem[],
+  files: readonly FoundFile[] = [],
 ): readonly ReferencePickerRow[] {
   const grouped = new Map<string, ReferencePickerRow[]>();
   for (const candidate of links) {
@@ -77,19 +116,21 @@ export function referencePickerRows(
       place,
       group: "Include context",
     })),
+    ...files.map((file): ReferencePickerRow => ({ kind: "file", file, group: "Files" })),
   ];
 }
 
 /**
- * `@` at a word start: references to write into the words and places to
- * include with the message, inline at the caret. A list of places alone
- * looks as it always has; headings appear once there is more than one kind.
+ * `@` at a word start: references and files to write into the words and places to include with
+ * the message, inline at the caret. Headings appear once there is more than one kind. `/` at the
+ * start of the message lists the engine's commands in the same way, across the whole box.
  */
 export function ComposerReferencePicker({
   active,
   below,
   hostClient,
   left,
+  note,
   onPick,
   rows,
 }: {
@@ -99,6 +140,8 @@ export function ComposerReferencePicker({
   readonly hostClient: HostClient | null;
   /** The caret's offset in the composer, so the list opens where the words are. */
   readonly left: number;
+  /** Said under the rows: files on their way, or why there are none. */
+  readonly note: string | null;
   readonly onPick: (row: ReferencePickerRow) => void;
   readonly rows: readonly ReferencePickerRow[];
 }) {
@@ -108,16 +151,23 @@ export function ComposerReferencePicker({
       ?.querySelector<HTMLElement>(".picker__row.is-active")
       ?.scrollIntoView({ block: "nearest" });
   }, [active]);
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && note === null) return null;
   const headed = rows.some((row) => row.group !== rows[0]?.group);
+  const commands = rows[0]?.kind === "command";
   return (
     <div
-      aria-label="Mention"
-      className={below ? "mention-list mention-list--below" : "mention-list"}
-      id="composer-mention-list"
+      aria-label={commands ? "Commands" : "Mention"}
+      className={[
+        "mention-list",
+        below ? "mention-list--below" : "",
+        commands ? "mention-list--commands" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      id={listId}
       ref={listRef}
       role="listbox"
-      style={{ left }}
+      style={{ left: commands ? 0 : left }}
     >
       {rows.map((row, index) => {
         const heading =
@@ -129,7 +179,8 @@ export function ComposerReferencePicker({
         const selected = index === active;
         const common = {
           "aria-selected": selected,
-          className: `picker__row place-pick${row.kind === "link" ? " reference-pick" : ""}${selected ? " is-active" : ""}`,
+          className: `picker__row place-pick${row.kind === "place" ? "" : " reference-pick"}${selected ? " is-active" : ""}`,
+          id: optionId(index),
           onClick: () => onPick(row),
           // The field keeps its caret while a row is chosen with the pointer.
           onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
@@ -144,6 +195,31 @@ export function ComposerReferencePicker({
               <Icon name={row.glyph} />
               <span className="place-pick__title">{row.candidate.label}</span>
             </button>
+          ) : row.kind === "file" ? (
+            <button key={`file:${row.file.path}`} title={row.file.path} {...common}>
+              <Icon
+                name={
+                  referenceGlyphs[
+                    row.file.kind === "directory" ? "folder" : fileIcon(row.file.path)
+                  ]
+                }
+              />
+              <span className="file-pick__name">{foundFileName(row.file.path)}</span>{" "}
+              <span className="file-pick__folder">{foundFileFolder(row.file.path)}</span>
+            </button>
+          ) : row.kind === "command" ? (
+            <button key={`command:${row.command.name}`} title={row.command.description} {...common}>
+              <span className="command-pick__name">
+                /{row.command.name}
+                {row.command.argumentHint ? (
+                  <span className="command-pick__hint"> {row.command.argumentHint}</span>
+                ) : null}
+              </span>{" "}
+              <span className="command-pick__detail">{row.command.description}</span>
+              {row.command.kind === "skill" ? (
+                <span className="command-pick__kind"> Skill</span>
+              ) : null}
+            </button>
           ) : (
             <button key={row.place.key} {...common}>
               {hostClient ? <PlaceMark hostClient={hostClient} icon={row.place.icon} /> : null}
@@ -155,42 +231,55 @@ export function ComposerReferencePicker({
           ),
         ];
       })}
+      {note === null ? null : (
+        <p className="mention-list__note" role="status">
+          {note}
+        </p>
+      )}
     </div>
   );
 }
 
 interface MentionQuery {
   readonly active: number;
+  readonly kind: "command" | "mention";
   /** No room for the list above the words: it opens below them. */
   readonly below: boolean;
   readonly left: number;
   readonly query: string;
-  /** Where the "@" is in the source. */
+  /** Where the "@" or "/" is in the source. */
   readonly start: number;
 }
 
 /**
- * The `@` list for one editor: an "@query" at a word start, before a
- * collapsed caret, opens it; a pick replaces the query with a link (one undo
- * step) or, for a place, removes it and hands the place on.
+ * The `@` and `/` list for one editor: an "@query" at a word start, or a "/query" that opens the
+ * message, before a collapsed caret, opens it; a pick replaces the query with what it writes (one
+ * undo step) or, for a place, removes it and hands the place on.
  */
 export function useReferencePicker({
+  commands = null,
   editor,
   field,
+  files = null,
   hostClient,
   links,
   places,
   onPick,
 }: {
+  /** What the engine that will read the message runs after a `/`. */
+  readonly commands?: readonly HarnessCommand[] | null | undefined;
   readonly editor: RefObject<ComposerEditorControl | null>;
   /** The editable element; the list opens inside the box it sits in. */
   readonly field: RefObject<HTMLElement | null>;
+  readonly files?: ComposerFiles | null | undefined;
   readonly hostClient: HostClient | null;
   readonly links: ((query: string) => readonly ComposerLinkCandidate[]) | null;
   readonly places: ((query: string) => readonly PlaceItem[]) | null;
   /** After a pick has changed the words; a place is still to be included. */
   readonly onPick?: ((row: ReferencePickerRow) => void) | undefined;
 }): {
+  /** The highlighted row, for the field to name to a screen reader. */
+  readonly activeId: string | undefined;
   readonly close: () => void;
   readonly expanded: boolean;
   readonly keyDown: (event: KeyboardEvent) => boolean;
@@ -199,20 +288,46 @@ export function useReferencePicker({
   readonly read: () => void;
 } {
   const [mention, setMention] = useState<MentionQuery | null>(null);
-  const rows: readonly ReferencePickerRow[] = mention
-    ? referencePickerRows(links?.(mention.query) ?? [], places?.(mention.query) ?? [])
-    : [];
+  const found = useFileSearch(
+    files?.client ?? null,
+    files?.place ?? null,
+    mention?.kind === "mention" ? mention.query : null,
+  );
+  const rows: readonly ReferencePickerRow[] = !mention
+    ? []
+    : mention.kind === "command"
+      ? searchCommands(commands ?? [], mention.query).map((command) => ({
+          kind: "command" as const,
+          command,
+          group: "Commands",
+        }))
+      : referencePickerRows(
+          links?.(mention.query) ?? [],
+          places?.(mention.query) ?? [],
+          found.entries,
+        );
+  const note = found.trouble
+    ? fileSearchTrouble(found.trouble, files?.computer ?? null)
+    : found.searching
+      ? "Searching files…"
+      : null;
   const read = () => {
     const control = editor.current;
-    const run = links || places ? (control?.caretRun() ?? null) : null;
-    const at = run ? run.text.lastIndexOf("@") : -1;
+    const run = control?.caretRun() ?? null;
+    const command =
+      run && commands?.length && !control?.readSnapshot().text.slice(0, run.start).trim()
+        ? commandQuery(run.text)
+        : null;
+    const at = run ? run.text.lastIndexOf(command === null ? "@" : "/") : -1;
     const query = run && at !== -1 ? run.text.slice(at + 1) : "";
     if (
       !run ||
       !control ||
       at === -1 ||
-      /\s/u.test(query) ||
-      (at > 0 && !/\s/u.test(run.text.charAt(at - 1)))
+      (command === null &&
+        (!(links || places || files) ||
+          /\s/u.test(query) ||
+          (at > 0 && !/\s/u.test(run.text.charAt(at - 1)))))
     ) {
       setMention(null);
       return;
@@ -226,7 +341,9 @@ export function useReferencePicker({
     const offset = caret && box ? caret.left - box.getBoundingClientRect().left : 0;
     const space = box ? mentionRoom(box) : null;
     setMention((current) => ({
-      active: current?.start === start ? Math.min(current.active, 99) : 0,
+      // Another word lists other rows: the best of them is the one Enter takes.
+      active: current?.start === start && current.query === query ? current.active : 0,
+      kind: command === null ? "mention" : "command",
       below: space !== null && space.above < mentionListHeight && space.below > space.above,
       left: Math.max(0, Math.min(offset, room - Math.min(300, room))),
       query,
@@ -236,12 +353,10 @@ export function useReferencePicker({
   const pick = (row: ReferencePickerRow) => {
     const control = editor.current;
     if (!mention || !control) return;
-    // The "@" and what followed it were only how the reference or place was found.
+    // The "@" or "/" and what followed it were only how the row was found.
     const range = { start: mention.start, end: mention.start + 1 + mention.query.length };
     setMention(null);
-    control.replace(range, row.kind === "link" ? `${row.candidate.markdown} ` : "", {
-      historyGroup: "edit",
-    });
+    control.replace(range, written(row), { historyGroup: "edit" });
     control.focus();
     onPick?.(row);
   };
@@ -265,6 +380,7 @@ export function useReferencePicker({
     return false;
   };
   return {
+    activeId: rows.length > 0 && mention ? optionId(mention.active) : undefined,
     close: () => setMention(null),
     expanded: mention !== null && rows.length > 0,
     keyDown,
@@ -274,6 +390,7 @@ export function useReferencePicker({
         below={mention.below}
         hostClient={hostClient}
         left={mention.left}
+        note={note}
         onPick={pick}
         rows={rows}
       />

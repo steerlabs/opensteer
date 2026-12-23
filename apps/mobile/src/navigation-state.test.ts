@@ -26,7 +26,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applicationLinkState,
   deploymentRoot,
-  needsYouRoot,
   deploymentsRoot,
   selectionRootTransition,
   threadReturn,
@@ -609,27 +608,23 @@ describe("external link stacks", () => {
     ]);
   });
 
-  it("opens a link to what is waiting over Home, to be sent on once the Home is read", () => {
+  it("opens Home for a link that names no ask, as an older Home sends", () => {
     const select = vi.fn(async () => undefined);
     const state = applicationLinkState(
-      { kind: "needs-you", deploymentId: "dep_one" },
+      { kind: "ask", deploymentId: "dep_one", requestId: null },
       { selectedDeploymentId: "old", select },
     );
-    expect(state).toEqual(needsYouRoot("dep_one"));
-    expect(state.routes).toEqual([
-      { name: "Home", params: { deploymentId: "dep_one" } },
-      { name: "NeedsYou", params: { deploymentId: "dep_one" } },
-    ]);
+    expect(state).toEqual(deploymentRoot("dep_one"));
     expect(select).toHaveBeenCalledWith("dep_one");
   });
 
-  it("carries the ask a notification was about, so Needs you lands on that one", () => {
+  it("opens the ask a notification was about over Home, to be sent on once the Home is read", () => {
     const state = applicationLinkState(
-      { kind: "needs-you", deploymentId: "dep_one", requestId: "req_asked" },
+      { kind: "ask", deploymentId: "dep_one", requestId: "req_asked" },
       { selectedDeploymentId: "dep_one", select: vi.fn(async () => undefined) },
     );
     expect(state.routes[1]).toEqual({
-      name: "NeedsYou",
+      name: "Ask",
       params: { deploymentId: "dep_one", requestId: "req_asked" },
     });
   });

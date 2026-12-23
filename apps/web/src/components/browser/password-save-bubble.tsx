@@ -12,7 +12,7 @@ import { useEffect, useId, useSyncExternalStore } from "react";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { Icon } from "../icon.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import "./password-save-bubble.css";
 
 /**
@@ -27,14 +27,14 @@ export function PasswordSaveBubble({ target }: { readonly target: BrowserEditing
     noState,
   );
   const save = state?.passwordSave ?? null;
-  const toast = useToast();
+  const popUps = usePopUps();
   const result = save?.result ?? null;
   useEffect(() => {
     if (!result || !target) return;
     const said = passwordSaveResultMessage(result);
-    if (said) (said.ok ? toast.success : toast.error)(said.message);
+    if (said) (said.ok ? popUps.done : popUps.failed)(said.message);
     target.clearPasswordSave();
-  }, [result, target, toast]);
+  }, [result, target, popUps]);
   const open = !!save && !result;
   const ready = useNativeBrowserOverlay(open, undefined, "password-bubble");
   const titleId = useId();

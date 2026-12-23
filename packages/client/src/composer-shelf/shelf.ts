@@ -257,7 +257,7 @@ function mediaPiece<Source>(input: ShelfMediaInput<Source>): ShelfMediaPiece<Sou
     mediaType: input.mediaType,
     name: input.name,
     removeLabel: `Remove ${input.name}`,
-    retryLabel: `Retry uploading ${input.name}`,
+    retryLabel: `Try uploading ${input.name} again`,
     retryable,
     source: input.source,
     transfer: input.transfer,
@@ -291,7 +291,7 @@ function mediaDetail(input: ShelfMediaInput): string {
  */
 function shelfStatus(media: readonly ShelfMediaInput[], notice: string | null): ShelfStatus | null {
   if (notice?.trim())
-    return { action: { kind: "dismiss", label: "Dismiss" }, text: notice.trim(), tone: "danger" };
+    return { action: { kind: "dismiss", label: "Close" }, text: notice.trim(), tone: "danger" };
   const failed = media.filter((item) => item.transfer === "failed");
   if (failed.length > 0) {
     const retryable = failed.filter((item) => item.retryable !== false);
@@ -300,7 +300,7 @@ function shelfStatus(media: readonly ShelfMediaInput[], notice: string | null): 
         ? {
             kind: "retry" as const,
             keys: retryable.map((item) => item.key),
-            label: retryable.length === 1 ? "Retry" : "Retry all",
+            label: retryable.length === 1 ? "Try again" : "Try all again",
           }
         : null;
     const only = failed.length === 1 ? failed[0]! : null;

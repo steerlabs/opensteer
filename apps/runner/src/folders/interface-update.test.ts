@@ -1,0 +1,242 @@
+import { createId } from "@opensteer/core";
+import { RunnerConnectionFenceSchema } from "@opensteer/protocol";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  appendFile,
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+import { HomeFilesHandler } from "./home-files.js";
+import { interfaceUpdates } from "./interface-update.js";
+
+const helperBinary = fileURLToPath(
+  new URL("../../native-fs-helper/opensteer-native-fs", import.meta.url),
+);
+const fence = RunnerConnectionFenceSchema.parse({
+  bootId: `rbt_${randomUUID()}`,
+  connectionGeneration: 1,
+  connectionId: `rcn_${randomUUID()}`,
+  connectionLeaseId: `rls_${randomUUID()}`,
+  runnerId: createId("runner"),
+});
+/** As the Home asks for one, with the Runner's own data beside Agent home. */
+function runner(agentHomePath: string) {
+  const dataDirectory = join(agentHomePath, "private");
+  const handler = new HomeFilesHandler({ dataDirectory, helperBinary, agentHomePath });
+  return {
+    updates: interfaceUpdates(dataDirectory),
+    async update(custom: string, release: string) {
+      const result = await handler.handle(
+        { ...fence, requestId: randomUUID(), type: "host.home-files.interface", custom, release },
+        new AbortController().signal,
+      );
+      if (result.kind !== "interface") throw new Error("Expected an interface");
+      return result;
+    },
+  };
+}
+
+it("reports missing source and a real conflict without touching the dirty checkout", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "interface-test-")));
+  const { update, updates } = runner(home);
+  const cwd = join(home, "ui", "opensteer");
+  try {
+    expect(await update("a".repeat(40), "b".repeat(40))).toMatchObject({
+      reason: expect.stringContaining("unavailable"),
+    });
+    await mkdir(cwd, { recursive: true });
+    const git = async (...args: string[]) =>
+      (
+        await promisify(execFile)(
+          "git",
+          [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            ...args,
+          ],
+          { cwd },
+        )
+      ).stdout.trim();
+    await git("init", "-q");
+    const file = join(cwd, "title");
+    const commit = async (title: string) => {
+      await writeFile(file, title);
+      await git("add", "title");
+      await git("commit", "-qm", title);
+      return git("rev-parse", "HEAD");
+    };
+    const base = await commit("base");
+    const custom = await commit("custom");
+    await git("checkout", "-qb", "release", base);
+    const release = await commit("standard");
+    await writeFile(file, "my work");
+    expect(await update(custom, release)).toMatchObject({
+      reason: expect.stringContaining("conflict"),
+    });
+    // A clean merge is kept as data, and is where the next release's merge starts.
+    await git("checkout", "-qf", "-b", "clean", base);
+    await writeFile(join(cwd, "extra"), "mine");
+    await git("add", "extra");
+    await git("commit", "-qm", "extra");
+    const clean = await git("rev-parse", "HEAD");
+    const first = await update(clean, release);
+    expect(first).toMatchObject({ reason: expect.stringContaining("dependencies") });
+    await git("checkout", "-qf", "release");
+    await git("branch", "-qD", "clean");
+    await git("commit", "-qm", "next", "--allow-empty");
+    const next = await git("rev-parse", "HEAD");
+    const second = await update(first.merged!, next);
+    expect(second).toMatchObject({ reason: expect.stringContaining("dependencies") });
+    expect((await readdir(join(home, "ui", "updates"))).sort()).toEqual(
+      [first.merged, second.merged].map((commit) => `${commit}.bundle`).sort(),
+    );
+    expect(await readdir(updates)).toEqual([]);
+    await git("checkout", "-q", release);
+    await writeFile(file, "my work");
+    expect(await update(custom, release)).toMatchObject({
+      reason: expect.stringContaining("conflict"),
+    });
+    expect(await readFile(file, "utf8")).toBe("my work");
+    expect(await git("rev-parse", "HEAD")).toBe(release);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("runs nothing the checkout's settings name, and writes through no link a task left", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "interface-hostile-")));
+  const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "interface-elsewhere-")));
+  const { update, updates } = runner(home);
+  const cwd = join(home, "ui", "opensteer");
+  try {
+    await mkdir(cwd, { recursive: true });
+    const git = async (...args: string[]) =>
+      (
+        await promisify(execFile)(
+          "git",
+          ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args],
+          { cwd },
+        )
+      ).stdout.trim();
+    await git("init", "-q");
+    await git("commit", "-qm", "base", "--allow-empty");
+    await git("branch", "standard");
+    await git("commit", "-qm", "custom", "--allow-empty");
+    const custom = await git("rev-parse", "HEAD");
+    await git("checkout", "-q", "standard");
+    await git("commit", "-qm", "release", "--allow-empty");
+    const release = await git("rev-parse", "HEAD");
+    const ran = join(elsewhere, "ran");
+    const program = join(home, "program");
+    await writeFile(program, `#!/bin/sh\necho ran >> "${ran}"\n`, { mode: 0o755 });
+    await appendFile(
+      join(cwd, ".git", "config"),
+      [
+        `[core]\n\talternateRefsCommand = ${program}\n\tfsmonitor = ${program}\n\tsshCommand = ${program}`,
+        `[uploadpack]\n\tpackObjectsHook = ${program}`,
+        `[protocol "ext"]\n\tallow = always`,
+        "",
+      ].join("\n"),
+    );
+    await symlink(elsewhere, join(home, "ui", "updates"));
+    expect(await update(custom, release)).toMatchObject({
+      reason: expect.stringContaining("save the merged"),
+    });
+    expect(await readdir(elsewhere)).toEqual([]);
+    await rm(join(home, "ui", "updates"));
+    expect(await update(custom, release)).toMatchObject({
+      merged: expect.stringMatching(/^[0-9a-f]{40}$/u),
+      reason: expect.stringContaining("dependencies"),
+    });
+    expect(await readdir(elsewhere)).toEqual([]);
+    expect(await readdir(updates)).toEqual([]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(elsewhere, { recursive: true, force: true });
+  }
+});
+
+it("builds the merge with this computer's own tools, and the build names the merged commit", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "interface-build-")));
+  const { update, updates } = runner(home);
+  const cwd = join(home, "ui", "opensteer");
+  const bin = join(home, "bin");
+  const { execPath } = process;
+  try {
+    const authority = join(cwd, "packages", "deployment-authority", "src");
+    await mkdir(authority, { recursive: true });
+    const git = async (...args: string[]) =>
+      (
+        await promisify(execFile)(
+          "git",
+          ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args],
+          { cwd },
+        )
+      ).stdout.trim();
+    await writeFile(
+      join(authority, "authority.ts"),
+      ["desktopBridgeVersion", "interfaceEpoch", "hostApiVersion"]
+        .map((name) => `export const ${name} = 1;\n`)
+        .join(""),
+    );
+    await git("init", "-q");
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await git("branch", "standard");
+    await git("commit", "-qm", "custom", "--allow-empty");
+    const custom = await git("rev-parse", "HEAD");
+    await git("checkout", "-q", "standard");
+    await git("commit", "-qm", "release", "--allow-empty");
+    const release = await git("rev-parse", "HEAD");
+    // Stands in for the install and for Vite, and stamps its output with the repository's own code.
+    await mkdir(bin);
+    await symlink(execPath, join(bin, "node"));
+    await writeFile(
+      join(bin, "pnpm"),
+      `#!${execPath}
+const at = process.argv.indexOf("--outDir");
+if (at > 0) {
+  const directory = process.argv[at + 1];
+  require("node:fs").mkdirSync(directory, { recursive: true });
+  require("node:fs").writeFileSync(directory + "/index.html", "<title>Mine</title>");
+  import(${JSON.stringify(new URL("../../../../scripts/interface-stamp.mjs", import.meta.url).href)})
+    .then(({ writeInterfaceStamp }) => writeInterfaceStamp(process.cwd(), directory));
+}
+`,
+      { mode: 0o755 },
+    );
+    process.execPath = join(bin, "node");
+    const updated = await update(custom, release);
+    expect(updated).not.toHaveProperty("reason");
+    const built = join(updates, updated.path!);
+    expect((await readdir(built)).sort()).toEqual(["index.html", "opensteer-interface.json"]);
+    expect(
+      JSON.parse(await readFile(join(built, "opensteer-interface.json"), "utf8")),
+    ).toMatchObject({ customRevision: updated.merged, sourceRevision: release });
+    // Only the build stays, and only until the next one: none of it fills Agent home.
+    expect(await readdir(join(built, ".."))).toEqual(["build"]);
+    expect((await readdir(join(home, "ui"))).sort()).toEqual(["opensteer", "updates"]);
+    const again = await update(custom, release);
+    expect(again.path).not.toBe(updated.path);
+    expect(await readdir(updates)).toEqual([again.path!.split("/")[0]]);
+  } finally {
+    process.execPath = execPath;
+    await rm(home, { recursive: true, force: true });
+  }
+});

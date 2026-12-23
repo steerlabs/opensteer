@@ -17,16 +17,8 @@ import { publishThreadSummary } from "./thread-status.js";
 import { messageEditFromRow } from "./thread-row-mappers.js";
 import { describeTranscriptMessage } from "./transcript-store.js";
 import type { TranscriptItemTable } from "./personal-state-schema.js";
-import { sql, type Insertable, type RawBuilder } from "kysely";
+import { sql, type Insertable } from "kysely";
 import type { TranscriptMessageRefs } from "@opensteer/protocol/transcript";
-
-/** A published report is visible before consumption; waiting work is not. */
-export function publishedMessagePredicate(inputAlias: string): RawBuilder<boolean> {
-  const field = (name: string) => sql.ref(`${inputAlias}.${name}`);
-  return sql<boolean>`(${field("messageId")} is null
-    or ${field("state")} = 'delivered'
-    or (${field("policy")} = 'report' and ${field("state")} <> 'cancelled'))`;
-}
 
 export async function allocateTranscriptPosition(
   tx: PersonalMutationTransaction,

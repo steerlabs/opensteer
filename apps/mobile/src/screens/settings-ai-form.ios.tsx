@@ -69,6 +69,7 @@ const footnote = font({ textStyle: "footnote" });
 export function AiSettingsForm(
   props: Pick<
     SettingsFormProps,
+    | "defaultModel"
     | "idleCompaction"
     | "modelAccess"
     | "usageLimitRecovery"
@@ -90,6 +91,7 @@ export function AiSettingsForm(
           notUsedForBackground={props.backgroundModels?.view?.excludedAccounts ?? []}
         />
       ) : null}
+      {props.defaultModel ? <DefaultModel setting={props.defaultModel} /> : null}
       {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
       {props.idleCompaction ? (
@@ -510,6 +512,26 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
       )}
       {fileError ? <ErrorText detail={fileError} /> : null}
       <Text modifiers={[secondary, footnote]}>{form.note}</Text>
+    </Section>
+  );
+}
+
+function DefaultModel({ setting }: { setting: NonNullable<SettingsFormProps["defaultModel"]> }) {
+  return (
+    <Section footer={<Footer text={setting.note} />}>
+      <Picker
+        label={setting.title}
+        modifiers={[pickerStyle("menu"), disabled(setting.saving)]}
+        onSelectionChange={(value: string) => setting.choose(value)}
+        selection={setting.value}
+      >
+        {setting.choices.map(({ label, value }) => (
+          <Text key={value} modifiers={[tag(value)]}>
+            {label}
+          </Text>
+        ))}
+      </Picker>
+      {setting.error ? <ErrorText detail={setting.error} /> : null}
     </Section>
   );
 }

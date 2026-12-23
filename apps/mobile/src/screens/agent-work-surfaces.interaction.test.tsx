@@ -53,6 +53,8 @@ vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   StatusDot: () => null,
 }));
+vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => undefined }));
+vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => <i data-mark="task" /> }));
 vi.mock("./external-agent-mark.js", () => ({

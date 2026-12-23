@@ -38,30 +38,6 @@ const gateway429CooldownLastErrorPattern =
 
 const genericResetAfterPattern = /\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/u;
 
-const benignPostTerminalSystemSubtypes: ReadonlySet<string> = new Set([
-  "commands_changed",
-  "elicitation_complete",
-  "files_persisted",
-  "hook_progress",
-  "hook_response",
-  "hook_started",
-  "informational",
-  "memory_recall",
-  "notification",
-  "plugin_install",
-  "session_state_changed",
-  "session_title_changed",
-  "status",
-  "thinking_tokens",
-  "ui_invalidate",
-]);
-
-const benignPostTerminalMessageTypes: ReadonlySet<string> = new Set([
-  "auth_status",
-  "prompt_suggestion",
-  "rate_limit_event",
-]);
-
 /**
  * Turn-output frames that cannot legitimately arrive before `system/init`.
  * Passive/system/plugin frames before `init` are tolerated and ignored so new
@@ -83,24 +59,6 @@ export function formatClaudeFrameTag(message: SDKMessage): string {
   return typeof subtype === "string" && subtype.length > 0
     ? `${message.type}/${subtype}`
     : message.type;
-}
-
-/**
- * Passive frames Claude may emit after `result` (while the live query waits
- * between turns) that carry no new turn or background-task state and therefore
- * do not invalidate warm query reuse.
- */
-export function isClaudeBenignPostTerminalFrame(message: SDKMessage): boolean {
-  if (benignPostTerminalMessageTypes.has(message.type)) return true;
-  if (message.type !== "system") return false;
-  const subtype: unknown = Reflect.get(message, "subtype");
-  if (typeof subtype !== "string") return false;
-  if (benignPostTerminalSystemSubtypes.has(subtype)) return true;
-  if (subtype === "ui_panes") {
-    const focus: unknown = Reflect.get(message, "focus_requested_id");
-    return typeof focus !== "string" || focus.trim().length === 0;
-  }
-  return false;
 }
 
 /** Removes internal `[ede_diagnostic]` lines from a Claude `result.errors` array. */

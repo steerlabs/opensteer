@@ -235,12 +235,12 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
       import {AppCard} from './src/components/apps/app-card.tsx';
       import {WorkspaceProvider} from './src/components/workspace/workspace-context.tsx';
       import {TranscriptHostClientContext} from './src/components/attachments/message-attachments.tsx';
-      import {ToastProvider} from './src/components/toast.tsx';
+      import {PopUpProvider} from './src/components/pop-up.tsx';
       const snapshot = {connection:'connected',session:'authenticated',pluginViewVersions:{},tabs:{rows:new Map()}};
       const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Leads',url:location.origin+'${appPrefix}'})};
       window.opened=[];
       const card=React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{kind:'plugin',pluginId:'app_test',title:'Leads'}}));
-      createRoot(document.getElementById('root')).render(React.createElement(MemoryRouter,null,React.createElement(ToastProvider,null,
+      createRoot(document.getElementById('root')).render(React.createElement(MemoryRouter,null,React.createElement(PopUpProvider,null,
         React.createElement(WorkspaceProvider,{attention:0,nav:{},openDrawer(){},openWebLink:a=>window.opened.push(a)},card))));
     `,
       resolveDir: process.cwd() + "/apps/web",
@@ -305,15 +305,17 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
         if ((event.data as { type?: string } | null)?.type === "app-asked")
           Reflect.set(window, "appAsked", true);
       });
-      // Every question Opensteer shows, kept after its toast leaves.
+      // Every question Opensteer shows, kept after its pop-up leaves.
       const questions: string[] = [];
       Reflect.set(window, "questions", questions);
       new MutationObserver((records) => {
         for (const record of records)
           for (const node of record.addedNodes)
             if (node instanceof HTMLElement)
-              for (const toast of node.matches(".toast") ? [node] : node.querySelectorAll(".toast"))
-                if (toast.querySelector(".toast__action")) questions.push(toast.textContent ?? "");
+              for (const popUp of node.matches(".pop-up")
+                ? [node]
+                : node.querySelectorAll(".pop-up"))
+                if (popUp.querySelector(".pop-up__action")) questions.push(popUp.textContent ?? "");
       }).observe(document, { childList: true, subtree: true });
     });
     await tab.goto(`http://127.0.0.1:${address.port}`, { timeout: 1_500 });

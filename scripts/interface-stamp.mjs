@@ -11,12 +11,6 @@ import path from "node:path";
  */
 export const interfaceStampPath = "opensteer-interface.json";
 
-/**
- * The Home's revision as the clone or its update fetched it: the customize guides set this ref,
- * and the source is based on where HEAD meets it.
- */
-export const upstreamRef = "refs/opensteer/upstream";
-
 export function interfaceStamp(root) {
   const authority = readFileSync(
     path.join(root, "packages/deployment-authority/src/authority.ts"),
@@ -43,14 +37,17 @@ export function interfaceStamp(root) {
   }
   return {
     ...(customRevision ? { customRevision } : {}),
+    desktopBridgeVersion: constant("desktopBridgeVersion"),
     interfaceEpoch: constant("interfaceEpoch"),
     hostApiVersion: constant("hostApiVersion"),
     sourceRevision,
   };
 }
 
-/** Null when it cannot tell: no Git, no ref, or no history in common. */
+/** Null when it cannot tell: no Git, no explicit base, or no history in common. */
 function upstreamRevision(root) {
+  const upstreamRef = process.env.OPENSTEER_INTERFACE_BASE;
+  if (!upstreamRef || !/^[0-9a-f]{40}$/u.test(upstreamRef)) return null;
   try {
     const revision = execFileSync("git", ["merge-base", "HEAD", upstreamRef], {
       cwd: root,

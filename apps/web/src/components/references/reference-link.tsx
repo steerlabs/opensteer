@@ -21,7 +21,7 @@ import {
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { ExternalLink } from "../external-link.js";
 import { Icon, type IconName } from "../icon.js";
-import { useToast } from "../toast.js";
+import { usePopUps } from "../pop-up.js";
 import { useNearViewport } from "../use-near-viewport.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { referenceGlyphs } from "./reference-glyphs.js";
@@ -159,7 +159,7 @@ function PersonalChip({
   const near = useNearViewport(element);
   const { client } = scope.context;
   const state = useReference(client, reference, { enabled: near });
-  const toast = useToast();
+  const popUps = usePopUps();
   const written = label.trim() || kindLabels[reference.kind];
   const glyph = referenceGlyphs[referenceIcon(reference.kind)];
   if (state.state === "unavailable")
@@ -185,7 +185,7 @@ function PersonalChip({
       if (value.status === "unavailable") return;
       await scope.navigation.openReference(refTarget(value));
     } catch {
-      toast.error("Couldn't open this. Try again.");
+      popUps.failed("Couldn’t open this. Try again.");
     }
   };
   return (

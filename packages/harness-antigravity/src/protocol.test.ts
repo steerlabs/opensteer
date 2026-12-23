@@ -125,7 +125,7 @@ describe("Antigravity protocol parity", () => {
         },
         parentSessionId,
       ),
-    ).toEqual([{ kind: "plan" }]);
+    ).toEqual([{ kind: "plan", steps: [{ step: "Step 1", status: "completed" }] }]);
 
     // Terminal update without rawInput is ignored rather than leaking as a raw tool call.
     expect(
@@ -275,6 +275,7 @@ describe("Antigravity protocol parity", () => {
       {
         key: "sub-1",
         kind: "subagent",
+        awaited: false,
         model: "gemini-3.1-pro",
         originCallId: "sub-1",
         prompt: "Inspect parser",
@@ -318,6 +319,7 @@ describe("Antigravity protocol parity", () => {
       {
         key: "swarm-1",
         kind: "subagent",
+        awaited: false,
         model: "claude-sonnet",
         originCallId: "swarm-1",
         prompt: "Audit tests",

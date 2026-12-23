@@ -135,7 +135,7 @@ it("keeps public catalogs, direct refusals and state consistent across MCP sessi
         .toMatchObject({ error: { code: "invalid_input" } });
       const selected = grant?.scope === "selected";
       const family = await lookup({ family: "home" });
-      const query = await lookup({ query: "APPLY preview" });
+      const query = await lookup({ query: "Use this interface" });
       for (const result of [query, family]) {
         expect.soft(JSON.stringify(result), label).toBeDefined();
         expect.soft(JSON.stringify(result).includes("ui.activate"), label).toBe(!selected);
@@ -144,7 +144,7 @@ it("keeps public catalogs, direct refusals and state consistent across MCP sessi
         "constructor",
         "connection.authorize",
         ...(selected
-          ? ["integration.computer.setup.respond", "ui.activate", "ui.publish", "thread.create"]
+          ? ["integration.computer.setup.respond", "ui.activate", "ui.publish", "thread.start"]
           : []),
       ]) {
         const refusal = await lookup({ type });

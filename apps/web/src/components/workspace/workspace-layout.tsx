@@ -15,6 +15,8 @@ import {
 } from "react";
 import { PaneResizeHandle, type SeamBeside } from "../pane-resize-handle.js";
 import { useVisualViewportKeyboardInset } from "../visual-viewport-keyboard.js";
+import { useMediaQuery } from "../../ui-utils.js";
+import { settingsFillQuery, useSettingsOpen } from "./navigation.js";
 import { useWorkspace } from "./workspace-context.js";
 import {
   dockRoom,
@@ -25,7 +27,8 @@ import {
   type DockRoom,
 } from "./dock-width.js";
 import { useConnectionPillSlot } from "../connection-shell.js";
-import { ToastToolbarContext, useToastPlacement } from "../toast.js";
+import { useLocation } from "react-router";
+import { PopUpToolbarContext, usePopUpPlacement } from "../pop-up.js";
 
 /**
  * Beside the conversation alone, on the ground: where a wide conversation
@@ -64,6 +67,9 @@ export function WorkspaceLayout({
   readonly middle: ReactNode;
 }) {
   const { dock, layout, nav, phone, work: showPlace } = useWorkspace();
+  const { pathname } = useLocation();
+  const settingsOpen = useSettingsOpen();
+  const settingsFill = useMediaQuery(settingsFillQuery);
   const work = showPlace || launchingBrowser;
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const middleRef = useRef<HTMLDivElement | null>(null);
@@ -75,7 +81,7 @@ export function WorkspaceLayout({
   }, []);
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const [beside, setBeside] = useState<HTMLElement | null>(null);
-  const setToastPlacement = useToastPlacement();
+  const setPopUpPlacement = usePopUpPlacement();
   const [room, setRoom] = useState(unmeasuredRoom);
   const [keptDock, keepDock] = useDockWidth();
   const keyboardInset = useVisualViewportKeyboardInset();
@@ -257,11 +263,27 @@ export function WorkspaceLayout({
     return () => animation.cancel();
   }, [besidePlace, phone, work]);
   useLayoutEffect(() => {
-    const inToolbar = phone || !dock.open;
-    const element = inToolbar ? toolbar : conversationRef.current;
-    setToastPlacement?.(work && element ? { element, toolbar: inToolbar } : null);
-    return () => setToastPlacement?.(null);
-  }, [dock.open, phone, setToastPlacement, toolbar, work]);
+    const inToolbar = work && (phone || !dock.open);
+    // Settings lies over all of it and leaves the window's foot free. Filling a narrow window, it
+    // does not, and the sheets over it have their buttons there.
+    const element = settingsOpen
+      ? layoutRef.current
+      : inToolbar
+        ? toolbar
+        : conversationRef.current;
+    // A task's message box is at its foot; the new task's is at the head of Home.
+    const at = settingsOpen
+      ? settingsFill
+        ? "head"
+        : "foot"
+      : inToolbar
+        ? "toolbar"
+        : pathname === "/"
+          ? "foot"
+          : "head";
+    setPopUpPlacement?.(element ? { element, at } : null);
+    return () => setPopUpPlacement?.(null);
+  }, [dock.open, pathname, phone, setPopUpPlacement, settingsFill, settingsOpen, toolbar, work]);
 
   // The conversation is the column with a title strip whenever it shows; a page alone keeps the
   // pill over the whole main column.
@@ -288,7 +310,7 @@ export function WorkspaceLayout({
       }
     >
       <div className="workspace__middle" hidden={!work} ref={middleRef}>
-        <ToastToolbarContext.Provider value={setToolbar}>{middle}</ToastToolbarContext.Provider>
+        <PopUpToolbarContext.Provider value={setToolbar}>{middle}</PopUpToolbarContext.Provider>
       </div>
       <section
         aria-hidden={conversationHidden}

@@ -282,7 +282,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: true,
-        detail: "Home · Online",
+        detail: "Home · Awake",
         environmentId: "env-home",
         glyph: "compact",
         home: true,
@@ -294,7 +294,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: true,
-        detail: "Online",
+        detail: "Awake",
         environmentId: "env-laptop",
         glyph: "laptop",
         home: false,
@@ -306,7 +306,7 @@ describe("executionComputers", () => {
       {
         agentsStopped: false,
         canExecuteTasks: false,
-        detail: "Offline",
+        detail: "Asleep",
         environmentId: "env-offline",
         glyph: "desktop",
         home: false,
@@ -1055,10 +1055,10 @@ describe("executionComputers", () => {
       ],
     });
     expect(computers.map(({ detail, name, temporary }) => ({ detail, name, temporary }))).toEqual([
-      { detail: "Home · Online", name: "Mac mini", temporary: false },
-      { detail: "Temporary · Online", name: "Cloud box", temporary: true },
+      { detail: "Home · Awake", name: "Mac mini", temporary: false },
+      { detail: "Temporary · Awake", name: "Cloud box", temporary: true },
       {
-        detail: "Temporary · Offline · removed if not back within 10 minutes",
+        detail: "Temporary · Not responding · removed if not back within 10 minutes",
         name: "Shutting down",
         temporary: true,
       },
@@ -1252,7 +1252,7 @@ it("offers wake only for an offline, eligible, linked device and grants no execu
   expect(
     check({ kind: "main", managedWorkspace: true, connected: true, can: { executeTasks: true } })
       .detail,
-  ).toBe("Online");
+  ).toBe("On");
   expect(check({ connected: true }).canWakeWorkspace).toBeUndefined();
   expect(check({ runnerId: null }).canWakeWorkspace).toBeUndefined();
   expect(check({ agentsStoppedSince: "2026-02-04T01:00:00Z" }).canWakeWorkspace).toBeUndefined();

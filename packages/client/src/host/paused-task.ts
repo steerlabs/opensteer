@@ -20,7 +20,7 @@ export interface PausedTaskView {
   readonly signIn: (ResolvedSignIn & { readonly buttonLabel: string }) | null;
   /** The account to read again, for a sign-in made outside Opensteer. */
   readonly checkAgain: ThreadPlacementOption | null;
-  readonly declineLabel: "Dismiss";
+  readonly declineLabel: "Close";
 }
 
 export function pausedTaskView(input: {
@@ -44,7 +44,7 @@ export function pausedTaskView(input: {
   const signIn = input.canSignIn ? requestedSignIn(placements, settlement) : null;
   return {
     checkAgain: account,
-    declineLabel: "Dismiss",
+    declineLabel: "Close",
     // The provider refused an account this computer still reads as signed in: only running it
     // again can tell, and the task's next message does.
     note: account?.available

@@ -1,4 +1,5 @@
 export {
+  findModel,
   matchModelSelection,
   modelOptionUnavailableMessage,
   storedModelSelection,

@@ -71,7 +71,7 @@ describe("a task paused signed out", () => {
   it("offers its own account's sign-in, a check again and a dismissal", () => {
     expect(view({ placements: [signedOut, spare] })).toMatchObject({
       checkAgain: { harnessInstanceId: "hin_work" },
-      declineLabel: "Dismiss",
+      declineLabel: "Close",
       note: null,
       signIn: { buttonLabel: "Sign in", placement: { harnessInstanceId: "hin_work" } },
     });
