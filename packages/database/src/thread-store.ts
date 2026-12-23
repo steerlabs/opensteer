@@ -138,7 +138,6 @@ import {
   drainAssignmentCancellation,
 } from "./assignment-store.js";
 import {
-  conversationWasLost,
   createProviderSession,
   findDelegatedThreadByIdempotency as findDelegatedThreadByIdempotencyInStore,
   delegateThreadInTransaction,
@@ -1820,14 +1819,8 @@ export async function updateThreadExecutionSelection(
           continuationIdentity,
           harnessInstanceId: input.harnessInstanceId,
         });
-      // Ending native context the person can see takes their word for it, against that session,
-      // and so does starting again once it was lost.
-      const lost = session === undefined && (await conversationWasLost(transaction, thread));
-      if (
-        !continues &&
-        (session?.continuationIdentity || lost) &&
-        input.continuation === undefined
-      ) {
+      // Ending native context the person can see takes their word for it, against that session.
+      if (!continues && session?.continuationIdentity && input.continuation === undefined) {
         throw new OpensteerError({
           code: "conflict",
           message: "Changing native provider context requires the expected current session",

@@ -111,7 +111,6 @@ import {
   recordExecutionRunChange,
   updateExecutionThread,
 } from "./execution-changes.js";
-import { refreshExecuteClaimProof } from "./personal-run-state.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import { cancelPending, requestFromRow } from "./request-store.js";
 import { messageFromRow, messageOriginFromRow, runFromRow } from "./thread-row-mappers.js";
@@ -584,8 +583,6 @@ async function claimObservedCommand(
     : claim.where("runId", "is", null);
   const command = await claim.returningAll().executeTakeFirst();
   if (!command) return null;
-  if (command.type === "run.execute" && command.runId)
-    await refreshExecuteClaimProof(transaction, command.runId);
 
   // Control commands target an already active Run and must not rewrite its
   // state. Only dispatching the original turn transitions queued -> starting.
@@ -2053,7 +2050,11 @@ export async function retryCommand(
   links: ChannelLinks,
   commandId: CommandRow["id"],
   error: unknown,
-  options?: { readonly provenNotStarted?: boolean | undefined },
+  options?: {
+    readonly provenNotStarted?: boolean | undefined;
+    /** What to say to a call, which cannot wait for another try, when the Host itself failed. */
+    readonly failure?: string | undefined;
+  },
 ): Promise<void> {
   return commitPersonalMutation(database, async (transaction) => {
     const observed = await transaction
@@ -2104,7 +2105,9 @@ export async function retryCommand(
           ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
           links,
           source: "host",
-          status: "interrupted",
+          ...(options?.failure
+            ? { failure: dispatchFailure(options.failure), status: "failed" as const }
+            : { status: "interrupted" as const }),
           queuedInputCancellation: "seed-input",
         });
       await lockThreadRow(transaction, run.threadId);
@@ -2268,6 +2271,7 @@ export async function failCommand(
       completedAt: new Date(),
       ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
       expectedCommandId: commandId,
+      mayStillRun: failureCode === "runner_restarted",
       failure,
       links,
       source: "host",

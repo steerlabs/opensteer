@@ -199,6 +199,8 @@ import {
 export { mainComputerStatusFeedMigrationName };
 import { applyRestorePause, restorePauseMigrationName } from "./restore-pause-migration.js";
 export { restorePauseMigrationName };
+import { applyRunStartProof, runStartProofMigrationName } from "./run-start-proof-migration.js";
+export { runStartProofMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1913,6 +1915,7 @@ export function migrationProvider(options?: {
               [devicePermissionRequestsMigrationName]: { up: applyDevicePermissionRequests },
               [mainComputerStatusFeedMigrationName]: { up: applyMainComputerStatusFeed },
               [restorePauseMigrationName]: { up: applyRestorePause },
+              [runStartProofMigrationName]: { up: applyRunStartProof },
             }
           : {}),
       };
