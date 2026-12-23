@@ -1017,15 +1017,22 @@ function assertAuthorizeRequestSecurity(request: FastifyRequest, publicOrigin: U
  * nothing. A request without a scope asks for all of its app's.
  */
 function recentSignInRequest(request: FastifyRequest, url: URL): URL | undefined {
+  const { body } = request;
   const post = request.method === "POST";
-  const scopes = post ? [parseForm(request.body).scope] : url.searchParams.getAll("scope");
-  if (scopes.length > 0 && !scopes.some((s) => !s || s.split(" ").includes(browserAppScope)))
-    return;
+  const query = url.searchParams.getAll("scope");
+  // Each of them, whichever the sign-in server goes by. A body it cannot read here names none.
+  const form =
+    post && (typeof body === "string" || Buffer.isBuffer(body))
+      ? new URLSearchParams(body.toString()).getAll("scope")
+      : [];
+  const own = (scope: string) => !scope.trim() || scope.split(/\s+/u).includes(browserAppScope);
+  if ((post ? form : query).length > 0 && ![...query, ...form].some(own)) return;
   if (post) throw new ControlPlaneError("bad_request", "Open this sign-in in a browser");
   const limit = freshAccountSessionMilliseconds / 1_000;
-  const asked = url.searchParams.get("max_age");
+  const asked = url.searchParams.get("max_age") ?? "";
+  const shorter = /^(?:0|[1-9]\d*)$/u.test(asked) && Number(asked) <= limit;
   const recent = new URL(url);
-  recent.searchParams.set("max_age", asked && Number(asked) <= limit ? asked : String(limit));
+  recent.searchParams.set("max_age", shorter ? asked : String(limit));
   return recent;
 }
 

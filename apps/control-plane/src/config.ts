@@ -373,7 +373,7 @@ export function loadControlPlaneMigrationConfig(
 export function loadControlPlaneConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): ControlPlaneConfig {
-  const effectiveEnvironment = withHostedAppsConfigFiles(environment);
+  const effectiveEnvironment = withOptionalConfigFiles(environment);
   const parsed = AccountEnvironmentSchema.parse(effectiveEnvironment);
   if (
     parsed.NODE_ENV === "production" &&
@@ -599,16 +599,15 @@ function hostedOAuthConfig(parsed: z.infer<typeof AccountEnvironmentSchema>) {
   };
 }
 
-function withHostedAppsConfigFiles(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** Optional settings the deployment writes as files, only where its secret has them (account.yaml). */
+const optionalFileSetting = /^OPENSTEER_(?:HOSTED_APPS_[A-Z0-9_]+|ACCOUNT_BROWSER_APPS)$/u;
+
+function withOptionalConfigFiles(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const directory = environment.OPENSTEER_MANAGED_HOME_CONFIG_DIRECTORY;
   const resolved: NodeJS.ProcessEnv = { ...environment };
   if (directory !== undefined) {
     for (const file of readdirSync(directory, { withFileTypes: true })) {
-      if (
-        !file.isFile() ||
-        !/^OPENSTEER_HOSTED_APPS_[A-Z0-9_]+$/u.test(file.name) ||
-        file.name.endsWith("_FILE")
-      ) {
+      if (!file.isFile() || !optionalFileSetting.test(file.name) || file.name.endsWith("_FILE")) {
         continue;
       }
       const fileVar = `${file.name}_FILE`;
@@ -618,8 +617,9 @@ function withHostedAppsConfigFiles(environment: NodeJS.ProcessEnv): NodeJS.Proce
     }
   }
   for (const [key, path] of Object.entries(resolved)) {
-    if (!key.startsWith("OPENSTEER_HOSTED_APPS_") || !key.endsWith("_FILE") || !path) continue;
+    if (!key.endsWith("_FILE") || !path) continue;
     const variable = key.slice(0, -"_FILE".length);
+    if (!optionalFileSetting.test(variable)) continue;
     if (resolved[variable] !== undefined) {
       throw new Error(`Configure one of ${variable} and ${key}`);
     }

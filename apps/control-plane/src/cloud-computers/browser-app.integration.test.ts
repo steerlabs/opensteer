@@ -255,21 +255,36 @@ integration("The service owner's native browser apps", () => {
       });
       return new URL(answer.headers.location ?? answer.json().url, publicOrigin).pathname;
     };
-    // Nor by asking for no scope, for a longer time, in another order, or by a form.
+    // Nor by asking for no scope, for a longer time or an odd one, in another order, or by a form.
     for (const change of [
       (query: URLSearchParams) => query.delete("scope"),
-      (query: URLSearchParams) => query.set("max_age", "86400"),
+      ...["86400", "-1", " ", "9e1", ""].map(
+        (age) => (query: URLSearchParams) => query.set("max_age", age),
+      ),
+      (query: URLSearchParams) => query.append("max_age", "86400"),
       (query: URLSearchParams) => query.set("scope", [...browserAppScopes].reverse().join(" ")),
     ])
       expect(await visit(ask(change))).toBe("/sign-in");
-    const form = await f.http({
-      method: "POST",
-      url: "/api/auth/oauth2/authorize",
-      headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
-      payload: ask(() => {}).toString(),
-      redirect: "manual",
-    });
-    expect(form.statusCode).toBe(400);
+    // Two scopes in a form, one of them in the address, or none: whichever is read, it is seen.
+    for (const [address, change] of [
+      ["", () => {}],
+      ["", (query: URLSearchParams) => query.append("scope", "openid")],
+      ["?scope=browser%3Aopen", (query: URLSearchParams) => query.set("scope", "openid")],
+      ["?scope=openid", (query: URLSearchParams) => query.delete("scope")],
+      ["", (query: URLSearchParams) => query.set("scope", "offline_access\tbrowser:open")],
+    ] as const) {
+      const form = await f.http({
+        method: "POST",
+        url: `/api/auth/oauth2/authorize${address}`,
+        headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
+        payload: ask(change).toString(),
+        redirect: "manual",
+      });
+      expect([form.statusCode, form.body]).toEqual([
+        400,
+        expect.stringContaining("Open this sign-in in a browser"),
+      ]);
+    }
     // Opensteer's own apps go on as before.
     const desktop = {
       clientId: opensteerDesktopClient.clientId,
@@ -281,7 +296,7 @@ integration("The service owner's native browser apps", () => {
     );
   });
 
-  it("keeps no code and no consent when an app changes its name or address, or ends", async () => {
+  it("keeps no code and no consent when an app changes its name or address, or ends, and signs people out only when it ends", async () => {
     const { account } = await owner();
     const moved = { ...computerApp, redirectUri: "com.example.browser:/oauth/other" };
     const renamed = { ...computerApp, name: "Another Name" };
@@ -292,7 +307,8 @@ integration("The service owner's native browser apps", () => {
       [ended, computerApp],
     ] as const) {
       await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
-      expect((await signIn(account)).access_token).toBeTruthy();
+      await sql`delete from auth_rate_limits`.execute(db);
+      const signedIn = await signIn(account);
       const phone = await allow(account, phoneApp);
       // Three at once. Allowed before, none of them is asked again.
       const pending = [];
@@ -302,6 +318,9 @@ integration("The service owner's native browser apps", () => {
       await ensureBrowserApps(db, publicOrigin, [then, phoneApp]);
       for (const one of pending) expect((await one.redeem()).statusCode).toBe(400);
       expect((await phone.redeem()).statusCode).toBe(200);
+      const goesOn = change !== ended;
+      expect(await open(signedIn.access_token)).toEqual(goesOn ? [200, { url: page }] : out);
+      expect((await renew(signedIn.refresh_token)).statusCode).toBe(goesOn ? 200 : 400);
       expect((await allow(account, then)).asked).toBe(true);
     }
     // The same again is no change.
@@ -553,6 +572,20 @@ integration("The service owner's native browser apps", () => {
     // Signed in, with no page open when it ends.
     const quiet = await signIn(account, phoneApp);
     const again = await signIn(account);
+    // As a start leaves it that was cut short right after its commit.
+    await db
+      .updateTable("oauthClients")
+      .set({ disabled: true })
+      .where("clientId", "=", third.clientId)
+      .execute();
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    expect(
+      await db
+        .selectFrom("oauthRefreshToken")
+        .select("id")
+        .where("clientId", "=", third.clientId)
+        .execute(),
+    ).toEqual([]);
     const ended = [computerApp, { ...phoneApp, ended: true as const }, third];
     expect(await ensureBrowserApps(db, publicOrigin, ended)).toBe(0);
     expect(await open(phone.access_token)).toEqual(out);

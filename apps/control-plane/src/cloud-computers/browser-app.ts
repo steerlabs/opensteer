@@ -93,8 +93,9 @@ export async function ensureBrowserApps(
         "A configured browser app's client ID is already owned by another client",
       );
     const now = new Date();
-    // A code goes where the app was when it was made, and a consent is to the name the person read:
-    // neither outlives a change of them, or the app.
+    // A code goes where the app was when it was made, and a consent is to the name the person read,
+    // so neither outlives a change of them. Who is signed in stays so: such a change is no ending.
+    // Whoever fears for the old callback says `ended`, which takes the sign-ins too (below).
     const changed = apps
       .filter((app) => {
         const before = known.find((client) => client.clientId === app.clientId);
@@ -151,14 +152,21 @@ export async function ensureBrowserApps(
         .onConflict((conflict) => conflict.column("clientId").doUpdateSet(values))
         .execute();
     }
-    for (const clientId of changed) {
+    for (const clientId of changed)
       await tx.deleteFrom("oauthConsents").where("clientId", "=", clientId).execute();
-      await tx.deleteFrom("oauthAccessTokens").where("clientId", "=", clientId).execute();
-    }
+    for (const { clientId, ended } of apps)
+      if (ended)
+        await tx.deleteFrom("oauthAccessTokens").where("clientId", "=", clientId).execute();
     return known.filter((client) => !client.disabled && !ids.includes(client.clientId)).length;
   });
-  for (const { clientId, ended } of apps)
-    if (ended) await deleteRefreshTokens(database, { clientId });
+  // On every start, so one cut short here is finished by the next, whatever the settings say then.
+  const ended = await database
+    .selectFrom("oauthClients")
+    .select("clientId")
+    .where("referenceId", "like", `${browserAppReference}%`)
+    .where("disabled", "=", true)
+    .execute();
+  for (const { clientId } of ended) await deleteRefreshTokens(database, { clientId });
   return left;
 }
 
