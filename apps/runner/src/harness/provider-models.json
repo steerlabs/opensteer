@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-21T19:30:01.000Z",
+  "updatedAt": "2026-12-21T19:30:00.002Z",
   "providers": {
     "codex": {
       "defaultModel": "gpt-6.3-astra",
@@ -344,8 +344,7 @@
                 { "label": "Extra High", "value": "xhigh" },
                 { "label": "Max", "value": "max" }
               ]
-            },
-            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+            }
           ]
         },
         {
@@ -368,7 +367,6 @@
                 { "label": "Max", "value": "max" }
               ]
             },
-            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" },
             {
               "defaultValue": "1m",
               "id": "context",
@@ -396,11 +394,9 @@
               "values": [
                 { "label": "Low", "value": "low" },
                 { "label": "Medium", "value": "medium" },
-                { "label": "High", "value": "high" },
-                { "label": "Max", "value": "max" }
+                { "label": "High", "value": "high" }
               ]
-            },
-            { "defaultValue": false, "id": "fast", "label": "Fast Mode", "type": "toggle" }
+            }
           ]
         },
         {
