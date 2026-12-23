@@ -1721,7 +1721,7 @@ export async function includedPageSession(
     .selectFrom("personalTabs")
     .select("pageBinding")
     .where("ownerId", "=", ownerId)
-    .where("id", "=", page.tabId as string as TabId)
+    .where("id", "=", page.tabId)
     .where("kind", "=", "page")
     .where("closedAt", "is", null)
     .executeTakeFirst(databaseOperationOptions());

@@ -2817,7 +2817,7 @@ export class BrowserService {
     });
     const connection = authority?.execution.agentConnection;
     if (!connection) return true;
-    const tab = await this.#workspaceTabs?.get(agent.ownerId, TabIdSchema.parse(page.tabId));
+    const tab = await this.#workspaceTabs?.get(agent.ownerId, page.tabId);
     return (
       !!tab?.profileId &&
       agentGrantAllows(
