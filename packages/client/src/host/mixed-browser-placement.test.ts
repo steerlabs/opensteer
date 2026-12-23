@@ -1289,7 +1289,7 @@ it("uses the address that was picked, discloses a moved row and refreshes only t
   expect(frame.sent.filter((m) => m.t === "history" && m.index !== undefined)).toHaveLength(1);
 });
 
-it("shows a failed history read once and never loops", async () => {
+it("keeps a failed history read to itself and never loops", async () => {
   const { mount, browser } = setup();
   const frame = mount();
   await frame.connect();
@@ -1301,7 +1301,7 @@ it("shows a failed history read once and never loops", async () => {
     error: "The page cannot tell you its history.",
   });
   await vi.advanceTimersByTimeAsync(0);
-  expect(browser.getSnapshot().error).toBe("The page cannot tell you its history.");
+  expect(browser.getSnapshot().error).toBeUndefined();
   expect(frame.sent.filter((m) => m.t === "history")).toHaveLength(1);
 });
 
@@ -1309,7 +1309,7 @@ it("correlates a refused history command even when the frame has already lost it
   const { mount, browser } = setup();
   const frame = mount();
   await frame.connect();
-  browser.history("one");
+  browser.history("one", { index: 0, url: "https://example.com/" });
   const refusal = {
     t: "refused",
     what: "history",
@@ -1323,7 +1323,30 @@ it("correlates a refused history command even when the frame has already lost it
   frame.receive(refusal);
   await vi.advanceTimersByTimeAsync(0);
   expect(browser.getSnapshot().error).toBe("Disconnected");
-  expect(frame.sent.filter((m) => m.t === "history")).toHaveLength(1);
+  expect(frame.sent.filter((m) => m.t === "history" && m.index !== undefined)).toHaveLength(1);
+});
+
+it("says nothing of a link that is down until the person asks for something", async () => {
+  const { mount, browser } = setup();
+  const frame = mount();
+  await frame.connect();
+  const refused = { t: "refused", address: "", tabId: "one", why: "Disconnected" };
+  browser.history("one");
+  browser.zoom("one");
+  frame.receive({ ...refused, what: "history", requestId: "1" });
+  frame.receive({ ...refused, what: "zoom", requestId: "2" });
+  await vi.advanceTimersByTimeAsync(91000);
+  expect(browser.getSnapshot().error).toBeUndefined();
+  browser.send({ t: "reload", tabId: "one" });
+  frame.receive({ ...refused, what: "reload" });
+  expect(browser.getSnapshot().error).toBe("Disconnected");
+  browser.send({ t: "reload", tabId: "one" });
+  expect(browser.getSnapshot().error).toBeUndefined();
+  frame.receive({ ...refused, what: "reload" });
+  browser.zoom("one");
+  expect(browser.getSnapshot().error).toBe("Disconnected");
+  browser.zoom("one", 1.2);
+  expect(browser.getSnapshot().error).toBeUndefined();
 });
 
 it.each([false, true])(
