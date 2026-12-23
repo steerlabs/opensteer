@@ -918,7 +918,7 @@ async function trackAdvisories(
 const databaseHandle =
   /packages\/database\/src\/(?:connection|operation-budget-executor|lock-order-checker\.test-support)\.ts$|control-plane\/src\/database\/database\.ts$/u;
 const migrationCaller =
-  /migration\/migrator\.js|(?:packages\/database\/src|control-plane\/src\/database)\/migrations\.ts/u;
+  /migration\/migrator\.js|packages\/database\/src\/(?:migrations|personal-state-schema)\.ts|control-plane\/src\/database\/migrations\.ts/u;
 /**
  * The code that issued a statement. Formatting a stack maps every frame through
  * the test runner's source maps, so its text is built only for an edge or a
