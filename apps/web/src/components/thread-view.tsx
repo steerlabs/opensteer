@@ -119,13 +119,13 @@ import {
 import { BrandMark } from "./brand.js";
 import { useVisualViewportKeyboardInset } from "./visual-viewport-keyboard.js";
 import { ConversationHeader } from "./workspace/conversation-header.js";
-import { useBarYield } from "./workspace/bar-yield.js";
 import { destinationPlaceKey } from "./workspace/navigation.js";
 import { meteredConnection, RunPage, useRoom, useTypingHere } from "./workspace/run-page.js";
 import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-picture.js";
 import { LivePlace, useRunPlaceView } from "./workspace/viewfinder.js";
 import { useWorkspace } from "./workspace/workspace-context.js";
-import { TaskMark, TaskState, taskStateWords } from "./workspace/task-mark.js";
+import { SheetHandle } from "./workspace/sheet-handle.js";
+import { TaskMark } from "./workspace/task-mark.js";
 import { useTaskMark, useTaskStanding } from "./workspace/task-directory.js";
 import { PersonalReferences } from "./references/reference-scope.js";
 import { Unavailable } from "./references/unavailable.js";
@@ -2050,12 +2050,6 @@ function quoteFromMessage(message: MessageEntry): ComposerQuote {
 
 /* ---- The conversation under a page, on a phone ---- */
 
-/**
- * The sheet's edge, under a place on a phone: who the conversation is with —
- * mark or orb, name, and whether it needs the reader — tapped or dragged to
- * open the whole conversation or put it away; beside it, the way back to the
- * conversation alone.
- */
 function ConversationSheetHandle({
   hostClient,
   onToggle,
@@ -2072,72 +2066,21 @@ function ConversationSheetHandle({
   readonly threadId: string;
   readonly title: string;
 }) {
-  const { nav } = useWorkspace();
   const tone = useTaskStanding(hostClient, threadId)?.tone ?? "working";
   const mark = useTaskMark(hostClient, threadId);
-  const start = useRef<number | null>(null);
-  const dragged = useRef(false);
-  const words = taskStateWords(tone);
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  // The name truncates first; then the chevron, the mark, the state and the
-  // picture give way. Hide computer never does: it leads back to the page above.
-  useBarYield(rowRef, 4);
   return (
-    <div className="thread__sheet-row" ref={rowRef}>
-      <button
-        aria-expanded={open}
-        aria-label={`${title}${words ? ` — ${words}` : ""}. ${open ? "Show less of the conversation" : "Show the conversation"}`}
-        className="thread__sheet-handle"
-        onClick={() => {
-          // The drag that ended here already decided.
-          if (dragged.current) dragged.current = false;
-          else onToggle(!open);
-        }}
-        onPointerDown={(event) => {
-          start.current = event.clientY;
-          dragged.current = false;
-        }}
-        onPointerUp={(event) => {
-          const from = start.current;
-          start.current = null;
-          if (from === null || Math.abs(event.clientY - from) < 24) return;
-          dragged.current = true;
-          onToggle(event.clientY < from);
-        }}
-        type="button"
-      >
-        <span aria-hidden className="thread__sheet-grip" />
-        <span aria-hidden className="thread__sheet-mark" data-yield={2}>
-          <TaskMark size={20} mark={mark} />
-        </span>
-        <span className="thread__sheet-name" data-yield-name>
-          {title}
-        </span>
-        <span className="conv-header__yield" data-yield={3}>
-          <TaskState state={tone} />
-        </span>
-        <span className="conv-header__yield" data-yield={1}>
-          <Icon
-            className={open ? "thread__sheet-chevron" : "thread__sheet-chevron is-up"}
-            name="chevron-down"
-          />
-        </span>
-      </button>
-      {runId === null ? null : (
-        <span className="conv-header__yield" data-yield={4}>
+    <SheetHandle
+      mark={<TaskMark size={20} mark={mark} />}
+      onToggle={onToggle}
+      open={open}
+      picture={
+        runId === null ? null : (
           <LivePlace hostClient={hostClient} key={runId} runId={runId} threadId={threadId} />
-        </span>
-      )}
-      <button
-        aria-label="Hide computer"
-        className="icon-btn thread__sheet-hide"
-        onClick={() => nav.hideComputer()}
-        title="Hide computer"
-        type="button"
-      >
-        <Icon name="monitor-off" />
-      </button>
-    </div>
+        )
+      }
+      title={title}
+      tone={tone}
+    />
   );
 }
 

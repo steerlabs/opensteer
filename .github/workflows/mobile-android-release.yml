@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Promote a tested beta, build a Play internal release, or build a signed AAB artifact without submitting
+        description: Promote a tested beta, build a Play internal release, or build a signed beta (build-aab) or stable (build-stable-aab) AAB artifact without submitting
         type: choice
-        options: [promote-stable, build-beta, build-aab]
+        options: [promote-stable, build-beta, build-aab, build-stable-aab]
         default: promote-stable
         required: true
       beta_version:
@@ -106,6 +106,7 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.plan.outputs.track == 'beta' || needs.plan.outputs.track == 'build-aab' ||
+      needs.plan.outputs.track == 'build-stable-aab' ||
       (needs.plan.outputs.track == 'stable' && needs.approve_stable.result == 'success'))
     # Both Play tracks draw from the same EAS versionCode counter.
     concurrency: mobile-android-play
@@ -130,7 +131,7 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           TRACK: ${{ needs.plan.outputs.track }}
         run: |
-          if [[ "$TRACK" != build-aab ]]; then
+          if [[ "$TRACK" != build-aab && "$TRACK" != build-stable-aab ]]; then
             node .github/scripts/ci-released-api.mjs --candidate "android-$TRACK" "$SHA"
           fi
           git checkout --detach "$SHA"

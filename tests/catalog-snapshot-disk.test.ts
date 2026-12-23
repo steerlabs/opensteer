@@ -857,6 +857,15 @@ describe("first-party overlay on disk", () => {
           source: "apps/yousearch.json",
         },
         {
+          id: "youtube",
+          package: "@acme.sh/youtube",
+          name: "YouTube",
+          description: "Legacy YouTube",
+          auth: [{ kind: "oauth2", method: "oauth" }],
+          icons: [{ src: "icons/youtube.svg", mimeType: "image/svg+xml" }],
+          source: "apps/youtube.json",
+        },
+        {
           id: "youcom",
           package: "@acme.sh/youcom",
           name: "You.com",

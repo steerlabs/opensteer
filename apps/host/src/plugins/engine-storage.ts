@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 // Direct engine-schema dependencies: re-qualify this adapter on every import.
-import { Effect, Stream } from "effect";
+import { Cron, Effect, Result, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
 import { z } from "zod";
@@ -11,7 +11,10 @@ import {
   PluginResourceCategorySchema,
   type PluginResourceCategory,
 } from "@opensteer/protocol/plugins";
-import type { EngineScheduledRunSchema } from "./engine-feature-schemas.js";
+import {
+  EngineScheduleSettingsSchema,
+  type EngineScheduledRunSchema,
+} from "./engine-feature-schemas.js";
 import { pluginOwnerId } from "./engine-protocol.js";
 
 export type EngineDemand = { busy: boolean; dueInMs: number | null };
@@ -96,6 +99,50 @@ export function engineInventoryEmpty(
     );
     return result.rows[0]?.empty === true;
   });
+}
+
+/** The engine has no tables until its first launch. Do this offline, before
+ * even a read can wake the engine and replay work saved in the snapshot. */
+export async function settleRestoredPluginWork(database: Kysely<DatabaseSchema>) {
+  if (!(await sql<{ present: boolean }>`${sql.raw(present)}`.execute(database)).rows[0]?.present)
+    return;
+  await sql`update plugin_engine.plugin_engine_workflow_runs
+    set status = 'errored', failure = 'outcome_unknown'
+    where status in ('running', 'queued')`.execute(database);
+  await sql`update plugin_engine.plugin_engine_scheduled_runs
+    set status = 'interrupted', failure = 'OutcomeUnknown', finished_at = now() at time zone 'UTC'
+    where status in ('running', 'ready', 'awaiting-approval')`.execute(database);
+  await sql`update plugin_engine.plugin_engine_event_deliveries
+    set status = 'dropped', last_error = 'outcome_unknown', lease = null, finished_at = now() at time zone 'UTC'
+    where status = 'pending'`.execute(database);
+}
+
+/** In the same transaction as the owner's Resume. The engine stores naive UTC.
+ * A claimed run may already have advanced its schedule. Keep any future time. */
+export async function skipRestoredPluginSchedules(database: Kysely<DatabaseSchema>, now: Date) {
+  if (!(await sql<{ present: boolean }>`${sql.raw(present)}`.execute(database)).rows[0]?.present)
+    return;
+  const due = await sql<{
+    id: string;
+    timing: unknown;
+  }>`select id, timing from plugin_engine.plugin_engine_schedules
+    where enabled and (next_at <= ${now}::timestamptz at time zone 'UTC' or (active_run is not null and next_at is null))
+    order by id`.execute(database);
+  for (const row of due.rows) {
+    const timing = EngineScheduleSettingsSchema.shape.timing.parse(row.timing);
+    let next: Date;
+    if (timing.kind === "interval") next = new Date(now.getTime() + timing.milliseconds);
+    else {
+      const cron = Cron.parse(timing.calendar.expression, timing.calendar.timezone);
+      if (Result.isFailure(cron)) throw cron.failure;
+      next = Cron.next(cron.success, now);
+    }
+    await sql`update plugin_engine.plugin_engine_schedules
+      set next_at = ${next}::timestamptz at time zone 'UTC' where id = ${row.id}`.execute(database);
+  }
+  await sql`update plugin_engine.plugin_engine_schedules set active_run = null where active_run is not null`.execute(
+    database,
+  );
 }
 
 export async function hasUnfinishedPluginWorkflows(
@@ -341,7 +388,7 @@ export const unknownEnginePageDeclarations = (
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],
   plugin_engine_accounts: ["id"],
-  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at"],
+  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at", "timing"],
   plugin_engine_scheduled_runs: [
     "id",
     "schedule_id",
@@ -365,7 +412,7 @@ const engineStorageColumns = {
     "failure",
     "created_at",
   ],
-  plugin_engine_event_deliveries: ["status", "next_at"],
+  plugin_engine_event_deliveries: ["status", "next_at", "last_error", "finished_at", "lease"],
   plugin_engine_webhook_sources: [
     "id",
     "status",

@@ -524,6 +524,17 @@ export function pluginConsentLines(input: {
           ? `The ${input.pluginName} plugin comes from the plugin catalog.`
           : `The ${input.pluginName} plugin was written by an agent. Nobody else reviewed its code.`,
     },
+    // Google allows sending its data to an AI provider only with the person's consent, and never
+    // for training.
+    ...(sites.some((site) => /(?:^|\.)googleapis\.com$/iu.test(site))
+      ? [
+          {
+            key: "ai",
+            sites: [],
+            text: `What agents read from ${input.providerName ?? "this account"} goes to the AI account running the task. Make sure model training is off there.`,
+          },
+        ]
+      : []),
   ];
 }
 

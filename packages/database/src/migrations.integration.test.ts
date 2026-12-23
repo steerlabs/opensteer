@@ -53,6 +53,7 @@ import {
   taskGroupPinsMigrationName,
   harnessAuthRefusalMigrationName,
   interruptedRunsNotNewsMigrationName,
+  mainComputerStatusFeedMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -64,6 +65,7 @@ import {
   readAgentHomeInstructions,
   reportAgentHomeInstructions,
 } from "./agent-home-instructions-store.js";
+import { mainComputerStatus, readMainComputer } from "./main-computer-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
@@ -3890,4 +3892,32 @@ it("clears stored completion news on interrupted and unproven runs while keeping
     .executeTakeFirstOrThrow();
   expect(afterSync.unreadTaskCount).toBe(2);
   expect(afterSync.epoch).not.toBe(beforeSync.epoch);
+});
+
+it("tells apps of the main computer in the shell's feed, and has each read its shell once more (0233)", async () => {
+  await startBefore(mainComputerStatusFeedMigrationName);
+  await seedPersonalFixture(database, "/tmp/opensteer-main-computer-status-feed");
+  await sql`insert into main_computer(singleton_key) values ('primary')`.execute(database);
+  const row = (entityKind: string, sequence: number) =>
+    sql`insert into client_changes(deployment_id,sequence,ordinal,scope_key,entity_kind,entity_id,operation,payload,created_at)
+      select deployment_id,${sequence},0,'shell',${entityKind},'primary','upsert','{}',now() from client_sync_state`.execute(
+      database,
+    );
+  const kept = () =>
+    database.selectFrom("clientChanges").select(["sequence", "entityKind"]).orderBy("sequence");
+  await row("attention", 1);
+  await expect(row("main-computer", 2)).rejects.toThrow(/check constraint/u);
+  const epoch = () =>
+    database.selectFrom("clientSyncState").select("epoch").executeTakeFirstOrThrow();
+  const rows = await kept().execute();
+  const before = await epoch();
+
+  await migrateToLatest(database);
+
+  expect(await epoch()).not.toEqual(before);
+  expect(await kept().execute()).toEqual(rows);
+  await row("main-computer", 2);
+  await expect(row("anything-else", 3)).rejects.toThrow(/check constraint/u);
+  // A lease that ran out before the upgrade is no pause: the Host asks as it starts.
+  expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
 });

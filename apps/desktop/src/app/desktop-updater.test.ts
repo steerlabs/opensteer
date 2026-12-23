@@ -43,6 +43,7 @@ vi.mock("electron", () => ({
   powerMonitor: mocks.power,
 }));
 vi.mock("./electron-update-network.js", () => ({ updateFeedFetch: mocks.feed.fetch }));
+vi.mock("./electron-update-transfer.js", () => ({ installUpdateTransfer: vi.fn() }));
 vi.mock("electron-updater", () => ({
   autoUpdater: mocks.updater,
   AppImageUpdater: mocks.AppImageUpdater,

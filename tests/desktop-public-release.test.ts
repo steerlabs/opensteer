@@ -677,7 +677,7 @@ function writeFixturePlist(bundle: string, id: string, bundleVersion: string) {
   );
 }
 
-async function fixtureMirror(zip: string, tamper: () => boolean) {
+async function fixtureMirror(zip: string, tamper: () => boolean, blockmap?: Buffer) {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     const url = req.url!;
@@ -689,10 +689,11 @@ async function fixtureMirror(zip: string, tamper: () => boolean) {
     else if (url.endsWith("SHA256SUMS")) {
       void sha256File(zip).then((hash) =>
         res.end(
-          `${"1".repeat(64)}  latest-mac.yml\n${tamper() ? "0".repeat(64) : hash}  Opensteer-mac-arm64.zip\n${"2".repeat(64)}  Opensteer-mac-arm64.zip.blockmap\n`,
+          `${"1".repeat(64)}  latest-mac.yml\n${tamper() ? "0".repeat(64) : hash}  Opensteer-mac-arm64.zip\n${blockmap ? createHash("sha256").update(blockmap).digest("hex") : "2".repeat(64)}  Opensteer-mac-arm64.zip.blockmap\n`,
         ),
       );
-    } else if (url.endsWith(".zip") && !url.startsWith("/objects/")) {
+    } else if (blockmap && url.endsWith(".blockmap")) res.end(blockmap);
+    else if (url.endsWith(".zip") && !url.startsWith("/objects/")) {
       res.writeHead(302, { Location: `http://localhost:${port}/objects/application.zip` });
       res.end();
     } else if (url === "/objects/application.zip") {
@@ -720,6 +721,8 @@ function installer(repositoryUrl: string, target: string, env: NodeJS.ProcessEnv
   return exec("sh", [path.resolve("scripts/install.sh")], {
     env: {
       ...process.env,
+      // The installer keeps its archive in the updater's cache; never the real one.
+      HOME: path.join(path.dirname(target), "home"),
       ...env,
       OPENSTEER_RELEASE_REPOSITORY_URL: repositoryUrl,
       OPENSTEER_INSTALL_DIRECTORY: target,
@@ -809,9 +812,21 @@ describe.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
           "osascript",
           `/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.1.221" -c "Set :CFBundleVersion 0.1.221" "${installed}/Contents/Info.plist" && rm "${state}/running"`,
         );
-        const mirror = await fixtureMirror(zip, () => false);
+        const blockmap = Buffer.from("the archive's map");
+        const mirror = await fixtureMirror(zip, () => false, blockmap);
+        const updates = path.join(root, "home/Library/Caches/opensteer-updater");
+        await mkdir(updates, { recursive: true });
+        await writeFile(path.join(updates, "current.blockmap"), "an older archive's map");
         try {
           await installer(mirror.url, target, { PATH: `${shims}:${process.env.PATH ?? ""}` });
+          // The app's next update starts from the archive just installed, or from the one it had.
+          if (scenario === "same-base Beta") {
+            expect(await readFile(path.join(updates, "current.blockmap"))).toEqual(blockmap);
+            expect(await sha256File(path.join(updates, "update.zip"))).toBe(await sha256File(zip));
+          } else
+            await expect(readFile(path.join(updates, "current.blockmap"), "utf8")).resolves.toBe(
+              "an older archive's map",
+            );
           await expect(
             exec("/usr/libexec/PlistBuddy", [
               "-c",
