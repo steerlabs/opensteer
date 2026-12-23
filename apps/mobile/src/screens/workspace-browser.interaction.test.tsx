@@ -122,6 +122,7 @@ const state = vi.hoisted(() => ({
   pageMounts: 0,
   /** This phone's own browser, when a test puts a page on it. */
   phoneManager: null as unknown,
+  phoneStarting: false,
   /** How many times this phone's own page view mounted. */
   localMounts: 0,
   /** How many times this phone's own page view rendered. */
@@ -284,6 +285,7 @@ vi.mock("../sidebar/sidebar-context.js", async (importOriginal) => ({
 }));
 vi.mock("../phone-browser/runtime.js", () => ({
   usePhoneBrowserManager: () => state.phoneManager,
+  usePhoneBrowserStarting: () => state.phoneStarting,
 }));
 // This phone's own page: the native view stands in as a probe of how often it mounts and captures
 // `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
@@ -1005,6 +1007,7 @@ afterEach(() => {
   state.pinned = [];
   state.pins = null;
   state.pageMounts = 0;
+  state.phoneStarting = false;
   state.phoneManager = null;
   state.localMounts = 0;
   state.localRenders = 0;
@@ -1544,6 +1547,20 @@ describe("resuming a browser page", () => {
     state.extraTabs = [page];
     state.tabsComplete = true;
     await opened.render();
+    expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
+    expect(state.goBack).not.toHaveBeenCalled();
+  });
+
+  it("keeps the person's place while the page's computer, or this phone itself, is offline", async () => {
+    state.extraTabs = [
+      {
+        ...page,
+        state: "unavailable",
+        unavailableCode: "computer-offline",
+        unavailableReason: "This computer is offline.",
+      },
+    ];
+    await setup(params);
     expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -2976,6 +2993,16 @@ describe("a plugin page open as a tab", () => {
     expect(JSON.parse(webView()!.getAttribute("data-style")!)).toMatchObject({ flex: 1 });
     expect(document.querySelector("[data-testid='page-toolbar']")).toBeNull();
     expect(webView()?.getAttribute("data-uri")).toContain(pluginId);
+  });
+
+  it("takes its name out of the bar when it leaves, as at a sign-out", async () => {
+    await openApp();
+    act(() => roots.pop()?.unmount());
+    const left = Object.assign(
+      {},
+      ...state.setOptions.mock.calls.map(([value]) => value as object),
+    ) as object;
+    expect(left).toMatchObject({ headerTitle: "Tabs", headerTransparent: false, title: "Tabs" });
   });
 
   it("links a stopped plugin tab to its settings without activating it", async () => {
@@ -5568,6 +5595,53 @@ describe("a page this phone draws itself", () => {
     expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
+  it("keeps a failed page's button working while the page is still coming back", async () => {
+    const { container, manager, update } = await openLocal();
+    update({ navigationError: null, residency: "crashed", live: false, mount: false });
+    expect(
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Reload page")
+        ?.disabled,
+    ).toBe(false);
+    press(container, "Reload page");
+    expect(manager.reload).not.toHaveBeenCalled();
+    update({ live: true, mount: true });
+    expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
+    // A page that came back by itself takes nothing asked of its error.
+    update({ live: false, mount: false });
+    press(container, "Reload page");
+    update({ residency: "live" });
+    update({ live: true, mount: true });
+    expect(manager.reload).toHaveBeenCalledOnce();
+  });
+
+  it("goes back from a failed page without a network, once the page is shown", async () => {
+    const { container, manager, render, update } = await openLocal();
+    state.snapshot = { ...state.snapshot!, network: "offline" };
+    await render();
+    const navigationError = { kind: "tls", code: "-1202", failedUrl: "https://expired.example/" };
+    update({ navigationError, canGoBack: true, live: true, mount: false });
+    press(container, "Go back");
+    expect(manager.goBack).not.toHaveBeenCalled();
+    update({ mount: true });
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
+  });
+
+  it("holds what one failure was asked while an agent has the page, and never sends it to the next", async () => {
+    const { container, manager, update } = await openLocal();
+    const failure = (host: string) => ({
+      navigationError: { kind: "dns", code: "-1003", failedUrl: `https://${host}.example/` },
+    });
+    // Live for an agent, and not yet shown to the person: the phone's browser would refuse this.
+    update({ ...failure("first"), live: true, mount: false });
+    press(container, "Try again");
+    expect(manager.go).not.toHaveBeenCalled();
+    update(failure("second"));
+    update({ mount: true });
+    expect(manager.go).not.toHaveBeenCalled();
+    press(container, "Try again");
+    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://second.example/");
+  });
+
   it("reads its bar from its own browser and answers Back, Forward and Reload there at once", async () => {
     const { container, manager } = await openLocal();
     expect(text(container)).toContain("Local page chosen");
@@ -5650,14 +5724,19 @@ describe("a page this phone draws itself", () => {
     // The page stays live and touchable under the pill.
     expect(text(container)).toContain("Local page chosen");
     expect(menu().querySelector<HTMLButtonElement>("button:not([disabled])")).not.toBeNull();
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
+    update({
+      offlineStanding: "offline-expired",
+      offlineStandingUntil: null,
+      live: false,
+      mount: false,
+    });
     expect(text(container)).toContain("Browsing paused while offline");
     expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
     const back = [...menu().querySelectorAll("button")].find(
       (button) => button.textContent === "Back",
     );
     expect(back?.disabled).toBe(true);
-    update({ offlineStanding: "online", live: true });
+    update({ offlineStanding: "online", live: true, mount: true });
     state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
     await render();
     expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
@@ -6186,6 +6265,27 @@ describe("opening a tab while its device is away", () => {
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
     expect(container.textContent).toContain("Viewing chosen");
+  });
+
+  it("waits for this phone's browser before asking the Home for a page this phone keeps", async () => {
+    state.phoneStarting = true;
+    state.hereId = studio.computerId;
+    state.activate = async () => {
+      throw runnerOffline();
+    };
+    const { container, render } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    expect(container.textContent).not.toMatch(/could not open|Waiting for|Reconnecting|Try again/u);
+    expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
+    // Nothing here can open it, so the Home is asked after all.
+    state.phoneStarting = false;
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalled();
   });
 
   it("says it waits for this phone when the tab is this phone's own", async () => {

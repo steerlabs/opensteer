@@ -1313,7 +1313,8 @@ describe("closing", () => {
       });
       expect(host.getSnapshot().connection).not.toBe("connected");
       expect(sync).not.toHaveBeenCalled();
-      expect(localClose).toHaveBeenCalledWith(tabId);
+      // The Home never listed it, so there is nothing to tell it.
+      expect(localClose).toHaveBeenCalledWith(tabId, false);
       expect(invalidate).toHaveBeenCalledWith(tabId);
       expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
       expect(f.manager.getTabPresentation(tabId)).toBeNull();

@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -129,8 +130,9 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
 
   internal fun currentTabId(): String? = page?.id
 
-  internal fun isPresenting(tab: NativeTab, browser: WebView): Boolean =
-    page === tab && browser.parent === frame
+  internal fun holds(browser: WebView?): Boolean = browser != null && browser.parent === frame.place
+
+  internal fun isPresenting(tab: NativeTab, browser: WebView): Boolean = page === tab && holds(browser)
 
   internal fun ensurePresented(tab: NativeTab, browser: WebView) {
     page = tab
@@ -141,7 +143,8 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   internal fun present(tab: NativeTab, browser: WebView) {
     page?.view?.let { if (it !== browser) (it.parent as? ViewGroup)?.removeView(it) }
     (browser.parent as? ViewGroup)?.removeView(browser)
-    frame.addView(browser, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    frame.place.addView(browser, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    frame.relayout()
     page = tab
     tab.presented = this
     attach()
@@ -247,13 +250,26 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
  * scrolls an inner panel or handles the drag keeps it.
  */
 internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHost) : SwipeRefreshLayout(context) {
+  /**
+   * Where the page's view goes. The library lays out only the first child it ever sees, and a page
+   * whose process ended comes back in a new view.
+   */
+  val place = object : FrameLayout(context) {
+    override fun onViewRemoved(child: View) {
+      super.onViewRemoved(child)
+      host.removed(child)
+    }
+  }
   var size: Pair<Int, Int>? = null
     private set
   var offset = 0
   var pulling = false
   private var armed = false
 
-  init { setOnChildScrollUpCallback { _, _ -> !armed } }
+  init {
+    addView(place, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    setOnChildScrollUpCallback { _, _ -> !armed }
+  }
 
   fun resize(width: Int, height: Int) {
     size = width to height
@@ -276,11 +292,6 @@ internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHos
       }
     }
     return super.onInterceptTouchEvent(event)
-  }
-
-  override fun onViewRemoved(child: View) {
-    super.onViewRemoved(child)
-    host.removed(child)
   }
 
   // The indicator's place is counted at measure; a leaving screen adds and removes views here before the next one.

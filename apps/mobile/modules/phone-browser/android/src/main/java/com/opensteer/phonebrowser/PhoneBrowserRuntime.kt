@@ -136,9 +136,9 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
-    pool.onRendererGone = { tabs -> emit(mapOf("type" to "rendererGone", "epoch" to gate.epoch, "tabs" to tabs.map(pool::ref))) }
     pool.blankCommitted = { tab, attempt ->
       val epoch = gate.epoch
+      // Only the mapping needs this connection. The tab goes on to its address either way.
       popupWorker.execute {
         // Mapping is only allowed on our own bootstrap page. An unavailable debugger
         // must never close the person's tab or turn a navigation into an allocation error.
@@ -153,7 +153,7 @@ internal class PhoneBrowserRuntime(
           if (pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt) return@post
           val target = tab.initialDestination ?: return@post
           tab.initialDestination = null
-          if (gate.epoch == epoch && foreground && target != "about:blank") pool.load(tab, target, tab.initialId)
+          if (target != "about:blank") pool.load(tab, target, tab.initialId)
           else pool.changed(tab)
         }
       }

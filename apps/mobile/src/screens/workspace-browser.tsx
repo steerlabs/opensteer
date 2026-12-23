@@ -108,15 +108,21 @@ import {
 import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
-import { localTabStarting, publishLocalTab, useTabChrome } from "../browser/local-tabs.js";
+import {
+  localTabStarting,
+  publishLocalTab,
+  useOwnPage,
+  useTabChrome,
+} from "../browser/local-tabs.js";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
 import { resumableProfile, tabRoute, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
-import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
+import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { useRailDock } from "../shell/rail-dock.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
@@ -576,7 +582,12 @@ function ViewedTab(
   const { intent, localSessionId, ...rest } = props;
   const { tab, hostClient } = props;
   const phoneManager = usePhoneBrowserManager();
-  const starting = localTabStarting(hostClient, tab.tabId);
+  const own = useOwnPage(hostClient, tab, props.presence.shown);
+  const here = useHereDeviceId(props.route.deploymentId);
+  // The Home can only ask this phone for a page it keeps, so it waits for its browser instead.
+  const waking =
+    usePhoneBrowserStarting() && tab.kind === "page" && tab.computer.computerId === here;
+  const starting = own || waking || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
   const { state, retry, reconnect } = useTabViewer(

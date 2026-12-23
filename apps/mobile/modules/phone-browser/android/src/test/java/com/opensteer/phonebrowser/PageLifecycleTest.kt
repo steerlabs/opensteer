@@ -5,6 +5,18 @@ import org.junit.Test
 import java.io.File
 
 class PageLifecycleTest {
+  @Test fun aPageInUseReloadsByItselfUntilItKeepsEnding() {
+    val revival = PageRevival()
+    assertTrue(revival.reloads(100_000))
+    assertTrue(revival.reloads(130_000))
+    // The third time within a minute, loading it again is not helping.
+    assertFalse(revival.reloads(150_000))
+    // The person's own Reload starts over.
+    revival.reset()
+    assertTrue(revival.reloads(151_000))
+    val apart = PageRevival()
+    for (time in 0L..3_600_000L step 45_000L) assertTrue(apart.reloads(time))
+  }
   @Test fun personPickerSurvivesAnEpochFenceAndActivityStopButNotTeardownOrReplacedPage() {
     val person = PageChooser(3, 1, "document", true)
     assertTrue(person.survivesFence())

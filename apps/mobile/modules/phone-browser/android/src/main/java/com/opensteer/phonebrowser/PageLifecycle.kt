@@ -592,3 +592,25 @@ internal object PreviewCapturePolicy {
     return width to height
   }
 }
+
+/**
+ * A page whose process the system ended loads again by itself, as any phone browser's does. Only one
+ * that keeps ending while it is in use stops, with an error the person can act on.
+ */
+internal class PageRevival {
+  private val endings = ArrayDeque<Long>()
+
+  /** Whether a page in use, whose process ended at [nowMs], loads again. */
+  fun reloads(nowMs: Long): Boolean {
+    endings.removeAll { nowMs - it >= WINDOW_MS }
+    endings.addLast(nowMs)
+    return endings.size <= RELOADS
+  }
+
+  fun reset() = endings.clear()
+
+  companion object {
+    const val RELOADS = 2
+    const val WINDOW_MS = 60_000L
+  }
+}

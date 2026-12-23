@@ -100,7 +100,7 @@ class BrowserStateTest {
 
   @Test fun popupsAreRetainedEvenWhenBothLiveSlotsAreOccupied() {
     val pool = PoolLedger(retainedLimit = 2)
-    pool.create("person")
+    pool.create("person"); pool.show("person")
     pool.create("agent")
     pool.reserve("failed")
     pool.destroy("failed")
@@ -126,7 +126,7 @@ class BrowserStateTest {
   }
 
   @Test fun twoLiveAndFourRetainedAreGlobalBounds() {
-    val pool = PoolLedger()
+    val pool = PoolLedger(retainedLimit = 3)
     pool.create("person"); pool.create("actor")
     assertEquals("target-suspended", assertThrows(BrowserFailure::class.java) { pool.create("third") }.reason)
     pool.retain("person")
@@ -141,6 +141,46 @@ class BrowserStateTest {
     assertEquals(TabState.DISCARDED, pool.state("actor"))
     assertEquals(listOf("third", "fourth", "person", "fifth"), pool.retainedIds())
     assertEquals(TabState.RETAINED, pool.resume("person"))
+  }
+
+  @Test fun theShownPageIsRememberedUntilItIsNoLongerLive() {
+    val pool = PoolLedger()
+    pool.create("person"); pool.create("agent")
+    pool.show("person")
+    // Its screen may leave first. The page still holds its place until the next one takes it.
+    assertEquals("person", pool.shown)
+    assertThrows(BrowserFailure::class.java) { pool.create("next") }
+    pool.retain(pool.shown!!)
+    assertEquals(null, pool.shown)
+    pool.create("next"); pool.show("next")
+    // An agent may take up a page the person left. It is not the person's to put away again.
+    pool.retain("agent"); pool.resume("person")
+    assertEquals("next", pool.shown)
+    pool.discard("next")
+    assertEquals(null, pool.shown)
+    pool.resume("next"); pool.show("next"); pool.destroy("next")
+    assertEquals(null, pool.shown)
+    pool.show("person")
+    pool.applyFence()
+    assertEquals(null, pool.shown)
+  }
+
+  @Test fun makingRoomForAPageNeverLetsThatPageGo() {
+    val pool = PoolLedger()
+    for (id in listOf("a", "b", "c", "d")) { pool.create(id); pool.retain(id) }
+    pool.create("e")
+    // Five pages fit: one shown and four kept. Going round them reloads none.
+    for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
+      assertEquals(emptyList<String>(), pool.retain(from, next = to))
+      assertEquals(TabState.RETAINED, pool.resume(to))
+    }
+    // The tab grid stands over the page, so it is put away before the next one is chosen.
+    for ((from, to) in listOf("e" to "a", "a" to "b", "b" to "c", "c" to "d", "d" to "e")) {
+      assertEquals(emptyList<String>(), pool.retain(from))
+      pool.resume(to); pool.show(to)
+    }
+    pool.reserve("f")
+    assertEquals(listOf("a"), pool.retain("e", next = "f"))
   }
 
   @Test fun anchorsUseElementDisplacementAndClampTheFallback() {
