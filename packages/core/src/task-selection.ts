@@ -46,7 +46,16 @@ export type SessionTransition = "continue" | "rebind" | "replace";
 
 export function planSessionTransition(input: {
   /** The task's active session; null when it has none. */
-  readonly session: (SessionAccount & { readonly personalContext: boolean }) | null;
+  readonly session:
+    | (SessionAccount & {
+        readonly personalContext: boolean;
+        /**
+         * Whether an engine can take the session up: it names a native conversation to resume, or
+         * no Run was ever bound to it. A Run that failed before its engine named one leaves neither.
+         */
+        readonly resumable: boolean;
+      })
+    | null;
   /** The task's chosen account, with its identity when the Home knows it. */
   readonly account: SessionAccount;
   /** Whether this Run may use the person's personal context. */
@@ -58,6 +67,7 @@ export function planSessionTransition(input: {
   if (
     !session ||
     input.startsFresh ||
+    !session.resumable ||
     session.personalContext !== input.personalContext ||
     !canContinueSession(session, account)
   )

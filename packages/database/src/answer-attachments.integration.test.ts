@@ -2,7 +2,11 @@ import { createId, type ArtifactContentPart, type RequestId, type UserId } from 
 import { expect } from "vitest";
 import { AttachmentStore } from "./attachment-store.js";
 import "./connection.js";
-import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  testReadyHarnessCatalog,
+  type StoreFixture,
+} from "./store.integration.test-support.js";
 
 type Started = Awaited<ReturnType<StoreFixture["startRunFixture"]>>;
 
@@ -77,6 +81,14 @@ describeStore("Answer attachments", (it) => {
     const fixture = await startRunFixture("answer-files");
     const request = await ask(store, fixture);
     const passport = await upload(attachments, fixture.userId, "passport");
+    const recordedCatalog = testReadyHarnessCatalog(fixture.harnessInstance.id);
+    await store.recordHarnessCatalogs({
+      catalogs: [recordedCatalog],
+      environmentId: fixture.environmentId,
+      expectedRevisions: new Map([
+        [fixture.harnessInstance.id, fixture.harnessInstance.runtimeRevision],
+      ]),
+    });
     const validated: unknown[] = [];
     const answered = await store.requests.answerPersonQuestion({
       expectedRevision: await revision(store, request.id),
@@ -94,6 +106,8 @@ describeStore("Answer attachments", (it) => {
         parts: [passport],
         selection: expect.objectContaining({
           harnessInstanceId: fixture.harnessInstance.id,
+          // Judges a photo while the task's computer sleeps.
+          recordedCatalog: expect.objectContaining({ status: "ready" }),
           steering: false,
         }),
       },

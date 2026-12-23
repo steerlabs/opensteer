@@ -118,14 +118,22 @@ function surface(launch: Partial<PluginSignInLaunch> = {}) {
 }
 
 async function choosing(flow: PluginSignInFlow) {
-  await flow.prepare();
+  if (flow.getState().step !== "choosing") await flow.prepare();
   const state = flow.getState();
   if (state.step !== "choosing") throw new Error(`prepare ended at ${state.step}`);
   return state.choices;
 }
+/** How a sign-in ended: done, or what the person reads once the next one is ready to press. */
 async function ended(flow: PluginSignInFlow) {
-  await vi.waitFor(() => expect(flow.getState().step).toBe("ended"), { timeout: 2_000 });
-  return (flow.getState() as Extract<PluginSignInState, { step: "ended" }>).end;
+  return vi.waitFor(
+    () => {
+      const state: PluginSignInState = flow.getState();
+      if (state.step === "completed") return { kind: "completed", account: state.account };
+      if (state.step !== "choosing" || !state.setback) throw new Error(`still ${state.step}`);
+      return state.setback;
+    },
+    { timeout: 2_000 },
+  );
 }
 const flowOf = (client: never, sign: ReturnType<typeof surface>) =>
   new PluginSignInFlow({
@@ -137,40 +145,77 @@ const flowOf = (client: never, sign: ReturnType<typeof surface>) =>
   });
 
 describe("plugin sign-in choices", () => {
-  it.each([
-    ["account-not-linked", "One-click sign-in needs you signed in to your Opensteer account."],
-    ["no-provider-app", "Opensteer has no sign-in app for Linear."],
-  ])("explains why one-click sign-in is unavailable (%s)", (reason, message) => {
+  const oauth = (setup: object = {}, method: object = {}) => {
     const input = prepared();
-    const method = input.methods[0]!;
-    const result = pluginSignInChoices(
-      {
-        ...input,
-        methods: [
-          { ...method, oneClick: false, setup: { ...method.setup, oneClickUnavailable: reason } },
-        ],
-      },
-      "Linear",
-    );
-    expect(result.oneClickUnavailable).toBe(message);
-    expect(result.ownApp).not.toBeNull();
-    expect(result.options.some(({ kind }) => kind === "one-click")).toBe(false);
+    const first = input.methods[0]!;
+    return { ...first, ...method, setup: { ...first.setup, ...setup } } as typeof first;
+  };
+  const choices = (...methods: ReturnType<typeof oauth>[]) =>
+    pluginSignInChoices(prepared({ methods }), "Linear");
+
+  it("offers one press a method, by whose app signs in", () => {
+    // Opensteer's app, one it registered before and one it would register are the same press.
+    for (const clients of [[], [{ id: "oac_auto", clientId: "auto", source: "registered" }]])
+      expect(choices(oauth({ clients })).methods).toMatchObject([
+        { method: "oauth", app: "ready", client: null, label: null },
+      ]);
+    // The person's own app is used once they have added it; an older Host may hold several.
+    const own = [
+      { id: "oac_1", clientId: "old", source: "manual" },
+      { id: "oac_2", clientId: "new", source: "manual" },
+    ];
+    expect(choices(oauth({ clients: own })).methods).toMatchObject([
+      { app: "own", client: { id: "oac_2" } },
+    ]);
+    expect(choices(oauth({ mode: "client-required", clients: [] })).methods).toMatchObject([
+      { app: "needed", client: null },
+    ]);
+    // An API key is offered by the review, never here.
+    expect(pluginSignInChoices(prepared(), "Linear").methods).toHaveLength(1);
   });
 
-  it("offers one-click, saved apps and automatic setup, and an own app with its exact address", () => {
-    const choices = pluginSignInChoices(prepared(), "Linear");
-    expect(choices.options.map(({ kind, client }) => [kind, client])).toEqual([
-      ["one-click", null],
-      ["saved-app", { id: "oac_1" }],
-      ["automatic", { automatic: true }],
-    ]);
-    expect(choices.ownApp).toEqual({
-      method: "oauth",
-      review,
-      scopes: ["read", "write"],
-      redirectUri: "https://accounts.example/v1/oauth-broker/callback/plugin",
-      secret: "required",
+  it("says how to register an app of the person's own, unless only Opensteer's may sign in", () => {
+    const service = { name: "Google", appsUrl: "https://console.example/apps" };
+    expect(
+      choices(oauth({ issuer: "https://google.example" }, { service })).methods[0],
+    ).toMatchObject({
+      service,
+      ownApp: {
+        issuer: "https://google.example",
+        scopes: ["read", "write"],
+        redirectUri: "https://accounts.example/v1/oauth-broker/callback/plugin",
+        secret: "required",
+      },
     });
+    // An older Host names no service and lets any app try.
+    expect(choices(oauth()).methods[0]!.service).toEqual({ name: "Linear", appsUrl: null });
+    expect(choices(oauth({ clients: [] }, { ownApp: false })).methods[0]!.ownApp).toBeNull();
+    expect(
+      choices(oauth({ mode: "client-required", clients: [] }, { ownApp: false })).methods,
+    ).toEqual([]);
+  });
+
+  it("names several ways in by what tells them apart", () => {
+    const labels = (...names: string[]) =>
+      choices(...names.map((method) => oauth({}, { method }))).methods.map(({ label }) => label);
+    expect(labels("oauthUs", "oauthEu1", "oauthIn")).toEqual(["US", "EU1", "IN"]);
+    expect(labels("oauth", "sandbox")).toEqual(["Standard", "Sandbox"]);
+    expect(labels("paperOAuth", "liveOAuth")).toEqual(["Paper", "Live"]);
+  });
+
+  it("asks for the Opensteer account only when nothing can sign in without it", () => {
+    const signedOut = {
+      mode: "client-required",
+      clients: [],
+      oneClickUnavailable: "account-not-linked",
+    };
+    expect(choices(oauth(signedOut)).accountNeeded).toBe(true);
+    expect(
+      choices(oauth({ ...signedOut, oneClickUnavailable: "no-provider-app" })).accountNeeded,
+    ).toBe(false);
+    expect(choices(oauth(signedOut), oauth({ clients: [] }, { method: "two" })).accountNeeded).toBe(
+      false,
+    );
   });
 });
 
@@ -180,7 +225,7 @@ describe("a plugin sign-in", () => {
     const sign = surface();
     const flow = flowOf(fake.client, sign);
     const choices = await choosing(flow);
-    flow.start({ option: choices.options[0]! });
+    flow.start({ method: choices.methods[0]! });
     expect(sign.surface.open).toHaveBeenCalledOnce();
     expect(await ended(flow)).toEqual({ kind: "completed", account: "acc_1" });
     const begin = fake.sent.find((command) => command.type === "plugin.authorization.begin");
@@ -195,15 +240,16 @@ describe("a plugin sign-in", () => {
         finish: "app",
       },
     });
-    expect(begin && "input" in begin && "client" in begin.input).toBe(false);
+    // This service holds the person's own app, so that is what signs in.
+    expect(begin).toMatchObject({ input: { client: { id: "oac_1" } } });
     expect(sign.opened.launch).toHaveBeenCalledWith(expect.objectContaining({ attemptId }));
   });
 
-  it("sends an own app's id, secret and remember choice as the client", async () => {
+  it("sends the codes of the person's own app to be kept", async () => {
     const fake = host({ reads: ["completed"] });
     const flow = flowOf(fake.client, surface());
-    await choosing(flow);
-    flow.start({ ownApp: { clientId: " my-client ", clientSecret: "s3cret", save: true } });
+    const [method] = (await choosing(flow)).methods;
+    flow.start({ method: method!, ownApp: { clientId: " my-client ", clientSecret: "s3cret" } });
     await ended(flow);
     expect(fake.sent.find(({ type }) => type === "plugin.authorization.begin")).toMatchObject({
       input: { client: { clientId: "my-client", clientSecret: "s3cret", save: true } },
@@ -235,7 +281,7 @@ describe("a plugin sign-in", () => {
     });
     const sign = surface();
     const flow = flowOf(fake.client, sign);
-    flow.start({ option: (await choosing(flow)).options[0]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
     expect(await ended(flow)).toEqual({ kind: "completed", account: "acc_1" });
     const begins = fake.sent.filter(({ type }) => type === "plugin.authorization.begin");
     expect(begins).toHaveLength(2);
@@ -254,11 +300,25 @@ describe("a plugin sign-in", () => {
           "The service didn't grant every permission the plugin needs. Sign in again and approve them all.",
       },
     ],
-  ] as const)("ends %s as the Host recorded it", async (value, end) => {
-    const fake = host({ reads: [value], read: { failureCode: "scope-escalation" } });
+  ] as const)(
+    "ends %s as the Host recorded it, with the next ready to press",
+    async (value, end) => {
+      const fake = host({ reads: [value, "completed"], read: { failureCode: "scope-escalation" } });
+      const sign = surface();
+      const flow = flowOf(fake.client, sign);
+      flow.start({ method: (await choosing(flow)).methods[0]! });
+      expect(await ended(flow)).toMatchObject(end);
+      flow.start({ method: (await choosing(flow)).methods[0]! });
+      expect(await ended(flow)).toMatchObject({ kind: "completed" });
+      expect(sign.surface.open).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("tells a rejected app from any other failure, since its codes are the person's to fix", async () => {
+    const fake = host({ reads: ["failed"], read: { failureCode: "client-rejected" } });
     const flow = flowOf(fake.client, surface());
-    flow.start({ option: (await choosing(flow)).options[0]! });
-    expect(await ended(flow)).toMatchObject(end);
+    flow.start({ method: (await choosing(flow)).methods[0]! });
+    expect(await ended(flow)).toMatchObject({ kind: "app-rejected" });
   });
 
   it("says when the Host must be linked to an Account first, and opens nothing", async () => {
@@ -274,7 +334,7 @@ describe("a plugin sign-in", () => {
     });
     const sign = surface();
     const flow = flowOf(fake.client, sign);
-    flow.start({ option: (await choosing(flow)).options[0]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
     expect(await ended(flow)).toMatchObject({ kind: "account-link-required" });
     expect(fake.sent.filter(({ type }) => type === "plugin.authorization.begin")).toHaveLength(1);
     expect(sign.opened.abandon).toHaveBeenCalledOnce();
@@ -293,17 +353,16 @@ describe("a plugin sign-in", () => {
       },
     });
     const flow = flowOf(fake.client, surface());
-    flow.start({ option: (await choosing(flow)).options[2]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
+    // The next one is ready on a new connection, never the spent one, before anyone asks.
     expect(await ended(flow)).toMatchObject({ kind: "review-changed" });
-    // Trying again prepares a new connection rather than reusing the spent one.
-    await flow.prepare();
     expect(fake.sent.filter(({ type }) => type === "plugin.authorization.prepare")).toHaveLength(2);
   });
 
   it("finishes from an app return routed to the plugin command, without another read", async () => {
     const fake = host({ reads: ["launched"] });
     const flow = flowOf(fake.client, surface());
-    flow.start({ option: (await choosing(flow)).options[0]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
     await vi.waitFor(() => expect(fake.get).toHaveBeenCalled());
     const reads = fake.get.mock.calls.length;
     const returned = await returnPluginAuthorization(fake.client, attemptId, "P".repeat(43));
@@ -321,14 +380,16 @@ describe("a plugin sign-in", () => {
   it("cancels only when asked; closing stops watching and leaves the sign-in open", async () => {
     const fake = host({ reads: ["launched"] });
     const flow = flowOf(fake.client, surface());
-    flow.start({ option: (await choosing(flow)).options[0]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
     await vi.waitFor(() => expect(flow.getState().step).toBe("waiting"));
     await flow.cancel();
-    expect(flow.getState()).toMatchObject({ step: "ended", end: { kind: "cancelled" } });
+    // Their own doing needs no words: the button is simply ready again.
+    await vi.waitFor(() => expect(flow.getState().step).toBe("choosing"));
+    expect(flow.getState()).not.toHaveProperty("setback");
 
     const other = host({ reads: ["launched"] });
     const closing = flowOf(other.client, surface());
-    closing.start({ option: (await choosing(closing)).options[0]! });
+    closing.start({ method: (await choosing(closing)).methods[0]! });
     await vi.waitFor(() => expect(closing.getState().step).toBe("waiting"));
     closing.close();
     expect(other.sent.some(({ type }) => type === "plugin.authorization.cancel")).toBe(false);
@@ -337,10 +398,10 @@ describe("a plugin sign-in", () => {
   it("reports a sign-in that finished before its cancel landed as finished", async () => {
     const fake = host({ reads: ["launched"], cancel: "completed" });
     const flow = flowOf(fake.client, surface());
-    flow.start({ option: (await choosing(flow)).options[0]! });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
     await vi.waitFor(() => expect(flow.getState().step).toBe("waiting"));
     await flow.cancel();
-    expect(flow.getState()).toMatchObject({ end: { kind: "completed", account: "acc_1" } });
+    expect(flow.getState()).toEqual({ step: "completed", account: "acc_1" });
   });
 
   it("ends the sign-in when the person closes the system sheet", async () => {
@@ -349,9 +410,11 @@ describe("a plugin sign-in", () => {
       fake.client,
       surface({ launch: vi.fn(async () => Promise.reject(new PluginSignInDismissed())) }),
     );
-    flow.start({ option: (await choosing(flow)).options[0]! });
-    expect(await ended(flow)).toMatchObject({ kind: "cancelled" });
-    expect(fake.sent.at(-1)).toMatchObject({ type: "plugin.authorization.cancel", attemptId });
+    flow.start({ method: (await choosing(flow)).methods[0]! });
+    await vi.waitFor(() => expect(flow.getState().step).toBe("choosing"));
+    expect(fake.sent).toContainEqual(
+      expect.objectContaining({ type: "plugin.authorization.cancel", attemptId }),
+    );
   });
 });
 
@@ -359,7 +422,7 @@ it("holds the chosen sign-in when offline and leaves the browser closed until a 
   const fake = host({ reads: ["completed"] });
   const sign = surface();
   const flow = flowOf(fake.client, sign);
-  const choice = { option: (await choosing(flow)).options[0]! };
+  const choice = { method: (await choosing(flow)).methods[0]! };
   fake.session.change({ phase: "recovering", network: "offline", epoch: 2 });
   flow.start(choice);
   expect(flow.getState()).toMatchObject({
@@ -395,7 +458,7 @@ it("keeps an unconfirmed cancel on the original attempt and resolves it from the
     })
     .mockResolvedValueOnce({ ok: true, data: status("completed") });
   const flow = flowOf(fake.client, surface());
-  flow.start({ option: (await choosing(flow)).options[0]! });
+  flow.start({ method: (await choosing(flow)).methods[0]! });
   await first.promise;
   await flow.cancel();
   expect(flow.getState()).toMatchObject({

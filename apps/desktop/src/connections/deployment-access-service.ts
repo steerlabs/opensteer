@@ -191,6 +191,12 @@ export interface DeploymentAccessPorts {
   readonly personal: PersonalPort;
   readonly personalAccount: PersonalAccountPort;
   readonly places: PlacesPort;
+  /**
+   * Opens the app again, where the keychain refused this process; null where it gave its key. The
+   * key is asked for once per process, so after a refusal every "Try again" is this: nothing here
+   * can be read, signed in to or started until a new process has asked.
+   */
+  readonly askKeychainAgain: (() => Promise<void>) | null;
   /** Who a Sign out on this computer is for, until it finishes; any computer, main or not. */
   readonly signOutIntent?: SignOutIntentStore;
 }
@@ -692,6 +698,7 @@ export class DeploymentAccessService {
 
   async createPersonalDeployment(input: DesktopCreatePersonalDeploymentInput = {}): Promise<void> {
     this.#assertActive();
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     // An Opensteer is set up for the account signed in here; only a development build with no
     // account service sets one up without.
     if (this.#ports.account.available && this.#account.status !== "signed-in")
@@ -822,9 +829,9 @@ export class DeploymentAccessService {
       this.#personal?.deploymentId === selected.id &&
       this.#personal.canStart,
     );
-    if (!attachment || (!attachment.canRetry() && !localRestart)) {
-      throw operationUnavailable("retry");
-    }
+    const reattach = attachment?.canRetry() === true && this.#selectedAttachmentIsReady();
+    if (!attachment || !(localRestart || reattach)) throw operationUnavailable("retry");
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
     if (localRestart) {
       // The supervisor's ready attaches it, once, through the pending
       // attachment; a Cancel meanwhile clears that intent.
@@ -832,9 +839,6 @@ export class DeploymentAccessService {
       this.#interactiveAttachment = true;
       await this.#ports.personal.start();
       return;
-    }
-    if (!this.#selectedAttachmentIsReady()) {
-      throw operationUnavailable("retry");
     }
     if (attachment.canCancel()) {
       this.#ports.hostSession.abandonAuthorization(attachment.deploymentId);
@@ -850,15 +854,18 @@ export class DeploymentAccessService {
   async signIn(provider?: AccountSignInProvider): Promise<void> {
     this.#assertActive();
     if (this.#operation?.kind === "sign-out-of-app") throw operationUnavailable("signIn");
-    // The keychain refused the account's storage: the account reads as unavailable with an
-    // error, and signing in is how the person tries again (it reads the storage afresh).
-    const keychainRefused = !this.#account.available && this.#account.status === "error";
+    if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
+    // The saved sign-in couldn't be read: the account is unavailable with an error, and signing in
+    // is how the person tries again.
+    const unread = !this.#account.available && this.#account.status === "error";
     if (
-      !(this.#account.available || keychainRefused) ||
+      !(this.#account.available || unread) ||
       (this.#account.status !== "signed-out" && this.#account.status !== "error")
     ) {
       throw operationUnavailable("signIn");
     }
+    // Reads it afresh. What was saved may simply be back, with no browser to open.
+    if (unread && (await this.#ports.account.currentState()).account.status === "signed-in") return;
     this.#signInStarted = true;
     try {
       await this.#accountOperation({ kind: "account-sign-in", target: "sign-in" }, () =>
@@ -866,7 +873,6 @@ export class DeploymentAccessService {
       );
     } catch (error) {
       this.#signInStarted = false;
-      if (keychainRefused) throw new DeploymentAccessRefusal(keychainStillRefusedSentence);
       throw error;
     }
   }
@@ -2264,10 +2270,6 @@ export class DeploymentAccessRefusal extends Error {
     this.words = words;
   }
 }
-
-/** Said when signing in again finds this Mac's keychain still refusing Opensteer. */
-export const keychainStillRefusedSentence =
-  "Opensteer still can’t use this Mac’s keychain. Unlock the login keychain, then try again.";
 
 /** Said of a Home the ask named that was gone by the time its turn came. */
 export function homeGoneSentence(name: string | null): string {

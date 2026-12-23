@@ -284,7 +284,7 @@ export class ProductToolsTestClient {
         commands,
         runners: {
           canRunHarness: () => true,
-          isAvailable: () => true,
+          takesWork: () => true,
           harnessAccessModes: () => undefined,
           identityForEnvironment: () => undefined,
           attachmentInputFailure: () => null,
@@ -305,6 +305,7 @@ export class ProductToolsTestClient {
       canRunHarness: () => true,
       assertAccessMode: () => {},
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       execution: unavailableDefaults as never,
       ...options,
       commands,

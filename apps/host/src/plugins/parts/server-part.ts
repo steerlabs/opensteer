@@ -164,6 +164,8 @@ export class ServerPart {
   readonly #mutations = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<string, Observation>();
+  /** The live connections of a computer whose servers were brought up to what they should be. */
+  readonly #reconciled = new Map<RunnerId, ReadonlySet<string>>();
   readonly #httpIds = new Map<string, { owner: UserId; installationId: string }>();
   readonly #staging = new Set<string>();
   readonly #unconfirmedMcpStops = new Map<string, string>();
@@ -652,14 +654,29 @@ export class ServerPart {
     );
   }
 
-  availability(runnerId: RunnerId, tx = this.#options.store.database): Promise<void> {
+  availability(
+    runnerId: RunnerId,
+    tx = this.#options.store.database,
+    /** As it would answer were the computer connected: what else keeps agents off it. */
+    awake = false,
+  ): Promise<void> {
+    const activity = this.#options.runnerActivity?.(runnerId);
     return requireRunnerDeviceAccess(
       tx,
       runnerId,
       "agents",
-      this.online(runnerId),
-      this.#options.runnerActivity?.(runnerId),
+      awake || this.online(runnerId),
+      awake ? { stopped: activity?.stopped === true } : activity,
     );
+  }
+
+  /** The computer is connected, and each server that should run there runs or has failed. */
+  settled({ runnerId, descriptor }: Pick<ServerGeneration, "runnerId" | "descriptor">): boolean {
+    const connection =
+      descriptor.kind === "start"
+        ? this.#options.tunnels.connection(runnerId)?.connectionId
+        : this.#options.computer.mcpServerFence(runnerId)?.runnerConnectionId;
+    return connection !== undefined && this.#reconciled.get(runnerId)?.has(connection) === true;
   }
 
   observed(installationId: string, generation: number): ServerObservation | undefined {
@@ -816,6 +833,14 @@ export class ServerPart {
         await this.#start(row).catch(() => undefined);
       });
     }
+    this.#reconciled.set(
+      runnerId,
+      new Set(
+        [httpReady ? connection?.connectionId : undefined, mcpFence?.runnerConnectionId].filter(
+          (id) => id !== undefined,
+        ),
+      ),
+    );
     await this.deliverDataRemovals(runnerId);
     return httpReady || Boolean(this.#options.computer.mcpServerFence(runnerId));
   }
@@ -826,6 +851,7 @@ export class ServerPart {
   ): Promise<void> {
     if (this.#computers.get(runnerId)?.connection.connectionId === connectionId)
       this.#computers.delete(runnerId);
+    if (this.#reconciled.get(runnerId)?.has(connectionId)) this.#reconciled.delete(runnerId);
     for (const [id, state] of this.#actual)
       if (state.runnerId === runnerId && state.connectionId === connectionId)
         this.#actual.delete(id);

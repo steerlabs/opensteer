@@ -986,8 +986,6 @@ export interface RunTable {
   revision: Generated<string>;
   latestPlace: Generated<PlaceView | null>;
   terminalReplyMessageId: Generated<MessageId | null>;
-  runnerSafetyTerminal: Generated<boolean>;
-  executeClaimState: Generated<"not-created" | "unclaimed" | "claimed">;
   finishIntent: Generated<FinishIntent | null>;
   /** The digest of the last Runner statement this Run admitted; it outlives the Run's receipts. */
   lastRunnerDigest: Generated<Buffer | null>;

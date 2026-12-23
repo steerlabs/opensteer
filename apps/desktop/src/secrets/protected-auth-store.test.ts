@@ -9,6 +9,7 @@ import {
   DesktopProtectedAuthStore,
   type DesktopSecretCryptography,
 } from "./protected-auth-store.js";
+import { ProtectedStorageUnavailableError } from "./protected-json-file.js";
 
 const directories: string[] = [];
 
@@ -119,6 +120,42 @@ describe("DesktopProtectedAuthStore", () => {
     await expect(store.load()).resolves.toEqual({ account: null, hosts: [], schemaVersion: 2 });
     await expect(lstat(store.filePath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(store.load()).resolves.toEqual({ account: null, hosts: [], schemaVersion: 2 });
+  });
+
+  it.each([
+    ["encrypted with a key that is gone", null],
+    ["damaged", "not json\n"],
+  ])("lets a person sign in again over a saved sign-in that is %s", async (_case, damage) => {
+    const cryptography = fakeCryptography();
+    const directory = await temporaryDirectory();
+    const store = new DesktopProtectedAuthStore({ cryptography, dataDirectory: directory });
+    await store.setAccount(accountCredential());
+    const decrypt = cryptography.decryptStringAsync;
+    if (damage) await writeFile(store.filePath, damage);
+    else
+      cryptography.decryptStringAsync = async () => {
+        throw new Error("Error while decrypting the ciphertext.");
+      };
+    const kept = await readFile(store.filePath, "utf8");
+
+    await expect(store.load()).resolves.toMatchObject({ account: null });
+    expect(await readFile(store.filePath, "utf8")).toBe(kept);
+
+    // Failure mode: every change reads first, so signing in is refused for good.
+    const account = accountCredential();
+    await store.setAccount(account);
+    cryptography.decryptStringAsync = decrypt;
+    await expect(store.load()).resolves.toMatchObject({ account: { subject: account.subject } });
+  });
+
+  it("never reads a saved sign-in as absent while the storage itself refuses", async () => {
+    const cryptography = fakeCryptography();
+    const directory = await temporaryDirectory();
+    const store = new DesktopProtectedAuthStore({ cryptography, dataDirectory: directory });
+    await store.setAccount(accountCredential());
+    cryptography.isAsyncEncryptionAvailable = async () => false;
+    // Failure mode: a locked keychain signs the person out.
+    await expect(store.load()).rejects.toBeInstanceOf(ProtectedStorageUnavailableError);
   });
 
   it("preserves the version-one ciphertext envelope byte format", async () => {
