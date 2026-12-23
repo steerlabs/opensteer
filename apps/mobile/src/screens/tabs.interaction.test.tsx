@@ -392,6 +392,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
+const { saidInBar } = await import("../ui/shell-gate.js");
 const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
@@ -651,6 +652,20 @@ describe("one mixed grid", () => {
     expect(host.connection.getSnapshot().phase).not.toBe("ready");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("says beside its title that the Home can't be reached, where a pill would cover a card", async () => {
+    const { container, host } = await mount();
+    const said = () => container.querySelector('[data-stack-bar] [aria-label="You\'re offline"]');
+    expect(said()).toBeNull();
+    expect(saidInBar(host.connection)).toBe(true);
+    vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+      ...host.connection.getSnapshot(),
+      network: "offline",
+      phase: "recovering",
+    } as never);
+    act(() => host.goOffline());
+    expect(said()).not.toBeNull();
   });
 
   it("draws a group as one card in its place, which opens onto its own tabs in their order", async () => {

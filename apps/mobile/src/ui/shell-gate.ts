@@ -54,7 +54,9 @@ function changedBars(): void {
 /**
  * Said by a bar that can carry this connection's state while its screen is
  * focused. It holds for as long as the bar could say it, not only while it
- * does, so the pill never shows for the moment between the two.
+ * does, so the pill never shows for the moment between the two. A screen that
+ * needs no Home says it too, such as a page of this phone's own browser: a pill
+ * over it would only be in the way.
  */
 export function useConnectionInBar(connection: ClientConnection | null): void {
   const focused = useIsFocused();
