@@ -389,7 +389,7 @@ import {
   setBrowserSourceExtensionCors,
   type BrowserSourceRpcOptions,
 } from "./server/browser-source-registration.js";
-import { closeWebSocketsWithin } from "./server/connection-drain.js";
+import { closeWebSocketsWithin, endFailedWebSocket } from "./server/connection-drain.js";
 import {
   installRunnerIngressRule,
   installRunnerIngressUpgradeGuard,
@@ -947,6 +947,7 @@ export async function createHostServer(
   const stopFollowingSignIns = harnessSignInBrowser.follow(harnessAuthenticationCoordinator);
   app.addHook("onClose", async () => stopFollowingSignIns());
   await app.register(websocket, {
+    errorHandler: endFailedWebSocket,
     options: {
       maxPayload: maxWebSocketPayloadBytes,
       perMessageDeflate: false,
