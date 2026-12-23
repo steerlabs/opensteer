@@ -156,7 +156,7 @@ export function CameraPanel(props: {
             animateShutter
             facing={facing}
             // iOS says it is ready only as it mounts; Android says so for each camera.
-            {...(Platform.OS === "ios" ? { key: facing } : {})}
+            key={Platform.OS === "ios" ? facing : "camera"}
             onCameraReady={() => setReady(true)}
             onMountError={onFailed}
             ref={camera}
