@@ -137,8 +137,7 @@ export interface PhoneBrowserNativePort extends Pick<
   | "stopMedia"
 > {
   initialize(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeIdentity>;
-  /** iPhone only: Android proves this as it starts, and its connection reads it. */
-  qualify?(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeQualification>;
+  qualify(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeQualification>;
   fence(reason: string): number;
   currentEpoch?(): number;
   currentLifecycle?(): PhoneLifecycleState | null;

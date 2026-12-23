@@ -118,32 +118,43 @@ internal class TabInteractionOrigin {
     private set
   private var lastRemoteInteractionMs: Long? = null
   private var lastPersonTouchMs: Long? = null
+  /** The person touched the page itself, and it has not yet asked them anything for that. */
+  private var unspentTouch = false
 
   @Synchronized fun beginRemoteAction(nowMs: Long) {
     activeRemoteActions += 1
     lastRemoteInteractionMs = nowMs
+    unspentTouch = false
   }
 
   @Synchronized fun endRemoteAction(nowMs: Long) {
     activeRemoteActions = (activeRemoteActions - 1).coerceAtLeast(0)
     lastRemoteInteractionMs = nowMs
+    unspentTouch = false
   }
 
   @Synchronized fun recordRemoteInteraction(nowMs: Long) {
     lastRemoteInteractionMs = nowMs
+    unspentTouch = false
   }
 
-  @Synchronized fun recordPersonTouch(nowMs: Long) {
+  /** `onPage`: a touch on the page, not on the app's own controls around it. */
+  @Synchronized fun recordPersonTouch(nowMs: Long, onPage: Boolean = false) {
     lastPersonTouchMs = nowMs
+    if (onPage) unspentTouch = true
     if (activeRemoteActions == 0) {
       lastRemoteInteractionMs = null
     }
   }
 
+  /** Uses up the person's touch on the page. False when there was none since an agent, or since the last question. */
+  @Synchronized fun spendTouch(): Boolean = unspentTouch.also { unspentTouch = false }
+
   @Synchronized fun reset() {
     activeRemoteActions = 0
     lastRemoteInteractionMs = null
     lastPersonTouchMs = null
+    unspentTouch = false
   }
 
   @Synchronized fun isPersonOwned(mountedInteractive: Boolean, nowMs: Long = 0L): Boolean {

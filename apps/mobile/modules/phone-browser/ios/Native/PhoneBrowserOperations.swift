@@ -288,7 +288,7 @@ import WebKit
       cancelDialog(tab)
       let epoch = gate.current
       let document = tab.documentId
-      let alert = UIAlertController(title: "Open another app?", message: nil, preferredStyle: .alert)
+      let alert = UIAlertController(title: "Open another app?", message: String(url.absoluteString.prefix(200)), preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
       alert.addAction(UIAlertAction(title: "Open", style: .default) { [weak self, weak tab] _ in
         guard let self, let tab else { return }
