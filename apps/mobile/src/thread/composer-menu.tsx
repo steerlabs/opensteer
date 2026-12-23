@@ -54,6 +54,7 @@ export type NativeMenuIcon =
   | "magnifyingglass"
   | "paperclip"
   | "pencil"
+  | "person"
   | "person.badge.key"
   | "photo"
   | "pin"

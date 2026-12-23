@@ -32,7 +32,12 @@ interface Slide {
 }
 
 interface Handoff {
-  readonly show: (direction: Direction, swipe: TabSwipe, stage: HostInstance | null) => void;
+  readonly show: (
+    direction: Direction,
+    swipe: TabSwipe,
+    stage: HostInstance | null,
+    sides: { readonly left: number; readonly right: number },
+  ) => void;
   readonly arrived: () => void;
 }
 
@@ -63,14 +68,16 @@ export function TabSwipeLayer({
   const handoff = useMemo<Handoff>(
     () => ({
       arrived: () => setSlide((current) => (current?.id === tabId ? null : current)),
-      show(direction, swipe, stage) {
+      show(direction, swipe, stage, { left, right }) {
         const id = direction === 1 ? swipe.next : direction === -1 ? swipe.previous : undefined;
         if (!id || !stage || !pane.current) {
           setSlide((current) => (current?.from === tabId ? null : current));
           return;
         }
         // Measure only when changing direction. The worklet owns every drag frame.
-        stage.measureLayout(pane.current, (x, y, width, height) => {
+        stage.measureLayout(pane.current, (stageX, y, stageWidth, height) => {
+          const x = stageX + left;
+          const width = stageWidth - left - right;
           if (width <= 0 || height <= 0) return;
           setSlide({
             from: tabId,
@@ -149,25 +156,30 @@ function Neighbour({
   );
 }
 
+const noSides = { left: 0, right: 0 } as const;
+
 /** The actual viewer pans with the finger. A neighbour never gets a media lease. */
 export function TabSwipeStage({
   swipe,
   children,
   restingHeight,
   bannerInset,
+  sides = noSides,
 }: {
   swipe: TabSwipe;
   children: ReactNode;
   restingHeight?: number;
   bannerInset?: SharedValue<number>;
+  /** What stands over the page's sides, which its neighbour keeps clear of as the page does. */
+  sides?: { readonly left: number; readonly right: number };
 }) {
   const { offset, preview } = swipe;
   const handoff = use(SwipeContext);
   const stage = useRef<HostInstance>(null);
   useImperativeHandle(
     preview,
-    () => (direction) => handoff?.show(direction, swipe, stage.current),
-    [handoff, swipe],
+    () => (direction) => handoff?.show(direction, swipe, stage.current, sides),
+    [handoff, sides, swipe],
   );
   const position = useAnimatedStyle(() => ({
     paddingBottom: bannerInset?.value ?? 0,

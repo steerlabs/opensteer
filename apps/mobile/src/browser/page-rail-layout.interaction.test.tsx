@@ -119,6 +119,7 @@ afterEach(() => {
 
 const noop = () => undefined;
 const place = { hostClient: {} as never, tabId: "tab-1" };
+const nobody = { agents: [], unnamedActing: false };
 
 function DuoCoverPage(): ReactNode {
   const insets = useContentInsets();
@@ -158,7 +159,8 @@ function DuoCoverPage(): ReactNode {
             loading={false}
             menu={more}
             onEdit={noop}
-            pill="words"
+            reload={<ToolbarButton label="Reload" onPress={noop} symbol="arrow.clockwise" />}
+            standing={null}
             swipe={swipe}
             place={place}
             site="apple.com"
@@ -167,14 +169,12 @@ function DuoCoverPage(): ReactNode {
       </View>
       {rail ? (
         <PlaceBarProvider
-          action={null}
-          leave={{ exit: "conversation", onPress: noop }}
+          chat={{ exit: "conversation", onAsk: noop, onLeave: noop, onShowAgents: noop }}
           onAnswer={null}
-          onShowTabs={null}
-          tabs={<ToolbarButton count={4} label="Tabs" onPress={noop} />}
+          tabs={<ToolbarButton label="Tabs, 4" onPress={noop} symbol="square.on.square" />}
           verticalBar={false}
         >
-          <PageRail history={history} rail={rail} shown />
+          <PageRail here={nobody} history={history} rail={rail} shown />
         </PlaceBarProvider>
       ) : null}
     </View>
@@ -240,7 +240,7 @@ describe("the page inside the browser pane", () => {
 describe("iPhone Duo cover vertical rail layout", () => {
   for (const rtl of [false, true] as const) {
     for (const side of ["right", "left"] as const) {
-      it(`matches TabDock's frame on the ${side} rail (${rtl ? "RTL" : "LTR"}), gives the capsule the full 382pt column, and stacks the page's history above the way out and Tabs`, async () => {
+      it(`matches TabDock's frame on the ${side} rail (${rtl ? "RTL" : "LTR"}), gives the capsule the full 382pt column, and stacks the page's history above chat and Tabs`, async () => {
         I18nManager.isRTL = rtl;
         state.side = side;
         try {
@@ -260,10 +260,10 @@ describe("iPhone Duo cover vertical rail layout", () => {
           const tabsFrame = named("Tabs, 4");
           // The dock's own glass is around its controls, inside its rim and inset.
           const dockFrame = frames.frame(
-            container.querySelector('[aria-label="Conversation and tabs"]')!.parentElement!,
+            container.querySelector('[aria-label="Chat and tabs"]')!.parentElement!,
           );
 
-          // The way out and Tabs match TabDock's frame without double-mirroring in RTL.
+          // Chat and Tabs match TabDock's frame without double-mirroring in RTL.
           expect(Math.abs(dockFrame.width - expected.width)).toBeLessThanOrEqual(1);
           expect(Math.abs(dockFrame.height - expected.height)).toBeLessThanOrEqual(1);
           expect(

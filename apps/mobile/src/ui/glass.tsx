@@ -27,11 +27,14 @@ export function GlassSurface(props: {
   readonly interactive?: boolean;
   readonly onLayout?: ViewProps["onLayout"];
   readonly radius?: number;
+  /** Light only over a light page (`browser/page-tone.tsx`): everything else in the app is dark. */
+  readonly scheme?: "dark" | "light";
   readonly shape?: GlassShape;
   readonly style?: StyleProp<ViewStyle>;
   readonly tint?: string;
 }): ReactNode {
   const shape = props.shape ?? "rounded";
+  const scheme = props.scheme ?? "dark";
   // A capsule's radius is whatever exceeds half its height; the platform
   // clamps it, so one number serves every bar height this shape is used at.
   const corner = props.radius ?? (shape === "capsule" ? radius.full : radius.lg);
@@ -39,10 +42,8 @@ export function GlassSurface(props: {
   if (useLiquidGlass()) {
     return (
       <GlassView
-        // Dark only — there is no light palette for the material to follow, so
-        // it is told the scheme rather than reading a system appearance this
-        // app never honours.
-        colorScheme="dark"
+        // Told rather than read: the app never honours the system's appearance.
+        colorScheme={scheme}
         // `regular` is the material that stays legible over arbitrary content;
         // `clear` is for glass over imagery the person is meant to keep seeing.
         glassEffectStyle="regular"
@@ -64,7 +65,7 @@ export function GlassSurface(props: {
         { borderRadius: corner },
         props.style,
         // Callers may lay out chrome, but cannot make its ground translucent.
-        { backgroundColor: material.float.backgroundColor },
+        scheme === "light" ? styles.light : { backgroundColor: material.float.backgroundColor },
       ]}
     >
       {props.children}
@@ -95,4 +96,5 @@ export function useLiquidGlass(): boolean {
 
 const styles = StyleSheet.create({
   fallback: { ...material.float, overflow: "hidden" },
+  light: { backgroundColor: "#f7f6f4", borderColor: "rgba(0, 0, 0, 0.1)" },
 });

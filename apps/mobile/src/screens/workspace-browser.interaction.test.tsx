@@ -191,6 +191,7 @@ vi.mock("@react-navigation/native", async () => {
     setParams: state.setParams,
   };
   return {
+    CommonActions: { reset: (payload: object) => ({ payload, type: "RESET" }) },
     StackActions: {
       pop: (count: number) => ({ type: "POP", count }),
       popTo: (name: string, params: object) => ({ name, params, type: "POP_TO" }),
@@ -889,11 +890,12 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   },
 }));
 vi.mock("../computers/phone-display.js", async () => {
-  const { PlaceAgentPill } = await vi.importActual<typeof import("../browser/place-agent-pill.js")>(
-    "../browser/place-agent-pill.js",
+  const { useRankedPlaceAgents } = await vi.importActual<
+    typeof import("../browser/place-agents.js")
+  >("../browser/place-agents.js");
+  const { ToolbarDock } = await vi.importActual<typeof import("../browser/place-dock.js")>(
+    "../browser/place-dock.js",
   );
-  const { ToolbarTabs } =
-    await vi.importActual<typeof import("../browser/place-bar.js")>("../browser/place-bar.js");
   return {
     ComputerDisplay: () => null,
     ComputerOwnerView: (props: {
@@ -906,8 +908,11 @@ vi.mock("../computers/phone-display.js", async () => {
       <div data-tab={props.tabId}>
         {props.appKey === null ? "Phone" : `Mac app ${props.appKey}`} view {props.viewId}:
         {props.generation}
-        <PlaceAgentPill hostClient={props.hostClient} tabId={props.tabId} />
-        <ToolbarTabs width={null} />
+        <ToolbarDock
+          axis="horizontal"
+          here={useRankedPlaceAgents(props.hostClient, props.tabId)}
+          wide={false}
+        />
       </div>
     ),
   };
@@ -1435,13 +1440,29 @@ function menu(): HTMLElement {
   return more;
 }
 
-/** The inline Ask / Agent pill inside the place's capsule. */
-function askMenu(): HTMLElement {
-  const ask = document.querySelector<HTMLElement>(
-    '[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]',
-  );
-  if (ask === null) throw new Error("The place's capsule has no Ask / Agent pill.");
-  return ask;
+/** The page over Home, showing the place it was opened from. */
+function overHome(place: "NewTask" | "Tabs") {
+  const home = {
+    key: "home",
+    name: "Home",
+    params: { deploymentId: "deployment-a" },
+    state: { index: place === "Tabs" ? 1 : 0, routes: [{ name: "NewTask" }, { name: "Tabs" }] },
+  };
+  return [
+    home,
+    {
+      key: "page",
+      name: "WorkspaceBrowser",
+      params: { deploymentId: "deployment-a", tabId: "page-1" },
+    },
+  ];
+}
+
+/** The one chat button of a place's bar, beside Tabs. */
+function chatButton(): HTMLElement {
+  const chat = document.querySelector<HTMLElement>('[data-testid="place-chat"]');
+  if (chat === null) throw new Error("The place's bar has no chat button.");
+  return chat;
 }
 
 /** The native bar as the screen last set it: a place with no bar of its own. */
@@ -2824,7 +2845,7 @@ describe("the page's bar", () => {
   it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
     const opened = await openPage([{ acting: true, threadId: "thread-trip" }]);
     expect(opened.container.querySelector('[data-testid="conversation-slot"]')).toBeNull();
-    act(() => askMenu().click());
+    act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "PlaceAgents",
       params: { deploymentId: "deployment-a", tabId: "page-1" },
@@ -2881,16 +2902,16 @@ describe("the page's bar", () => {
     });
   });
 
-  it("names everyone in the agent pill's accessible name, and Ask about this page from the sheet asks in a new task", async () => {
+  it("names everyone here in the chat button's name, and Ask about this page from the sheet asks in a new task", async () => {
+    state.routes = overHome("NewTask");
     const opened = await openPage([
       { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-trip" },
       { acting: true, lastActiveAt: "2026-10-13T00:01:00.000Z", threadId: "thread-agent" },
     ]);
-    const ask = askMenu();
+    const ask = chatButton();
     expect(ask.getAttribute("aria-label")).toBe(
       "Compare hotels, Working here, and 1 more. In this tab",
     );
-    expect(ask.textContent).toBe("2 agents");
     // A button, not a menu: who is here is the sheet's to list.
     expect(ask.tagName).toBe("BUTTON");
     await choose(opened, { kind: "ask" });
@@ -2958,26 +2979,44 @@ describe("the page's bar", () => {
     expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PUSH" }));
   });
 
-  it("offers New task offline", async () => {
+  it("asks offline too", async () => {
+    state.routes = overHome("NewTask");
     const { render } = await openPage([]);
     state.snapshot = { ...state.snapshot!, network: "offline" };
     await render();
-    act(() => askMenu().click());
+    act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenCalledWith({ type: "POP_TO_TOP" });
   });
 
-  it("names nobody in an empty tab, and offers a direct Ask pill", async () => {
+  it("names nobody in an empty tab, and its chat button asks", async () => {
     const { container } = await openPage([]);
     expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
     // A streamed page keeps its bar standing; only a page on this phone floats one.
     expect(container.querySelector('[data-testid="local-page"]')).toBeNull();
-    const ask = askMenu();
+    const ask = chatButton();
     expect(ask.getAttribute("aria-label")).toBe("Ask");
     expect(ask.tagName).toBe("BUTTON");
-    expect(ask.textContent).toBe("Ask");
+    expect(ask.dataset["standing"]).toBeUndefined();
+  });
+
+  // A page opened from the grid stands over it: popping to the top left the person on the grid.
+  it("lands Ask on the new task from a page opened from the grid", async () => {
+    state.routes = overHome("Tabs");
+    await openPage([]);
+    act(() => chatButton().click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: {
+        index: 0,
+        routes: [
+          expect.objectContaining({ name: "Home", state: expect.objectContaining({ index: 0 }) }),
+        ],
+      },
+      type: "RESET",
+    });
   });
 
   it("asks in Home's new task with the page on its one draft, this reader's alone", async () => {
+    state.routes = overHome("NewTask");
     await openPage([]);
     const page = {
       sessionId,
@@ -2987,7 +3026,7 @@ describe("the page's bar", () => {
       url: "https://example.com",
     };
     const drafts = state.drafts!;
-    act(() => askMenu().click());
+    act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
     expect(drafts.readDraft("deployment-a", "user-a", homeDraft)).toMatchObject({
       places: [page],
@@ -3017,7 +3056,7 @@ describe("the page's bar", () => {
     await act(async () => {
       await drafts.writeDraftPlaces("deployment-a", "user-a", homeDraft, [picked, stale]);
     });
-    act(() => askMenu().click());
+    act(() => chatButton().click());
     // The same tab asked about again is the one place, now as it is; a pick stays.
     expect(drafts.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
       { tabId: "page-1", title: "Page", url: "https://example.com" },
@@ -3050,6 +3089,7 @@ describe("the page's bar", () => {
       state.activate = async () => nativeViewer(phone);
       const opened = await setup({ tabId: "tab_native" });
       state.snapshot = withAgents([]);
+      state.routes = overHome("NewTask");
       await opened.render();
       // A page an earlier Ask left on Home's draft does not stand for this one;
       // the words beside it stay.
@@ -3064,7 +3104,7 @@ describe("the page's bar", () => {
         await state.drafts!.writeDraft("deployment-a", "user-a", homeDraft, "Earlier words");
         await state.drafts!.writeDraftPlaces("deployment-a", "user-a", homeDraft, [earlier]);
       });
-      act(() => askMenu().click());
+      act(() => chatButton().click());
       expect(state.dispatch).toHaveBeenCalledWith({ type: "POP_TO_TOP" });
       await vi.waitFor(
         () =>
@@ -3622,21 +3662,21 @@ describe("a page beside its agent's thread", () => {
     ];
     const { container, render } = await openPage();
     expect(headerShown()).toBe(false);
-    // The agent pill stands inside a phone's capsule, and Back is the page's own history.
-    expect(askMenu().getAttribute("aria-label")).toBe("Compare hotels, Working here. In this tab");
-    expect(menu().textContent).not.toContain("New task");
-    press(container, "Current task");
+    // Its one chat button goes back to the conversation and says who is here; the menu has the rest.
+    const back = "Current task. Compare hotels, Working here";
+    expect(chatButton().getAttribute("aria-label")).toBe(back);
+    expect(menu().textContent).toContain("In this tab");
+    expect(menu().textContent).toContain("Ask about this page");
+    press(container, back);
     expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP", count: 1 });
 
     state.pair = { height: 1000, width: 744 };
     await render();
     expect(headerShown()).toBe(false);
-    // Beside a Thread, the pill hides and Ask moves to More, keeping the address capsule clean.
-    expect(
-      document.querySelector('[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]'),
-    ).toBeNull();
+    // Beside a Thread, the pair's own choices ask and name who is here.
     expect(menu().textContent).toContain("New task");
-    press(container, "Current task");
+    expect(menu().textContent).not.toContain("Ask about this page");
+    press(container, back);
     expect(state.dispatch).toHaveBeenCalledTimes(2);
     expect(state.goBack).not.toHaveBeenCalled();
   });
@@ -3646,7 +3686,10 @@ describe("a page beside its agent's thread", () => {
     const home = { key: "home", name: "Home", params: { deploymentId: "deployment-a" } };
     state.routes = [home, page];
     const { container, render } = await openPage();
-    expect(element(container, "New task")).not.toBeNull();
+    // From the grid or Home there is no conversation to go back to: chat is who is here.
+    expect(chatButton().getAttribute("aria-label")).toBe(
+      "Compare hotels, Working here. In this tab",
+    );
     // With nowhere to go back to, Back stands dimmed rather than leaving.
     expect(element(container, "Back")).toHaveProperty("disabled", true);
     expect(element(container, "Forward")).toBeNull();
@@ -3682,7 +3725,7 @@ describe("a page beside its agent's thread", () => {
     const rail = () => container.querySelector<HTMLElement>('[data-testid="page-rail"]');
     expect(headerShown()).toBe(false);
     expect(element(rail()!, "Back")).not.toBeNull();
-    expect(askMenu()).not.toBeNull();
+    expect(chatButton()).not.toBeNull();
 
     // A notch insets both sides, and the page's own bar carries them all.
     state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
@@ -3691,7 +3734,7 @@ describe("a page beside its agent's thread", () => {
     expect(headerShown()).toBe(false);
     expect(rail()).toBeNull();
     expect(element(container, "Back")).not.toBeNull();
-    expect(askMenu()).not.toBeNull();
+    expect(chatButton()).not.toBeNull();
   });
 
   it("gives the native bar back when a tab has no page to draw, so it can still be left", async () => {
@@ -3805,7 +3848,7 @@ describe("a page beside its agent's thread", () => {
     expect(second(container)).toBeNull();
     expect(slot(container, "page").style).toMatchObject({ flex: 1, minHeight: 0 });
 
-    act(() => askMenu().click());
+    act(() => chatButton().click());
     expect(second(container)).toContain("New task beside");
     // Beside the page is Home's own draft, not another one.
     expect(state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places).toMatchObject([
@@ -3921,8 +3964,8 @@ describe("the tab's own agents", () => {
     return opened;
   }
 
-  const pill = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-testid="place-agent-pill"]');
+  const chat = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="place-chat"]');
   const banner = (container: HTMLElement) =>
     container.querySelector<HTMLElement>('[data-testid="place-banner"]');
   const announced = () =>
@@ -3936,7 +3979,7 @@ describe("the tab's own agents", () => {
   it("speaks for the tab's own agent, not the conversation it was opened from", async () => {
     // Opened from Compare hotels, which is not in the tab; Tokyo trip is.
     const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
-    expect(pill(container)?.getAttribute("aria-label")).toBe(
+    expect(chat(container)?.getAttribute("aria-label")).toBe(
       "Tokyo trip, Working here. In this tab",
     );
     expect(container.textContent).not.toContain("Compare hotels");
@@ -3949,24 +3992,21 @@ describe("the tab's own agents", () => {
       name: "acting here",
       occupants: [{ acting: true, threadId: "thread-trip" }],
       waiting: [],
-      dot: "green",
-      words: "Agent",
+      standing: "acting",
       accessible: "Tokyo trip, Working here. In this tab",
     },
     {
       name: "waiting on the person, first whoever else acts",
       occupants: [{ acting: true, threadId: "thread-agent" }, { threadId: "thread-trip" }],
       waiting: ["thread-trip"],
-      dot: "amber",
-      words: "Asking",
+      standing: "needs-you",
       accessible: "Tokyo trip, Asking, and 1 more. In this tab",
     },
     {
       name: "only holding the tab",
       occupants: [{ threadId: "thread-trip" }],
       waiting: [],
-      dot: "muted",
-      words: "Agent",
+      standing: "holding",
       accessible: "Tokyo trip, Holds this tab. In this tab",
     },
     {
@@ -3976,22 +4016,19 @@ describe("the tab's own agents", () => {
         { lastActiveAt: "2026-10-13T00:05:00.000Z", threadId: "thread-agent" },
       ],
       waiting: [],
-      dot: "green",
-      words: "2 agents",
+      standing: "acting",
       accessible: "Tokyo trip, Working here, and 1 more. In this tab",
     },
-  ])("shows the lead agent's standing in the capsule pill while it is $name", async (held) => {
+  ])("shows the lead agent's standing on the chat button while it is $name", async (held) => {
     const { container } = await openHeld(held.occupants, { threadId: undefined }, held.waiting);
-    const shown = pill(container)!;
-    expect(shown.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe(held.dot);
-    expect(shown.textContent).toBe(held.words);
+    const shown = chat(container)!;
+    expect(shown.dataset["standing"]).toBe(held.standing);
     expect(shown.getAttribute("aria-label")).toBe(held.accessible);
   });
 
-  it("shows the Ask pill with nobody in the tab", async () => {
+  it("asks with nobody in the tab", async () => {
     const { container } = await openHeld([], { threadId: undefined });
-    expect(pill(container)).toBeNull();
-    expect(container.querySelector('[data-testid="place-ask-pill"]')?.textContent).toBe("Ask");
+    expect(chat(container)?.getAttribute("aria-label")).toBe("Ask");
     expect(element(container, "Address, example.com")).not.toBeNull();
     expect(announced()).toEqual([]);
   });
@@ -3999,7 +4036,7 @@ describe("the tab's own agents", () => {
   it("announces once to a screen reader when a new agent comes to lead the tab", async () => {
     motion.reduced = false;
     const opened = await openHeld([{ acting: true, threadId: "thread-trip" }]);
-    expect(pill(opened.container)?.textContent).toBe("Agent");
+    expect(chat(opened.container)?.dataset["standing"]).toBe("acting");
     expect(announced()).toEqual(["Tokyo trip is working here"]);
     // The same lead says nothing again.
     await opened.render();
@@ -4016,12 +4053,11 @@ describe("the tab's own agents", () => {
     } as unknown as HostSnapshot;
     await opened.render();
     expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels is asking"]);
-    expect(pill(opened.container)?.textContent).toBe("Asking");
+    expect(chat(opened.container)?.dataset["standing"]).toBe("needs-you");
   });
 
   it("still announces to a screen reader with Reduce Motion on", async () => {
-    const { container } = await openHeld([{ acting: true, threadId: "thread-trip" }]);
-    expect(pill(container)?.textContent).toBe("Agent");
+    await openHeld([{ acting: true, threadId: "thread-trip" }]);
     expect(announced()).toEqual(["Tokyo trip is working here"]);
   });
 
@@ -4076,14 +4112,15 @@ describe("the tab's own agents", () => {
     });
   });
 
-  it("keeps Tabs and the way out in the narrowest bar, and who is here in More", async () => {
+  it("keeps chat and Tabs in the narrowest bar", async () => {
     state.layout = { height: 568, width: 320 };
     const { container } = await openThree({ threadId: undefined });
     expect(element(container, "Tabs, 3")).not.toBeNull();
-    expect(element(container, "New task")).not.toBeNull();
     expect(menu().textContent).not.toContain("Tabs");
-    expect(document.querySelector('[data-testid="place-agent-pill"]')).toBeNull();
-    press(menu(), "In this tab");
+    // The menu offers only what the tap does not.
+    expect(menu().textContent).not.toContain("In this tab");
+    expect(menu().textContent).toContain("Ask about this page");
+    act(() => chatButton().click());
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "PlaceAgents",
       params: { deploymentId: "deployment-a", tabId: "page-1" },
@@ -5729,7 +5766,7 @@ describe("a page this phone draws itself", () => {
     expect(element(container, "Forward")).toBeNull();
     await pressAsync(container, "Back");
     expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
-    await pressAsync(menu(), "Reload");
+    await pressAsync(container, "Reload");
     expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
     // The Host is never asked to carry the page's own controls.
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
@@ -5753,15 +5790,16 @@ describe("a page this phone draws itself", () => {
     expect(field().value).toBe("");
   });
 
-  it("offers Stop in Reload's place while its page loads", async () => {
-    const { manager, update } = await openLocal();
+  it("offers Stop in Reload's place while its page loads, and neither in its menu", async () => {
+    const { container, manager, update } = await openLocal();
     update({ loading: true });
-    expect(menu().textContent).not.toContain("Reload");
-    await pressAsync(menu(), "Stop");
+    expect(element(container, "Reload")).toBeNull();
+    await pressAsync(container, "Stop");
     expect(manager.stop).toHaveBeenCalledExactlyOnceWith("page-1");
     update({ loading: false });
-    expect(menu().textContent).not.toContain("Stop");
-    expect(menu().textContent).toContain("Reload");
+    expect(element(container, "Stop")).toBeNull();
+    expect(element(container, "Reload")).not.toBeNull();
+    expect(menu().textContent).not.toContain("Reload");
   });
 
   it("answers Android's Back while its page has somewhere to go back to, then leaves it to the screen", async () => {
@@ -5792,7 +5830,6 @@ describe("a page this phone draws itself", () => {
   it("never offers Fit to screen: a page on this phone always fills its place", async () => {
     await openLocal();
     expect(menu().textContent).not.toContain("Fit to screen");
-    expect(menu().textContent).toContain("Reload");
     expect(menu().textContent).toContain("Copy link");
   });
 
@@ -6103,7 +6140,7 @@ describe("a page this phone draws itself", () => {
       });
     });
 
-    it("iPhone Duo cover rail (local & streamed): moves the page's history, the way out and Tabs to page-rail, and supports left rail", async () => {
+    it("iPhone Duo cover rail (local & streamed): moves the page's history, chat and Tabs to page-rail, and supports left rail", async () => {
       state.window = { height: 678, width: 466 };
       state.pair = { height: 678, width: 466 };
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
@@ -6125,19 +6162,14 @@ describe("a page this phone draws itself", () => {
       expect(rail).not.toBeNull();
       const labels = (bar: HTMLElement) =>
         [...bar.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-      expect(labels(rail)).toEqual(["Back", "New task", "Tabs, 1"]);
-      // Only the address and its own menu stay in the bottom bar, and local content reserves the 84pt rail.
+      expect(labels(rail)).toEqual(["Back", "Ask", "Tabs, 1"]);
+      // Only the address, its menu and Reload stay in the bottom bar. The page reaches under the
+      // rail, told to lay out clear of it, so its own background stands there.
       expect(toolbar.querySelector('[aria-label="More"]')).not.toBeNull();
       for (const label of labels(rail)) expect(labels(toolbar)).not.toContain(label);
       expect(JSON.parse(rail.dataset["style"]!)).toHaveProperty("end");
       expect(JSON.parse(rail.dataset["style"]!)).not.toHaveProperty("start");
-      const localContent = local.container.querySelector<HTMLElement>(
-        '[data-testid="local-content"]',
-      )!;
-      expect(JSON.parse(localContent.dataset["style"]!)).toMatchObject({
-        marginEnd: 84,
-        marginStart: 0,
-      });
+      expect(state.lastChrome?.barInsets).toMatchObject({ left: 0, right: 84 });
 
       // Left vertical bar places the rail on the physical left (streamed page too).
       state.phoneManager = null;

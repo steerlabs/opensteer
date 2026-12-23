@@ -18,11 +18,10 @@ import { standingTask } from "../../test-support/place-agent-fixtures.js";
 
 /*
  * A tab's bar and its banner, laid out by React Native's own layout engine. The address is a
- * short host, so what is read is the agent's line beside it, not how a long host fits a narrow
- * capsule (`host-line-layout`). What can go wrong:
- * the agent's line under the address makes the bar taller, or pushes the address out of its
- * capsule, or runs into Ask and Tabs beside it at a large text size; the "+N" saying others
- * hold the tab is cut away with the task's name; the banner's words are cut beside Answer.
+ * short host, so what is read is the controls around it, not how a long host fits a narrow
+ * capsule (`host-line-layout`). What can go wrong: a control is smaller than a touch or leaves
+ * the bar; the site is not in the middle of its capsule; an agent's word beside the bubble is
+ * cut, or changes the bar's height; the banner's words are cut beside Answer.
  */
 
 const state = vi.hoisted(() => ({
@@ -87,8 +86,9 @@ vi.mock("./place-agents.js", async (load) => ({
   useNeedsYouAgent: () => state.waiting,
   useRankedPlaceAgents: () => state.ranked,
 }));
-vi.mock("./place-bar.js", () => ({
-  usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
+vi.mock("./place-bar.js", async (load) => ({
+  ...(await load<typeof import("./place-bar.js")>()),
   usePlaceAnswer: () => () => undefined,
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
@@ -98,6 +98,8 @@ const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
 const { pageBarRoom } = await import("./toolbar-model.js");
+const { PlaceBarProvider } = await import("./place-bar.js");
+const { ToolbarDock } = await import("./place-dock.js");
 const { usePlaceBanner } = await import("./place-foot.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
@@ -147,11 +149,7 @@ async function draw(node: ReactNode, phone: (typeof layoutPhones)[number]) {
   return { container, frames };
 }
 
-/**
- * The page's bar as a phone or wide screen draws it, with what its room allows (`pageBarRoom`):
- * Back and Forward, the address capsule with its inline Ask / Agent pill and More, the way out
- * and Tabs.
- */
+/** The page's bar as a phone or a wide screen draws it. */
 function PageBar(props: {
   readonly forward?: boolean;
   readonly site?: string;
@@ -161,34 +159,39 @@ function PageBar(props: {
   const noop = () => undefined;
   const wide = props.wide === true;
   const swipe = useTabSwipe(undefined, undefined, props.width, noop);
-  const { forward, pill } = pageBarRoom({
-    agents: state.ranked.agents.length > 0,
-    fontScale: layoutWindow.fontScale,
-    forward: props.forward === true,
-    width: props.width,
-  });
+  const room = pageBarRoom(props.width);
   return (
-    <Toolbar edge={wide ? "top" : "bottom"} testID="bar">
-      <ToolbarGroup accessibilityLabel="Page history" axis="horizontal">
-        <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
-        {forward ? <ToolbarButton label="Forward" onPress={noop} symbol="chevron.right" /> : null}
-      </ToolbarGroup>
-      <AddressCapsule
-        acting
-        loading={false}
-        menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
-        onEdit={noop}
-        pill={pill}
-        swipe={swipe}
-        place={place}
-        site={props.site ?? "x.ai"}
-        wide={wide}
-      />
-      <ToolbarGroup accessibilityLabel="Conversation and tabs" axis="horizontal">
-        <ToolbarButton label="New task" onPress={noop} symbol="bubble.left" />
-        <ToolbarButton count={16} label="Tabs" onPress={noop} />
-      </ToolbarGroup>
-    </Toolbar>
+    <PlaceBarProvider
+      chat={{ exit: "new-task", onAsk: noop, onLeave: noop, onShowAgents: noop }}
+      onAnswer={null}
+      tabs={<ToolbarButton label="Tabs, 16" onPress={noop} symbol="square.on.square" />}
+      verticalBar={false}
+    >
+      <Toolbar edge={wide ? "top" : "bottom"} testID="bar">
+        <ToolbarGroup accessibilityLabel="Page history" axis="horizontal">
+          <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
+          {props.forward === true && room.forward ? (
+            <ToolbarButton label="Forward" onPress={noop} symbol="chevron.right" />
+          ) : null}
+        </ToolbarGroup>
+        <AddressCapsule
+          acting
+          loading={false}
+          menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
+          onEdit={noop}
+          place={place}
+          reload={
+            room.reload ? (
+              <ToolbarButton label="Reload" onPress={noop} symbol="arrow.clockwise" />
+            ) : null
+          }
+          site={props.site ?? "x.ai"}
+          standing={null}
+          swipe={swipe}
+        />
+        <ToolbarDock axis="horizontal" here={state.ranked} wide={wide} />
+      </Toolbar>
+    </PlaceBarProvider>
   );
 }
 
@@ -208,123 +211,80 @@ const barPhones = [
   },
 ] as const;
 
-describe("a toolbar's tab count", () => {
-  it.each([16, 100, 999, 1017])(
-    "keeps %i legible inside its button at large text sizes",
-    async (count) => {
-      layoutWindow.fontScale = 2;
-      const { container, frames } = await draw(
-        <Toolbar edge="bottom">
-          <ToolbarButton count={count} label="Tabs" onPress={() => undefined} />
-        </Toolbar>,
-        layoutPhones[0]!,
-      );
-      const label = textElement(container, count > 999 ? "999+" : String(count));
-      const button = container.querySelector(`[aria-label="Tabs, ${count}"]`)!;
-      expect(frames.cut(label)).toBe(false);
-      expect(inside(frames.frame(label), frames.frame(button))).toBe(true);
-      expect(inside(frames.frame(label), frames.frame(label.parentElement!))).toBe(true);
-    },
-  );
-});
-
 describe("a page's bar at every iPhone width", () => {
   const widths = [320, 375, 390, 393, 402, 440];
   const cases = widths.flatMap((width) =>
     layoutTextSizes.flatMap((fontScale) =>
-      [false, true].flatMap((forward) =>
-        [false, true].map((agents) => ({ agents, fontScale, forward, width })),
-      ),
+      [false, true].map((forward) => ({ fontScale, forward, width })),
     ),
   );
   it.each(cases)(
-    "keeps every control a full target beside a readable address: $width points, text $fontScale, forward $forward, agents $agents",
-    async ({ agents, fontScale, forward, width }) => {
+    "keeps every control a full target beside a readable, centred site: $width points, text $fontScale, forward $forward",
+    async ({ fontScale, forward, width }) => {
       layoutWindow.fontScale = fontScale;
-      if (agents) state.ranked = leading;
       const { container, frames } = await draw(
         <PageBar forward={forward} site="example.com" width={width} />,
         { ...layoutPhones[0]!, window: { height: 800, width } },
       );
+      const named = (label: string) =>
+        frames.frame(container.querySelector(`[aria-label="${label}"]`)!);
       const bar = frames.frame(container.querySelector('[data-testid="bar"]')!);
-      const controls = ["Back", "More", "New task", "Tabs, 16"].map((label) =>
-        container.querySelector(`[aria-label="${label}"]`)!,
-      );
-      for (const control of controls) {
-        const frame = frames.frame(control);
-        expect(frame.width).toBeGreaterThanOrEqual(44);
-        expect(frame.height).toBeGreaterThanOrEqual(44);
-        expect(inside(frame, bar)).toBe(true);
+      const reloads = width > 320;
+      const shown = ["Back", "More", ...(reloads ? ["Reload"] : []), "Ask", "Tabs, 16"];
+      for (const control of shown.map(named)) {
+        expect(control.width).toBeGreaterThanOrEqual(44);
+        expect(control.height).toBeGreaterThanOrEqual(44);
+        expect(inside(control, bar)).toBe(true);
       }
-      // Forward gives way only on the narrowest screen, where More has it.
       expect(container.querySelector('[aria-label="Forward"]') !== null).toBe(
-        forward && width > 320,
+        forward && width >= 402,
       );
-      const site = container.querySelector('[aria-label="example.com"]')!;
-      // Every phone but the narrowest reads "wikipedia.org" whole.
-      expect(frames.frame(site).width).toBeGreaterThanOrEqual(width > 320 ? 94 : 90);
-      const pill = container.querySelector(
-        '[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]',
-      );
-      if (pill) {
-        expect(frames.frame(pill).width).toBeGreaterThanOrEqual(44);
-        expect(overlaps(frames.frame(site), frames.frame(pill))).toBe(false);
-      }
+      // The menu leads the capsule and Reload trails it, the site in the middle of the two.
+      const [menu, site, address] = ["More", "example.com", "Address, example.com"].map(named);
+      expect(address!.width).toBeGreaterThanOrEqual(94);
+      expect(inside(site!, address!)).toBe(true);
+      expect(overlaps(site!, menu!)).toBe(false);
+      if (!reloads) return;
+      const reload = named("Reload");
+      const middle = (menu!.x + reload.x + reload.width) / 2;
+      expect(Math.abs(site!.x + site!.width / 2 - middle)).toBeLessThanOrEqual(1);
     },
   );
 });
 
-describe("the address capsule and its inline Ask / Agent pill", () => {
+describe("the chat button beside Tabs", () => {
+  const asking: RankedPlaceAgents = {
+    agents: [{ ...leading.agents[0]!, standing: "needs-you" }],
+    unnamedActing: false,
+  };
   for (const phone of barPhones)
     for (const fontScale of layoutTextSizes)
-      it(`keeps the bar's height, site, and pill clear on ${phone.name} at text size ${fontScale}`, async () => {
+      it(`says its word whole on a wide bar and only on one, on ${phone.name} at text size ${fontScale}`, async () => {
         layoutWindow.fontScale = fontScale;
         const width = phone.window.width - phone.insets.left - phone.insets.right;
         const wide = width >= 600;
         const heights = new Set<number>();
-        const faults: string[] = [];
-        for (const [ranked, words] of [
-          // Idle tab: warm Ask pill inside the capsule.
+        for (const [ranked, word] of [
           [{ agents: [], unnamedActing: false }, "Ask"],
-          // Active tab: the task title and "+1" on a wide bar, how many agents on a phone.
-          [leading, wide ? "+1" : "2 agents"],
-          // Waiting tab: "Asking".
-          [
-            {
-              agents: [{ ...leading.agents[0]!, standing: "needs-you" as const }],
-              unnamedActing: false,
-            },
-            "Asking",
-          ],
+          [leading, "Working"],
+          [asking, "Asking"],
         ] as const) {
           state.ranked = ranked;
           const { container, frames } = await draw(<PageBar wide={wide} width={width} />, phone);
           heights.add(frames.frame(container.querySelector('[data-testid="bar"]')!).height);
-          const site = frames.frame(container.querySelector('[aria-label="x.ai"]')!);
-          const address = frames.frame(container.querySelector('[aria-label="Address, x.ai"]')!);
-          // Android may ellipsize the last few letters at fractional density if the site
-          // gets only its own rounded text width instead of the space left by the pill.
-          expect(address.x + address.width - site.x - site.width).toBeCloseTo(2, 0);
-          const pill = container.querySelector(
-            '[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]',
-          );
-          if (pill) {
-            expect(overlaps(address, frames.frame(pill)), "address and pill overlap").toBe(false);
-            // Its words are drawn whole, or not at all.
-            if (pill.textContent) {
-              const text = textElement(container, words);
-              expect(frames.cut(text)).toBe(false);
-              expect(inside(frames.frame(text), frames.frame(pill))).toBe(true);
-            }
+          const chat = container.querySelector('[data-testid="place-chat"]')!;
+          expect(chat.textContent).toBe(wide ? word : "");
+          if (wide) {
+            const text = textElement(container, word);
+            expect(frames.cut(text)).toBe(false);
+            expect(inside(frames.frame(text), frames.frame(chat))).toBe(true);
           }
-          faults.push(...textFaults(frames, { column: readingColumn(phone) }));
+          expect(textFaults(frames, { column: readingColumn(phone) })).toEqual([]);
           for (const root of roots.splice(0)) act(() => root.unmount());
           document.body.replaceChildren();
         }
         // Who is in the tab never changes the bar's height.
         expect(heights.size).toBe(1);
-        // Only the truncated task title on wide bars may elide; everything else stays whole.
-        expect(faults.filter((fault) => !fault.includes(task))).toEqual([]);
       });
 });
 

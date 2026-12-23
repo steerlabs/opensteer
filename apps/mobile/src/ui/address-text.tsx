@@ -109,8 +109,10 @@ type HostLineProps = Omit<
    * that does not fit gives up its end rather than wrap.
    */
   readonly oneLine?: boolean;
-  /** Reports the actual visible drawn width (clear of any dropped subdomains). */
-  readonly onVisibleWidth?: (width: number) => void;
+  /** The line stands centred in its room, whatever it gives up. */
+  readonly centred?: boolean;
+  /** Over glass that is not always dark, the line's own colour. */
+  readonly color?: string;
   /** Where the line stands among its neighbours. */
   readonly style?: StyleProp<ViewStyle>;
 };
@@ -137,11 +139,13 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
     after = "",
     before = "",
     host,
+    centred = false,
+    color,
     oneLine,
-    onVisibleWidth,
     style,
     ...text
   } = props;
+  const ink = color === undefined ? null : { color };
   const parts = useMemo(() => hostLineParts(host), [host]);
   const pieces = useMemo(
     () =>
@@ -204,7 +208,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
       </View>
       {plan?.kind === "wrap" ? (
         // Its registrable domain does not fit one line: it wraps at its joints, never cut.
-        <AppText {...text} noHyphens style={styles.wrapped}>
+        <AppText {...text} noHyphens style={[styles.wrapped, ink]}>
           {isAddress(whole) ? addressWords(whole) : whole}
         </AppText>
       ) : (
@@ -215,46 +219,37 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
             </AppText>
           </View>
           {plan === null ? null : plan.kind === "cut" ? (
-            <View {...unseen} style={styles.drawn}>
-              <View
-                onLayout={
-                  onVisibleWidth
-                    ? (event) => onVisibleWidth(event.nativeEvent.layout.width)
-                    : undefined
-                }
-                style={styles.drawnInner}
-              >
+            <View {...unseen} style={[styles.drawn, centred && styles.centred]}>
+              <View style={styles.drawnInner}>
                 {parts.scheme === "" ? null : (
-                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                  <AppText {...text} numberOfLines={1} style={[styles.kept, ink]}>
                     {parts.scheme}
                   </AppText>
                 )}
-                <AppText {...text} ellipsizeMode="tail" numberOfLines={1} style={styles.stump}>
+                <AppText
+                  {...text}
+                  ellipsizeMode="tail"
+                  numberOfLines={1}
+                  style={[styles.stump, ink]}
+                >
                   {parts.kept}
                 </AppText>
               </View>
             </View>
           ) : (
-            <View {...unseen} style={styles.drawn}>
-              <View
-                onLayout={
-                  onVisibleWidth
-                    ? (event) => onVisibleWidth(event.nativeEvent.layout.width)
-                    : undefined
-                }
-                style={styles.drawnInner}
-              >
+            <View {...unseen} style={[styles.drawn, centred && styles.centred]}>
+              <View style={styles.drawnInner}>
                 {plan.before && before !== "" ? (
-                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                  <AppText {...text} numberOfLines={1} style={[styles.kept, ink]}>
                     {before}
                   </AppText>
                 ) : null}
                 {parts.scheme === "" ? null : (
-                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                  <AppText {...text} numberOfLines={1} style={[styles.kept, ink]}>
                     {parts.scheme}
                   </AppText>
                 )}
-                <AppText {...text} numberOfLines={1} style={styles.kept}>
+                <AppText {...text} numberOfLines={1} style={[styles.kept, ink]}>
                   {`${plan.dropped > 0 ? "…" : ""}${parts.labels.slice(plan.dropped).join("")}${parts.kept}`}
                 </AppText>
                 {after === "" || plan.after === "none" ? null : (
@@ -262,7 +257,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
                     {...text}
                     ellipsizeMode="tail"
                     numberOfLines={1}
-                    style={plan.after === "whole" ? styles.kept : styles.stump}
+                    style={[plan.after === "whole" ? styles.kept : styles.stump, ink]}
                   >
                     {after}
                   </AppText>
@@ -277,9 +272,11 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
 }
 
 const styles = StyleSheet.create({
+  centred: { justifyContent: "center" },
   // Drawn over the unseen copy of the line, which gives it its room.
   drawn: { flexDirection: "row", left: 0, position: "absolute", right: 0, top: 0 },
-  drawnInner: { flexDirection: "row", flexShrink: 1, minWidth: 0 },
+  // An address reads left to right in every language.
+  drawnInner: { direction: "ltr", flexDirection: "row", flexShrink: 1, minWidth: 0 },
   hostLine: { flexShrink: 1, minWidth: 0 },
   kept: { flexShrink: 0 },
   // Each piece at its own width, wherever the line stands.

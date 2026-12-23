@@ -113,7 +113,7 @@ import {
 import { physicalInset, physicalMargin } from "../ui/physical-edges.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { useConnectionInBar } from "../ui/shell-gate.js";
-import { useStatusBarVeil } from "../ui/status-bar-veil.js";
+import { usePageStatusBar, useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
 import { AddressCapsule } from "./address-bar.js";
@@ -133,7 +133,9 @@ import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage, type TabRoute } from "./surface-route.js";
 import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
-import { ToolbarDock, useNativeBarAway, usePlaceAction } from "./place-bar.js";
+import { useNativeBarAway } from "./place-bar.js";
+import { ToolbarDock, useChatChoices } from "./place-dock.js";
+import { darkTone, PageToneProvider, toneOver } from "./page-tone.js";
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
@@ -191,8 +193,8 @@ export interface PageDevice {
  * One browser page, used as Safari is used on a phone: the page as large as
  * its place allows, with one bar and nothing else around it: Back, and Forward
  * while there is somewhere to go, through the page's own history and never out
- * of the browser; the page's address, with Ask and ⋯ in its capsule; then the
- * way out to the conversation side of the app, and Tabs. The same bar stands
+ * of the browser; the page's address between its menu and Reload; then chat and
+ * Tabs, where the app's tab dock has them. The same bar stands
  * while a page loads, fails or comes back, on this phone or streamed. It sits
  * under the page, and over it where the page has a regular width; beside
  * iPhone Duo's vertical bar only the address does, and the rest stand in that
@@ -457,12 +459,16 @@ export function BrowserPage(props: {
   const cardZoom = useTabZoom();
   const [arrivalId] = useState(() => cardZoom?.activeId?.(tabId) ?? null);
   const stage = useRef<HostInstance>(null);
+  // A card grows into the page itself, not the strips of its colour beside it.
+  const { left, right } = useContentInsets();
   const reportStage = useCallback(() => {
     if (!props.presence.shown || !cardZoom?.stage) return;
     stage.current?.measureInWindow?.((x, y, width, height) => {
-      if (width > 0 && height > 0) cardZoom.stage(tabId, { x, y, width, height });
+      const page = local ? width - left - right : width;
+      if (page > 0 && height > 0)
+        cardZoom.stage(tabId, { x: local ? x + left : x, y, width: page, height });
     });
-  }, [cardZoom, props.presence.shown, tabId]);
+  }, [cardZoom, left, local, props.presence.shown, right, tabId]);
   const [reportedAspect, setReportedAspect] = useState<number | null>(null);
   const [drawnGeometry, setDrawnGeometry] = useState<number | null>(null);
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
@@ -1173,6 +1179,10 @@ export function BrowserPage(props: {
     wantVeil,
   });
   useStatusBarVeil(veil);
+  // A page of this phone's own says its colour; what covers it, or streams in, is the app's dark.
+  const pageColor = localPresentation?.pageColor ?? null;
+  const tone = failed || shield ? darkTone : toneOver(pageColor);
+  usePageStatusBar(tone.scheme);
   const bottomBar = useBottomBar();
   const pageTop = pageTopInset(
     frame,
@@ -1182,7 +1192,6 @@ export function BrowserPage(props: {
   );
   const rail = useRailDock();
   const here = useRankedPlaceAgents(hostClient, tabId);
-  const agents = here.agents.length > 0 || here.unnamedActing;
   const standing = leadPlaceStanding(here);
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
@@ -1266,8 +1275,12 @@ export function BrowserPage(props: {
     (): PageChrome | null =>
       local
         ? {
+            // The page's view reaches the screen's sides, so its own background stands beside it,
+            // under iPhone Duo's rail or a landscape phone's cutout, as Safari's does.
             barInsets: {
               bottom: footHeight,
+              left: heldInsets.left,
+              right: heldInsets.right,
               // A bar floating at the head covers the page's top (at least the full top band on Duo);
               // with the bar at the foot, the page starts clear of the status bar and scrolls under it.
               // A paired standing head puts the page below it in flow.
@@ -1287,6 +1300,8 @@ export function BrowserPage(props: {
       floats,
       footHeight,
       headRegion,
+      heldInsets.left,
+      heldInsets.right,
       pageTop,
       local,
       top,
@@ -1297,9 +1312,8 @@ export function BrowserPage(props: {
       ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))
       : null;
   // Beside the rail the bar holds the address alone.
-  const { forward: forwardShown, pill } = rail
-    ? { forward: canGoForward, pill: "words" as const }
-    : pageBarRoom({ agents, fontScale, forward: canGoForward, width: barWidth });
+  const barRoom = pageBarRoom(rail === null ? barWidth : null);
+  const forwardShown = canGoForward && barRoom.forward;
   const swipe = useTabSwipe(
     interactive && position > 0 ? tabIds[position - 1] : undefined,
     interactive && position >= 0 ? tabIds[position + 1] : undefined,
@@ -1307,8 +1321,18 @@ export function BrowserPage(props: {
     onSwitchTab,
   );
   const voice = useVoiceAction();
-  const placeAction = usePlaceAction();
+  const chatChoices = useChatChoices(here, "Ask about this page");
   const device = props.device ?? null;
+  const reload =
+    ready && loading
+      ? ({ disabled: false, icon: "xmark", id: "stop", label: "Stop", onPress: stopPage } as const)
+      : ({
+          disabled: !ready,
+          icon: "arrow.clockwise",
+          id: "reload",
+          label: "Reload",
+          onPress: retryPage,
+        } as const);
   const menu: NativeMenuSection[] = [
     [
       ...(device === null
@@ -1321,15 +1345,7 @@ export function BrowserPage(props: {
               onPress: device.onOpen,
             } satisfies NativeMenuOption,
           ]),
-      ready && loading
-        ? { icon: "xmark", id: "stop", label: "Stop", onPress: stopPage }
-        : {
-            disabled: !ready,
-            icon: "arrow.clockwise",
-            id: "reload",
-            label: "Reload",
-            onPress: retryPage,
-          },
+      ...(barRoom.reload ? [] : [reload]),
       ...(canGoForward && !forwardShown
         ? [
             {
@@ -1404,18 +1420,8 @@ export function BrowserPage(props: {
             onPress: () => setSigningIn(true),
           },
         ],
-    pill !== "none" || pair !== null || placeAction === null
-      ? []
-      : [
-          agents
-            ? {
-                icon: "bubble.left",
-                id: "agents",
-                label: "In this tab",
-                onPress: placeAction.onShowAgents,
-              }
-            : { icon: "bubble.left", id: "ask", label: "Ask", onPress: placeAction.onAsk },
-        ],
+    // Beside a Thread the pair's own choices ask, and name who is here.
+    pair === null ? chatChoices : [],
     voice ? [{ id: "voice", ...voice }] : [],
     ...(pair?.menu ?? []),
     ...(pooledComputer === null
@@ -1477,28 +1483,43 @@ export function BrowserPage(props: {
       place={place}
       acting={acting}
       arriving={arrival !== 0}
-      pill={pair === null ? pill : "none"}
       loading={loading}
       localManager={localManager}
       menu={<ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={title} />}
       progress={viewer?.progress ?? null}
+      reload={
+        barRoom.reload ? (
+          <ToolbarButton
+            disabled={reload.disabled}
+            label={reload.label}
+            onPress={reload.onPress}
+            symbol={reload.icon}
+          />
+        ) : null
+      }
       onEdit={editAddress}
-      swipe={swipe}
       site={site}
-      wide={regular}
+      standing={standing}
+      swipe={swipe}
     />
   );
   const toolbar = (
-    <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
-      {rail ? null : pageHistory}
-      {addressCapsule}
-      {rail ? null : <ToolbarDock axis="horizontal" />}
-    </Toolbar>
+    <PageToneProvider tone={tone}>
+      <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
+        {rail ? null : pageHistory}
+        {addressCapsule}
+        {rail ? null : <ToolbarDock axis="horizontal" here={here} wide={regular} />}
+      </Toolbar>
+    </PageToneProvider>
   );
   const keyboardOpen = typing && ready && editable && tab !== undefined;
   const railShown = rail !== null && !keyboardUp && !keyboardOpen;
   const railNode =
-    rail === null ? null : <PageRail history={pageHistory} rail={rail} shown={railShown} />;
+    rail === null ? null : (
+      <PageToneProvider tone={tone}>
+        <PageRail here={here} history={pageHistory} rail={rail} shown={railShown} />
+      </PageToneProvider>
+    );
 
   // Where a streamed page stands. It cannot scroll beneath the status bar, nor the band a floating
   // head stands in, so it starts below them (`streamTop`). Under a floating head it rests below
@@ -1554,6 +1575,7 @@ export function BrowserPage(props: {
         onAnswer={answerDialog}
         onPrompt={(text) => setPrompt({ id: dialog.id, text })}
         promptText={promptText}
+        sides={local ? sides : undefined}
         site={site}
       />
     );
@@ -1575,6 +1597,7 @@ export function BrowserPage(props: {
       crashed={crashed}
       top={chrome?.barInsets?.top ?? pageHead}
       bottom={chrome?.barInsets?.bottom ?? (floats ? pageFoot : 0)}
+      sides={local ? sides : undefined}
       onBack={directions?.canGoBack === false ? null : leaveFailedPage}
       onRetry={retryPage}
       onSearch={searchErrorHost}
@@ -1632,16 +1655,14 @@ export function BrowserPage(props: {
         ) : null}
         <View style={styles.native} testID="local-page">
           <View
-            style={[
-              styles.native,
-              !top ? physicalMargin(heldInsets.left, heldInsets.right, rtl) : null,
-            ]}
+            // Behind the page too, so its colour holds beside it as it swipes to the next tab.
+            style={[styles.native, pageColor === null ? null : { backgroundColor: pageColor }]}
             ref={stage}
             collapsable={false}
             onLayout={reportStage}
             testID="local-content"
           >
-            <TabSwipeStage swipe={swipe}>
+            <TabSwipeStage sides={sides} swipe={swipe}>
               <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
             </TabSwipeStage>
             {errorPage}

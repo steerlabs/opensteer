@@ -3,7 +3,6 @@ import {
   memo,
   useCallback,
   useContext,
-  useLayoutEffect,
   useRef,
   type ReactNode,
   type Ref,
@@ -39,9 +38,8 @@ import {
   phaseProgress,
   type CapsuleTarget,
 } from "./bar-collapse.js";
-import { countFace } from "./toolbar-model.js";
-
-export { toolbarRoom } from "./toolbar-model.js";
+import type { PlaceStanding } from "./place-agents.js";
+import { StandingMark, ToneMarks, usePageTone } from "./page-tone.js";
 
 /**
  * A bar floating over a page on this phone, shrunk by `progress` (0 to 1) as the page is read:
@@ -61,7 +59,6 @@ export interface ToolbarShrink {
     readonly x: number;
     readonly y: number;
   }) => void;
-  readonly onLabel: (cx: number) => void;
   readonly onMiniLabel: (width: number) => void;
 }
 
@@ -73,7 +70,6 @@ export function useToolbarShrink(): ToolbarShrink | null {
 
 /** A control in a group or capsule stands on that glass rather than its own. */
 const ToolbarGroupContext = createContext(false);
-const CapsuleSlotRefContext = createContext<RefObject<HostInstance | null> | null>(null);
 
 /**
  * The one bar a page, Mac app or phone is used through, as Safari's and
@@ -116,59 +112,51 @@ export function ToolbarGroup(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const shrink = useToolbarShrink();
+  const tone = usePageTone();
   const group = (
     <GlassSurface
       interactive
+      scheme={tone.scheme}
       shape="capsule"
-      style={props.axis === "vertical" ? styles.railGroup : null}
-      tint={color.floatTint}
+      style={props.axis === "vertical" ? [styles.railGroup, { borderColor: tone.rim }] : null}
+      tint={tone.glass}
     >
-      <View
-        accessibilityLabel={props.accessibilityLabel}
-        accessibilityRole="toolbar"
-        style={props.axis === "vertical" ? null : styles.row}
-      >
-        <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>
+      <View accessibilityLabel={props.accessibilityLabel} accessibilityRole="toolbar">
+        <ToneMarks style={props.axis === "vertical" ? null : styles.row}>
+          <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>
+        </ToneMarks>
       </View>
     </GlassSurface>
   );
   return shrink === null ? group : <ShrinkingRound shrink={shrink}>{group}</ShrinkingRound>;
 }
 
-/**
- * One round glass control in a toolbar: a symbol, a count drawn as a
- * browser's tab button draws how many tabs are open, or a face of its own.
- */
+/** One glass control in a toolbar: a symbol, or on a wide bar a symbol and a word. */
 export const ToolbarButton = memo(function ToolbarButton(
   props: {
-    readonly accessibilityHint?: string;
-    /** A count drawn over the control's corner; the label must say it too. */
-    readonly badge?: string;
-    /** A count drawn as the control's face, which its label says after `label` ("Tabs, 3"). */
-    readonly count?: number;
+    readonly accessibilityHint?: string | undefined;
     readonly disabled?: boolean;
-    /** What the control shows, where a symbol does not say enough. */
-    readonly face?: ReactNode;
     readonly label: string;
     readonly onLongPress?: (() => void) | undefined;
     readonly onPress: () => void;
     readonly ref?: Ref<HostInstance>;
     readonly selected?: boolean;
-    readonly symbol?: SFSymbolName;
+    /** An agent's dot on the symbol's corner; the label must say it too. */
+    readonly standing?: PlaceStanding | null;
+    readonly symbol: SFSymbolName;
+    readonly testID?: string;
+    readonly word?: string | null;
   } & Pick<PressableProps, "accessibilityActions" | "onAccessibilityAction">,
 ): ReactNode {
+  const tone = usePageTone();
   const disabled = props.disabled === true;
-  const tint = disabled
-    ? color.textDisabled
-    : props.selected === true
-      ? color.inkOnEmber
-      : color.text;
-  const count = props.count === undefined ? null : countFace(props.count);
+  const word = props.word ?? null;
+  const tint = disabled ? tone.disabled : props.selected === true ? color.inkOnEmber : tone.mark;
   return (
     <Pressable
       accessibilityActions={props.accessibilityActions}
       accessibilityHint={props.accessibilityHint}
-      accessibilityLabel={count === null ? props.label : `${props.label}, ${count.said}`}
+      accessibilityLabel={props.label}
       accessibilityRole="button"
       accessibilityState={{
         disabled,
@@ -180,36 +168,29 @@ export const ToolbarButton = memo(function ToolbarButton(
       onPress={props.onPress}
       ref={props.ref}
       style={({ pressed }) => [styles.slot, pressed && styles.pressed]}
+      testID={props.testID}
     >
-      <ToolbarRound selected={props.selected === true}>
-        {props.face}
-        {count === null ? (
-          props.symbol === undefined ? null : (
-            <Symbol name={props.symbol} size={19} tint={tint} weight="medium" />
-          )
-        ) : (
-          <View style={[styles.count, { borderColor: tint }]}>
-            <AppText
-              maxFontSizeMultiplier={headerFontScaleLimit}
-              numberOfLines={1}
-              style={[
-                styles.countText,
-                count.drawn.length > 2 && styles.longCount,
-                { color: tint },
-              ]}
-            >
-              {count.drawn}
-            </AppText>
-          </View>
+      <ToolbarRound selected={props.selected === true} worded={word !== null}>
+        <View>
+          <Symbol name={props.symbol} size={19} tint={tint} weight="medium" />
+          {props.standing == null ? null : (
+            <StandingMark
+              standing={props.standing}
+              style={[styles.standing, { borderColor: tone.ground }]}
+            />
+          )}
+        </View>
+        {word === null ? null : (
+          <AppText
+            maxFontSizeMultiplier={headerFontScaleLimit}
+            numberOfLines={1}
+            role="secondaryMedium"
+            style={{ color: tint }}
+          >
+            {word}
+          </AppText>
         )}
       </ToolbarRound>
-      {props.badge === undefined ? null : (
-        <View style={styles.badge}>
-          <AppText maxFontSizeMultiplier={1} style={styles.badgeText}>
-            {props.badge}
-          </AppText>
-        </View>
-      )}
     </Pressable>
   );
 });
@@ -217,13 +198,12 @@ export const ToolbarButton = memo(function ToolbarButton(
 /** A round glass control whose choices the system draws as a menu. */
 export function ToolbarMenu(props: {
   readonly accessibilityHint?: string;
-  /** What the control shows, where a symbol does not say enough. */
-  readonly face?: ReactNode;
   readonly label: string;
   readonly sections: readonly NativeMenuSection[];
-  readonly symbol?: SFSymbolName;
+  readonly symbol: SFSymbolName;
   readonly title?: string;
 }): ReactNode {
+  const tone = usePageTone();
   return (
     <NativeMenu
       {...(props.accessibilityHint === undefined
@@ -237,10 +217,7 @@ export function ToolbarMenu(props: {
       {...(props.title === undefined ? {} : { title: props.title })}
     >
       <ToolbarRound>
-        {props.face}
-        {props.symbol === undefined ? null : (
-          <Symbol name={props.symbol} size={19} tint={color.text} weight="medium" />
-        )}
+        <Symbol name={props.symbol} size={19} tint={tone.mark} weight="medium" />
       </ToolbarRound>
     </NativeMenu>
   );
@@ -249,22 +226,25 @@ export function ToolbarMenu(props: {
 function ToolbarRound(props: {
   readonly children: ReactNode;
   readonly selected?: boolean;
+  readonly worded?: boolean;
 }): ReactNode {
   const grouped = useContext(ToolbarGroupContext);
   const shrink = useToolbarShrink();
-  if (grouped) return <View style={styles.round}>{props.children}</View>;
+  const tone = usePageTone();
+  const face = props.worded === true ? styles.worded : styles.round;
+  if (grouped) return <View style={face}>{props.children}</View>;
   const round = (
     <GlassSurface
       interactive
+      scheme={tone.scheme}
       shape="capsule"
-      style={styles.round}
       {...(props.selected === true
         ? { tint: color.ember }
         : shrink === null
           ? {}
-          : { tint: color.floatTint })}
+          : { tint: tone.glass })}
     >
-      {props.children}
+      <ToneMarks style={face}>{props.children}</ToneMarks>
     </GlassSurface>
   );
   return shrink === null ? round : <ShrinkingRound shrink={shrink}>{round}</ShrinkingRound>;
@@ -313,11 +293,17 @@ export function ToolbarCapsule(props: {
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
   const shrink = useToolbarShrink();
+  const tone = usePageTone();
   const children = <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>;
   if (shrink === null) {
     return (
-      <GlassSurface interactive shape="capsule" style={[styles.capsule, props.style]}>
-        {children}
+      <GlassSurface
+        interactive
+        scheme={tone.scheme}
+        shape="capsule"
+        style={[styles.capsule, props.style]}
+      >
+        <ToneMarks style={styles.marks}>{children}</ToneMarks>
       </GlassSurface>
     );
   }
@@ -341,6 +327,7 @@ const ShrinkingCapsule = memo(function ShrinkingCapsule(props: {
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
   const { bar, onSlot, progress, reduceMotion, target } = props.shrink;
+  const tone = usePageTone();
   const rtl = I18nManager?.isRTL === true;
   const slotRef = useRef<HostInstance>(null);
   const measureSlot = useCallback(() => {
@@ -383,14 +370,15 @@ const ShrinkingCapsule = memo(function ShrinkingCapsule(props: {
   const physicalLeftAnchor = physicalSide("left", 0, rtl);
   return (
     <View collapsable={false} onLayout={measureSlot} ref={slotRef} style={styles.capsuleSlot}>
-      <CapsuleSlotRefContext.Provider value={slotRef}>
-        <Animated.View style={[styles.plate, physicalLeftAnchor, plateStyle]}>
-          <GlassSurface
-            interactive
-            shape="capsule"
-            style={styles.plateGlass}
-            tint={color.floatTint}
-          >
+      <Animated.View style={[styles.plate, physicalLeftAnchor, plateStyle]}>
+        <GlassSurface
+          interactive
+          scheme={tone.scheme}
+          shape="capsule"
+          style={styles.plateGlass}
+          tint={tone.glass}
+        >
+          <View style={styles.plateClip}>
             <Animated.View
               style={[
                 styles.content,
@@ -400,19 +388,18 @@ const ShrinkingCapsule = memo(function ShrinkingCapsule(props: {
                 contentTransformStyle,
               ]}
             >
-              {props.children}
+              <ToneMarks style={styles.marks}>{props.children}</ToneMarks>
             </Animated.View>
-          </GlassSurface>
-        </Animated.View>
-      </CapsuleSlotRefContext.Provider>
+          </View>
+        </GlassSurface>
+      </Animated.View>
     </View>
   );
 });
 
 /**
- * Fades and gently scales away auxiliary controls inside the capsule (history buttons,
- * favicon, Ask/Agent pill, full activity line) as collapse begins. Passes children straight
- * through when the bar does not shrink.
+ * Fades and gently scales away the controls and the full activity line inside the capsule as
+ * collapse begins. Passes children straight through when the bar does not shrink.
  */
 export function ShrinkFade(props: {
   readonly children: ReactNode;
@@ -451,20 +438,18 @@ function ShrinkFadeInner(props: {
 }
 
 /**
- * Flies the full site label toward the mini pill's label center and fades it out as
- * `MiniLayer`'s crisp caption label takes over. Passes children straight through when
- * the bar does not shrink.
+ * Flies the full site label, centred in the capsule, to the mini pill's label and fades it out as
+ * `MiniLayer`'s crisp caption label takes over. Passes children straight through when the bar
+ * does not shrink.
  */
 export function ShrinkLabel(props: {
   readonly children: ReactNode;
   readonly style?: StyleProp<ViewStyle>;
-  /** Drawn visible glyph width when narrower than the container (e.g. HostLine dropping prefixes). */
-  readonly visibleWidth?: number | null | undefined;
 }): ReactNode {
   const shrink = useToolbarShrink();
-  if (shrink === null) return props.children;
+  if (shrink === null) return <View style={props.style}>{props.children}</View>;
   return (
-    <ShrinkLabelInner shrink={shrink} style={props.style} visibleWidth={props.visibleWidth}>
+    <ShrinkLabelInner shrink={shrink} style={props.style}>
       {props.children}
     </ShrinkLabelInner>
   );
@@ -474,37 +459,8 @@ function ShrinkLabelInner(props: {
   readonly children: ReactNode;
   readonly shrink: ToolbarShrink;
   readonly style?: StyleProp<ViewStyle>;
-  readonly visibleWidth?: number | null | undefined;
 }): ReactNode {
-  const { onLabel, progress, reduceMotion, target } = props.shrink;
-  const rtl = I18nManager?.isRTL === true;
-  const slotRef = useContext(CapsuleSlotRefContext);
-  const labelRef = useRef<HostInstance>(null);
-  const boxRef = useRef<{ readonly x: number; readonly width: number } | null>(null);
-  const report = useCallback(
-    (box: { readonly x: number; readonly width: number }, visible?: number | null) => {
-      const drawn =
-        visible !== null && visible !== undefined && visible > 0
-          ? Math.min(visible, box.width)
-          : box.width;
-      const cx = rtl ? box.x + box.width - drawn / 2 : box.x + drawn / 2;
-      onLabel(cx);
-    },
-    [onLabel, rtl],
-  );
-  const measure = useCallback(() => {
-    const slot = slotRef?.current ?? null;
-    if (slot !== null) {
-      labelRef.current?.measureLayout(slot, (x: number, _y: number, width: number) => {
-        const box = { width, x };
-        boxRef.current = box;
-        report(box, props.visibleWidth);
-      });
-    }
-  }, [props.visibleWidth, report, slotRef]);
-  useLayoutEffect(() => {
-    if (boxRef.current !== null) report(boxRef.current, props.visibleWidth);
-  }, [props.visibleWidth, report]);
+  const { progress, reduceMotion, target } = props.shrink;
   const style = useAnimatedStyle(() => {
     const p = progress.value;
     const g = collapseGeometry(p, reduceMotion);
@@ -519,11 +475,7 @@ function ShrinkLabelInner(props: {
       ],
     };
   });
-  return (
-    <View collapsable={false} onLayout={measure} ref={labelRef} style={props.style}>
-      <Animated.View style={style}>{props.children}</Animated.View>
-    </View>
-  );
+  return <Animated.View style={[props.style, style]}>{props.children}</Animated.View>;
 }
 
 /**
@@ -614,20 +566,6 @@ function MiniLayerInner(props: {
 function noop(): void {}
 
 const styles = StyleSheet.create({
-  // The bar's Menu badge, as the native bar's: amber over the control's trailing corner.
-  badge: {
-    alignItems: "center",
-    backgroundColor: color.amber,
-    borderRadius: radius.full,
-    height: 16,
-    justifyContent: "center",
-    minWidth: 16,
-    paddingHorizontal: space[4],
-    position: "absolute",
-    right: 0,
-    top: 0,
-  },
-  badgeText: { color: color.inkOnAmber, fontSize: 11, fontWeight: "700" },
   bar: {
     alignItems: "center",
     flexDirection: "row",
@@ -655,18 +593,7 @@ const styles = StyleSheet.create({
     top: 0,
     width: "100%",
   },
-  // Chrome's tab button: the number of tabs in a rounded square.
-  count: {
-    alignItems: "center",
-    borderRadius: radius.xs,
-    borderWidth: 1.75,
-    minHeight: 21,
-    justifyContent: "center",
-    minWidth: 21,
-    paddingHorizontal: 3,
-  },
-  countText: { fontSize: 12, fontWeight: "700", lineHeight: 15, fontVariant: ["tabular-nums"] },
-  longCount: { fontSize: 10 },
+  marks: { alignItems: "center", flex: 1, flexDirection: "row", height: "100%" },
   miniBox: {
     alignItems: "center",
     flexDirection: "row",
@@ -684,20 +611,16 @@ const styles = StyleSheet.create({
     top: 0,
   },
   plate: {
-    borderRadius: radius.full,
     height: touchTarget,
-    overflow: "hidden",
     position: "absolute",
     top: 0,
     width: "100%",
   },
-  plateGlass: {
-    flex: 1,
-    overflow: "hidden",
-  },
+  // The contents alone: clipping the glass would cut its own edge and shadow away.
+  plateClip: { ...StyleSheet.absoluteFill, borderRadius: radius.full, overflow: "hidden" },
+  plateGlass: { flex: 1 },
   pressed: { opacity: 0.7 },
   railGroup: {
-    borderColor: color.lineStrong,
     borderRadius: radius.full,
     borderWidth: bottomBarRim,
     overflow: "hidden",
@@ -711,6 +634,23 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: "row" },
   slot: { flexShrink: 0 },
+  // The dot stands over the glyph's top trailing corner, ringed in the glass's own ground.
+  standing: {
+    borderWidth: 1.5,
+    end: -4,
+    height: 9,
+    position: "absolute",
+    top: -3,
+    width: 9,
+  },
   // Top vertical gaps live in `TopBandRow` so the row stands flush inside iPhone Duo's 82pt band.
   top: { minHeight: touchTarget, paddingBottom: 0, paddingTop: 0 },
+  worded: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[8],
+    height: touchTarget,
+    justifyContent: "center",
+    paddingHorizontal: space[14],
+  },
 });
