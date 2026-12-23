@@ -894,6 +894,7 @@ export type TaskWaitingReasonKind =
   | "other-reader"
   | "account-preparing"
   | "computer-offline"
+  | "computer-waking"
   | "open-helper"
   | "stop-unconfirmed";
 export interface TaskWaitingReason {

@@ -2000,6 +2000,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         commands,
         execution: personalTestExecution(store, world.owner),
         isEnvironmentConnected: () => true,
+        takesWork: () => true,
         store,
         placeContext: places,
         tokens: {

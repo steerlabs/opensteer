@@ -242,7 +242,8 @@ export interface PersonalAttentionTable {
   revision: Generated<string>;
 }
 
-export const uncertainEarlierRun =
+/** Read only by the index this conversion made; 0235 dropped both. */
+const uncertainEarlierRun =
   "started_at is null and binding_generation is not null and not runner_safety_terminal and execute_claim_state <> 'unclaimed'";
 
 /**

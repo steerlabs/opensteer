@@ -40,8 +40,6 @@ const userData = path.join(root, "user-data");
 mkdirSync(path.join(userData, "session"), { recursive: true });
 configureDesktopApplicationPaths(app, userData);
 app.commandLine.appendSwitch("headless");
-// What a saved profile encrypts here is this run's alone; it never needs the login keychain.
-app.commandLine.appendSwitch("use-mock-keychain");
 app.on("window-all-closed", () => undefined);
 const pass = (check: string) => console.log(`[local-tab-smoke] ✓ ${check}`);
 

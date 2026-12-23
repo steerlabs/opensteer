@@ -31,6 +31,7 @@ import {
   type PluginLocalToolView,
   type PluginRequirementTarget,
   type PluginScheduledRunView,
+  type PluginSignInView,
   type PluginServerSecretView,
   type PluginServerSummaryView,
   type PluginSummaryView,
@@ -51,6 +52,12 @@ import {
 import type { MockHostClientOptions } from "./mock-host-client.js";
 import { mockNotesServer } from "./mock-integration-fixtures.js";
 import { mockIphoneRunnerId } from "./mock-places.js";
+import {
+  mockConnectPlugins,
+  mockSignInOf,
+  mockTakesKey,
+  type MockSignIn,
+} from "./mock-plugin-sign-ins.js";
 import { MockProgrammableApps } from "./mock-programmable-apps.js";
 import type { PluginOAuthMethods, PluginOAuthStatus } from "../plugins/sign-in.js";
 import { pluginWorkflowRunLive } from "../plugins/runs.js";
@@ -316,7 +323,7 @@ function buildCatalog(): PluginCatalogEntryView[] {
   return entries;
 }
 
-interface MockRequirement {
+export interface MockRequirement {
   readonly name: string;
   readonly scope: "app" | "user";
   readonly provider: string;
@@ -1048,7 +1055,9 @@ export class MockPlugins {
         ? []
         : this.scenario === "many"
           ? [...seedPlugins(), ...manyPlugins()]
-          : seedPlugins();
+          : this.scenario === "connect"
+            ? [...mockConnectPlugins(), ...seedPlugins()]
+            : seedPlugins();
     if (options.suggestions) {
       this.#suggestions = mockSuggestions(options.suggestions, this.#changed);
       this.plugins.push({
@@ -1534,7 +1543,12 @@ export class MockPlugins {
         "plugin-consent-changed",
       );
     return {
-      plugin: { id: plugin.id, name: plugin.name, author: plugin.author },
+      plugin: {
+        id: plugin.id,
+        name: plugin.name,
+        author: plugin.author,
+        iconRef: mockIconRef(plugin.name),
+      },
       requirement: {
         name: requirement.name,
         scope: requirement.scope,
@@ -1543,42 +1557,81 @@ export class MockPlugins {
         cardinality: requirement.cardinality,
       },
       consent: consentOf(plugin, requirement),
-      signIn: requirement.provider !== "resend" && !plugin.apiKeyOnly,
-      methods: [
-        {
-          method: "apiKey",
-          label: "API key",
-          fields: [
+      signIn: this.#signIn(target) !== null,
+      methods: !mockTakesKey(requirement)
+        ? []
+        : [
             {
-              name: "token",
-              title: requirement.provider === "github" ? "Personal access token" : "API key",
-              description: `Create one in your ${requirement.providerName} settings.`,
-              type: "string",
-              choices: null,
-              required: true,
-              plain: false,
+              method: "apiKey",
+              label: "API key",
+              fields: [
+                {
+                  name: "token",
+                  title: requirement.provider === "github" ? "Personal access token" : "API key",
+                  description: `Create one in your ${requirement.providerName} settings.`,
+                  type: "string",
+                  choices: null,
+                  required: true,
+                  plain: false,
+                },
+                ...(requirement.provider === "github"
+                  ? [
+                      {
+                        name: "baseUrl",
+                        title: "Enterprise server",
+                        description: "Leave empty for github.com.",
+                        type: "string" as const,
+                        choices: null,
+                        required: false,
+                        plain: true,
+                      },
+                    ]
+                  : []),
+              ],
             },
-            ...(requirement.provider === "github"
-              ? [
-                  {
-                    name: "baseUrl",
-                    title: "Enterprise server",
-                    description: "Leave empty for github.com.",
-                    type: "string" as const,
-                    choices: null,
-                    required: false,
-                    plain: true,
-                  },
-                ]
-              : []),
           ],
-        },
-      ],
       accounts: this.accounts.filter((account) => account.provider === requirement.provider),
       linked: plugin.links
         .filter((link) => link.requirement === requirement.name)
         .map((link) => link.account),
+      stale: plugin.links
+        .filter((link) => link.requirement === requirement.name && link.stale)
+        .map((link) => link.account),
     };
+  }
+  /** The person's own apps, and the services installed plugins sign in to that take one. */
+  #ownSignInApps() {
+    const services = new Map<string, PluginSignInView>();
+    for (const plugin of this.plugins)
+      for (const { name, scope } of plugin.requirements) {
+        const target = { pluginId: plugin.id, requirement: name, scope };
+        const signIn = this.#signIn(target);
+        if (!signIn || signIn.app === "opensteer") continue;
+        const entry = services.get(this.#issuer(signIn));
+        const row = { pluginId: plugin.id, pluginName: plugin.name };
+        services.set(this.#issuer(signIn), {
+          service: signIn.service,
+          plugins: [...(entry?.plugins ?? []), row],
+          target: entry?.target ?? target,
+        });
+      }
+    return {
+      ownApps: this.#apps.map(({ id, clientId, issuer }) => ({
+        id,
+        clientId,
+        service: services.get(issuer)?.service ?? {
+          name: new URL(issuer).hostname,
+          appsUrl: null,
+        },
+        target: services.get(issuer)?.target,
+      })),
+      signIns: [...services.values()].sort((a, b) => a.service.name.localeCompare(b.service.name)),
+    };
+  }
+  #signIn(target: PluginRequirementTarget): MockSignIn | null {
+    const plugin = this.#plugin(target.pluginId);
+    const requirement = plugin.requirements.find((r) => r.name === target.requirement);
+    return !requirement || plugin.apiKeyOnly ? null : mockSignInOf(requirement);
   }
 
   /* ---- Sign-in ---- */
@@ -1593,61 +1646,72 @@ export class MockPlugins {
       readonly expiresAt: string;
       status: PluginOAuthStatus["status"];
       account: string | null;
+      /** Codes entered for it, kept once it works. */
+      readonly app: { issuer: string; clientId: string; clientSecret?: string | undefined } | null;
     }
   >();
-  /** OAuth apps the person saved, by issuer. */
-  readonly #apps: { id: string; issuer: string; clientId: string; hasSecret: boolean }[] = [];
-
-  #issuer(target: PluginRequirementTarget) {
-    return `https://${this.review(target).requirement.provider}.example/oauth`;
+  /** The person's own apps, one for each service. */
+  #apps: { id: string; issuer: string; clientId: string; hasSecret: boolean }[] = [];
+  #issuer({ service }: MockSignIn) {
+    return `https://${service.name.toLocaleLowerCase().replace(/[^a-z0-9]+/gu, "-")}.example/oauth`;
+  }
+  #saveApp(app: { issuer: string; clientId: string; clientSecret?: string | undefined }) {
+    const saved = {
+      id: this.#apps.find(({ issuer }) => issuer === app.issuer)?.id ?? this.#id("oac"),
+      issuer: app.issuer,
+      clientId: app.clientId,
+      hasSecret: app.clientSecret !== undefined,
+    };
+    this.#apps = [...this.#apps.filter(({ issuer }) => issuer !== app.issuer), saved];
+    this.#changed();
+    return saved;
   }
   /** What a connection offers now; its review digest changes whenever that does. */
   #methods(connection: string): Omit<PluginOAuthMethods, "type"> {
     const target = this.#connections.get(connection);
     if (!target) throw refusal("not_found", "Plugin sign-in is unavailable or expired");
     const review = this.review(target);
-    const provider = review.requirement.provider;
-    const issuer = this.#issuer(target);
+    const signIn = this.#signIn(target);
+    const scenario = this.#signInScenario();
+    const issuer = signIn && this.#issuer(signIn);
     const clients = this.#apps
       .filter((app) => app.issuer === issuer)
-      .map((app) => ({
-        id: app.id,
-        issuer,
-        clientId: app.clientId,
-        source: "manual",
-        hasSecret: app.hasSecret,
-        createdAt: "2026-11-16T12:00:00.000Z",
-      }));
-    const setup = {
-      kind: "oauth2",
-      grant: "authorization_code",
-      mode: provider === "linear" ? "automatic" : "client-required",
-      scopes: provider === "github" ? ["repo", "read:user"] : ["read", "write"],
-      resource: { value: null, source: "none" },
-      issuer,
-      clients,
-      // Stripe has no one-click app here: it signs in only with an app of the person's own.
-      ...(provider === "stripe"
-        ? { oneClickUnavailable: "no-provider-app" }
-        : { firstParty: { label: "Opensteer" } }),
-    };
+      .map((app) => ({ ...app, source: "manual", createdAt: "2026-11-16T12:00:00.000Z" }));
+    // Signed out of the Opensteer account, none of its own apps are there to sign in with.
+    const signedOut = scenario === "signed-out";
+    const ready = signIn?.app !== "needed" && !signedOut;
     return {
       connection,
       consent: review.consent,
       redirectUri: "https://accounts.opensteer.com/v1/oauth-broker/callback/plugin",
-      methods: [
-        {
-          method: "oauth",
-          oneClick: provider !== "stripe",
-          review: digest(`${connection}:${JSON.stringify(clients)}`)
-            .slice(0, 43)
-            .replace(/[^A-Za-z0-9_-]/gu, "A"),
-          setup,
+      methods: (signIn?.methods ?? []).map((method) => ({
+        method,
+        oneClick: ready,
+        service: signIn!.service,
+        ownApp: signIn!.app !== "opensteer",
+        review: digest(`${connection}:${method}:${JSON.stringify(clients)}`)
+          .slice(0, 43)
+          .replace(/[^A-Za-z0-9_-]/gu, "A"),
+        setup: {
+          kind: "oauth2",
+          grant: "authorization_code",
+          mode: ready ? "automatic" : "client-required",
+          scopes: [...signIn!.scopes],
+          resource: { value: null, source: "none" },
+          issuer: issuer!,
+          clients,
+          tokenEndpointAuthMethod: "client_secret_post",
+          ...(ready
+            ? { firstParty: { label: "Opensteer" } }
+            : { oneClickUnavailable: signedOut ? "account-not-linked" : "no-provider-app" }),
         },
-      ],
+      })),
     };
   }
-  /** `?mock-plugin-signin=` ends sign-ins as `denied`, `failed`, `expired` or `slow`, or refuses them. */
+  /**
+   * `?mock-plugin-signin=` ends sign-ins as `denied`, `failed`, `rejected`, `expired` or `slow`,
+   * refuses them, or prepares them `signed-out` of the Opensteer account.
+   */
   #signInScenario() {
     return typeof globalThis.location?.search === "string"
       ? new URLSearchParams(globalThis.location.search).get("mock-plugin-signin")
@@ -1661,16 +1725,26 @@ export class MockPlugins {
       returned || Date.now() - attempt.startedAt >= (scenario === "slow" ? 60_000 : 2_500);
     if (attempt.status === "launched" && due) {
       if (scenario === "denied") attempt.status = "denied";
-      else if (scenario === "failed") attempt.status = "failed";
+      else if (scenario === "failed" || scenario === "rejected") attempt.status = "failed";
       else if (scenario === "expired") attempt.status = "expired";
       else {
+        const { provider, providerName } = this.review(attempt.target).requirement;
+        const others = this.accounts.filter((other) => other.provider === provider).length;
         const account: ConnectedAccountView = {
           id: this.#id("acc"),
-          provider: this.review(attempt.target).requirement.provider,
-          label: "Signed in just now",
+          provider,
+          label: others ? `${providerName} ${others + 1}` : providerName,
         };
         this.accounts.push(account);
+        // The Host learns whose account it is a moment after it is connected.
+        setTimeout(() => {
+          const identity = others ? `me+${others + 1}@example.com` : "me@example.com";
+          account.identity = identity;
+          if (account.label.startsWith(providerName)) account.label = identity;
+          this.#changed();
+        }, 1_200);
         this.#link(attempt.target, account.id);
+        if (attempt.app) this.#saveApp(attempt.app);
         attempt.status = "completed";
         attempt.account = account.id;
       }
@@ -1681,7 +1755,12 @@ export class MockPlugins {
       account: attempt.account,
       expiresAt: attempt.expiresAt,
       status: attempt.status,
-      failureCode: attempt.status === "failed" ? "scope-escalation" : null,
+      failureCode:
+        attempt.status !== "failed"
+          ? null
+          : scenario === "rejected"
+            ? "client-rejected"
+            : "scope-escalation",
     };
   }
 
@@ -1735,13 +1814,7 @@ export class MockPlugins {
         const target = this.#connections.get(input.connection)!;
         this.#connections.delete(input.connection);
         const client = input.client;
-        if (client && "clientId" in client && client.save)
-          this.#apps.push({
-            id: this.#id("oac"),
-            issuer: this.#issuer(target),
-            clientId: client.clientId,
-            hasSecret: client.clientSecret !== undefined,
-          });
+        const signIn = this.#signIn(target);
         const attemptId = IntegrationAuthorizationAttemptIdSchema.parse(
           `ioa_${crypto.randomUUID()}`,
         );
@@ -1753,6 +1826,10 @@ export class MockPlugins {
           expiresAt,
           status: "launched",
           account: null,
+          app:
+            client && "clientId" in client && client.save && signIn
+              ? { ...client, issuer: this.#issuer(signIn) }
+              : null,
         });
         return {
           type: command.type,
@@ -1769,27 +1846,11 @@ export class MockPlugins {
         if (attempt?.status === "launched") attempt.status = "cancelled";
         return { type: command.type, ...this.#attemptStatus(command.attemptId) };
       }
-      case "plugin.oauthApp.save": {
-        const app = {
-          id: this.#id("oac"),
-          issuer: command.input.issuer,
-          clientId: command.input.clientId,
-          hasSecret: command.input.clientSecret !== undefined,
-        };
-        this.#apps.push(app);
-        return {
-          type: command.type,
-          client: {
-            id: app.id,
-            issuer: app.issuer,
-            clientId: app.clientId,
-            hasSecret: app.hasSecret,
-          },
-        };
-      }
+      case "plugin.oauthApp.save":
+        return { type: command.type, client: this.#saveApp(command.input) };
       case "plugin.oauthApp.remove": {
-        const index = this.#apps.findIndex((app) => app.id === command.client);
-        if (index >= 0) this.#apps.splice(index, 1);
+        this.#apps = this.#apps.filter((app) => app.id !== command.client);
+        this.#changed();
         return { type: command.type };
       }
     }
@@ -2104,6 +2165,7 @@ export class MockPlugins {
               (a, b) =>
                 a.providerName.localeCompare(b.providerName) || a.label.localeCompare(b.label),
             ),
+          ...this.#ownSignInApps(),
         });
       },
       "plugins.account.review": async (target) => {
@@ -2566,6 +2628,8 @@ export class MockPlugins {
         return { type: command.type, access: command.access };
       case "plugins.account.create": {
         const values = Object.values(command.fields);
+        if (values.includes("wrong"))
+          throw refusal("bad_request", "The service refused this key.", "plugin-key-rejected");
         if (values.some((value) => typeof value === "string" && value.startsWith("bad")))
           throw refusal("bad_request", "The key fields are invalid.", "plugin-key-invalid");
         const account: ConnectedAccountView = {

@@ -222,6 +222,7 @@ export const RunnerCapabilitySchema = z.enum([
   "browser-exit-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",
+  "machine-access-asleep-v1",
   // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.
   "plugin-sync-v1",
   // Kept for 0.1.808: runs the plugin servers this tree places and confirms an MCP session's

@@ -163,6 +163,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
     canRunHarness: () => true,
     commands,
     isEnvironmentConnected: () => true,
+    takesWork: () => true,
     store,
     execution: {
       homeEnvironmentFor: (ownerId: Parameters<typeof execution.homeEnvironmentFor>[0]) =>

@@ -51,6 +51,7 @@ import {
   threadActivity,
   threadComposerPlaceholder,
   threadStartHold,
+  wakesForTask,
   threadStartsRunForMessage,
   threadStopTarget,
   taskOriginEndedMessage,
@@ -1265,7 +1266,8 @@ const ThreadView = memo(function ThreadView({
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        Offline<span className="thread__connection-name">{` · ${name}`}</span>
+        {taskComputer && wakesForTask(taskComputer) ? "Asleep" : "Offline"}
+        <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );
   }

@@ -316,6 +316,30 @@ it("puts the account's initial above its address at the largest sizes", async ()
   stacked.value = false;
 });
 
+it("opens a sheet to type in at its whole height, clear of the keyboard", async () => {
+  const sheet = { title: "Which service?", onClose: vi.fn() };
+  const list = {
+    key: "list",
+    title: "Your plugins",
+    rows: [{ key: "a", kind: "button" as const, label: "Spotify", onPress: vi.fn() }],
+  };
+  const search = {
+    key: "search",
+    title: "",
+    rows: [{ key: "q", kind: "input" as const, label: "Search", value: "", onChange: vi.fn() }],
+  };
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const height = () => element.querySelector("[data-sheet]")?.getAttribute("data-sheet");
+  await act(async () => root.render(<NativeSettingsPage sections={[list]} sheet={sheet} />));
+  expect(height()).toBe("part-way");
+  await act(async () =>
+    root.render(<NativeSettingsPage sections={[search, list]} sheet={sheet} />),
+  );
+  expect(height()).toBe("whole");
+  act(() => root.unmount());
+});
+
 it("puts a footer's sentence above its link, and lets a sheet's title take the row", async () => {
   const element = document.createElement("div");
   const root = createRoot(element);

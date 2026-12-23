@@ -480,7 +480,6 @@ export function FirstMessageComposer(props: {
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
   /** Offer ways to begin and let Home select the right computer when one is picked. */
   readonly onPickStarter?: ((starter: TaskStarter) => void) | undefined;
-  readonly sendLabel?: string;
   readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
   /** What stands first on the stage, above the invitation: a notice the person must see. */
   readonly pinned?: ReactNode;
@@ -1028,7 +1027,7 @@ export function FirstMessageComposer(props: {
                           ? "Sending"
                           : blocker?.choose === true
                             ? "Choose an AI"
-                            : (props.sendLabel ?? "Send message")
+                            : "Send message"
                       }
                       onPress={submit}
                     />

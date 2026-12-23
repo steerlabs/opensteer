@@ -27,7 +27,10 @@ import {
   PluginResourceCategorySchema,
   pluginIconsMaxRefs,
 } from "@opensteer/protocol/plugins";
-import { PluginOAuthClientChoiceSchema } from "@opensteer/protocol/plugin-oauth";
+import {
+  PluginOAuthClientChoiceSchema,
+  PluginSignInServiceSchema,
+} from "@opensteer/protocol/plugin-oauth";
 import { durablePersonalResourceKinds } from "@opensteer/protocol/resource-kinds";
 import { z } from "zod";
 import {
@@ -442,6 +445,17 @@ export const operations = {
     }),
     output: AccountSchema,
   },
+  /** Tries a key with the plugin's own check, for a plugin the person agreed may use it. */
+  keyRejected: {
+    input: z.strictObject({
+      ...target,
+      consent: ConsentSchema,
+      provider: id,
+      method: id,
+      fields: object,
+    }),
+    output: z.boolean(),
+  },
   updateAccount: {
     input: z.strictObject({
       account: id,
@@ -479,7 +493,17 @@ export const operations = {
   },
   oauthMethods: {
     input: z.strictObject({ connection: id, redirectUri: z.url(), linked: z.boolean() }),
-    output: z.array(z.strictObject({ method: id, oneClick: z.boolean(), setup: object })),
+    output: z.array(
+      z.strictObject({
+        method: id,
+        oneClick: z.boolean(),
+        /** Null for an API key. */
+        service: PluginSignInServiceSchema.nullable(),
+        /** Whether the plugin lets an app of the person's own sign in. */
+        ownApp: z.boolean(),
+        setup: object,
+      }),
+    ),
   },
   startOAuth: {
     input: z.strictObject({
@@ -513,6 +537,13 @@ export const operations = {
     output: object,
   },
   removeOAuthApp: { input: z.strictObject({ client: id }), output: JsonSchema },
+  /** The person's own sign-in apps. Registrations Opensteer made for itself are not among them. */
+  oauthApps: {
+    input: z.strictObject({}),
+    output: z.array(z.strictObject({ id, issuer: z.url(), clientId: id })),
+  },
+  /** Asks the plugin's own check who an account is, so it can be told from the person's others. */
+  identifyAccount: { input: z.strictObject({ plugin: id, account: id }), output: z.null() },
   search: {
     input: search,
     output: z

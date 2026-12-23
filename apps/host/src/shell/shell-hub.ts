@@ -40,6 +40,7 @@ import {
 } from "@opensteer/protocol";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
 import type { RunnerAuthenticator } from "../agents/runner-authenticator.js";
+import type { ComputerWakes } from "../identity/computer-wakes.js";
 import type { MachineAccessNotifier } from "./machine-access-events.js";
 import {
   pumpShellBytes,
@@ -222,6 +223,7 @@ export interface ShellHubOptions {
     Partial<Pick<RunnerRegistry, "agentsStoppedSince">>;
   readonly store: ShellHubStore;
   readonly terminationDeadlineMs?: number;
+  readonly wakes?: Pick<ComputerWakes, "wake" | "wakes">;
 }
 
 /**
@@ -449,6 +451,8 @@ export class ShellHub implements ShellControlStreamHandler {
     readonly signal: AbortSignal;
     readonly target: RunnerId;
     readonly token: string;
+    /** The wake was asked for and waited out: this is the check after it. */
+    readonly woken?: true;
   }): Promise<ShellSessionId> {
     const shuttingDown = () => rejection("target_offline", "Opensteer is shutting down.");
     if (this.#closed) throw shuttingDown();
@@ -488,6 +492,10 @@ export class ShellHub implements ShellControlStreamHandler {
         `${target.name} cannot accept connections from other computers yet; update Opensteer on it.`,
       );
     }
+    // Asleep, or on its way up: connected again, its stream here is the last thing to come.
+    const wakes = this.#options.wakes;
+    const asleep =
+      !input.woken && !this.#liveStream(input.target) && wakes?.wakes(input.target) === true;
     const reachableByPolicy = await this.#reachAdmits(input.target, target.policy, scope);
     const stopped = async () =>
       stoppedShell(target.name, await this.#options.store.requireSelfDeviceId(input.target));
@@ -496,7 +504,7 @@ export class ShellHub implements ShellControlStreamHandler {
       if (this.#options.runners.agentsStoppedSince?.(input.target)) throw await stopped();
     }
     if (ownership?.effectiveOwner === scope.requestedBy && input.target !== scope.runnerId) {
-      if (!this.#liveStream(input.target))
+      if (!asleep && !this.#liveStream(input.target))
         throw new ShellConnectRejection(
           "device-offline",
           `${target.name} is offline (${describeMachineLastSeen(target.lastSeenAt, this.#now())}).`,
@@ -527,9 +535,20 @@ export class ShellHub implements ShellControlStreamHandler {
     // their absence is: a caller that arrived as the Host was going is told
     // that, not that the computer it asked for happens to be offline.
     if (this.#closed) throw shuttingDown();
-    if (!this.#liveStream(input.target)) throw offline();
+    if (!asleep && !this.#liveStream(input.target)) throw offline();
     const thread = await this.#options.store.getThreadForOwner(scope.threadId, scope.requestedBy);
     if (!thread) throw rejection("run_invalid", "This task has ended.");
+    if (asleep) {
+      this.#assertCapacity(input.target, target.name, scope.runId);
+      const away = await wakes.wake({
+        runnerId: input.target,
+        ownerId: scope.requestedBy,
+        here: () => this.#closed || this.#liveStream(input.target) !== null,
+        signal: input.signal,
+      });
+      if (away) throw rejection("target_offline", away);
+      return this.connect({ ...input, woken: true });
+    }
     const callerMachineName = await this.#callerMachineName(scope.runnerId);
     const settle = deferred();
     let admitReservation!: (inserted: boolean) => void;
@@ -543,23 +562,7 @@ export class ShellHub implements ShellControlStreamHandler {
       // walked past, so it would stay open with nothing left to end it.
       if (this.#closed) throw shuttingDown();
       if (this.#options.runners.agentsStoppedSince?.(input.target)) throw await stopped();
-      if (
-        this.#countSessions((entry) => entry.runnerId === input.target) >=
-        machineAccessMaxActiveSessions
-      ) {
-        throw rejection(
-          "too_many_sessions",
-          `${target.name} already has ${machineAccessMaxActiveSessions} open connections.`,
-        );
-      }
-      if (
-        this.#countSessions((entry) => entry.runId === scope.runId) >= machineAccessMaxRunSessions
-      ) {
-        throw rejection(
-          "too_many_sessions",
-          `This task already has ${machineAccessMaxRunSessions} open connections.`,
-        );
-      }
+      this.#assertCapacity(input.target, target.name, scope.runId);
       // The stream may have been superseded while the reads above ran, and a
       // reservation is bound to one exact stream.
       const current = this.#liveStream(input.target);
@@ -1629,6 +1632,21 @@ export class ShellHub implements ShellControlStreamHandler {
       session.auditTruncated = true;
       this.#oweAuditMarker(session.sessionId);
     }
+  }
+
+  #assertCapacity(runnerId: RunnerId, name: string, runId: RunId): void {
+    if (
+      this.#countSessions((entry) => entry.runnerId === runnerId) >= machineAccessMaxActiveSessions
+    )
+      throw rejection(
+        "too_many_sessions",
+        `${name} already has ${machineAccessMaxActiveSessions} open connections.`,
+      );
+    if (this.#countSessions((entry) => entry.runId === runId) >= machineAccessMaxRunSessions)
+      throw rejection(
+        "too_many_sessions",
+        `This task already has ${machineAccessMaxRunSessions} open connections.`,
+      );
   }
 
   #countSessions(matches: (session: ShellSession) => boolean): number {

@@ -29,6 +29,9 @@ If your Account offers a [Linux workspace](linux-workspace.md), its programs and
 files live on a separate disk. Save changes before moving off a Cloud Computer.
 Deleting it also deletes Linux.
 
+An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
+shell and the Cloud Browser, and cannot control desktop apps on it.
+
 [Workers](linux-workspace.md#workers) use your computer’s files and sign-ins
 directly. Stopping a worker does not undo changes it made to those files.
 

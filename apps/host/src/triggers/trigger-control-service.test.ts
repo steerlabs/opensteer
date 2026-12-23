@@ -384,6 +384,7 @@ function makeService(options: {
       canRunHarness: () => true,
       commands,
       isEnvironmentConnected: () => true,
+      takesWork: () => true,
       store,
       tokens,
       execution: {

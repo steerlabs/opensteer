@@ -19,6 +19,7 @@ import { IntegrationIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { SectionHeader, SettingsError } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
+import { OwnApps } from "./own-apps.js";
 import { EngineNotice, pluginPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
 
 /**
@@ -48,13 +49,13 @@ export function PluginAccounts() {
       <EngineNotice engine={accounts.data ? null : engine} />
       <SettingsError message={!refused ? accounts.error : null} />
       {accounts.data ? (
-        accounts.data.length === 0 ? (
+        accounts.data.accounts.length === 0 ? (
           <p className="settings-footnote">
             No saved accounts. Connecting an account to a plugin saves it here.
           </p>
         ) : (
           <div className="card" role="list">
-            {accounts.data.map((row) => (
+            {accounts.data.accounts.map((row) => (
               <div className="card__row plugin-account" key={row.id} role="listitem">
                 <IntegrationIcon id={row.provider} name={row.providerName} />
                 <span className="card__row-body">
@@ -99,6 +100,13 @@ export function PluginAccounts() {
       ) : (
         <LoadingRows label="Loading accounts" rows={3} />
       )}
+      {accounts.data?.ownApps ? (
+        <OwnApps
+          apps={accounts.data.ownApps}
+          onChanged={accounts.reload}
+          signIns={accounts.data.signIns ?? []}
+        />
+      ) : null}
       {removing ? (
         <RemoveAccount
           onClose={() => setRemoving(null)}
@@ -253,7 +261,7 @@ function RemoveAccount({
         await removePluginAccount(hostClient, row.id);
       },
       reconcile: async () => {
-        const accounts = await readPluginAccounts(hostClient);
+        const { accounts } = await readPluginAccounts(hostClient);
         return accounts.some((account) => account.id === row.id)
           ? { kind: "not-sent", issue: { code: "not-sent", done: "removed" } }
           : { kind: "confirmed", value: undefined };

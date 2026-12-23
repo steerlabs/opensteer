@@ -27,6 +27,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../ui/primitives.js";
+import { SecretField } from "../ui/secret-field.js";
 import { sentence } from "../ui/sentence-parts.js";
 import { Sheet } from "../ui/sheet.js";
 import { SheetBar } from "../ui/sheet-bar.js";
@@ -133,7 +134,6 @@ function useAccountSignInView(props: AccountSignInProps): {
   const [unopenedUrl, setUnopenedUrl] = useState<string | null>(null);
   const [value, setValue] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [secretShown, setSecretShown] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [linkFailed, setLinkFailed] = useState(false);
   const { copied, copy } = useCopy({ onFailure: () => setCopyFailed(true) });
@@ -145,7 +145,6 @@ function useAccountSignInView(props: AccountSignInProps): {
     setLinkTaken(false);
     setLinkFailed(false);
     setHere(false);
-    setSecretShown(false);
     setUnopenedUrl(null);
     setValue("");
   }, [methodId]);
@@ -265,35 +264,19 @@ function useAccountSignInView(props: AccountSignInProps): {
     body = (
       <>
         {failed}
-        <Field
+        <SecretField
           hint={`Stored only on ${whereLabel}.`}
           input={{
-            autoCapitalize: "none",
-            autoComplete: "off",
-            autoCorrect: false,
             autoFocus: true,
             editable: !submitting,
             onChangeText: setValue,
             onSubmitEditing: submit,
             ...(method.inputPlaceholder ? { placeholder: method.inputPlaceholder } : {}),
             returnKeyType: "done",
-            secureTextEntry: !secretShown,
-            spellCheck: false,
             value,
           }}
+          key={method.methodId}
           label={pending?.inputPrompt ?? method.inputLabel}
-          trailing={
-            <Pressable
-              accessibilityLabel={secretShown ? "Hide what you typed" : "Show what you typed"}
-              accessibilityRole="button"
-              onPress={() => setSecretShown((shown) => !shown)}
-              style={({ pressed }) => [styles.reveal, pressed && styles.pressed]}
-            >
-              <AppText role="secondaryMedium" tone="ember">
-                {secretShown ? "Hide" : "Show"}
-              </AppText>
-            </Pressable>
-          }
         />
       </>
     );
@@ -619,14 +602,6 @@ const styles = StyleSheet.create({
   },
   methodText: { flex: 1, gap: space[2] },
   pressed: { backgroundColor: color.surfacePressed },
-  reveal: {
-    alignItems: "center",
-    borderRadius: radius.xs,
-    justifyContent: "center",
-    minHeight: touchTarget,
-    minWidth: touchTarget,
-    paddingHorizontal: space[10],
-  },
   status: { alignItems: "center", flexDirection: "row", gap: space[10] },
   statusText: { flexShrink: 1 },
 });
