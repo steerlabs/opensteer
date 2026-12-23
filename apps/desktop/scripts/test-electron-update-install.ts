@@ -50,6 +50,7 @@ const scenarios = [
   "hidden",
   "quit-prepare",
   "quit-race",
+  "second",
 ];
 const selected = process.argv.slice(2);
 for (const name of selected) assert(scenarios.includes(name), name);
@@ -445,9 +446,21 @@ sha512: ${digest}
       await until("waiting ShipIt", installer);
       process.kill(first.pid, "SIGTERM");
     }
-    if (name === "quit-race") {
+    if (name === "quit-race" || name === "second") {
       await event("last-check");
       await until("waiting ShipIt", installer);
+      if (name === "second") {
+        // A second copy beside one that is still open: nothing may bring the app back once the
+        // open one calls the update off and quits.
+        run("/usr/bin/open", "-g", "-n", bundle);
+        const second = await event("already-open");
+        assert.deepEqual(second.waiters, []);
+        await until("second copy gone", () => !alive(second.pid));
+        await event("second-instance");
+        assert.equal(seen("yielded").length, 0);
+        assert(alive(first.pid));
+        offset = rows().length;
+      }
       send(first.pid, "quit");
     }
     if (name === "term") {
@@ -474,8 +487,9 @@ sha512: ${digest}
     }
     const exited = await event("exit");
     await until("first process gone", () => !alive(first.pid));
-    if (name === "term" || name === "terminate" || name === "quit-race") {
-      if (name !== "quit-race") assert.equal(seen("desktop.shutdown.update-skipped").length, 1);
+    if (["term", "terminate", "quit-race", "second"].includes(name)) {
+      if (name === "term" || name === "terminate")
+        assert.equal(seen("desktop.shutdown.update-skipped").length, 1);
       await assertStayedClosed();
       return;
     }

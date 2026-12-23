@@ -4,6 +4,10 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { app, autoUpdater, BaseWindow, powerMonitor } from "electron";
+import {
+  acquireDesktopApplicationLock,
+  configureDesktopApplicationPaths,
+} from "../src/app/application-paths.js";
 import { takeHiddenRelaunch } from "../src/app/background-update.js";
 import { DesktopShutdown, desktopShutdownTimeoutMs } from "../src/app/desktop-shutdown.js";
 import { DesktopUpdater } from "../src/app/desktop-updater.js";
@@ -63,7 +67,15 @@ process.on("SIGTERM", () => log("sigterm"));
 const fault = path.join(root, "old-copy");
 const oldCopy = existsSync(fault) ? readFileSync(fault, "utf8") : "";
 if (oldCopy) unlinkSync(fault);
-if (oldCopy !== "stay" && yieldToMacInstall({ installRecordPath, currentVersion: version })) {
+// As main does, whether or not an installer is at work.
+const onlyCopy = () => {
+  configureDesktopApplicationPaths(app, path.join(root, "data"));
+  return acquireDesktopApplicationLock(app);
+};
+if (
+  oldCopy !== "stay" &&
+  yieldToMacInstall({ installRecordPath, currentVersion: version, onlyCopy })
+) {
   log("yielded", { waiters: waiters() });
   if (oldCopy === "collision") {
     await app.whenReady();
@@ -75,7 +87,11 @@ if (oldCopy !== "stay" && yieldToMacInstall({ installRecordPath, currentVersion:
       app.exit(0);
     }, 10);
   } else app.exit(0);
+} else if (!onlyCopy()) {
+  log("already-open", { waiters: waiters() });
+  app.exit(0);
 } else {
+  app.on("second-instance", () => log("second-instance"));
   app.isInApplicationsFolder = () => true;
   await app.whenReady();
   let mode = "";
@@ -185,12 +201,12 @@ if (oldCopy !== "stay" && yieldToMacInstall({ installRecordPath, currentVersion:
     if (mode === "hidden") window?.hide();
     const restart = () =>
       updater.restart(() => {
-        if (mode === "cancel" || mode === "hide-control" || mode === "quit-race")
+        if (["cancel", "hide-control", "quit-race", "second"].includes(mode))
           return request(async (handOver) => {
             // The last check in main's background install runs after prepare.
             log("last-check");
             const stillDue = async () =>
-              mode === "quit-race" ? new Promise<boolean>(() => {}) : false;
+              mode === "quit-race" || mode === "second" ? new Promise<boolean>(() => {}) : false;
             if (!(await stillDue()))
               throw new Error("Agent work started before the update could install.");
             await handOver();

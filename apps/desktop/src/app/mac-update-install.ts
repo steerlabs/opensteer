@@ -157,6 +157,8 @@ export function reopenAfterMacInstall(
 export function yieldToMacInstall(options: {
   readonly installRecordPath: string;
   readonly currentVersion: string;
+  /** Whether no other copy is open. The installer waits for one that is, so it is the one to show. */
+  readonly onlyCopy: () => boolean;
   readonly bundle?: MacAppBundle | null;
   readonly now?: number;
 }): boolean {
@@ -165,7 +167,7 @@ export function yieldToMacInstall(options: {
   const elapsed = (options.now ?? Date.now()) - startedAt;
   if (elapsed < 0 || elapsed >= macInstallLimitMs) return false;
   const bundle = options.bundle ?? readMacAppBundle();
-  if (!bundle || !macInstallerWorking(bundle)) return false;
+  if (!bundle || !macInstallerWorking(bundle) || !options.onlyCopy()) return false;
   // Without what brings the app back, a person is better off with the old version.
   return reopenAfterMacInstall(bundle, { message: macInstallMessage }).pid !== undefined;
 }

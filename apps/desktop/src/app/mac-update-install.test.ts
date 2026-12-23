@@ -77,10 +77,11 @@ it("reads the app's own bundle, whose name the installer's job carries", () => {
 describe("an old copy opened during an install", () => {
   const startedAt = 1_000_000;
   const record = { fromVersion: "1.0.0", targetVersion: "2.0.0", startedAt };
-  const launch = (options: { version?: string; now?: number } = {}) =>
+  const launch = (options: { version?: string; now?: number; onlyCopy?: boolean } = {}) =>
     yieldToMacInstall({
       installRecordPath: path.join(directory, "update-install.json"),
       currentVersion: options.version ?? "1.0.0",
+      onlyCopy: () => options.onlyCopy ?? true,
       bundle,
       now: options.now ?? startedAt + 1_000,
     });
@@ -108,6 +109,14 @@ describe("an old copy opened during an install", () => {
     await recordUpdateInstall(path.join(directory, "update-install.json"), record);
     mocks.job.text = retrying;
     expect(launch()).toBe(true);
+  });
+
+  it("leaves a copy that is still open, preparing or about to exit, to be shown as ever", async () => {
+    await recordUpdateInstall(path.join(directory, "update-install.json"), record);
+    mocks.job.text = running;
+    expect(launch({ onlyCopy: false })).toBe(false);
+    // What it would leave behind opens the app even if that copy calls the update off.
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it("opens after all when nothing could bring the app back later", async () => {

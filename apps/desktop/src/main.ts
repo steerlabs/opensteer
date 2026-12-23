@@ -539,6 +539,10 @@ async function startDesktop(): Promise<void> {
     yieldToMacInstall({
       installRecordPath: updateInstallRecordPath(loaded.config.dataDirectory),
       currentVersion: app.getVersion(),
+      onlyCopy: () => {
+        configureDesktopApplicationPaths(app, loaded.config.dataDirectory);
+        return acquireDesktopApplicationLock(app);
+      },
     })
   ) {
     desktopLog = openDesktopLog(loaded.config.dataDirectory, []);
