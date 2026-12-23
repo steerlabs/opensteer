@@ -27,10 +27,15 @@ it("derives tab matches and device counts only when the tab list changes", () =>
     tabFixture({ tabId: TabIdSchema.parse(`filter-${i}`), computer: computers[i % 2]! }),
   );
   const store = new TabStore();
-  store.seed({
-    tabs: rows,
-    layout: { revision: 1, items: rows.map((row) => ({ kind: "tab", tabId: row.tabId })) },
-    complete: true,
+  store.apply({ op: "begin", generation: "filter" });
+  store.apply({ op: "rows", rows });
+  store.apply({
+    op: "end",
+    revision: 0,
+    count: rows.length,
+    meta: {
+      layout: { revision: 1, items: rows.map((row) => ({ kind: "tab", tabId: row.tabId })) },
+    },
   });
   let snapshot: TranscriptFixtureSnapshot = { ...base, tabs: store };
   const listeners = new Set<() => void>();
@@ -70,18 +75,37 @@ it("derives tab matches and device counts only when the tab list changes", () =>
     expect(matching).not.toHaveBeenCalled();
     expect(matches).toBe(before);
     // A title arriving changes no match and no count.
-    store.changeRows([{ ...rows[1]!, title: "Renamed" }], [], true);
+    store.apply({
+      op: "change",
+      generation: "filter",
+      base: 0,
+      revision: 1,
+      update: [{ tabId: rows[1]!.tabId, title: "Renamed" }],
+    });
     publish({ ...snapshot });
     expect(counts).not.toHaveBeenCalled();
     expect(matching).not.toHaveBeenCalled();
     expect(matches).toBe(before);
-    const taskId = ThreadIdSchema.parse(base.threads[0]!.id);
-    store.changeRows([{ ...rows[0]!, usedBy: [{ taskId }] }], [], true);
+    store.apply({
+      op: "change",
+      generation: "filter",
+      base: 1,
+      revision: 2,
+      update: [
+        { tabId: rows[0]!.tabId, usedBy: [{ taskId: ThreadIdSchema.parse(base.threads[0]!.id) }] },
+      ],
+    });
     publish({ ...snapshot });
     expect(matches).toContain(rows[0]!.tabId);
     expect(counts).toHaveBeenCalledOnce();
     expect(choice!.devices.reduce((total, device) => total + device.count, 0)).toBeGreaterThan(0);
-    store.changeRows([], [rows[0]!.tabId], true);
+    store.apply({
+      op: "change",
+      generation: "filter",
+      base: 2,
+      revision: 3,
+      remove: [rows[0]!.tabId],
+    });
     publish({ ...snapshot });
     expect(matches).not.toContain(rows[0]!.tabId);
   } finally {

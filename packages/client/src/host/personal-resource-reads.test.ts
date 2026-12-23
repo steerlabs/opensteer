@@ -1,6 +1,8 @@
 import { HostTransportError } from "../connections/host-transport-error.js";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
+import type { TabId } from "@opensteer/core";
 import { expect, test, vi } from "vitest";
+import { tabFixture } from "../test-support/tab-fixtures.js";
 import {
   PersonalResourceReads,
   type PersonalResourceReadOptions,
@@ -672,27 +674,39 @@ test("refresh reads a resource fresh at once, cancelling runner settle and super
   }
 });
 
-/** A Host that can tell what changed: each read is answered by hand. */
-function changesHarness() {
+/** A Host that can tell what changed of the tabs: each read is answered by hand. */
+function tabsHarness() {
   const asked: { since?: string; cursor?: string; answer: (page: Read) => void }[] = [];
-  const applied: { rows: unknown; removed?: readonly string[]; behind: boolean }[] = [];
+  const applied: string[][] = [];
   const reads = new PersonalResourceReads({
     read: (_kind, from) => {
       const { promise, resolve } = Promise.withResolvers<Read>();
       asked.push({ ...from, answer: resolve });
       return promise;
     },
-    apply: ([rows], { behind, removed }) =>
-      void applied.push({ rows, behind, ...(removed ? { removed } : {}) }),
+    apply: (pages) =>
+      void applied.push(
+        pages.flatMap((page) =>
+          page.kind === "tab" ? page.tabs.tabs.map(({ title }) => title) : [],
+        ),
+      ),
     canRead: () => true,
     watchChanged: vi.fn(),
   });
-  const page = (revision: string, state: string | undefined, removed?: string[]): Read => ({
+  /** One page of these tabs, each `id:title`. */
+  const page = (revision: string, tabs: string[], state?: string, removed?: string[]): Read => ({
     ok: true,
     data: {
       revision,
       next: null,
-      data: { kind: "tab", from: revision } as never,
+      data: {
+        kind: "tab",
+        tabs: {
+          tabs: tabs.map((tab) => tabFixture({ tabId: tab.split(":")[0] as TabId, title: tab })),
+          layout: { revision: 0, items: [] },
+          complete: true,
+        },
+      },
       ...(state ? { state } : {}),
       ...(removed ? { removed } : {}),
     },
@@ -700,21 +714,17 @@ function changesHarness() {
   return { applied, asked, page, reads };
 }
 
-test("reads an inventory once, then only what changed since the one it holds", async () => {
-  const { applied, asked, page, reads } = changesHarness();
+test("reads the tabs once, then only what changed, and installs the whole list each time", async () => {
+  const { applied, asked, page, reads } = tabsHarness();
   const release = reads.watch("tab", () => {});
   expect(asked[0]).not.toHaveProperty("since");
-  asked[0]!.answer(page("1", "boot.1"));
-  await vi.waitFor(() => expect(applied).toHaveLength(1));
+  asked[0]!.answer(page("1", ["a:1", "b:1", "c:1"], "boot.1"));
+  await vi.waitFor(() => expect(applied).toEqual([["a:1", "b:1", "c:1"]]));
   reads.changed({ tab: "2" });
   expect(asked[1]).toMatchObject({ since: "boot.1" });
-  asked[1]!.answer(page("2", "boot.2", ["gone"]));
+  asked[1]!.answer(page("2", ["b:2"], "boot.2", ["a"]));
   await vi.waitFor(() => expect(applied).toHaveLength(2));
-  expect(applied[1]).toEqual({
-    rows: { kind: "tab", from: "2" },
-    removed: ["gone"],
-    behind: false,
-  });
+  expect(applied[1]).toEqual(["b:2", "c:1"]);
   // Another viewer or history builds on nothing read before it.
   reads.reset();
   reads.resume();
@@ -723,34 +733,33 @@ test("reads an inventory once, then only what changed since the one it holds", a
 });
 
 test("asks for everything again when a Home that moved to an older version refuses `since`", async () => {
-  const { applied, asked, page, reads } = changesHarness();
+  const { applied, asked, page, reads } = tabsHarness();
   const release = reads.watch("tab", () => {});
-  asked[0]!.answer(page("1", "boot.1"));
+  asked[0]!.answer(page("1", ["a:1"], "boot.1"));
   await vi.waitFor(() => expect(applied).toHaveLength(1));
   reads.changed({ tab: "2" });
   asked[1]!.answer({ ok: false, error: { code: "bad_request", message: "Invalid input." } });
   await vi.waitFor(() => expect(asked).toHaveLength(3));
   expect(asked[2]).not.toHaveProperty("since");
-  asked[2]!.answer(page("2", undefined));
+  asked[2]!.answer(page("2", ["b:2"]));
   await vi.waitFor(() => expect(applied).toHaveLength(2));
-  // That Home names no inventory, so the next read is of everything too.
+  expect(applied[1]).toEqual(["b:2"]);
+  // That Home names nothing it sent, so the next read is of everything too.
   reads.changed({ tab: "3" });
   expect(asked[3]).not.toHaveProperty("since");
   release();
 });
 
-test("constant change cannot keep the list away: each read lands and the next builds on it", async () => {
-  const { applied, asked, page, reads } = changesHarness();
+test("installs nothing the Host has moved past, and still asks only for what changed after it", async () => {
+  const { applied, asked, page, reads } = tabsHarness();
   const release = reads.watch("tab", () => {});
-  // The Host moves on while every read is out.
   reads.changed({ tab: "2" });
-  asked[0]!.answer(page("1", "boot.1"));
+  asked[0]!.answer(page("1", ["a:1", "b:1"], "boot.1"));
   await vi.waitFor(() => expect(asked).toHaveLength(2));
-  expect(applied).toEqual([{ rows: { kind: "tab", from: "1" }, behind: true }]);
+  expect(applied).toEqual([]);
   expect(asked[1]).toMatchObject({ since: "boot.1" });
-  asked[1]!.answer(page("2", "boot.2", []));
-  await vi.waitFor(() => expect(applied).toHaveLength(2));
-  expect(applied[1]).toMatchObject({ behind: false });
+  asked[1]!.answer(page("2", ["c:2"], "boot.2", ["a"]));
+  await vi.waitFor(() => expect(applied).toEqual([["b:1", "c:2"]]));
   release();
 });
 

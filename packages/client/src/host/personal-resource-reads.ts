@@ -10,6 +10,7 @@ import {
 import type { z } from "zod";
 import type { PersonalResourcePort } from "./scoped-personal-stream.js";
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
+import { wholeTabs, type WholeTabs } from "./whole-tabs.js";
 
 type Detail = z.infer<typeof PersonalResourceDetailSchema>;
 type Page =
@@ -53,25 +54,14 @@ export interface ResourceInterest {
 }
 
 export interface PersonalResourceReadOptions {
-  /** The page at `cursor`, or the first: only what changed since the inventory `since` names. */
+  /** The page at `cursor`, or the first: only what changed since what `since` names. */
   read(
     kind: PersonalResourceKind,
     from: { readonly cursor?: string; readonly since?: string },
     signal: AbortSignal,
   ): Promise<Page>;
-  /**
-   * Install one read as one change: a kind's complete inventory, every page of it, or with
-   * `removed` only the rows that changed since the one installed.
-   */
-  apply(
-    pages: readonly Detail["data"][],
-    read: {
-      readonly revision: string;
-      readonly removed: readonly string[] | undefined;
-      /** The Host has moved on since; another read is coming. */
-      readonly behind: boolean;
-    },
-  ): void;
+  /** Install a kind's complete inventory, every page of one read, as one change. */
+  apply(pages: readonly Detail["data"][], revision: string): void;
   /** The app is in front; a background app reads nothing. */
   canRead(): boolean;
   /** The watched kinds changed. */
@@ -97,9 +87,12 @@ export class PersonalResourceReads implements PersonalResourcePort {
   readonly #listeners = new Map<PersonalResourceKind, Set<() => void>>();
   readonly #known = new Map<PersonalResourceKind, string>();
   readonly #installed = new Map<PersonalResourceKind, string>();
-  /** What the Host calls the inventory installed, for a kind it can tell the changes of. */
-  readonly #states = new Map<PersonalResourceKind, string>();
   readonly #installCount = new Map<PersonalResourceKind, number>();
+  /** What the Host last told of a kind it can tell the changes of, and what it calls that. */
+  readonly #told = new Map<
+    PersonalResourceKind,
+    { readonly state: string; readonly data: WholeTabs }
+  >();
   /** When each ambient lease ends, unless it is read again first. */
   readonly #leases = new Map<PersonalResourceKind, number>();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -287,7 +280,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
     this.abort();
     this.#known.clear();
     this.#installed.clear();
-    this.#states.clear();
+    this.#told.clear();
     this.#behind.clear();
     // The next viewer or history reports its own failures.
     this.#unreadableKinds.clear();
@@ -443,16 +436,12 @@ export class PersonalResourceReads implements PersonalResourcePort {
     });
   }
 
-  /**
-   * One read of a kind, installed as one change: what changed since the inventory installed, where
-   * the Host can tell, or else every page of the inventory. An inventory that later reads build on
-   * is installed even once the Host has moved past it, so constant change cannot keep it away; any
-   * other only while nothing newer has arrived.
-   */
+  /** Every page of one kind, installed together and only while nothing newer has arrived. */
   async #job(kind: PersonalResourceKind, read: FencedRead) {
     const pages: Detail[] = [];
+    const told = this.#told.get(kind);
+    let since = told?.state;
     let cursor: string | undefined;
-    let since = this.#installed.has(kind) ? this.#states.get(kind) : undefined;
     let bytes = 0;
     const cursors = new Set<string>();
     for (;;) {
@@ -463,7 +452,7 @@ export class PersonalResourceReads implements PersonalResourcePort {
         // A Home that moved to an older version knows no `since`: it is asked for everything.
         if (since && page.error.code === "bad_request") {
           since = undefined;
-          this.#states.delete(kind);
+          this.#told.delete(kind);
           continue;
         }
         throw Object.assign(new Error(page.error.message), page.error);
@@ -483,28 +472,32 @@ export class PersonalResourceReads implements PersonalResourcePort {
     }
     if (!read.current()) return;
     const { removed, revision, state } = pages.at(-1)!;
-    const known = this.#known.get(kind);
-    // The Host pushed something newer while this read flew: it reads again, once; a second
-    // identical answer waits for the next push rather than spin.
-    const behind = known !== undefined && newerRevision(known, revision);
-    if (!behind) this.#behind.delete(kind);
-    else if (this.#behind.get(kind) !== revision) {
-      this.#behind.set(kind, revision);
-      this.#reads.changed(kind);
+    let data = pages.map((page) => page.data);
+    if (state === undefined) this.#told.delete(kind);
+    else {
+      // Kept even where this read paints nothing: the next then tells only what changed after it.
+      const whole = wholeTabs(data, removed && told && { since: told.data, removed });
+      this.#told.set(kind, { state, data: whole });
+      data = [whole];
     }
-    if (behind && state === undefined) return;
-    if (state === undefined) this.#states.delete(kind);
-    else this.#states.set(kind, state);
-    this.#options.apply(
-      pages.map((page) => page.data),
-      { revision, removed, behind },
-    );
+    const known = this.#known.get(kind);
+    // The Host pushed something newer while this read flew: it paints nothing and reads again,
+    // once; a second identical answer waits for the next push rather than spin.
+    if (known !== undefined && newerRevision(known, revision)) {
+      if (this.#behind.get(kind) !== revision) {
+        this.#behind.set(kind, revision);
+        this.#reads.changed(kind);
+      }
+      return;
+    }
+    this.#behind.delete(kind);
+    this.#options.apply(data, revision);
     if (this.#unreadableKinds.delete(kind)) this.#options.unreadable?.(kind, false);
     const first = !this.#installed.has(kind);
     this.#installed.set(kind, revision);
     this.#installCount.set(kind, (this.#installCount.get(kind) ?? 0) + 1);
     // Installed with no push since it began, so it is at least as new as anything pushed before.
-    if (!behind) this.#known.set(kind, revision);
+    this.#known.set(kind, revision);
     if (first) this.#options.loaded?.(kind);
   }
 }

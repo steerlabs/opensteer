@@ -152,12 +152,13 @@ it("offers places only while they are open, and follows no tab before an at sign
     );
   const page = [...tabs.rows.values()].find(({ title }) => title.includes("roadmap"))!;
   draw("Read the ");
-  act(() => tabs.changeRows([{ ...page, title: "The roadmap" }], [], true));
+  const others = [...tabs.rows.values()].filter((tab) => tab !== page);
+  act(() => tabs.replaceRows([...others, { ...page, title: "The roadmap" }], true));
   expect(offered).not.toHaveBeenCalled();
   draw("Read the @roadmap");
   expect(labels()).toEqual(["The roadmap"]);
   // Closed on another device while the person looks at it.
-  act(() => tabs.changeRows([], [page.tabId], true));
+  act(() => tabs.replaceRows(others, true));
   expect(labels()).toEqual([]);
 });
 

@@ -28,9 +28,10 @@ import type {
   TabGroupUpdateInput,
   TabLocalSyncResult,
   TabOrganizeInput,
+  TabStream,
   TabSyncLocalInput,
 } from "@opensteer/protocol";
-import { equal } from "@opensteer/protocol/keyed-stream";
+import { KeyedStreamPublisher } from "@opensteer/protocol/keyed-stream";
 import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
 import { TabStore } from "../host/tab-store.js";
 import type { MockBrowserSource } from "./mock-browser-source.js";
@@ -59,7 +60,8 @@ function fail(code: string, message: string, status: number): never {
 
 /**
  * The mock Host's tab catalog: page tabs from its browser world, native and
- * app tabs it keeps itself, and one layout over all of them, told to the client's store.
+ * app tabs it keeps itself, one layout over all of them, and the same keyed
+ * stream the real Host sends, applied to the client's store.
  */
 export class MockTabCatalog {
   readonly store = new TabStore();
@@ -77,7 +79,15 @@ export class MockTabCatalog {
   #items: LayoutItem[] = [];
   #revision = 1;
   #rows = new Map<TabId, Tab>();
-  #told = false;
+  readonly #publisher = new KeyedStreamPublisher<Tab, { layout: TabLayout }, "tabId">({
+    key: "tabId",
+    ids: () => this.#rows.keys(),
+    read: (id) => this.#rows.get(id as TabId),
+    meta: () => ({ layout: this.layout() }),
+    targetBytes: 64 * 1024,
+    envelopeBytes: 200,
+  });
+  #started = false;
   #snapshot: (() => HostSnapshot) | null = null;
   #plugins: (() => readonly PluginSummaryView[]) | null = null;
 
@@ -110,7 +120,7 @@ export class MockTabCatalog {
     this.#revision++;
   }
 
-  /** Rebuilds the rows from the world and tells the store, as the Host does, only what changed. */
+  /** Rebuilds the rows from the world and streams what changed. */
   publish(source: MockBrowserSource): void {
     if (!this.#snapshot) return;
     const rows = new Map<TabId, Tab>();
@@ -147,18 +157,18 @@ export class MockTabCatalog {
     }
     const previous = this.#rows;
     this.#rows = rows;
-    if (!this.#told) {
-      this.#told = true;
-      return this.store.seed({ tabs: [...rows.values()], layout: this.layout(), complete: true });
+    for (const id of new Set([...previous.keys(), ...rows.keys()]))
+      if (JSON.stringify(previous.get(id)) !== JSON.stringify(rows.get(id)))
+        this.#publisher.mark(id);
+    this.#publisher.markMeta();
+    if (!this.#started) {
+      this.#started = true;
+      this.#publisher.reset();
     }
-    // To a store that was cleared, what changed says nothing: it waits for a whole list.
-    if (!this.store.complete) return;
-    this.store.replaceLayout(this.layout());
-    this.store.changeRows(
-      [...rows.values()].filter((tab) => !equal(previous.get(tab.tabId), tab)),
-      [...previous.keys()].filter((tabId) => !rows.has(tabId)),
-      true,
-    );
+    for (let frame = this.#publisher.next(); frame; frame = this.#publisher.next()) {
+      this.store.apply(frame as TabStream);
+      this.#publisher.settled(frame, true);
+    }
   }
 
   tab(tabId: TabId): Tab {

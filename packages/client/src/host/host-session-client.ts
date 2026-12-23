@@ -48,11 +48,7 @@ import {
   affectedPersonalSubscriptions,
   personalShellSettledTasks,
 } from "@opensteer/protocol/personal-sync";
-import {
-  type PersonalResourceData,
-  pluginCategoryResources,
-  type PersonalResourceKind,
-} from "@opensteer/protocol/resources";
+import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
 import { PersonalResourceReads, type ResourceInterest } from "./personal-resource-reads.js";
 import {
@@ -95,12 +91,7 @@ import type { SavedDeviceTabs } from "./device-tabs.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
-import {
-  type BrowserSessionId,
-  BrowserSurfaceIdSchema,
-  type Tab,
-  type TabId,
-} from "@opensteer/core";
+import { BrowserSurfaceIdSchema, type Tab, type TabId } from "@opensteer/core";
 import { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPreferencesStorage } from "./browser-preferences.js";
 import { computerViewMethods } from "./computer-views.js";
@@ -488,14 +479,6 @@ export class HttpHostClient {
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
-  /**
-   * Each open page as the Host's inventory last had it, with the session it runs in. Every read
-   * offers them all again: one set aside for a command's answer is not told of twice.
-   */
-  readonly #inventoryPages = new Map<
-    string,
-    { readonly tab: Tab; readonly sessionId: BrowserSessionId }
-  >();
   /** Page sessions hinted by the catalog or an open command, invalidatable on a stale target. */
   readonly #resourceBoundPages = new Map<string, string>();
   /** Resource bindings rejected as stale (tabId -> rejected sessionIds) so in-flight reads cannot reinstall them. */
@@ -1018,11 +1001,7 @@ export class HttpHostClient {
         if (kind === "tab" && !from.cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
         return this.rpc["resources.detail.get"]({ kind, ...from }, { signal });
       },
-      apply: (pages, read) => {
-        if (pages[0]?.kind === "tab") this.#applyTabRows(pages, read);
-        else if (pages[0]?.kind === "tab-layout") this.#applyTabLayout(pages);
-        else this.#applyResource(pages, read.revision);
-      },
+      apply: (pages, revision) => this.#applyResource(pages, revision),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.
       canRead: () =>
         this.#visibility !== "background" &&
@@ -1030,12 +1009,7 @@ export class HttpHostClient {
         (options.savedStart !== "immediate" || this.#stream.ready),
       watchChanged: () => this.#stream.watchResources(),
       // Rows stay on screen; the inventory is only no longer known to be complete.
-      behind: (kind) => {
-        if (kind !== "tab") return;
-        this.#tabs.markInventoryStale();
-        // What was bound to tabs now gone is let go of as the coming read lands.
-        this.#tabInventoryComplete = false;
-      },
+      behind: (kind) => kind === "tab" && this.#tabs.markInventoryStale(),
       unreadable: (kind, unreadable) => {
         const held = this.#snapshot.unreadableResources ?? [];
         if (held.includes(kind) === unreadable) return;
@@ -2186,7 +2160,6 @@ export class HttpHostClient {
     this.#computerViews.clear();
     this.#ownerViews.clear();
     this.#pageSessions.clear();
-    this.#inventoryPages.clear();
     this.#resourceBoundPages.clear();
     this.#rejectedResourceBindings.clear();
     this.#viewers.clear();
@@ -2842,9 +2815,15 @@ export class HttpHostClient {
   }
 
   /** A kind's complete inventory, every page of one read, installed as one change. */
-  #applyResource(pages: readonly PersonalResourceData[], revision: string) {
+  #applyResource(
+    pages: readonly import("zod").infer<
+      typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
+    >[],
+    revision: string,
+  ) {
     const first = pages[0];
     if (!first) return;
+    if (first.kind === "tab" || first.kind === "tab-layout") return this.#applyTabResource(pages);
     let snapshot = this.#snapshot;
     pages.forEach((data, index) => {
       snapshot = this.#resourcePage(snapshot, data, index > 0, revision);
@@ -2894,96 +2873,91 @@ export class HttpHostClient {
     if (justOpened) this.#stream.repairShell();
   }
 
-  /** The tab rows of one read, taken into the tab store in one step. */
-  #applyTabRows(
-    pages: readonly PersonalResourceData[],
-    {
-      behind,
-      removed,
-    }: { readonly behind: boolean; readonly removed: readonly string[] | undefined },
+  /** The tab rows or layout of one read, replacing what the tab store holds in one step. */
+  #applyTabResource(
+    pages: readonly import("zod").infer<
+      typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
+    >[],
   ) {
-    const rows = new Map(
-      pages
-        .flatMap((page) => (page.kind === "tab" ? page.tabs.tabs : []))
-        .map((tab) => [tab.tabId, tab]),
-    );
-    // Each page says whether the rows end with it; the last one speaks for the whole read.
-    const last = pages.at(-1);
-    const complete = !behind && last?.kind === "tab" && last.tabs.complete;
-    const addedSessions: BrowserSessionSummary[] = [];
-    const knownSessions = new Set(this.#snapshot.browserSessions.map((session) => session.id));
-    let bindingChanged = false;
-    if (!removed) this.#inventoryPages.clear();
-    for (const tabId of [...(removed ?? []), ...rows.keys()]) this.#inventoryPages.delete(tabId);
-    for (const page of pages) {
-      if (page.kind !== "tab") continue;
-      for (const [tabId, sessionId] of Object.entries(page.pageSessions ?? {})) {
-        const tab = rows.get(tabId as TabId);
-        if (tab?.kind === "page" && tab.state === "open")
-          this.#inventoryPages.set(tabId, { tab, sessionId });
-      }
-    }
-    for (const [tabId, { sessionId, tab }] of this.#inventoryPages) {
-      if (this.#rejectedResourceBindings.get(tabId)?.has(sessionId)) continue;
-      const activatedEpoch = this.#activatedPageEpoch.get(tabId);
-      if (activatedEpoch !== undefined && activatedEpoch > this.#currentTabReadEpoch) continue;
-      if (activatedEpoch !== undefined) this.#activatedPageEpoch.delete(tabId);
-      const existing = this.#viewers.get(tabId, this.#snapshot.machines);
-      const same =
-        existing?.kind === "page" &&
-        existing.sessionId === sessionId &&
-        existing.surfaceId === tabId;
-      if (this.#pageSessions.get(tabId) !== sessionId) {
-        this.#pageSessions.set(tabId, sessionId);
-        bindingChanged = true;
-      }
-      if (!same) {
-        this.#viewers.set(tabId, {
-          kind: "page",
-          sessionId,
-          surfaceId: BrowserSurfaceIdSchema.parse(tabId),
-        });
-        this.#resourceBoundPages.set(tabId, sessionId);
-        bindingChanged = true;
-      }
-      if (!knownSessions.has(sessionId)) {
-        knownSessions.add(sessionId);
-        addedSessions.push({
-          id: sessionId,
-          access: "read-write",
-          attachedRunIds: [],
-          dialog: null,
-          error: null,
-          origin: "person",
-          placement: { kind: "runner", runnerId: tab.computer.computerId },
-          profileId: tab.profile?.profileId ?? null,
-          runtimeId: sessionId,
-          state: "ready",
-          viewerError: null,
-          viewerState: "disconnected",
-        });
-      }
-    }
-    if (complete) {
-      const gone = removed && new Set(removed);
-      const listed = (tabId: string) => (gone ? !gone.has(tabId) : rows.has(tabId as TabId));
-      for (const held of [this.#rejectedResourceBindings, this.#activatedPageEpoch])
-        for (const tabId of held.keys()) if (!listed(tabId)) held.delete(tabId);
-    }
-    if (removed) this.#tabs.changeRows([...rows.values()], removed, complete);
-    else this.#tabs.replaceRows([...rows.values()], complete);
-    if (addedSessions.length || bindingChanged)
-      this.#update(
-        addedSessions.length
-          ? {
-              ...this.#snapshot,
-              browserSessions: [...this.#snapshot.browserSessions, ...addedSessions],
-            }
-          : this.#snapshot,
+    const tabEntries = pages.flatMap((data) => (data.kind === "tab" ? [data] : []));
+    if (tabEntries.length) {
+      const merged = mergeResourceRows(
+        [],
+        tabEntries.flatMap((page) => page.tabs.tabs),
+        (tab) => tab.tabId,
       );
-  }
-
-  #applyTabLayout(pages: readonly PersonalResourceData[]) {
+      const byId = new Map(merged.map((tab) => [tab.tabId, tab]));
+      const addedSessions: BrowserSessionSummary[] = [];
+      const knownSessions = new Set(this.#snapshot.browserSessions.map((session) => session.id));
+      let bindingChanged = false;
+      for (const page of tabEntries) {
+        if (!page.pageSessions) continue;
+        for (const [tabId, sessionId] of Object.entries(page.pageSessions)) {
+          const tab = byId.get(tabId as TabId);
+          if (!tab || tab.kind !== "page" || tab.state !== "open") continue;
+          if (this.#rejectedResourceBindings.get(tabId)?.has(sessionId)) continue;
+          const activatedEpoch = this.#activatedPageEpoch.get(tabId);
+          if (activatedEpoch !== undefined && activatedEpoch > this.#currentTabReadEpoch) continue;
+          if (activatedEpoch !== undefined) this.#activatedPageEpoch.delete(tabId);
+          const existing = this.#viewers.get(tabId, this.#snapshot.machines);
+          const same =
+            existing?.kind === "page" &&
+            existing.sessionId === sessionId &&
+            existing.surfaceId === tabId;
+          if (this.#pageSessions.get(tabId) !== sessionId) {
+            this.#pageSessions.set(tabId, sessionId);
+            bindingChanged = true;
+          }
+          if (!same) {
+            this.#viewers.set(tabId, {
+              kind: "page",
+              sessionId,
+              surfaceId: BrowserSurfaceIdSchema.parse(tabId),
+            });
+            this.#resourceBoundPages.set(tabId, sessionId);
+            bindingChanged = true;
+          }
+          if (!knownSessions.has(sessionId)) {
+            knownSessions.add(sessionId);
+            addedSessions.push({
+              id: sessionId,
+              access: "read-write",
+              attachedRunIds: [],
+              dialog: null,
+              error: null,
+              origin: "person",
+              placement: { kind: "runner", runnerId: tab.computer.computerId },
+              profileId: tab.profile?.profileId ?? null,
+              runtimeId: sessionId,
+              state: "ready",
+              viewerError: null,
+              viewerState: "disconnected",
+            });
+          }
+        }
+      }
+      if (tabEntries.at(-1)!.tabs.complete) {
+        for (const tabId of this.#rejectedResourceBindings.keys())
+          if (!byId.has(tabId as TabId)) this.#rejectedResourceBindings.delete(tabId);
+        for (const tabId of this.#activatedPageEpoch.keys())
+          if (!byId.has(tabId as TabId)) this.#activatedPageEpoch.delete(tabId);
+      }
+      this.#tabs.replaceRows(
+        merged,
+        // Each page says whether the rows end with it; the last one speaks for the whole read.
+        tabEntries.at(-1)!.tabs.complete,
+      );
+      if (addedSessions.length || bindingChanged)
+        this.#update(
+          addedSessions.length
+            ? {
+                ...this.#snapshot,
+                browserSessions: [...this.#snapshot.browserSessions, ...addedSessions],
+              }
+            : this.#snapshot,
+        );
+      return;
+    }
     const layouts = pages.flatMap((data) => (data.kind === "tab-layout" ? [data.tabs.layout] : []));
     const last = layouts.at(-1);
     if (!last || layouts.some((layout) => layout.revision !== last.revision)) return;
@@ -3000,7 +2974,9 @@ export class HttpHostClient {
   /** One page of a read laid onto the snapshot being built; nothing is published here. */
   #resourcePage(
     snapshot: HostSnapshot,
-    data: PersonalResourceData,
+    data: import("zod").infer<
+      typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
+    >,
     append: boolean,
     revision: string,
   ): HostSnapshot {

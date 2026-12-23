@@ -276,7 +276,7 @@ describe("how many tabs an agent works in", () => {
   it("never counts a tab before the list of open tabs has it", () => {
     const { act, count, store } = client([]);
     act("tab-new", hotels);
-    store.changeRows([tabOf("tab-new", [{ taskId: hotels }])], [], true);
+    store.replaceRows([tabOf("tab-new", [{ taskId: hotels }])], true);
     expect(store.strip.ordered).toEqual([]);
     expect(count()).toBe(0);
     store.replaceLayout({

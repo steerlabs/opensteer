@@ -344,7 +344,14 @@ describe("+ and @ on a phone", () => {
     mount(<Bar />);
     const tabs = client.getSnapshot().tabs as unknown as TabStore;
     const change = (place: PlaceItem, title: string, updatedAt: string) =>
-      act(() => tabs.changeRows([{ ...place.tab, title, updatedAt }], [], true));
+      act(() =>
+        tabs.replaceRows(
+          [...tabs.rows.values()].map((tab) =>
+            tab.tabId === place.key ? { ...tab, title, updatedAt } : tab,
+          ),
+          true,
+        ),
+      );
     bars = 0;
     change(other, "An agent was here", "2099-01-01T00:00:00.000Z");
     expect(menus.at(-1)?.[0]?.title).toBe("An agent was here");
