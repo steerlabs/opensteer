@@ -340,6 +340,7 @@ internal class PhoneBrowserPool(
       if (!mainFrame || source !== tab.view || message.type != WebMessageCompat.TYPE_STRING) return@WebMessageListener
       val token = message.data ?: return@WebMessageListener
       if (token == "geometry") { observeGeometry(tab); return@WebMessageListener }
+      if (token == "color") { tab.view?.let { readColor(tab, it) }; return@WebMessageListener }
       if (token == "focus") {
         tab.connection?.finishComposingText(); tab.connection = null; tab.editor = null; tab.compositionStart = null
         tab.contextId = UUID.randomUUID().toString(); onEditingContextChanged?.invoke(tab)
@@ -418,6 +419,7 @@ internal class PhoneBrowserPool(
         val bridge = JSONObject.quote(tab.ackBridge)
         view.evaluateJavascript("""(()=>{const channel=window[$bridge];const changed=()=>channel.postMessage('geometry');const active=()=>{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;return e};const editable=(e)=>!!e&&(e.isContentEditable||((e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&!['button','checkbox','color','file','hidden','image','radio','range','reset','submit'].includes((e.type||'text').toLowerCase())))&&!e.readOnly&&!e.disabled));addEventListener('resize',changed,{passive:true});addEventListener('scroll',changed,{passive:true});if(window.visualViewport){visualViewport.addEventListener('resize',changed,{passive:true});visualViewport.addEventListener('scroll',changed,{passive:true})}addEventListener('focusin',()=>channel.postMessage('focus'));addEventListener('focusout',()=>setTimeout(()=>{if(!editable(active()))channel.postMessage('focus')},0));changed()})()""", null)
         readColor(tab, view)
+        view.evaluateJavascript(PageColor.watch(bridge), null)
         schedulePictures()
         updateHistory(tab, view)
         changed(tab, "documentChanged")
@@ -1015,12 +1017,17 @@ internal class PhoneBrowserPool(
     changed(tab, "geometry")
   }
 
-  /** WebView tells no page's background, so the page is asked as it first draws and once loaded. */
+  /**
+   * WebView tells no page's background, so the page is asked as it first draws, once loaded, and
+   * whenever it may have changed it (`PageColor.watch`).
+   */
   private fun readColor(tab: NativeTab, browser: WebView) {
     val documentId = tab.documentId
     browser.evaluateJavascript(PageColor.script) { value ->
       if (tab.view !== browser || tab.documentId != documentId) return@evaluateJavascript
-      tab.pageColor = PageColor.of(value) ?: return@evaluateJavascript
+      val color = PageColor.of(value) ?: return@evaluateJavascript
+      if (color == tab.pageColor) return@evaluateJavascript
+      tab.pageColor = color
       changed(tab)
     }
   }

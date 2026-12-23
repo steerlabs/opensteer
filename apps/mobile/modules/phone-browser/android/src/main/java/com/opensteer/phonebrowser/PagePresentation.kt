@@ -21,6 +21,14 @@ internal object PageGeometry {
  */
 internal object PageColor {
   const val script = "(()=>{const ink=document.createElement('canvas').getContext('2d');for(const color of ['#fff',...[document.documentElement,document.body].map(node=>node?getComputedStyle(node).backgroundColor:'transparent')]){ink.fillStyle=color;ink.fillRect(0,0,1,1)}return [...ink.getImageData(0,0,1,1).data].slice(0,3)})()"
+
+  /**
+   * Has the page say `color` on its [bridge], a moment after its root or body is given another class,
+   * style or attribute, or a stylesheet comes or goes, as a site's own dark mode does it, and as a
+   * fade between two colours ends. A page that changes nothing there runs none of this.
+   */
+  fun watch(bridge: String) = "(()=>{const channel=window[$bridge];const root=document.documentElement;let due=0;const say=()=>{due||=setTimeout(()=>{due=0;channel.postMessage('color')},100)};const observer=new MutationObserver(()=>{look();say()});const look=()=>{observer.disconnect();observer.observe(root,{attributes:true,childList:true});if(document.head)observer.observe(document.head,{childList:true});if(document.body)observer.observe(document.body,{attributes:true})};look();addEventListener('transitionend',(event)=>{if(event.target===root||event.target===document.body)say()},{capture:true,passive:true})})()"
+
   private val answer = Regex("""^\[(\d{1,3}),(\d{1,3}),(\d{1,3})]$""")
 
   /** `#rrggbb`, or null where the page gave no colour. */
