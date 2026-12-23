@@ -6,6 +6,7 @@ import type { DesktopPrivateFilesystem } from "./desktop-private-files.js";
 import {
   ProtectedJsonFile,
   ProtectedStateUnreadableError,
+  ProtectedStorageUnavailableError,
   type DesktopSecretCryptography,
   type ProtectedJsonContent,
 } from "./protected-json-file.js";
@@ -28,6 +29,34 @@ describe("ProtectedJsonFile", () => {
     await expect(lstat(file.filePath)).rejects.toMatchObject({ code: "ENOENT" });
     await file.write({ schemaVersion: 2, value: "rebuilt" });
     await expect(file.read()).resolves.toEqual({ schemaVersion: 2, value: "rebuilt" });
+  });
+
+  it("reads a cache written with a key that is gone as absent, so it can be written again", async () => {
+    const cryptography = fakeCryptography();
+    const file = await protectedFile("rebuildable", undefined, cryptography);
+    await file.write({ schemaVersion: 2, value: "of the old key" });
+    const kept = await readFile(file.filePath, "utf8");
+    const decrypt = cryptography.decryptStringAsync;
+    cryptography.decryptStringAsync = async () => {
+      throw new Error("Error while decrypting the ciphertext.");
+    };
+
+    // Failure mode: the cache refuses forever, and every new sign-in with it.
+    await expect(file.read()).resolves.toBeNull();
+    expect(await readFile(file.filePath, "utf8")).toBe(kept);
+    await file.write({ schemaVersion: 2, value: "of the new key" });
+    cryptography.decryptStringAsync = decrypt;
+    await expect(file.read()).resolves.toEqual({ schemaVersion: 2, value: "of the new key" });
+  });
+
+  it("never reads a cache as absent while the storage itself refuses", async () => {
+    const cryptography = fakeCryptography();
+    const file = await protectedFile("rebuildable", undefined, cryptography);
+    await file.write({ schemaVersion: 2, value: "saved" });
+    cryptography.isAsyncEncryptionAvailable = async () => false;
+
+    // Failure mode: a locked keychain signs the person out.
+    await expect(file.read()).rejects.toBeInstanceOf(ProtectedStorageUnavailableError);
   });
 
   it("refuses to silently reset critical content", async () => {
@@ -85,12 +114,13 @@ describe("ProtectedJsonFile", () => {
 async function protectedFile(
   content: ProtectedJsonContent,
   privateFiles?: DesktopPrivateFilesystem,
+  cryptography = fakeCryptography(),
 ): Promise<ProtectedJsonFile<{ readonly schemaVersion: 2; readonly value: string }>> {
   const directory = await mkdtemp(path.join(tmpdir(), "opensteer-protected-json-"));
   directories.push(directory);
   return new ProtectedJsonFile({
     content,
-    cryptography: fakeCryptography(),
+    cryptography,
     filePath: path.join(directory, "state.json"),
     maxFileBytes: 8_192,
     maxPlaintextBytes: 4_096,

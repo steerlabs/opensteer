@@ -1241,11 +1241,21 @@ describe("NativeOAuthManager", () => {
       cause: { message: "This computer refuses a basic-text credential store." },
       failure: { reason: "login-storage-unavailable" },
     });
-    await expect(fixture.manager.accountAuthorizationHeader()).rejects.toBe(failure);
+    await expect(fixture.manager.accountAuthorizationHeader()).rejects.toMatchObject({
+      failure: { reason: "login-storage-unavailable" },
+    });
     await expect(fixture.manager.beginHostSignIn(fixture.connection)).rejects.toThrow(
       /basic-text/u,
     );
     expect(fixture.opened).toEqual([]);
+  });
+
+  it("offers no sign-in to try again in a build with no account service", async () => {
+    const fixture = await managerFixture({ accountOrigin: null, storage: { available: false } });
+    await fixture.manager.initialize();
+    await expect(fixture.manager.state()).resolves.toMatchObject({
+      account: { available: false, status: "signed-out" },
+    });
   });
 
   it("rechecks protected storage before OAuth and recovers without restarting", async () => {
@@ -1266,6 +1276,118 @@ describe("NativeOAuthManager", () => {
       account: { status: "authorizing" },
     });
     expect(fixture.opened).toHaveLength(1);
+  });
+
+  it("opens this computer's own Opensteer whatever became of the saved credentials", async () => {
+    const fixture = await managerFixture({ storage: { available: false } });
+    await fixture.manager.initialize();
+    const own = deploymentConnection("personal", [], "http://127.0.0.1:54909");
+
+    // Failure mode: a credential this connection never uses keeps the Mac's own Home shut.
+    await expect(fixture.manager.authorizationHeader(own)).resolves.toBeNull();
+    await expect(fixture.manager.refreshHostAuthorization(own)).resolves.toBeNull();
+    // A Home that does sign in here still says why it can't.
+    await expect(fixture.manager.authorizationHeader(fixture.connection)).rejects.toMatchObject({
+      failure: { reason: "login-storage-unavailable" },
+    });
+  });
+
+  it("asks the device again at the next need after a failed read, and says so once", async () => {
+    const storage = { available: true };
+    const fixture = await managerFixture({ storage });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+
+    storage.available = false;
+    const relaunched = fixture.relaunch();
+    const states: string[] = [];
+    relaunched.subscribe(({ account }) => states.push(account.status));
+    await relaunched.initialize();
+    // An observer that answers news with a question must not feed itself.
+    await relaunched.state();
+    await relaunched.state();
+    expect(states).toEqual(["error"]);
+
+    // Failure mode: the first failure is remembered, so only a relaunch ever signs in again.
+    storage.available = true;
+    await expect(relaunched.accountAuthorizationHeader()).resolves.toMatch(/^Bearer /u);
+    await expect(relaunched.state()).resolves.toMatchObject({ account: { status: "signed-in" } });
+    expect(relaunched.credentialStorageFailure()).toBeNull();
+    expect(states).toEqual(["error", "signed-in"]);
+    relaunched.dispose();
+  });
+
+  it("waits for a slow read instead of answering signed out", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+    const saved = await fixture.store.load();
+    const read = Promise.withResolvers<typeof saved>();
+    const load = vi.spyOn(fixture.store, "load").mockReturnValue(read.promise);
+
+    const relaunched = fixture.relaunch();
+    const initialized = relaunched.initialize();
+    const state = relaunched.state();
+    const header = relaunched.accountAuthorizationHeader();
+    read.resolve(saved);
+
+    await initialized;
+    await expect(state).resolves.toMatchObject({ account: { status: "signed-in" } });
+    await expect(header).resolves.toMatch(/^Bearer /u);
+    expect(load).toHaveBeenCalledOnce();
+    relaunched.dispose();
+  });
+
+  it("gives nothing to a caller whose app closed while the credentials were read", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+    const saved = await fixture.store.load();
+    const read = Promise.withResolvers<typeof saved>();
+    vi.spyOn(fixture.store, "load").mockReturnValue(read.promise);
+
+    const relaunched = fixture.relaunch();
+    void relaunched.initialize();
+    const header = relaunched.accountAuthorizationHeader();
+    relaunched.dispose();
+    read.resolve(saved);
+    await expect(header).rejects.toThrow("not initialized");
+  });
+
+  it("keeps credentials read late when only the list of computers can't be read", async () => {
+    const storage = { available: true };
+    const fixture = await managerFixture({ storage });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+    storage.available = false;
+    const relaunched = fixture.relaunch();
+    await relaunched.initialize();
+
+    storage.available = true;
+    vi.spyOn(fixture.catalog, "load").mockRejectedValue(new Error("catalog unreadable"));
+    await expect(relaunched.state()).resolves.toMatchObject({ account: { status: "signed-in" } });
+    relaunched.dispose();
+  });
+
+  it("keeps an unfinished sign-out signed out when the credentials are read late", async () => {
+    const storage = { available: true };
+    const fixture = await managerFixture({ storage });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    fixture.manager.dispose();
+
+    storage.available = false;
+    const relaunched = fixture.relaunch();
+    await relaunched.initialize({ withholdAccount: true });
+    storage.available = true;
+
+    await expect(relaunched.state()).resolves.toMatchObject({ account: { status: "signed-out" } });
+    await expect(relaunched.accountAuthorizationHeader()).resolves.toBeNull();
+    relaunched.dispose();
   });
 });
 
@@ -1696,34 +1818,36 @@ async function managerFixture(
       async (_source: AccountDeploymentConnectionSource) => undefined,
     ),
   };
-  const manager = new NativeOAuthManager({
-    ...(options.beforeAccountIdentityChange
-      ? { beforeAccountIdentityChange: options.beforeAccountIdentityChange }
-      : {}),
-    ...(options.beforeHostChange ? { beforeHostChange: options.beforeHostChange } : {}),
-    accountOrigin:
-      options.accountOrigin === undefined
-        ? "https://accounts.opensteer.test"
-        : options.accountOrigin,
-    accountSessions,
-    catalog,
-    fetch: options.fetch ?? fetch,
-    ...(options.networkTimeoutMs === undefined
-      ? {}
-      : { networkTimeoutMs: options.networkTimeoutMs }),
-    now: () => clock.now,
-    oauth: {
-      accountCallback: "com.opensteer.opensteer:/oauth/account-callback",
-      application: "desktop" as const,
-      clientId: "opensteer-desktop",
-      hostCallback: "com.opensteer.opensteer:/oauth/host-callback",
-    },
-    openExternal: async (url) => {
-      opened.push(url);
-    },
-    randomBytes: (size) => new Uint8Array(size).fill(size === 32 ? ++randomSequence : 2),
-    store,
-  });
+  const launch = () =>
+    new NativeOAuthManager({
+      ...(options.beforeAccountIdentityChange
+        ? { beforeAccountIdentityChange: options.beforeAccountIdentityChange }
+        : {}),
+      ...(options.beforeHostChange ? { beforeHostChange: options.beforeHostChange } : {}),
+      accountOrigin:
+        options.accountOrigin === undefined
+          ? "https://accounts.opensteer.test"
+          : options.accountOrigin,
+      accountSessions,
+      catalog,
+      fetch: options.fetch ?? fetch,
+      ...(options.networkTimeoutMs === undefined
+        ? {}
+        : { networkTimeoutMs: options.networkTimeoutMs }),
+      now: () => clock.now,
+      oauth: {
+        accountCallback: "com.opensteer.opensteer:/oauth/account-callback",
+        application: "desktop" as const,
+        clientId: "opensteer-desktop",
+        hostCallback: "com.opensteer.opensteer:/oauth/host-callback",
+      },
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+      randomBytes: (size) => new Uint8Array(size).fill(size === 32 ? ++randomSequence : 2),
+      store,
+    });
+  const manager = launch();
   return {
     accountSubject,
     accountSessions,
@@ -1735,6 +1859,8 @@ async function managerFixture(
     manager,
     opened,
     refreshes,
+    /** The app opened again over what the last one saved. */
+    relaunch: launch,
     revocations,
     async signInAccount() {
       await manager.beginAccountSignIn();
@@ -1766,12 +1892,13 @@ function signDiscovery(document: HostDiscoveryDocument): HostDiscoveryEnvelope {
 function deploymentConnection(
   kind: "personal",
   capabilities: readonly string[] = [],
+  origin = "https://host.opensteer.test",
 ): DeploymentConnection {
   const deploymentId = createId("deployment");
   return DeploymentConnectionSchema.parse({
     capabilities,
     authority: signDiscovery({
-      canonicalOrigin: "https://host.opensteer.test",
+      canonicalOrigin: origin,
       deploymentId,
       hostInstanceId: createId("hostInstance"),
       hostKey: { algorithm: "Ed25519" },
@@ -1784,7 +1911,7 @@ function deploymentConnection(
     endpoints: [
       {
         kind: "canonical",
-        origin: "https://host.opensteer.test",
+        origin,
         verifiedAt: "2026-08-11T18:00:00.000Z",
       },
     ],

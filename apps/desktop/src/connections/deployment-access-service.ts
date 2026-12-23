@@ -191,6 +191,12 @@ export interface DeploymentAccessPorts {
   readonly personal: PersonalPort;
   readonly personalAccount: PersonalAccountPort;
   readonly places: PlacesPort;
+  /**
+   * Opens the app again where the keychain refused this process, and says whether it did. The key
+   * is asked for once per process, so after a refusal only a new one can ask again. Any other
+   * reason a secret can't be read is false: a new process would only read the same thing.
+   */
+  readonly askKeychainAgain: () => Promise<boolean>;
   /** Who a Sign out on this computer is for, until it finishes; any computer, main or not. */
   readonly signOutIntent?: SignOutIntentStore;
 }
@@ -692,6 +698,7 @@ export class DeploymentAccessService {
 
   async createPersonalDeployment(input: DesktopCreatePersonalDeploymentInput = {}): Promise<void> {
     this.#assertActive();
+    if (this.#keychainRefusedHome() && (await this.#ports.askKeychainAgain())) return;
     // An Opensteer is set up for the account signed in here; only a development build with no
     // account service sets one up without.
     if (this.#ports.account.available && this.#account.status !== "signed-in")
@@ -826,6 +833,7 @@ export class DeploymentAccessService {
       throw operationUnavailable("retry");
     }
     if (localRestart) {
+      if (this.#keychainRefusedHome() && (await this.#ports.askKeychainAgain())) return;
       // The supervisor's ready attaches it, once, through the pending
       // attachment; a Cancel meanwhile clears that intent.
       this.#pendingAttachmentDeploymentId = selected!.id;
@@ -842,6 +850,11 @@ export class DeploymentAccessService {
     this.#requestSelectedAttachment();
   }
 
+  /** This computer's Home stopped because its secrets couldn't be read. */
+  #keychainRefusedHome(): boolean {
+    return this.#personal?.issue?.code === "protected-storage-unavailable";
+  }
+
   async select(deploymentId: string): Promise<void> {
     this.#assertActive();
     await this.#select(deploymentId);
@@ -851,13 +864,19 @@ export class DeploymentAccessService {
     this.#assertActive();
     if (this.#operation?.kind === "sign-out-of-app") throw operationUnavailable("signIn");
     // The keychain refused the account's storage: the account reads as unavailable with an
-    // error, and signing in is how the person tries again (it reads the storage afresh).
-    const keychainRefused = !this.#account.available && this.#account.status === "error";
+    // error, and signing in is how the person tries again.
+    const keychainRefused = keychainRefusedAccount(this.#account);
     if (
       !(this.#account.available || keychainRefused) ||
       (this.#account.status !== "signed-out" && this.#account.status !== "error")
     ) {
       throw operationUnavailable("signIn");
+    }
+    if (keychainRefused) {
+      // Reads the storage afresh. What was saved may simply be back, with no browser to open.
+      const { account } = await this.#ports.account.currentState();
+      if (account.status === "signed-in") return;
+      if (keychainRefusedAccount(account) && (await this.#ports.askKeychainAgain())) return;
     }
     this.#signInStarted = true;
     try {
@@ -866,7 +885,6 @@ export class DeploymentAccessService {
       );
     } catch (error) {
       this.#signInStarted = false;
-      if (keychainRefused) throw new DeploymentAccessRefusal(keychainStillRefusedSentence);
       throw error;
     }
   }
@@ -2265,9 +2283,11 @@ export class DeploymentAccessRefusal extends Error {
   }
 }
 
-/** Said when signing in again finds this Mac's keychain still refusing Opensteer. */
-export const keychainStillRefusedSentence =
-  "Opensteer still can’t use this Mac’s keychain. Unlock the login keychain, then try again.";
+function keychainRefusedAccount(
+  account: Pick<DeploymentAccessSnapshot["account"], "available" | "status">,
+): boolean {
+  return !account.available && account.status === "error";
+}
 
 /** Said of a Home the ask named that was gone by the time its turn came. */
 export function homeGoneSentence(name: string | null): string {

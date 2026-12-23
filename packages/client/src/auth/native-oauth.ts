@@ -242,7 +242,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
   readonly #provenHomes = new Set<string>();
   #initialized = false;
   readonly #credentialMutations = new MutationQueue();
+  /** What the last read of the saved credentials failed with; null once one succeeded. */
   #storageError: ClientOperationError | null = null;
+  #storageRead: Promise<void> | null = null;
+  #withholdAccount = false;
 
   constructor(options: {
     readonly beforeAccountIdentityChange?: BeforeAccountIdentityChange;
@@ -298,15 +301,9 @@ export class NativeOAuthManager implements HostCredentialProvider {
   async initialize(options: { readonly withholdAccount?: boolean } = {}): Promise<void> {
     if (this.#initialized) return;
     this.#initialized = true;
-    try {
-      const state = await this.#store.load();
-      this.#adoptProtectedState(options.withholdAccount ? { ...state, account: null } : state);
-      this.#storageError = null;
-    } catch (error) {
-      this.#storageError = nativeCredentialStorageError(error);
-      this.#adoptProtectedState(emptyProtectedAuthState());
-    }
-    await this.#emitAccount();
+    this.#withholdAccount = options.withholdAccount ?? false;
+    // A failed read is a state the app starts in (`state`), and the next need reads again.
+    await this.#readStorage().catch(() => undefined);
   }
 
   subscribe(listener: AccountAuthStateListener): () => void {
@@ -321,41 +318,48 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   async state(): Promise<DesktopAccountAuthState> {
     this.#assertInitialized();
+    await this.#ensureStorageReady().catch(() => undefined);
+    return this.#accountState();
+  }
+
+  async #accountState(): Promise<DesktopAccountAuthState> {
     this.#expirePendingFlows();
     const accountPending = [...this.#pending.values()].some(({ kind }) => kind === "account");
     const accountIdentity = accountIdentityOf(this.#accountSession, this.#accountSignInProvider);
     const accountSignedIn = accountIdentity !== null;
     const storageDetail = this.#storageError?.message;
     return DesktopAccountAuthStateSchema.parse({
-      account: storageDetail
-        ? { available: false, detail: storageDetail, identity: null, status: "error" }
-        : this.#accountOrigin === null
+      // With no account service there is no sign-in to have failed to read, or to try again.
+      account:
+        this.#accountOrigin === null
           ? {
               available: false,
               detail: "Opensteer account sign-in isn't available yet.",
               identity: null,
               status: "signed-out",
             }
-          : accountPending
-            ? {
-                available: true,
-                detail: "Complete authorization in your browser.",
-                identity: accountIdentity,
-                status: "authorizing",
-              }
-            : this.#accountDetail
+          : storageDetail
+            ? { available: false, detail: storageDetail, identity: null, status: "error" }
+            : accountPending
               ? {
                   available: true,
-                  detail: this.#accountDetail,
+                  detail: "Complete authorization in your browser.",
                   identity: accountIdentity,
-                  status: accountSignedIn ? "signed-in" : "error",
+                  status: "authorizing",
                 }
-              : {
-                  available: true,
-                  detail: null,
-                  identity: accountIdentity,
-                  status: accountSignedIn ? "signed-in" : "signed-out",
-                },
+              : this.#accountDetail
+                ? {
+                    available: true,
+                    detail: this.#accountDetail,
+                    identity: accountIdentity,
+                    status: accountSignedIn ? "signed-in" : "error",
+                  }
+                : {
+                    available: true,
+                    detail: null,
+                    identity: accountIdentity,
+                    status: accountSignedIn ? "signed-in" : "signed-out",
+                  },
       schemaVersion: 2,
     });
   }
@@ -516,7 +520,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     provider?: AccountSignInProvider,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
-    await this.#ensureStorageReady();
+    await this.#assertStorageWritable();
     if (this.#accountOrigin === null) {
       throw new Error("Opensteer account sign-in isn't available yet.");
     }
@@ -560,7 +564,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     await this.resumeHostSignIn(connection);
     entry.assertCurrent();
     await this.#beforeHostChange(connection);
-    await this.#ensureStorageReady();
+    await this.#assertStorageWritable();
     entry.assertCurrent();
     await this.#proveSameHome(connection);
     entry.assertCurrent();
@@ -878,11 +882,12 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   async authorizationHeader(connection: DeploymentConnection): Promise<string | null> {
-    this.#assertStorageReady();
     // Personal connections ride the partition session cookie, so they must
     // never also carry a self-hosted bearer token; only a Home at its own
-    // address signs in here.
+    // address signs in here. Answered before the saved credentials are read:
+    // this computer's own Opensteer opens whatever became of them.
     if (!usesHostNativeOAuth(connection)) return null;
+    await this.#ensureStorageReady();
     const owner = this.#accountRuntime;
     await owner.run(() => this.#retryCredentialWrite(connection.authority.document.deploymentId));
     const credential = this.#hostCredential(connection.authority.document.deploymentId);
@@ -912,7 +917,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
     connection: DeploymentConnection,
     rejectedAuthorization?: string | null,
   ): Promise<string | null> {
-    this.#assertStorageReady();
+    if (!usesHostNativeOAuth(connection)) return null;
+    await this.#ensureStorageReady();
     const credential = this.#hostCredential(connection.authority.document.deploymentId);
     if (!credential || !credentialMatchesConnection(credential, connection)) return null;
     if (
@@ -1124,7 +1130,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
    * never pair one identity's token with another identity's signal.
    */
   async #usableAccountSession(): Promise<AccountSession | null> {
-    this.#assertStorageReady();
+    await this.#ensureStorageReady();
     await this.#retryCredentialWrite();
     const session = this.#accountSession;
     if (!session || session.controller.signal.aborted) return null;
@@ -1271,7 +1277,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   async signOutAccount(): Promise<DesktopAccountAuthState> {
-    this.#assertStorageReady();
+    // Not awaited once they are read: the capability below must die within this call.
+    if (this.#storageUnread()) await this.#ensureStorageReady();
     this.#removePending((flow) => flow.kind === "account");
     const flowGeneration = this.#advanceAccountFlowGeneration();
     const credential = this.#accountSession?.credential ?? null;
@@ -1325,7 +1332,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   async signOutHost(connection: DeploymentConnection): Promise<HostOAuthState> {
-    this.#assertStorageReady();
+    if (this.#storageUnread()) await this.#ensureStorageReady();
     const deploymentId = connection.authority.document.deploymentId;
     const key = hostAttachmentKey(connection);
     const credential = this.#hostCredential(deploymentId);
@@ -1867,7 +1874,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   async #emitAccount(): Promise<void> {
     if (this.#accountListeners.size === 0) return;
-    const state = await this.state();
+    const state = await this.#accountState();
     for (const listener of this.#accountListeners) {
       try {
         listener(state);
@@ -1895,27 +1902,54 @@ export class NativeOAuthManager implements HostCredentialProvider {
     }
   }
 
-  #assertStorageReady(): void {
+  /**
+   * The one way to the saved credentials. A read under way is waited for, and one that failed is
+   * made again: a failure is never an answer to a later question, so whatever stopped it (a locked
+   * phone, a keychain that refused) only has to pass.
+   */
+  async #ensureStorageReady(): Promise<void> {
+    if (!this.#storageUnread()) return;
+    await this.#readStorage();
     this.#assertInitialized();
-    if (this.#storageError) throw this.#storageError;
   }
 
-  async #ensureStorageReady(): Promise<void> {
+  #storageUnread(): boolean {
     this.#assertInitialized();
-    const recovering = this.#storageError !== null;
+    return this.#storageRead !== null || this.#storageError !== null;
+  }
+
+  #readStorage(): Promise<void> {
+    this.#storageRead ??= this.#readStorageOnce().finally(() => {
+      this.#storageRead = null;
+    });
+    return this.#storageRead;
+  }
+
+  async #readStorageOnce(): Promise<void> {
+    const again = this.#storageError !== null;
     try {
-      if (recovering) {
-        this.#adoptProtectedState(await this.#store.load());
-        this.#storageError = null;
-        await this.#reconcileCatalogReady();
-      } else {
-        await this.#store.assertAvailable();
-      }
+      const state = await this.#store.load();
+      if (this.#disposed) return;
+      this.#adoptProtectedState(this.#withholdAccount ? { ...state, account: null } : state);
+      this.#storageError = null;
     } catch (error) {
       this.#storageError = nativeCredentialStorageError(error);
-      await this.#emitAccount().catch(() => undefined);
+      this.#adoptProtectedState(emptyProtectedAuthState());
+      // Said once: observers answer news by asking again, so repeating it would feed itself.
+      if (!again) await this.#emitAccount();
       throw this.#storageError;
     }
+    // Startup reconciles for itself. A catalog that can't be read is no fault of the credentials.
+    if (again) await this.#reconcileCatalogReady().catch(() => undefined);
+    await this.#emitAccount();
+  }
+
+  /** Before a browser opens: what it brings back must be able to be saved. */
+  async #assertStorageWritable(): Promise<void> {
+    await this.#ensureStorageReady();
+    await this.#store.assertAvailable().catch((error: unknown) => {
+      throw nativeCredentialStorageError(error);
+    });
   }
 }
 

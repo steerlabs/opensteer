@@ -53,8 +53,8 @@ interface ProtectedJsonFileOptions<T> {
  * writing the file is not this: it is thrown as it is.
  */
 export class ProtectedStorageUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "ProtectedStorageUnavailableError";
   }
 }
@@ -153,9 +153,14 @@ export class ProtectedJsonFile<T> {
     let decrypted: { readonly result: string; readonly shouldReEncrypt: boolean };
     try {
       decrypted = await this.#cryptography.decryptStringAsync(encrypted);
-    } catch {
+    } catch (error) {
+      // The storage just proved it works, so what can't be opened is this ciphertext, written with
+      // a key that is gone. A cache that refused would refuse its replacement too, and with it every
+      // new sign-in; the file stays until its owner writes the next one.
+      if (this.#content === "rebuildable") return null;
       throw new ProtectedStorageUnavailableError(
         `${this.#messages.protectedStore} cannot be decrypted.`,
+        { cause: error },
       );
     }
     if (Buffer.byteLength(decrypted.result, "utf8") > this.#maxPlaintextBytes) {

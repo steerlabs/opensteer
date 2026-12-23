@@ -204,6 +204,7 @@ import {
 } from "./supervisor/local-runner-service.js";
 import { DesktopLocalRunnerTargetResolver } from "./supervisor/local-runner-authority.js";
 import {
+  hiddenDesktopLaunchArgument,
   openAtLoginChoiceFileStore,
   OpenAtLoginPolicy,
   OpenAtLoginService,
@@ -266,6 +267,7 @@ import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
+import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
 import { VerifiedDesktopSecretCryptography } from "./secrets/verified-secret-cryptography.js";
 import { AccountCloudComputerClient, AccountConnectClient } from "@opensteer/client/connections";
 import { CloudflaredConnectorSupervisor } from "./supervisor/cloudflared-connector-supervisor.js";
@@ -323,6 +325,7 @@ import {
   backgroundNoticeFileStore,
   backgroundNoticeTitle,
   DesktopBackgroundMode,
+  quitCompletelyConfirmation,
 } from "./app/background-mode.js";
 import {
   DesktopBackgroundUpdate,
@@ -429,10 +432,13 @@ const shutdown = new DesktopShutdown({
     ? { beforeExit: (settled: boolean) => stopAppImageChildrenAtExit(process.pid, settled) }
     : {}),
 });
-const confirmQuit = parentedQuitQuestion({
-  focus: () => app.focus({ steal: true }),
+const quitQuestionWindow = {
   createParent: () => new BrowserWindow(quitQuestionParentOptions(app.getName())),
   showMessageBox: (parent, options) => dialog.showMessageBox(parent as BrowserWindow, options),
+} satisfies Parameters<typeof parentedQuitQuestion>[0];
+const confirmQuit = parentedQuitQuestion({
+  ...quitQuestionWindow,
+  focus: () => app.focus({ steal: true }),
 });
 const quitRouting = new DesktopQuitRouting({
   shutdown,
@@ -698,12 +704,35 @@ async function runDesktop(
         "desktop.protected-storage.verification-failed",
         new Error(`${phase}: ${safeErrorMessage(error)}`),
       );
-      activeTelemetry?.record({
-        name: "runtime_error",
-        properties: { component: "desktop", code: "protected_storage_failed" },
-      });
     },
   });
+  const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
+  const relaunchedHidden = await takeHiddenRelaunch(hiddenRelaunchPath);
+  const wasOpenedAtLogin =
+    process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  // Opened again by hand while it was still starting out of sight.
+  let openedAgain = false;
+  const openAgain = () => {
+    openedAgain = true;
+  };
+  app.once("activate", openAgain);
+  app.once("second-instance", openAgain);
+  const opensInSight = () =>
+    !quitRouting.quitBeforeStart &&
+    (openedAgain ||
+      (!relaunchedHidden &&
+        shouldOpenDesktopWindowAtLaunch({ arguments: process.argv, wasOpenedAtLogin })));
+  // Everything below may assume the key's answer is in, whichever it is.
+  const keychainAnswered = await waitForProtectedStorage({
+    available: () => protectedStorage.isAsyncEncryptionAvailable(),
+    ask: parentedQuitQuestion(quitQuestionWindow),
+    inSight: opensInSight,
+    quit: () => shutdown.request("quit-before-keychain"),
+    log: reportEvent,
+    process,
+    signal: shutdown.signal,
+  });
+  shutdown.signal.throwIfAborted();
   const dataReset = new PersonalDataReset({
     dataDirectory: loaded.config.dataDirectory,
     cryptography: protectedStorage,
@@ -738,8 +767,11 @@ async function runDesktop(
   };
   syncCrashMarkerPolicy(telemetry.state());
   const detachCrashMarkerPolicy = telemetry.subscribe(syncCrashMarkerPolicy);
-  const wasOpenedAtLogin =
-    process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  if (!keychainAnswered)
+    telemetry.record({
+      name: "runtime_error",
+      properties: { component: "desktop", code: "protected_storage_failed" },
+    });
   telemetry.recordAppStarted({
     openedAtLogin: wasOpenedAtLogin,
     firstLaunch:
@@ -2170,6 +2202,20 @@ async function runDesktop(
       online: () => net.isOnline(),
       probe: (deploymentId, signal) => deploymentProbe.probe(deploymentId, signal),
     },
+    askKeychainAgain: async () => {
+      if (await protectedStorage.isAsyncEncryptionAvailable()) return false;
+      // Another Home's agents may work here without the keychain: what stops them asks first.
+      const work = localActivity().runs
+        ? quitCompletelyConfirmation(await activity.snapshot())
+        : null;
+      if (work && !(await confirmQuit(work, shutdown.signal))) return true;
+      // A person asked, so it comes back in sight even where the login item opened this one hidden.
+      app.relaunch({
+        args: process.argv.slice(1).filter((argument) => argument !== hiddenDesktopLaunchArgument),
+      });
+      shutdown.request("ask-keychain-again");
+      return true;
+    },
     signOutIntent,
   });
   await access.initialize({ awaitStartupRefresh: false });
@@ -2865,7 +2911,6 @@ async function runDesktop(
     updater.recordInstallFailed();
     app.relaunch();
   });
-  const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
   // The new version comes back the way this one was left: in the menu bar, or showing.
   // `stillDue` is the background install's last look, right before the handoff.
   const requestInstall = async (
@@ -3670,15 +3715,7 @@ async function runDesktop(
 
   desktopSupervisorReady = true;
   if (!shutdown.requested) void desktopSupervisor.connect();
-  const relaunchedHidden = await takeHiddenRelaunch(hiddenRelaunchPath);
-  const openWindow =
-    !relaunchedHidden &&
-    !quitRouting.quitBeforeStart &&
-    shouldOpenDesktopWindowAtLaunch({
-      arguments: process.argv,
-      wasOpenedAtLogin:
-        process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin,
-    });
+  const openWindow = opensInSight();
   // Opened at login or back from a background update: straight to the menu bar.
   if (!openWindow) background.windowVisibility(false);
   const starting = mainProcess.start({ openWindow });
