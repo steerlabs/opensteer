@@ -82,6 +82,7 @@ import {
 } from "@opensteer/core";
 import {
   DeviceMachineAccessUpdateCommandSchema,
+  lastTabIcon,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
   type PhoneScreenAccess,
@@ -217,6 +218,7 @@ import {
 } from "./mock-plugins.js";
 import { MockSettingsFixtures } from "./settings-fixtures.js";
 import { MockPhoneInterface, mockPhoneLayout } from "./mock-phone-layout.js";
+import { InventoryHistory } from "@opensteer/protocol/inventory-history";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PasswordSignInCard } from "@opensteer/protocol";
 import { BrowserCursorStore } from "../host/browser-cursor.js";
@@ -2313,6 +2315,10 @@ function mockItemsPage(
  * page that fails at runtime in `VITE_OPENSTEER_USE_MOCK`.
  */
 function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): HostApiHandlers {
+  const tabHistory = new InventoryHistory<{
+    readonly id: string;
+    readonly tab: import("@opensteer/core").Tab;
+  }>();
   let referenceFailurePending = failureId !== undefined;
   const pluginReads = client.enginePlugins.reads();
   const handlers: Partial<HostApiHandlers> = {
@@ -2783,14 +2789,28 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         );
       return rpcNotFound("Item has no body.");
     },
-    "resources.detail.get": async ({ kind }) =>
-      rpcSuccess(
+    "resources.detail.get": async ({ kind, since }) => {
+      const revision = String(client.getSnapshot().revision);
+      const data = mockScopedResource(client.bootstrap(), kind);
+      if (data.kind !== "tab")
+        return rpcSuccess(
+          hostApi["resources.detail.get"].success.parse({ revision, data, next: null }),
+        );
+      // As the Host: a reader that names the rows it holds is sent only what changed since.
+      const all = client.bootstrap().tabs;
+      const inventory = tabHistory.record(all.tabs.map((tab) => ({ id: tab.tabId, tab })));
+      const changes = since === undefined ? undefined : tabHistory.changes(since, inventory);
+      const tabs = (changes?.changed ?? inventory.rows).map(({ tab }) => tab);
+      return rpcSuccess(
         hostApi["resources.detail.get"].success.parse({
-          revision: String(client.getSnapshot().revision),
-          data: mockScopedResource(client.bootstrap(), kind),
+          revision,
+          data: { ...data, tabs: { ...all, tabs } },
           next: null,
+          state: inventory.state,
+          ...(changes ? { removed: changes.removed } : {}),
         }),
-      ),
+      );
+    },
     "tabs.get": async ({ tabId }) => {
       try {
         client.publishedSnapshot();
@@ -5150,6 +5170,9 @@ export class MockHostClient implements HostClient {
   readonly placeActivity = (placeKey: string) => this.#places.activity.get(placeKey);
   readonly subscribePlaceActivity = (placeKey: string, listener: () => void) =>
     this.#places.subscribeActivity(placeKey, listener);
+  readonly activePlaces = () => this.#places.activity.places();
+  readonly subscribeActivePlaces = (listener: () => void) =>
+    this.#places.subscribeAnyActivity(listener);
   readonly runPlace = (runId: string) => this.#state.runPlaces.get(runId);
   readonly enterPlace = (runId: string, threadId: string, data: MockPlaceEntry) =>
     this.#state.enterPlace(runId, threadId, data);
@@ -5294,6 +5317,8 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  /** The mock forgets where a closed tab was, and takes it to have stayed on the site asked for. */
+  readonly readClosedTabIcon = (tabId: string) => this.#places.icon(tabId, lastTabIcon, undefined);
   readonly #uploadedTabPreviews = new Map<
     string,
     { readonly ref: string; readonly uri: string; readonly width: number; readonly height: number }

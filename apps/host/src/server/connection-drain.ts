@@ -1,8 +1,9 @@
 import { refuseConnection } from "@opensteer/shared/httpServer";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { IncomingMessage, Server } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import { WebSocket } from "ws";
 
 /** How often connections that have become idle are closed while the server drains. */
 const idleSweepIntervalMs = 50;
@@ -65,6 +66,15 @@ export function drainConnectionsWithin(server: Server, graceMs: number): void {
     clearInterval(sweep);
     clearTimeout(cutoff);
   });
+}
+
+/**
+ * Ends a WebSocket whose handler failed. One that broke the protocol, with a message over the limit
+ * for one, is already being closed by `ws`: cutting it off would lose the code that says why.
+ */
+export function endFailedWebSocket(error: Error, socket: WebSocket, request: FastifyRequest): void {
+  request.log.error(error);
+  if (socket.readyState === WebSocket.OPEN) socket.terminate();
 }
 
 /**

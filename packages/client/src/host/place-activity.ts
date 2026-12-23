@@ -26,6 +26,7 @@ export type PlaceActivityAllowed = (key: string) => boolean | undefined;
 export class PlaceActivityStore {
   readonly #values = new Map<string, readonly PlaceActivity[]>();
   readonly #listeners = new Map<string, Set<() => void>>();
+  readonly #anyListeners = new Set<() => void>();
   readonly #taskOrders = new Map<string, number>();
   readonly #marks = new Map<string, { generation: number; seq: number }>();
   /**
@@ -52,6 +53,13 @@ export class PlaceActivityStore {
       listeners.delete(listener);
       if (!listeners.size) this.#listeners.delete(key);
     };
+  };
+  /** Every place an agent is present in now: the few there are, however many tabs are open. */
+  readonly places = (): Iterable<string> => this.#values.keys();
+  /** Told when any place's presence changes. */
+  readonly subscribeAny = (listener: () => void): (() => void) => {
+    this.#anyListeners.add(listener);
+    return () => this.#anyListeners.delete(listener);
   };
   apply(input: unknown): void {
     const notice = TabPlaceActivityNoticeSchema.safeParse(input);
@@ -133,6 +141,7 @@ export class PlaceActivityStore {
   dispose(): void {
     this.clear();
     this.#listeners.clear();
+    this.#anyListeners.clear();
   }
   #set(key: string, values: readonly PlaceActivity[]): void {
     const current = this.#values.get(key);
@@ -142,6 +151,7 @@ export class PlaceActivityStore {
     if (values.length) this.#values.set(key, values);
     else this.#values.delete(key);
     for (const listener of this.#listeners.get(key) ?? []) listener();
+    for (const listener of this.#anyListeners) listener();
   }
 }
 

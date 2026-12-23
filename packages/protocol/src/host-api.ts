@@ -14,6 +14,7 @@ import {
 } from "./personal-sync.js";
 import {
   PersonalResourceDetailSchema,
+  PersonalResourceStateSchema,
   PersonalResourceKindSchema,
   PersonalRevisionSchema,
 } from "./resources.js";
@@ -2982,6 +2983,8 @@ const workspaceHostApi = defineRpc({
       kind: PersonalResourceKindSchema,
       id: z.string().max(255).optional(),
       cursor: z.string().max(4096).optional(),
+      /** The `state` of the inventory held: the answer may then be only what changed since. */
+      since: PersonalResourceStateSchema.optional(),
     }),
     PersonalResourceDetailSchema,
   ),

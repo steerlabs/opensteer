@@ -69,11 +69,11 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
         if (state.finding) state.stopFind();
         state.setFinding(false);
         focusField("Search or enter address");
-      } else if (desktop && state.native && command && !event.shiftKey && key === "f") {
+      } else if (state.native && command && !event.shiftKey && key === "f") {
         consume();
         state.setFinding(true);
         focusField("Find in page");
-      } else if (desktop && state.native && command && key === "g" && state.finding) {
+      } else if (state.native && command && key === "g" && state.finding) {
         consume();
         state.find(state.findQuery, !event.shiftKey, true);
       } else if (desktop && command && key === "r") {

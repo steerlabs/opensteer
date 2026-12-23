@@ -143,6 +143,7 @@ import {
   type WorkspaceResult,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
+  lastTabIcon,
   type BrowserSessionUsageProjection,
   type HostApiClient,
   type BrowserTabStillResult,
@@ -673,6 +674,8 @@ export class HttpHostClient {
   };
   readonly placeActivity = this.#placeActivity.get;
   readonly subscribePlaceActivity = this.#placeActivity.subscribe;
+  readonly activePlaces = this.#placeActivity.places;
+  readonly subscribeActivePlaces = this.#placeActivity.subscribeAny;
   readonly runPlace = this.#runPlaces.get;
   readonly subscribeRunPlace = this.#runPlaces.subscribe;
   readonly browserWatchState = this.#targetedWatch.get;
@@ -789,12 +792,19 @@ export class HttpHostClient {
     });
   }
   async readBrowserTabIcon(tabId: string, iconRef: string): Promise<string | null> {
+    return (await this.#tabIcon(tabId, iconRef)).favicon;
+  }
+  async readClosedTabIcon(tabId: string, site: string): Promise<string | null> {
+    const last = await this.#tabIcon(tabId, lastTabIcon);
+    return last.site === site ? last.favicon : null;
+  }
+  async #tabIcon(tabId: string, iconRef: string) {
     return unwrapRpcResult(
       await this.rpc["browser.tabIcon.get"]({
         tabId: BrowserSurfaceIdSchema.parse(tabId),
         iconRef,
       }),
-    ).favicon;
+    );
   }
   async readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult> {
     return unwrapRpcResult(
@@ -1006,12 +1016,9 @@ export class HttpHostClient {
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
-      read: (kind, cursor, signal) => {
-        if (kind === "tab" && !cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
-        return this.rpc["resources.detail.get"](
-          { kind, ...(cursor ? { cursor } : {}) },
-          { signal },
-        );
+      read: (kind, from, signal) => {
+        if (kind === "tab" && !from.cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
+        return this.rpc["resources.detail.get"]({ kind, ...from }, { signal });
       },
       apply: (pages, revision) => this.#applyResource(pages, revision),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.

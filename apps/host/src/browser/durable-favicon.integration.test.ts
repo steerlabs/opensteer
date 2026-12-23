@@ -1,3 +1,4 @@
+import { lastTabIcon } from "@opensteer/protocol";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { DeviceIdSchema } from "@opensteer/core";
 import { TabStore } from "@opensteer/database";
@@ -1098,10 +1099,22 @@ integration("Durable tab icons", () => {
     ).toBe(true);
     steps.push({ step: "icon served after Host restart", status: restartedIcon.status });
 
+    // Beside the Guest page, one that browses with a profile of the person's.
+    const profile = await restarted.store.createBrowserProfile({
+      homeRunnerId: runtime.runnerId,
+      ownerId: host.ownerId,
+      name: "Kept",
+      idempotencyKey: "kept-profile",
+    });
+    await db
+      .updateTable("personalTabs")
+      .set({ favicon: iconA, profileId: profile.id, profileName: profile.name })
+      .where("id", "=", TabIdSchema.parse("page-b"))
+      .execute();
     const closedTab = await testRpcData(
       host.origin,
       "commands.dispatch",
-      { type: "tab.close", tabIds: ["page-a"], idempotencyKey: "icon-close" },
+      { type: "tab.close", tabIds: ["page-a", "page-b"], idempotencyKey: "icon-close" },
       { headers: host.ownerHeaders },
     );
     expect(closedTab.type).toBe("tab.close");
@@ -1110,6 +1123,26 @@ integration("Durable tab icons", () => {
     expect(revokedBody).not.toContain("data:image");
     expect(revoked.status === 404 || JSON.parse(revokedBody).data?.favicon === null).toBe(true);
     steps.push({ step: "closed tab revoked", status: revoked.status });
+    // A reply still names the tab it used: its owner is served the icon that tab last showed.
+    const lastIcon = async (tabId: string, headers: Record<string, string>) => {
+      const answer = await testRpcRequest(
+        host.origin,
+        "browser.tabIcon.get",
+        { tabId, iconRef: lastTabIcon },
+        { headers },
+      );
+      return { body: await answer.text(), status: answer.status };
+    };
+    const kept = await lastIcon("page-b", host.ownerHeaders);
+    expect(JSON.parse(kept.body)).toMatchObject({
+      data: { favicon: iconA, site: "https://b.example" },
+    });
+    expect((await lastIcon("page-b", stranger.headers)).status).toBe(401);
+    // A closed Guest page leaves none behind, and a tab that never was has none.
+    for (const tabId of ["page-a", "page-gone"])
+      expect(JSON.parse((await lastIcon(tabId, host.ownerHeaders)).body)).toMatchObject({
+        data: { favicon: null },
+      });
 
     const directory = process.env.OPENSTEER_BROWSER_PRESENCE_ARTIFACT_DIR;
     if (directory) {

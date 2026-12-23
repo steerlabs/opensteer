@@ -12,6 +12,10 @@ it("leaves the native menu sole ownership of its chords", () => {
   ]);
   expect(frameShortcuts(false, false).some((k) => k.menu)).toBe(false);
   expect(keys.find((k) => k.key === "p")).toEqual({ key: "p", mods: ["cmd"] });
+  expect(keys.filter((k) => k.key === "f")).toEqual([{ key: "f", mods: ["cmd"], menu: true }]);
+  expect(frameShortcuts(false, true).filter((k) => k.key === "f")).toEqual([
+    { key: "f", mods: ["cmd"] },
+  ]);
 });
 
 it("binds the correct cross-origin frame, transfers one port and drops it on sign-out", async () => {
