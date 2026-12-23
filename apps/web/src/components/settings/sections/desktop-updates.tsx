@@ -43,7 +43,10 @@ export function DesktopUpdatesRow({ mainComputer = false }: { readonly mainCompu
   const channelDisabled =
     remoteReserved || activity.pending !== null || update.status === "downloading";
   const actionDisabled =
-    channelDisabled || update.status === "checking" || update.status === "unavailable";
+    channelDisabled ||
+    update.preparing === true ||
+    update.status === "checking" ||
+    update.status === "unavailable";
 
   const changeChannel = (channel: "stable" | "beta") => {
     if (follows || channelDisabled) return;

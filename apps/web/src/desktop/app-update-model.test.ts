@@ -299,6 +299,39 @@ describe("desktopAppUpdateRemedy invariant", () => {
         pending: "install",
         error: null,
       }).primary,
-    ).toEqual({ label: "Restarting to update…", command: null, busy: true });
+    ).toEqual({ label: "Preparing update…", command: null, busy: true });
+  });
+
+  it("says a downloaded update did not install, rather than that it will by itself", () => {
+    const state = makeState({
+      status: "downloaded",
+      availableVersion: "0.1.825",
+      notAppliedVersion: "0.1.825",
+    });
+    expect(desktopUpdateMessage(state)).toBe(
+      "Update 0.1.825 didn't install. Restart to try again.",
+    );
+  });
+
+  it("says the app closes and reopens by itself while a restart is prepared, whoever asked", () => {
+    const main = { name: "Studio Mac", version: "0.1.825", relation: "behind", reachable: true };
+    for (const from of [undefined, main as NonNullable<DesktopUpdateState["follows"]>]) {
+      const state = makeState({
+        status: "downloaded",
+        availableVersion: "0.1.825",
+        preparing: true,
+        ...(from ? { follows: from } : {}),
+      });
+      const activity = { state, pending: null, error: null };
+      expect(desktopAppUpdateRemedy(activity)).toEqual({
+        primary: { label: "Preparing update…", command: null, busy: true },
+        fallback: null,
+        detail: "Opensteer will close and reopen by itself.",
+      });
+      expect(desktopUpdateSummary(activity)?.label).toBe("Preparing update…");
+      expect(desktopUpdateMessage(state)).toBe(
+        "Preparing update… Opensteer will close and reopen by itself.",
+      );
+    }
   });
 });

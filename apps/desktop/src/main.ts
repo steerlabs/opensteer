@@ -63,7 +63,9 @@ import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
-import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
+import { DesktopUpdater } from "./app/desktop-updater.js";
+import { MacUpdateInstall, readMacAppBundle, yieldToMacInstall } from "./app/mac-update-install.js";
+import { updateInstallRequest } from "./app/update-install-request.js";
 import { DesktopUpdateFollower } from "./app/desktop-update-follower.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
 import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
@@ -327,12 +329,7 @@ import {
   DesktopBackgroundMode,
   quitCompletelyConfirmation,
 } from "./app/background-mode.js";
-import {
-  DesktopBackgroundUpdate,
-  forgetHiddenRelaunch,
-  rememberHiddenRelaunch,
-  takeHiddenRelaunch,
-} from "./app/background-update.js";
+import { DesktopBackgroundUpdate, takeHiddenRelaunch } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { desktopBrowserExit } from "./browser-exit/macos.js";
@@ -536,6 +533,23 @@ async function startDesktop(): Promise<void> {
     resourcesDirectory: process.resourcesPath,
   });
   telemetryCrashDataDirectory = loaded.config.dataDirectory;
+  if (
+    process.platform === "darwin" &&
+    app.isPackaged &&
+    yieldToMacInstall({
+      installRecordPath: updateInstallRecordPath(loaded.config.dataDirectory),
+      currentVersion: app.getVersion(),
+      onlyCopy: () => {
+        configureDesktopApplicationPaths(app, loaded.config.dataDirectory);
+        return acquireDesktopApplicationLock(app);
+      },
+    })
+  ) {
+    desktopLog = openDesktopLog(loaded.config.dataDirectory, []);
+    reportEvent("desktop.update.yielded-to-installer");
+    app.exit(0);
+    return;
+  }
   const privateFiles = openDesktopPrivateFilesystemSync({
     binary: loaded.config.localExecution.nativeFsHelperBinary,
     root: loaded.config.dataDirectory,
@@ -568,6 +582,10 @@ async function startDesktop(): Promise<void> {
   for (const url of process.argv)
     if (!mcpAuthorizationLinks.accept(url)) routeDesktopUrl(url, desktopOAuthLinks, webLinks);
   await runDesktop(loaded, privateFiles);
+}
+
+function updateInstallRecordPath(dataDirectory: string): string {
+  return path.join(dataDirectory, "update-install.json");
 }
 
 async function runDesktop(
@@ -635,10 +653,15 @@ async function runDesktop(
     loaded.config.dataDirectory,
     reportEvent,
   );
+  const macBundle = process.platform === "darwin" && app.isPackaged ? readMacAppBundle() : null;
+  const macInstall = macBundle
+    ? new MacUpdateInstall({ bundle: macBundle, log: reportEvent })
+    : undefined;
   const updater = new DesktopUpdater({
     following: followRecord.record,
     updates: loaded.config.updates,
-    installRecordPath: path.join(loaded.config.dataDirectory, "update-install.json"),
+    installRecordPath: updateInstallRecordPath(loaded.config.dataDirectory),
+    macInstall,
     log: reportEvent,
     onFailure: (failure) => onUpdateFailure?.(failure),
     preference: await loadDesktopUpdatePreference(
@@ -2972,39 +2995,21 @@ async function runDesktop(
     preloadPath,
     quit: () => quitRouting.actions.hide(),
   });
-  let updateReady = false;
-  const installUpdate = async (controls: { readonly markArmed: () => void }) => {
-    await updater.recordInstallStart();
-    await handOffDesktopUpdate({
-      isReady: () => updateReady,
-      verifyArchive: () => updater.hasReadyArchive(),
-      destroyWindows: () => {
-        for (const window of BaseWindow.getAllWindows()) window.destroy();
-      },
-      controls,
-    });
-  };
   shutdown.setUpdateRecovery(() => {
     updater.recordInstallFailed();
     app.relaunch();
   });
-  // The new version comes back the way this one was left: in the menu bar, or showing.
-  // `stillDue` is the background install's last look, right before the handoff.
-  const requestInstall = async (
-    stillDue?: () => Promise<boolean>,
-    holdsCurrent?: () => boolean,
-  ) => {
-    const hidden = !windowVisible();
-    if (hidden)
-      await rememberHiddenRelaunch(hiddenRelaunchPath).catch((error: unknown) =>
-        reportNonFatal("desktop.update.hidden-relaunch-failed", error),
-      );
-    if (stillDue && (!(await stillDue()) || !holdsCurrent?.())) {
-      if (hidden) await forgetHiddenRelaunch(hiddenRelaunchPath).catch(() => undefined);
-      throw new Error("Agent work started before the update could install.");
-    }
-    await shutdown.requestUpdate(installUpdate);
-  };
+  const requestInstall = updateInstallRequest({
+    updater,
+    shutdown,
+    macInstall,
+    windowVisible,
+    destroyWindows: () => {
+      for (const window of BaseWindow.getAllWindows()) window.destroy();
+    },
+    hiddenRelaunchPath,
+    reportNonFatal,
+  });
   desktopUpdateExecutor = new DesktopUpdateExecutor({
     supervisor: desktopSupervisor,
     updater,
@@ -3495,36 +3500,46 @@ async function runDesktop(
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
 
-  updater.subscribe((state) => {
-    showDesktopUpdateMenuItem(Menu.getApplicationMenu(), state);
-    updateReady = state.status === "downloaded";
-  });
+  updater.subscribe((state) => showDesktopUpdateMenuItem(Menu.getApplicationMenu(), state));
   updater.start(shutdown.signal);
   updateFollower.start(shutdown.signal);
   shutdown.signal.throwIfAborted();
+  const workStartedMessage = "Agent work started before the update could install.";
+  /** Keeps new work off this computer until released; throws when something is under way. */
+  const holdIdleForUpdate = async () => {
+    const results = await Promise.allSettled([
+      personal.holdIdleForUpdate(),
+      localRunner.holdIdleForUpdate(),
+    ]);
+    const holds = results.flatMap((result) =>
+      result.status === "fulfilled" && result.value ? [result.value] : [],
+    );
+    const release = async () =>
+      void (await Promise.allSettled(holds.map((hold) => hold.release())));
+    if (holds.length < results.length) {
+      await release();
+      throw new Error(workStartedMessage);
+    }
+    return { current: () => holds.every((hold) => hold.current()), release };
+  };
   backgroundUpdate = new DesktopBackgroundUpdate({
     updater,
-    install: (stillDue) =>
-      localStop.whileModeStable(async () => {
-        const held: { current(): boolean; release(): Promise<void> }[] = [];
-        try {
-          await requestInstall(
-            async () => {
-              const results = await Promise.allSettled([
-                personal.holdIdleForUpdate(),
-                localRunner.holdIdleForUpdate(),
-              ]);
-              for (const result of results)
-                if (result.status === "fulfilled" && result.value) held.push(result.value);
-              return held.length === results.length && (await stillDue());
-            },
-            () => held.every((hold) => hold.current()),
-          );
-        } catch (error) {
-          await Promise.allSettled(held.map((hold) => hold.release()));
-          throw error;
-        }
-      }),
+    install: async (stillDue) => {
+      // Preparing unpacks the whole app, so first ask whether everything here would let go of it.
+      await (await holdIdleForUpdate()).release();
+      await requestInstall((handOver) =>
+        localStop.whileModeStable(async () => {
+          const held = await holdIdleForUpdate();
+          try {
+            if (!(await stillDue()) || !held.current()) throw new Error(workStartedMessage);
+            await handOver();
+          } catch (error) {
+            await held.release();
+            throw error;
+          }
+        }),
+      );
+    },
     windowVisible,
     urgent: () => updateFollower.urgent(),
     personAway: () => powerMonitor.getSystemIdleTime() >= 60,

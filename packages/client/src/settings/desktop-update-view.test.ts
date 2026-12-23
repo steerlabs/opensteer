@@ -164,6 +164,15 @@ describe("a running update", () => {
     expect(shown.progress?.text).toBe("Restarting…");
   });
 
+  it("says it is getting ready while the app there is open and preparing the update", () => {
+    const preparing = status({
+      state: state({ status: "downloaded", preparing: true }),
+      operation: operation({ state: "installing" }),
+    });
+    expect(view({ status: preparing }).progress?.text).toBe("Getting ready to restart…");
+    expect(view({ status: preparing, failure: "offline" }).progress?.text).toBe("Restarting…");
+  });
+
   it("waits, rather than claims a restart, when nothing has started there", () => {
     const shown = view({ status: status({ state: null, operation: operation() }) });
     expect(shown.progress?.text).toBe("Waiting for Opensteer to open on Studio Mac…");
