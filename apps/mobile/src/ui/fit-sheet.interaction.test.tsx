@@ -56,14 +56,18 @@ describe("the tallest a fitted sheet grows", () => {
     // A pane that holds more now changes nothing: the sheet is not held at what it held.
     geometry.paneFrame = { height: 600, width: 390 };
     expect(
-      heightIn((probe) => <SheetWindow.Provider value={{ bottom: 0, top: 59 }}>{probe}</SheetWindow.Provider>),
+      heightIn((probe) => (
+        <SheetWindow.Provider value={{ bottom: 0, top: 59 }}>{probe}</SheetWindow.Provider>
+      )),
     ).toBe(tallest);
   });
 
   it("keeps the bottom inset for its callers, who pad it inside", () => {
     geometry.sheetInsets = { bottom: 48, left: 0, right: 0, top: 0 };
     expect(
-      heightIn((probe) => <SheetWindow.Provider value={{ bottom: 0, top: 24 }}>{probe}</SheetWindow.Provider>),
+      heightIn((probe) => (
+        <SheetWindow.Provider value={{ bottom: 0, top: 24 }}>{probe}</SheetWindow.Provider>
+      )),
     ).toBe(844 - 24 - 10);
   });
 });

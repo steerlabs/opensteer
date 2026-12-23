@@ -675,9 +675,7 @@ run("Browser Sessions through a whole deployment", () => {
     expect(concurrent.pagesB).toMatchObject([{ title: "Charles Babbage", acting: true }]);
     const combined = pagesFor([runA, runB]);
     expect(combined).toHaveLength(2);
-    expect(combined.find((page) => page.key === babbage.surfaceId)?.acting).toBe(
-      true,
-    );
+    expect(combined.find((page) => page.key === babbage.surfaceId)?.acting).toBe(true);
     await stack.interruptRun(threadB, runB);
     await waitFor(
       async () =>
@@ -720,9 +718,7 @@ run("Browser Sessions through a whole deployment", () => {
     );
     const ended = note("browser ended; exact recorded labels survive");
     expect(ended.pagesA.every((page) => page.destination !== null && !page.acting)).toBe(true);
-    expect(ended.pagesA.find((page) => page.key === adaId)?.title).toBe(
-      "Ada Lovelace — updated",
-    );
+    expect(ended.pagesA.find((page) => page.key === adaId)?.title).toBe("Ada Lovelace — updated");
     const directory =
       process.env.OPENSTEER_RUN_CHIPS_E2E_ARTIFACT_DIR ??
       path.join(tmpdir(), "opensteer-run-chips-e2e");

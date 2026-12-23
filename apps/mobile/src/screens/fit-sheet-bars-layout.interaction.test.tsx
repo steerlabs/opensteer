@@ -159,7 +159,9 @@ async function draw(phone: LayoutPhone, fontScale: number, sheet: ReactNode) {
           }}
           testID="sheet"
         >
-          <SheetWindow.Provider value={{ bottom: 0, top: phone.insets.top }}>{sheet}</SheetWindow.Provider>
+          <SheetWindow.Provider value={{ bottom: 0, top: phone.insets.top }}>
+            {sheet}
+          </SheetWindow.Provider>
         </View>
       </View>,
     ),
