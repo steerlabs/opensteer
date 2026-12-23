@@ -818,14 +818,7 @@ describe("a device's own copy of the tabs", () => {
     });
     store.updateDeviceTabs((d) => {
       d.open(tab("local-guest", "Secret", { url: "https://secret.example/local" }));
-      d.note(
-        guests[0]!.tabId,
-        "https://secret.example/moved",
-        "Secret",
-        guests[0]!,
-        1,
-        store.deviceTabs!.homeLayout,
-      );
+      d.note(guests[0]!.tabId, "https://secret.example/moved", "Secret", guests[0]!, 1);
       d.close(guests[1]!.tabId, guests[1]!);
     });
     // They wait for the Host as any other does, while the app runs.
@@ -954,14 +947,7 @@ describe("a device's own copy of the tabs", () => {
     store.updateDeviceTabs((d) => {
       d.close(page("b").tabId, page("b"));
       d.open(page("new"), page("a").tabId);
-      d.note(
-        page("c").tabId,
-        "https://c.example/further",
-        "Further",
-        page("c"),
-        1,
-        store.deviceTabs!.homeLayout,
-      );
+      d.note(page("c").tabId, "https://c.example/further", "Further", page("c"), 1);
     });
     const shown = () => ({
       order: store.strip.ordered,
@@ -1057,7 +1043,7 @@ describe("a device's own copy of the tabs", () => {
       store.seed(list(1, a));
       store.updateDeviceTabs((d) => {
         if (kind === "opened") d.open(a);
-        else if (kind === "moved") d.note(a.tabId, here, "Here", a, 1, d.homeLayout);
+        else if (kind === "moved") d.note(a.tabId, here, "Here", a, 1);
         else d.close(a.tabId, a);
       });
       const next = relaunch(store.deviceTabs!.saved());
@@ -1117,9 +1103,7 @@ describe("a device's own copy of the tabs", () => {
   it("drops a record when Home answers closeTabIds for its generation", () => {
     const store = makeStore();
     store.seed(list(4, page("a"), page("b")));
-    store.updateDeviceTabs((d) =>
-      d.note(page("a").tabId, here, "Here", page("a"), 1, d.homeLayout),
-    );
+    store.updateDeviceTabs((d) => d.note(page("a").tabId, here, "Here", page("a"), 1));
     store.updateDeviceTabs((d) =>
       d.recordAnswer([{ tabId: page("a").tabId, generation: 1, closed: false }], layout(5, "b"), [
         page("a").tabId,

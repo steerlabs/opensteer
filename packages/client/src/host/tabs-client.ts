@@ -130,15 +130,13 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       return result;
     },
     async syncLocalTabs(input, options) {
-      const closed = input.closedTabs?.map((tab) => tab.tabId) ?? input.closedTabIds ?? [];
+      const closed = input.closedTabs?.map((t) => t.tabId) ?? input.closedTabIds ?? [];
+      const recs = port.store.deviceTabs?.records;
       const sent = [
         ...(
           input.closedTabs ??
-          closed.map((tabId) => ({
-            tabId,
-            generation: port.store.deviceTabs?.records.get(tabId)?.tab.generation ?? 1,
-          }))
-        ).map(({ tabId, generation }) => ({ tabId, generation, closed: true })),
+          closed.map((tabId) => ({ tabId, generation: recs?.get(tabId)?.tab.generation ?? 1 }))
+        ).map((t) => ({ ...t, closed: true })),
         ...input.tabs.map(({ tabId, generation = 1 }) => ({ tabId, generation, closed: false })),
       ];
       const { type: _type, ...result } = await send(

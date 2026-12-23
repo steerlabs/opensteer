@@ -1911,7 +1911,7 @@ describe("saved tabs random-order model", () => {
     oldStore.replaceRows(seeded.tabs, true);
     oldStore.replaceLayout(seeded.layout);
     oldStore.updateDeviceTabs((d) =>
-      d.note(tabA, "https://a.example/old", "Old", seeded.tabs[0]!, 1, seeded.layout),
+      d.note(tabA, "https://a.example/old", "Old", seeded.tabs[0]!, 1),
     );
     const savedOnDisk = SavedTabsSchema.parse(
       JSON.parse(JSON.stringify(oldStore.deviceTabs!.saved())),

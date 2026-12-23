@@ -144,26 +144,22 @@ export class TabStore implements TabsReadModel {
   /** Bit 1: Home rows received. Bit 2: Home layout received. */
   #home = 0;
 
-  useDeviceTabs(identity?: { runnerId?: string | null; deviceId?: DeviceId | null }): DeviceTabs {
+  useDeviceTabs(id?: { runnerId?: string | null; deviceId?: DeviceId | null }): DeviceTabs {
     const dt = (this.deviceTabs ??= new DeviceTabs());
-    if (identity?.runnerId !== undefined) dt.runnerId = identity.runnerId;
-    if (identity?.deviceId !== undefined) dt.deviceId = identity.deviceId;
+    if (id?.runnerId !== undefined) dt.runnerId = id.runnerId;
+    if (id?.deviceId !== undefined) dt.deviceId = id.deviceId;
     return dt;
   }
-
   updateDeviceTabs<T>(fn: (tabs: DeviceTabs) => T): T | undefined {
-    const tabs = this.deviceTabs;
-    if (!tabs) return undefined;
-    const result = fn(tabs);
-    if (tabs.hasPending()) this.#publish();
+    const dt = this.deviceTabs;
+    if (!dt) return undefined;
+    const result = fn(dt);
+    if (dt.hasPending()) this.#publish();
     return result;
   }
-
   restoreDeviceTabs(saved: SavedTabs, deviceId?: DeviceId | null): void {
     if (!this.deviceTabs) return;
-    if (deviceId !== undefined && this.deviceTabs.deviceId === null)
-      this.deviceTabs.deviceId = deviceId;
-    this.deviceTabs.restore(saved);
+    this.deviceTabs.restore(saved, deviceId);
     if ((this.#home & 3) !== 3)
       this.#receiver.seed(
         this.#home & 1 ? [...this.#receiver.rows.values()] : (saved.tabs as Tab[]),
@@ -407,10 +403,7 @@ export class TabStore implements TabsReadModel {
     const members = new Set(tabLayoutIds(effect.layout));
     if (current) {
       const streamRev = (this.#receiver.meta?.layout ?? emptyLayout).revision;
-      if (
-        effect.layout.revision > streamRev &&
-        (!(this.#home & 2) || effect.layout.revision > this.#layout.revision)
-      )
+      if (effect.layout.revision > Math.max(streamRev, this.#home & 2 ? this.#layout.revision : 0))
         this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
       this.#home |= 2;
       for (const tab of effect.tabs ?? []) {
@@ -702,12 +695,13 @@ export class TabStore implements TabsReadModel {
 
     if (this.deviceTabs)
       ({ rows, layout } = this.deviceTabs.overlay(
-        rows,
-        layout,
-        authoritativeRows,
-        this.#home & 2 ? authoritativeLayout : undefined,
+        { rows, layout },
+        {
+          rows: authoritativeRows,
+          layout: this.#home & 2 ? authoritativeLayout : undefined,
+          complete: this.#complete,
+        },
         previous,
-        this.#complete,
         this.#localClosed,
         this.#localPatches,
       ));

@@ -6,7 +6,6 @@ import {
   TabIdSchema,
   TabLayoutSchema,
   TabSchema,
-  tabGroupOf,
   tabLayoutIds,
   withTabAfter,
   withoutTabs,
@@ -51,15 +50,14 @@ const savedFields = z
   .refine((tab) => TabSchema.safeParse(tab).success);
 
 export const SavedTabSchema: z.ZodType<Tab> = savedFields.strict();
-export function savedTab(tab: Tab) {
-  return savedFields.safeParse({
+export const savedTab = (tab: Tab) =>
+  savedFields.safeParse({
     ...tab,
     state: "open",
     usedBy: [],
     title: tab.title.slice(0, 1024),
     ...(tab.kind === "page" ? { url: openableUrl(tab.url) } : {}),
   }).data;
-}
 
 /** A persisted phone tab record. Guest pages have no profile and cannot parse here. */
 export const SavedRecordSchema = z.strictObject({
@@ -98,34 +96,26 @@ export interface DeviceTabRecord {
 
 type OwnDevice = { readonly deviceId?: DeviceId | null; readonly runnerId?: string | null };
 type SentRecord = { readonly tabId: TabId; readonly generation: number; readonly closed: boolean };
-type RecordTab = DeviceTabRecord["tab"];
 
-const layoutHas = (layout: TabLayout, tabId: TabId) => tabLayoutIds(layout).includes(tabId);
-const matchesLayout = (rows: ReadonlyMap<TabId, Tab>, layout: TabLayout) => {
-  const ids = tabLayoutIds(layout);
-  return ids.length === rows.size && ids.every((id) => rows.has(id));
-};
-const asRecordTab = (tab: Tab, generation = tab.generation ?? 1): RecordTab => ({
+const dropTabs = (items: TabLayout["items"], drop: ReadonlySet<TabId>) =>
+  withoutTabs(items, drop).filter((i) => i.kind === "tab" || i.group.tabIds.length);
+const asRecordTab = (tab: Tab, generation = tab.generation ?? 1): DeviceTabRecord["tab"] => ({
   ...tab,
   generation,
   profile: tab.profile ?? null,
 });
-
-function sameDevice(record: DeviceTabRecord, homeRow: Tab, own?: OwnDevice): boolean {
-  if (homeRow.kind !== "page") return false;
-  const id = homeRow.computer.computerId;
-  if (id === record.tab.computer.computerId) return true;
-  if (own?.deviceId) return id === own.deviceId || id === own.runnerId;
-  return !!own?.runnerId && record.tab.computer.computerId === own.runnerId;
-}
-
-function isOwnSaved(tab: Tab, own: OwnDevice): boolean {
-  if (tab.kind !== "page" || !tab.profile) return false;
-  const id = tab.computer.computerId;
-  return (
-    (own.deviceId != null && id === own.deviceId) || (own.runnerId != null && id === own.runnerId)
-  );
-}
+const sameDevice = (rec: DeviceTabRecord, row: Tab, own?: OwnDevice) =>
+  row.kind === "page" &&
+  (row.computer.computerId === rec.tab.computer.computerId ||
+    (own?.deviceId
+      ? row.computer.computerId === own.deviceId || row.computer.computerId === own.runnerId
+      : !!own?.runnerId && rec.tab.computer.computerId === own.runnerId));
+const isOwnSaved = (tab: Tab, own: OwnDevice) =>
+  tab.kind === "page" &&
+  tab.profile !== null &&
+  tab.profile !== undefined &&
+  ((own.deviceId != null && tab.computer.computerId === own.deviceId) ||
+    (own.runnerId != null && tab.computer.computerId === own.runnerId));
 
 /** Pure existence judgment for one phone tab record against Home's row and layout. */
 export function settle(
@@ -133,26 +123,26 @@ export function settle(
   homeRow: Tab | undefined,
   homeLayout: TabLayout | undefined,
   own?: OwnDevice,
-  inLayout = homeLayout !== undefined && layoutHas(homeLayout, record.tab.tabId),
+  inLayout = homeLayout !== undefined && tabLayoutIds(homeLayout).includes(record.tab.tabId),
 ): DeviceTabRecord | undefined {
   if (homeRow && !sameDevice(record, homeRow, own)) return undefined;
-  if (homeRow && (homeRow.generation ?? 1) > record.tab.generation) {
-    if (homeLayout && !inLayout) return undefined;
-    return { tab: asRecordTab(homeRow), closed: false, at: homeLayout ? homeLayout.revision : 0 };
-  }
-  const updated =
+  if (homeRow && (homeRow.generation ?? 1) > record.tab.generation)
+    return homeLayout && !inLayout
+      ? undefined
+      : { tab: asRecordTab(homeRow), closed: false, at: homeLayout ? homeLayout.revision : 0 };
+  const rec =
     homeRow &&
     (homeRow.computer.computerId !== record.tab.computer.computerId ||
       homeRow.computer.name !== record.tab.computer.name)
       ? { ...record, tab: { ...record.tab, computer: homeRow.computer } }
       : record;
-  if (!homeLayout) return updated;
-  if (updated.at === undefined)
-    return !updated.closed && inLayout ? { ...updated, at: homeLayout.revision } : updated;
-  if (homeLayout.revision < updated.at) return updated;
+  if (!homeLayout) return rec;
+  if (rec.at === undefined)
+    return !rec.closed && inLayout ? { ...rec, at: homeLayout.revision } : rec;
+  if (homeLayout.revision < rec.at) return rec;
   if (!inLayout) return undefined;
-  if (updated.closed) return { ...updated, closed: false, at: homeLayout.revision };
-  return homeLayout.revision > updated.at ? { ...updated, at: homeLayout.revision } : updated;
+  if (rec.closed) return { ...rec, closed: false, at: homeLayout.revision };
+  return homeLayout.revision > rec.at ? { ...rec, at: homeLayout.revision } : rec;
 }
 
 /** This phone's own tab records and last consistent Home list, overlaid once at `#publish`. */
@@ -173,13 +163,8 @@ export class DeviceTabs {
   get hasHomeList() {
     return this.#homeList !== undefined;
   }
-  hasOpen(tabId: TabId) {
-    const rec = this.records.get(tabId);
-    return rec !== undefined && !rec.closed;
-  }
-  hasPending() {
-    return this.#pendingNotify > 0 || this.#pendingClosed.length > 0;
-  }
+  hasOpen = (tabId: TabId) => this.records.get(tabId)?.closed === false;
+  hasPending = () => this.#pendingNotify > 0 || this.#pendingClosed.length > 0;
   subscribe(fn: (home?: boolean) => void) {
     this.#listeners.add(fn);
     return () => this.#listeners.delete(fn);
@@ -217,7 +202,6 @@ export class DeviceTabs {
     name: string,
     base: Tab,
     generation = base.generation ?? 1,
-    homeLayout?: TabLayout,
     knownToHome = false,
   ): boolean {
     const prev = this.records.get(tabId);
@@ -231,10 +215,10 @@ export class DeviceTabs {
     const sameGen = prev?.tab.generation === generation;
     if (sameGen && !prev.closed && prev.tab.url === nextUrl && prev.tab.title === title)
       return false;
-    const ref = homeLayout ?? this.#homeList?.layout;
+    const ref = this.homeLayout ?? this.#homeList?.layout;
     const at = sameGen
       ? prev.at
-      : ref && layoutHas(ref, tabId)
+      : ref && tabLayoutIds(ref).includes(tabId)
         ? ref.revision
         : knownToHome
           ? 0
@@ -277,9 +261,8 @@ export class DeviceTabs {
         this.records.delete(item.tabId);
         if (rec.closed) this.#pendingClosed.push(item.tabId);
         this.#pendingNotify = 2;
-      } else if (rec.closed === item.closed && this.#bumpAt(item.tabId, rec, layout.revision)) {
+      } else if (rec.closed === item.closed && this.#bumpAt(item.tabId, rec, layout.revision))
         this.#pendingNotify = 2;
-      }
     }
   }
 
@@ -295,7 +278,8 @@ export class DeviceTabs {
     }
   }
 
-  restore({ tabs, layout, records }: SavedTabs): void {
+  restore({ tabs, layout, records }: SavedTabs, deviceId?: DeviceId | null): void {
+    if (deviceId !== undefined) this.deviceId ??= deviceId;
     const closedBefore = this.#closedBeforeRestore;
     this.#closedBeforeRestore = null;
     for (const entry of records) {
@@ -313,23 +297,18 @@ export class DeviceTabs {
     if (!this.#homeList && !this.records.size) return null;
     const { rows, layout } = this.#homeList ?? { rows: new Map<TabId, Tab>(), layout: emptyLayout };
     const entries = [...this.records.values()].flatMap((r) => {
-      const clean = savedTab(r.tab);
-      return clean ? [{ ...r, tab: clean }] : [];
+      const tab = savedTab(r.tab);
+      return tab ? [{ ...r, tab }] : [];
     });
     const recordIds = new Set(entries.map((r) => r.tab.tabId));
-    const tabs = [...rows.values()].flatMap((tab) =>
-      recordIds.has(tab.tabId) ? [] : (savedTab(tab) ?? []),
+    const tabs = [...rows.values()].flatMap((t) =>
+      recordIds.has(t.tabId) ? [] : (savedTab(t) ?? []),
     );
     const kept = new Set([...tabs.map((t) => t.tabId), ...recordIds]);
     const left = new Set(tabLayoutIds(layout).filter((id) => !kept.has(id)));
     return {
       tabs,
-      layout: {
-        revision: layout.revision,
-        items: withoutTabs(layout.items, left).filter(
-          (i) => i.kind === "tab" || i.group.tabIds.length,
-        ),
-      },
+      layout: { revision: layout.revision, items: dropTabs(layout.items, left) },
       records: entries.flatMap(
         ({ tab, closed, at, afterTabId }) =>
           SavedRecordSchema.safeParse({
@@ -345,24 +324,21 @@ export class DeviceTabs {
   clear(): void {
     this.records.clear();
     this.#closedBeforeRestore = new Map();
-    this.#homeList = undefined;
+    this.#homeList = this.homeRows = this.homeLayout = undefined;
     this.#pendingNotify = 0;
     this.#pendingClosed.length = 0;
-    this.homeRows = undefined;
-    this.homeLayout = undefined;
     this.deviceId = null;
   }
 
   overlay(
-    rows: ReadonlyMap<TabId, Tab>,
-    layout: TabLayout,
-    homeRows: ReadonlyMap<TabId, Tab>,
-    homeLayout: TabLayout | undefined,
+    base: { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout },
+    home: { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout | undefined; complete: boolean },
     previous: ReadonlyMap<TabId, Tab>,
-    complete: boolean,
     localClosed?: ReadonlyMap<TabId, number>,
     livePatches?: Map<TabId, LocalTabPatch>,
   ): { rows: ReadonlyMap<TabId, Tab>; layout: TabLayout } {
+    const { rows, layout } = base;
+    const { rows: homeRows, layout: homeLayout, complete } = home;
     const firstHomeLayout = this.homeLayout === undefined && homeLayout !== undefined;
     const prevHomeRows = this.homeRows;
     this.homeRows = homeRows;
@@ -372,8 +348,7 @@ export class DeviceTabs {
     let homeRowArrived = false;
     for (const [tabId, rec] of this.records) {
       const homeRow = homeRows.get(tabId);
-      const inLayout = homeIds !== undefined && homeIds.has(tabId);
-      const next = settle(rec, homeRow, homeLayout, own, inLayout);
+      const next = settle(rec, homeRow, homeLayout, own, homeIds?.has(tabId) === true);
       if (!next) {
         this.records.delete(tabId);
         livePatches?.delete(tabId);
@@ -388,22 +363,22 @@ export class DeviceTabs {
       }
     }
     for (const [tabId, homeRow] of homeRows) {
-      if (
-        !this.records.has(tabId) &&
-        isOwnSaved(homeRow, own) &&
-        (!homeIds || homeIds.has(tabId))
-      ) {
+      if (!this.records.has(tabId) && isOwnSaved(homeRow, own) && (!homeIds || homeIds.has(tabId)))
         this.records.set(tabId, {
           tab: asRecordTab(homeRow),
           closed: false,
           at: homeLayout ? homeLayout.revision : 0,
         });
-      }
     }
-    if (complete && homeLayout && matchesLayout(homeRows, homeLayout)) {
+    if (
+      complete &&
+      homeIds &&
+      homeIds.size === homeRows.size &&
+      [...homeIds].every((id) => homeRows.has(id))
+    ) {
       const others = new Map<TabId, Tab>();
       for (const [id, tab] of homeRows) if (!this.records.has(id)) others.set(id, tab);
-      this.#homeList = { rows: others, layout: homeLayout };
+      this.#homeList = { rows: others, layout: homeLayout! };
     }
     if (firstHomeLayout && this.records.size) this.#pendingNotify = 2;
     else if (homeRowArrived && this.#pendingNotify < 1) this.#pendingNotify = 1;
@@ -417,40 +392,30 @@ export class DeviceTabs {
 
     const projected = new Map(rows);
     for (const id of closedIds) projected.delete(id);
-
-    let items = closedIds.size
-      ? withoutTabs(layout.items, closedIds).filter(
-          (i) => i.kind === "tab" || i.group.tabIds.length,
-        )
-      : layout.items;
+    let items = closedIds.size ? dropTabs(layout.items, closedIds) : layout.items;
     const inItems = new Set(tabLayoutIds({ items }));
-    const groups = new Map<TabId, Tab["groupId"]>();
-    let appended: TabLayout["items"][number][] | null = null;
-    for (const rec of open) {
-      const { tabId } = rec.tab;
+    let copy: TabLayout["items"][number][] | undefined;
+    for (const {
+      tab: { tabId },
+      afterTabId,
+    } of open) {
       if (inItems.has(tabId)) continue;
-      if (rec.afterTabId) {
-        if (appended) {
-          items = appended;
-          appended = null;
-        }
-        items = withTabAfter(items, tabId, rec.afterTabId);
-        groups.set(tabId, tabGroupOf({ items }, tabId));
-      } else {
-        appended ??= [...items];
-        appended.push({ kind: "tab", tabId });
-        groups.set(tabId, null);
-      }
       inItems.add(tabId);
+      if (afterTabId) copy = [...withTabAfter(copy ?? items, tabId, afterTabId)];
+      else (copy ??= [...items]).push({ kind: "tab", tabId });
     }
-    if (appended) items = appended;
+    if (copy) items = copy;
 
+    const groupOf = new Map<TabId, Tab["groupId"]>();
+    for (const item of items)
+      if (item.kind === "group")
+        for (const id of item.group.tabIds) groupOf.set(id, item.group.groupId);
     for (const rec of open) {
       const { tabId } = rec.tab;
       const base = projected.get(tabId);
       const live = livePatches?.get(tabId);
       const row = base ?? rec.tab;
-      const groupId = groups.get(tabId) ?? (base ? base.groupId : tabGroupOf({ items }, tabId));
+      const groupId = groupOf.get(tabId) ?? null;
       const next: Tab = {
         ...row,
         ...(groupId === row.groupId ? {} : { groupId }),

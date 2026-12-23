@@ -226,7 +226,7 @@ export function publishLocalTab(
   };
   if (existing) {
     tabs.updateDeviceTabs((d) =>
-      d.note(tabId, url, title, existing, pageGeneration(client, tabId), d.homeLayout),
+      d.note(tabId, url, title, existing, pageGeneration(client, tabId)),
     );
     if (
       !(Object.keys(livePatch) as (keyof typeof livePatch)[]).some(
@@ -312,9 +312,7 @@ export function reopenOnPhone(client: HostClient, tab: Tab): void {
   const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
   starting.add(tabId);
   reopened.set(tabId, gen);
-  client
-    .getSnapshot()
-    .tabs.updateDeviceTabs((d) => d.note(tabId, url, tab.title, tab, gen, d.homeLayout));
+  client.getSnapshot().tabs.updateDeviceTabs((d) => d.note(tabId, url, tab.title, tab, gen));
   void manager
     .openLocalTab({
       tabId,
@@ -703,7 +701,6 @@ export function bindLocalTabs(
             (view.title || existing.title).slice(0, 1024),
             existing,
             existing.generation ?? 1,
-            records.homeLayout,
             true,
           ),
         );
@@ -768,14 +765,7 @@ export function bindLocalTabs(
       const tab = store.get(tabId);
       if (!current() || !tab || !store.strip.pinned.includes(tabId)) return false;
       store.updateDeviceTabs((d) =>
-        d.note(
-          tabId,
-          openableUrl(tab.url),
-          tab.title,
-          tab,
-          pageGeneration(client, tabId),
-          records.homeLayout,
-        ),
+        d.note(tabId, openableUrl(tab.url), tab.title, tab, pageGeneration(client, tabId)),
       );
       store.releaseLocalTab(tabId);
       watched.get(tabId)?.();
