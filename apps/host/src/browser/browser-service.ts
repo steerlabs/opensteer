@@ -618,7 +618,7 @@ export interface BrowserSessionRepository extends Pick<
   OpensteerStore,
   | "ensureEngineSignInProfile"
   | "includedPageSession"
-  | "ownedPageTabs"
+  | "pageTabProfiles"
   | "seedPersonalBrowserProfile"
 > {
   readonly database?: TabDatabase;
@@ -2771,10 +2771,10 @@ export class BrowserService {
    * meets, so a page is never credited to a conversation whose agent is
    * refused it. The page itself is never read: a reference may outlive it.
    *
-   * A page no browser at the Home holds, such as one the sender's phone shows
-   * by itself, is only its title and address: there is nothing to use, and
-   * nothing is credited. The person's own tasks may be told of any; a connected
-   * agent's, only of one in a browser profile it is given.
+   * A page named by its tab alone is only its title and address: it is credited
+   * to no one, and opening it is checked when an agent does. The person's own
+   * tasks may be told of any; a connected agent's, only of one in a browser
+   * profile it is given.
    */
   async assertPagesIncludable(
     input: {
@@ -2787,52 +2787,39 @@ export class BrowserService {
   ): Promise<void> {
     const repository = transaction ? new OpensteerStore(transaction) : this.#repository;
     const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    const refuse = (page: BrowserPageContentPart, why: string) => {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: `This message includes the browser page "${pageLabel(page)}", which ${why}. Remove the page and send the message again.`,
+      });
+    };
+    const named: BrowserPageContentPart[] = [];
     for (const page of input.pages) {
-      const session = await repository.includedPageSession(page, input.ownerId);
-      if (session) {
-        await this.agentMayAccessSession(agent, session, repository).catch((error: unknown) => {
-          // Named by its tab, a page on a computer out of reach now is still what is asked about.
-          const away = error instanceof OpensteerError && error.code === "runner_offline";
-          if (!away || page.sessionId !== noBrowserSessionId) throw error;
-        });
+      if (page.sessionId === noBrowserSessionId) {
+        named.push(page);
         continue;
       }
-      const refused =
-        page.sessionId !== noBrowserSessionId
-          ? "you can no longer see"
-          : (await this.#mayBeToldOf(agent, page, repository, transaction))
-            ? null
-            : "this task's agent is not given";
-      if (refused !== null)
-        throw new OpensteerError({
-          code: "forbidden",
-          message: `This message includes the browser page "${pageLabel(page)}", which ${refused}. Remove the page and send the message again.`,
-        });
+      const session = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
+      if (!session) return refuse(page, "you can no longer see");
+      await this.agentMayAccessSession(agent, session, repository);
     }
-  }
-
-  async #mayBeToldOf(
-    agent: { readonly ownerId: UserId; readonly agentBindingId: string },
-    page: BrowserPageContentPart,
-    repository: Pick<BrowserSessionRepository, "resolveResourceAccess">,
-    transaction?: TabTransaction,
-  ): Promise<boolean> {
+    if (named.length === 0) return;
     const authority = await repository.resolveResourceAccess?.({
       ownerUserId: agent.ownerId,
       agentBindingId: agent.agentBindingId,
       explicitAccess: "read-write",
     });
-    const connection = authority?.execution.agentConnection;
-    if (!connection) return true;
-    const tab = await this.#workspaceTabs?.get(agent.ownerId, page.tabId, false, transaction);
-    return (
-      !!tab?.profileId &&
-      agentGrantAllows(
-        connection.grant,
-        { kind: "browser-profile", profileId: tab.profileId },
-        "read",
-      )
+    const grant = authority?.execution.agentConnection?.grant;
+    if (!grant) return;
+    const profiles = await repository.pageTabProfiles(
+      input.ownerId,
+      named.map(({ tabId }) => tabId),
     );
+    for (const page of named) {
+      const profileId = profiles.get(page.tabId);
+      if (!profileId || !agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read"))
+        return refuse(page, "this task's agent is not given");
+    }
   }
 
   /**
@@ -4743,7 +4730,7 @@ export class BrowserService {
       pages.some((page) => page.sessionId !== noBrowserSessionId)
         ? this.#repository.listBrowserSessions(ownerId)
         : [],
-      this.#repository.ownedPageTabs(
+      this.#repository.pageTabProfiles(
         ownerId,
         pages.flatMap((page) => (page.sessionId === noBrowserSessionId ? [page.tabId] : [])),
       ),

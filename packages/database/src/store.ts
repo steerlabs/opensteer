@@ -997,19 +997,11 @@ export class OpensteerStore {
   ): Promise<BrowserSessionRecord | null> {
     return browserSessionStore.includedPageSession(this.#database, page, ownerId);
   }
-  /** Which of these are the owner's page tabs, open or closed, of a profile they still have. */
-  async ownedPageTabs(ownerId: UserId, tabIds: readonly string[]): Promise<ReadonlySet<string>> {
-    if (tabIds.length === 0) return new Set();
-    const rows = await this.#database
-      .selectFrom("personalTabs")
-      .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
-      .select("personalTabs.id")
-      .where("personalTabs.ownerId", "=", ownerId)
-      .where("personalTabs.kind", "=", "page")
-      .where("personalTabs.id", "in", [...new Set(tabIds)] as TabId[])
-      .where("browserProfiles.archivedAt", "is", null)
-      .execute();
-    return new Set(rows.map(({ id }) => id));
+  pageTabProfiles(
+    ownerId: UserId,
+    tabIds: readonly TabId[],
+  ): ReturnType<typeof browserSessionStore.pageTabProfiles> {
+    return browserSessionStore.pageTabProfiles(this.#database, tabIds, ownerId);
   }
   async listBrowserSessions(
     ownerId: UserId,

@@ -6681,8 +6681,9 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     return this.getBrowserSessionForOwner(page.sessionId, ownerId);
   }
 
-  async ownedPageTabs(): Promise<ReadonlySet<string>> {
-    return new Set();
+  pageProfiles: ReadonlyMap<string, BrowserProfileId | null> = new Map();
+  async pageTabProfiles() {
+    return this.pageProfiles;
   }
 
   /** Fresh sessions belong to the personal owner; archived profiles' sessions are excluded as in Postgres. */
@@ -10440,27 +10441,14 @@ describe("a connected agent's selected grant admits the exact profile before any
   }
   const refusal = { code: "forbidden", reason: "target-unavailable" };
 
-  it("is told of a page no browser holds only when its tab is in a profile the agent is given", async () => {
-    const ownerId = createId("user");
-    const repository = new SelectedGrantRepository(ownerId);
-    const kept = createId("browserProfile");
-    repository.granted = [kept];
-    const tabs = new Map<string, BrowserProfileId | null>([
-      ["tab_kept", kept],
-      ["tab_other", createId("browserProfile")],
+  it("is told of a page named by its tab only when that is in a profile the agent is given", async () => {
+    const { ownerId, kept, withdrawn, service, repository } = await setup();
+    cleanups.push(async () => service.close());
+    repository.pageProfiles = new Map([
+      ["tab_kept", kept.id],
+      ["tab_withdrawn", withdrawn.id],
       ["tab_guest", null],
     ]);
-    const keys = generateKeyPairSync("ed25519");
-    const service = freshService({
-      keys,
-      runtime: await startFakeRuntime(keys.publicKey, "host-primary"),
-      repository,
-      tabs: {
-        get: async (_owner: UserId, tabId: string) =>
-          tabs.has(tabId) ? { profileId: tabs.get(tabId) } : null,
-      } as unknown as TabStore,
-    });
-    cleanups.push(async () => service.close());
     const include = (tabId: string) =>
       service.assertPagesIncludable({
         ownerId,
@@ -10476,13 +10464,14 @@ describe("a connected agent's selected grant admits the exact profile before any
         ],
       });
     await include("tab_kept");
-    for (const tabId of ["tab_other", "tab_guest", "tab_unknown"])
+    const others = ["tab_withdrawn", "tab_guest", "tab_unknown"];
+    for (const tabId of others)
       await expect(include(tabId), tabId).rejects.toMatchObject({ code: "forbidden" });
     // The person's own task is told of any page they name.
     vi.spyOn(repository, "resolveResourceAccess").mockImplementation(() =>
       new MemoryBrowserRepository(ownerId).resolveResourceAccess(),
     );
-    for (const tabId of ["tab_other", "tab_guest", "tab_unknown"]) await include(tabId);
+    for (const tabId of others) await include(tabId);
   });
 
   it("refuses direct browser connections to a runtime without page lineage", async () => {

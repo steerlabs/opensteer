@@ -9,8 +9,10 @@ import {
   type AgentGrant,
   type AgentGrantTarget,
   type ResourceAccessLevel,
+  type TabId,
 } from "@opensteer/core";
 import type { Kysely } from "kysely";
+import { pageTabProfiles } from "./browser-session-store.js";
 import { coveredPluginServers } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
@@ -125,23 +127,18 @@ async function placeGranted(
   part: { readonly type: string },
 ): Promise<boolean> {
   if (part.type === "browser-page") {
-    const page = part as unknown as { readonly sessionId: string; readonly tabId: string };
-    const row = await (
+    const page = part as unknown as { readonly sessionId: string; readonly tabId: TabId };
+    const profileId =
       page.sessionId === noBrowserSessionId
-        ? database
-            .selectFrom("personalTabs")
-            .select("profileId")
-            .where("kind", "=", "page")
-            .where("id", "=", page.tabId as never)
-        : database
-            .selectFrom("browserSessions")
-            .select("profileId")
-            .where("id", "=", page.sessionId as never)
-    ).executeTakeFirst();
-    return Boolean(
-      row?.profileId &&
-      agentGrantAccess(grant, { kind: "browser-profile", profileId: row.profileId }),
-    );
+        ? (await pageTabProfiles(database, [page.tabId])).get(page.tabId)
+        : (
+            await database
+              .selectFrom("browserSessions")
+              .select("profileId")
+              .where("id", "=", page.sessionId as never)
+              .executeTakeFirst()
+          )?.profileId;
+    return Boolean(profileId && agentGrantAccess(grant, { kind: "browser-profile", profileId }));
   }
   if (part.type !== "computer-app" && part.type !== "phone") return true;
   const place = part as unknown as {

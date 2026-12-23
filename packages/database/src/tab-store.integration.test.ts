@@ -1972,11 +1972,16 @@ integration("workspace tabs", () => {
     // Named by its session, as apps before this do, whatever became of the tab, and never by both.
     expect(await find("tab-gone", sessionId)).toBe(sessionId);
     expect(await find(streamed, createBrowserSessionId())).toBeNull();
+    // Whose profile a tab is in, open or closed; never another owner's, nor an archived one's.
     await tabs.close(ownerId, [own], "close-own");
-    expect(await store.ownedPageTabs(ownerId, [own, streamed, "tab-gone"])).toEqual(
-      new Set([own, streamed]),
+    const gone = TabIdSchema.parse("tab-gone");
+    expect(await store.pageTabProfiles(ownerId, [own, streamed, gone])).toEqual(
+      new Map([
+        [own, profileId],
+        [streamed, profileId],
+      ]),
     );
-    expect(await store.ownedPageTabs(createId("user"), [streamed])).toEqual(new Set());
+    expect(await store.pageTabProfiles(createId("user"), [streamed])).toEqual(new Map());
 
     // A connected agent reads the page only when its grant names the profile the tab is in.
     const part = { type: "browser-page", sessionId: noBrowserSessionId, tabId: streamed };
@@ -1987,6 +1992,15 @@ integration("workspace tabs", () => {
     });
     expect(await grantedContent(database, grant(profileId), [part])).toEqual([part]);
     expect(await grantedContent(database, grant(createId("browserProfile")), [part])).toEqual([
+      { type: "text", text: ungrantedPlaceText },
+    ]);
+    await database
+      .updateTable("browserProfiles")
+      .set({ archivedAt: new Date() })
+      .where("id", "=", profileId)
+      .execute();
+    expect(await store.pageTabProfiles(ownerId, [streamed])).toEqual(new Map());
+    expect(await grantedContent(database, grant(profileId), [part])).toEqual([
       { type: "text", text: ungrantedPlaceText },
     ]);
   });
