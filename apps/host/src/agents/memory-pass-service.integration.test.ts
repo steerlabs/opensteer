@@ -1,9 +1,11 @@
+import { AsyncResource } from "node:async_hooks";
 import { personTaskReader } from "@opensteer/database";
 import { OpensteerError } from "@opensteer/core";
 import { sql } from "kysely";
 import {
   createId,
   ThreadAccessModeSchema,
+  type CommandId,
   type HarnessInstanceId,
   type MessageId,
   type RunId,
@@ -16,6 +18,7 @@ import {
   completeDeploymentAdoption,
   createDatabase,
   createMemoryPass,
+  environmentsToWake,
   needsYouPage,
   recordLeaseRenewed,
   recordTransferCompleted,
@@ -50,6 +53,7 @@ import {
 } from "@opensteer/triggers";
 import { expect, vi } from "vitest";
 import { MemoryPassService, memoryPassWaitingReason } from "./memory-pass-service.js";
+import { TriggerScheduleLoop } from "../triggers/trigger-service.js";
 import { memoryPassScript } from "./memory-pass-script.js";
 import { initializePersonalState } from "../runtime/personal-state.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
@@ -971,6 +975,65 @@ describeStore("managed memory passes", (it) => {
     expect((await role(f, base.userId)).revision.id).toBe(current.revision.id);
   });
 
+  it("fires its schedules after the time limit they were made under is over", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "limit-over");
+    const s = service(f);
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const armed: (() => void)[] = [];
+    const queued: Trigger["id"][] = [];
+    const onError = vi.fn();
+    const loop = new TriggerScheduleLoop({
+      onChanged: vi.fn(),
+      onError,
+      onOccurrenceQueued: ({ triggerId }) => queued.push(triggerId),
+      store: f.triggers,
+      // A real timer runs in the context it was set in; this one does too, when the test says so.
+      clock: {
+        now: Date.now,
+        schedule: (callback) => {
+          const fire = AsyncResource.bind(callback);
+          armed.push(fire);
+          return () => armed.splice(armed.indexOf(fire), 1);
+        },
+      },
+    });
+    const pass = Promise.withResolvers<void>();
+    const unobserve = f.observePersonalReactions({
+      notice: () => undefined,
+      reaction: (reaction) => {
+        if (reaction.type !== "triggerSchedulesChanged") return;
+        loop.wake();
+        pass.resolve();
+      },
+    });
+    try {
+      s.instance.wake();
+      await s.instance.idle();
+      await pass.promise;
+      await vi.waitFor(() => expect(armed).toHaveLength(1));
+      expect(s.instance.settled).toBe(true);
+      const light = (await role(f, base.userId)).trigger;
+      unobserve();
+      limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      await f.database
+        .updateTable("triggers")
+        .set({ nextFireAt: new Date() })
+        .where("id", "=", light.id)
+        .execute();
+      armed.shift()!();
+      await vi.waitFor(() => expect(armed).toHaveLength(1));
+      expect(onError).not.toHaveBeenCalled();
+      expect(queued).toEqual([light.id]);
+    } finally {
+      timeout.mockRestore();
+      unobserve();
+      await loop.close();
+      await s.instance.close();
+    }
+  });
   it("creates exactly one atomic pair under concurrent provisioning in the personal agent home, and never recreates paused/Done identities", async ({
     storeFixture: f,
   }) => {
@@ -2873,14 +2936,14 @@ describeStore("managed memory passes", (it) => {
   });
 
   it.for([
-    ["missing account", 0, "personal", true],
-    ["missing account on self-host", 0, "local", false],
-    ["missing account on a legacy Home", 0, "legacy", false],
-    ["transient model error", 1, "personal", false],
-    ["repeated model error", 2, "personal", true],
+    ["a missing account", 0, "managed", true],
+    ["a missing account on self-host", 0, "local", false],
+    ["a model error", 1, "managed", true],
+    ["repeated model errors", 2, "managed", true],
+    ["a model error on self-host", 1, "local", false],
   ] as const)(
-    "delays only quiet managed retries after %s",
-    async ([, failures, target, defer], { storeFixture: f }) => {
+    "starts no quiet light pass on a computer that sleeps for two hours after %s",
+    async ([, failures, target, quiet], { storeFixture: f }) => {
       const base = await fixture(f, "managed-retries");
       const s = service(f);
       await s.instance.ensureForPersonal();
@@ -2901,28 +2964,27 @@ describeStore("managed memory passes", (it) => {
         }
       }
       await completeRunningTicks(f, base, light);
-      const managed =
-        target === "local"
-          ? f.triggers
-          : new TriggerStore(f.database, {
-              skipQuietLightSchedules: true,
-              deferQuietMemoryRetries: target === "personal",
-            });
+      const store =
+        target === "local" ? f.triggers : new TriggerStore(f.database, { computerSleeps: true });
       const claim = async (at: Date) => {
         await f.database
           .updateTable("triggers")
           .set({ nextFireAt: at })
           .where("id", "=", light.id)
           .execute();
-        const result = await managed.claimDueSchedules(at);
+        const result = await store.claimDueSchedules(at);
         expect(result.failures).toEqual([]);
         return result.occurrences.filter((o) => o.triggerId === light.id);
       };
+      // The person asked for one more and canceled it before it began: that is no start.
+      const person = { actorThreadId: null, ownerId: base.userId, triggerId: light.id };
+      await store.enqueueManual(person);
+      await store.cancelPendingOccurrences(base.userId, person);
       const now = new Date();
-      expect(await claim(now)).toHaveLength(defer ? 0 : 1);
-      if (!defer) return;
+      expect(await claim(now)).toHaveLength(quiet ? 0 : 1);
+      if (!quiet) return;
       if (failures === 0) {
-        // The Home retries at a bounded interval even if personal tasks are quiet.
+        // The Home tries again at a bounded interval even if personal tasks are quiet.
         expect(await claim(new Date(now.getTime() + 2 * 60 * 60 * 1000))).toHaveLength(1);
       } else {
         const task = await f.startRunFixture("new-after-failure");
@@ -2932,16 +2994,13 @@ describeStore("managed memory passes", (it) => {
     },
   );
 
-  it("keeps all unread work through a quiet retry delay and releases it on new activity", async ({
+  it("keeps all unread work through a failed pass and reads it on new activity", async ({
     storeFixture: f,
   }) => {
     const base = await fixture(f, "managed-retry-history");
     await service(f).instance.ensureForPersonal();
     const { trigger: light } = await role(f, base.userId);
-    const managed = new TriggerStore(f.database, {
-      skipQuietLightSchedules: true,
-      deferQuietMemoryRetries: true,
-    });
+    const managed = new TriggerStore(f.database, { computerSleeps: true });
     const baseline = await wake(
       f,
       light,
@@ -2950,10 +3009,8 @@ describeStore("managed memory passes", (it) => {
     );
     await finish(f, baseline.run!, "completed");
     await delivered(f, base, base.thread.id, "before-retry");
-    for (const key of ["failure", "retry"]) {
-      const attempt = await wake(f, light, (await tick(f, base, light)).occurrence.id, key);
-      await finish(f, attempt.run!, "failed");
-    }
+    const attempt = await wake(f, light, (await tick(f, base, light)).occurrence.id, "failure");
+    await finish(f, attempt.run!, "failed");
     await completeRunningTicks(f, base, light);
     const due = async () => {
       const now = new Date();
@@ -2983,7 +3040,7 @@ describeStore("managed memory passes", (it) => {
     expect(text).toContain(`taskId ${base.thread.id}, 2 new messages`);
   });
 
-  it("advances a quiet managed timer without starting a Runner and keeps source checks and nightly work", async ({
+  it("queues a quiet light pass and the nightly pass for when the computer is awake, and wakes it for neither", async ({
     storeFixture: f,
   }) => {
     const base = await fixture(f, "managed-quiet");
@@ -2995,7 +3052,7 @@ describeStore("managed memory passes", (it) => {
     const firstWake = await wake(f, light, first.occurrence.id, "initial-wake");
     await finish(f, firstWake.run!, "completed");
     await completeRunningTicks(f, base, light);
-    const managed = new TriggerStore(f.database, { skipQuietLightSchedules: true });
+    const managed = new TriggerStore(f.database, { computerSleeps: true });
     const due = (trigger: Trigger, now: Date) =>
       f.database
         .updateTable("triggers")
@@ -3028,6 +3085,140 @@ describeStore("managed memory passes", (it) => {
     expect(check.occurrences.map((occurrence) => occurrence.triggerId).sort()).toEqual(
       [light.id, nightly.id].sort(),
     );
+    expect(
+      await environmentsToWake(
+        f.database,
+        check.occurrences.map(({ commandId }) => commandId),
+      ),
+    ).toEqual([]);
+    // Another night asleep queues no second pass behind the first.
+    const nextNight = new Date(later.getTime() + 24 * 60 * 60 * 1000);
+    await due(nightly, nextNight);
+    expect((await managed.claimDueSchedules(nextNight)).occurrences).toEqual([]);
+  });
+
+  it.for([true, false])(
+    "lets the person run a pass that waits for a sleeping computer (computer sleeps %s)",
+    async (sleeps, { storeFixture: f }) => {
+      const base = await fixture(f, "run-a-waiting-pass");
+      await service(f).instance.ensureForPersonal();
+      const nightly = (await role(f, base.userId, "memory-nightly")).trigger;
+      const triggers = new TriggerStore(f.database, { computerSleeps: sleeps });
+      const queue = async () => {
+        const now = new Date(nextTickAt++);
+        await f.database
+          .updateTable("triggers")
+          .set({ nextFireAt: now })
+          .where("id", "=", nightly.id)
+          .execute();
+        const [waiting] = (await triggers.claimDueSchedules(now)).occurrences;
+        return waiting!;
+      };
+      const waiting = await queue();
+      expect(await environmentsToWake(f.database, [waiting.commandId])).toEqual([]);
+      const run = (idempotencyKey: string) =>
+        triggers.enqueueManual({
+          actorThreadId: null,
+          idempotencyKey,
+          ownerId: base.userId,
+          triggerId: nightly.id,
+        });
+      const inProgress = { message: "This automation already has a firing in progress." };
+      if (!sleeps) {
+        // On a Mac nothing waits for a wake: a queued pass is about to start, as before.
+        await expect(run("run-now")).rejects.toMatchObject(inProgress);
+        return;
+      }
+      // The pass that waited is the person's now, and wakes the computer.
+      const taken = await run("run-now");
+      expect(taken).toMatchObject({
+        id: waiting.id,
+        commandId: waiting.commandId,
+        status: "pending",
+        event: { id: waiting.id, payload: null, source: { kind: "manual" } },
+      });
+      expect(await environmentsToWake(f.database, [taken.commandId])).toEqual([base.environmentId]);
+      // Asked again it is the same pass, and theirs is in progress like any other they start.
+      expect((await run("run-now")).id).toBe(waiting.id);
+      await expect(run("run-again")).rejects.toMatchObject(inProgress);
+      const firings = () =>
+        f.database
+          .selectFrom("triggerOccurrences")
+          .select("id")
+          .where("triggerId", "=", nightly.id)
+          .execute();
+      expect(await firings()).toEqual([{ id: waiting.id }]);
+
+      // One already on its way to the computer is not waiting any more.
+      await triggers.cancelPendingOccurrences(base.userId, {
+        actorThreadId: null,
+        triggerId: nightly.id,
+      });
+      const leaving = await queue();
+      await f.store.claimCommand(leaving.commandId, "claim-leaving");
+      await expect(run("too-late")).rejects.toMatchObject(inProgress);
+    },
+  );
+
+  it("wakes the computer for a pass the person ran and all other work, never for a scheduled pass", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "who-wakes");
+    await service(f).instance.ensureForPersonal();
+    const light = (await role(f, base.userId, "memory-light")).trigger;
+    const nightly = (await role(f, base.userId, "memory-nightly")).trigger;
+    const wakes = (...commands: CommandId[]) => environmentsToWake(f.database, commands);
+    // A scheduled pass's Run waits as its program did, also when its Runner is lost first.
+    const scheduled = await wake(
+      f,
+      light,
+      (await tick(f, base, light)).occurrence.id,
+      "scheduled-pass",
+    );
+    expect(await wakes(scheduled.command!.id)).toEqual([]);
+    const manual = await f.triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: base.userId,
+      triggerId: nightly.id,
+    });
+    expect(await wakes(manual.commandId)).toEqual([base.environmentId]);
+    const written = await f.enqueueHumanTrigger({
+      content: [{ type: "text", text: "Remember the dinner" }],
+      idempotencyKey: "person-writes-to-a-pass",
+      requestedBy: base.userId,
+      threadId: nightly.anchorThreadId,
+    });
+    expect(await wakes(written.command!.id)).toEqual([base.environmentId]);
+    const ordinary = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: base.thread.id,
+      createdBy: base.userId,
+      idempotencyKey: "ordinary-schedule",
+      name: "Ordinary",
+      script: { interpreter: null, text: "process.exit(0);" },
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "0 3 * * *", timezone: "UTC" },
+      },
+    });
+    const now = new Date();
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: now })
+      .where("id", "=", ordinary.trigger.id)
+      .execute();
+    const [fired] = (await f.triggers.claimDueSchedules(now)).occurrences.filter(
+      ({ triggerId }) => triggerId === ordinary.trigger.id,
+    );
+    expect(await wakes(fired!.commandId)).toEqual([base.environmentId]);
+    const task = await f.enqueueHumanTrigger({
+      content: [{ type: "text", text: "Continue" }],
+      idempotencyKey: "person-task",
+      requestedBy: base.userId,
+      threadId: base.thread.id,
+    });
+    expect(await wakes(task.command!.id)).toEqual([base.environmentId]);
+    expect(await wakes(scheduled.command!.id, task.command!.id)).toEqual([base.environmentId]);
   });
 
   it("dispatches a managed light pass as soon as a private task changes", async ({
@@ -3049,7 +3240,7 @@ describeStore("managed memory passes", (it) => {
       .where("id", "=", light.id)
       .execute();
     const claim = await new TriggerStore(f.database, {
-      skipQuietLightSchedules: true,
+      computerSleeps: true,
     }).claimDueSchedules(now);
     expect(claim.failures).toEqual([]);
     expect(claim.occurrences.map((o) => o.triggerId)).toContain(light.id);

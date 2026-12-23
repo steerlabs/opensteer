@@ -1,3 +1,5 @@
+import { ExitControlSchema } from "@opensteer/protocol";
+import type { BrowserExitService } from "../browser-exit/exit-service.js";
 import { workerCleanupTimeoutMs } from "../computer-use/worker-drain.js";
 import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-use-worker.js";
 import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
@@ -149,6 +151,8 @@ const stillRunningMessage =
 export class LocalRunnerNeverEnrolledError extends Error {}
 
 const WorkerMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("runner.worker.exit-control"), control: ExitControlSchema }),
+  z.strictObject({ type: z.literal("runner.worker.exit-ready"), connected: z.boolean() }),
   z.strictObject({
     environmentId: EnvironmentIdSchema.nullable(),
     runnerId: RunnerIdSchema,
@@ -274,6 +278,7 @@ export interface LocalRunnerServiceDependencies {
   readonly agentsStoppedSince?: () => string | null;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
+  readonly browserExit?: BrowserExitService;
 }
 
 interface RunnerSlot {
@@ -409,6 +414,7 @@ export class LocalRunnerService {
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
   readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
+  readonly #browserExit: BrowserExitService | undefined;
 
   constructor(config: DesktopConfiguration, dependencies: LocalRunnerServiceDependencies) {
     this.#log =
@@ -466,6 +472,7 @@ export class LocalRunnerService {
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
     this.#onFinishingSignIn = dependencies.onFinishingSignIn;
+    this.#browserExit = dependencies.browserExit;
     this.#unsubscribeTargets = this.#targets.subscribe(() => void this.reconcile());
   }
 
@@ -1410,6 +1417,7 @@ export class LocalRunnerService {
     const slot = this.#slot(deploymentId);
     if (this.#fenced.has(deploymentId)) this.#disableIntent(slot);
     this.#fence(deploymentId);
+    await this.#browserExit?.removeForHome(deploymentId).catch(() => undefined);
     await this.#setupIssuances.run(() => this.#prepareLeave(deploymentId));
     await this.#refreshLeaveRoute(deploymentId);
     await this.#finishObligation(deploymentId);
@@ -2387,6 +2395,28 @@ export class LocalRunnerService {
                 this.#emit();
                 return;
               }
+              if (parsed.data.type === "runner.worker.exit-ready") {
+                if (parsed.data.connected)
+                  this.#browserExit?.connect(
+                    target.deploymentId,
+                    (report) => {
+                      if (slot.child === child && slot.state !== "stopping")
+                        child.postMessage({ type: "runner.worker.exit-report", report });
+                    },
+                    {
+                      owned: target.source.kind === "account",
+                      ...(target.name ? { name: target.name } : {}),
+                    },
+                  );
+                else void this.#browserExit?.disconnect(target.deploymentId).catch(() => undefined);
+                return;
+              }
+              if (parsed.data.type === "runner.worker.exit-control") {
+                await this.#browserExit
+                  ?.control(target.deploymentId, parsed.data.control)
+                  .catch(() => undefined);
+                return;
+              }
               const messageGeneration = ++statusGeneration;
               switch (parsed.data.type) {
                 case "runner.worker.connected": {
@@ -2501,6 +2531,9 @@ export class LocalRunnerService {
                   this.#emit();
                   break;
                 case "runner.worker.revoked": {
+                  void this.#browserExit
+                    ?.disconnect(target.deploymentId, true)
+                    .catch(() => undefined);
                   if (slot.child !== child) return;
                   // The web revokes at the Host first and calls this app second.
                   // Either order ends here, so a removal that never reached this
@@ -2532,6 +2565,8 @@ export class LocalRunnerService {
             })().catch(fail);
           });
           child.on("exit", (code) => {
+            if (slot.child === child)
+              void this.#browserExit?.disconnect(target.deploymentId).catch(() => undefined);
             if (slot.child !== child || tearingDown) return;
             if (!startupSettled) {
               fail(new Error(`The Runner stopped before it was ready (exit ${code}).`));
@@ -2559,12 +2594,15 @@ export class LocalRunnerService {
           });
           // Credentials and typed startup config are the first message the worker
           // receives, after its entire lifecycle (including failure cleanup) has an owner.
-          child.postMessage(
-            runnerWorkerSecretsMessage(
+          child.postMessage({
+            ...runnerWorkerSecretsMessage(
               workerSecrets,
               stoppedSince !== undefined ? { agentsStoppedSince: stoppedSince } : undefined,
             ),
-          );
+            ...(this.#browserExit && !slot.confirmationOnly && target.source.kind === "account"
+              ? { browserExit: true }
+              : {}),
+          });
           if (!this.#intentIsCurrent(slot, intentGeneration)) {
             cancel();
             return;
@@ -2777,6 +2815,7 @@ export class LocalRunnerService {
     }
     await slot.browserShutdown;
     await slot.computerUseShutdown;
+    await this.#browserExit?.removeForHome(deploymentId).catch(() => undefined);
     await this.#profileErasure.erase(deploymentId, slot.browserHeld ? "held" : "stopped");
     await this.#erasePasswords?.();
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });

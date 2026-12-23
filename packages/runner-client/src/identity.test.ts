@@ -267,6 +267,24 @@ describe("Runner identity", () => {
       }),
     ).rejects.toThrow(/did not advance/);
   });
+
+  it("refuses a zero-byte identity file without replacing it and yields one identity under concurrent starts", async () => {
+    const emptyDirectory = await temporaryDirectory();
+    const emptyPath = join(emptyDirectory, "identity.json");
+    await writeFile(emptyPath, "", { mode: 0o600 });
+    await expect(
+      new FileRunnerIdentityStore({ dataDirectory: emptyDirectory }).loadOrCreate(),
+    ).rejects.toThrow(/invalid JSON/u);
+    expect(await readFile(emptyPath, "utf8")).toBe("");
+
+    const raceDirectory = await temporaryDirectory();
+    const [first, second] = await Promise.all([
+      new FileRunnerIdentityStore({ dataDirectory: raceDirectory }).loadOrCreate(),
+      new FileRunnerIdentityStore({ dataDirectory: raceDirectory }).loadOrCreate(),
+    ]);
+    expect(second.runnerId).toBe(first.runnerId);
+    expect(second.publicKeyPem).toBe(first.publicKeyPem);
+  });
 });
 
 /**

@@ -1,6 +1,19 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { rejectDuplicateCredentialHeaders } from "../identity/request-credential-headers.js";
 import { normalizeHostError } from "./http-errors.js";
+
+function closeRefusedUpgradeSocket(socket: Duplex): void {
+  if (socket.destroyed) return;
+  socket.on("error", () => undefined);
+  if (socket.writableFinished) {
+    socket.destroy();
+    return;
+  }
+  socket.once("finish", () => socket.destroy());
+  socket.end();
+}
 
 /**
  * The request boundary every Host shares, whatever its kind.
@@ -9,13 +22,25 @@ import { normalizeHostError } from "./http-errors.js";
  * keeps Fastify's default error handler, which echoes exception messages.
  */
 export function installHostHttpBoundary(app: FastifyInstance): void {
+  // Node detaches a TCP socket from its HTTP parser on `upgrade`. When a hook or route
+  // refuses an upgrade through Fastify, the socket cannot carry a second HTTP request:
+  // mark the refusal `Connection: close` and end the socket so proxies do not pool it.
+  const upgradeSockets = new WeakMap<IncomingMessage, Duplex>();
+  app.server.on("upgrade", (request: IncomingMessage, socket: Duplex) => {
+    upgradeSockets.set(request, socket);
+  });
+
   app.addHook("onRequest", async (request) => {
     if (!request.url.startsWith("/v1/rpc/")) await rejectDuplicateCredentialHeaders(request);
   });
   // No response of the Home renders inside a frame, its API, its errors and its pages alike (D2):
   // independent of every browser's gate, an agent's page cannot hold the Home in a frame. A
   // response that names who may frame it (an app the Home frames itself) keeps that policy.
-  app.addHook("onSend", async (_request, reply, payload) => {
+  app.addHook("onSend", async (request, reply, payload) => {
+    if (upgradeSockets.has(request.raw)) {
+      void reply.header("connection", "close");
+      reply.raw.shouldKeepAlive = false;
+    }
     const declared = reply.getHeader("content-security-policy");
     const policy = Array.isArray(declared)
       ? declared.join(", ")
@@ -29,6 +54,12 @@ export function installHostHttpBoundary(app: FastifyInstance): void {
     );
     if (!reply.hasHeader("x-frame-options")) void reply.header("x-frame-options", "DENY");
     return payload;
+  });
+  app.addHook("onResponse", async (request) => {
+    const socket = upgradeSockets.get(request.raw);
+    if (!socket) return;
+    upgradeSockets.delete(request.raw);
+    closeRefusedUpgradeSocket(socket);
   });
   app.setErrorHandler((error, request, reply) => {
     const normalized = normalizeHostError(error);

@@ -159,3 +159,21 @@ describe("PowerKeepAwakeService", () => {
     service.dispose();
   });
 });
+
+it("combines a transient exit lease with AC power without changing the preference", async () => {
+  const env = createFakePowerEnv();
+  const service = new PowerKeepAwakeService(env);
+  service.setExitCarrying(true);
+  expect(service.holding).toBe(true);
+  expect(service.enabled).toBe(false);
+  env.emit("on-battery");
+  expect(service.holding).toBe(false);
+  env.emit("on-ac");
+  await service.setEnabled(true);
+  service.setExitCarrying(false);
+  expect(env.starts()).toBe(2);
+  expect(service.holding).toBe(true);
+  await service.setEnabled(false);
+  expect(service.holding).toBe(false);
+  service.dispose();
+});

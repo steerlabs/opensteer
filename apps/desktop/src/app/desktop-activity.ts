@@ -113,6 +113,8 @@ export interface DesktopActivityOptions {
     readonly browserTabs: number;
     /** Runs the Device Runners here are working on. */
     readonly runs?: number;
+    /** True while this Mac is carrying Cloud Browser traffic as an exit. */
+    readonly browserExitCarrying?: boolean;
   };
 }
 
@@ -185,6 +187,7 @@ export class DesktopActivity {
           ? "A Device on this Mac is running a task"
           : `Devices on this Mac are running ${local.runs} tasks`,
       );
+    if (local.browserExitCarrying) lines.push("This Mac is carrying Cloud Browser traffic");
     return {
       known,
       hostsHome: hosted !== null,

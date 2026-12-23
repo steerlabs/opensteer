@@ -26,6 +26,7 @@ import {
   isTransactionConflict,
   withDatabaseTransaction,
 } from "./connection.js";
+import { withoutDatabaseOperationSignal } from "./operation-budget.js";
 import {
   inheritExecutionClock,
   isOfflineSettlement,
@@ -313,7 +314,9 @@ function notify(
     }
   };
   try {
-    const pending = callback();
+    // What a commit wakes is work of its own: it must not keep the committer's time limit, which a
+    // loop's timer would otherwise carry into every later pass, long after the limit ran out.
+    const pending = withoutDatabaseOperationSignal(callback);
     if (pending) void pending.catch(onFailure);
   } catch (error) {
     onFailure(error);

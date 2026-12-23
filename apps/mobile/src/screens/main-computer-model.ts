@@ -11,8 +11,10 @@ export function mainComputerRows(input: {
   readonly computer: NativeSettingsRow;
   readonly onChange: () => void;
   readonly onStop: () => void;
+  readonly onResume?: (id: string) => void;
 }): readonly NativeSettingsRow[] {
   const hold = mainComputerHold(input.status);
+  const restoreId = hold?.kind === "paused" ? hold.restoreId : undefined;
   if (hold?.kind === "paused")
     return [
       {
@@ -22,6 +24,16 @@ export function mainComputerRows(input: {
         label: hold.title,
         detail: hold.detail,
       },
+      ...(restoreId && input.onResume
+        ? [
+            {
+              key: "main-resume",
+              kind: "button" as const,
+              label: "Resume",
+              onPress: () => input.onResume?.(restoreId),
+            },
+          ]
+        : []),
     ];
   if (hold?.kind === "moving")
     return [
