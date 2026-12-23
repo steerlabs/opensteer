@@ -13,11 +13,15 @@ const native = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "26" },
   StyleSheet: { create: (styles: object) => styles },
-  View: ({ children, style }: { children: ReactNode; style: ViewStyle[] }) => (
-    <div data-surface="opaque" data-style={JSON.stringify(Object.assign({}, ...style))}>
-      {children}
-    </div>
-  ),
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    View: ({ children, style }: { children: ReactNode; style: ViewStyle[] }) => (
+      <div data-surface="opaque" data-style={JSON.stringify(Object.assign({}, ...style))}>
+        {children}
+      </div>
+    ),
+  },
 }));
 vi.mock("expo-glass-effect", () => ({
   GlassView: ({ children }: { children: ReactNode }) => <div data-surface="glass">{children}</div>,

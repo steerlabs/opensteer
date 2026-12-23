@@ -1,6 +1,7 @@
 import { GlassView, isGlassEffectAPIAvailable, isLiquidGlassAvailable } from "expo-glass-effect";
 import type { ReactNode } from "react";
-import { StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
+import { StyleSheet, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
+import Animated, { type CSSTransitionProperties } from "react-native-reanimated";
 import { material, radius } from "../theme.js";
 
 /**
@@ -58,10 +59,11 @@ export function GlassSurface(props: {
   }
 
   return (
-    <View
+    <Animated.View
       onLayout={props.onLayout}
       style={[
         styles.fallback,
+        turning,
         { borderRadius: corner },
         props.style,
         // Callers may lay out chrome, but cannot make its ground translucent.
@@ -69,7 +71,7 @@ export function GlassSurface(props: {
       ]}
     >
       {props.children}
-    </View>
+    </Animated.View>
   );
 }
 
@@ -93,6 +95,12 @@ export function useLiquidGlass(): boolean {
   liquidGlass ??= isLiquidGlassAvailable() && isGlassEffectAPIAvailable();
   return liquidGlass;
 }
+
+/** The stand-in's scheme turns as real glass's does, in a crossfade. */
+const turning: CSSTransitionProperties = {
+  transitionDuration: 180,
+  transitionProperty: ["backgroundColor", "borderColor"],
+};
 
 const styles = StyleSheet.create({
   fallback: { ...material.float, overflow: "hidden" },

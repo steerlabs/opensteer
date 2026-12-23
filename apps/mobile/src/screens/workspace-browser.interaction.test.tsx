@@ -5646,7 +5646,7 @@ describe("a page this phone draws itself", () => {
       focusedRenders: state.renders.placeAgentsHook - state.renders.rankedPlaceAgentsHook,
     };
     expect(host.getSnapshot().tabs.get(tabId)).toBe(listed);
-    // Focused, BrowserTab, BrowserPage, PlaceAgentPill, AddressCapsule, BrowserErrorPage: 0 re-renders.
+    // Focused, BrowserTab, BrowserPage, ToolbarDock, AddressCapsule, BrowserErrorPage: 0 re-renders.
     expect(after.focusedRenders - before.focusedRenders).toBe(0);
     expect(after.localRenders - before.localRenders).toBe(0);
     expect(after.tabChromeHook - before.tabChromeHook).toBe(0);

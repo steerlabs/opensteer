@@ -1337,8 +1337,9 @@ function PlaceHeader(
 }
 
 /**
- * The Tabs button on a tab's own bar, drawn as the tab dock draws it. Its name alone says how many
- * tabs the list it opens shows (`useListedTabCount`), read here so the tab redraws nothing for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
+ * The Tabs button on a tab's own bar, drawn as the tab dock draws it. Its name alone says how
+ * many tabs the list it opens shows (`useListedTabCount`), read here so the tab redraws nothing
+ * for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
  */
 const PlaceTabsButton = memo(function PlaceTabsButton(props: {
   readonly beside: boolean;

@@ -124,7 +124,7 @@ export function leadPlaceStanding(ranked: RankedPlaceAgents): "acting" | "needs-
   return null;
 }
 
-/** Compact standing for a tab, sharing the same ranking as `PlaceAgentPill`. */
+/** Compact standing for a tab, sharing the same ranking as the chat button. */
 export function usePlaceStanding(
   hostClient: HostClient,
   tabId: string | null,
