@@ -24,6 +24,8 @@ export type GlassShape = "capsule" | "rounded";
 
 export function GlassSurface(props: {
   readonly children: ReactNode;
+  /** The opaque colour that stands in for glass over a page: everything else has the app's own. */
+  readonly ground?: string;
   /** Glass that deforms under a touch. Only for chrome a finger acts on. */
   readonly interactive?: boolean;
   readonly onLayout?: ViewProps["onLayout"];
@@ -67,7 +69,8 @@ export function GlassSurface(props: {
         { borderRadius: corner },
         props.style,
         // Callers may lay out chrome, but cannot make its ground translucent.
-        scheme === "light" ? styles.light : { backgroundColor: material.float.backgroundColor },
+        { backgroundColor: props.ground ?? material.float.backgroundColor },
+        scheme === "light" ? styles.lightRim : null,
       ]}
     >
       {props.children}
@@ -96,13 +99,13 @@ export function useLiquidGlass(): boolean {
   return liquidGlass;
 }
 
-/** The stand-in's scheme turns as real glass's does, in a crossfade. */
+/** The stand-in turns as real glass does, in a crossfade, each half of it (`PageToneProvider`). */
 const turning: CSSTransitionProperties = {
-  transitionDuration: 180,
+  transitionDuration: 90,
   transitionProperty: ["backgroundColor", "borderColor"],
 };
 
 const styles = StyleSheet.create({
   fallback: { ...material.float, overflow: "hidden" },
-  light: { backgroundColor: "#f7f6f4", borderColor: "rgba(0, 0, 0, 0.1)" },
+  lightRim: { borderColor: "rgba(0, 0, 0, 0.1)" },
 });

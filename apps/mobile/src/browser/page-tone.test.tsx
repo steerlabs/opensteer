@@ -1,29 +1,15 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-const motion = vi.hoisted(() => ({ finish: [] as (() => void)[], to: 1 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", select: () => undefined },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 0.33 },
-}));
-vi.mock("react-native-reanimated", () => ({
-  default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
-  useAnimatedStyle: () => ({}),
-  useSharedValue: (value: number) => ({ value }),
-  withTiming: (value: number, _timing: object, done?: (finished: boolean) => void) => {
-    motion.to = value;
-    if (done) motion.finish.push(() => done(true));
-    return value;
-  },
-}));
-vi.mock("react-native-worklets", () => ({
-  // What crosses between the threads is a copy.
-  scheduleOnRN: (run: (value: unknown) => void, value: unknown) => run(structuredClone(value)),
+  View: () => null,
 }));
 
-const { darkTone, lightTone, PageToneProvider, toneOver, usePageTone } =
+const { darkTone, halfwayGround, lightTone, PageToneProvider, toneOver, usePageTone } =
   await import("./page-tone.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -45,6 +31,9 @@ it("draws words at 4.5:1 and marks at 3:1 in both tones", () => {
     for (const mark of [tone.loading, ...Object.values(tone.standing)])
       expect(contrast(mark, tone.ground)).toBeGreaterThanOrEqual(3);
   }
+  // Halfway through a turn the old marks stand on this ground, and the new ones after them.
+  for (const tone of [darkTone, lightTone])
+    expect(contrast(tone.mark, halfwayGround)).toBeGreaterThanOrEqual(4);
 });
 
 it("follows the page's colour, and stays dark where there is none to follow", () => {
@@ -53,10 +42,12 @@ it("follows the page's colour, and stays dark where there is none to follow", ()
   for (const unknown of [null, "", "white", "#fff"]) expect(toneOver(unknown)).toBe(darkTone);
 });
 
-it("turns only once its marks have faded, and never at first", () => {
+it("never takes the marks away: they change halfway, on a ground both read on", () => {
+  vi.useFakeTimers();
   const seen: string[] = [];
   const Probe = () => {
-    seen.push(usePageTone().scheme);
+    const { ground, mark } = usePageTone();
+    seen.push(`${mark} on ${ground}`);
     return null;
   };
   const root = createRoot(document.createElement("div"));
@@ -68,14 +59,45 @@ it("turns only once its marks have faded, and never at first", () => {
         </PageToneProvider>,
       ),
     );
-  draw(lightTone);
-  expect(seen).toEqual(["light"]);
-  draw(darkTone);
-  expect(seen.at(-1)).toBe("light");
-  act(() => motion.finish.splice(0).forEach((finish) => finish()));
-  expect(seen.at(-1)).toBe("dark");
-  // And its marks come back.
-  expect(motion.to).toBe(1);
-  expect(motion.finish).toEqual([]);
-  act(() => root.unmount());
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  const light = `${lightTone.mark} on ${lightTone.ground}`;
+  const dark = `${darkTone.mark} on ${darkTone.ground}`;
+  try {
+    draw(lightTone);
+    expect(seen).toEqual([light]);
+    draw(darkTone);
+    expect(seen.at(-1)).toBe(`${lightTone.mark} on ${halfwayGround}`);
+    wait(100);
+    expect(seen.at(-1)).toBe(`${darkTone.mark} on ${halfwayGround}`);
+    wait(50);
+    expect(seen.at(-1)).toBe(dark);
+
+    // A page that flashes: the bar stands until its rest is over, then turns once.
+    seen.length = 0;
+    for (let flash = 0; flash < 6; flash += 1) {
+      draw(flash % 2 === 0 ? lightTone : darkTone);
+      wait(60);
+    }
+    draw(lightTone);
+    expect(new Set(seen)).toEqual(new Set([dark]));
+    wait(140);
+    expect(seen.at(-1)).toBe(`${darkTone.mark} on ${halfwayGround}`);
+    // Back again before it is halfway: it ends where the page is, its marks never changed.
+    draw(darkTone);
+    wait(150);
+    expect(seen.at(-1)).toBe(dark);
+    expect(seen.some((drawn) => drawn.startsWith(lightTone.mark))).toBe(false);
+    wait(5000);
+    expect(seen.at(-1)).toBe(dark);
+
+    // Long since rested, it turns at once.
+    draw(lightTone);
+    expect(seen.at(-1)).toBe(`${darkTone.mark} on ${halfwayGround}`);
+    wait(150);
+    expect(seen.at(-1)).toBe(light);
+  } finally {
+    act(() => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  }
 });

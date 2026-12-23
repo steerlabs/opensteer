@@ -39,7 +39,7 @@ import {
   type CapsuleTarget,
 } from "./bar-collapse.js";
 import type { PlaceStanding } from "./place-agents.js";
-import { StandingMark, ToneMarks, usePageTone } from "./page-tone.js";
+import { StandingMark, usePageTone } from "./page-tone.js";
 
 /**
  * A bar floating over a page on this phone, shrunk by `progress` (0 to 1) as the page is read:
@@ -115,16 +115,19 @@ export function ToolbarGroup(props: {
   const tone = usePageTone();
   const group = (
     <GlassSurface
+      ground={tone.ground}
       interactive
       scheme={tone.scheme}
       shape="capsule"
       style={props.axis === "vertical" ? [styles.railGroup, { borderColor: tone.rim }] : null}
       tint={tone.glass}
     >
-      <View accessibilityLabel={props.accessibilityLabel} accessibilityRole="toolbar">
-        <ToneMarks style={props.axis === "vertical" ? null : styles.row}>
-          <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>
-        </ToneMarks>
+      <View
+        accessibilityLabel={props.accessibilityLabel}
+        accessibilityRole="toolbar"
+        style={props.axis === "vertical" ? null : styles.row}
+      >
+        <ToolbarGroupContext value>{props.children}</ToolbarGroupContext>
       </View>
     </GlassSurface>
   );
@@ -235,6 +238,7 @@ function ToolbarRound(props: {
   if (grouped) return <View style={face}>{props.children}</View>;
   const round = (
     <GlassSurface
+      ground={tone.ground}
       interactive
       scheme={tone.scheme}
       shape="capsule"
@@ -244,7 +248,7 @@ function ToolbarRound(props: {
           ? {}
           : { tint: tone.glass })}
     >
-      <ToneMarks style={face}>{props.children}</ToneMarks>
+      <View style={face}>{props.children}</View>
     </GlassSurface>
   );
   return shrink === null ? round : <ShrinkingRound shrink={shrink}>{round}</ShrinkingRound>;
@@ -298,12 +302,13 @@ export function ToolbarCapsule(props: {
   if (shrink === null) {
     return (
       <GlassSurface
+        ground={tone.ground}
         interactive
         scheme={tone.scheme}
         shape="capsule"
         style={[styles.capsule, props.style]}
       >
-        <ToneMarks style={styles.marks}>{children}</ToneMarks>
+        <View style={styles.marks}>{children}</View>
       </GlassSurface>
     );
   }
@@ -372,6 +377,7 @@ const ShrinkingCapsule = memo(function ShrinkingCapsule(props: {
     <View collapsable={false} onLayout={measureSlot} ref={slotRef} style={styles.capsuleSlot}>
       <Animated.View style={[styles.plate, physicalLeftAnchor, plateStyle]}>
         <GlassSurface
+          ground={tone.ground}
           interactive
           scheme={tone.scheme}
           shape="capsule"
@@ -388,7 +394,7 @@ const ShrinkingCapsule = memo(function ShrinkingCapsule(props: {
                 contentTransformStyle,
               ]}
             >
-              <ToneMarks style={styles.marks}>{props.children}</ToneMarks>
+              <View style={styles.marks}>{props.children}</View>
             </Animated.View>
           </View>
         </GlassSurface>

@@ -1,12 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { color, radius } from "../theme.js";
 import type { PlaceStanding } from "./place-agents.js";
 
@@ -64,55 +65,66 @@ export function toneOver(pageColor: string | null): PageTone {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.179 ? lightTone : darkTone;
 }
 
-const ToneContext = createContext<{
-  readonly shown: SharedValue<number> | null;
-  readonly tone: PageTone;
-}>({ shown: null, tone: darkTone });
+/** The ground a turn passes through, where the marks of both tones read as well as each other. */
+export const halfwayGround = "#787878";
+const halfway: Readonly<Record<PageTone["scheme"], PageTone>> = {
+  dark: { ...darkTone, glass: "rgba(120, 120, 120, 0.6)", ground: halfwayGround },
+  light: { ...lightTone, glass: "rgba(120, 120, 120, 0.6)", ground: halfwayGround },
+};
+
+const ToneContext = createContext<PageTone>(darkTone);
 
 export function usePageTone(): PageTone {
-  return useContext(ToneContext).tone;
+  return useContext(ToneContext);
 }
 
-/** Each half of a change of tone: the marks leave, the glass turns under them, they return. */
-const halfMs = 90;
+/** How long the ground takes to come halfway, with what `ui/glass.tsx` crossfades. */
+const halfwayMs = 100;
+
+/** How long it stands there while the marks change: it can start to move before they are drawn. */
+const changeMs = 50;
+
+/** How long a tone then stands, so a page that keeps changing colour does not keep the bar turning. */
+const restMs = 500;
 
 /**
- * Turns the controls in it to the page's tone. The marks fade through the turn, so they are never
- * read against glass that has not turned yet.
+ * Turns the controls in it to the page's tone. The marks are never gone, nor on a ground they do
+ * not read on, however slow the phone: the ground comes halfway under the old ones, stands there as
+ * they change, and goes on under the new. A turn ends in the tone the page has by then, and the
+ * next one waits.
  */
 export function PageToneProvider(props: {
   readonly children: ReactNode;
   readonly tone: PageTone;
 }): ReactNode {
-  // By name: what comes back from the UI thread is a copy.
-  const wanted = props.tone.scheme;
-  const [scheme, setScheme] = useState(wanted);
-  const shown = useSharedValue(1);
+  const [tone, setTone] = useState(props.tone);
+  const wanted = useRef(props.tone);
+  wanted.current = props.tone;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turn = useCallback(function turn(from: PageTone): void {
+    timer.current = null;
+    if (wanted.current === from) return;
+    setTone(halfway[from.scheme]);
+    timer.current = setTimeout(() => {
+      const next = wanted.current;
+      setTone(halfway[next.scheme]);
+      timer.current = setTimeout(() => {
+        setTone(next);
+        timer.current = setTimeout(() => turn(next), restMs);
+      }, changeMs);
+    }, halfwayMs);
+  }, []);
   useEffect(() => {
-    if (scheme === wanted) {
-      shown.value = withTiming(1, { duration: halfMs });
-      return;
-    }
-    shown.value = withTiming(0, { duration: halfMs }, (finished) => {
-      "worklet";
-      if (finished === true) scheduleOnRN(setScheme, wanted);
-    });
-  }, [scheme, shown, wanted]);
-  const value = useMemo(
-    () => ({ shown, tone: scheme === "light" ? lightTone : darkTone }),
-    [scheme, shown],
+    // One under way ends in what is wanted by then.
+    if (timer.current === null) turn(tone);
+  }, [props.tone, tone, turn]);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
   );
-  return <ToneContext value={value}>{props.children}</ToneContext>;
-}
-
-/** What is drawn on a control's glass, apart from the glass, whose own opacity must never change. */
-export function ToneMarks(props: {
-  readonly children: ReactNode;
-  readonly style?: StyleProp<ViewStyle>;
-}): ReactNode {
-  const { shown } = useContext(ToneContext);
-  const style = useAnimatedStyle(() => ({ opacity: shown === null ? 1 : shown.value }));
-  return <Animated.View style={[props.style, style]}>{props.children}</Animated.View>;
+  return <ToneContext value={tone}>{props.children}</ToneContext>;
 }
 
 /** What an agent is doing in the place, as a dot. The control or label beside it says so. */
@@ -122,7 +134,7 @@ export function StandingMark(props: {
 }): ReactNode {
   const tone = usePageTone();
   return (
-    <Animated.View
+    <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={[styles.dot, { backgroundColor: tone.standing[props.standing] }, props.style]}
