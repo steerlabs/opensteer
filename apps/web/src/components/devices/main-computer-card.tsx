@@ -129,6 +129,24 @@ export function MainComputerHoldStatus({
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
+  const resume = (restoreId: string) => {
+    if (pending) return;
+    setPending(true);
+    setError(null);
+    void act(
+      hostClient,
+      { label: "resume Opensteer", done: "resumed", happened: "Opensteer resumed" },
+      () =>
+        hostClient.dispatch({
+          type: "mainComputer.restore.resume",
+          restoreId,
+          idempotencyKey: mutationIdempotencyKey("main-computer-restore-resume"),
+        }),
+    )
+      .catch((reason: unknown) => setError(failureWords(reason)))
+      .finally(() => setPending(false));
+  };
+  const restoreId = hold.kind === "paused" ? hold.restoreId : undefined;
   const moving = hold.kind === "moving";
   return (
     <div
@@ -146,6 +164,17 @@ export function MainComputerHoldStatus({
           {compact && moving ? ` · ${mainComputerWords("move.heldDetail")}` : null}
         </span>
       </span>
+      {restoreId && error ? <span role="alert">{error}</span> : null}
+      {restoreId ? (
+        <button
+          type="button"
+          disabled={pending}
+          className="btn main-hold__stop"
+          onClick={() => resume(restoreId)}
+        >
+          Resume
+        </button>
+      ) : null}
       {moving && hold.canStop ? (
         <button className="btn main-hold__stop" onClick={() => setConfirming(true)} type="button">
           {mainComputerWords("move.stop")}

@@ -91,6 +91,7 @@ let loseRefresh = false;
 let providerRefreshes = 0;
 let drivePickerRefreshes = 0;
 let providerRevocations = 0;
+let googleRevocations = 0;
 let expiresIn = 3600;
 let relayAvailable = true;
 let metadataUnavailable = false;
@@ -473,6 +474,10 @@ beforeAll(async () => {
           scope: driveFileScope,
           expires_in: refresh ? 3600 : 0,
         });
+      }
+      if (url.href === "https://oauth2.googleapis.com/revoke") {
+        googleRevocations++;
+        return new Response(null, { status: 200 });
       }
       if (url.pathname === "/managed/token") {
         if (body.get("grant_type") === "refresh_token") providerRefreshes++;
@@ -1448,6 +1453,14 @@ test("the official Drive connector reads its Picker selections after hosted OAut
   );
   const target = await install("drive-picker", sources, "google");
   const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
+  const pickedFiles = async (account: string) =>
+    (
+      await service.call(
+        { calls: { path: `${slug}.list_picked_files`, input: { accountId: account, input: {} } } },
+        ownerContext,
+      )
+    ).result?.execution?.value;
+  const accounts: string[] = [];
   for (const selection of [pickedFileIds, undefined]) {
     const started = await start(target);
     const launched = await launch(started);
@@ -1464,19 +1477,19 @@ test("the official Drive connector reads its Picker selections after hosted OAut
     const completion = await oauth.returned(started.attemptId, proof!, personal.userId);
     expect(completion).toMatchObject({ status: "completed", account: expect.any(String) });
 
-    const result = await service.call(
-      {
-        calls: {
-          path: `${slug}.list_picked_files`,
-          input: { accountId: completion.account, input: {} },
-        },
-      },
-      ownerContext,
-    );
-    const output = result.result?.execution?.value;
+    accounts.push(completion.account!);
+    const output = await pickedFiles(completion.account!);
     expect(output, JSON.stringify(output)).toMatchObject({
       ok: true,
       value: { fileIds: selection ?? [] },
     });
   }
+
+  // Google revokes a whole project at once, so removing one account must not revoke anything there.
+  const [kept, removed] = accounts as [string, string];
+  await service.unlinkAccount({ ...target, account: removed }, ownerContext);
+  await service.removeAccount({ account: removed }, ownerContext);
+  expect((await service.accounts({}, ownerContext)).map(({ id }) => id)).not.toContain(removed);
+  expect(await pickedFiles(kept)).toMatchObject({ ok: true, value: { fileIds: pickedFileIds } });
+  expect(googleRevocations).toBe(0);
 });

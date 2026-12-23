@@ -36,6 +36,8 @@ export class MemoryMainComputerState implements MainComputerState {
   async ensure() {
     this.row ??= {
       singletonKey: "primary",
+      restoreId: null,
+      restoreStandalone: false,
       leaseUntil: null,
       leaseRenewedAt: null,
       sealedTransferId: null,

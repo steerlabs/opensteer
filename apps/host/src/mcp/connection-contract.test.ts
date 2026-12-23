@@ -407,7 +407,7 @@ describe("the connection's actual MCP listing", () => {
       if (names.has("browser_use")) expect(instructions).toContain("returned operationId");
       // A selected grant learns how to say what it needs, and of nothing it does not hold.
       const askForMore =
-        "If you need something you do not have, use ask_person to say what and why. The person can share more under Connected agents.";
+        "ask_person can explain a need but cannot grant access. The person can share more under Connected agents.";
       if (grant.scope === "selected" && names.has("ask_person"))
         expect(instructions).toContain(askForMore);
       else expect(instructions).not.toContain(askForMore);

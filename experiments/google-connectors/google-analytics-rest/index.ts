@@ -47,7 +47,6 @@ const provider = defineProvider({
       managedProvider: "google-analytics-rest",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
-      revocationUrl: "https://oauth2.googleapis.com/revoke",
       tokenEndpointAuthMethod: "client_secret_post",
       scopes: ["https://www.googleapis.com/auth/analytics.readonly"],
       authorizationParams: {

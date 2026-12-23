@@ -1,3 +1,4 @@
+import * as database from "@opensteer/database";
 import { connectionInstructions, toolsFor } from "@opensteer/agent-tools";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -2565,6 +2566,69 @@ it("renders a pending task change as a Request in both result channels", async (
       { type: "text", text: JSON.stringify(result.structuredContent) },
     ]);
   } finally {
+    await f.service.close();
+  }
+});
+
+it("delivers a script answer only to a successful wait in its originating Run", async () => {
+  const f = await httpFixture();
+  const id = createId("request");
+  const request = {
+    id,
+    callId: "script:computer_use:review",
+    mode: "durable",
+    kind: "person.question",
+    originatingRunId: f.run.claims.runId,
+    originatingThreadId: f.thread.id,
+    status: "fulfilled",
+    createdAt: new Date().toISOString(),
+    resolvedAt: new Date().toISOString(),
+    payload: { kind: "person.question" },
+    presentation: {
+      kind: "form",
+      title: "Review",
+      fields: [{ id: "decision", prompt: "Allow this once?", secret: false }],
+    },
+    response: { kind: "form", answers: { decision: ["allow"] } },
+  } as unknown as Request;
+  const read = vi.spyOn(database, "readAgentRequest");
+  const product = new ProductToolHandlers({
+    store: f.options.store,
+    realtime: { observeScopes: () => () => {} },
+  } as unknown as ConstructorParameters<typeof ProductToolHandlers>[0]);
+  f.handlers.opensteer_request_read = (c) =>
+    product.opensteer_request_answer({ ...c, input: { ...c.input, action: "read", limit: 50 } });
+  const client = await connect(f.url, "run");
+  const waitFor = (overrides: Partial<Request> = {}, waitMs = 10) => {
+    read.mockResolvedValue({ request: { ...request, ...overrides } as Request, revision: "2" });
+    return client.callTool({
+      name: "opensteer_request_read",
+      arguments: { requestId: id, waitMs },
+    });
+  };
+  try {
+    await waitFor({}, 0);
+    expect(await waitFor({ status: "pending", response: null }, 1)).toMatchObject({
+      structuredContent: { timedOut: true },
+    });
+    await waitFor({ response: { kind: "form", answers: { decision: ["x".repeat(20000)] } } });
+    await waitFor({ originatingRunId: createId("run") });
+    expect(await waitFor({ createdAt: null as never })).toMatchObject({ isError: true });
+    expect(f.markToolDelivered).not.toHaveBeenCalled();
+    expect(await waitFor()).toMatchObject({
+      structuredContent: {
+        deliveredHere: true,
+        request: { status: "fulfilled", question: { outcome: "answered" } },
+      },
+    });
+
+    expect(f.markToolDelivered).toHaveBeenCalledOnce();
+    expect(
+      await waitFor({ kind: "browser.access", status: "declined", response: { kind: "external" } }),
+    ).toMatchObject({ structuredContent: { deliveredHere: true } });
+  } finally {
+    read.mockRestore();
+    await client.close();
     await f.service.close();
   }
 });

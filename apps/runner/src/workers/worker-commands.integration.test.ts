@@ -70,7 +70,8 @@ it
       // Socket-activated hosts create this only when their own sshd starts.
       execFileSync("sudo", ["-n", "mkdir", "-p", "/run/sshd"]);
       execFileSync("sudo", ["-n", "/usr/sbin/sshd", "-f", join(root, "sshd_config")]);
-      await vi.waitFor(() => expect(existsSync(pid)).toBe(true));
+      // The daemon forks and loads its keys first; a busy runner takes longer than the default second.
+      await vi.waitFor(() => expect(existsSync(pid)).toBe(true), { timeout: 10_000 });
       const known = join(root, "known");
       await writeFile(known, "test " + (await readFile(key + ".pub", "utf8")));
       const args = (command: string, extra: string[]) => [
@@ -102,7 +103,9 @@ it
           ["-c", enterGroup(token) + '\ntrap "" TERM; touch alive; exec sleep 60'],
           options,
         );
-        await vi.waitFor(() => expect(existsSync(join(root, "alive"))).toBe(true));
+        await vi.waitFor(() => expect(existsSync(join(root, "alive"))).toBe(true), {
+          timeout: 10_000,
+        });
         control.track(token);
         expect(await control.memoryBytes()).toBeGreaterThan(0);
         const start = Date.now();

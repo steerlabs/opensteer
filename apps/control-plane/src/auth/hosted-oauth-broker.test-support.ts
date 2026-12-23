@@ -13,13 +13,6 @@ const providers: Readonly<
         prompt: "consent",
       },
       issuer: "https://accounts.google.com",
-      revocation: {
-        clientAuth: "none",
-        method: "post-form",
-        tokenField: "token",
-        tokenSource: "refresh-token-preferred",
-        url: "https://oauth2.googleapis.com/revoke",
-      },
       scopeAliases: {
         email: ["https://www.googleapis.com/auth/userinfo.email"],
         profile: ["https://www.googleapis.com/auth/userinfo.profile"],
