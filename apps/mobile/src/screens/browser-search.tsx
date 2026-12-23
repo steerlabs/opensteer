@@ -33,6 +33,7 @@ import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useCenteredContentInsets } from "../ui/screen.js";
+import { useConnectionInBar } from "../ui/shell-gate.js";
 import { Symbol } from "../ui/symbol.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { useAttachedHost } from "./deployment-gate.js";
@@ -80,6 +81,8 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
   const [typed, setTyped] = useState<string | null>(null);
   const query = typed ?? "";
   const typing = query.trim() !== "";
+  // What needs the Home says so itself, once chosen.
+  useConnectionInBar(hostClient.connection);
 
   /**
    * The page or grid under search, and what closes to reach it: the Tabs sheet goes too. Null once

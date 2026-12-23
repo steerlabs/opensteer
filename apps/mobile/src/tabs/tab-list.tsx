@@ -1019,7 +1019,14 @@ export function TabList(props: TabListProps): ReactNode {
     () => (openGroup ? cells.length : listedTabCount(strip.ordered, matches)),
     [cells.length, matches, openGroup, strip.ordered],
   );
-  const title = <TabHeading {...heading} count={count} onHeaderChange={props.onHeaderChange} />;
+  const title = (
+    <TabHeading
+      {...heading}
+      connection={hostClient.connection}
+      count={count}
+      onHeaderChange={props.onHeaderChange}
+    />
+  );
   const header = props.header ?? null;
   const hasHead = header !== null || !props.onHeaderChange || Boolean(props.topInset);
   const banner =
