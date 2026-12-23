@@ -41,8 +41,8 @@ async function drawnPinned(page: Page): Promise<string[]> {
   const above = await page.locator(listSelector).evaluate((list) => {
     const rows = [...list.querySelectorAll(":scope > [data-motion-key]")];
     const drawn = rows.filter((row) => row.matches(".side-group, .side-group__empty, .side-task"));
-    const rule = rows.findIndex((row) => row.matches(".side-rule"));
-    return drawn.filter((row) => rows.indexOf(row) < rule).length;
+    const head = rows.findIndex((row) => row.matches(".side-tasks-head"));
+    return drawn.filter((row) => rows.indexOf(row) < head).length;
   });
   return (await drawn(page)).slice(0, above);
 }
@@ -857,10 +857,10 @@ try {
         range.selectNodeContents(section.querySelector(selector)!);
         return range.getBoundingClientRect().left;
       };
-      const mark = section.querySelector(".side-group .side-chevron")!.getBoundingClientRect();
+      const mark = section.querySelector(".side-group .task-mark")!.getBoundingClientRect();
       return {
-        label: left(".side-pinned .side-day__title"),
-        list: left(".side-head__title"),
+        label: left(".side-pinned .side-head__title"),
+        list: left("#sidebar-tasks"),
         mark: mark.left,
       };
     });
@@ -904,7 +904,7 @@ try {
       pinned.join() === ["# Hiring", ...hiring, "# Sales", sales[0], loose, sales[1]].join(),
       "Hiring did not go above Sales in Pinned",
     );
-    // And back out, below the line.
+    // And back out, below Tasks' heading.
     const top = (await drawn(page)).find((entry) => !pinned.includes(entry) && entry !== "# Ops")!;
     const below = top === "(empty)" ? await groupId(page, "Ops") : top;
     await drag(page, hiringKey, async () => (await middle(page, below)) - 10);
@@ -1083,7 +1083,7 @@ try {
             const list = heading.parentElement!.getBoundingClientRect();
             const box = heading.getBoundingClientRect();
             const summary = heading.querySelector(".side-group__count")!.getBoundingClientRect();
-            const task = heading.parentElement!.querySelector(".side-task:not(.has-ask)")!;
+            const task = heading.parentElement!.querySelector(".side-task:not(.has-line)")!;
             const taskBox = task.getBoundingClientRect();
             const title = task.querySelector(".side-task__title")!.getBoundingClientRect();
             const name = heading.querySelector(".side-group__name")!.getBoundingClientRect();
