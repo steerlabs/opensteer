@@ -5,13 +5,14 @@ import {
   withoutTabs,
   withTabAfter,
   type ClosedPosition,
+  type DeviceId,
   type Tab,
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
-import type { DeviceTabs, SavedTabs } from "./device-tabs.js";
+import { DeviceTabs, type SavedTabs } from "./device-tabs.js";
 import type { TabsReadModel } from "./tabs-contract.js";
 import { tabStrip, type TabStrip } from "./tab-strip.js";
 
@@ -143,9 +144,11 @@ export class TabStore implements TabsReadModel {
   /** Bit 1: Home rows received. Bit 2: Home layout received. */
   #home = 0;
 
-  attachDeviceTabs(deviceTabs: DeviceTabs): DeviceTabs {
-    this.deviceTabs = deviceTabs;
-    return deviceTabs;
+  useDeviceTabs(identity?: { runnerId?: string | null; deviceId?: DeviceId | null }): DeviceTabs {
+    const dt = (this.deviceTabs ??= new DeviceTabs());
+    if (identity?.runnerId !== undefined) dt.runnerId = identity.runnerId;
+    if (identity?.deviceId !== undefined) dt.deviceId = identity.deviceId;
+    return dt;
   }
 
   updateDeviceTabs<T>(fn: (tabs: DeviceTabs) => T): T | undefined {
@@ -156,8 +159,10 @@ export class TabStore implements TabsReadModel {
     return result;
   }
 
-  restoreDeviceTabs(saved: SavedTabs): void {
+  restoreDeviceTabs(saved: SavedTabs, deviceId?: DeviceId | null): void {
     if (!this.deviceTabs) return;
+    if (deviceId !== undefined && this.deviceTabs.deviceId === null)
+      this.deviceTabs.deviceId = deviceId;
     this.deviceTabs.restore(saved);
     if ((this.#home & 3) !== 3)
       this.#receiver.seed(

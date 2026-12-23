@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   BrowserEditingStore,
   BrowserPreferences,
-  DeviceTabs,
   hostedTabId,
   workspaceBrowsers,
   TabStore,
@@ -6377,8 +6376,7 @@ describe("opening a tab while its device is away", () => {
     state.activate = async () => {
       throw runnerOffline();
     };
-    const deviceTabs = tabs.attachDeviceTabs(new DeviceTabs());
-    deviceTabs.deviceId = studio.computerId;
+    tabs.useDeviceTabs({ deviceId: studio.computerId });
     const { container } = await setup(
       { sessionId: "chosen" },
       { snapshot: snapshot([session("chosen")]) },

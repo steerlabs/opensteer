@@ -88,7 +88,7 @@ import { BrowserEditingStore } from "./browser-editing.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 import type { HostCapability as AuthorityHostCapability } from "@opensteer/deployment-authority";
 import type { NativeViewerSource } from "./surfaces.js";
-import { DeviceTabs, type SavedDeviceTabs } from "./device-tabs.js";
+import type { SavedDeviceTabs } from "./device-tabs.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
@@ -474,6 +474,7 @@ export class HttpHostClient {
    */
   readonly #presenceMarks = new Map<string, number>();
   #presenceCounter = 0;
+  readonly #savedTabsOption: HttpHostClientOptions["savedTabs"];
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
@@ -1025,17 +1026,14 @@ export class HttpHostClient {
         });
       },
     });
-    const deviceTabs = options.savedTabs
-      ? this.#tabs.attachDeviceTabs(new DeviceTabs())
-      : undefined;
-    if (deviceTabs && options.savedTabs) {
-      deviceTabs.runnerId = options.savedTabs.localRunnerId();
+    this.#savedTabsOption = options.savedTabs;
+    if (options.savedTabs) {
+      const deviceTabs = this.#tabs.useDeviceTabs({ runnerId: options.savedTabs.localRunnerId() });
       deviceTabs.subscribe(() => this.#stream.tabsChanged());
       if (options.savedTabs.subscribe)
         this.#lifecycleDisposers.push(
           options.savedTabs.subscribe(() => {
-            deviceTabs.runnerId = options.savedTabs!.localRunnerId();
-            this.#syncDeviceId(this.#snapshot);
+            this.#syncDevice(this.#snapshot);
             this.#stream.tabsChanged();
           }),
         );
@@ -1048,16 +1046,14 @@ export class HttpHostClient {
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
-      deviceTabs &&
-        options.savedTabs && {
-          saved: () => this.#savedTabs(options.savedTabs!.localRunnerId()),
-          restore: ({ profiles, deviceId, ...tabs }) => {
-            deviceTabs.deviceId ??= deviceId;
-            this.#tabs.restoreDeviceTabs(tabs);
-            if (!this.#snapshot.loadedResources.includes("browser-profile"))
-              this.#update({ ...this.#snapshot, browserProfiles: profiles });
-          },
+      options.savedTabs && {
+        saved: () => this.#savedTabs(),
+        restore: ({ profiles, deviceId, ...tabs }) => {
+          this.#tabs.restoreDeviceTabs(tabs, deviceId);
+          if (!this.#snapshot.loadedResources.includes("browser-profile"))
+            this.#update({ ...this.#snapshot, browserProfiles: profiles });
         },
+      },
     );
     if (options.savedStart === "immediate") this.initialSavedState = this.#stream.restore();
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
@@ -1283,26 +1279,29 @@ export class HttpHostClient {
     this.listComputerAppWindows = views.listComputerAppWindows;
   }
 
-  #syncDeviceId({ machines, loadedResources }: HostSnapshot): void {
-    const deviceTabs = this.#tabs.deviceTabs;
-    if (!deviceTabs) return;
-    const here =
-      deviceTabs.runnerId &&
-      machines.find((machine) => machineSelfRunnerId(machine) === deviceTabs.runnerId);
-    if (here) deviceTabs.deviceId = DeviceIdSchema.parse(here.id);
-    else if (loadedResources.includes("machine")) deviceTabs.deviceId = null;
+  #syncDevice({ machines, loadedResources }: HostSnapshot): void {
+    if (!this.#savedTabsOption) return;
+    const runnerId = this.#savedTabsOption.localRunnerId();
+    const here = runnerId && machines.find((m) => machineSelfRunnerId(m) === runnerId);
+    this.#tabs.useDeviceTabs({
+      runnerId,
+      ...(here
+        ? { deviceId: DeviceIdSchema.parse(here.id) }
+        : loadedResources.includes("machine")
+          ? { deviceId: null }
+          : {}),
+    });
   }
 
   /** Keep full addresses only for this phone. The Home names its device and profiles. */
-  #savedTabs(runnerId: string | null): SavedDeviceTabs | null {
+  #savedTabs(): SavedDeviceTabs | null {
+    this.#syncDevice(this.#snapshot);
     const deviceTabs = this.#tabs.deviceTabs;
     const saved = deviceTabs?.saved();
     if (!deviceTabs || !saved) return null;
     const { browserProfiles, loadedResources } = this.#snapshot;
     const listed = loadedResources.includes("browser-profile");
-    deviceTabs.runnerId = runnerId;
-    this.#syncDeviceId(this.#snapshot);
-    const deviceId = deviceTabs.deviceId;
+    const { runnerId, deviceId } = deviceTabs;
     const profiles = browserProfiles.flatMap(({ id, name, homeRunnerId }) =>
       homeRunnerId !== null && (runnerId !== null ? homeRunnerId === runnerId : !listed)
         ? [
@@ -1319,17 +1318,14 @@ export class HttpHostClient {
       ...saved,
       deviceId,
       profiles,
-      tabs: saved.tabs.map((tab) => {
-        const id = tab.computer.computerId;
-        if (
-          !tab.url ||
-          id === runnerId ||
-          id === deviceId ||
-          (tab.profile && local.has(tab.profile.profileId))
-        )
-          return tab;
-        return { ...tab, url: tab.url.replace(/[?#].*$/su, "") };
-      }),
+      tabs: saved.tabs.map((tab) =>
+        !tab.url ||
+        tab.computer.computerId === runnerId ||
+        tab.computer.computerId === deviceId ||
+        (tab.profile && local.has(tab.profile.profileId))
+          ? tab
+          : { ...tab, url: tab.url.replace(/[?#].*$/su, "") },
+      ),
     };
   }
 
@@ -6556,7 +6552,7 @@ export class HttpHostClient {
       this.#stream.tabsChanged();
     }
     if (snapshot.machines !== this.#snapshot.machines) {
-      this.#syncDeviceId(snapshot);
+      this.#syncDevice(snapshot);
       this.#stream.tabsChanged();
     }
     this.browserPreferences.setScope(scope);

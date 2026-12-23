@@ -1,6 +1,5 @@
 import {
   createTabsClient,
-  DeviceTabs,
   TabStore,
   type HostClient,
   type HostSnapshot,
@@ -22,7 +21,7 @@ export async function localTabsFixture(
   const f = await setup(platform);
   await f.disconnect();
   const tabs = new TabStore();
-  tabs.attachDeviceTabs(new DeviceTabs());
+  tabs.useDeviceTabs();
   const layout = { revision: 1, items: [] };
   if (saved) tabs.restoreDeviceTabs(saved(f));
   else tabs.seed({ tabs: [], layout, complete: true });

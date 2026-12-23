@@ -1,11 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
   createHostSelection,
-  DeviceTabs,
   hostSnapshotStore,
   workspaceBrowsers,
   machineSelfRunnerId,
   openableUrl,
+  type DeviceTabs,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -148,13 +148,6 @@ function pageKey({ progress: _progress, ...page }: LocalTabDescriptor) {
   return JSON.stringify(page);
 }
 
-function ensureDeviceTabs(client: HostClient, manager: PhoneBrowserManager): DeviceTabs {
-  const { tabs } = client.getSnapshot();
-  const records = tabs.deviceTabs ?? tabs.attachDeviceTabs(new DeviceTabs());
-  records.runnerId = manager.runnerId;
-  return records;
-}
-
 function computer(client: HostClient, manager: PhoneBrowserManager): Tab["computer"] {
   const machine = client
     .getSnapshot()
@@ -217,7 +210,6 @@ export function publishLocalTab(
   const tab = manager.getTabPresentation(tabId);
   if (!tab || outlived(client, tabId)) return;
   const { tabs } = client.getSnapshot();
-  const records = ensureDeviceTabs(client, manager);
   const existing = tabs.get(tabId);
   const url = viewUrl(tab, existing?.url);
   // A page with no title yet keeps the tab's title.
@@ -234,7 +226,7 @@ export function publishLocalTab(
   };
   if (existing) {
     tabs.updateDeviceTabs((d) =>
-      d.note(tabId, url, title, existing, pageGeneration(client, tabId), records.homeLayout),
+      d.note(tabId, url, title, existing, pageGeneration(client, tabId), d.homeLayout),
     );
     if (
       !(Object.keys(livePatch) as (keyof typeof livePatch)[]).some(
@@ -316,14 +308,13 @@ export function reopenOnPhone(client: HostClient, tab: Tab): void {
   const { leftToHome, manager, reopened, starting } = binding;
   const { tabId } = tab;
   const url = tab.url ?? "about:blank";
-  const records = ensureDeviceTabs(client, manager);
   const gen = tab.generation ?? 1;
   const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
   starting.add(tabId);
   reopened.set(tabId, gen);
   client
     .getSnapshot()
-    .tabs.updateDeviceTabs((d) => d.note(tabId, url, tab.title, tab, gen, records.homeLayout));
+    .tabs.updateDeviceTabs((d) => d.note(tabId, url, tab.title, tab, gen, d.homeLayout));
   void manager
     .openLocalTab({
       tabId,
@@ -411,7 +402,6 @@ export function openOnPhone(
           ...options,
           ...(target.viewport ? { viewport: target.viewport } : {}),
         });
-        ensureDeviceTabs(client, manager);
         const livePatch = {
           pendingUrl: target.url,
           loading: true,
@@ -464,14 +454,11 @@ export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | 
   if (!atRest && !opening && !manager.localPresentation(deploymentId, tabId)) return null;
   // Let go before its page was made, a new tab was never anywhere.
   const never = !reopened.delete(tabId) && opening && !manager.getTabPresentation(tabId);
-  const records = ensureDeviceTabs(client, manager);
   const closed = manager.closeLocalTab(tabId);
-  const view =
-    !never && !tab && !records.records.has(tabId) ? manager.getTabPresentation(tabId) : null;
+  const rec = tabs.deviceTabs?.records.get(tabId);
+  const view = !never && !tab && !rec ? manager.getTabPresentation(tabId) : null;
   const row =
-    tab ??
-    records.records.get(tabId)?.tab ??
-    (view && pageRow(client, manager, tabId, view.profileId ?? null, view.url));
+    tab ?? rec?.tab ?? (view && pageRow(client, manager, tabId, view.profileId ?? null, view.url));
   if (never) tabs.updateDeviceTabs((d) => d.discard(tabId));
   else if (row) tabs.updateDeviceTabs((d) => d.close(tabId, row));
   return closed;
@@ -519,7 +506,7 @@ export function bindLocalTabs(
   for (const listener of listeners) listener();
   const current = () => bindings.get(client) === binding;
   const store = client.getSnapshot().tabs;
-  const records = ensureDeviceTabs(client, manager);
+  const records = store.useDeviceTabs({ runnerId: manager.runnerId });
   let connected = false;
   let dirty = false;
   let inFlight: AbortController | undefined;

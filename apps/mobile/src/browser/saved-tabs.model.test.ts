@@ -1,6 +1,5 @@
 import {
   createTabsClient,
-  DeviceTabs,
   SavedTabsSchema,
   TabStore,
   type HostClient,
@@ -949,10 +948,8 @@ async function runOrder(seed: number, steps: number, capability: boolean): Promi
   }
 
   function startLaunch(diskMode: "immediate" | "delayed" | "fail-once", online: boolean): void {
-    const deviceTabs = new DeviceTabs();
-    deviceTabs.runnerId = runnerId;
     tabs = new TabStore();
-    tabs.attachDeviceTabs(deviceTabs);
+    tabs.useDeviceTabs({ runnerId });
     browser = new FakePhoneBrowser(runnerId, [profileA, profileB]);
     browser.onHostClosed = (tabId) => log(`host-closed-native(${tabId})`);
     subscribers = new Set();
@@ -1687,7 +1684,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
-    tabs.attachDeviceTabs(new DeviceTabs());
+    tabs.useDeviceTabs();
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const tabX = createLocalTabId();
@@ -1765,7 +1762,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
-    tabs.attachDeviceTabs(new DeviceTabs());
+    tabs.useDeviceTabs();
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const seeded = home.syncLocal({
@@ -1837,7 +1834,7 @@ describe("saved tabs random-order model", () => {
     const profileId = createId("browserProfile");
     const home = new ModelHome(true, profileId, createId("browserProfile"));
     const tabs = new TabStore();
-    tabs.attachDeviceTabs(new DeviceTabs());
+    tabs.useDeviceTabs();
     const browser = new FakePhoneBrowser(runnerId, [profileId]);
     const tabA = createLocalTabId();
     const tabB = createLocalTabId();
@@ -1910,7 +1907,7 @@ describe("saved tabs random-order model", () => {
     });
     // Disk holds an offline move to urlOld from a previous launch.
     const oldStore = new TabStore();
-    oldStore.attachDeviceTabs(new DeviceTabs());
+    oldStore.useDeviceTabs();
     oldStore.replaceRows(seeded.tabs, true);
     oldStore.replaceLayout(seeded.layout);
     oldStore.updateDeviceTabs((d) =>
@@ -1922,7 +1919,7 @@ describe("saved tabs random-order model", () => {
 
     // New launch connects before disk read resolves; user moves tabA to urlNew online and syncs.
     const tabs = new TabStore();
-    tabs.attachDeviceTabs(new DeviceTabs());
+    tabs.useDeviceTabs();
     tabs.replaceRows(seeded.tabs, true);
     tabs.replaceLayout(seeded.layout);
     tabs.deviceTabs!.deviceId = home.phoneDeviceId;

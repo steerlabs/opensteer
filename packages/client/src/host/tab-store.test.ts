@@ -1,7 +1,7 @@
 import { TabSchema, createId, type Tab, type TabLayout } from "@opensteer/core";
 import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { DeviceTabs, SavedTabsSchema, settle, type SavedTabs } from "./device-tabs.js";
+import { SavedTabsSchema, settle, type SavedTabs } from "./device-tabs.js";
 import { placeByKey, placeList, placeOf } from "./places.js";
 import { TabStore } from "./tab-store.js";
 import { tabSuccessor } from "./tab-strip.js";
@@ -651,7 +651,7 @@ describe("a device's own copy of the tabs", () => {
   });
   const makeStore = () => {
     const store = new TabStore();
-    store.attachDeviceTabs(new DeviceTabs());
+    store.useDeviceTabs();
     return store;
   };
   /** As the file keeps it and the next launch reads it. */
