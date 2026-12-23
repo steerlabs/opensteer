@@ -1,4 +1,4 @@
-import { personalRouteInvalid } from "../side-memory-validity.js";
+import { pageClosed, personalRouteInvalid } from "../side-memory-validity.js";
 import { sideMemory } from "../side-memory.js";
 import { isTabsGrid } from "../navigation-places.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
@@ -338,7 +338,13 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       if (action !== null) props.navigation.dispatch(action);
     };
     reconcile();
-    return hostClient.subscribe(reconcile);
+    const { tabs } = hostClient.getSnapshot();
+    const detachTabs = tabs.subscribe(() => sideMemory.closePage((page) => pageClosed(page, tabs)));
+    const detach = hostClient.subscribe(reconcile);
+    return () => {
+      detachTabs();
+      detach();
+    };
   }, [hostClient, props.navigation]);
   useEffect(() => {
     close();
