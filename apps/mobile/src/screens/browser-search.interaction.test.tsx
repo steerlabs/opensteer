@@ -647,6 +647,8 @@ it("says what to do when there is nothing at all to show", async () => {
   expect(sections()).toEqual([]);
   expect(tiles()).toEqual([]);
   expect(container.textContent).toContain("Type a website or a search below.");
+  // Whose browser it is to be can be chosen here too.
+  expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
 });
 
 it("opens a tile's tab in New tab's place", async () => {
@@ -1241,6 +1243,18 @@ describe("a page's own address", () => {
     await enter();
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(handed({ typed: false, url }));
     expect(state.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("opens a Favorite in that tab though the profile it was kept in is gone", async () => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    const gone = BrowserProfileIdSchema.parse(createId("browserProfile"));
+    host.browserPreferences.pinnedItems = [siteItemKey("https://news.example", gone)];
+    await onAddress(null, { host });
+    expect(tile("news.example").disabled).toBe(false);
+    await act(async () => tile("news.example").click());
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+      handed({ typed: false, url: "https://news.example/" }),
+    );
   });
 
   it("finds only that profile's history, and none for a Guest page", async () => {
