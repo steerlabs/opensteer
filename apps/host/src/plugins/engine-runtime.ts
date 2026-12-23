@@ -161,7 +161,6 @@ import {
   PluginServiceError,
   PluginBrokerError,
   pluginCallerSubject,
-  pluginComputerStoppedReason,
   type EngineInit,
   type PluginCaller,
   type PluginExecution,
@@ -973,8 +972,7 @@ export async function startEngine(
           operation: "background",
           plugin: app,
         });
-        // Then the rules were not read, and nothing runs in the background.
-        if (permission.reason === pluginComputerStoppedReason) return;
+        if (!permission.allowed) return;
         const accounts = yield* accountAdapter.accounts(
           app,
           undefined,
@@ -1491,6 +1489,9 @@ export async function startEngine(
             yield* publishTools(app);
             return activated;
           }
+          case "prepareTools":
+            yield* publishTools(AppId.make(operations.prepareTools.input.parse(raw).plugin));
+            return null;
           case "remove":
             return yield* engine.apps.remove({
               app: AppId.make(operations.remove.input.parse(raw).plugin),

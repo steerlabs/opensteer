@@ -1253,6 +1253,7 @@ export class PluginService {
   readonly export = this.#method("export");
   readonly versions = this.#method("versions");
   readonly activate = this.#method("activate");
+  readonly prepareTools = this.#method("prepareTools");
   readonly remove = this.#method("remove");
   readonly accounts = this.#method("accounts", "accounts");
   readonly pinOAuth = this.#method("pinOAuth");

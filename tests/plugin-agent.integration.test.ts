@@ -35,6 +35,7 @@ import {
   setPluginRule,
   PluginStore,
   type PluginExecutionRecord,
+  type PluginRuleEffect,
   TriggerStore,
   AgentConnectionStore,
   recordWorkflowStart,
@@ -821,6 +822,7 @@ const ruleFor = (
   rule: "allow" | "refuse" | "ask",
   tools: ToolScope,
   accountId?: string,
+  pluginChanged?: (effect: PluginRuleEffect) => void,
 ) =>
   setPluginRule(
     database,
@@ -835,7 +837,7 @@ const ruleFor = (
         tools,
       },
     },
-    { ownerUserId: personal.userId },
+    { ownerUserId: personal.userId, pluginChanged },
   );
 
 // Each combination gets fresh runs. Their execution bindings expire after one minute.
@@ -3599,6 +3601,9 @@ test("a new version's tools are listed with just the accounts agents may use wit
   const files = calendarFiles(
     'await ctx.fetch("https://api.fixture.invalid/discover-with/"+user.accounts.service.map(a=>a.id).sort().join("+"),{method:"POST"});',
   );
+  const ran = () => [
+    ...new Set(discoveryWrites.map(({ path }) => path.slice("/discover-with/".length))),
+  ];
   const ranWith = async () => {
     discoveryWrites = [];
     const result = await service.install(
@@ -3606,7 +3611,7 @@ test("a new version's tools are listed with just the accounts agents may use wit
       ownerContext,
     );
     expect(result, JSON.stringify(result)).toMatchObject({ status: "installed" });
-    return [...new Set(discoveryWrites.map(({ path }) => path.slice("/discover-with/".length)))];
+    return ran();
   };
   const all = { kind: "all" } as const;
   expect(await ranWith()).toEqual([[work, personalId, third].sort().join("+")]);
@@ -3616,14 +3621,27 @@ test("a new version's tools are listed with just the accounts agents may use wit
   expect(await ranWith()).toEqual([third]);
   // That is the list a connected agent looks for: it finds the tools, and nothing runs for it.
   const agent = await connect("full-access", "everything");
+  const finds = async () =>
+    expect(await call(agent, "discover", { id: `tools.${slug}` })).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: `tools.${slug}.list` })]),
+    });
   discoveryWrites = [];
-  expect(await call(agent, "discover", { id: `tools.${slug}` })).toMatchObject({
-    items: expect.arrayContaining([expect.objectContaining({ id: `tools.${slug}.list` })]),
-  });
+  await finds();
   expect(discoveryWrites).toEqual([]);
 
-  // While the whole plugin asks first, the Home runs none of it by itself.
+  // An account allowed again: the tools are listed with it before an agent looks for them.
+  const effects: PluginRuleEffect[] = [];
+  await ruleFor(id, "allow", all, work, (effect) => effects.push(effect));
+  await pluginOwnerApi().ruleChanged(personal.userId, effects[0]!);
+  const allowed = [work, third].sort().join("+");
+  await vi.waitFor(() => expect(ran()).toEqual([allowed]), { timeout: 10_000 });
+  await vi.waitFor(finds, { timeout: 10_000 });
+  expect(ran()).toEqual([allowed]);
+
+  // While the plugin asks first, only the account allowed on its own is left; while it is off, none.
   await ruleFor(id, "ask", all);
+  expect(await ranWith()).toEqual([work]);
+  await ruleFor(id, "refuse", all);
   expect(await ranWith()).toEqual([]);
 }, 60_000);
 

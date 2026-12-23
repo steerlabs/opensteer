@@ -239,6 +239,7 @@ function setup(
       origin: input.kind,
     })),
     activate: vi.fn(async () => null),
+    prepareTools: vi.fn(async () => null),
     remove: vi.fn(async () => null),
     accounts: vi.fn(async () => [
       { id: "acc1", provider: "linear", label: "Work" },
@@ -1313,6 +1314,24 @@ describe("the person's plugin API", () => {
     store.setAccess.mockResolvedValueOnce({ narrowed: true, accessChanged: false });
     await run(api, { ...command, accountAccess: [] }, "narrow");
     expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0", "account");
+  });
+
+  it("lists a plugin's tools again for the accounts its new rules allow", async () => {
+    const { api, service, inventory } = setup();
+    inventory.set("p1", { ...inventory.get("p1")!, sandbox: false });
+    const rule = { accessChanged: false, narrowed: false, off: false };
+    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0" });
+    await vi.waitFor(() =>
+      expect(service.prepareTools).toHaveBeenCalledWith({ plugin: "p0" }, owner),
+    );
+    // One that is off, or that the engine does not run, has nothing to list.
+    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0", off: true });
+    await api.ruleChanged(ownerId, { ...rule, pluginId: "p1" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.prepareTools).toHaveBeenCalledTimes(1);
+    // What the person saved stands, whether or not the plugin answers.
+    service.prepareTools.mockRejectedValueOnce(new Error("The plugin does not answer"));
+    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0" });
   });
 
   it("finishes stopping work when an Off switch is retried after the setting committed", async () => {

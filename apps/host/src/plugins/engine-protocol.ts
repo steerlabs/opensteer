@@ -433,6 +433,8 @@ export const operations = {
     }),
     output: JsonSchema,
   },
+  /** Lists the plugin's tools for the accounts agents may use now. */
+  prepareTools: { input: plugin, output: z.null() },
   remove: { input: plugin, output: JsonSchema },
   accounts: { input: z.strictObject({}), output: z.array(AccountSchema) },
   createApiKeyAccount: {
