@@ -286,7 +286,8 @@ export function BrowserPage(props: {
   // has answered (or never had) is never brought back by an older word of the Host's.
   const dialog = local && localPresentation !== null ? localPresentation.dialog : hostDialog;
   const [prompt, setPrompt] = useState<{ readonly id: string; readonly text: string } | null>(null);
-  const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
+  const suggested = (dialog !== null && local && localPresentation?.dialogDefault) || "";
+  const promptText = prompt !== null && prompt.id === dialog?.id ? prompt.text : suggested;
   // This tab's own row (ignoring progress-only patches), and the exact page a viewer holds.
   const listed = useTabChrome(hostClient, tabId);
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
